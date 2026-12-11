@@ -42,6 +42,7 @@ __all__ = [
     'test_update_fails_on_folder_unreadable_before_plan',
     'test_update_counts_skip_folder_unreadable_before_refresh',
     'test_update_survives_folder_deleted_mid_write',
+    'test_update_refuses_a_page_no_longer_regular_at_the_write',
     'test_update_normalizes_crlf_file',
 ]
 
@@ -726,6 +727,49 @@ def test_update_survives_folder_deleted_mid_write(
     # the next run prunes the stale parent row and converges
     wiki.update()
     assert wiki.update(check=True) == []
+
+
+@pytest.mark.parametrize('swap', ['fifo', 'folder'])
+def test_update_refuses_a_page_no_longer_regular_at_the_write(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    swap: str,
+) -> None:
+    """A page swapped for a FIFO or a folder after the plan ends the write.
+
+    The writer reads each planned file again before it writes, and a read
+    of a FIFO (a concurrent writer's swap) would hold the run until a
+    writer came; the read refuses a file that is not regular, naming it,
+    before anything is written.
+    """
+    wiki = _make_wiki(tmp_path, folders={'notes': ['alpha']})
+    page = tmp_path / 'notes' / 'alpha.md'
+    index = tmp_path / 'notes' / '_index.md'
+    # unsettle the page, so the plan writes it ahead of its folder's index
+    text = page.read_text(encoding='utf-8')
+    changed = text.replace('The alpha page.', 'A changed page.')
+    page.write_text(changed, encoding='utf-8')
+    before = index.read_bytes()
+    real = Wiki._refuse_conflicted
+
+    def racy(
+        self: Wiki,
+        baseline: dict[pathlib.Path, Optional[str]],
+    ) -> None:
+        """Swap the planned page for a FIFO or a folder before the write."""
+        page.unlink()
+        if swap == 'fifo':
+            os.mkfifo(page)
+        else:
+            page.mkdir()
+        return real(self, baseline)
+
+    # the writer refuses the page in one line, and nothing is written
+    monkeypatch.setattr(Wiki, '_refuse_conflicted', racy)
+    error = r'Cannot read notes/alpha\.md \(not a regular file\)\.'
+    with pytest.raises(ValueError, match=error):
+        wiki.update()
+    assert index.read_bytes() == before
 
 
 # ------ byte normalization

@@ -91,7 +91,9 @@ Commands exit 0 on success. An error prints ``Error: <message>`` to stderr and
 exits 2, as does invalid option usage — mutually exclusive flags, a bad
 slice/``--depth``/``--desc-limit`` value, or malformed ``--settings`` JSON,
 which prints a usage message; a closed downstream pipe exits 0 silently, and an
-interrupted command (Ctrl-C) prints ``Interrupted.`` to stderr and exits 130.
+interrupted command (Ctrl-C) prints ``Interrupted.`` to stderr and exits 130. A
+command sent SIGTERM unwinds as after Ctrl-C, removing the temporary file of a
+write in progress, and then ends by the signal, with no ``Interrupted.`` line.
 Exit 1 is left to each command's own nonzero outcome, documented in its
 section: ``search`` and ``match`` follow the grep convention (0 match, 1 no
 match, 2 error), ``update --check`` exits 1 when changes are pending, and
@@ -649,18 +651,21 @@ wiki root itself (``wiki init`` owns it), a target outside the root, without an
 existing indexed parent (an unindexed parent would be minted a placeholder
 index, dangling from the root chain), or reached through a symlinked segment, a
 path segment violating the naming policy, a target excluded from indexing
-(``exclude.patterns`` or the enclosing repo's gitignore, naming the cause), and
-a folder whose ``_index.md`` already exists — the generator never overwrites.
+(``exclude.patterns`` or the enclosing repo's gitignore, naming the cause), an
+``_index.md`` from the root down to the parent that is neither a regular file
+nor a folder, such as a FIFO, and a folder whose ``_index.md`` already exists (a
+dangling link counts) — the generator never overwrites.
 The gitignore is judged on the ``_index.md`` the command would write, so a
 re-include naming folders only (``!*/``) applies to a folder that does not
 exist yet: under ``*``, ``!*/`` and ``!*.md`` the new folder is admitted. A
 repository that ignores ``_index.md`` files refuses every new folder, since
 that index could never be committed.
 The wiring sweep's own refusals (merge conflict markers or a nested wiki in the
-parent scope, or a missing ``.wiki/settings.json`` that git still holds, see
-:doc:`/configuration`) are checked before the index is written — marker-shaped
-lines in the authored inputs are refused the same way — so a refused adoption
-leaves nothing on disk.
+parent scope, a missing ``.wiki/settings.json`` that git still holds, see
+:doc:`/configuration`, or an attributes or ignore file that git reads for the
+scope and that is a FIFO) are checked before the index is written —
+marker-shaped lines in the authored inputs are refused the same way — so a
+refused adoption leaves nothing on disk.
 
 .. list-table::
    :header-rows: 1

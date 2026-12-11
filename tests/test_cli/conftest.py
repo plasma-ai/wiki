@@ -49,12 +49,15 @@ def _wiki(
         OFFLINE_MODE: 'false' if allow_download else 'true',
         'HOME': str(home if home is not None else cwd),
     }
+    # a command that hangs, such as on a read of a FIFO, fails its test
+    # rather than stalling the suite
     return subprocess.run(
         [WIKI, *args],
         cwd=cwd,
         capture_output=True,
         text=True,
         env=_env(overlay=overlay),
+        timeout=120,
     )
 
 

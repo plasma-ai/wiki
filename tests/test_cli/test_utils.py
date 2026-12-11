@@ -9,12 +9,13 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import threading
 import time
 import warnings
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 import typer
@@ -64,6 +65,10 @@ __all__ = [
     'test_reused_command_honors_resolve_override',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
+    'test_sigterm_during_a_write_unwinds_and_ends_by_the_signal',
+    'test_guard_sigterm_restores_the_action_it_found',
+    'test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread',
+    'test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
@@ -75,6 +80,7 @@ __all__ = [
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
     'test_merge_driver_tolerates_undecodable_git_output',
     'test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki',
+    'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
 ]
 
 
@@ -940,7 +946,8 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
 # ------ command error wrapper
 
 # a wrapped command interrupted mid-body: the self-delivered SIGINT is a
-# foreground Ctrl-C in miniature
+# foreground Ctrl-C in miniature; a run started as a background job inherits
+# SIGINT ignored, where Python sets no handler, so the script sets its own
 _INTERRUPTED = """
 import os
 import signal
@@ -949,6 +956,7 @@ import typer
 
 from wiki.cli.utils import command
 
+signal.signal(signal.SIGINT, signal.default_int_handler)
 app = typer.Typer()
 
 
@@ -979,8 +987,143 @@ def test_interrupt_reports_and_exits_130() -> None:
     assert result.stderr == 'Interrupted.\n'
 
 
+# the CLI's update, with a SIGTERM landing as its first write is about to
+# take its file's place; a run started with SIGTERM ignored would drop it, so
+# the script sets the default action, as a shell sets for its commands
+_TERMINATED = """
+import os
+import signal
+import sys
+
+from wiki.cli import cli
+
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+real = os.replace
+
+
+def replace(src, dst):
+    os.kill(os.getpid(), signal.SIGTERM)
+    real(src, dst)
+
+
+os.replace = replace
+sys.argv = ['wiki', 'update', '--path', sys.argv[1]]
+cli()
+"""
+
+
+def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A SIGTERM mid-write removes the temp file and ends the run by the signal.
+
+    The run unwinds as an interrupt does, so the write in progress
+    discards its temp file and leaves its target as it was, and the
+    command's narration prints, and then the process ends by SIGTERM,
+    with no ``Interrupted.`` line, as one with no handler ends.
+    """
+    Wiki(tmp_path).init()
+    page = tmp_path / 'page.md'
+    page.write_text('# page\n\nBody.\n', encoding='utf-8')
+    result = subprocess.run(
+        [sys.executable, '-c', _TERMINATED, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        env=_env(),
+        timeout=60,
+    )
+    assert result.returncode == -signal.SIGTERM, result.stderr
+    assert 'Adopted 1 bare page' in result.stderr
+    assert 'Traceback' not in result.stderr
+    assert 'Interrupted.' not in result.stderr
+    assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'
+    staged = [
+        path for path in tmp_path.rglob('.*') if path.name.startswith('.page.md.')
+    ]
+    assert staged == []
+
+
+@pytest.mark.parametrize(
+    argnames=('inherited', 'guarded'),
+    argvalues=[(signal.SIG_DFL, True), (signal.SIG_IGN, False)],
+    ids=['default', 'ignored'],
+)
+def test_guard_sigterm_restores_the_action_it_found(
+    inherited: signal.Handlers,
+    guarded: bool,
+) -> None:
+    """The guard handles SIGTERM inside its block only, and an ignored one never.
+
+    Over the default action, the block runs under the guard's handler and
+    the default action is back after it; a SIGTERM inherited as ignored
+    stays ignored throughout.
+    """
+    previous = signal.signal(signal.SIGTERM, inherited)
+    try:
+        with utils.guard_sigterm():
+            inside = signal.getsignal(signal.SIGTERM)
+        after = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert (inside != inherited) is guarded
+    assert after == inherited
+
+
+def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
+    """Off the main thread, the guard runs its block and sets no handler.
+
+    Python sets a signal handler only on the main thread, so a host that
+    runs the CLI on a worker thread runs it with no handler set.
+    """
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            with utils.guard_sigterm():
+                outcome.append(signal.getsignal(signal.SIGTERM))
+        except Exception as error:
+            outcome.append(error)
+
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        worker = threading.Thread(target=run)
+        worker.start()
+        worker.join()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert outcome == [signal.SIG_DFL]
+
+
+def test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A SIGTERM in the block unwinds it, and the guard then raises SIGTERM again.
+
+    The rest of the block never runs, the signal is raised again once the
+    block has unwound (here recorded rather than delivered), and the
+    default action is in place for it.
+    """
+    raised: list[int] = []
+    reached = []
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(signal, 'raise_signal', raised.append)
+            with utils.guard_sigterm():
+                os.kill(os.getpid(), signal.SIGTERM)
+                reached.append(True)
+        action = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert raised == [signal.SIGTERM]
+    assert reached == []
+    assert action == signal.SIG_DFL
+
+
 # a wrapped command that may say a line on stderr and then ends one way,
-# run as the CLI runs one: under the stderr guard, through typer
+# run as the CLI runs one: under the stderr and SIGTERM guards, through typer;
+# the script sets the signal actions it drives, since a run started as a
+# background job inherits SIGINT ignored
 _ENDING = """
 import io
 import os
@@ -989,8 +1132,10 @@ import sys
 
 import typer
 
-from wiki.cli.utils import command, guard_stderr
+from wiki.cli.utils import command, guard_sigterm, guard_stderr
 
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
 name, says, ending = sys.argv[1:]
 app = typer.Typer()
 
@@ -1011,6 +1156,8 @@ def body() -> None:
         raise ValueError('failed')
     if ending == 'interrupt':
         os.kill(os.getpid(), signal.SIGINT)
+    if ending == 'terminate':
+        os.kill(os.getpid(), signal.SIGTERM)
     if ending == 'closes-stream':
         sys.stdout.close()
         raise ValueError('failed')
@@ -1026,7 +1173,8 @@ def body() -> None:
 
 
 guard_stderr()
-app([name])
+with guard_sigterm():
+    app([name])
 """
 
 
@@ -1037,6 +1185,7 @@ app([name])
         ('public', 'says', 'exit-1', 0),
         ('public', 'says', 'error', 0),
         ('public', 'says', 'interrupt', 1),
+        ('public', 'says', 'terminate', -signal.SIGTERM),
         ('public', 'says', 'closes-stream', 0),
         ('public', 'says', 'closes-buffer', 0),
         ('public', 'says', 'closes-descriptor', 0),
@@ -1050,6 +1199,7 @@ app([name])
         'public-exits-1',
         'public-fails',
         'public-interrupted',
+        'public-terminated',
         'public-closes-stream',
         'public-closes-buffer',
         'public-closes-descriptor',
@@ -1070,8 +1220,9 @@ def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
     A public command that said a line into the closed pipe runs to its
     end and exits 0 whatever its outcome, even one that closed its own
     stdout, save an interrupt, whose own line meets the closed pipe and
-    exits 1; so does an ``Error:`` line that is the first write to meet
-    it. A private command keeps its own exit code, which its caller
+    exits 1, and a SIGTERM, which ends the run by the signal; an
+    ``Error:`` line that is the first write to meet the pipe exits 1
+    too. A private command keeps its own exit code, which its caller
     reads.
     """
     reader, writer = os.pipe()
@@ -1552,6 +1703,25 @@ def test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki(
     configure_git_merge_driver(wiki_dir)
     assert not (tmp_path / '.gitattributes').exists()
     assert not (wiki_dir / '.gitattributes').exists()
+
+
+@_needs_git
+def test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The wiring's own read refuses a ``.gitattributes`` that is a FIFO.
+
+    A file swapped for a FIFO after a command's check would hold the read
+    until a writer came, so the read judges the open file and names it
+    relative to the wiki root.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    os.mkfifo(tmp_path / '.gitattributes')
+    message = r'^Cannot read \.\./\.gitattributes \(not a regular file\)\.$'
+    with pytest.raises(ValueError, match=message):
+        configure_git_merge_driver(root)
 
 
 # ------ helpers

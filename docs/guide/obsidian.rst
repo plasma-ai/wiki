@@ -99,6 +99,11 @@ The install is safe on a vault you already use:
   staged side winning, so your own enabled plugins and settings survive.
   Malformed JSON in an existing ``.obsidian/*.json`` file fails the command
   with an error naming the file.
+- A dot-named entry of ``.wiki/obsidian/``, such as an AppleDouble ``._*``
+  file or ``.DS_Store``, is neither read nor copied, at the top level or
+  inside a staged plugin.
+- A vault file the install writes that is a symbolic link is replaced by a
+  regular file; the link's target is left as it was.
 
 The Front Matter Title plugin
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

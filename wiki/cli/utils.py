@@ -12,11 +12,14 @@ import json
 import os
 import pathlib
 import re
+import signal
 import stat
 import sys
+import threading
 import time
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from types import FrameType
 from typing import Any, Literal, Optional, TextIO
 
 import typer
@@ -34,10 +37,13 @@ from wiki.constants import (
 )
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
+from wiki.exceptions import _NotRegularFileError, _Terminated
+from wiki.util.git import GitInputs
 
 __all__ = [
     'command',
     'guard_stderr',
+    'guard_sigterm',
     'parse_int',
     'parse_slice',
     'parse_settings',
@@ -51,6 +57,7 @@ __all__ = [
     'resolve_wiki_root',
     'enclosing_wiki_root',
     'refuse_nested_init',
+    'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
 ]
 
@@ -195,6 +202,35 @@ def guard_stderr() -> None:
         # held open for the whole run, as stderr is
         stream = open(os.devnull, 'w', encoding='utf-8')  # noqa: SIM115
     sys.stderr = _Stderr(stream)
+
+
+@contextlib.contextmanager
+def guard_sigterm() -> Iterator[None]:
+    """Unwind the run on SIGTERM, as Python unwinds it on SIGINT.
+
+    Inside the block, SIGTERM raises an exception the command does not
+    catch, so a write in progress removes its temp file on the way out;
+    once the run has unwound, the process ends by the signal, as an
+    unhandled SIGTERM ends it. A second SIGTERM ends the process at once,
+    and so does one after the block. A SIGTERM the process inherited as
+    ignored stays ignored, and off the main thread, where Python sets no
+    signal handler, the block runs unguarded.
+    """
+    # Python sets no signal handler off the main thread
+    off_main = threading.current_thread() is not threading.main_thread()
+    # a handler or an ignore the process inherited stays in force
+    inherited = signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
+    if off_main or inherited:
+        yield
+        return
+    signal.signal(signal.SIGTERM, _terminate)
+    try:
+        yield
+    except _Terminated:
+        # the handler restored the default action, so this ends the process
+        signal.raise_signal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def parse_int(value: str) -> int:
@@ -699,6 +735,23 @@ def refuse_nested_init(path: pathlib.Path) -> None:
         )
 
 
+def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
+    """Refuse a git attributes or ignore file of ``path`` that is a FIFO.
+
+    git reads the attributes files to wire the merge driver, and the
+    ignore files to see whether ``.gitattributes`` has changes; its read
+    of a FIFO in either place would wait for a writer, so such a file is
+    refused before the command writes anything.
+
+    Raises:
+        ValueError: If one of those files is a FIFO.
+
+    """
+    inputs = GitInputs(path)
+    inputs.refuse('attributes')
+    inputs.refuse('ignores')
+
+
 def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     """Wire git's wiki merge driver for the repo holding the wiki.
 
@@ -747,15 +800,20 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     # top level, which would map every page in the repo
     if prefix is None:
         return []
+    # each file is named from the wiki root, as git's prefix places it
     if prefix:
-        page_attributes = pathlib.Path(path) / '.gitattributes'
+        index_file = repo / '.gitattributes'
+        page_file = pathlib.Path(path) / '.gitattributes'
+        shown = '../' * len(pathlib.PurePosixPath(prefix).parts) + '.gitattributes'
         skipped = [
-            _append_attributes(repo / '.gitattributes', [_INDEX_ATTRIBUTES]),
-            _append_attributes(page_attributes, [_PAGE_ATTRIBUTES]),
+            _append_attributes(index_file, [_INDEX_ATTRIBUTES], shown=shown),
+            _append_attributes(page_file, [_PAGE_ATTRIBUTES], shown=page_file.name),
         ]
     else:
         blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
-        skipped = [_append_attributes(repo / '.gitattributes', blocks)]
+        skipped = [
+            _append_attributes(repo / '.gitattributes', blocks, shown='.gitattributes')
+        ]
     return [line for line in skipped if line is not None]
 
 
@@ -844,8 +902,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     The body's lines to such a stderr are dropped. A public command's
     run then exits 0 however the body ended, as after a closed stdout,
     save an interrupt, whose line meets the closed pipe and exits 1, as
-    typer exits on one. A private command keeps the body's outcome, the
-    exit code its caller reads.
+    typer exits on one, and a SIGTERM, which ends the process by the
+    signal (:func:`guard_sigterm`). A private command keeps the body's
+    outcome, the exit code its caller reads.
     """
     stderr = sys.stderr
     if not isinstance(stderr, _Stderr):
@@ -854,7 +913,7 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     stderr.carry_on = True
     try:
         yield
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, _Terminated):
         raise
     except BaseException:
         if private or (not stderr.closed_pipe):
@@ -872,6 +931,12 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
             except OSError:
                 _point_at_null_device(sys.stdout)
         raise SystemExit(0)
+
+
+def _terminate(signum: int, frame: Optional[FrameType]) -> None:
+    """Unwind the run on the first SIGTERM, and leave the next to end it."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    raise _Terminated
 
 
 def _point_at_null_device(stream: TextIO) -> None:
@@ -892,6 +957,8 @@ def _point_at_null_device(stream: TextIO) -> None:
 def _append_attributes(
     path: pathlib.Path,
     blocks: list[tuple[str, str]],
+    *,
+    shown: str,
 ) -> Optional[str]:
     """Append to ``path`` each attribute block whose mapping line it lacks.
 
@@ -905,6 +972,7 @@ def _append_attributes(
     Args:
         path: The ``.gitattributes`` file to append to.
         blocks: Comment and mapping-line pairs, in the order they land.
+        shown: The file's name relative to the wiki root, for a refusal.
 
     Returns:
         The line that says the file was left untouched and names each
@@ -912,8 +980,14 @@ def _append_attributes(
 
     """
     # git reads the file as bytes, in any encoding: a byte that is not UTF-8
-    # rides through the append as it is, escaped here and restored at the write
-    data = path.read_bytes() if path.exists() else b''
+    # rides through the append as it is, escaped here and restored at the write;
+    # a file that is not regular, such as a FIFO, is refused before the read
+    data = b''
+    if path.exists():
+        try:
+            data = wiki.util.fs.read_regular(path)
+        except _NotRegularFileError:
+            raise wiki.util.fs._not_regular_error(shown) from None
     current = data.decode('utf-8', errors='surrogateescape')
     lines = current.splitlines()
     missing = [block for block in blocks if block[1] not in lines]

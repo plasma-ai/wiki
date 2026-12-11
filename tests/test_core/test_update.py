@@ -146,6 +146,7 @@ __all__ = [
     'test_update_escapes_damage_shaped_child_desc',
     'test_update_restamps_a_page_edited_since_its_stamp',
     'test_a_tool_write_landing_after_its_stamp_is_no_hand_edit',
+    'test_update_settles_a_hand_edit_in_one_run',
     'test_update_reads_a_stamp_period_in_the_policy_zone',
     'test_the_hand_edit_check_never_rewrites_the_git_index',
 ]
@@ -3825,6 +3826,75 @@ def test_a_tool_write_landing_after_its_stamp_is_no_hand_edit(
     now = '2031-01-01T00:00:00Z'
     monkeypatch.setattr(Wiki, '_utc_now', lambda self: now)
     assert Wiki(tmp_path).update(check=True) == []
+
+
+# a root index block the plan reports as malformed (keys that are not
+# column-0 key: value lines) and that a stamp, an order and a strip would turn
+# into one the next run repairs
+_MALFORMED_INDEX = (
+    '\ufeff---\nupdated: ~\nname: a/page\n? complex\n: v\ntags: []\n'
+    'updated: {a: 1,\n  b: 2}\nname: a/page\ncreated:\n...\n\n---\n'
+    'updated: 1\n---\n\n- [x](x.md) - gone\n\n***\n\nauthored\n'
+)
+
+# the hand edits one run settles: the edit, and the file it lands on
+_ONE_RUN_CASES = [
+    ('crlf-edit-within-the-grace', 'notes/edited.md'),
+    ('malformed-block', '_index.md'),
+]
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('case', 'path'),
+    argvalues=_ONE_RUN_CASES,
+    ids=[case for case, _ in _ONE_RUN_CASES],
+)
+def test_update_settles_a_hand_edit_in_one_run(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    path: str,
+) -> None:
+    """One run settles a hand edit, so the next run writes nothing.
+
+    A file saved with CRLF line ends within the grace after its stamp is
+    no tool write, since none leaves a carriage return: the run stamps it
+    as it rewrites its line ends. A block the plan reports as malformed
+    is left as written: the run neither stamps, orders nor strips it, so
+    the next run reads the same block and leaves it again.
+    """
+    # a settled tree committed under an old stamp
+    old = '2020-01-01T00:00:00Z'
+    stamped = dt.datetime(2020, 1, 1, tzinfo=dt.UTC).timestamp()
+    monkeypatch.setattr(Wiki, '_utc_now', lambda self: old)
+    _make_wiki(tmp_path, folders={'notes': ['edited']})
+    if case == 'malformed-block':
+        (tmp_path / '_index.md').write_text(_MALFORMED_INDEX, encoding='utf-8')
+    Wiki(tmp_path).update()
+    _git_repo(tmp_path)
+    _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'commit', '-q', '-m', 'base')
+
+    # a hand edit, saved with CRLF line ends within the grace
+    target = tmp_path / path
+    edited = target.read_bytes() + b'\nEdited by hand.\n'
+    if case == 'crlf-edit-within-the-grace':
+        edited = edited.replace(b'\n', b'\r\n')
+    target.write_bytes(edited)
+    os.utime(target, (stamped + 5, stamped + 5))
+
+    now = '2031-01-01T00:00:00Z'
+    monkeypatch.setattr(Wiki, '_utc_now', lambda self: now)
+    written = Wiki(tmp_path).update()
+    if case == 'malformed-block':
+        assert path not in written
+        assert target.read_bytes() == edited
+    else:
+        assert path in written
+        assert _stamp(target.read_text(encoding='utf-8')) == now
+        assert b'\r' not in target.read_bytes()
+    assert Wiki(tmp_path).update() == []
 
 
 @_needs_git

@@ -13,13 +13,16 @@ authoring path lives in core.
 
 from __future__ import annotations
 
+import os
 import pathlib
+import re
+from typing import Any
 
 import pytest
 
 from wiki.core.wiki import Wiki
 
-from ._helpers import _make_wiki, _set_exclude_patterns
+from ._helpers import _make_wiki, _require_folding, _set_exclude_patterns
 
 __all__ = [
     'test_authoring_workflow_init_update_lint_read_match',
@@ -30,6 +33,11 @@ __all__ = [
     'test_new_refuses_unauthored_inputs',
     'test_new_refuses_unreachable_targets',
     'test_new_preflights_sweep_refusals_before_writing',
+    'test_new_never_replaces_an_index_written_during_its_preflight',
+    'test_new_refuses_an_index_above_it_that_is_not_regular',
+    'test_new_takes_a_folder_index_above_the_parent_as_the_walk_does',
+    'test_new_judges_a_mis_cased_target_in_its_on_disk_casing',
+    'test_new_judges_a_target_typed_composed_in_its_on_disk_spelling',
 ]
 
 
@@ -324,6 +332,145 @@ def test_new_preflights_sweep_refusals_before_writing(
     with pytest.raises(ValueError, match='encloses the wiki at'):
         wiki.new('tools/backup', desc='A real desc.', content='Real content.')
     assert not (tmp_path / 'tools' / 'backup').exists()
+
+
+def test_new_never_replaces_an_index_written_during_its_preflight(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An index another writer puts in place after the check is kept.
+
+    A second run or an editor can write the index while the pre-flight
+    walks the parent scope; the write refuses that taken name as the
+    check does, rather than replace the index, and the sweep never runs.
+    """
+    wiki = _make_wiki(tmp_path, folders={'tools': ['report']})
+    parent = (tmp_path / 'tools' / '_index.md').read_text(encoding='utf-8')
+    index = tmp_path / 'tools' / 'backup' / '_index.md'
+    refuse_conflicted = wiki._refuse_conflicted
+
+    def written_meanwhile(baseline: Any) -> None:
+        """Write the index as the pre-flight's last check runs."""
+        if not index.parent.exists():
+            index.parent.mkdir()
+            index.write_text('another writer\n', encoding='utf-8')
+        refuse_conflicted(baseline)
+
+    monkeypatch.setattr(wiki, '_refuse_conflicted', written_meanwhile)
+    with pytest.raises(
+        ValueError, match=r'Index already exists: tools/backup/_index\.md'
+    ):
+        wiki.new('tools/backup', desc='A real desc.', content='Real content.')
+    assert index.read_text(encoding='utf-8') == 'another writer\n'
+    assert sorted(path.name for path in index.parent.iterdir()) == ['_index.md']
+    assert (tmp_path / 'tools' / '_index.md').read_text(encoding='utf-8') == parent
+
+
+@pytest.mark.parametrize(
+    argnames=('fifo', 'name'),
+    argvalues=[
+        pytest.param('_index.md', 'tools/backup', id='root'),
+        pytest.param('tools/_index.md', 'tools/backup/old', id='ancestor'),
+    ],
+)
+def test_new_refuses_an_index_above_it_that_is_not_regular(
+    tmp_path: pathlib.Path,
+    fifo: str,
+    name: str,
+) -> None:
+    """An index from the root down to the parent that is a FIFO is refused first.
+
+    A read of a FIFO waits for a writer, and a sweep that reads the index
+    refuses it, so ``new`` refuses it before the write, naming it, rather
+    than leave the new index and its parent's row written.
+    """
+    wiki = _make_wiki(tmp_path, folders={'tools': ['report']})
+    # the parent of a deeper target is indexed, with a regular index
+    parent = pathlib.PurePosixPath(name).parent.as_posix()
+    if parent != 'tools':
+        wiki.new(parent, desc='A real desc.', content='Real content.')
+    (tmp_path / fifo).unlink()
+    os.mkfifo(tmp_path / fifo)
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+
+    message = rf'^Cannot read {re.escape(fifo)} \(not a regular file\)\.$'
+    with pytest.raises(ValueError, match=message):
+        wiki.new(name, desc='A real desc.', content='Real content.')
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+    assert after == before
+
+
+def test_new_takes_a_folder_index_above_the_parent_as_the_walk_does(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An index above the parent that is a folder does not stop ``new``.
+
+    Only an index that is neither a file nor a folder stops the walk, so
+    ``new`` takes a folder there as every other command takes it.
+    """
+    _make_wiki(tmp_path, folders={'tools': [], 'tools/sub': ['report']})
+    index = tmp_path / 'tools' / '_index.md'
+    index.unlink()
+    index.mkdir()
+    Wiki(tmp_path).new('tools/sub/backup', desc='A real desc.', content='Body.')
+    assert (tmp_path / 'tools' / 'sub' / 'backup' / '_index.md').is_file()
+
+
+@pytest.mark.parametrize('name', ['notes/x', 'Notes/x'])
+def test_new_judges_a_mis_cased_target_in_its_on_disk_casing(
+    tmp_path: pathlib.Path,
+    name: str,
+) -> None:
+    """A case-insensitive filesystem's mis-cased target is judged as on disk.
+
+    ``notes`` reaches the on-disk ``Notes``, which an exclude pattern
+    takes out; the spelling typed must not slip past that pattern into a
+    pre-flight of the excluded folder, where a conflict marker would
+    refuse in its place. Both spellings are refused as excluded, before
+    any write, and a mis-cased indexed parent takes its on-disk casing.
+    """
+    # casing only diverges where the filesystem folds case
+    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
+    _make_wiki(tmp_path, folders={'Notes': ['alpha'], 'tools': []})
+    alpha = tmp_path / 'Notes' / 'alpha.md'
+    conflict = '\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n'
+    alpha.write_text(alpha.read_text(encoding='utf-8') + conflict, encoding='utf-8')
+    _set_exclude_patterns(tmp_path, ['Notes'])
+    wiki = Wiki(tmp_path)
+    with pytest.raises(ValueError, match=r"exclude\.patterns 'Notes'"):
+        wiki.new(name, desc='A real desc.', content='Real content.')
+    assert sorted(path.name for path in (tmp_path / 'Notes').iterdir()) == [
+        '_index.md',
+        'alpha.md',
+    ]
+    # a mis-cased indexed parent writes and names the index in its casing
+    created = wiki.new('TOOLS/x', desc='A real desc.', content='Real content.')
+    assert created == 'tools/x/_index.md'
+    text = (tmp_path / 'tools' / 'x' / '_index.md').read_text(encoding='utf-8')
+    assert 'name: tools/x\n' in text
+
+
+def test_new_judges_a_target_typed_composed_in_its_on_disk_spelling(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A folder stored decomposed is reached as on disk from a composed, mis-cased name.
+
+    APFS takes ``café`` typed composed and in lower case as the folder
+    ``Café`` stored with a combining accent; the sweep must keep the
+    folder's spelling, never rewrite its pages under the one typed.
+    """
+    stored = 'Cafe\u0301'
+    # the match only diverges where the filesystem folds both case and
+    # normalization
+    _require_folding(tmp_path, stored, 'caf\u00e9')
+    _make_wiki(tmp_path, folders={stored: ['alpha']})
+    alpha = tmp_path / stored / 'alpha.md'
+    before = alpha.read_text(encoding='utf-8')
+    wiki = Wiki(tmp_path)
+    wiki.new('caf\u00e9/x', desc='A real desc.', content='Real content.')
+    assert alpha.read_text(encoding='utf-8') == before
+    text = (tmp_path / stored / 'x' / '_index.md').read_text(encoding='utf-8')
+    assert 'name: Caf\u00e9/x\n' in text
 
 
 # ------ helpers
