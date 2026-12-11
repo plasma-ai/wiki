@@ -151,7 +151,7 @@ impl StagedConfig<'_> {
                         let target = plugins.join(&name);
                         refuse_copy_kinds(root, &from, &target)?;
                         if online {
-                            refuse_download_kinds(root, &name, &target)?;
+                            refuse_download_kinds(root, &name, &target, Some(&from))?;
                         }
                     }
                 }
@@ -165,7 +165,7 @@ impl StagedConfig<'_> {
                         let target = plugins.join(name);
                         refuse_template_kinds(root, child, &target)?;
                         if online {
-                            refuse_download_kinds(root, name, &target)?;
+                            refuse_download_kinds(root, name, &target, None)?;
                         }
                     }
                 }
@@ -430,15 +430,16 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
 }
 
 /// Checks what the install of the staged config of the wiki at `root`
-/// writes, as v1's `_check_vault` does, and writes nothing: `init` checks
-/// before its first write, so an install ([`update_config`]) that would
-/// stop part way is refused with the tree as it was. Each folder the install
-/// makes must be missing or a folder, each file it writes must be no folder,
-/// and each vault file it merges must read and merge. Each file of a staged
-/// plugin it copies must be a regular file it can read, and, where `offline`,
-/// the value of `OFFLINE_MODE`, leaves the run online, each file a pinned
-/// plugin's download writes must be no folder. Where no staged config stands,
-/// the bundled template the install seeds is read in its place.
+/// writes, as v1's `_check_vault` does, and writes nothing: `init` and
+/// `config` check before their first write, so an install ([`update_config`])
+/// that would stop part way is refused with the tree as it was. Each folder
+/// the install makes must be missing or a folder, each file it writes must be
+/// no folder, and each vault file it merges must read and merge. Each file of
+/// a staged plugin it copies must be a regular file it can read, and, where
+/// `offline`, the value of `OFFLINE_MODE`, leaves the run online, each file a
+/// pinned plugin's download writes must be no folder, in the vault or staged.
+/// Where no staged config stands, the bundled template the install seeds is
+/// read in its place.
 ///
 /// # Errors
 ///
@@ -795,8 +796,15 @@ fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), Co
 }
 
 /// Refuses a path of the wrong kind where the download of the plugin `name`
-/// into its vault folder `target` writes, where `name` is a pinned plugin.
-fn refuse_download_kinds(root: &Path, name: &OsStr, target: &Path) -> Result<(), ConfigError> {
+/// into its vault folder `target` writes, where `name` is a pinned plugin:
+/// a folder in the vault, or one in `staged`, the plugin's staged folder,
+/// that the copy makes in the vault, following a link as the copy does.
+fn refuse_download_kinds(
+    root: &Path,
+    name: &OsStr,
+    target: &Path,
+    staged: Option<&Path>,
+) -> Result<(), ConfigError> {
     let Some(pinned) = DOWNLOADED
         .iter()
         .find(|pinned| OsStr::new(pinned.id) == name)
@@ -805,6 +813,14 @@ fn refuse_download_kinds(root: &Path, name: &OsStr, target: &Path) -> Result<(),
     };
     for (asset, _) in pinned.assets {
         refuse_folder(root, &target.join(asset))?;
+        if let Some(staged) = staged {
+            let from = staged.join(asset);
+            if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+                return Err(ConfigError::IsFolder {
+                    path: below(root, &from),
+                });
+            }
+        }
     }
     Ok(())
 }
