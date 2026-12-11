@@ -945,11 +945,11 @@ class Wiki:
         that repository fences). Each candidate is probed as ``./<path>``,
         which git reads literally -- a bare name opening on ``:`` reads as
         pathspec magic -- and the prefix git echoes back is dropped. An
-        ignore file the probe reads that is not a regular file is refused
-        first (:meth:`_refuse_irregular_ignores`).
+        ignore file the probe reads that is a FIFO is refused first
+        (:meth:`_refuse_irregular_ignores`).
         """
-        # an ignore file the probe reads that is not regular, such as a FIFO,
-        # would hold it until a writer came
+        # an ignore file the probe reads that is a FIFO would hold it until a
+        # writer came
         self._refuse_irregular_ignores(candidates, personal=False)
         payload = b''.join(os.fsencode(f'./{entry}') + b'\0' for entry in candidates)
         cmd = [
@@ -1088,7 +1088,7 @@ class Wiki:
         what gets indexed never varies by machine. The caller gates on
         the enclosing repository (no repository, no divergence to warn
         about) and hands in the scope's walk. An ignore file the probes
-        read that is not a regular file is refused first
+        read that is a FIFO is refused first
         (:meth:`_refuse_irregular_ignores`).
         """
         # the paths this wiki writes or links: each folder's index, plus
@@ -1101,8 +1101,8 @@ class Wiki:
                 candidates.append(self._relpath(page))
         if not candidates:
             return
-        # an ignore file the probes read that is not regular, such as a FIFO,
-        # would hold them until a writer came; they read the personal one too
+        # an ignore file the probes read that is a FIFO would hold them until
+        # a writer came; they read the personal one too
         self._refuse_irregular_ignores(candidates)
         # each path is probed as ./<path>, as the fence probes, so a leading
         # ':' never reads as pathspec magic
@@ -1322,11 +1322,11 @@ class Wiki:
         nothing, so neither draws a note. The repository's own rules
         decide what is ignored, as for the fence, so the note reads the
         same on every clone. An attributes file git would read for the
-        root that is not a regular file is refused first
+        root that is a FIFO is refused first
         (:class:`wiki.util.git.GitInputs`).
         """
-        # an attributes file git reads for the root that is not regular, such
-        # as a FIFO, would hold check-attr until a writer came
+        # an attributes file git reads for the root that is a FIFO would hold
+        # check-attr until a writer came
         self._git_inputs.refuse('attributes')
         cmd = [
             '--no-optional-locks',
@@ -1598,9 +1598,9 @@ class Wiki:
         violation = self._name_violation(name)
         if violation is not None:
             raise ValueError(f'Invalid wiki name {name!r}: {violation}')
-        # an ignore file the fence's probe reads that is not regular, such as
-        # a FIFO, would hold it until a writer came: refuse it before the
-        # first write, rather than at the sweep's probe
+        # an ignore file the fence's probe reads that is a FIFO would hold it
+        # until a writer came: refuse it before the first write, rather than
+        # at the sweep's probe
         self._refuse_irregular_ignores(self._fence_candidates(), personal=False)
         # alias current timestamp
         now = self._utc_now()
@@ -1863,22 +1863,22 @@ class Wiki:
         to the folder of each probed path, the repository's
         ``info/exclude`` and, unless ``personal`` is false for a probe
         that pins it out, the user's global file; its read of one that
-        is not a regular file, such as a FIFO, waits for a writer, so the
-        probe would hang (:class:`wiki.util.git.GitInputs`).
+        is a FIFO waits for a writer, so the probe would hang
+        (:class:`wiki.util.git.GitInputs`).
         """
         parents = (candidate.rpartition('/')[0] for candidate in candidates)
         folders = [self._root / name for name in _enclosing_folders(parents)]
         self._git_inputs.refuse('ignores', folders=folders, personal=personal)
 
     def _refuse_irregular_status_inputs(self: Wiki, folder: pathlib.Path) -> None:
-        """Refuse a file ``git status`` reads for ``folder``'s scope that is not regular.
+        """Refuse a file ``git status`` reads for ``folder``'s scope that is a FIFO.
 
         git reads the ``.gitattributes`` from the repository's top level
         down to the folder of each tracked file of the scope it looks
         into, the repository's ``info/attributes``, ``info/exclude`` and
         the user's global files of both kinds, and its read of one that
-        is not a regular file, such as a FIFO, waits for a writer, so the
-        read of the edits would hang (:class:`wiki.util.git.GitInputs`).
+        is a FIFO waits for a writer, so the read of the edits would
+        hang (:class:`wiki.util.git.GitInputs`).
         The tracked files come from the index, which ``git ls-files``
         reads without a look at any attributes, so a folder the walk
         takes out -- excluded, gitignored or a dot folder -- is judged
@@ -2014,7 +2014,7 @@ class Wiki:
                 still holds it -- the sweep would run on defaults, so
                 the write and the dry run refuse alike.
             ValueError: If an attributes or ignore file that ``git``
-                reads for the scope is not a regular file, such as a FIFO
+                reads for the scope is a FIFO
                 (:meth:`_refuse_irregular_ignores`,
                 :meth:`_refuse_irregular_status_inputs`).
 
@@ -2060,8 +2060,8 @@ class Wiki:
         for nested, _ in walk:
             if (nested != self._root) and (nested / WIKI_SETTINGS).is_file():
                 raise _encloses_wiki_error(nested)
-        # a file git status reads for the scope that is not regular, such as
-        # a FIFO, would hold the read of the edits until a writer came
+        # a file git status reads for the scope that is a FIFO would hold the
+        # read of the edits until a writer came
         self._refuse_irregular_status_inputs(folder)
         # a dry run reports without mutating, so the marker guarantee
         # applies only to a writing run

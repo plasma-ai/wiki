@@ -736,7 +736,7 @@ def refuse_nested_init(path: pathlib.Path) -> None:
 
 
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
-    """Refuse a git attributes or ignore file of ``path`` that is not regular.
+    """Refuse a git attributes or ignore file of ``path`` that is a FIFO.
 
     git reads the attributes files to wire the merge driver, and the
     ignore files to see whether ``.gitattributes`` has changes; its read
@@ -744,7 +744,7 @@ def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
     refused before the command writes anything.
 
     Raises:
-        ValueError: If one of those files is not a regular file.
+        ValueError: If one of those files is a FIFO.
 
     """
     inputs = GitInputs(path)

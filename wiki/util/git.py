@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import os
 import pathlib
+import stat
 import subprocess
 import typing
 from collections.abc import Iterable
@@ -22,15 +23,16 @@ _GIT_RESTRICTING = frozenset({'GIT_CEILING_DIRECTORIES', 'GIT_OPTIONAL_LOCKS'})
 class GitInputs:
     """The files git reads the attributes and ignore rules of a path from.
 
-    git's read of a file that is not regular, such as a FIFO, waits for a
-    writer, so a git command that reads one would hang: :meth:`refuse`
-    judges a kind of these files first. git reads the ``.gitattributes``
-    and ``.gitignore`` of the repository's top level and of each folder
-    down to the folder of each path it looks at, the repository's own
-    ``info/attributes`` and ``info/exclude``, and the user's global
-    ``core.attributesFile`` and ``core.excludesFile`` (by default
-    ``attributes`` and ``ignore`` under ``$XDG_CONFIG_HOME/git``, else
-    ``~/.config/git``). Their names are resolved once a repository
+    git's read of a FIFO waits for a writer, so a git command that reads
+    one would hang: :meth:`refuse` judges a kind of these files first. git
+    reads the null device, which switches a global file off, as empty, and
+    a folder as no rules, so only a FIFO is refused. git reads the
+    ``.gitattributes`` and ``.gitignore`` of the repository's top level
+    and of each folder down to the folder of each path it looks at, the
+    repository's own ``info/attributes`` and ``info/exclude``, and the
+    user's global ``core.attributesFile`` and ``core.excludesFile`` (by
+    default ``attributes`` and ``ignore`` under ``$XDG_CONFIG_HOME/git``,
+    else ``~/.config/git``). Their names are resolved once a repository
     answers, from one ``git rev-parse``, so a run that makes the
     repository finds it, and the global files' from one ``git config``
     when a judgment first asks for them; each judgment looks at the disk
@@ -128,7 +130,7 @@ class GitInputs:
         folders: Iterable[pathlib.Path] = (),
         personal: bool = True,
     ) -> None:
-        """Refuse a file of ``kind`` git reads for ``path`` that is not regular.
+        """Refuse a file of ``kind`` git reads for ``path`` that is a FIFO.
 
         Judged in turn: the ``.gitattributes`` (or ``.gitignore``) of the
         repository's top level and of each folder down to ``path``, that
@@ -138,9 +140,9 @@ class GitInputs:
         out.
 
         Raises:
-            ValueError: If one of those files is not a regular file, such
-                as a FIFO, naming it relative to ``path``, or by the path
-                git names where git names it outside the worktree.
+            ValueError: If one of those files is a FIFO, or a link to
+                one, naming it relative to ``path``, or by the path git
+                names where git names it outside the worktree.
 
         """
         if self._depth < 0:
@@ -152,19 +154,19 @@ class GitInputs:
         # so a link in the spelling of path never misplaces the top level
         for depth in range(self._depth, -1, -1):
             name = '../' * depth + filename
-            if _is_irregular(self._start / name):
+            if _is_fifo(self._start / name):
                 raise wiki.util.fs._not_regular_error(f'{self._lead}{name}')
         for folder in folders:
             file = folder / filename
-            if _is_irregular(file):
+            if _is_fifo(file):
                 shown = str(file.relative_to(self._path))
                 raise wiki.util.fs._not_regular_error(shown)
         private, shown = self._private[kind]
-        if _is_irregular(private):
+        if _is_fifo(private):
             raise wiki.util.fs._not_regular_error(shown)
         if personal:
             file = self._personal_files.get(kind)
-            if (file is not None) and _is_irregular(file):
+            if (file is not None) and _is_fifo(file):
                 raise wiki.util.fs._not_regular_error(str(file))
 
 
@@ -275,6 +277,9 @@ def _git(
     return output
 
 
-def _is_irregular(path: pathlib.Path, /) -> bool:
-    """Return ``True`` if ``path`` exists and is not a regular file."""
-    return os.path.exists(path) and not os.path.isfile(path)
+def _is_fifo(path: pathlib.Path, /) -> bool:
+    """Return ``True`` if ``path`` is a FIFO, or a link to one."""
+    try:
+        return stat.S_ISFIFO(os.stat(path).st_mode)
+    except (OSError, ValueError):
+        return False

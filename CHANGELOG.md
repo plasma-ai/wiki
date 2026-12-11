@@ -476,10 +476,12 @@ may include breaking changes, each listed under a Breaking heading.
   alone, and the new index and its parent's row were written.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
-  that their git calls read and that is not a regular file, such as a FIFO, with
+  that their git calls read and that is a FIFO, or a link to one, with
   `Cannot read <path> (not a regular file).` and exit 2, before they write
-  anything. git reads the `.gitattributes` and `.gitignore` of the repository's
-  top folder and of each folder down to each path it looks at, the
+  anything. Another kind of file there is left to git, which reads the null
+  device, such as a `core.excludesFile` set to `/dev/null`, as empty and a
+  folder as no rules. git reads the `.gitattributes` and `.gitignore` of the
+  repository's top folder and of each folder down to each path it looks at, the
   `info/attributes` and `info/exclude` files of the repository's git folder, and
   the user's global attributes and ignore files (`core.attributesFile` and
   `core.excludesFile`, by default `git/attributes` and `git/ignore` under

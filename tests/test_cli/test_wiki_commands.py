@@ -156,6 +156,7 @@ __all__ = [
     'test_setup_and_lint_refuse_a_git_file_that_is_a_fifo',
     'test_init_of_a_new_folder_refuses_a_git_file_that_is_a_fifo',
     'test_update_and_new_refuse_a_git_file_that_is_a_fifo',
+    'test_commands_pass_a_git_file_that_is_the_null_device_or_a_folder',
     'test_lint_notes_pages_unmapped_to_the_merge_driver',
     'test_merge_driver_merges_authored_frontmatter',
     'test_merge_driver_moves_regenerated_keys_with_their_bodies',
@@ -4779,6 +4780,62 @@ def test_update_and_new_refuse_a_git_file_that_is_a_fifo(
     error = f'Error: Cannot read {shown.format(home=home)} (not a regular file).'
     assert result.stderr.splitlines()[-1] == error
     assert _tree(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames='args',
+    argvalues=[
+        pytest.param(('init',), id='init'),
+        pytest.param(('config',), id='config'),
+        pytest.param(('update',), id='update'),
+        pytest.param(
+            ('new', 'notes', '--desc', 'New.', '--content', 'Body.'), id='new'
+        ),
+        pytest.param(('lint',), id='lint'),
+        pytest.param(('map',), id='map'),
+    ],
+)
+@pytest.mark.parametrize(
+    argnames='setup',
+    argvalues=['excludes-file', 'attributes-file', 'info-exclude', 'ignore-folder'],
+)
+def test_commands_pass_a_git_file_that_is_the_null_device_or_a_folder(
+    tmp_path: pathlib.Path,
+    args: tuple[str, ...],
+    setup: str,
+) -> None:
+    """A git file that is the null device or a folder is left to git, which reads it as empty.
+
+    A global ``core.excludesFile`` or ``core.attributesFile`` set to the
+    null device switches that file off, as an ``info/exclude`` linked to
+    it does, and git reads a folder in a ``.gitignore``'s place as no
+    rules; only a FIFO, whose read waits for a writer, is refused, so
+    each command runs.
+    """
+    _git_repo(tmp_path)
+    home = tmp_path / 'home'
+    home.mkdir()
+    root = tmp_path / 'wiki'
+    if args[0] == 'init':
+        root.mkdir()
+    else:
+        init = _wiki(tmp_path, 'init', '--path', str(root), home=home)
+        assert init.returncode == 0, init.stderr
+    if setup == 'excludes-file':
+        _write(home / '.gitconfig', f'[core]\n\texcludesFile = {os.devnull}\n')
+    elif setup == 'attributes-file':
+        _write(home / '.gitconfig', f'[core]\n\tattributesFile = {os.devnull}\n')
+    elif setup == 'info-exclude':
+        exclude = tmp_path / '.git' / 'info' / 'exclude'
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.unlink(missing_ok=True)
+        exclude.symlink_to(os.devnull)
+    else:
+        (root / '.gitignore').mkdir()
+
+    result = _wiki(root, *args, home=home)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @_needs_git
