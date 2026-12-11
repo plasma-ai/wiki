@@ -74,13 +74,12 @@ pub(crate) fn run(
     // An attributes file the wiring would read and wait on is refused before
     // anything is written.
     merge_driver::refuse_irregular_attributes(&config.git, &resolved.root, &[], context)?;
-    let Run { result, notices } = obsidian::update_config(
-        &config.git,
-        &resolved.root,
-        init::offline_mode(config),
-        &config.env,
-        context,
-    );
+    // What the install of the staged config writes is checked first, so a
+    // vault it would refuse is left as it was.
+    let offline = init::offline_mode(config);
+    obsidian::check_vault(&resolved.root, offline)?;
+    let Run { result, notices } =
+        obsidian::update_config(&config.git, &resolved.root, offline, &config.env, context);
     for notice in &notices {
         output.event(notice)?;
     }
