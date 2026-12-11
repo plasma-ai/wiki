@@ -71,11 +71,12 @@ pub(crate) fn run(
         Inside::Resolve,
         context,
     )?;
-    // An attributes file the wiring would read and wait on, or an ignore file
-    // its read of an attributes file's changes would, is refused before
-    // anything is written.
+    // An attributes file the wiring would read and wait on, or cannot read,
+    // or an ignore file its read of an attributes file's changes would, is
+    // refused before anything is written.
     merge_driver::refuse_irregular_attributes(&config.git, &resolved.root, context)?;
     merge_driver::refuse_irregular_ignores(&config.git, &resolved.root, context)?;
+    let wiring = merge_driver::read_wiring(&config.git, &resolved.root, context)?;
     // What the install of the staged config writes is checked first, so a
     // vault it would refuse is left as it was.
     let offline = init::offline_mode(config);
@@ -94,7 +95,7 @@ pub(crate) fn run(
             output.warning(warning)?;
         }
     }
-    let skipped = merge_driver::configure(&config.git, &resolved.root, context)?;
+    let skipped = merge_driver::write_wiring(&config.git, wiring.as_ref(), context)?;
     for line in &skipped {
         output.warning(line)?;
     }

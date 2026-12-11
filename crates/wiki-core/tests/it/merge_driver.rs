@@ -129,10 +129,32 @@ fn a_wiki_outside_a_repository_is_left_as_it_is() -> TestResult {
     Ok(())
 }
 
+/// Checks that the write of the wiring appends to what an attributes file
+/// holds when it writes: `init` and `config` read the wiring before their
+/// first write and write it after their other work, so a line committed in
+/// between, which leaves the file clean, is kept.
+#[test]
+fn the_write_appends_to_the_file_as_it_stands_then() -> TestResult {
+    let (_guard, top, git) = repository()?;
+    write(top.join(".gitattributes"), "*.png binary\n")?;
+    commit(&git, &top)?;
+    let wiring = merge_driver::read_wiring(&git, &top, support::running())?;
+
+    write(top.join(".gitattributes"), "*.png binary\n*.pdf binary\n")?;
+    commit(&git, &top)?;
+    let skipped = merge_driver::write_wiring(&git, wiring.as_ref(), support::running())?;
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(
+        read_text(top.join(".gitattributes"))?,
+        format!("*.png binary\n*.pdf binary\n\n{INDEX_BLOCK}\n{PAGE_BLOCK}")
+    );
+    Ok(())
+}
+
 /// Checks that a driver git cannot register, its config locked by another
 /// writer, is refused with git's status and words, and that an attributes
 /// file that is no regular file, a folder here, or that cannot be read is
-/// refused, naming it.
+/// refused, naming it, the first from the wiki's root.
 #[test]
 fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     let (_guard, top, git) = repository()?;
@@ -151,10 +173,7 @@ fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     let shown = top.join(".gitattributes");
     assert_eq!(
         refused.map_err(|error| error.to_string()),
-        Err(format!(
-            "Cannot read {} (not a regular file).",
-            shown.display()
-        ))
+        Err("Cannot read .gitattributes (not a regular file).".to_owned())
     );
     fs::remove_dir(&shown)?;
     write(&shown, "*.png binary\n")?;

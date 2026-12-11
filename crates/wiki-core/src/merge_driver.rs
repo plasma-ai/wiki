@@ -120,7 +120,7 @@ impl From<WriteAtomicError> for MergeDriverError {
 
 /// What the wiring of the merge driver reads before it writes: the
 /// repository that holds the wiki, and each attributes file the wiring
-/// maps, with the bytes it holds and the blocks mapped there.
+/// maps, with its name from the wiki's root and the blocks mapped there.
 #[derive(Debug)]
 pub struct Wiring {
     /// The top folder of the repository.
@@ -129,13 +129,13 @@ pub struct Wiring {
     files: Vec<Mapped>,
 }
 
-/// An attributes file the wiring maps, as it was read.
+/// An attributes file the wiring maps.
 #[derive(Debug)]
 struct Mapped {
     /// The file.
     path: PathBuf,
-    /// The bytes it holds, empty where it is missing.
-    data: Vec<u8>,
+    /// The file as a refusal names it, from the wiki's root.
+    shown: String,
     /// The blocks mapped in it.
     blocks: &'static [[&'static str; 2]],
 }
@@ -167,11 +167,12 @@ pub fn configure(
 }
 
 /// Reads what [`configure`] reads for the wiki at `path`, and writes
-/// nothing: `init` reads the wiring before its first write, so an
-/// attributes file it cannot read leaves the tree as it was. `path` may not
-/// exist yet: git answers from the nearest folder that does, and a root
-/// below that folder is never the repository's top. Returns `None` outside
-/// a repository.
+/// nothing: `init` and `config` read the wiring before their first write,
+/// so an attributes file they cannot read leaves the tree as it was, and
+/// [`write_wiring`] reads each file again, so an edit made in between is
+/// kept. `path` may not exist yet: git answers from the nearest folder that
+/// does, and a root below that folder is never the repository's top.
+/// Returns `None` outside a repository.
 ///
 /// # Errors
 ///
@@ -201,27 +202,38 @@ pub fn read_wiring(
             files: Vec::new(),
         }));
     };
-    let mapped: Vec<(PathBuf, &'static [[&'static str; 2]])> = if prefix.is_empty() && start == path
-    {
-        vec![(repo.join(ATTRIBUTES), &[INDEX_ATTRIBUTES, PAGE_ATTRIBUTES])]
+    let files = if prefix.is_empty() && start == path {
+        vec![Mapped {
+            path: repo.join(ATTRIBUTES),
+            shown: ATTRIBUTES.to_owned(),
+            blocks: &[INDEX_ATTRIBUTES, PAGE_ATTRIBUTES],
+        }]
     } else {
+        // Each file is named from the wiki's root, as git's prefix places it.
+        let depth = prefix
+            .split(|&byte| byte == b'/')
+            .filter(|part| !part.is_empty())
+            .count()
+            + path
+                .strip_prefix(start)
+                .map_or(0, |below| below.components().count());
         vec![
-            (repo.join(ATTRIBUTES), &[INDEX_ATTRIBUTES]),
-            (path.join(ATTRIBUTES), &[PAGE_ATTRIBUTES]),
+            Mapped {
+                path: repo.join(ATTRIBUTES),
+                shown: format!("{}{ATTRIBUTES}", "../".repeat(depth)),
+                blocks: &[INDEX_ATTRIBUTES],
+            },
+            Mapped {
+                path: path.join(ATTRIBUTES),
+                shown: ATTRIBUTES.to_owned(),
+                blocks: &[PAGE_ATTRIBUTES],
+            },
         ]
     };
-    let mut files = Vec::with_capacity(mapped.len());
-    for (file, blocks) in mapped {
-        let data = if fs::metadata(&file).is_ok() {
-            read_regular(&file)?
-        } else {
-            Vec::new()
-        };
-        files.push(Mapped {
-            path: file,
-            data,
-            blocks,
-        });
+    // Each file is read here for its refusal alone: the write reads it again,
+    // so an edit made while the command ran is appended to, never lost.
+    for file in &files {
+        read_attributes(&file.path, &file.shown)?;
     }
     Ok(Some(Wiring { repo, files }))
 }
@@ -245,7 +257,7 @@ pub fn write_wiring(
     set(git, &wiring.repo, "merge.wiki.driver", DRIVER, context)?;
     let mut skipped = Vec::new();
     for file in &wiring.files {
-        skipped.extend(append(git, &file.path, &file.data, file.blocks, context)?);
+        skipped.extend(append(git, &file.path, &file.shown, file.blocks, context)?);
     }
     Ok(skipped)
 }
@@ -335,10 +347,10 @@ fn set(
     }
 }
 
-/// Appends to the attributes file `path`, which holds `data`, each block of
-/// `blocks` whose mapping line it lacks, as v1's `_append_attributes` does,
-/// and returns the line that says the file was left as it stands, where it
-/// has uncommitted changes.
+/// Appends to the attributes file `path`, named `shown` from the wiki's
+/// root, each block of `blocks` whose mapping line it lacks, as v1's
+/// `_append_attributes` does, and returns the line that says the file was
+/// left as it stands, where it has uncommitted changes.
 ///
 /// The bytes that stand are never rewritten, whatever their encoding: each
 /// block follows the last line, set off by a blank line, in the file's own
@@ -348,13 +360,14 @@ fn set(
 fn append(
     git: &Git,
     path: &Path,
-    data: &[u8],
+    shown: &str,
     blocks: &[[&str; 2]],
     context: Context<'_>,
 ) -> Result<Option<String>, MergeDriverError> {
+    let data = read_attributes(path, shown)?;
     // A byte that is not UTF-8 reads as a character no line break holds, as
     // Python's `surrogateescape` reads it, so the lines are Python's.
-    let current = String::from_utf8_lossy(data);
+    let current = String::from_utf8_lossy(&data);
     let lines: Vec<&str> = text::splitlines(&current).collect();
     let missing: Vec<&[&str; 2]> = blocks
         .iter()
@@ -395,7 +408,7 @@ fn append(
     } else {
         "\n"
     };
-    let mut text = data.to_vec();
+    let mut text = data;
     for block in missing {
         // A block follows a blank line, and a last line that has no break
         // takes one first.
@@ -412,6 +425,20 @@ fn append(
     Ok(None)
 }
 
+/// Returns the bytes of the attributes file `path`, named `shown` from the
+/// wiki's root, empty where it is missing, as v1's `_read_attributes` does.
+///
+/// # Errors
+///
+/// Returns the failure of [`read_regular`].
+fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
+    if fs::metadata(path).is_ok() {
+        read_regular(path, shown)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 /// Reads the attributes file `path`, as v1 reads one through its
 /// `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
 /// FIFO waits for a writer, and the file is judged on the open handle.
@@ -419,10 +446,10 @@ fn append(
 ///
 /// # Errors
 ///
-/// Returns [`MergeDriverError::NotFile`], which names the file whole, for a
-/// file that is not regular, and [`MergeDriverError::Read`] where it cannot
-/// be opened or read.
-fn read_regular(path: &Path) -> Result<Vec<u8>, MergeDriverError> {
+/// Returns [`MergeDriverError::NotFile`], which names the file `shown`, for
+/// a file that is not regular, and [`MergeDriverError::Read`] where it
+/// cannot be opened or read.
+fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
     let failed = |error| MergeDriverError::Read {
         path: path.to_path_buf(),
         error,
@@ -434,7 +461,7 @@ fn read_regular(path: &Path) -> Result<Vec<u8>, MergeDriverError> {
         .map_err(failed)?;
     if !file.metadata().map_err(failed)?.file_type().is_file() {
         return Err(MergeDriverError::NotFile {
-            shown: path::py_display(path),
+            shown: shown.to_owned(),
         });
     }
     let mut bytes = Vec::new();
