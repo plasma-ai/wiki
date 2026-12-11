@@ -180,7 +180,7 @@ fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> Test
 #[test_case(
     ".obsidian/app.json",
     None,
-    "Not a regular file: [ROOT]/.obsidian/app.json" ;
+    "Cannot read .obsidian/app.json (not a regular file)." ;
     "a vault file a folder"
 )]
 #[test_case(
@@ -354,7 +354,7 @@ fn a_file_that_is_no_regular_file_is_refused(fifo: &str) -> TestResult {
     let Run { result, .. } = install(&root, None, OsString::new())?;
     assert_eq!(
         result.map_err(|error| error.to_string()),
-        Err(format!("Not a regular file: {}", root.join(fifo).display()))
+        Err(format!("Cannot read {fifo} (not a regular file)."))
     );
     if fifo.starts_with(".wiki/obsidian/plugins/") {
         assert!(!root.join(".obsidian/plugins/notes/data.json").exists());

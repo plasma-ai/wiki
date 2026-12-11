@@ -340,6 +340,61 @@ fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
     Ok(())
 }
 
+/// Checks that `init` and `config` pass a git file that is the null device
+/// or a folder: a global ignore or attributes file set to the null device,
+/// which switches it off, the repository's `info/exclude` linked to it, and
+/// a folder at the wiki's `.gitignore`. git reads the null device as empty
+/// and a folder as no rules; only a FIFO, whose read waits for a writer, is
+/// refused.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn setup_passes_a_git_file_that_is_the_null_device_or_a_folder() -> TestResult {
+    for command in ["init", "config"] {
+        for setup in ["excludes", "attributes", "info-exclude", "folder"] {
+            let sandbox = Sandbox::new()?;
+            sandbox.git(&sandbox.work(), &["init", "-q"])?;
+            let wiki = sandbox.work().join("wiki");
+            fs::create_dir(&wiki)?;
+            if command == "config" {
+                fs::create_dir(wiki.join(".wiki"))?;
+                fs::write(wiki.join(".wiki/settings.json"), "{}\n")?;
+                fs::write(
+                    wiki.join("_index.md"),
+                    "---\nname: wiki\n---\n\n# wiki\n\n***\n",
+                )?;
+            }
+            match setup {
+                "excludes" | "attributes" => {
+                    let key = if setup == "excludes" {
+                        "excludesFile"
+                    } else {
+                        "attributesFile"
+                    };
+                    let config = format!("[core]\n\t{key} = /dev/null\n");
+                    fs::write(sandbox.home().join(".gitconfig"), config)?;
+                }
+                "info-exclude" => {
+                    let exclude = sandbox.work().join(".git/info/exclude");
+                    fs::create_dir_all(sandbox.work().join(".git/info"))?;
+                    if fs::symlink_metadata(&exclude).is_ok() {
+                        fs::remove_file(&exclude)?;
+                    }
+                    unix::fs::symlink("/dev/null", &exclude)?;
+                }
+                _ => fs::create_dir(wiki.join(".gitignore"))?,
+            }
+            let mut run = sandbox.command(&[command, "--path", "wiki"]);
+            run.env("OFFLINE_MODE", "true");
+            let output = sandbox.observe(run)?;
+            assert!(output.status.success(), "{command} {setup}: {output}");
+        }
+    }
+    Ok(())
+}
+
 /// Checks that `init` refuses whatever it would refuse before its first
 /// write, in v1's words and with exit 2: every check of the run comes
 /// first, the walk of the tree and the plan of its sweep, with the root

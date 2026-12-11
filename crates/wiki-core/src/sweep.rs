@@ -90,8 +90,8 @@ pub enum SweepError {
     /// [`Git::run`]), or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
-    /// An ignore file the untrackable check reads is not a regular file,
-    /// such as a FIFO, whose read would wait for a writer.
+    /// An ignore file the untrackable check reads is a FIFO, whose read
+    /// would wait for a writer.
     #[error(transparent)]
     Input(IrregularInput),
     /// git numbers the line of a pattern otherwise than in decimal, as

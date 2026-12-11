@@ -87,7 +87,7 @@ pub enum MergeDriverError {
     Interrupted(#[from] Interrupted),
 }
 
-/// A file git reads that is not regular is refused in this error's words.
+/// A file git reads that is a FIFO is refused in this error's words.
 impl From<IrregularInput> for MergeDriverError {
     fn from(irregular: IrregularInput) -> Self {
         Self::NotFile {
@@ -250,8 +250,8 @@ pub fn write_wiring(
     Ok(skipped)
 }
 
-/// Refuses an attributes file git reads for the wiki at `path` that is not a
-/// regular file, as v1's `GitInputs.refuse` judges them: git reads the
+/// Refuses an attributes file git reads for the wiki at `path` that is a
+/// FIFO, as v1's `GitInputs.refuse` judges them: git reads the
 /// attributes file of the repository's top folder and of each folder down
 /// to `path` for a file there, the repository's `info/attributes` and the
 /// user's global file, and its read of a FIFO waits for a writer, so `git
@@ -274,8 +274,8 @@ pub fn refuse_irregular_attributes(
     refuse_irregular(git, path, Input::Attributes, context)
 }
 
-/// Refuses an ignore file git reads for the wiki at `path` that is not a
-/// regular file, as [`refuse_irregular_attributes`] refuses an attributes
+/// Refuses an ignore file git reads for the wiki at `path` that is a FIFO,
+/// as [`refuse_irregular_attributes`] refuses an attributes
 /// file: [`configure`]'s read of whether an attributes file has changes
 /// reads the ignore files of the repository's top folder and of each folder
 /// down to the file's, the repository's `info/exclude` and the user's
@@ -293,7 +293,7 @@ pub fn refuse_irregular_ignores(
 }
 
 /// Refuses a file of the kind `kind` git reads for the wiki at `path` that is
-/// not a regular file.
+/// a FIFO.
 fn refuse_irregular(
     git: &Git,
     path: &Path,

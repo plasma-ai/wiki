@@ -174,10 +174,11 @@ impl StagedConfig<'_> {
         Ok(())
     }
 
-    /// Returns the bytes of the top-level file `name`.
-    fn read(&self, name: &OsStr) -> Result<Vec<u8>, ConfigError> {
+    /// Returns the bytes of the top-level file `name` of the staged config
+    /// of the wiki at `root`.
+    fn read(&self, root: &Path, name: &OsStr) -> Result<Vec<u8>, ConfigError> {
         match self {
-            Self::Folder(folder) => read_regular(&folder.join(name)),
+            Self::Folder(folder) => read_regular(root, &folder.join(name)),
             Self::Template => Ok(asset::OBSIDIAN
                 .get_file(Path::new(name))
                 .expect("a listed file of the template should be there")
@@ -217,11 +218,12 @@ pub enum ConfigError {
         /// The error of the call.
         error: io::Error,
     },
-    /// A file of a staged plugin is not a regular file, such as a FIFO,
-    /// whose read would wait for a writer, in v1's words.
-    #[error("Not a regular file: {}", path::py_display(.path))]
+    /// A file the install reads, of the staged config or the vault, is not
+    /// a regular file, such as a FIFO, whose read would wait for a writer,
+    /// in v1's words.
+    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
     NotFile {
-        /// The file.
+        /// The file, below the root.
         path: PathBuf,
     },
     /// A file of a staged plugin the install copies is not a regular file,
@@ -504,7 +506,7 @@ fn updated(
                 continue;
             }
             let target = vault.join("plugins").join(&name);
-            copy_tree(&source, &target, context)?;
+            copy_tree(root, &source, &target, context)?;
             let pinned = DOWNLOADED
                 .iter()
                 .find(|pinned| OsStr::new(pinned.id) == name.as_os_str());
@@ -563,7 +565,7 @@ fn vault_texts(
     let mut texts = Vec::new();
     for name in staged.json_names()? {
         let shown = name.to_string_lossy().into_owned();
-        let bytes = staged.read(&name)?;
+        let bytes = staged.read(root, &name)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: format!("{STAGED}/{shown}"),
             reason: invalid_utf8(error.start()),
@@ -574,14 +576,14 @@ fn vault_texts(
             continue;
         }
         let source = json::loads(&text).map_err(ConfigError::StagedJson)?;
-        let existing = read_vault_json(&target, &texts)?;
+        let existing = read_vault_json(root, &target, &texts)?;
         let merged = merge_settings(&existing, &source, &shown)?;
         plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
     let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(&target, &texts)?
+        read_vault_json(root, &target, &texts)?
     } else {
         Value::List(Vec::new())
     };
@@ -592,7 +594,7 @@ fn vault_texts(
     // user chose stands.
     let target = vault.join("app.json");
     let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(&target, &texts)?
+        read_vault_json(root, &target, &texts)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -752,26 +754,32 @@ fn write_template(dir: &Dir<'_>, path: &Path, context: Context<'_>) -> Result<()
     Ok(())
 }
 
-/// Copies the folder `source` into `target`, as v1's `copy_folder` does:
-/// `target` and each folder below it are made where missing, and each file
-/// is written by [`filesystem::write_atomic`], so a new file or folder
-/// takes the mode an ordinary create gives it and a file that stands keeps
-/// its own. A dot-named entry is passed over ([`sorted_names`]), and a file
-/// that is not regular is refused before it is read ([`read_regular`]).
+/// Copies the folder `source` into `target`, both below `root`, as v1's
+/// `copy_folder` does: `target` and each folder below it are made where
+/// missing, and each file is written by [`filesystem::write_atomic`], so a
+/// new file or folder takes the mode an ordinary create gives it and a file
+/// that stands keeps its own. A dot-named entry is passed over
+/// ([`sorted_names`]), and a file that is not regular is refused before it is
+/// read ([`read_regular`]).
 ///
 /// # Errors
 ///
 /// Returns the failure of the first step that fails, and
 /// [`ConfigError::Interrupted`] where `context` asks the run to stop.
-fn copy_tree(source: &Path, target: &Path, context: Context<'_>) -> Result<(), ConfigError> {
+fn copy_tree(
+    root: &Path,
+    source: &Path,
+    target: &Path,
+    context: Context<'_>,
+) -> Result<(), ConfigError> {
     filesystem::make_folders(target)?;
     for name in sorted_names(source)? {
         let from = source.join(&name);
         let to = target.join(&name);
         if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-            copy_tree(&from, &to, context)?;
+            copy_tree(root, &from, &to, context)?;
         } else {
-            filesystem::write_atomic(&to, &read_regular(&from)?, context)?;
+            filesystem::write_atomic(&to, &read_regular(root, &from)?, context)?;
         }
     }
     Ok(())
@@ -905,17 +913,18 @@ fn below(root: &Path, path: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// Reads the file `path` of the staged config or the vault, as v1 reads
-/// one through its `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
-/// FIFO waits for a writer, and the file is judged on the open handle, which
-/// no later swap of its name changes. `O_NONBLOCK` changes no read of a
-/// regular file, so the flag stays.
+/// Reads the file `path` of the staged config or the vault of the wiki at
+/// `root`, as v1 reads one through its `open_regular`: the open does not wait
+/// (`O_NONBLOCK`), as an open of a FIFO waits for a writer, and the file is
+/// judged on the open handle, which no later swap of its name changes.
+/// `O_NONBLOCK` changes no read of a regular file, so the flag stays.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::NotFile`] for a file that is not regular, and
-/// [`ConfigError::Io`] where the file cannot be opened or read.
-fn read_regular(path: &Path) -> Result<Vec<u8>, ConfigError> {
+/// Returns [`ConfigError::NotFile`] for a file that is not regular, which
+/// names it below `root`, and [`ConfigError::Io`] where the file cannot be
+/// opened or read.
+fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -924,7 +933,7 @@ fn read_regular(path: &Path) -> Result<Vec<u8>, ConfigError> {
     let metadata = file.metadata().map_err(naming(path))?;
     if !metadata.file_type().is_file() {
         return Err(ConfigError::NotFile {
-            path: path.to_path_buf(),
+            path: below(root, path),
         });
     }
     let mut bytes = Vec::new();
@@ -951,9 +960,9 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
     Ok(names)
 }
 
-/// Reads the vault's JSON file `path`, as v1's `_read_vault_json` does: the
-/// text an earlier step of the install planned for it in `texts`, where
-/// there is one, or else the file's.
+/// Reads the JSON file `path` of the vault of the wiki at `root`, as v1's
+/// `_read_vault_json` does: the text an earlier step of the install planned
+/// for it in `texts`, where there is one, or else the file's.
 ///
 /// # Errors
 ///
@@ -961,14 +970,18 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 /// [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
-fn read_vault_json(path: &Path, texts: &[(PathBuf, Vec<u8>)]) -> Result<Value, ConfigError> {
+fn read_vault_json(
+    root: &Path,
+    path: &Path,
+    texts: &[(PathBuf, Vec<u8>)],
+) -> Result<Value, ConfigError> {
     let name = format!(
         "{VAULT}/{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
     let bytes = match texts.iter().find(|(planned, _)| planned == path) {
         Some((_, bytes)) => bytes.clone(),
-        None => read_regular(path)?,
+        None => read_regular(root, path)?,
     };
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),

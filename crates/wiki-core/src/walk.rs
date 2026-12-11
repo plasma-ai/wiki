@@ -202,8 +202,8 @@ pub enum WalkError {
         /// The file, relative to the wiki's root.
         file: PathBuf,
     },
-    /// An ignore file the fence's probe reads is not a regular file, such
-    /// as a FIFO, whose read would wait for a writer.
+    /// An ignore file the fence's probe reads is a FIFO, whose read would
+    /// wait for a writer.
     #[error(transparent)]
     Input(IrregularInput),
     /// The run was asked to stop.

@@ -17,7 +17,7 @@
 //! refused at once. The sweep's own refusals are then made against the
 //! parent's scope as it is walked: the legacy layout, a settings file git
 //! still holds, a wiki of its own below the parent, an attributes file git
-//! reads for the parent's scope that is not a regular file, a name that is
+//! reads for the parent's scope that is a FIFO, a name that is
 //! not UTF-8 (D4) or an index that is no file of its own anywhere in the
 //! wiki, and a file that holds a conflict marker, found by a plan that is
 //! thrown away with its notices.
@@ -139,8 +139,8 @@ pub enum NewError {
     /// The fence's probe of the target cannot be run.
     #[error(transparent)]
     Fence(RunChildError),
-    /// An ignore file the fence's probe of the target reads is not a
-    /// regular file, such as a FIFO, whose read would wait for a writer.
+    /// An ignore file the fence's probe of the target reads is a FIFO,
+    /// whose read would wait for a writer.
     #[error(transparent)]
     Input(IrregularInput),
     /// A file stands at the target.
@@ -199,8 +199,8 @@ pub enum NewError {
     /// The walk of the parent's scope fails.
     #[error(transparent)]
     Walk(WalkError),
-    /// A file `git status` reads for the parent's scope is not a regular
-    /// file, or git cannot be run to find them.
+    /// A file `git status` reads for the parent's scope is a FIFO, or git
+    /// cannot be run to find them.
     #[error(transparent)]
     Attributes(MergeDriverError),
     /// The plan of the parent's scope fails.
@@ -234,7 +234,7 @@ impl From<MergeDriverError> for NewError {
     }
 }
 
-/// An ignore file that is not regular becomes this error's own variant, and
+/// An ignore file that is a FIFO becomes this error's own variant, and
 /// a failure of git converts as it does alone.
 impl From<InputError> for NewError {
     fn from(error: InputError) -> Self {
@@ -646,7 +646,7 @@ fn prepared(
 /// written, as v1's `new` does, and pushes each notice onto `notices` as it
 /// is emitted: the legacy layout, a settings file git still holds, a wiki of
 /// its own that the walk of the scope reaches, an attributes file git reads
-/// for the scope that is not a regular file, a name that is not UTF-8 (D4)
+/// for the scope that is a FIFO, a name that is not UTF-8 (D4)
 /// or an index that is no file of its own anywhere in the wiki where the
 /// scope is a folder below the root, and a file that holds a conflict
 /// marker, as a plan under the stamp `now` finds it. The plan is thrown away, its notices with it. Returns what git

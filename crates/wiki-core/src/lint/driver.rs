@@ -586,7 +586,7 @@ fn walk(
 /// repository ignores merges nothing, so neither draws a note: whether it
 /// is ignored is the probe that draws the fence, so its notice, where git
 /// cannot draw it, is pushed onto `notices` here. An attributes file git
-/// would read for the root that is not a regular file is refused first
+/// would read for the root that is a FIFO is refused first
 /// ([`merge_driver::refuse_irregular_attributes`]).
 ///
 /// # Errors

@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::FileTypeExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -233,9 +234,8 @@ impl Input {
     }
 }
 
-/// A file git reads for a run that is not a regular file, such as a FIFO,
-/// whose read would wait for a writer, in the words the settings file is
-/// refused in.
+/// A file git reads for a run that is a FIFO, whose read would wait for a
+/// writer, in the words the settings file is refused in.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("Cannot read {shown} (not a regular file).")]
 pub struct IrregularInput {
@@ -247,7 +247,7 @@ pub struct IrregularInput {
 /// The failure of a git call that first judges the files git reads for it.
 #[derive(Debug, thiserror::Error)]
 pub enum InputError {
-    /// A file git would read is not a regular file.
+    /// A file git would read is a FIFO.
     #[error(transparent)]
     NotFile(#[from] IrregularInput),
     /// git cannot be started for a reason other than a missing file (see
@@ -259,21 +259,21 @@ pub enum InputError {
 /// The files git reads the attributes and ignore rules of a path from, as
 /// v1's `GitInputs` resolves them.
 ///
-/// git's read of a file that is not regular, such as a FIFO, waits for a
-/// writer, so a git command that reads one would hang: [`GitInputs::refuse`]
-/// judges a kind of these files first. git reads the `.gitattributes` and
-/// `.gitignore` of the repository's top folder and of each folder down to
-/// the folder of each path it looks at, the repository's own
-/// `info/attributes` and `info/exclude`, and the user's global
-/// `core.attributesFile` and `core.excludesFile` (by default `attributes`
-/// and `ignore` under `$XDG_CONFIG_HOME/git`, else `~/.config/git`). Their
-/// names are resolved from one `git rev-parse`, and the global files' from
-/// one `git config` where a caller asks for them
-/// ([`GitInputs::resolve_personal`]); each judgment looks at the disk
-/// afresh. The path may not exist yet,
-/// as at `init`: the nearest folder that does answers for it. Outside a
-/// repository there is nothing to judge, and a file that cannot be looked
-/// at is left to git.
+/// git's read of a FIFO waits for a writer, so a git command that reads one
+/// would hang: [`GitInputs::refuse`] judges a kind of these files first. git
+/// reads the null device, which switches a global file off, as empty, and a
+/// folder as no rules, so only a FIFO is refused. git reads the
+/// `.gitattributes` and `.gitignore` of the repository's top folder and of
+/// each folder down to the folder of each path it looks at, the repository's
+/// own `info/attributes` and `info/exclude`, and the user's global
+/// `core.attributesFile` and `core.excludesFile` (by default `attributes` and
+/// `ignore` under `$XDG_CONFIG_HOME/git`, else `~/.config/git`). Their names
+/// are resolved from one `git rev-parse`, and the global files' from one
+/// `git config` where a caller asks for them
+/// ([`GitInputs::resolve_personal`]); each judgment looks at the disk afresh.
+/// The path may not exist yet, as at `init`: the nearest folder that does
+/// answers for it. Outside a repository there is nothing to judge, and a file
+/// that cannot be looked at is left to git.
 #[derive(Debug)]
 pub struct GitInputs {
     /// The path the files are read for.
@@ -418,7 +418,7 @@ impl GitInputs {
     }
 
     /// Refuses a file of the kind `kind` that git reads for the path and that
-    /// is not a regular file, as v1's `GitInputs.refuse` does.
+    /// is a FIFO, or a link to one, as v1's `GitInputs.refuse` does.
     ///
     /// Judged in turn: the `.gitattributes` (or `.gitignore`) of the
     /// repository's top folder and of each folder down to the path, that of
@@ -450,7 +450,7 @@ impl GitInputs {
         // link in the spelling of the path never misplaces the top folder.
         for up in (0..=depth).rev() {
             let name = format!("{}{filename}", "../".repeat(up));
-            if irregular(&self.start.join(&name)) {
+            if is_fifo(&self.start.join(&name)) {
                 return Err(IrregularInput {
                     shown: format!("{}{name}", self.lead),
                 });
@@ -458,14 +458,14 @@ impl GitInputs {
         }
         for folder in folders {
             let file = Path::new(OsStr::from_bytes(folder.as_ref())).join(filename);
-            if irregular(&self.path.join(&file)) {
+            if is_fifo(&self.path.join(&file)) {
                 return Err(IrregularInput {
                     shown: path::py_display(&file),
                 });
             }
         }
         let (private, shown) = &self.private[kind.slot()];
-        if irregular(private) {
+        if is_fifo(private) {
             return Err(IrregularInput {
                 shown: shown.clone(),
             });
@@ -476,7 +476,7 @@ impl GitInputs {
             .and_then(|files| files[kind.slot()].as_ref());
         if personal
             && let Some(file) = global
-            && irregular(file)
+            && is_fifo(file)
         {
             return Err(IrregularInput {
                 shown: path::py_display(file),
@@ -509,9 +509,9 @@ pub(crate) fn enclosing_folders<'a>(names: impl IntoIterator<Item = &'a [u8]>) -
     folders.into_iter().collect()
 }
 
-/// Returns whether `path` exists and is not a regular file.
-fn irregular(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|metadata| !metadata.is_file())
+/// Returns whether `path` is a FIFO, or a link to one.
+fn is_fifo(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_fifo())
 }
 
 /// What a probe of the repository's ignore rules found.
@@ -592,8 +592,8 @@ pub struct FolderFence {
 /// that opens with `:` would read as pathspec magic; the `./` git writes
 /// back is dropped. git exits 0 where some candidate matched and 1 where
 /// none did; any other status, such as 128 outside a repository, means no
-/// fence applies. An ignore file the probe reads that is not a regular file
-/// is refused first.
+/// fence applies. An ignore file the probe reads that is a FIFO is refused
+/// first.
 ///
 /// # Errors
 ///
@@ -689,8 +689,8 @@ fn probe(
     payload: Vec<u8>,
     context: Context<'_>,
 ) -> Result<IgnoreProbe, InputError> {
-    // An ignore file the probe reads that is not regular, such as a FIFO,
-    // would hold it until a writer came: git reads that of each folder from
+    // An ignore file the probe reads that is a FIFO would hold it until a
+    // writer came: git reads that of each folder from
     // the top down to each candidate's, and the probe pins the global one
     // out.
     let parents = payload
