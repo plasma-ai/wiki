@@ -310,9 +310,7 @@ def _refresh(
             # read before mutating: a failed read leaves an indexed page
             # serving its stale row, to be retried on the next refresh
             try:
-                fd = wiki.util.fs.open_regular(path)
-                with os.fdopen(fd, encoding='utf-8') as handle:
-                    text = handle.read()
+                text = wiki.util.fs.read_regular(path, encoding='utf-8')
             except (OSError, UnicodeDecodeError):
                 # narrate the attempted-and-failed read through the caller's
                 # seam; a standing tombstone never reaches this branch, so

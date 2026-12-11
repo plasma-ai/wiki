@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import pathlib
 import subprocess
 import typing
 from collections.abc import Iterable
 from typing import Literal, Optional, Union
+
+import wiki.util
 
 __all__ = []
 
@@ -31,16 +34,17 @@ class GitInputs:
     answers, from one ``git rev-parse``, so a run that makes the
     repository finds it, and the global files' from one ``git config``
     when a judgment first asks for them; each judgment looks at the disk
-    afresh. ``path`` may not exist yet, as at ``wiki init``: the
-    nearest folder that does answers for it. Outside a repository there
-    is nothing to judge, and a file that cannot be looked at is left to
-    git.
+    afresh. ``path`` may not exist yet, as before a command creates it:
+    the nearest folder that does exist answers for it. Outside a
+    repository there is nothing to judge, and a file that cannot be
+    looked at is left to git.
     """
 
     def __init__(self: GitInputs, path: pathlib.Path) -> None:
-        """Resolve the files git reads for ``path``."""
+        """Bind ``path``, whose files are resolved when a judgment first asks."""
         self._path = path
-        self._resolve()
+        # no repository has answered yet
+        self._depth = -1
 
     def _resolve(self: GitInputs) -> None:
         """Resolve the files git reads for the path, where a repository answers."""
@@ -54,7 +58,6 @@ class GitInputs:
         self._depth = -1
         self._top = start
         self._private: dict[str, tuple[pathlib.Path, str]] = {}
-        self._personal: Optional[dict[str, pathlib.Path]] = None
         cmd = [
             'rev-parse',
             '--is-inside-work-tree',
@@ -79,16 +82,15 @@ class GitInputs:
             shown = name if os.path.isabs(name) else f'{self._lead}{name}'
             self._private[kind] = (start / name, shown)
 
+    @functools.cached_property
     def _personal_files(self: GitInputs) -> dict[str, pathlib.Path]:
         """Return the global file of each kind git reads one of, by the kind.
 
         The last value of each key, read as git reads a path, else git's
         own default; git resolves a relative value from the top level,
-        where it runs. Read once, when a judgment first asks.
+        where it runs. Read once, when a judgment first asks, which is
+        only once a repository has answered.
         """
-        if self._personal is not None:
-            return self._personal
-        self._personal = {}
         cmd = [
             'config',
             '-z',
@@ -108,21 +110,22 @@ class GitInputs:
             config_home = pathlib.Path(os.environ['XDG_CONFIG_HOME'])
         elif os.environ.get('HOME'):
             config_home = pathlib.Path(os.environ['HOME'], '.config')
+        files = {}
         for kind, key, default in (
             ('attributes', 'core.attributesfile', 'attributes'),
             ('ignores', 'core.excludesfile', 'ignore'),
         ):
             if values.get(key):
-                self._personal[kind] = self._top / values[key]
+                files[kind] = self._top / values[key]
             elif config_home is not None:
-                self._personal[kind] = config_home / 'git' / default
-        return self._personal
+                files[kind] = config_home / 'git' / default
+        return files
 
     def refuse(
         self: GitInputs,
         kind: Literal['attributes', 'ignores'],
-        folders: Iterable[pathlib.Path] = (),
         *,
+        folders: Iterable[pathlib.Path] = (),
         personal: bool = True,
     ) -> None:
         """Refuse a file of ``kind`` git reads for ``path`` that is not regular.
@@ -149,19 +152,20 @@ class GitInputs:
         # so a link in the spelling of path never misplaces the top level
         for depth in range(self._depth, -1, -1):
             name = '../' * depth + filename
-            if _irregular(self._start / name):
-                raise _irregular_error(f'{self._lead}{name}')
+            if _is_irregular(self._start / name):
+                raise wiki.util.fs._not_regular_error(f'{self._lead}{name}')
         for folder in folders:
             file = folder / filename
-            if _irregular(file):
-                raise _irregular_error(str(file.relative_to(self._path)))
+            if _is_irregular(file):
+                shown = str(file.relative_to(self._path))
+                raise wiki.util.fs._not_regular_error(shown)
         private, shown = self._private[kind]
-        if _irregular(private):
-            raise _irregular_error(shown)
+        if _is_irregular(private):
+            raise wiki.util.fs._not_regular_error(shown)
         if personal:
-            file = self._personal_files().get(kind)
-            if (file is not None) and _irregular(file):
-                raise _irregular_error(str(file))
+            file = self._personal_files.get(kind)
+            if (file is not None) and _is_irregular(file):
+                raise wiki.util.fs._not_regular_error(str(file))
 
 
 # ------ helper functions
@@ -271,11 +275,6 @@ def _git(
     return output
 
 
-def _irregular(path: pathlib.Path) -> bool:
+def _is_irregular(path: pathlib.Path, /) -> bool:
     """Return ``True`` if ``path`` exists and is not a regular file."""
     return os.path.exists(path) and not os.path.isfile(path)
-
-
-def _irregular_error(shown: str) -> ValueError:
-    """Return the refusal of a file git reads that is not regular."""
-    return ValueError(f'Cannot read {shown} (not a regular file).')

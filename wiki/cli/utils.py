@@ -37,6 +37,8 @@ from wiki.constants import (
 )
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
+from wiki.exceptions import _NotRegularFileError, _Terminated
+from wiki.util.git import GitInputs
 
 __all__ = [
     'command',
@@ -55,6 +57,7 @@ __all__ = [
     'resolve_wiki_root',
     'enclosing_wiki_root',
     'refuse_nested_init',
+    'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
 ]
 
@@ -213,9 +216,11 @@ def guard_sigterm() -> Iterator[None]:
     ignored stays ignored, and off the main thread, where Python sets no
     signal handler, the block runs unguarded.
     """
-    if (threading.current_thread() is not threading.main_thread()) or (
-        signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
-    ):
+    # Python sets no signal handler off the main thread
+    off_main = threading.current_thread() is not threading.main_thread()
+    # a handler or an ignore the process inherited stays in force
+    inherited = signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
+    if off_main or inherited:
         yield
         return
     signal.signal(signal.SIGTERM, _terminate)
@@ -730,6 +735,23 @@ def refuse_nested_init(path: pathlib.Path) -> None:
         )
 
 
+def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
+    """Refuse a git attributes or ignore file of ``path`` that is not regular.
+
+    git reads the attributes files to wire the merge driver, and the
+    ignore files to see whether ``.gitattributes`` has changes; its read
+    of a FIFO in either place would wait for a writer, so such a file is
+    refused before the command writes anything.
+
+    Raises:
+        ValueError: If one of those files is not a regular file.
+
+    """
+    inputs = GitInputs(path)
+    inputs.refuse('attributes')
+    inputs.refuse('ignores')
+
+
 def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     """Wire git's wiki merge driver for the repo holding the wiki.
 
@@ -780,16 +802,17 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
         return []
     # each file is named from the wiki root, as git's prefix places it
     if prefix:
-        page_attributes = pathlib.Path(path) / '.gitattributes'
+        index_file = repo / '.gitattributes'
+        page_file = pathlib.Path(path) / '.gitattributes'
         shown = '../' * len(pathlib.PurePosixPath(prefix).parts) + '.gitattributes'
         skipped = [
-            _append_attributes(repo / '.gitattributes', [_INDEX_ATTRIBUTES], shown),
-            _append_attributes(page_attributes, [_PAGE_ATTRIBUTES], '.gitattributes'),
+            _append_attributes(index_file, [_INDEX_ATTRIBUTES], shown=shown),
+            _append_attributes(page_file, [_PAGE_ATTRIBUTES], shown=page_file.name),
         ]
     else:
         blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
         skipped = [
-            _append_attributes(repo / '.gitattributes', blocks, '.gitattributes')
+            _append_attributes(repo / '.gitattributes', blocks, shown='.gitattributes')
         ]
     return [line for line in skipped if line is not None]
 
@@ -816,10 +839,6 @@ class ResolverNoticeEvent(Event):
 
 
 # ------ helper classes
-
-
-class _Terminated(BaseException):
-    """Raised by SIGTERM, which unwinds the run (see :func:`guard_sigterm`)."""
 
 
 class _Stderr:
@@ -938,6 +957,7 @@ def _point_at_null_device(stream: TextIO) -> None:
 def _append_attributes(
     path: pathlib.Path,
     blocks: list[tuple[str, str]],
+    *,
     shown: str,
 ) -> Optional[str]:
     """Append to ``path`` each attribute block whose mapping line it lacks.
@@ -965,11 +985,9 @@ def _append_attributes(
     data = b''
     if path.exists():
         try:
-            fd = wiki.util.fs.open_regular(path)
-        except wiki.exceptions._NotRegularFileError:
-            raise ValueError(f'Cannot read {shown} (not a regular file).') from None
-        with os.fdopen(fd, 'rb') as handle:
-            data = handle.read()
+            data = wiki.util.fs.read_regular(path)
+        except _NotRegularFileError:
+            raise wiki.util.fs._not_regular_error(shown) from None
     current = data.decode('utf-8', errors='surrogateescape')
     lines = current.splitlines()
     missing = [block for block in blocks if block[1] not in lines]

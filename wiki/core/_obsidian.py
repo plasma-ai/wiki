@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.resources
-import os
 import pathlib
 from typing import Union
 
@@ -80,8 +79,7 @@ def copy_folder(source: pathlib.Path, target: pathlib.Path) -> None:
         if entry.is_dir():
             copy_folder(entry, target / entry.name)
             continue
-        with os.fdopen(wiki.util.fs.open_regular(entry), 'rb') as handle:
-            data = handle.read()
+        data = wiki.util.fs.read_regular(entry)
         wiki.util.fs.write_atomic(target / entry.name, data)
 
 

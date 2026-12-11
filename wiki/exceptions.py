@@ -55,11 +55,21 @@ class _NotRegularFileError(OSError):
     Its ``path`` names the file, for a caller that shows it its own way.
     """
 
+    #: the file opened for reading
     path: pathlib.Path
+
+    def __init__(self: _NotRegularFileError, *, path: pathlib.Path) -> None:
+        """Bind the file's ``path`` and name it in the message."""
+        super().__init__(f'Not a regular file: {path}')
+        self.path = path
 
 
 class _PluginChecksumError(ValueError):
     """A downloaded plugin asset failed its pinned-digest check."""
+
+
+class _Terminated(BaseException):
+    """Raised by the SIGTERM handler of ``guard_sigterm`` when SIGTERM arrives."""
 
 
 # ------ helper functions

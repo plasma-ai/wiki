@@ -15,13 +15,14 @@ import operator
 import os
 import pathlib
 import re
+import typing
 import unicodedata
 import urllib.request
 import zoneinfo
 import zoneinfo._common
 import zoneinfo._tzpath
 from collections.abc import Iterable, Iterator
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import wiki.exceptions
 import wiki.util
@@ -40,6 +41,7 @@ from wiki.exceptions import (
     _PluginChecksumError,
 )
 from wiki.typing import Link, PathLike
+from wiki.util.git import GitInputs
 
 from . import _obsidian, _search, _tzif, format
 from ._obsidian import (
@@ -1697,8 +1699,7 @@ class Wiki:
                 try:
                     _obsidian.copy_folder(source, target)
                 except _NotRegularFileError as e:
-                    relpath = str(e.path.relative_to(self._root))
-                    raise _not_regular_error(relpath) from None
+                    raise self._not_regular_error(e.path) from None
                 # download pinned plugin code from its release, unless offline
                 release_url = _OBSIDIAN_PLUGINS.get(source.name)
                 if release_url and offline:
@@ -1791,14 +1792,10 @@ class Wiki:
             # a staged file that is not UTF-8 is named, as a vault file is;
             # one that is not regular, such as a FIFO, is refused before the
             # read, which would wait for a writer
-            name = f'{WIKI_DIR}/obsidian/{source.name}'
             try:
-                fd = wiki.util.fs.open_regular(source)
-                with os.fdopen(fd, encoding='utf-8') as handle:
-                    text = handle.read()
-            except _NotRegularFileError:
-                raise _not_regular_error(name) from None
+                text = self._read_file(source, encoding='utf-8')
             except UnicodeDecodeError as e:
+                name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
             # create from source when the target is absent (atomically, so a
             # crash mid-create never leaves a torn file the merge rejects)
@@ -1850,9 +1847,9 @@ class Wiki:
         return warnings
 
     @functools.cached_property
-    def _git_inputs(self: Wiki) -> wiki.util.git.GitInputs:
+    def _git_inputs(self: Wiki) -> GitInputs:
         """Return the files git reads the root's attributes and ignore rules from."""
-        return wiki.util.git.GitInputs(self._root)
+        return GitInputs(self._root)
 
     def _refuse_irregular_ignores(
         self: Wiki,
@@ -1871,7 +1868,7 @@ class Wiki:
         """
         parents = (candidate.rpartition('/')[0] for candidate in candidates)
         folders = [self._root / name for name in _enclosing_folders(parents)]
-        self._git_inputs.refuse('ignores', folders, personal=personal)
+        self._git_inputs.refuse('ignores', folders=folders, personal=personal)
 
     def _refuse_irregular_status_inputs(self: Wiki, folder: pathlib.Path) -> None:
         """Refuse a file ``git status`` reads for ``folder``'s scope that is not regular.
@@ -1902,7 +1899,7 @@ class Wiki:
                 if entry:
                     names.append(os.fsdecode(entry).rpartition('/')[0])
         folders = [self._root / name for name in _enclosing_folders(names)]
-        self._git_inputs.refuse('attributes', folders)
+        self._git_inputs.refuse('attributes', folders=folders)
         self._git_inputs.refuse('ignores')
 
     def _refuse_enclosing_wiki(self: Wiki, folder: pathlib.Path) -> None:
@@ -2281,11 +2278,9 @@ class Wiki:
         chain = folder.parent.relative_to(self._root).parts
         for depth in range(len(chain) + 1):
             index = self._root.joinpath(*chain[:depth], WIKI_INDEX)
-            if os.path.exists(index) and not (
-                os.path.isfile(index) or os.path.isdir(index)
-            ):
-                relpath = str(index.relative_to(self._root))
-                raise _not_regular_error(relpath)
+            plain = os.path.isfile(index) or os.path.isdir(index)
+            if os.path.exists(index) and (not plain):
+                raise self._not_regular_error(index)
         # any entry at the index's name counts as one, a dangling link too
         index_path = folder / WIKI_INDEX
         index_exists = (
@@ -4958,19 +4953,39 @@ class Wiki:
                     result.append(page)
         return result
 
-    def _open_file(self: Wiki, path: pathlib.Path) -> int:
-        """Open ``path`` for reading, refusing a file that is not regular.
+    @typing.overload
+    def _read_file(
+        self: Wiki,
+        path: pathlib.Path,
+        *,
+        encoding: None = None,
+    ) -> bytes: ...
+
+    @typing.overload
+    def _read_file(self: Wiki, path: pathlib.Path, *, encoding: str) -> str: ...
+
+    def _read_file(
+        self: Wiki,
+        path: pathlib.Path,
+        *,
+        encoding: Optional[str] = None,
+    ) -> Union[str, bytes]:
+        """Read ``path`` as :func:`wiki.util.fs.read_regular` reads it.
 
         A read of a FIFO -- one standing as an index, or raced into a
         page's place since the walk -- would hold the run until a writer
-        came, so :func:`wiki.util.fs.open_regular` judges the open file
-        and the ``ValueError`` names it, in the settings file's words.
+        came, so a file that is not regular is refused, and the
+        ``ValueError`` names it by its path from the wiki root, as
+        ``Cannot read <path> (not a regular file).``
         """
         try:
-            return wiki.util.fs.open_regular(path)
+            return wiki.util.fs.read_regular(path, encoding=encoding)
         except _NotRegularFileError:
-            relpath = str(path.relative_to(self._root))
-            raise _not_regular_error(relpath) from None
+            raise self._not_regular_error(path) from None
+
+    def _not_regular_error(self: Wiki, path: pathlib.Path) -> ValueError:
+        """Build the not-a-regular-file error, naming ``path`` from the root."""
+        return wiki.util.fs._not_regular_error(str(path.relative_to(self._root)))
 
     def _read_text(self: Wiki, path: pathlib.Path) -> str:
         """Read ``path`` as UTF-8, naming the file on undecodable bytes.
@@ -4978,11 +4993,10 @@ class Wiki:
         A bare ``UnicodeDecodeError`` carries only a byte offset --
         unactionable on a tree of thousands of files -- so the re-raise
         leads with the offending file's relative path. A file that is not
-        regular is refused (:meth:`_open_file`).
+        regular is refused (:meth:`_read_file`).
         """
         try:
-            with os.fdopen(self._open_file(path), encoding='utf-8') as handle:
-                return handle.read()
+            return self._read_file(path, encoding='utf-8')
         except UnicodeDecodeError as e:
             relpath = str(path.relative_to(self._root))
             raise PageDecodeError(
@@ -5001,13 +5015,12 @@ class Wiki:
         ``\n``, so a CRLF file reads -- and plans -- as identical to its
         normalized form; this byte probe is what makes the drift visible
         to update and lint. A file that is not regular is refused
-        (:meth:`_open_file`).
+        (:meth:`_read_file`).
         """
         # a file vanishing between its read and the probe (a concurrent
         # delete) has no drift left to normalize
         try:
-            with os.fdopen(self._open_file(path), 'rb') as handle:
-                return b'\r' in handle.read()
+            return b'\r' in self._read_file(path)
         except FileNotFoundError:
             return False
 
@@ -5087,9 +5100,7 @@ class Wiki:
         # that is not regular, such as a FIFO, holds no entry
         cache_path = self._root / WIKI_CACHE / 'word_counts.json'
         try:
-            fd = wiki.util.fs.open_regular(cache_path)
-            with os.fdopen(fd, encoding='utf-8') as handle:
-                text = handle.read()
+            text = wiki.util.fs.read_regular(cache_path, encoding='utf-8')
             cached = wiki.util.json.bounded_loads(text)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             cached = {}
@@ -8008,11 +8019,6 @@ def _unreadable_settings_error(reason: str) -> ValueError:
     return ValueError(f'Cannot read {WIKI_SETTINGS} ({reason}).')
 
 
-def _not_regular_error(relpath: str) -> ValueError:
-    """Return the refusal of a file the run reads that is not a regular file."""
-    return ValueError(f'Cannot read {relpath} (not a regular file).')
-
-
 def _link_folder_error(folder: str, reason: str) -> ValueError:
     """Build the invalid ``links.external`` folder error, naming the folder."""
     return ValueError(
@@ -8038,14 +8044,15 @@ def _read_vault_json(target: pathlib.Path) -> Any:
     A file that is not regular, such as a FIFO, is refused before the read,
     which would wait for a writer.
     """
+    name = f'.obsidian/{target.name}'
     try:
-        fd = wiki.util.fs.open_regular(target)
+        text = wiki.util.fs.read_regular(target, encoding='utf-8')
     except _NotRegularFileError:
-        raise _not_regular_error(f'.obsidian/{target.name}') from None
-    try:
-        with os.fdopen(fd, encoding='utf-8') as handle:
-            text = handle.read()
-        return json.loads(text)
+        raise wiki.util.fs._not_regular_error(name) from None
     # undecodable bytes are corruption too, and escape json's own error
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise _malformed_json_error(f'.obsidian/{target.name}', e) from e
+    except UnicodeDecodeError as e:
+        raise _malformed_json_error(name, e) from e
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        raise _malformed_json_error(name, e) from e

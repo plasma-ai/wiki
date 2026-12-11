@@ -26,6 +26,7 @@ from wiki.cli.utils import (
     parse_slice,
     pattern_hints,
     refuse_empty_path,
+    refuse_irregular_git_inputs,
     refuse_nested_init,
     require_utf8,
     resolve_wiki,
@@ -62,7 +63,6 @@ from wiki.core.wiki import (
     Wiki,
     WriteSkipEvent,
 )
-from wiki.util.git import GitInputs
 
 __all__ = [
     'version',
@@ -361,12 +361,8 @@ def init(app: typer.Typer) -> typer.Typer:
                 typer.echo(f'Wiki already initialized at: {path}')
             _echo_unapplied_settings(path, settings)
             return
-        # an attributes file the merge driver's wiring would read and wait on,
-        # or an ignore file its read of the attributes file's changes would,
-        # is refused before anything is written
-        inputs = GitInputs(path)
-        inputs.refuse('attributes')
-        inputs.refuse('ignores')
+        # refuse a git file the merge driver's wiring would wait on
+        refuse_irregular_git_inputs(path)
         # initialize wiki, streaming its notices to stderr
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
@@ -431,15 +427,12 @@ def config(
         """
         # an empty --path is a usage error, never the default root
         refuse_empty_path(path)
+        # resolve the wiki
+        wiki = resolve(path)
+        # refuse a git file the merge driver's wiring would wait on
+        refuse_irregular_git_inputs(wiki._root)
         # merge Obsidian config, streaming notices (the restored-marker
         # line the help text documents) to stderr
-        wiki = resolve(path)
-        # an attributes file the merge driver's wiring would read and wait on,
-        # or an ignore file its read of the attributes file's changes would,
-        # is refused before anything is written
-        inputs = GitInputs(wiki._root)
-        inputs.refuse('attributes')
-        inputs.refuse('ignores')
         wiki.on_notice = _echo_notice
         warnings = wiki.update_config()
         if warnings:

@@ -11,7 +11,8 @@ import pathlib
 import secrets
 import stat
 import tempfile
-from typing import Union
+import typing
+from typing import Optional, Union
 
 from wiki.exceptions import _NotRegularFileError
 
@@ -70,9 +71,8 @@ def write_new(path: pathlib.Path, text: Union[str, bytes]) -> None:
             # no hard link on this file system, or a failure the rename
             # reports too: check the name again just before the rename
             if os.path.lexists(path):
-                raise FileExistsError(
-                    errno.EEXIST, os.strerror(errno.EEXIST), str(path)
-                ) from None
+                message = os.strerror(errno.EEXIST)
+                raise FileExistsError(errno.EEXIST, message, str(path)) from None
             os.replace(tmp, path)
     finally:
         # discard the temp name, linked into place or not
@@ -142,16 +142,44 @@ def open_regular(path: pathlib.Path) -> int:
         # a socket is never opened: its open fails, with ENXIO on Linux and
         # EOPNOTSUPP on macOS
         if e.errno in (errno.ENXIO, errno.EOPNOTSUPP):
-            raise _not_regular_error(path) from None
+            raise _NotRegularFileError(path=path) from None
         raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise _not_regular_error(path)
+            raise _NotRegularFileError(path=path)
         os.set_blocking(fd, True)
     except BaseException:
         os.close(fd)
         raise
     return fd
+
+
+@typing.overload
+def read_regular(path: pathlib.Path, *, encoding: None = None) -> bytes: ...
+
+
+@typing.overload
+def read_regular(path: pathlib.Path, *, encoding: str) -> str: ...
+
+
+def read_regular(
+    path: pathlib.Path,
+    *,
+    encoding: Optional[str] = None,
+) -> Union[str, bytes]:
+    r"""Return the contents of ``path``, if a regular file (:func:`open_regular`).
+
+    The contents are bytes when no ``encoding`` is given, else text read
+    with universal newlines, so a ``\r\n`` or a lone ``\r`` reads as ``\n``.
+
+    Raises:
+        _NotRegularFileError: If ``path`` is not a regular file, such as a
+            FIFO, a folder or a socket.
+
+    """
+    mode = 'rb' if encoding is None else 'r'
+    with os.fdopen(open_regular(path), mode, encoding=encoding) as handle:
+        return handle.read()
 
 
 # ------ helper functions
@@ -175,11 +203,9 @@ def _create(path: pathlib.Path, mode: int, staged: list[pathlib.Path]) -> int:
     raise FileExistsError(errno.EEXIST, 'No usable temporary file name found')
 
 
-def _not_regular_error(path: pathlib.Path) -> _NotRegularFileError:
-    """Return the refusal of ``path``, opened for reading, as not a regular file."""
-    error = _NotRegularFileError(f'Not a regular file: {path}')
-    error.path = path
-    return error
+def _not_regular_error(shown: str) -> ValueError:
+    """Build the not-a-regular-file error, naming the file as ``shown``."""
+    return ValueError(f'Cannot read {shown} (not a regular file).')
 
 
 def _write(fd: int, text: Union[str, bytes]) -> None:
