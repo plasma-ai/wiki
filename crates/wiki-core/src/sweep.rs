@@ -26,6 +26,9 @@ use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::git::Git;
+use crate::git::Input;
+use crate::git::InputError;
+use crate::git::IrregularInput;
 use crate::notice::Notice;
 use crate::settings::CheckSettingsError;
 use crate::settings::SETTINGS;
@@ -88,6 +91,10 @@ pub enum SweepError {
     /// [`Git::run`]), or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
+    /// An ignore file the untrackable check reads is not a regular file,
+    /// such as a FIFO, whose read would wait for a writer.
+    #[error(transparent)]
+    Input(IrregularInput),
     /// git numbers the line of a pattern otherwise than in decimal, as
     /// Python's `int` words it: the line as Python's `repr` writes it.
     #[error("invalid literal for int() with base 10: {0}")]
@@ -105,6 +112,17 @@ pub enum SweepError {
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
+}
+
+/// An ignore file that is not regular becomes this error's own variant, and
+/// a failure of git converts as it does alone.
+impl From<InputError> for SweepError {
+    fn from(error: InputError) -> Self {
+        match error {
+            InputError::NotFile(irregular) => Self::Input(irregular),
+            InputError::Git(error) => error.into(),
+        }
+    }
 }
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
@@ -288,12 +306,15 @@ pub fn settings_in_git(
 /// git's index about the hits, so a tracked file is no hit, and names the
 /// pattern of each. A probe that fails ends the check with no notice. A hit
 /// whose last pattern is a negation is a file git takes back, so it draws
-/// none. The caller runs the check inside a repository alone.
+/// none. The caller runs the check inside a repository alone. An ignore file
+/// the probes read that is not a regular file, the user's own among them, is
+/// refused first.
 ///
 /// # Errors
 ///
-/// Returns [`SweepError::Git`] where git cannot be started for a reason other
-/// than a missing file (see [`Git::run`]) or where a pipe fails,
+/// Returns [`SweepError::Input`] for such an ignore file, [`SweepError::Git`]
+/// where git cannot be started for a reason other than a missing file (see
+/// [`Git::run`]) or where a pipe fails,
 /// [`SweepError::PatternLine`] where git numbers a line otherwise than in
 /// decimal, after the notices of the hits before it, and
 /// [`SweepError::Interrupted`] where `context` asks the run to stop.
@@ -323,6 +344,15 @@ pub fn untrackable_rows(
     if payload.is_empty() {
         return Ok(());
     }
+    // An ignore file the probes read that is not regular, such as a FIFO,
+    // would hold them until a writer came; they read the user's own too.
+    let parents = payload
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| git::parent(entry.strip_prefix(b"./").unwrap_or(entry)));
+    let folders = git::enclosing_folders(parents);
+    git.inputs(root, context)?
+        .refuse(git, Input::Ignores, &folders, true, context)?;
     // The probe against the index reads the whole index once per path, so
     // the probe of the patterns alone narrows the paths first, and git
     // writes its hits back in the framing of its input.

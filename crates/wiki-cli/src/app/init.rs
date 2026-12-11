@@ -137,8 +137,10 @@ pub(crate) fn run(
         return Ok(CommandOutcome::Success);
     }
     // An attributes file the wiring would read and wait on, or cannot read,
-    // is refused before anything is written.
-    merge_driver::refuse_irregular_attributes(&config.git, &path, &[], context)?;
+    // or an ignore file its read of an attributes file's changes would, is
+    // refused before anything is written.
+    merge_driver::refuse_irregular_attributes(&config.git, &path, context)?;
+    merge_driver::refuse_irregular_ignores(&config.git, &path, context)?;
     let wiring = merge_driver::read_wiring(&config.git, &path, context)?;
     let resolved = root::resolve_wiki_root(Some(&path), &[], &places, context)?;
     let offline = offline_mode(config);

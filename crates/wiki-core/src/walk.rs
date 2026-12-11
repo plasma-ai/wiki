@@ -44,6 +44,8 @@ use crate::exclusion::Exclusions;
 use crate::git;
 use crate::git::Git;
 use crate::git::IgnoreProbe;
+use crate::git::InputError;
+use crate::git::IrregularInput;
 use crate::notice::Notice;
 use crate::relative::RelativePath;
 use crate::run::Run;
@@ -200,9 +202,24 @@ pub enum WalkError {
         /// The file, relative to the wiki's root.
         file: PathBuf,
     },
+    /// An ignore file the fence's probe reads is not a regular file, such
+    /// as a FIFO, whose read would wait for a writer.
+    #[error(transparent)]
+    Input(IrregularInput),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
+}
+
+/// An ignore file that is not regular becomes this error's own variant, and
+/// a failure of git converts as it does alone.
+impl From<InputError> for WalkError {
+    fn from(error: InputError) -> Self {
+        match error {
+            InputError::NotFile(irregular) => Self::Input(irregular),
+            InputError::Git(error) => error.into(),
+        }
+    }
 }
 
 /// An interrupt becomes this error's own variant, so a caller finds it one

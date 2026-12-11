@@ -38,6 +38,7 @@ use wiki_core::git;
 use wiki_core::git::FolderFence;
 use wiki_core::git::Git;
 use wiki_core::git::IgnoreProbe;
+use wiki_core::git::InputError;
 
 use crate::support;
 use crate::support::TestResult;
@@ -752,7 +753,11 @@ fn a_git_that_ends_after_an_interrupt_is_the_interrupt(call: Call, script: &str)
     let ran = match call {
         Call::Run => git.run(&sandbox.top, &["status"], None, context).map(drop),
         Call::Read => git.read(&sandbox.top, &["status"], context).map(drop),
-        Call::Fence => git::gitignore_matches(&git, &sandbox.top, [b"page.md"], context).map(drop),
+        Call::Fence => match git::gitignore_matches(&git, &sandbox.top, [b"page.md"], context) {
+            Ok(_) => Ok(()),
+            Err(InputError::Git(error)) => Err(error),
+            Err(error) => return Err(error.into()),
+        },
     };
 
     assert!(matches!(ran, Err(RunChildError::Interrupted(_))));

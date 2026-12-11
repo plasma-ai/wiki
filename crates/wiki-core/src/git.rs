@@ -9,13 +9,20 @@
 //! out, so the fence is the repository's own and reads the same on every
 //! clone.
 
+use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
 
 use wiki_pytext::path;
 use wiki_pytext::text;
@@ -59,7 +66,14 @@ const CHECK_IGNORE: [&str; 7] = [
 pub struct Git {
     /// The environment of each child.
     env: Vec<(OsString, OsString)>,
+    /// The files git reads each path's attributes and ignore rules from,
+    /// resolved once for the run ([`Git::inputs`]).
+    inputs: Arc<Inputs>,
 }
+
+/// The files git reads the rules of each path a run asks about from, by
+/// the path.
+type Inputs = Mutex<HashMap<PathBuf, Arc<GitInputs>>>;
 
 impl Git {
     /// Creates the helper of a run whose environment is `vars`.
@@ -73,7 +87,37 @@ impl Git {
                     && seen.insert(name.clone())
             })
             .collect();
-        Self { env }
+        Self {
+            env,
+            inputs: Arc::default(),
+        }
+    }
+
+    /// Returns the files git reads the attributes and ignore rules of
+    /// `path` from, as v1's `Wiki._git_inputs` caches them for a run:
+    /// resolved by the first call for `path` that a repository answers, and
+    /// shared by the clones of this helper, so a run that makes the
+    /// repository finds it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunChildError`] where git cannot be started for a reason
+    /// other than a missing file (see [`Git::run`]), where a pipe fails, or
+    /// where `context` asks the run to stop.
+    pub fn inputs(
+        &self,
+        path: &Path,
+        context: Context<'_>,
+    ) -> Result<Arc<GitInputs>, RunChildError> {
+        let mut cached = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(inputs) = cached.get(path) {
+            return Ok(Arc::clone(inputs));
+        }
+        let inputs = Arc::new(GitInputs::resolve(self, path, context)?);
+        if inputs.depth.is_some() {
+            cached.insert(path.to_path_buf(), Arc::clone(&inputs));
+        }
+        Ok(inputs)
     }
 
     /// Runs git with `args` in the folder `cwd`, writes `input` to its
@@ -148,11 +192,322 @@ impl Git {
 
     /// Returns the value of `GIT_CEILING_DIRECTORIES` the children get.
     fn ceiling_directories(&self) -> Option<&OsStr> {
+        self.var("GIT_CEILING_DIRECTORIES")
+    }
+
+    /// Returns the value of the variable `name` the children get.
+    fn var(&self, name: &str) -> Option<&OsStr> {
         self.env
             .iter()
-            .find(|(name, _)| name == "GIT_CEILING_DIRECTORIES")
+            .find(|(held, _)| held == name)
             .map(|(_, value)| value.as_os_str())
     }
+}
+
+/// A kind of file git reads a path's rules from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// Its attributes: `.gitattributes`, `info/attributes` and
+    /// `core.attributesFile`.
+    Attributes,
+    /// Its ignore patterns: `.gitignore`, `info/exclude` and
+    /// `core.excludesFile`.
+    Ignores,
+}
+
+impl Input {
+    /// Returns the position of the kind in the files of [`GitInputs`].
+    fn slot(self) -> usize {
+        match self {
+            Self::Attributes => 0,
+            Self::Ignores => 1,
+        }
+    }
+}
+
+/// A file git reads for a run that is not a regular file, such as a FIFO,
+/// whose read would wait for a writer, in the words the settings file is
+/// refused in.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("Cannot read {shown} (not a regular file).")]
+pub struct IrregularInput {
+    /// The file, relative to the path it is read for, or as git names it
+    /// outside the worktree.
+    pub shown: String,
+}
+
+/// The failure of a git call that first judges the files git reads for it.
+#[derive(Debug, thiserror::Error)]
+pub enum InputError {
+    /// A file git would read is not a regular file.
+    #[error(transparent)]
+    NotFile(#[from] IrregularInput),
+    /// git cannot be started for a reason other than a missing file (see
+    /// [`Git::run`]), a pipe to it fails, or the run was asked to stop.
+    #[error(transparent)]
+    Git(#[from] RunChildError),
+}
+
+/// The files git reads the attributes and ignore rules of a path from, as
+/// v1's `GitInputs` resolves them.
+///
+/// git's read of a file that is not regular, such as a FIFO, waits for a
+/// writer, so a git command that reads one would hang: [`GitInputs::refuse`]
+/// judges a kind of these files first. git reads the `.gitattributes` and
+/// `.gitignore` of the repository's top folder and of each folder down to
+/// the folder of each path it looks at, the repository's own
+/// `info/attributes` and `info/exclude`, and the user's global
+/// `core.attributesFile` and `core.excludesFile` (by default `attributes`
+/// and `ignore` under `$XDG_CONFIG_HOME/git`, else `~/.config/git`). Their
+/// names are resolved from one `git rev-parse`, and the global files' from
+/// one `git config` when a judgment first asks for them; each judgment looks
+/// at the disk afresh. The path may not exist yet,
+/// as at `init`: the nearest folder that does answers for it. Outside a
+/// repository there is nothing to judge, and a file that cannot be looked
+/// at is left to git.
+#[derive(Debug)]
+pub struct GitInputs {
+    /// The path the files are read for.
+    path: PathBuf,
+    /// The nearest folder that exists, the path itself or a folder above it.
+    start: PathBuf,
+    /// The `../` of each name from the path up to `start`.
+    lead: String,
+    /// The folders from `start` up to the repository's top folder, or
+    /// `None` outside a worktree.
+    depth: Option<usize>,
+    /// The repository's top folder, as `start` reaches it.
+    top: PathBuf,
+    /// Each kind's file in the repository's git folder, and its name as a
+    /// refusal shows it.
+    private: [(PathBuf, String); 2],
+    /// Each kind's global file, where git reads one, once a judgment asks.
+    personal: OnceLock<[Option<PathBuf>; 2]>,
+}
+
+impl GitInputs {
+    /// Resolves the files git reads for `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunChildError`] where git cannot be started for a reason
+    /// other than a missing file (see [`Git::run`]), where a pipe fails, or
+    /// where `context` asks the run to stop.
+    pub fn resolve(git: &Git, path: &Path, context: Context<'_>) -> Result<Self, RunChildError> {
+        // The nearest folder that exists answers for a path not yet made.
+        let mut start = path;
+        let mut lead = String::new();
+        while !fs::metadata(start).is_ok_and(|metadata| metadata.is_dir()) {
+            start = start
+                .parent()
+                .expect("a wiki's root should lie below the root of the file system");
+            lead.push_str("../");
+        }
+        let mut inputs = Self {
+            path: path.to_path_buf(),
+            start: start.to_path_buf(),
+            lead,
+            depth: None,
+            top: start.to_path_buf(),
+            private: Default::default(),
+            personal: OnceLock::new(),
+        };
+        let args = [
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--show-cdup",
+            "--git-path",
+            "info/attributes",
+            "--git-path",
+            "info/exclude",
+        ];
+        let Some(finished) = git
+            .run(start, &args, None, context)?
+            .filter(|finished| finished.status.success())
+        else {
+            return Ok(inputs);
+        };
+        let lines: Vec<&[u8]> = finished.stdout.split(|&byte| byte == b'\n').collect();
+        // A git folder is no worktree, and git names no top folder from one.
+        let [b"true", cdup, attributes, exclude, ..] = lines.as_slice() else {
+            return Ok(inputs);
+        };
+        let cdup = Path::new(OsStr::from_bytes(cdup));
+        inputs.depth = Some(cdup.components().count());
+        inputs.top = start.join(cdup);
+        // A path git names from the folder it ran in is shown from the path.
+        for (slot, name) in [attributes, exclude].into_iter().enumerate() {
+            let name = Path::new(OsStr::from_bytes(name));
+            let shown = if name.is_absolute() {
+                path::py_display(name)
+            } else {
+                format!("{}{}", inputs.lead, path::py_display(name))
+            };
+            inputs.private[slot] = (start.join(name), shown);
+        }
+        Ok(inputs)
+    }
+
+    /// Returns the global file of each kind git reads one of, as v1's
+    /// `GitInputs._personal_files` does: the last value of each key, read as
+    /// git reads a path, else git's own default; git resolves a relative
+    /// value from the top folder, where it runs. Read once, when a judgment
+    /// first asks.
+    fn personal(
+        &self,
+        git: &Git,
+        context: Context<'_>,
+    ) -> Result<&[Option<PathBuf>; 2], RunChildError> {
+        if let Some(personal) = self.personal.get() {
+            return Ok(personal);
+        }
+        let args = [
+            "config",
+            "-z",
+            "--path",
+            "--get-regexp",
+            r"^core\.(attributesfile|excludesfile)$",
+        ];
+        let mut values: [Option<&[u8]>; 2] = [None, None];
+        let listed = git
+            .run(&self.start, &args, None, context)?
+            .filter(|finished| finished.status.success());
+        let entries = listed.as_ref().map(|finished| finished.stdout.as_slice());
+        for entry in entries.unwrap_or_default().split(|&byte| byte == 0) {
+            let (key, value) = entry
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .map_or((entry, b"".as_slice()), |at| {
+                    (&entry[..at], &entry[at + 1..])
+                });
+            match key {
+                b"core.attributesfile" => values[0] = Some(value),
+                b"core.excludesfile" => values[1] = Some(value),
+                _ => {}
+            }
+        }
+        let config_home = match git.var("XDG_CONFIG_HOME") {
+            Some(home) if !home.is_empty() => Some(PathBuf::from(home)),
+            _ => git
+                .var("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| Path::new(home).join(".config")),
+        };
+        let mut personal = [None, None];
+        for (slot, default) in ["attributes", "ignore"].into_iter().enumerate() {
+            personal[slot] = match values[slot] {
+                Some(value) if !value.is_empty() => Some(self.top.join(OsStr::from_bytes(value))),
+                _ => config_home
+                    .as_ref()
+                    .map(|home| home.join("git").join(default)),
+            };
+        }
+        Ok(self.personal.get_or_init(|| personal))
+    }
+
+    /// Refuses a file of the kind `kind` that git reads for the path and that
+    /// is not a regular file, as v1's `GitInputs.refuse` does.
+    ///
+    /// Judged in turn: the `.gitattributes` (or `.gitignore`) of the
+    /// repository's top folder and of each folder down to the path, that of
+    /// each of `folders`, relative to the path, the repository's
+    /// `info/attributes` (or `info/exclude`), and the user's global file,
+    /// unless `personal` is false, for a command that pins it out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InputError::NotFile`] for the first such file, named
+    /// relative to the path, or by the path git names where git names it
+    /// outside the worktree, and [`InputError::Git`] where git cannot be
+    /// started to read where the global file is for a reason other than a
+    /// missing file (see [`Git::run`]), where a pipe fails, or where
+    /// `context` asks the run to stop.
+    pub fn refuse<F: AsRef<[u8]>>(
+        &self,
+        git: &Git,
+        kind: Input,
+        folders: &[F],
+        personal: bool,
+        context: Context<'_>,
+    ) -> Result<(), InputError> {
+        let Some(depth) = self.depth else {
+            return Ok(());
+        };
+        let filename = match kind {
+            Input::Attributes => ".gitattributes",
+            Input::Ignores => ".gitignore",
+        };
+        // The kernel resolves each `..` as git walks the folders on disk, so a
+        // link in the spelling of the path never misplaces the top folder.
+        for up in (0..=depth).rev() {
+            let name = format!("{}{filename}", "../".repeat(up));
+            if irregular(&self.start.join(&name)) {
+                return Err(IrregularInput {
+                    shown: format!("{}{name}", self.lead),
+                }
+                .into());
+            }
+        }
+        // The path's own file is judged above.
+        for folder in folders {
+            let folder = folder.as_ref();
+            if folder.is_empty() {
+                continue;
+            }
+            let file = Path::new(OsStr::from_bytes(folder)).join(filename);
+            if irregular(&self.path.join(&file)) {
+                return Err(IrregularInput {
+                    shown: path::py_display(&file),
+                }
+                .into());
+            }
+        }
+        let (private, shown) = &self.private[kind.slot()];
+        if irregular(private) {
+            return Err(IrregularInput {
+                shown: shown.clone(),
+            }
+            .into());
+        }
+        if personal
+            && let Some(file) = &self.personal(git, context)?[kind.slot()]
+            && irregular(file)
+        {
+            return Err(IrregularInput {
+                shown: path::py_display(file),
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
+/// Returns the folder of `relative`, a path relative to a root and joined
+/// with `/`: empty for an entry of the root.
+pub(crate) fn parent(relative: &[u8]) -> &[u8] {
+    relative
+        .iter()
+        .rposition(|&byte| byte == b'/')
+        .map_or(b"".as_slice(), |at| &relative[..at])
+}
+
+/// Returns each folder of `names`, relative to a root and joined with `/`,
+/// with every folder above it below the root, sorted and each once, as v1's
+/// `_enclosing_folders` does.
+pub(crate) fn enclosing_folders<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
+    let mut folders = BTreeSet::new();
+    for mut name in names {
+        while !name.is_empty() && !folders.contains(name) {
+            folders.insert(name.to_vec());
+            name = parent(name);
+        }
+    }
+    folders.into_iter().collect()
+}
+
+/// Returns whether `path` exists and is not a regular file.
+fn irregular(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| !metadata.is_file())
 }
 
 /// What a probe of the repository's ignore rules found.
@@ -233,19 +588,21 @@ pub struct FolderFence {
 /// that opens with `:` would read as pathspec magic; the `./` git writes
 /// back is dropped. git exits 0 where some candidate matched and 1 where
 /// none did; any other status, such as 128 outside a repository, means no
-/// fence applies.
+/// fence applies. An ignore file the probe reads that is not a regular file
+/// is refused first.
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git cannot be started for a reason other
-/// than a missing file (see [`Git::run`]), where a pipe fails, or where
-/// `context` asks the run to stop.
+/// Returns [`InputError::NotFile`] for such an ignore file, and
+/// [`InputError::Git`] where git cannot be started for a reason other than a
+/// missing file (see [`Git::run`]), where a pipe fails, or where `context`
+/// asks the run to stop.
 pub fn check_ignore<C: AsRef<[u8]>>(
     git: &Git,
     root: &Path,
     candidates: impl IntoIterator<Item = C>,
     context: Context<'_>,
-) -> Result<IgnoreProbe, RunChildError> {
+) -> Result<IgnoreProbe, InputError> {
     let mut payload = Vec::new();
     for candidate in candidates {
         push_candidate(&mut payload, candidate.as_ref());
@@ -268,15 +625,13 @@ pub fn check_ignore<C: AsRef<[u8]>>(
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git cannot be started for a reason other
-/// than a missing file (see [`Git::run`]), where a pipe fails, or where
-/// `context` asks the run to stop.
+/// Returns the errors of [`check_ignore`].
 pub fn gitignore_matches<C: AsRef<[u8]>>(
     git: &Git,
     root: &Path,
     listing: impl IntoIterator<Item = C>,
     context: Context<'_>,
-) -> Result<IgnoreProbe, RunChildError> {
+) -> Result<IgnoreProbe, InputError> {
     let mut payload = Vec::new();
     push_candidate(&mut payload, b".");
     push_candidate(&mut payload, INDEX.as_bytes());
@@ -298,15 +653,13 @@ pub fn gitignore_matches<C: AsRef<[u8]>>(
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git cannot be started for a reason other
-/// than a missing file (see [`Git::run`]), where a pipe fails, or where
-/// `context` asks the run to stop.
+/// Returns the errors of [`check_ignore`].
 pub fn probe_gitignore_fence(
     git: &Git,
     root: &Path,
     relative: &[u8],
     context: Context<'_>,
-) -> Result<FolderFence, RunChildError> {
+) -> Result<FolderFence, InputError> {
     let mut index = relative.to_vec();
     index.push(b'/');
     index.extend_from_slice(INDEX.as_bytes());
@@ -331,7 +684,18 @@ fn probe(
     root: &Path,
     payload: Vec<u8>,
     context: Context<'_>,
-) -> Result<IgnoreProbe, RunChildError> {
+) -> Result<IgnoreProbe, InputError> {
+    // An ignore file the probe reads that is not regular, such as a FIFO,
+    // would hold it until a writer came: git reads that of each folder from
+    // the top down to each candidate's, and the probe pins the global one
+    // out.
+    let parents = payload
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| parent(entry.strip_prefix(b"./").unwrap_or(entry)));
+    let folders = enclosing_folders(parents);
+    git.inputs(root, context)?
+        .refuse(git, Input::Ignores, &folders, false, context)?;
     let finished = git.run(root, &CHECK_IGNORE, Some(payload), context)?;
     let Some(finished) = finished.filter(|finished| matches!(finished.status.code(), Some(0 | 1)))
     else {

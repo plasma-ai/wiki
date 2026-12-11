@@ -3,6 +3,7 @@
 //! stand, in their own line endings, unless they have uncommitted changes.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -10,6 +11,8 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::git::Git;
+use wiki_core::git::GitInputs;
+use wiki_core::git::Input;
 use wiki_core::merge_driver;
 
 use crate::support;
@@ -165,38 +168,87 @@ fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     Ok(())
 }
 
-/// Checks that an attributes file git reads for a wiki that is a FIFO, at
-/// the repository's top, in a folder between, in the wiki's root, or in a
-/// folder below it that the caller names, is refused, named relative to the wiki's root, also where the root is not
-/// made yet; and that a wiki outside a repository, or one whose files are
-/// all regular, passes.
-#[test_case(".gitattributes", "wiki", "../.gitattributes" ; "the top's")]
-#[test_case("wiki/.gitattributes", "wiki/sub", "../.gitattributes" ; "one between")]
-#[test_case("wiki/.gitattributes", "wiki", ".gitattributes" ; "the root's")]
-#[test_case("wiki/.gitattributes", "wiki/new/deeper", "../../.gitattributes" ; "above a root not made")]
-#[test_case("wiki/sub/.gitattributes", "wiki", "sub/.gitattributes" ; "a folder below")]
-fn an_attributes_file_that_is_a_fifo_is_refused(fifo: &str, root: &str, shown: &str) -> TestResult {
+/// Checks that a file git reads for a wiki that is a FIFO is refused: an
+/// attributes or ignore file at the repository's top, in a folder between,
+/// in the wiki's root, or in a folder below it that the caller names, named
+/// relative to the wiki's root, also where the root is not made yet, and the
+/// repository's own file and the global one, named as git names them; and
+/// that a wiki outside a repository, or one whose files are all regular,
+/// passes. The global file is judged unless the caller pins it out.
+#[test_case(Input::Attributes, ".gitattributes", "wiki", "../.gitattributes" ; "the top's")]
+#[test_case(Input::Attributes, "wiki/.gitattributes", "wiki/sub", "../.gitattributes" ; "one between")]
+#[test_case(Input::Attributes, "wiki/.gitattributes", "wiki", ".gitattributes" ; "the root's")]
+#[test_case(Input::Attributes, "wiki/.gitattributes", "wiki/new/deeper", "../../.gitattributes" ; "above a root not made")]
+#[test_case(Input::Attributes, "wiki/sub/.gitattributes", "wiki", "sub/.gitattributes" ; "a folder below")]
+#[test_case(Input::Attributes, ".git/info/attributes", "wiki", "../.git/info/attributes" ; "the repository's")]
+#[test_case(Input::Attributes, ".home/git/attributes", "wiki", "{home}/git/attributes" ; "the global")]
+#[test_case(Input::Ignores, "wiki/.gitignore", "wiki", ".gitignore" ; "the root's ignore file")]
+#[test_case(Input::Ignores, "wiki/sub/.gitignore", "wiki", "sub/.gitignore" ; "an ignore file below")]
+#[test_case(Input::Ignores, ".git/info/exclude", "wiki", "../.git/info/exclude" ; "the repository's ignore file")]
+#[test_case(Input::Ignores, ".home/git/ignore", "wiki", "{home}/git/ignore" ; "the global ignore file")]
+fn a_git_input_that_is_a_fifo_is_refused(
+    kind: Input,
+    fifo: &str,
+    root: &str,
+    shown: &str,
+) -> TestResult {
     let (_guard, top, git) = repository()?;
+    let home = top
+        .parent()
+        .map(|parent| parent.join(".home"))
+        .unwrap_or_default();
     fs::create_dir_all(top.join("wiki/sub"))?;
-    write(top.join(".gitattributes"), "*.png binary\n")?;
-    let refuse = || {
-        merge_driver::refuse_irregular_attributes(
-            &git,
-            &top.join(root),
-            &["", "sub"],
-            support::running(),
-        )
-        .map_err(|error| error.to_string())
+    fs::create_dir_all(home.join("git"))?;
+    let refuse = |git: &Git, personal: bool| -> TestResult<Result<(), String>> {
+        let inputs = GitInputs::resolve(git, &top.join(root), support::running())?;
+        Ok(inputs
+            .refuse(git, kind, &[b"sub"], personal, support::running())
+            .map_err(|error| error.to_string()))
     };
-    assert_eq!(refuse(), Ok(()));
-    fs::remove_file(top.join(".gitattributes"))?;
-    support::fifo(&top.join(fifo))?;
+    let fifo = if let Some(below) = fifo.strip_prefix(".home/") {
+        home.join(below)
+    } else {
+        top.join(fifo)
+    };
+    assert_eq!(refuse(&git, true)?, Ok(()));
+    fs::remove_file(&fifo).or_else(|error| match error.kind() {
+        io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    })?;
+    support::fifo(&fifo)?;
+    let shown = shown.replace("{home}", &home.display().to_string());
     assert_eq!(
-        refuse(),
+        refuse(&git, true)?,
         Err(format!("Cannot read {shown} (not a regular file)."))
     );
+    if fifo.starts_with(&home) {
+        assert_eq!(refuse(&git, false)?, Ok(()));
+    }
     fs::remove_dir_all(top.join(".git"))?;
-    assert_eq!(refuse(), Ok(()));
+    let outside = Git::new(support::vars(&home, support::path()));
+    assert_eq!(refuse(&outside, true)?, Ok(()));
+    Ok(())
+}
+
+/// Checks that the wiring's refusals judge an attributes file and an ignore
+/// file git reads for a wiki, each named relative to the wiki's root.
+#[test]
+fn the_wiring_refuses_a_git_input_that_is_a_fifo() -> TestResult {
+    let (_guard, top, git) = repository()?;
+    let root = top.join("wiki");
+    fs::create_dir(&root)?;
+    support::fifo(&top.join(".gitattributes"))?;
+    let refused = merge_driver::refuse_irregular_attributes(&git, &root, support::running());
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err("Cannot read ../.gitattributes (not a regular file).".to_owned())
+    );
+    support::fifo(&root.join(".gitignore"))?;
+    let refused = merge_driver::refuse_irregular_ignores(&git, &root, support::running());
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err("Cannot read .gitignore (not a regular file).".to_owned())
+    );
     Ok(())
 }
 

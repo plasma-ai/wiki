@@ -108,15 +108,24 @@ releases.
   Before, `wiki update` swept such an index into a fresh one, `wiki init`
   replaced a root one with a fresh index, and `wiki new` refused one as an index
   to edit. 1.x now does the same.
-- `wiki init`, `wiki config` and `wiki lint` refuse a `.gitattributes` that is
-  not a regular file, such as a FIFO, in the repository's top folder, the wiki
-  root or any folder between, with `Cannot read <path> (not a regular file).`,
-  the path relative to the wiki root, and exit 2, before they write anything.
-  `wiki update` and `wiki new` refuse one there too, and in each folder from the
-  wiki root down to the folder they sweep and each folder below it that the walk
-  lists. Before, `config` waited for a writer to open the FIFO, `lint` waited
-  inside `git check-attr`, and `update` and `new` waited inside `git status`,
-  `new` with its new index written. 1.x now refuses the same way.
+- `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
+  `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
+  that their git calls read and that is not a regular file, such as a FIFO, with
+  `Cannot read <path> (not a regular file).` and exit 2, before they write
+  anything. git reads the `.gitattributes` and `.gitignore` of the repository's
+  top folder and of each folder down to each path it looks at, the
+  `info/attributes` and `info/exclude` files of the repository's git folder, and
+  the user's global attributes and ignore files (`core.attributesFile` and
+  `core.excludesFile`, by default `attributes` and `ignore` in
+  `~/.config/git/`). A folder the walk leaves out, such as an excluded,
+  gitignored or dot folder, counts for `update` and `new` when it holds a
+  tracked file, since `git status` reads its attributes. The path is relative to
+  the wiki root, or in full for a global file or a git folder outside the
+  repository's folder. Before, `config` waited for a writer to open a FIFO
+  `.gitattributes`, `lint` waited inside `git check-attr`, `update` and `new`
+  inside `git status`, `new` with its new index written, and every command that
+  walks the wiki inside `git check-ignore`, `init` with its first files written.
+  1.x now refuses the same way.
 
 ## [2.0.0rc1] - 2026-12-10
 

@@ -422,23 +422,47 @@ fn an_index_above_the_parent_that_is_a_folder_is_taken_as_the_walk_takes_it() ->
 
 /// Checks that `new` refuses, before it writes, a FIFO its sweep would read
 /// and wait on: an index beside the parent's scope, which the refresh of
-/// the counts would meet after the write, and an attributes file
-/// `git status` reads for the parent's scope, from the repository's top
-/// folder down to a folder below the scope.
+/// the counts would meet after the write, an attributes file `git status`
+/// reads for the parent's scope, from the repository's top folder down to
+/// the folder of each tracked file below the scope, one the walk takes out
+/// among them, and an ignore file the probes read, each besides the
+/// repository's own and the global one.
 #[test_case("wiki/other/_index.md", "other/_index.md" ; "an index beside the scope")]
 #[test_case("wiki/other/deep/_index.md", "other/deep/_index.md" ; "an index below one beside the scope")]
 #[test_case(".gitattributes", "../.gitattributes" ; "the top's attributes")]
 #[test_case("wiki/.gitattributes", ".gitattributes" ; "the root's attributes")]
 #[test_case("wiki/notes/raw/.gitattributes", "notes/raw/.gitattributes" ; "attributes below the scope")]
+#[test_case("wiki/notes/.hidden/.gitattributes", "notes/.hidden/.gitattributes" ; "a dot folder's attributes")]
+#[test_case("wiki/notes/.cache/kept/.gitattributes", "notes/.cache/kept/.gitattributes" ; "attributes above a tracked file")]
+#[test_case(".git/info/attributes", "../.git/info/attributes" ; "the repository's attributes")]
+#[test_case("home/git/attributes", "{top}/home/git/attributes" ; "the global attributes")]
+#[test_case("wiki/notes/.gitignore", "notes/.gitignore" ; "the scope's ignore file")]
+#[test_case(".git/info/exclude", "../.git/info/exclude" ; "the repository's ignore file")]
+#[test_case("home/git/ignore", "{top}/home/git/ignore" ; "the global ignore file")]
 fn a_fifo_the_sweep_reads_is_refused_first(fifo: &str, shown: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::create_dir_all(sandbox.path("other/deep"))?;
+    // Tracked files the walk takes out: in a dot folder, and two levels
+    // below a folder that holds no file.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds"
+    )]
+    for name in ["notes/.hidden/h.md", "notes/.cache/kept/z/f.md"] {
+        fs::create_dir_all(sandbox.path(name).parent().unwrap_or(&sandbox.root))?;
+        fs::write(sandbox.path(name), "Text.\n")?;
+    }
+    fs::create_dir_all(sandbox.top.join("home/git"))?;
     sandbox.git(&["init", "-q"])?;
     sandbox.git(&["add", "-A"])?;
     sandbox.git(&["commit", "-q", "-m", "wiki"])?;
     let index = fs::read(sandbox.path("notes/_index.md"))?;
+    if fifo.ends_with("exclude") {
+        fs::remove_file(sandbox.top.join(fifo))?;
+    }
     support::fifo(&sandbox.top.join(fifo))?;
     let Run { result, .. } = sandbox.create("notes/new", "D.", "C.");
+    let shown = shown.replace("{top}", &sandbox.top.display().to_string());
     assert_eq!(
         result.err().map(|error| error.to_string()),
         Some(format!("Cannot read {shown} (not a regular file)."))

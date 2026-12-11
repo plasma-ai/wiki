@@ -24,6 +24,8 @@ use crate::context::Interrupted;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
+use crate::git::Input;
+use crate::git::InputError;
 
 /// The name the driver is registered under.
 const DRIVER_NAME: &str = "wiki merge (auto-resolve generated sections)";
@@ -240,62 +242,63 @@ pub fn write_wiring(
 }
 
 /// Refuses an attributes file git reads for the wiki at `path` that is not a
-/// regular file, as v1's `refuse_irregular_attributes` does: git reads the
+/// regular file, as v1's `GitInputs.refuse` judges them: git reads the
 /// attributes file of the repository's top folder and of each folder down
-/// to `path` for a file there, and its read of a FIFO waits for a writer, so
-/// `git check-attr` would hang, as would [`configure`], which reads the
-/// files itself. The attributes file of each folder in `below`, relative to
-/// `path`, is judged after them: `git status` reads those of the folders of
-/// each file it looks into. `path` may not exist yet, as at `init`: the
-/// folders that do are judged, from the nearest one up. Outside a
-/// repository nothing is judged, and a file that cannot be looked at is
-/// left to git.
+/// to `path` for a file there, the repository's `info/attributes` and the
+/// user's global file, and its read of a FIFO waits for a writer, so `git
+/// check-attr` would hang, as would [`configure`], which reads the files of
+/// the top folder and the wiki's root itself. `path` may not exist yet, as
+/// at `init`. Outside a repository nothing is judged, and a file that cannot
+/// be looked at is left to git.
 ///
 /// # Errors
 ///
 /// Returns [`MergeDriverError::NotFile`], which names the file relative to
-/// `path`, the failure of git where it cannot be run, and
-/// [`MergeDriverError::Interrupted`] where `context` asks the run to stop.
+/// `path`, or as git names it outside the worktree, the failure of git
+/// where it cannot be run, and [`MergeDriverError::Interrupted`] where
+/// `context` asks the run to stop.
 pub fn refuse_irregular_attributes(
     git: &Git,
     path: &Path,
-    below: &[&str],
     context: Context<'_>,
 ) -> Result<(), MergeDriverError> {
-    // The nearest folder that is there answers for a path not yet made.
-    let mut start = path;
-    let mut lead = String::new();
-    while !fs::metadata(start).is_ok_and(|metadata| metadata.is_dir()) {
-        start = start
-            .parent()
-            .expect("a wiki's root should lie below the root of the file system");
-        lead.push_str("../");
+    refuse_irregular(git, path, Input::Attributes, context)
+}
+
+/// Refuses an ignore file git reads for the wiki at `path` that is not a
+/// regular file, as [`refuse_irregular_attributes`] refuses an attributes
+/// file: [`configure`]'s read of whether an attributes file has changes
+/// reads the ignore files of the repository's top folder and of each folder
+/// down to the file's, the repository's `info/exclude` and the user's
+/// global file.
+///
+/// # Errors
+///
+/// Returns the errors of [`refuse_irregular_attributes`].
+pub fn refuse_irregular_ignores(
+    git: &Git,
+    path: &Path,
+    context: Context<'_>,
+) -> Result<(), MergeDriverError> {
+    refuse_irregular(git, path, Input::Ignores, context)
+}
+
+/// Refuses a file of the kind `kind` git reads for the wiki at `path` that is
+/// not a regular file.
+fn refuse_irregular(
+    git: &Git,
+    path: &Path,
+    kind: Input,
+    context: Context<'_>,
+) -> Result<(), MergeDriverError> {
+    let inputs = git.inputs(path, context)?;
+    match inputs.refuse(git, kind, &[] as &[&[u8]], true, context) {
+        Ok(()) => Ok(()),
+        Err(InputError::NotFile(irregular)) => Err(MergeDriverError::NotFile {
+            shown: irregular.shown,
+        }),
+        Err(InputError::Git(error)) => Err(error.into()),
     }
-    let Some(cdup) = git.read(start, &["rev-parse", "--show-cdup"], context)? else {
-        return Ok(());
-    };
-    // The kernel resolves each `..` as git walks the folders on disk, so a
-    // link in the spelling of `path` never misplaces the top folder.
-    let depth = cdup
-        .split(|byte| *byte == b'/')
-        .filter(|part| !part.is_empty())
-        .count();
-    for up in (0..=depth).rev() {
-        let name = format!("{}{ATTRIBUTES}", "../".repeat(up));
-        if fs::metadata(start.join(&name)).is_ok_and(|metadata| !metadata.is_file()) {
-            return Err(MergeDriverError::NotFile {
-                shown: format!("{lead}{name}"),
-            });
-        }
-    }
-    // The root's own file is judged above.
-    for folder in below.iter().filter(|folder| !folder.is_empty()) {
-        let name = format!("{folder}/{ATTRIBUTES}");
-        if fs::metadata(path.join(&name)).is_ok_and(|metadata| !metadata.is_file()) {
-            return Err(MergeDriverError::NotFile { shown: name });
-        }
-    }
-    Ok(())
 }
 
 /// Sets the key `key` of the local config of the repository at `repo` to
