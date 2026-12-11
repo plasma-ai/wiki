@@ -153,8 +153,9 @@ __all__ = [
     'test_init_writes_gitattributes_without_committing',
     'test_init_and_config_append_to_gitattributes_that_is_not_utf8',
     'test_init_and_config_name_a_gitattributes_they_skip',
-    'test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo',
-    'test_update_and_new_refuse_a_gitattributes_that_is_a_fifo',
+    'test_setup_and_lint_refuse_a_git_file_that_is_a_fifo',
+    'test_init_of_a_new_folder_refuses_a_git_file_that_is_a_fifo',
+    'test_update_and_new_refuse_a_git_file_that_is_a_fifo',
     'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
     'test_lint_notes_pages_unmapped_to_the_merge_driver',
     'test_merge_driver_merges_authored_frontmatter',
@@ -4557,39 +4558,112 @@ def test_init_and_config_name_a_gitattributes_they_skip(
 @_needs_git
 @pytest.mark.parametrize(argnames='command', argvalues=['init', 'config', 'lint'])
 @pytest.mark.parametrize(
-    argnames=('fifo', 'shown'),
+    argnames=('folder', 'fifo', 'shown'),
     argvalues=[
-        pytest.param('.gitattributes', '../.gitattributes', id='repository'),
-        pytest.param('wiki/.gitattributes', '.gitattributes', id='wiki'),
+        pytest.param('wiki', '.gitattributes', '../.gitattributes', id='repository'),
+        pytest.param('wiki', 'wiki/.gitattributes', '.gitattributes', id='wiki'),
+        pytest.param(
+            'sub/wiki', 'sub/.gitattributes', '../.gitattributes', id='between'
+        ),
+        pytest.param(
+            'wiki',
+            '.git/info/attributes',
+            '../.git/info/attributes',
+            id='info-attributes',
+        ),
+        pytest.param(
+            'wiki',
+            'home/.config/git/attributes',
+            '{home}/.config/git/attributes',
+            id='global-attributes',
+        ),
+        pytest.param('wiki', 'wiki/.gitignore', '.gitignore', id='ignore'),
+        pytest.param(
+            'wiki', '.git/info/exclude', '../.git/info/exclude', id='info-exclude'
+        ),
+        pytest.param(
+            'wiki',
+            'home/.config/git/ignore',
+            '{home}/.config/git/ignore',
+            id='global-ignore',
+        ),
     ],
 )
-def test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo(
+def test_setup_and_lint_refuse_a_git_file_that_is_a_fifo(
     tmp_path: pathlib.Path,
     command: str,
+    folder: str,
     fifo: str,
     shown: str,
 ) -> None:
-    """A ``.gitattributes`` that is a FIFO stops ``init``, ``config`` and ``lint``.
+    """An attributes or ignore file that is a FIFO stops ``init``, ``config`` and ``lint``.
 
-    git reads the attributes file of the repository's top level and of
-    the wiki root, as the merge driver's wiring does, and a read of a FIFO
-    waits for a writer; each command refuses it with exit 2, naming it
-    relative to the wiki root, before it writes anything.
+    git reads the attributes and ignore files of the repository's top
+    level and of each folder down to the wiki root, the repository's own
+    and the user's global ones, as the merge driver's wiring and the
+    commands' git calls do, and a read of a FIFO waits for a writer; each
+    command refuses it with exit 2, naming it relative to the wiki root,
+    or by its full path outside the repository, before it writes
+    anything.
     """
     _git_repo(tmp_path)
-    root = tmp_path / 'wiki'
+    home = tmp_path / 'home'
+    root = tmp_path / folder
     if command == 'init':
-        root.mkdir()
+        root.mkdir(parents=True)
     else:
-        assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+        init = _wiki(tmp_path, 'init', '--path', str(root), home=home)
+        assert init.returncode == 0, init.stderr
+    (tmp_path / fifo).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / fifo).unlink(missing_ok=True)
     os.mkfifo(tmp_path / fifo)
     before = _tree(tmp_path)
 
-    result = _wiki(tmp_path, command, '--path', str(root))
+    result = _wiki(tmp_path, command, '--path', str(root), home=home)
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Error: Cannot read {shown.format(home=home)} (not a regular file).'
+    assert result.stderr.splitlines()[-1] == error
+    assert _tree(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('folder', 'fifo', 'shown'),
+    argvalues=[
+        pytest.param('wiki', '.gitattributes', '../.gitattributes', id='repository'),
+        pytest.param(
+            'sub/wiki', 'sub/.gitattributes', '../.gitattributes', id='between'
+        ),
+        pytest.param('wiki', '.gitignore', '../.gitignore', id='ignore'),
+        pytest.param(
+            'wiki', '.git/info/exclude', '../.git/info/exclude', id='info-exclude'
+        ),
+    ],
+)
+def test_init_of_a_new_folder_refuses_a_git_file_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+    folder: str,
+    fifo: str,
+    shown: str,
+) -> None:
+    """``init`` of a root not made yet judges the files of the folders above it.
+
+    The nearest folder that exists answers for the new root, so a FIFO
+    there or above is named relative to the root, and the run makes
+    nothing, the root included.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / folder
+    root.parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / fifo).unlink(missing_ok=True)
+    os.mkfifo(tmp_path / fifo)
+    before = _tree(tmp_path)
+
+    result = _wiki(tmp_path, 'init', '--path', str(root))
     assert result.returncode == 2, result.stdout + result.stderr
     error = f'Error: Cannot read {shown} (not a regular file).'
     assert result.stderr.splitlines()[-1] == error
+    assert not root.exists()
     assert _tree(tmp_path) == before
 
 
@@ -4597,9 +4671,13 @@ def test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo(
 @pytest.mark.parametrize(
     argnames='args',
     argvalues=[
-        pytest.param(('update', 'notes'), id='update'),
+        pytest.param(('update', 'notes/deep'), id='update'),
         pytest.param(
             ('new', 'notes/new', '--desc', 'New.', '--content', 'Body.'), id='new'
+        ),
+        pytest.param(
+            ('new', 'notes/deep/new', '--desc', 'New.', '--content', 'Body.'),
+            id='new-deep',
         ),
     ],
 )
@@ -4608,42 +4686,94 @@ def test_setup_and_lint_refuse_a_gitattributes_that_is_a_fifo(
     argvalues=[
         pytest.param('.gitattributes', '../.gitattributes', id='repository'),
         pytest.param('wiki/.gitattributes', '.gitattributes', id='wiki'),
-        pytest.param('wiki/notes/.gitattributes', 'notes/.gitattributes', id='scope'),
+        pytest.param('wiki/notes/.gitattributes', 'notes/.gitattributes', id='above'),
         pytest.param(
-            'wiki/notes/deep/.gitattributes', 'notes/deep/.gitattributes', id='below'
+            'wiki/notes/deep/.gitattributes', 'notes/deep/.gitattributes', id='scope'
+        ),
+        pytest.param(
+            'wiki/notes/deep/drafts/.gitattributes',
+            'notes/deep/drafts/.gitattributes',
+            id='excluded',
+        ),
+        pytest.param(
+            'wiki/notes/deep/.hidden/.gitattributes',
+            'notes/deep/.hidden/.gitattributes',
+            id='dot-folder',
+        ),
+        pytest.param(
+            'wiki/notes/deep/ignored/.gitattributes',
+            'notes/deep/ignored/.gitattributes',
+            id='gitignored',
+        ),
+        pytest.param(
+            'wiki/notes/deep/.cache/kept/.gitattributes',
+            'notes/deep/.cache/kept/.gitattributes',
+            id='above-a-tracked-file',
+        ),
+        pytest.param(
+            '.git/info/attributes', '../.git/info/attributes', id='info-attributes'
+        ),
+        pytest.param(
+            'home/.config/git/attributes',
+            '{home}/.config/git/attributes',
+            id='global-attributes',
+        ),
+        pytest.param('.gitignore', '../.gitignore', id='ignore'),
+        pytest.param(
+            'wiki/notes/deep/drafts/.gitignore',
+            'notes/deep/drafts/.gitignore',
+            id='excluded-ignore',
+        ),
+        pytest.param('.git/info/exclude', '../.git/info/exclude', id='info-exclude'),
+        pytest.param(
+            'home/.config/git/ignore', '{home}/.config/git/ignore', id='global-ignore'
         ),
     ],
 )
-def test_update_and_new_refuse_a_gitattributes_that_is_a_fifo(
+def test_update_and_new_refuse_a_git_file_that_is_a_fifo(
     tmp_path: pathlib.Path,
     args: tuple[str, ...],
     fifo: str,
     shown: str,
 ) -> None:
-    """A ``.gitattributes`` that ``git status`` reads as a FIFO stops ``update`` and ``new``.
+    """An attributes or ignore file that ``git`` reads as a FIFO stops ``update`` and ``new``.
 
-    git reads the attributes file of the repository's top level, of each
-    folder down to the scope and of each folder below it for a file it
-    looks into, and a read of a FIFO waits for a writer; ``update`` of a
-    folder and ``new`` below it refuse it with exit 2, naming it relative
-    to the wiki root, before they write anything.
+    ``git status`` reads the attributes file of each folder from the
+    repository's top level down to each tracked file of the scope, a
+    folder the walk takes out among them, and the ignore probes read the
+    ignore file of each folder they look into, each besides the
+    repository's own and the user's global files; a read of a FIFO waits
+    for a writer, so ``update`` of a folder and ``new`` below it refuse it
+    with exit 2, naming it relative to the wiki root, or by its full path
+    outside the repository, before they write anything.
     """
     _git_repo(tmp_path)
+    home = tmp_path / 'home'
     root = tmp_path / 'wiki'
-    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    init = _wiki(tmp_path, 'init', '--path', str(root), home=home)
+    assert init.returncode == 0, init.stderr
+    settings = {'exclude': {'patterns': ['drafts']}}
+    _write(root / '.wiki' / 'settings.json', json.dumps(settings))
     for name in ('notes', 'notes/deep'):
-        result = _wiki(root, 'new', name, '--desc', 'D.', '--content', 'C.')
+        result = _wiki(root, 'new', name, '--desc', 'D.', '--content', 'C.', home=home)
         assert result.returncode == 0, result.stderr
     _write(root / 'notes' / 'page.md', _page('notes/page', 'P.', 'Text.'))
+    # tracked files in folders the walk takes out: excluded, a dot folder, a
+    # gitignored folder, and one two levels below a folder holding no file
+    _write(tmp_path / '.gitignore', 'ignored/\n')
+    for name in ('drafts/d.md', '.hidden/h.md', 'ignored/i.md', '.cache/kept/z/f.md'):
+        _write(root / 'notes' / 'deep' / name, 'Text.\n')
     _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'add', '-f', 'wiki/notes/deep/ignored/i.md')
     _git(tmp_path, 'commit', '-q', '-m', 'wiki')
+    (tmp_path / fifo).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / fifo).unlink(missing_ok=True)
     os.mkfifo(tmp_path / fifo)
     before = _tree(tmp_path)
 
-    result = _wiki(root, *args)
+    result = _wiki(root, *args, home=home)
     assert result.returncode == 2, result.stdout + result.stderr
-    error = f'Error: Cannot read {shown} (not a regular file).'
+    error = f'Error: Cannot read {shown.format(home=home)} (not a regular file).'
     assert result.stderr.splitlines()[-1] == error
     assert _tree(tmp_path) == before
 
@@ -4655,14 +4785,16 @@ def test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo(
     """The wiring's own read refuses a ``.gitattributes`` that is a FIFO.
 
     A file swapped for a FIFO after a command's check would hold the read
-    until a writer came, so the read judges the open file and names it.
+    until a writer came, so the read judges the open file and names it
+    relative to the wiki root.
     """
     _git_repo(tmp_path)
-    attributes = tmp_path / '.gitattributes'
-    os.mkfifo(attributes)
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    os.mkfifo(tmp_path / '.gitattributes')
     with pytest.raises(ValueError) as caught:
-        configure_git_merge_driver(tmp_path)
-    assert str(caught.value) == f'Cannot read {attributes} (not a regular file).'
+        configure_git_merge_driver(root)
+    assert str(caught.value) == 'Cannot read ../.gitattributes (not a regular file).'
 
 
 @_needs_git

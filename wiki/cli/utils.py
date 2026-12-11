@@ -778,15 +778,19 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     # top level, which would map every page in the repo
     if prefix is None:
         return []
+    # each file is named from the wiki root, as git's prefix places it
     if prefix:
         page_attributes = pathlib.Path(path) / '.gitattributes'
+        shown = '../' * len(pathlib.PurePosixPath(prefix).parts) + '.gitattributes'
         skipped = [
-            _append_attributes(repo / '.gitattributes', [_INDEX_ATTRIBUTES]),
-            _append_attributes(page_attributes, [_PAGE_ATTRIBUTES]),
+            _append_attributes(repo / '.gitattributes', [_INDEX_ATTRIBUTES], shown),
+            _append_attributes(page_attributes, [_PAGE_ATTRIBUTES], '.gitattributes'),
         ]
     else:
         blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
-        skipped = [_append_attributes(repo / '.gitattributes', blocks)]
+        skipped = [
+            _append_attributes(repo / '.gitattributes', blocks, '.gitattributes')
+        ]
     return [line for line in skipped if line is not None]
 
 
@@ -934,6 +938,7 @@ def _point_at_null_device(stream: TextIO) -> None:
 def _append_attributes(
     path: pathlib.Path,
     blocks: list[tuple[str, str]],
+    shown: str,
 ) -> Optional[str]:
     """Append to ``path`` each attribute block whose mapping line it lacks.
 
@@ -947,6 +952,7 @@ def _append_attributes(
     Args:
         path: The ``.gitattributes`` file to append to.
         blocks: Comment and mapping-line pairs, in the order they land.
+        shown: The file's name relative to the wiki root, for a refusal.
 
     Returns:
         The line that says the file was left untouched and names each
@@ -961,7 +967,7 @@ def _append_attributes(
         try:
             fd = wiki.util.fs.open_regular(path)
         except wiki.exceptions._NotRegularFileError:
-            raise ValueError(f'Cannot read {path} (not a regular file).') from None
+            raise ValueError(f'Cannot read {shown} (not a regular file).') from None
         with os.fdopen(fd, 'rb') as handle:
             data = handle.read()
     current = data.decode('utf-8', errors='surrogateescape')

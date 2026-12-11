@@ -16,6 +16,160 @@ __all__ = []
 _GIT_RESTRICTING = frozenset({'GIT_CEILING_DIRECTORIES', 'GIT_OPTIONAL_LOCKS'})
 
 
+class GitInputs:
+    """The files git reads the attributes and ignore rules of a path from.
+
+    git's read of a file that is not regular, such as a FIFO, waits for a
+    writer, so a git command that reads one would hang: :meth:`refuse`
+    judges a kind of these files first. git reads the ``.gitattributes``
+    and ``.gitignore`` of the repository's top level and of each folder
+    down to the folder of each path it looks at, the repository's own
+    ``info/attributes`` and ``info/exclude``, and the user's global
+    ``core.attributesFile`` and ``core.excludesFile`` (by default
+    ``attributes`` and ``ignore`` under ``$XDG_CONFIG_HOME/git``, else
+    ``~/.config/git``). Their names are resolved once a repository
+    answers, from one ``git rev-parse``, so a run that makes the
+    repository finds it, and the global files' from one ``git config``
+    when a judgment first asks for them; each judgment looks at the disk
+    afresh. ``path`` may not exist yet, as at ``wiki init``: the
+    nearest folder that does answers for it. Outside a repository there
+    is nothing to judge, and a file that cannot be looked at is left to
+    git.
+    """
+
+    def __init__(self: GitInputs, path: pathlib.Path) -> None:
+        """Resolve the files git reads for ``path``."""
+        self._path = path
+        self._resolve()
+
+    def _resolve(self: GitInputs) -> None:
+        """Resolve the files git reads for the path, where a repository answers."""
+        path = self._path
+        # the nearest folder that exists answers for a path not yet made
+        start = path
+        while not start.is_dir():
+            start = start.parent
+        self._start = start
+        self._lead = '../' * len(path.relative_to(start).parts)
+        self._depth = -1
+        self._top = start
+        self._private: dict[str, tuple[pathlib.Path, str]] = {}
+        self._personal: Optional[dict[str, pathlib.Path]] = None
+        cmd = [
+            'rev-parse',
+            '--is-inside-work-tree',
+            '--show-cdup',
+            '--git-path',
+            'info/attributes',
+            '--git-path',
+            'info/exclude',
+        ]
+        result = _git(cmd, cwd=start, raw=True)
+        if (result is None) or (result.returncode != 0):
+            return
+        lines = os.fsdecode(result.stdout).split('\n')
+        # a git folder is no worktree, and git names no top level from one
+        if lines[0] != 'true':
+            return
+        cdup, attributes, exclude = lines[1:4]
+        self._depth = len(pathlib.PurePosixPath(cdup).parts)
+        self._top = start / cdup
+        # a path git names from the folder it ran in is shown from path
+        for kind, name in (('attributes', attributes), ('ignores', exclude)):
+            shown = name if os.path.isabs(name) else f'{self._lead}{name}'
+            self._private[kind] = (start / name, shown)
+
+    def _personal_files(self: GitInputs) -> dict[str, pathlib.Path]:
+        """Return the global file of each kind git reads one of, by the kind.
+
+        The last value of each key, read as git reads a path, else git's
+        own default; git resolves a relative value from the top level,
+        where it runs. Read once, when a judgment first asks.
+        """
+        if self._personal is not None:
+            return self._personal
+        self._personal = {}
+        cmd = [
+            'config',
+            '-z',
+            '--path',
+            '--get-regexp',
+            r'^core\.(attributesfile|excludesfile)$',
+        ]
+        listed = _git(cmd, cwd=self._start, raw=True)
+        values: dict[str, str] = {}
+        if (listed is not None) and (listed.returncode == 0):
+            for entry in listed.stdout.split(b'\0'):
+                key, _, value = os.fsdecode(entry).partition('\n')
+                if key:
+                    values[key] = value
+        config_home = None
+        if os.environ.get('XDG_CONFIG_HOME'):
+            config_home = pathlib.Path(os.environ['XDG_CONFIG_HOME'])
+        elif os.environ.get('HOME'):
+            config_home = pathlib.Path(os.environ['HOME'], '.config')
+        for kind, key, default in (
+            ('attributes', 'core.attributesfile', 'attributes'),
+            ('ignores', 'core.excludesfile', 'ignore'),
+        ):
+            if values.get(key):
+                self._personal[kind] = self._top / values[key]
+            elif config_home is not None:
+                self._personal[kind] = config_home / 'git' / default
+        return self._personal
+
+    def refuse(
+        self: GitInputs,
+        kind: Literal['attributes', 'ignores'],
+        folders: Iterable[pathlib.Path] = (),
+        *,
+        personal: bool = True,
+    ) -> None:
+        """Refuse a file of ``kind`` git reads for ``path`` that is not regular.
+
+        Judged in turn: the ``.gitattributes`` (or ``.gitignore``) of the
+        repository's top level and of each folder down to ``path``, that
+        of each of ``folders``, below ``path``, the repository's
+        ``info/attributes`` (or ``info/exclude``), and the user's global
+        file, unless ``personal`` is false, for a command that pins it
+        out.
+
+        Raises:
+            ValueError: If one of those files is not a regular file, such
+                as a FIFO, naming it relative to ``path``, or by the path
+                git names where git names it outside the worktree.
+
+        """
+        if self._depth < 0:
+            self._resolve()
+        if self._depth < 0:
+            return
+        filename = '.gitattributes' if kind == 'attributes' else '.gitignore'
+        # each '..' is resolved by the kernel, as git walks the folders on disk,
+        # so a link in the spelling of path never misplaces the top level
+        for depth in range(self._depth, -1, -1):
+            name = '../' * depth + filename
+            if _irregular(self._start / name):
+                raise _irregular_error(f'{self._lead}{name}')
+        # the path's own file is judged above
+        for folder in folders:
+            if folder == self._path:
+                continue
+            file = folder / filename
+            if _irregular(file):
+                raise _irregular_error(str(file.relative_to(self._path)))
+        private, shown = self._private[kind]
+        if _irregular(private):
+            raise _irregular_error(shown)
+        if personal:
+            file = self._personal_files().get(kind)
+            if (file is not None) and _irregular(file):
+                raise _irregular_error(str(file))
+
+
+# ------ helper functions
+
+
 @typing.overload
 def _git(
     cmd: list[str],
@@ -120,47 +274,11 @@ def _git(
     return output
 
 
-def refuse_irregular_attributes(
-    path: pathlib.Path,
-    folders: Iterable[pathlib.Path] = (),
-) -> None:
-    """Refuse an attributes file git reads for ``path`` that is not regular.
+def _irregular(path: pathlib.Path) -> bool:
+    """Return ``True`` if ``path`` exists and is not a regular file."""
+    return os.path.exists(path) and not os.path.isfile(path)
 
-    git reads the ``.gitattributes`` of the repository's top level and of
-    each folder down to ``path`` for a file there, and its read of a FIFO
-    waits for a writer, so ``git check-attr`` would hang, as would the
-    merge driver's wiring, which reads the files itself. The attributes
-    file of each of ``folders``, below ``path``, is judged after them:
-    ``git status`` reads those of the folders of each file it looks into.
-    ``path`` may not exist yet, as at ``wiki init``: the folders that do
-    are judged, from the nearest one up. Outside a repository nothing is
-    judged, and a file that cannot be looked at is left to git.
 
-    Raises:
-        ValueError: If one of those files is not a regular file, such as
-            a FIFO, naming it relative to ``path``.
-
-    """
-    # the nearest folder that exists answers for a path not yet made
-    start = path
-    while not start.is_dir():
-        start = start.parent
-    cdup = _git(['rev-parse', '--show-cdup'], cwd=start, check=False)
-    if cdup is None:
-        return
-    # each '..' is resolved by the kernel, as git walks the folders on disk,
-    # so a link in the spelling of path never misplaces the top level
-    lead = '../' * len(path.relative_to(start).parts)
-    for depth in range(len(pathlib.PurePosixPath(cdup).parts), -1, -1):
-        name = '../' * depth + '.gitattributes'
-        attributes = start / name
-        if os.path.exists(attributes) and not os.path.isfile(attributes):
-            raise ValueError(f'Cannot read {lead}{name} (not a regular file).')
-    # the root's own file is judged above
-    for folder in folders:
-        if folder == path:
-            continue
-        attributes = folder / '.gitattributes'
-        if os.path.exists(attributes) and not os.path.isfile(attributes):
-            relpath = attributes.relative_to(path)
-            raise ValueError(f'Cannot read {relpath} (not a regular file).')
+def _irregular_error(shown: str) -> ValueError:
+    """Return the refusal of a file git reads that is not regular."""
+    return ValueError(f'Cannot read {shown} (not a regular file).')

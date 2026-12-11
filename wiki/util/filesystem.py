@@ -133,13 +133,20 @@ def open_regular(path: pathlib.Path) -> int:
 
     Raises:
         _NotRegularFileError: If ``path`` is not a regular file, such as a
-            FIFO or a folder.
+            FIFO, a folder or a socket.
 
     """
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as e:
+        # a socket is never opened: its open fails, with ENXIO on Linux and
+        # EOPNOTSUPP on macOS
+        if e.errno in (errno.ENXIO, errno.EOPNOTSUPP):
+            raise _not_regular_error(path) from None
+        raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise _NotRegularFileError(f'Not a regular file: {path}')
+            raise _not_regular_error(path)
         os.set_blocking(fd, True)
     except BaseException:
         os.close(fd)
@@ -166,6 +173,13 @@ def _create(path: pathlib.Path, mode: int, staged: list[pathlib.Path]) -> int:
         except FileExistsError:
             staged.pop()
     raise FileExistsError(errno.EEXIST, 'No usable temporary file name found')
+
+
+def _not_regular_error(path: pathlib.Path) -> _NotRegularFileError:
+    """Return the refusal of ``path``, opened for reading, as not a regular file."""
+    error = _NotRegularFileError(f'Not a regular file: {path}')
+    error.path = path
+    return error
 
 
 def _write(fd: int, text: Union[str, bytes]) -> None:

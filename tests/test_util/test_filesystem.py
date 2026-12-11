@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import pathlib
+import socket
 import stat
 import subprocess
 import sys
@@ -12,8 +14,9 @@ from typing import Any
 
 import pytest
 
+from wiki.exceptions import _NotRegularFileError
 from wiki.util import filesystem
-from wiki.util.filesystem import write_atomic, write_new
+from wiki.util.filesystem import open_regular, write_atomic, write_new
 
 __all__ = [
     'test_write_atomic_writes_lf_bytes',
@@ -26,6 +29,7 @@ __all__ = [
     'test_write_atomic_interrupt_discards_temp',
     'test_write_atomic_redraws_a_taken_temp_name',
     'test_write_new_never_replaces_a_taken_name',
+    'test_open_regular_refuses_a_file_that_is_not_regular',
 ]
 
 
@@ -94,22 +98,41 @@ def test_write_atomic_mode_of_a_new_file(
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='a default ACL needs Linux')
-def test_write_atomic_new_file_takes_a_default_acl(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize(
+    argnames='case', argvalues=['new', 'gone-after-the-first-look']
+)
+def test_write_atomic_new_file_takes_a_default_acl(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
     """A new file in a folder with a default ACL takes the ACL's mode.
 
     The kernel sets a new file's mode from the folder's default ACL in
-    place of the umask, and the write keeps that mode.
+    place of the umask, and the write keeps that mode, for a file deleted
+    between the first look and the swap too.
     """
     folder = tmp_path / 'notes'
     folder.mkdir()
     cmd = ['setfacl', '-d', '-m', 'u::rwx,g::rwx,o::---', str(folder)]
     subprocess.run(cmd, capture_output=True, check=True)
+    target = folder / '_index.md'
+    if case == 'gone-after-the-first-look':
+        target.write_text('first\n', encoding='utf-8')
+        real = os.fdopen
+
+        def fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
+            """Delete the target as its new text is written."""
+            target.unlink(missing_ok=True)
+            return real(fd, *args, **kwargs)
+
+        monkeypatch.setattr(os, 'fdopen', fdopen)
     umask = os.umask(0o022)
     try:
-        write_atomic(folder / '_index.md', 'text\n')
+        write_atomic(target, 'text\n')
     finally:
         os.umask(umask)
-    assert stat.S_IMODE((folder / '_index.md').stat().st_mode) == 0o660
+    assert stat.S_IMODE(target.stat().st_mode) == 0o660
 
 
 def test_write_atomic_failure_discards_temp(
@@ -276,3 +299,31 @@ def test_write_new_never_replaces_a_taken_name(
     else:
         assert target.readlink() == tmp_path / 'missing'
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize(argnames='kind', argvalues=['fifo', 'folder', 'socket'])
+def test_open_regular_refuses_a_file_that_is_not_regular(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """A FIFO, a folder or a socket is refused with one error that names it.
+
+    A FIFO and a folder open and are judged on the descriptor; a socket
+    never opens, and its failed open is refused the same way.
+    """
+    target = tmp_path / '_index.md'
+    with contextlib.ExitStack() as stack:
+        if kind == 'fifo':
+            os.mkfifo(target)
+        elif kind == 'folder':
+            target.mkdir()
+        else:
+            # a socket's name has a short length limit, so it is bound from
+            # its own folder
+            monkeypatch.chdir(tmp_path)
+            listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+            listener.bind(target.name)
+        with pytest.raises(_NotRegularFileError) as caught:
+            open_regular(target)
+    assert caught.value.path == target

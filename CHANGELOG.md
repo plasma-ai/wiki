@@ -428,9 +428,7 @@ may include breaking changes, each listed under a Breaking heading.
   refuses with `Index already exists: <path>` and exits 2, as it does for an
   index that was there from the start. Before, both runs printed `Created` and
   one index was lost. An `_index.md` that is a dangling symlink counts as an
-  index too and is refused; before, `wiki new` replaced it with a file. A later
-  `wiki update` still replaces such a link with a placeholder index, as it
-  always has.
+  index too and is refused; before, `wiki new` replaced it with a file.
 - On a case-insensitive file system, `wiki new` reads a target typed in another
   case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
   it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
@@ -443,40 +441,50 @@ may include breaking changes, each listed under a Breaking heading.
   `wiki update café` typed composed, for a folder `Café` stored decomposed,
   rewrote the `name`, heading and links of the folder's pages as `café`.
 - Every read of a page or an index refuses a file that is not a regular file,
-  such as a FIFO or a folder, with `Cannot read <path> (not a regular file).`
-  and exit 2, before it reads a byte. A page swapped for a FIFO just before a
-  command reads it, such as between the plan and the write of `wiki update` or
-  after the walk of `wiki match`, stops the command that way, and `wiki update`
-  writes nothing from the page on; `wiki search` skips the page with its note on
-  a page it cannot read. A root `_index.md` that is a FIFO stops
-  `wiki map --no-words`, which reads it for the wiki's name. A word-count cache
-  that is a FIFO is rebuilt, as a corrupt one is, by `wiki map` and
-  `wiki update`. Before, each of these waited for a writer to open the FIFO, and
-  a page swapped for a folder failed with Python's `Is a directory` error.
+  such as a FIFO, a socket or a folder, with
+  `Cannot read <path> (not a regular file).` and exit 2, before it reads a byte.
+  A page swapped for a FIFO just before a command reads it, such as between the
+  plan and the write of `wiki update` or after the walk of `wiki match`, stops
+  the command that way, and `wiki update` writes nothing from the page on;
+  `wiki search` skips the page with its note on a page it cannot read. A root
+  `_index.md` that is a FIFO stops `wiki map --no-words`, which reads it for the
+  wiki's name. A word-count cache that is a FIFO is rebuilt, as a corrupt one
+  is, by `wiki map` and `wiki update`. Before, each of these waited for a writer
+  to open the FIFO, and a page swapped for a folder failed with Python's
+  `Is a directory` error.
 - `wiki init` and `wiki config` pass over a dot-named file or folder in
   `.wiki/obsidian/`, such as the `._<name>` AppleDouble files macOS keeps on an
   exFAT or SMB volume, and `.DS_Store`: none is read or copied into
   `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
   malformed JSON error, and a dot-named file in a staged plugin's folder was
-  copied into the vault. A staged plugin file, or a JSON file `config` reads in
-  `.wiki/obsidian/` or `.obsidian/`, that is not a regular file, such as a FIFO
-  or a folder, is refused with `Not a regular file: <path>` and exit 2. Before,
-  `config` waited for a writer to open such a JSON file that is a FIFO, and
-  failed with `[Errno 21] Is a directory` for a folder.
+  copied into the vault. A staged plugin file that is a FIFO or a socket, or a
+  JSON file `config` reads in `.wiki/obsidian/` or `.obsidian/` that is not a
+  regular file, such as a FIFO or a folder, is refused with
+  `Cannot read <path> (not a regular file).`, the path relative to the wiki
+  root, and exit 2. Before, `config` waited for a writer to open such a JSON
+  file that is a FIFO, and failed with `[Errno 21] Is a directory` for a folder.
 - `wiki new` refuses an `_index.md` from the wiki root down to the new folder's
-  parent that is not a regular file, such as a FIFO, with
+  parent that is neither a regular file nor a folder, such as a FIFO, with
   `Cannot read <path> (not a regular file).` and exit 2, before it writes
   anything. Before, a FIFO root index above a parent below the root was left
   alone, and the new index and its parent's row were written.
-- `wiki init`, `wiki config` and `wiki lint` refuse a `.gitattributes` that is
-  not a regular file, such as a FIFO, in the repository's top folder, the wiki
-  root or any folder between, with `Cannot read <path> (not a regular file).`,
-  the path relative to the wiki root, and exit 2, before they write anything.
-  `wiki update` and `wiki new` refuse one there too, and in each folder from the
-  wiki root down to the folder they sweep and each folder below it that the walk
-  lists. Before, `config` waited for a writer to open the FIFO, `lint` waited
-  inside `git check-attr`, and `update` and `new` waited inside `git status`,
-  `new` with its new index written.
+- `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
+  `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
+  that their git calls read and that is not a regular file, such as a FIFO, with
+  `Cannot read <path> (not a regular file).` and exit 2, before they write
+  anything. git reads the `.gitattributes` and `.gitignore` of the repository's
+  top folder and of each folder down to each path it looks at, the
+  `info/attributes` and `info/exclude` files of the repository's git folder, and
+  the user's global attributes and ignore files (`core.attributesFile` and
+  `core.excludesFile`, by default `attributes` and `ignore` in
+  `~/.config/git/`). A folder the walk leaves out, such as an excluded,
+  gitignored or dot folder, counts for `update` and `new` when it holds a
+  tracked file, since `git status` reads its attributes. The path is relative to
+  the wiki root, or in full for a global file or a git folder outside the
+  repository's folder. Before, `config` waited for a writer to open a FIFO
+  `.gitattributes`, `lint` waited inside `git check-attr`, `update` and `new`
+  inside `git status`, `new` with its new index written, and every command that
+  walks the wiki inside `git check-ignore`, `init` with its first files written.
 
 ## [1.10.0] - 2026-11-27
 

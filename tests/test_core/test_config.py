@@ -253,7 +253,7 @@ def test_update_config_interrupt_leaves_no_temp_file(
     """An interrupt while plugin code is fetched or installed leaves no temp file.
 
     A Ctrl-C can land as a temp file's create returns, during a fetch,
-    or between the swaps that put the fetched files in place; each temp
+    or before the swaps that put the fetched files in place; each temp
     file is discarded, and no asset is left half installed.
     """
     wiki = Wiki(tmp_path)
@@ -278,7 +278,7 @@ def test_update_config_interrupt_leaves_no_temp_file(
         armed = True
 
     def download(self: Wiki, url: str, target: pathlib.Path) -> None:
-        """Fetch the first asset, then raise as a Ctrl-C would."""
+        """Fetch each asset, and raise as a Ctrl-C would once the second is fetched."""
         real_download(self, url, target)
         if target.name.startswith('.manifest.json.'):
             raise KeyboardInterrupt
@@ -592,7 +592,8 @@ def test_update_config_refuses_a_file_that_is_not_regular(
     """A file of the staged config or the vault that is a FIFO is refused, never read.
 
     A read of a FIFO waits for a writer, so each file the install reads is
-    judged on its open descriptor, and the install stops, naming it.
+    judged on its open descriptor, and the install stops, naming it
+    relative to the wiki root.
     """
     wiki = Wiki(tmp_path)
     wiki.init()
@@ -604,8 +605,9 @@ def test_update_config_refuses_a_file_that_is_not_regular(
     (tmp_path / fifo).unlink(missing_ok=True)
     os.mkfifo(tmp_path / fifo)
 
-    with pytest.raises(OSError, match=f'Not a regular file: {tmp_path / fifo}'):
+    with pytest.raises(ValueError) as caught:
         wiki.update_config()
+    assert str(caught.value) == f'Cannot read {fifo} (not a regular file).'
 
 
 # ------ config validation

@@ -34,7 +34,9 @@ __all__ = [
     'test_new_preflights_sweep_refusals_before_writing',
     'test_new_never_replaces_an_index_written_during_its_preflight',
     'test_new_refuses_an_index_above_it_that_is_not_regular',
+    'test_new_takes_a_folder_index_above_the_parent_as_the_walk_does',
     'test_new_judges_a_mis_cased_target_in_its_on_disk_casing',
+    'test_new_judges_a_target_typed_composed_in_its_on_disk_spelling',
 ]
 
 
@@ -396,6 +398,22 @@ def test_new_refuses_an_index_above_it_that_is_not_regular(
         wiki.new(name, desc='A real desc.', content='Real content.')
     after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
     assert after == before
+
+
+def test_new_takes_a_folder_index_above_the_parent_as_the_walk_does(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An index above the parent that is a folder does not stop ``new``.
+
+    Only an index that is neither a file nor a folder stops the walk, so
+    ``new`` takes a folder there as every other command takes it.
+    """
+    _make_wiki(tmp_path, folders={'tools': [], 'tools/sub': ['report']})
+    index = tmp_path / 'tools' / '_index.md'
+    index.unlink()
+    index.mkdir()
+    Wiki(tmp_path).new('tools/sub/backup', desc='A real desc.', content='Body.')
+    assert (tmp_path / 'tools' / 'sub' / 'backup' / '_index.md').is_file()
 
 
 @pytest.mark.parametrize(argnames='name', argvalues=['notes/x', 'Notes/x'])

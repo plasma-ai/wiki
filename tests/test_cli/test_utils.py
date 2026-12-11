@@ -945,7 +945,8 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
 # ------ command error wrapper
 
 # a wrapped command interrupted mid-body: the self-delivered SIGINT is a
-# foreground Ctrl-C in miniature
+# foreground Ctrl-C in miniature; a run started as a background job inherits
+# SIGINT ignored, where Python sets no handler, so the script sets its own
 _INTERRUPTED = """
 import os
 import signal
@@ -954,6 +955,7 @@ import typer
 
 from wiki.cli.utils import command
 
+signal.signal(signal.SIGINT, signal.default_int_handler)
 app = typer.Typer()
 
 
@@ -985,7 +987,8 @@ def test_interrupt_reports_and_exits_130() -> None:
 
 
 # the CLI's update, with a SIGTERM landing as its first write is about to
-# take its file's place
+# take its file's place; a run started with SIGTERM ignored would drop it, so
+# the script sets the default action, as a shell sets for its commands
 _TERMINATED = """
 import os
 import signal
@@ -993,6 +996,7 @@ import sys
 
 from wiki.cli import cli
 
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
 real = os.replace
 
 
@@ -1065,7 +1069,7 @@ def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
     """Off the main thread, the guard runs its block and sets no handler.
 
     Python sets a signal handler only on the main thread, so a host that
-    runs the CLI on a worker thread runs it as before, unguarded.
+    runs the CLI on a worker thread runs it with no handler set.
     """
     outcome: list[Any] = []
 
@@ -1113,7 +1117,9 @@ def test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again(
 
 
 # a wrapped command that may say a line on stderr and then ends one way,
-# run as the CLI runs one: under the stderr guard, through typer
+# run as the CLI runs one: under the stderr and SIGTERM guards, through typer;
+# the script sets the signal actions it drives, since a run started as a
+# background job inherits SIGINT ignored
 _ENDING = """
 import io
 import os
@@ -1122,8 +1128,10 @@ import sys
 
 import typer
 
-from wiki.cli.utils import command, guard_stderr
+from wiki.cli.utils import command, guard_sigterm, guard_stderr
 
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
 name, says, ending = sys.argv[1:]
 app = typer.Typer()
 
@@ -1144,6 +1152,8 @@ def body() -> None:
         raise ValueError('failed')
     if ending == 'interrupt':
         os.kill(os.getpid(), signal.SIGINT)
+    if ending == 'terminate':
+        os.kill(os.getpid(), signal.SIGTERM)
     if ending == 'closes-stream':
         sys.stdout.close()
         raise ValueError('failed')
@@ -1159,7 +1169,8 @@ def body() -> None:
 
 
 guard_stderr()
-app([name])
+with guard_sigterm():
+    app([name])
 """
 
 
@@ -1170,6 +1181,7 @@ app([name])
         ('public', 'says', 'exit-1', 0),
         ('public', 'says', 'error', 0),
         ('public', 'says', 'interrupt', 1),
+        ('public', 'says', 'terminate', -signal.SIGTERM),
         ('public', 'says', 'closes-stream', 0),
         ('public', 'says', 'closes-buffer', 0),
         ('public', 'says', 'closes-descriptor', 0),
@@ -1183,6 +1195,7 @@ app([name])
         'public-exits-1',
         'public-fails',
         'public-interrupted',
+        'public-terminated',
         'public-closes-stream',
         'public-closes-buffer',
         'public-closes-descriptor',
@@ -1203,8 +1216,9 @@ def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
     A public command that said a line into the closed pipe runs to its
     end and exits 0 whatever its outcome, even one that closed its own
     stdout, save an interrupt, whose own line meets the closed pipe and
-    exits 1; so does an ``Error:`` line that is the first write to meet
-    it. A private command keeps its own exit code, which its caller
+    exits 1, and a SIGTERM, which ends the run by the signal; an
+    ``Error:`` line that is the first write to meet the pipe exits 1
+    too. A private command keeps its own exit code, which its caller
     reads.
     """
     reader, writer = os.pipe()

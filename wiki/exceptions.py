@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import pathlib
 from typing import Any
 
 __all__ = ['PageDecodeError']
@@ -49,7 +50,12 @@ class PageDecodeError(UnicodeDecodeError):
 
 
 class _NotRegularFileError(OSError):
-    """A file opened for reading is not a regular file, such as a FIFO."""
+    """A file opened for reading is not a regular file, such as a FIFO.
+
+    Its ``path`` names the file, for a caller that shows it its own way.
+    """
+
+    path: pathlib.Path
 
 
 class _PluginChecksumError(ValueError):
