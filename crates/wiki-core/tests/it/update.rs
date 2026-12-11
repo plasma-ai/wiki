@@ -33,6 +33,7 @@ use wiki_core::Run;
 use wiki_core::apply;
 use wiki_core::counts;
 use wiki_core::git::Git;
+use wiki_core::merge_driver::MergeDriverError;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
 use wiki_core::plan::Listed;
@@ -46,7 +47,6 @@ use wiki_core::update::UpdateError;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
-use wiki_core::walk::WalkError;
 
 use crate::support;
 use crate::support::TestResult;
@@ -619,8 +619,9 @@ fn a_stopped_run_ends_with_the_interrupt(name: &str, lost: bool) -> TestResult {
 
 /// Checks that a failing `git status`, read of the root's folder below the
 /// top of its repository, or read of HEAD's texts leaves no file restamped,
-/// and that a run whose git cannot be started fails at the walk, which v1
-/// runs first, not at the read of `status` it holds.
+/// and that a run whose git cannot be started fails at its first call of
+/// git, the read of where git keeps the files `git status` reads, in the
+/// words v1 fails in at its walk, not at the read of `status` it holds.
 #[test]
 fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
@@ -643,7 +644,10 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     ));
     let Run { result, .. } = sandbox.check_with(&unstartable, support::running());
     assert!(
-        matches!(result, Err(UpdateError::Walk(WalkError::Git(_)))),
+        matches!(
+            result,
+            Err(UpdateError::Attributes(MergeDriverError::Git(_)))
+        ),
         "{result:?}"
     );
     Ok(())

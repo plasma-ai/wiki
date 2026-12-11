@@ -500,6 +500,10 @@ fn planned(
     };
     let asked = sweep::refuse_lost_settings(git, &root, asked, context)?;
     let policy = settings.timestamp().map_err(UpdateError::Settings)?;
+    // A file `git status` reads for the scope that is not regular, such as
+    // a FIFO, would hold the read of the edits until a writer came, so it is
+    // refused before that read starts.
+    refuse_irregular_status_inputs(git, &root, &scope, context)?;
     // Read the files that differ from HEAD beside the walk, and give the
     // read up where the walk fails, as v1 never starts it on that path.
     let abandoned = AtomicBool::new(false);
@@ -608,9 +612,7 @@ fn planned(
 
 /// Walks the scope as `update` does, and pushes each notice onto `notices`
 /// as it is emitted: the walk, the untrackable check inside a repository,
-/// the refusal of a walk that reaches a wiki of its own, and that of a file
-/// `git status` would read for the scope that is not a regular file
-/// ([`refuse_irregular_status_inputs`]).
+/// and the refusal of a walk that reaches a wiki of its own.
 fn walk(
     listing: &mut Listing<'_>,
     scope: &RelativePath,
@@ -629,7 +631,6 @@ fn walk(
         sweep::untrackable_rows(git, root, &tree, context, notices)?;
     }
     name::refuse_enclosed_wiki(root, &tree)?;
-    refuse_irregular_status_inputs(git, root, scope, context)?;
     Ok(tree)
 }
 
