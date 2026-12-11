@@ -17,13 +17,24 @@ import os
 import pathlib
 import re
 import shutil
+import socket
+import stat
 import subprocess
+import sys
 from collections.abc import Callable
-from typing import Optional
+from typing import Optional, Union
 
 import pytest
 
-from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged, _tzif
+from tests._helpers import (
+    GIT,
+    _env,
+    _git,
+    _needs_git,
+    _needs_unprivileged,
+    _require_folding,
+    _tzif,
+)
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
@@ -39,11 +50,19 @@ __all__ = [
     'test_update_check_separates_pending_from_error',
     'test_page_that_is_not_utf8_stops_a_command_naming_the_byte',
     'test_json_file_that_is_not_utf8_is_malformed_at_the_byte',
+    'test_index_that_is_no_regular_file_stops_every_policy_command',
+    'test_index_that_is_a_page_of_the_walk_stops_every_walking_command',
+    'test_map_without_counts_refuses_a_root_index_that_is_no_regular_file',
     'test_init_creates_root_index',
     'test_init_guards_existing_wiki',
     'test_init_seeds_settings',
     'test_init_says_when_settings_are_not_applied',
     'test_init_refuses_nested_wiki',
+    'test_init_refuses_before_its_first_write',
+    'test_init_refuses_a_folder_index_ahead_of_its_plan',
+    'test_init_names_a_repository_gitattributes_it_cannot_read_from_the_root',
+    'test_init_offline_takes_a_folder_at_a_downloaded_asset',
+    'test_init_says_its_settings_warnings_before_an_unavailable_fence',
     'test_home_directory_is_never_a_wiki',
     'test_init_quiet_suppresses_chatter',
     'test_settings_file_refuses_text_that_is_not_strict_json',
@@ -147,6 +166,9 @@ __all__ = [
     'test_help_and_errors_hold_no_escape_byte',
     'test_config_applies_obsidian',
     'test_config_downloads_plugin',
+    'test_config_refuses_before_its_first_write',
+    'test_config_lists_the_staged_config_last',
+    'test_config_passes_over_dot_named_staged_entries',
     'test_config_adopts_undeclared_tree',
     'test_lint_clean_after_update',
     'test_merge_driver_no_op_without_git',
@@ -668,6 +690,162 @@ def test_json_file_that_is_not_utf8_is_malformed_at_the_byte(
     assert 'codec' not in result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    argnames=('fault', 'reason'),
+    argvalues=[
+        ('fifo', 'not a regular file'),
+        ('symlink-to-a-fifo', 'not a regular file'),
+        ('fifo-in-another-case', 'not a regular file'),
+        ('symlink-to-nothing', 'a broken link'),
+        ('symlink-to-itself', 'a broken link'),
+        ('symlink-to-nothing-in-another-case', 'a broken link'),
+    ],
+    ids=[
+        'fifo',
+        'symlink-to-a-fifo',
+        'fifo-in-another-case',
+        'symlink-to-nothing',
+        'symlink-to-itself',
+        'symlink-to-nothing-in-another-case',
+    ],
+)
+def test_index_that_is_no_regular_file_stops_every_policy_command(
+    tmp_path: pathlib.Path,
+    fault: str,
+    reason: str,
+) -> None:
+    """An ``_index.md`` that is no regular file stops each command in one line.
+
+    A read of a FIFO waits for a writer, so a command that read one would
+    hang, and a symlink that reaches no file would be swept into a
+    placeholder index; the index is judged by the file it is, behind a
+    symlink or a case variant of its name on a case-insensitive filesystem,
+    and each command names it, exits 2 and writes nothing.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    if fault == 'fifo':
+        os.mkfifo(index)
+    elif fault == 'symlink-to-a-fifo':
+        os.mkfifo(root / 'core' / 'pipe')
+        index.symlink_to('pipe')
+    elif fault == 'symlink-to-nothing':
+        index.symlink_to('gone.md')
+    elif fault == 'symlink-to-itself':
+        index.symlink_to('_index.md')
+    elif fault == 'fifo-in-another-case':
+        # a variant of the index's name is the index only where the
+        # filesystem folds case
+        _require_folding(root / 'core', 'CaseProbe', 'caseprobe')
+        os.mkfifo(root / 'core' / '_INDEX.md')
+    else:
+        _require_folding(root / 'core', 'CaseProbe', 'caseprobe')
+        (root / 'core' / '_INDEX.md').symlink_to('gone.md')
+    before = _tree(root)
+
+    # each command says the one line and writes nothing
+    error = f'Error: Cannot read core/_index.md ({reason}).'
+    for args in (*_POLICY_COMMANDS, ('lint', '--json')):
+        result = _wiki(root, *args, '--path', str(root))
+        assert result.returncode == 2, (args, result.stdout + result.stderr)
+        assert result.stderr.splitlines() == [error], args
+        assert _tree(root) == before, args
+
+
+@pytest.mark.parametrize(
+    argnames=('fault', 'error'),
+    argvalues=[
+        (
+            'symlink-to-a-page-of-its-folder',
+            'Cannot read core/_index.md (the same file as core/design.md).',
+        ),
+        (
+            'symlink-to-a-page-of-another-folder',
+            'Cannot read guides/_index.md (the same file as core/design.md).',
+        ),
+        (
+            'page-in-another-case',
+            'Cannot read core/_index.md (the same file as core/_Index.md).',
+        ),
+    ],
+    ids=[
+        'symlink-to-a-page-of-its-folder',
+        'symlink-to-a-page-of-another-folder',
+        'page-in-another-case',
+    ],
+)
+def test_index_that_is_a_page_of_the_walk_stops_every_walking_command(
+    tmp_path: pathlib.Path,
+    fault: str,
+    error: str,
+) -> None:
+    """An ``_index.md`` that is a page of the walk stops each command that walks it.
+
+    Through a symlink, or a case variant of its name on a case-insensitive
+    filesystem, a run would read and write the one file both as the index
+    and as the page, and no run would converge. Each command that walks the
+    wiki names the index and the page, exits 2 and writes nothing.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    _write(root / 'guides' / 'setup.md', _page('Setup', 'A setup.', 'Body.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    if fault == 'symlink-to-a-page-of-its-folder':
+        (root / 'core' / '_index.md').unlink()
+        (root / 'core' / '_index.md').symlink_to('design.md')
+    elif fault == 'symlink-to-a-page-of-another-folder':
+        (root / 'guides' / '_index.md').unlink()
+        (root / 'guides' / '_index.md').symlink_to('../core/design.md')
+    else:
+        # a variant of the index's name is the index only where the
+        # filesystem folds case
+        _require_folding(root / 'core', 'CaseProbe', 'caseprobe')
+        (root / 'core' / '_index.md').rename(root / 'core' / '_Index.md')
+    before = _tree(root)
+
+    # each command that walks the wiki says the one line and writes nothing,
+    # a read of a missing name too, which walks for a page to suggest; map
+    # reads one folder at a time, and only the whole walk finds the page
+    for args in (*_POLICY_COMMANDS, ('lint', '--json'), ('read', 'nope/design')):
+        if args[0] == 'map':
+            continue
+        result = _wiki(root, *args, '--path', str(root))
+        assert result.returncode == 2, (args, result.stdout + result.stderr)
+        assert result.stderr.splitlines() == [f'Error: {error}'], args
+        assert _tree(root) == before, args
+
+
+def test_map_without_counts_refuses_a_root_index_that_is_no_regular_file(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``map --no-words`` stops at a root ``_index.md`` that is a FIFO.
+
+    The map walks nothing without counts, but it reads the root index for
+    the wiki's name, and a read of a FIFO waits for a writer. It names the
+    index, exits 2 and writes nothing, as ``map`` with counts does.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    assert _wiki(root, 'update', '--path', str(root)).returncode == 0
+    (root / '_index.md').unlink()
+    os.mkfifo(root / '_index.md')
+    before = _tree(root)
+
+    # each form of the map says the refusal last and writes nothing
+    error = 'Error: Cannot read _index.md (not a regular file).'
+    for args in (('map', '--no-words'), ('map', '--no-words', '--stat')):
+        result = _wiki(root, *args, '--path', str(root))
+        assert result.returncode == 2, (args, result.stdout + result.stderr)
+        assert result.stderr.splitlines()[-1] == error, args
+        assert _tree(root) == before, args
+
+
 # ------ init
 
 
@@ -813,6 +991,504 @@ def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
     assert result.returncode == 2
     assert str(outer) in result.stdout + result.stderr
     assert not (outer / 'newsub').exists()
+
+
+# frontmatter over a body that holds one unresolved merge conflict
+_CONFLICT = (
+    b'---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n'
+)
+# the strerror text of a read refused for permission
+_DENIED = os.strerror(errno.EACCES)
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'fault', 'data', 'error'),
+    argvalues=[
+        # index faults
+        pytest.param(
+            'wiki/core/_index.md',
+            'fifo',
+            None,
+            'Cannot read core/_index.md (not a regular file).',
+            id='index-fifo',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'symlink',
+            'gone.md',
+            'Cannot read core/_index.md (a broken link).',
+            id='index-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'symlink',
+            'design.md',
+            'Cannot read core/_index.md (the same file as core/design.md).',
+            id='index-symlink-to-a-page',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'folder',
+            None,
+            'Cannot read core/_index.md (not a regular file).',
+            id='index-folder',
+        ),
+        pytest.param(
+            'wiki/_index.md',
+            'fifo',
+            None,
+            'Cannot read _index.md (not a regular file).',
+            id='root-index-fifo',
+        ),
+        pytest.param(
+            'wiki/_index.md',
+            'symlink',
+            'gone.md',
+            'Cannot read _index.md (a broken link).',
+            id='root-index-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/_index.md',
+            'folder',
+            None,
+            'Cannot read _index.md (not a regular file).',
+            id='root-index-folder',
+        ),
+        # conflict markers and encodings
+        pytest.param(
+            'wiki/core/design.md',
+            'write',
+            _CONFLICT,
+            'Merge conflict markers in: core/design.md; resolve them and rerun.',
+            id='page-conflicted',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'write',
+            _CONFLICT,
+            'Merge conflict markers in: core/_index.md; resolve them and rerun.',
+            id='index-conflicted',
+        ),
+        pytest.param(
+            'wiki/core/design.md',
+            'write',
+            b'# Design\n\n\xff\n',
+            'core/design.md: not valid UTF-8 at byte 10; re-save the file as UTF-8',
+            id='page-not-utf8',
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'write',
+            b'# Core\n\n\xff\n',
+            'core/_index.md: not valid UTF-8 at byte 8; re-save the file as UTF-8',
+            id='index-not-utf8',
+        ),
+        # unreadable pages and indexes
+        pytest.param(
+            'wiki/core/design.md',
+            'unreadable',
+            None,
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/core/design.md'",
+            id='page-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            'wiki/core/_index.md',
+            'unreadable',
+            b'# Core\n',
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/core/_index.md'",
+            id='index-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        # vault and staged JSON
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'{bad',
+            'Malformed JSON in .obsidian/app.json: Expecting property name'
+            ' enclosed in double quotes: line 1 column 2 (char 1)',
+            id='vault-malformed',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'{"a": "\xff"}',
+            'Malformed JSON in .obsidian/app.json: not valid UTF-8 at byte 7',
+            id='vault-not-utf8',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'[]\n',
+            'Cannot merge dict into list: .obsidian/app.json',
+            id='vault-app-list',
+        ),
+        pytest.param(
+            'wiki/.obsidian/community-plugins.json',
+            'write',
+            b'{}\n',
+            'Cannot merge list into dict: .obsidian/community-plugins.json',
+            id='vault-plugins-object',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'unreadable',
+            None,
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.obsidian/app.json'",
+            id='vault-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/app.json',
+            'write',
+            b'{bad',
+            'Malformed JSON in .wiki/obsidian/app.json: Expecting property name'
+            ' enclosed in double quotes: line 1 column 2 (char 1)',
+            id='staged-malformed',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/community-plugins.json',
+            'write',
+            b'{bad',
+            'Malformed JSON in .wiki/obsidian/community-plugins.json: Expecting'
+            ' property name enclosed in double quotes: line 1 column 2 (char 1)',
+            id='staged-malformed-without-a-vault-file',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/community-plugins.json',
+            'write',
+            b'["\xff"]',
+            'Malformed JSON in .wiki/obsidian/community-plugins.json: not valid'
+            ' UTF-8 at byte 2',
+            id='staged-not-utf8',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/app.json',
+            'write',
+            b'[]\n',
+            'Cannot merge list into dict: .obsidian/app.json',
+            id='staged-app-list',
+        ),
+        # counts cache
+        pytest.param(
+            'wiki/.wiki/cache/word_counts.json',
+            'write',
+            ('{"core/design.md": {"words": ' + _MANY_DIGITS + '}}').encode(),
+            f'Exceeds the limit ({sys.get_int_max_str_digits()} digits) for integer'
+            f' string conversion: value has {len(_MANY_DIGITS)} digits; use'
+            ' sys.set_int_max_str_digits() to increase the limit',
+            id='counts-cache-past-the-digit-limit',
+        ),
+        # Obsidian install paths
+        pytest.param(
+            'wiki/.obsidian',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config: .obsidian is not a folder.',
+            id='vault-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian',
+            'symlink',
+            'gone',
+            'Cannot install the Obsidian config: .obsidian is not a folder.',
+            id='vault-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config: .obsidian/plugins is not a folder.',
+            id='vault-plugins-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/wiki-root-links',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config:'
+            ' .obsidian/plugins/wiki-root-links is not a folder.',
+            id='bundled-plugin-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config:'
+            ' .obsidian/plugins/obsidian-front-matter-title-plugin is not a folder.',
+            id='staged-plugin-file',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/wiki-root-links/main.js',
+            'folder',
+            None,
+            'Cannot install the Obsidian config:'
+            ' .obsidian/plugins/wiki-root-links/main.js is a folder.',
+            id='bundled-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'folder',
+            None,
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is a folder.',
+            id='staged-plugin-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            None,
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='downloaded-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            None,
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='staged-downloaded-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'symlink',
+            '../../../../core',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='staged-downloaded-asset-symlink-to-a-folder',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'fifo',
+            None,
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is not a regular file.',
+            id='staged-plugin-file-fifo',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'unreadable',
+            b'{}\n',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin/data.json cannot be read ({_DENIED}).',
+            id='staged-plugin-file-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian',
+            'write',
+            b'x\n',
+            'Cannot install the Obsidian config: .wiki/obsidian is not a folder.',
+            id='staged-config-file',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian',
+            'symlink',
+            'gone',
+            'Cannot install the Obsidian config: .wiki/obsidian is not a folder.',
+            id='staged-config-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian',
+            'unreadable-folder',
+            None,
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.wiki/obsidian'",
+            id='staged-config-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        # attributes files
+        pytest.param(
+            'wiki/.gitattributes',
+            'unreadable',
+            b'*.md text\n',
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.gitattributes'",
+            id='wiki-attributes-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            '.gitattributes',
+            'unreadable',
+            None,
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{repo}}/.gitattributes'",
+            id='repository-attributes-unreadable',
+            marks=_needs_unprivileged,
+        ),
+    ],
+)
+def test_init_refuses_before_its_first_write(
+    tmp_path: pathlib.Path,
+    planted: str,
+    fault: str,
+    data: Optional[Union[bytes, str]],
+    error: str,
+) -> None:
+    """``init`` refuses whatever it would refuse before its first write.
+
+    Every check of the run comes first: the walk of the tree and the plan
+    of its sweep (the root index held in memory), the counts cache, the
+    paths the install of the staged config makes and the vault files it
+    merges, and the attributes files the merge driver's wiring reads. A
+    refused run says the one line, exits 2 and leaves the tree as it was:
+    no settings file, root index, staged config, vault file, attributes
+    line or git config. Each run is online, so the paths a plugin's
+    download writes are checked, and its proxy is a local port nothing
+    listens on, so no download leaves the machine.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    _write(root / '.obsidian' / 'app.json', '{"theme": "dark"}\n')
+    _write(tmp_path / '.gitattributes', '*.png binary\n')
+    path = tmp_path / planted
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # a planted file or symlink takes the place of a folder the tree holds
+    if path.is_dir() and (fault != 'folder'):
+        shutil.rmtree(path)
+    if fault == 'fifo':
+        os.mkfifo(path)
+    elif fault == 'symlink':
+        path.symlink_to(data)
+    elif fault == 'folder':
+        path.mkdir()
+    elif fault == 'unreadable-folder':
+        path.mkdir()
+        os.chmod(path, 0o000)
+    else:
+        if data is not None:
+            path.write_bytes(data)
+        if fault == 'unreadable':
+            os.chmod(path, 0o000)
+    before = _kinds(tmp_path)
+    # a port bound and released holds no listener
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        proxy = f'http://127.0.0.1:{probe.getsockname()[1]}'
+    env = {
+        'https_proxy': proxy,
+        'HTTPS_PROXY': None,
+        'no_proxy': None,
+        'NO_PROXY': None,
+    }
+
+    # the run says the one line and writes nothing
+    result = _wiki(tmp_path, 'init', '--path', str(root), env=env, allow_download=True)
+    assert result.returncode == 2, result.stdout + result.stderr
+    repo = os.path.realpath(tmp_path)
+    shown = error.format(root=f'{repo}/wiki', repo=repo)
+    assert result.stderr.splitlines() == [f'Error: {shown}']
+    assert _kinds(tmp_path) == before
+
+
+def test_init_refuses_a_folder_index_ahead_of_its_plan(tmp_path: pathlib.Path) -> None:
+    """``init`` refuses a folder ``_index.md`` before it plans any folder.
+
+    The plan would fail to read such an index, but only when it reached
+    its folder, so a fault the plan meets earlier in the tree would be
+    the refusal instead. The walked folders are judged first, so the run
+    names the index, whatever else the tree holds, and writes nothing.
+    """
+    root = tmp_path / 'wiki'
+    (root / 'aa').mkdir(parents=True)
+    (root / 'aa' / 'page.md').write_bytes(b'# Page\n\n\xff\n')
+    (root / 'zz' / '_index.md').mkdir(parents=True)
+    before = _kinds(tmp_path)
+
+    # the run names the folder index and writes nothing
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = 'Error: Cannot read zz/_index.md (not a regular file).'
+    assert result.stderr.splitlines() == [error]
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('folder', 'made', 'shown'),
+    argvalues=[
+        pytest.param('wiki', True, '../.gitattributes', id='root'),
+        pytest.param('wiki', False, '../.gitattributes', id='root-not-made'),
+        pytest.param(
+            'a/b/wiki', False, '../../../.gitattributes', id='deep-root-not-made'
+        ),
+    ],
+)
+def test_init_names_a_repository_gitattributes_it_cannot_read_from_the_root(
+    tmp_path: pathlib.Path,
+    folder: str,
+    made: bool,
+    shown: str,
+) -> None:
+    """``init`` names a repository ``.gitattributes`` that is a folder from its root.
+
+    The merge driver's wiring reads the file before the run's first write,
+    and names it from the wiki root, a root not made yet included, as the
+    other refusals name their files. The run exits 2 and writes nothing,
+    and a root it has not made stays unmade.
+    """
+    _git_repo(tmp_path)
+    (tmp_path / '.gitattributes').mkdir()
+    root = tmp_path / folder
+    if made:
+        _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    before = _kinds(tmp_path)
+
+    # the run names the file from the root and writes nothing
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Error: Cannot read {shown} (not a regular file).'
+    assert result.stderr.splitlines() == [error]
+    assert _kinds(tmp_path) == before
+
+
+def test_init_offline_takes_a_folder_at_a_downloaded_asset(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An offline ``init`` passes over a folder where a download would write.
+
+    A run offline downloads no plugin code, so a folder at a pinned
+    plugin's ``main.js`` stops nothing: the run says to re-run
+    ``wiki config`` online, exits 0 and leaves the folder as it was.
+    """
+    root = tmp_path / 'wiki'
+    plugin = root / '.obsidian' / 'plugins' / 'obsidian-front-matter-title-plugin'
+    (plugin / 'main.js').mkdir(parents=True)
+
+    # the run finishes offline and leaves the folder
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    skipped = (
+        'Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE).'
+        ' Re-run `wiki config` online to finish setup.'
+    )
+    assert result.stderr.splitlines() == [skipped]
+    assert (root / '_index.md').is_file()
+    assert (plugin / 'main.js').is_dir()
+
+
+@_needs_git
+def test_init_says_its_settings_warnings_before_an_unavailable_fence(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``init`` says its settings warnings ahead of its walk's fence notice.
+
+    The walk runs before the settings file is written, and the warnings
+    wait until it stands; the notice of a gitignore fence git cannot draw,
+    in a repository git cannot read, still follows them.
+    """
+    _git_repo(tmp_path)
+    _write(tmp_path / '.git' / 'HEAD', 'not a ref\n')
+    root = tmp_path / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    settings = '{"nameing": {}}'
+    result = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr.startswith(
+        ".wiki/settings.json: unknown key 'nameing' (ignored)\n"
+        'Gitignore fence unavailable: `git check-ignore` failed inside the'
+        ' enclosing repository (is git installed?); indexing proceeds'
+        ' unfenced, so paths the repository ignores are adopted\n'
+    )
 
 
 def test_home_directory_is_never_a_wiki(tmp_path: pathlib.Path) -> None:
@@ -4390,6 +5066,240 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
 
 
 @_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'fault', 'error'),
+    argvalues=[
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='downloaded-asset-folder',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='staged-downloaded-asset-folder',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'fifo',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is not a regular file.',
+            id='staged-plugin-file-fifo',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'unreadable',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin/data.json cannot be read ({_DENIED}).',
+            id='staged-plugin-file-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            '.wiki/obsidian',
+            'unreadable',
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.wiki/obsidian'",
+            id='staged-config-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            '.wiki/obsidian',
+            'unlistable',
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.wiki/obsidian'",
+            id='staged-config-unlistable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            '.gitattributes',
+            'folder',
+            'Cannot read .gitattributes (not a regular file).',
+            id='wiki-attributes-folder',
+        ),
+        pytest.param(
+            '../.gitattributes',
+            'folder',
+            'Cannot read ../.gitattributes (not a regular file).',
+            id='repository-attributes-folder',
+        ),
+        pytest.param(
+            '.gitattributes',
+            'unreadable',
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.gitattributes'",
+            id='wiki-attributes-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            '../.gitattributes',
+            'unreadable',
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{repo}}/.gitattributes'",
+            id='repository-attributes-unreadable',
+            marks=_needs_unprivileged,
+        ),
+    ],
+)
+def test_config_refuses_before_its_first_write(
+    tmp_path: pathlib.Path,
+    planted: str,
+    fault: str,
+    error: str,
+) -> None:
+    """``config`` refuses an install that would stop part way before it writes.
+
+    The checks are ``init``'s: the paths the install of the staged config
+    makes, the files it reads, and the attributes files the merge driver's
+    wiring reads. A refused run says the one line, exits 2 and leaves the
+    tree as it was. Each run is online, so the paths a plugin's download
+    writes are checked, and its proxy is a local port nothing listens on,
+    so no download leaves the machine.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    path = root / planted
+    # init has wired the attributes files, so a planted folder replaces one
+    if fault == 'folder':
+        if path.is_file():
+            path.unlink()
+        path.mkdir()
+    elif fault == 'fifo':
+        path.unlink()
+        os.mkfifo(path)
+    elif fault == 'unlistable':
+        os.chmod(path, 0o300)
+    else:
+        os.chmod(path, 0o000)
+    before = _kinds(tmp_path)
+    # a port bound and released holds no listener
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        proxy = f'http://127.0.0.1:{probe.getsockname()[1]}'
+    env = {
+        'https_proxy': proxy,
+        'HTTPS_PROXY': None,
+        'no_proxy': None,
+        'NO_PROXY': None,
+    }
+
+    # the run says the one line and writes nothing
+    result = _wiki(root, 'config', '--path', str(root), env=env, allow_download=True)
+    assert result.returncode == 2, result.stdout + result.stderr
+    repo = os.path.realpath(tmp_path)
+    shown = error.format(root=f'{repo}/wiki', repo=repo)
+    assert result.stderr.splitlines() == [f'Error: {shown}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@_needs_unprivileged
+@pytest.mark.parametrize(
+    argnames='mode',
+    argvalues=[
+        pytest.param(0o000, id='unreadable'),
+        pytest.param(0o300, id='unlistable'),
+    ],
+)
+@pytest.mark.parametrize(
+    argnames='held',
+    argvalues=[
+        pytest.param('.obsidian', id='vault'),
+        pytest.param('.obsidian/plugins/wiki-root-links', id='bundled-plugin'),
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin',
+            id='staged-plugin',
+        ),
+    ],
+)
+def test_config_lists_the_staged_config_last(
+    tmp_path: pathlib.Path,
+    mode: int,
+    held: str,
+) -> None:
+    """A staged config the run may not list is refused after every other check.
+
+    With a file where the install makes a folder as well, ``config``
+    names that file, and the listing of ``.wiki/obsidian`` refuses the
+    run only when nothing else does. A staged plugin is reached through
+    a staged config the run may search but not list, so a file where its
+    vault folder goes is named then, and the listing's refusal stands
+    when the run may not search it either.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    path = root / held
+    shutil.rmtree(path)
+    _write(path, 'Not a folder.\n')
+    os.chmod(root / '.wiki' / 'obsidian', mode)
+    before = _kinds(tmp_path)
+
+    # the run names the one fault it meets first and writes nothing
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    if held.endswith('title-plugin') and (mode == 0o000):
+        staged = os.path.realpath(root / '.wiki' / 'obsidian')
+        error = f"[Errno {errno.EACCES}] {_DENIED}: '{staged}'"
+    else:
+        error = f'Cannot install the Obsidian config: {held} is not a folder.'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    argnames=('planted', 'held_file'),
+    argvalues=[
+        pytest.param(
+            '.wiki/obsidian/plugins/.trash/data.json',
+            True,
+            id='dot-plugin',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/._data.json',
+            False,
+            id='dot-file-of-a-plugin',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/.cache/x',
+            True,
+            id='dot-folder-of-a-plugin',
+        ),
+    ],
+)
+def test_config_passes_over_dot_named_staged_entries(
+    tmp_path: pathlib.Path,
+    planted: str,
+    held_file: bool,
+) -> None:
+    """A staged entry the install passes over is no reason to refuse it.
+
+    The install copies no dot-named plugin folder and no dot-named entry
+    of a plugin, such as an AppleDouble file, so a FIFO there is never
+    read, nor is a file in the vault where such a folder would go ever
+    made a folder: ``config`` runs as it would without them.
+    """
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    path = root / planted
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(path)
+    # a file in the vault where the staged dot-named folder would be copied
+    staged = pathlib.PurePosixPath(planted).relative_to('.wiki/obsidian')
+    held = root / '.obsidian' / staged.parent
+    if held_file:
+        _write(held, 'Not a folder.\n')
+
+    # the install runs, and the vault holds nothing it passed over
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    if held_file:
+        assert held.read_text(encoding='utf-8') == 'Not a folder.\n'
+    else:
+        assert not (root / '.obsidian' / staged).exists()
+
+
+@_needs_git
 def test_config_adopts_undeclared_tree(tmp_path: pathlib.Path) -> None:
     """``config`` gives an adopted index tree the full setup in one run.
 
@@ -7416,6 +8326,31 @@ def _tree(root: pathlib.Path) -> dict[str, bytes]:
         for path in sorted(root.rglob('*'))
         if path.is_file()
     }
+
+
+def _kinds(base: pathlib.Path) -> dict[str, tuple[str, int, bytes]]:
+    """Return the kind, mode and bytes of every path under ``base``.
+
+    A folder, a FIFO, a symlink and a file that cannot be read are each
+    kept with what they are; git's own folder is left out but for its
+    config, which the merge driver's wiring writes.
+    """
+    result = {}
+    for path in sorted(base.rglob('*')):
+        relative = path.relative_to(base).as_posix()
+        if relative.startswith('.git/') and (relative != '.git/config'):
+            continue
+        mode = path.lstat().st_mode
+        if path.is_symlink():
+            entry = ('symlink', mode, os.readlink(path).encode())
+        elif stat.S_ISDIR(mode):
+            entry = ('folder', mode, b'')
+        elif stat.S_ISREG(mode) and os.access(path, os.R_OK):
+            entry = ('file', mode, path.read_bytes())
+        else:
+            entry = ('other', mode, b'')
+        result[relative] = entry
+    return result
 
 
 def _page(name: str, desc: str, body: str) -> str:

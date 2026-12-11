@@ -431,9 +431,8 @@ may include breaking changes, each listed under a Breaking heading.
   refuses with
   `Index already exists: <path> (edit it; the generator never overwrites).` and
   exits 2, as it does for an index that was there from the start. Before, both
-  runs printed `Created` and one index was lost. An `_index.md` that is a
-  dangling symlink counts as an index too and is refused; before, `wiki new`
-  replaced it with a file.
+  runs printed `Created` and one index was lost. An `_index.md` that appears as
+  a dangling symlink in that time counts as an index too.
 - On a case-insensitive file system, `wiki new` reads a target typed in another
   case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
   it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
@@ -464,11 +463,15 @@ may include breaking changes, each listed under a Breaking heading.
   malformed JSON error, and a dot-named file in a staged plugin's folder was
   copied into the vault.
 - `wiki config` and `wiki init` refuse a staged plugin file that is a FIFO or a
-  socket, or a JSON file `config` reads in `.wiki/obsidian/` or `.obsidian/`
-  that is not a regular file, such as a FIFO or a folder, with
+  socket with
+  `Cannot install the Obsidian config: <path> is not a regular file.`, and a
+  JSON file `config` reads in `.wiki/obsidian/` or `.obsidian/` that is not a
+  regular file, such as a FIFO or a folder, with
   `Cannot read <path> (not a regular file).`, the path relative to the wiki
-  root, and exit 2. Before, `config` waited for a writer to open such a JSON
-  file that is a FIFO, and failed with `[Errno 21] Is a directory` for a folder.
+  root, and exit 2, before either writes anything. Before, such a plugin file
+  stopped the install with Python's copy error, `config` waited for a writer to
+  open such a JSON file that is a FIFO, and failed with
+  `[Errno 21] Is a directory` for a folder.
 - `wiki new` refuses an `_index.md` from the wiki root down to the new folder's
   parent that is neither a regular file nor a folder, such as a FIFO, with
   `Cannot read <path> (not a regular file).` and exit 2, before it writes
@@ -494,6 +497,68 @@ may include breaking changes, each listed under a Breaking heading.
   `git check-attr`, `update` and `new` inside `git status`, `new` with its new
   index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written.
+- An `_index.md` that is not a file of its own stops every command that walks
+  the wiki with an error that names it, and exit 2, before the command writes
+  anything. One that is the same file as another file of the walk, through a
+  symlink or a name that differs only in case on a case-insensitive filesystem,
+  gives `Cannot read notes/_index.md (the same file as notes/page.md).` Before,
+  `wiki update` replaced such a symlink with a regular index built from the
+  page's text, so the folder's index took the page's `desc` and body; under a
+  name that differs only in case, the index and the page overwrote each other on
+  alternate runs, so `wiki update` never settled. One that is a broken link, a
+  symlink that reaches no file, gives
+  `Cannot read notes/_index.md (a broken link).` Before, `wiki update` and
+  `wiki init` swept such an index into a fresh one, and `wiki new` replaced one
+  at its target with a file. The commands that walk the wiki are `wiki update`,
+  `wiki new`, `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it
+  sweeps a tree, and `wiki read` of a name it does not find. `wiki map` stops
+  only at an index that is not a regular file or is a broken link, as it counts
+  words. `wiki update` of a subtree and `wiki new` stop for such an index
+  anywhere in the wiki, one that is a FIFO included, since they refresh the word
+  counts of the whole wiki; before, they wrote the folder first, then exited 0,
+  or waited for a writer at a FIFO. `wiki update --check` of a subtree looks at
+  its scope alone. A symlink to a file outside the wiki is read as before.
+  `Wiki` raises the error as a `ValueError`.
+- `wiki init` runs every check that can refuse it before its first write, so a
+  refused run exits 2 and leaves the tree as it was. It checks for an
+  `_index.md` that is not a file of its own, or that is a folder, which its
+  sweep cannot read (`Cannot read notes/_index.md (not a regular file).`); a
+  page or index with merge conflict markers, or one that is not UTF-8 or that it
+  may not read; a `.obsidian/` or `.wiki/obsidian/` JSON file that does not read
+  or merge; a `.gitattributes` that is a folder or that it may not read; a
+  word-count cache holding a number past Python's digit limit; and the Obsidian
+  install, as the next entry says. Before, it wrote `.wiki/` and the root
+  `_index.md` first, and for the files it read later also the swept indexes, the
+  Obsidian config and git's merge config; at an index that is a FIFO it then
+  waited for a writer, and at one that is a folder it stopped with
+  `[Errno 21] Is a directory`. A root `_index.md` or settings file that another
+  writer makes while `wiki init` reads the tree is refused with
+  `Cannot initialize: _index.md was made during init.`, not written over. A
+  write that fails, such as one into a folder it may not write in, still stops
+  it part way.
+- `wiki init` and `wiki config` check the whole Obsidian install before their
+  first write, and `wiki config` reads the merge driver's `.gitattributes` files
+  first too, so a refused run exits 2 and writes nothing. A path the install
+  makes that stands as the wrong kind, such as a file at `.obsidian/plugins` or
+  `.wiki/obsidian`, is refused with
+  `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`, and
+  a folder where it writes a file with `... is a folder.`: at a bundled plugin's
+  `main.js`, or, in a run online, at a downloaded plugin's `main.js` or
+  `manifest.json`, in the vault or staged under `.wiki/obsidian/plugins/`. A
+  staged plugin file it may not read gives
+  `... cannot be read (Permission denied).`, and a `.wiki/obsidian/` folder it
+  may not list gives Python's `[Errno 13] Permission denied` line. `wiki config`
+  reads and merges every top-level `.obsidian/` JSON file before it writes any
+  of them, and names a malformed JSON file staged in `.wiki/obsidian/` as that
+  file, as in `Malformed JSON in .wiki/obsidian/app.json: ...`. A run offline
+  downloads nothing, so it passes over a folder at a downloaded plugin's
+  `main.js` and says to re-run `wiki config` online. Before, each of these
+  stopped the run part way, a `.gitattributes` that is a folder with
+  `[Errno 21] Is a directory` after the whole vault was written; a
+  `.wiki/obsidian` that is a file, or a staged folder it may not list, was
+  passed over, and the run exited 0 with part of the config installed; and a
+  malformed staged file was named as the vault file the install had just written
+  with its text, or not named at all.
 
 ## [1.10.0] - 2026-11-27
 

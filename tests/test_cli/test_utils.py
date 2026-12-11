@@ -29,9 +29,11 @@ from wiki.cli.utils import (
     is_trusted,
     load_wiki_class,
     pattern_hints,
+    read_merge_wiring,
     resolve_wiki,
     resolve_wiki_root,
     trust_root,
+    write_merge_wiring,
 )
 from wiki.core.wiki import Wiki
 
@@ -81,6 +83,7 @@ __all__ = [
     'test_merge_driver_tolerates_undecodable_git_output',
     'test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki',
     'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
+    'test_merge_driver_wiring_appends_to_the_file_as_it_stands_at_the_write',
 ]
 
 
@@ -1722,6 +1725,40 @@ def test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo(
     message = r'^Cannot read \.\./\.gitattributes \(not a regular file\)\.$'
     with pytest.raises(ValueError, match=message):
         configure_git_merge_driver(root)
+
+
+@_needs_git
+def test_merge_driver_wiring_appends_to_the_file_as_it_stands_at_the_write(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The wiring appends to what ``.gitattributes`` holds when it writes.
+
+    ``init`` and ``config`` read the wiring before their first write and
+    write it after their other work, so a line committed to the file in
+    between, which leaves it clean, is kept: the write reads the file
+    again and appends to the bytes it holds then.
+    """
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_text('*.png binary\n', encoding='utf-8')
+    _git(tmp_path, 'add', '.gitattributes')
+    _git(tmp_path, 'commit', '-q', '-m', 'png')
+    wiring = read_merge_wiring(tmp_path)
+
+    # another writer commits a line between the read and the write
+    attributes.write_text('*.png binary\n*.pdf binary\n', encoding='utf-8')
+    _git(tmp_path, 'commit', '-q', '-am', 'pdf')
+    assert write_merge_wiring(wiring) == []
+    assert attributes.read_text(encoding='utf-8').splitlines() == [
+        '*.png binary',
+        '*.pdf binary',
+        '',
+        '# Wiki index merge driver',
+        '**/_index.md merge=wiki',
+        '',
+        '# Wiki page merge driver',
+        '*.md merge=wiki',
+    ]
 
 
 # ------ helpers

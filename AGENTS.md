@@ -554,6 +554,18 @@ and a linked wiki's stay silent. The keys the file may hold are the
 `Wiki.settings_keys` table; a new settings key joins the table and
 `docs/configuration.rst` together.
 
+### Install Check
+
+`init` and `config` make every refusal before their first write, so a refused
+run leaves the tree as it was. The checks read what the writes use:
+`_plan_vault` (`core/wiki.py`) plans every top-level `.obsidian/` JSON file
+`update_config` writes, and `read_merge_wiring` (`cli/utils.py`) refuses an
+attributes file the merge driver's wiring cannot read; `write_merge_wiring`
+reads each file again and appends to what it holds then, so an edit committed
+during the run is kept. `_check_vault` checks every folder `update_config` makes
+and every file it writes, so a step added to `update_config` gets its check in
+`_check_vault` in the same change.
+
 ### Shell Scripts
 
 The only shell script in the `wiki/` package is `_assets/git/merge_index.sh`,

@@ -29,11 +29,14 @@ __all__ = [
     'test_update_check_reports_without_writing',
     'test_new_file_created_equals_updated',
     'test_update_preserves_concurrent_edit',
+    'test_init_keeps_a_root_file_made_mid_run',
+    'test_init_seeds_over_a_settings_link_that_stood_before_it',
     'test_update_writes_are_atomic_for_concurrent_readers',
     'test_update_preserves_file_mode',
     'test_update_survives_page_deleted_mid_plan',
     'test_update_survives_page_deleted_mid_page_pass',
     'test_update_survives_page_deleted_mid_read',
+    'test_update_survives_page_deleted_before_the_index_check',
     'test_update_survives_folder_deleted_mid_walk',
     'test_update_survives_folder_deleted_mid_index_read',
     'test_update_survives_folder_replaced_after_walk',
@@ -140,6 +143,82 @@ def test_update_preserves_concurrent_edit(
     Wiki(tmp_path).update()
     assert 'Concurrent paragraph.' in page.read_text(encoding='utf-8')
     assert Wiki(tmp_path).update() == []
+
+
+@pytest.mark.parametrize(
+    argnames=('made', 'made_paths'),
+    argvalues=[
+        ('_index.md', {'_index.md'}),
+        ('.wiki/settings.json', {'.wiki', '.wiki/settings.json'}),
+    ],
+    ids=['root-index', 'settings-file'],
+)
+def test_init_keeps_a_root_file_made_mid_run(
+    tmp_path: pathlib.Path,
+    made: str,
+    made_paths: set[str],
+) -> None:
+    """A root index or settings file made while init plans is never written over.
+
+    ``init`` holds the scaffold of each from its first probe until its
+    writes, and the plan reads the root index from memory, so the
+    concurrent-edit check cannot see a file another writer makes in that
+    window: the run refuses it before its first write instead.
+    """
+    root = tmp_path / 'wiki'
+    page = root / 'notes' / 'readme.md'
+    page.parent.mkdir(parents=True)
+    page.write_text('# Readme\n\nBody.\n', encoding='utf-8')
+
+    class _RacingWiki(Wiki):
+        """Wiki whose plan is immediately followed by a concurrent write."""
+
+        def _plan(
+            self: _RacingWiki,
+            folder: pathlib.Path,
+            **kwargs: Any,
+        ) -> tuple:
+            """Plan, then land another writer's file inside the window."""
+            result = super()._plan(folder, **kwargs)
+            (root / made).parent.mkdir(exist_ok=True)
+            (root / made).write_text('{}\n', encoding='utf-8')
+            return result
+
+    # the run refuses, and the other writer's file is all that changed
+    refusal = f'^Cannot initialize: {made} was made during init[.]$'
+    with pytest.raises(ValueError, match=refusal):
+        _RacingWiki(root).init()
+    assert {str(path.relative_to(root)) for path in root.rglob('*')} == {
+        'notes',
+        'notes/readme.md',
+        *made_paths,
+    }
+    assert (root / made).read_text(encoding='utf-8') == '{}\n'
+    assert page.read_text(encoding='utf-8') == '# Readme\n\nBody.\n'
+
+
+def test_init_seeds_over_a_settings_link_that_stood_before_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A settings file that is a broken link before ``init`` is seeded over.
+
+    The link reaches no file, so the run reads it as a missing settings
+    file and seeds one in its place, as ``update`` restores one. It was
+    not made during the run, so the run does not refuse it as made then.
+    """
+    root = tmp_path / 'wiki'
+    page = root / 'notes' / 'readme.md'
+    page.parent.mkdir(parents=True)
+    page.write_text('# Readme\n\nBody.\n', encoding='utf-8')
+    settings = root / '.wiki' / 'settings.json'
+    settings.parent.mkdir()
+    settings.symlink_to('missing.json')
+
+    # the run seeds a regular settings file in the link's place
+    Wiki(root).init()
+    assert not settings.is_symlink()
+    assert 'naming' in json.loads(settings.read_text(encoding='utf-8'))
+    assert (root / '_index.md').is_file()
 
 
 def test_update_writes_are_atomic_for_concurrent_readers(
@@ -321,6 +400,38 @@ def test_update_survives_page_deleted_mid_read(
     assert 'Pruned link' in err
     assert 'doomed' in err
     assert Wiki(tmp_path).update() == []
+
+
+def test_update_survives_page_deleted_before_the_index_check(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page deleted after the walk lists it never breaks the index check.
+
+    An index that is a symlink sends the walk to stat each page it listed,
+    looking for the page the index is, so a page vanishing since its
+    listing (a concurrent delete) is passed by rather than raising
+    ``FileNotFoundError``, and the index is still named at its page.
+    """
+    wiki = _make_wiki(tmp_path, folders={'notes': ['doomed', 'readme']})
+    notes = tmp_path / 'notes'
+    doomed = notes / 'doomed.md'
+    (notes / '_index.md').unlink()
+    (notes / '_index.md').symlink_to('readme.md')
+    real = Wiki._find_entries
+
+    def racy(self: Wiki, folder: pathlib.Path) -> tuple:
+        """Delete the doomed page just after the walk lists its folder."""
+        result = real(self, folder)
+        if (folder == notes) and doomed.exists():
+            doomed.unlink()
+        return result
+
+    # the vanished page is passed by, and the index is named at its page
+    monkeypatch.setattr(Wiki, '_find_entries', racy)
+    message = r'Cannot read notes/_index\.md \(the same file as notes/readme\.md\)\.'
+    with pytest.raises(ValueError, match=message):
+        wiki.update()
 
 
 def test_update_survives_folder_deleted_mid_walk(

@@ -13,6 +13,7 @@ authoring path lives in core.
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -20,21 +21,23 @@ from typing import Any
 
 import pytest
 
+from tests._helpers import _require_folding
 from wiki.core.wiki import Wiki
 
-from ._helpers import _make_wiki, _require_folding, _set_exclude_patterns
+from ._helpers import _make_wiki, _set_exclude_patterns
 
 __all__ = [
     'test_authoring_workflow_init_update_lint_read_match',
     'test_fresh_wiki_lints_clean',
     'test_update_path_joins_title',
     'test_new_generates_a_converged_index',
+    'test_new_counts_the_index_it_writes',
     'test_new_writes_multi_line_desc_as_block_scalar',
     'test_new_refuses_unauthored_inputs',
     'test_new_refuses_unreachable_targets',
     'test_new_preflights_sweep_refusals_before_writing',
+    'test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing',
     'test_new_never_replaces_an_index_written_during_its_preflight',
-    'test_new_refuses_an_index_above_it_that_is_not_regular',
     'test_new_takes_a_folder_index_above_the_parent_as_the_walk_does',
     'test_new_judges_a_mis_cased_target_in_its_on_disk_casing',
     'test_new_judges_a_target_typed_composed_in_its_on_disk_spelling',
@@ -182,6 +185,31 @@ def test_new_generates_a_converged_index(tmp_path: pathlib.Path) -> None:
     with pytest.raises(ValueError, match='Index already exists'):
         wiki.new('tools/backup', desc='Another.', content='More.')
     assert (backup / '_index.md').read_text(encoding='utf-8') == text
+
+
+@pytest.mark.parametrize(
+    argnames='made',
+    argvalues=[True, False],
+    ids=['folder-made', 'folder-that-stood'],
+)
+def test_new_counts_the_index_it_writes(tmp_path: pathlib.Path, made: bool) -> None:
+    """``new`` leaves the word counts as a fresh count of the wiki gives them.
+
+    The run's counts refresh covers the whole wiki, the index it wrote
+    included, whether ``new`` made the index's folder or the folder
+    stood, so a later count changes nothing.
+    """
+    wiki = _make_wiki(tmp_path, folders={'tools': ['report']})
+    if not made:
+        (tmp_path / 'tools' / 'backup').mkdir()
+    wiki.new('tools/backup', desc='The backup tool.', content='Nightly copies.')
+
+    # the cache counts the new index, and a fresh count agrees with it
+    cache = tmp_path / '.wiki' / 'cache' / 'word_counts.json'
+    counts = json.loads(cache.read_text(encoding='utf-8'))
+    assert 'tools/backup/_index.md' in counts
+    assert Wiki(tmp_path).update() == []
+    assert json.loads(cache.read_text(encoding='utf-8')) == counts
 
 
 def test_new_writes_multi_line_desc_as_block_scalar(
@@ -334,6 +362,64 @@ def test_new_preflights_sweep_refusals_before_writing(
     assert not (tmp_path / 'tools' / 'backup').exists()
 
 
+@pytest.mark.parametrize(
+    argnames=('index', 'made', 'reason'),
+    argvalues=[
+        ('_index.md', 'fifo', 'not a regular file'),
+        ('tools/_index.md', 'fifo', 'not a regular file'),
+        ('other/_index.md', 'fifo', 'not a regular file'),
+        ('_index.md', 'gone.md', 'a broken link'),
+        ('tools/_index.md', 'gone.md', 'a broken link'),
+        ('other/_index.md', 'gone.md', 'a broken link'),
+        ('tools/sub/backup/_index.md', 'gone.md', 'a broken link'),
+        ('tools/sub/backup/_index.md', '_index.md', 'a broken link'),
+    ],
+    ids=[
+        'fifo-at-the-root',
+        'fifo-above-the-parent',
+        'fifo-beside-the-scope',
+        'broken-link-at-the-root',
+        'broken-link-above-the-parent',
+        'broken-link-beside-the-scope',
+        'broken-link-at-the-target',
+        'looped-link-at-the-target',
+    ],
+)
+def test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing(
+    tmp_path: pathlib.Path,
+    index: str,
+    made: str,
+    reason: str,
+) -> None:
+    """An index the run would read that is no file of its own refuses ``new`` first.
+
+    A FIFO would hold the run in its read until a writer came, and a
+    symlink that reaches no file would be swept into a placeholder index;
+    one from the root down to the target, or anywhere the refresh of the
+    counts walks, is refused naming it before the index is written.
+    """
+    _make_wiki(
+        tmp_path,
+        folders={'tools': [], 'tools/sub': ['report'], 'other': ['note']},
+    )
+    (tmp_path / 'tools' / 'sub' / 'backup').mkdir()
+    path = tmp_path / index
+    path.unlink(missing_ok=True)
+    # stand the index in as a FIFO or as a symlink to the target
+    if made == 'fifo':
+        os.mkfifo(path)
+    else:
+        path.symlink_to(made)
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+
+    # the refusal names the index, and nothing is written
+    error = re.escape(f'Cannot read {index} ({reason}).')
+    with pytest.raises(ValueError, match=error):
+        Wiki(tmp_path).new('tools/sub/backup', desc='A real desc.', content='Body.')
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+    assert after == before
+
+
 def test_new_never_replaces_an_index_written_during_its_preflight(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -364,40 +450,6 @@ def test_new_never_replaces_an_index_written_during_its_preflight(
     assert index.read_text(encoding='utf-8') == 'another writer\n'
     assert sorted(path.name for path in index.parent.iterdir()) == ['_index.md']
     assert (tmp_path / 'tools' / '_index.md').read_text(encoding='utf-8') == parent
-
-
-@pytest.mark.parametrize(
-    argnames=('fifo', 'name'),
-    argvalues=[
-        pytest.param('_index.md', 'tools/backup', id='root'),
-        pytest.param('tools/_index.md', 'tools/backup/old', id='ancestor'),
-    ],
-)
-def test_new_refuses_an_index_above_it_that_is_not_regular(
-    tmp_path: pathlib.Path,
-    fifo: str,
-    name: str,
-) -> None:
-    """An index from the root down to the parent that is a FIFO is refused first.
-
-    A read of a FIFO waits for a writer, and a sweep that reads the index
-    refuses it, so ``new`` refuses it before the write, naming it, rather
-    than leave the new index and its parent's row written.
-    """
-    wiki = _make_wiki(tmp_path, folders={'tools': ['report']})
-    # the parent of a deeper target is indexed, with a regular index
-    parent = pathlib.PurePosixPath(name).parent.as_posix()
-    if parent != 'tools':
-        wiki.new(parent, desc='A real desc.', content='Real content.')
-    (tmp_path / fifo).unlink()
-    os.mkfifo(tmp_path / fifo)
-    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
-
-    message = rf'^Cannot read {re.escape(fifo)} \(not a regular file\)\.$'
-    with pytest.raises(ValueError, match=message):
-        wiki.new(name, desc='A real desc.', content='Real content.')
-    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
-    assert after == before
 
 
 def test_new_takes_a_folder_index_above_the_parent_as_the_walk_does(

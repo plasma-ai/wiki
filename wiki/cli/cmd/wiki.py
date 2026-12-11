@@ -19,12 +19,12 @@ import wiki
 from wiki.cli.utils import (
     _no_wiki_error,
     command,
-    configure_git_merge_driver,
     load_wiki_class,
     parse_int,
     parse_settings,
     parse_slice,
     pattern_hints,
+    read_merge_wiring,
     refuse_empty_path,
     refuse_irregular_git_inputs,
     refuse_nested_init,
@@ -32,6 +32,7 @@ from wiki.cli.utils import (
     resolve_wiki,
     resolve_wiki_root,
     trust_root,
+    write_merge_wiring,
 )
 from wiki.constants import (
     DEFAULT_SEARCH_LIMIT,
@@ -363,14 +364,20 @@ def init(app: typer.Typer) -> typer.Typer:
             return
         # refuse a git file the merge driver's wiring would wait on
         refuse_irregular_git_inputs(path)
-        # initialize wiki, streaming its notices to stderr
+        # read the merge driver's wiring before anything is written, so an
+        # attributes file it cannot read leaves the tree as it was
+        wiring = read_merge_wiring(path)
+        # initialize wiki, streaming its notices to stderr; what the install
+        # of the staged config writes is checked first, so a vault it would
+        # refuse leaves the tree as it was
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
+        wiki._check_vault()
         wiki.init(name, settings=settings)
         # materialize Obsidian config (plugins, new-link format seed)
         warnings = wiki.update_config()
         # configure git merge driver
-        skipped = configure_git_merge_driver(path)
+        skipped = write_merge_wiring(wiring)
         if not quiet:
             typer.echo(f'Initialized wiki at: {path}')
         # a settings file that stood before the root index was kept
@@ -431,9 +438,14 @@ def config(
         wiki = resolve(path)
         # refuse a git file the merge driver's wiring would wait on
         refuse_irregular_git_inputs(wiki._root)
+        # read the merge driver's wiring before anything is written, so an
+        # attributes file it cannot read leaves the tree as it was
+        wiring = read_merge_wiring(wiki._root)
         # merge Obsidian config, streaming notices (the restored-marker
-        # line the help text documents) to stderr
+        # line the help text documents) to stderr; what the install writes
+        # is checked first, so a vault it would refuse is left as it was
         wiki.on_notice = _echo_notice
+        wiki._check_vault()
         warnings = wiki.update_config()
         if warnings:
             for warning in warnings:
@@ -447,7 +459,7 @@ def config(
                 typer.echo(_OBSIDIAN_SETUP_HINT, err=True)
         # (re)configure git merge driver, naming each .gitattributes left as
         # it stands for its uncommitted changes
-        skipped = configure_git_merge_driver(wiki._root)
+        skipped = write_merge_wiring(wiring)
         for line in skipped:
             typer.echo(line, err=True)
 
