@@ -449,17 +449,20 @@ See `pyproject.toml` for formatter/linter config.
   `SystemExit` too: a hook's exit would end the driver before the merge runs
 - The `@command` wrapper and `cli()` (`cli/main.py`) depart from the template on
   a stream that takes no write, and their outcomes are this repository's
-  exception to the org's exit-code convention. `cli()` runs `app()` under
-  `guard_sigterm()`, which makes SIGTERM raise `_Terminated` so the run unwinds
-  as on Ctrl-C (a write removes its temp file) and then ends the process by the
-  signal; `_run_past_closed_stderr` re-raises it as it does `KeyboardInterrupt`.
-  `cli()` installs `guard_stderr()` before `app()`, and the wrapper's
-  `_run_past_closed_stderr` relies on it: a reader that closes stderr's pipe
-  never stops a command. A public command then exits 0; a usage error, a run
-  with no command, an `Error:` line that is the first write to find the pipe
-  closed, and an interrupt exit 1; `_merge` keeps its own code, which git reads.
-  `cli()` alone catches errors around `app()`: help or the version that stdout
-  refuses exits 1 with nothing on stderr
+  exception to the org's exit-code convention. `cli()` installs `guard_stderr()`
+  before `app()`, and the wrapper's `_run_past_closed_stderr` relies on it: a
+  reader that closes stderr's pipe never stops a command. A public command then
+  exits 0; a usage error, a run with no command, an `Error:` line that is the
+  first write to find the pipe closed, and an interrupt exit 1; `_merge` keeps
+  its own code, which git reads. `cli()` alone catches errors around `app()`:
+  help or the version that stdout refuses exits 1 with nothing on stderr
+- SIGTERM is this repository's second exception to the org's exit-code
+  convention: `cli()` runs `app()` under `guard_sigterm()` (`cli/utils.py`),
+  whose handler raises `_Terminated`, so the run unwinds as on Ctrl-C (a write
+  removes its temp file; `update`, `new` and `lint` print their notes) and then
+  ends the process by the signal, with no `Interrupted.` line, past a closed
+  stderr pipe too; `_run_past_closed_stderr` re-raises `_Terminated` as it does
+  `KeyboardInterrupt`
 
 ### Errors
 

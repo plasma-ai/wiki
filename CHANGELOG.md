@@ -408,15 +408,18 @@ may include breaking changes, each listed under a Breaking heading.
 - A file that `wiki update`, `wiki new`, `wiki init` or `wiki config` writes for
   the first time takes the mode any new file gets in its folder. On Linux, a
   folder's default ACL sets that mode in place of the umask: under
-  `u::rwx,g::rwx,o::---` and umask 022 a new `_index.md` is 0660. Before, wiki
-  set it to `0666` less the umask, 0644. A file that already exists keeps its
-  mode, as before. The same holds for the Obsidian template that `init` and
+  `u::rwx,g::rwx,o::---` and umask `022` a new `_index.md` is `0660`. Before,
+  wiki set it to `0666` less the umask, `0644`. A file that already exists keeps
+  its mode, as before. The same holds for the Obsidian template that `init` and
   `config` copy into `.wiki/obsidian/`, and for the staged plugin settings
-  `config` copies into `.obsidian/plugins/`, folders included. A copied file
-  that stands in the vault as a symbolic link is replaced by a regular file, and
-  the link's target is left as it was. Before, the template kept the modes it
-  has in the package, each copied file took the mode and modification time of
-  the file it was copied from, and `config` wrote through a link.
+  `config` copies into `.obsidian/plugins/`, folders included. Before, the
+  template kept the modes it has in the package, and each copied file took the
+  mode of the file it was copied from.
+- `wiki init` and `wiki config` replace a file they copy into `.obsidian/` that
+  stands there as a symbolic link with a regular file, and leave the link's
+  target as it was. Each file they copy, into `.obsidian/` or `.wiki/obsidian/`,
+  takes the time of its copy. Before, `config` wrote through the link, and each
+  copy kept the source file's modification time.
 - A SIGINT or SIGTERM that arrives while a file is written leaves no
   `.<name>.XXXXXXXX` temporary file beside it. A SIGTERM now unwinds the run as
   a SIGINT does, so `update`, `new` and `lint` print their notes, and then ends
@@ -425,10 +428,12 @@ may include breaking changes, each listed under a Breaking heading.
   left the temporary file behind.
 - `wiki new` never replaces an `_index.md` that appears while it checks the
   parent folder, such as one another `wiki new` run or an editor writes. It
-  refuses with `Index already exists: <path>` and exits 2, as it does for an
-  index that was there from the start. Before, both runs printed `Created` and
-  one index was lost. An `_index.md` that is a dangling symlink counts as an
-  index too and is refused; before, `wiki new` replaced it with a file.
+  refuses with
+  `Index already exists: <path> (edit it; the generator never overwrites).` and
+  exits 2, as it does for an index that was there from the start. Before, both
+  runs printed `Created` and one index was lost. An `_index.md` that is a
+  dangling symlink counts as an index too and is refused; before, `wiki new`
+  replaced it with a file.
 - On a case-insensitive file system, `wiki new` reads a target typed in another
   case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
   it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
@@ -457,9 +462,10 @@ may include breaking changes, each listed under a Breaking heading.
   exFAT or SMB volume, and `.DS_Store`: none is read or copied into
   `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
   malformed JSON error, and a dot-named file in a staged plugin's folder was
-  copied into the vault. A staged plugin file that is a FIFO or a socket, or a
-  JSON file `config` reads in `.wiki/obsidian/` or `.obsidian/` that is not a
-  regular file, such as a FIFO or a folder, is refused with
+  copied into the vault.
+- `wiki config` and `wiki init` refuse a staged plugin file that is a FIFO or a
+  socket, or a JSON file `config` reads in `.wiki/obsidian/` or `.obsidian/`
+  that is not a regular file, such as a FIFO or a folder, with
   `Cannot read <path> (not a regular file).`, the path relative to the wiki
   root, and exit 2. Before, `config` waited for a writer to open such a JSON
   file that is a FIFO, and failed with `[Errno 21] Is a directory` for a folder.
@@ -476,15 +482,16 @@ may include breaking changes, each listed under a Breaking heading.
   top folder and of each folder down to each path it looks at, the
   `info/attributes` and `info/exclude` files of the repository's git folder, and
   the user's global attributes and ignore files (`core.attributesFile` and
-  `core.excludesFile`, by default `attributes` and `ignore` in
-  `~/.config/git/`). A folder the walk leaves out, such as an excluded,
-  gitignored or dot folder, counts for `update` and `new` when it holds a
-  tracked file, since `git status` reads its attributes. The path is relative to
-  the wiki root, or in full for a global file or a git folder outside the
-  repository's folder. Before, `config` waited for a writer to open a FIFO
-  `.gitattributes`, `lint` waited inside `git check-attr`, `update` and `new`
-  inside `git status`, `new` with its new index written, and every command that
-  walks the wiki inside `git check-ignore`, `init` with its first files written.
+  `core.excludesFile`, by default `git/attributes` and `git/ignore` under
+  `$XDG_CONFIG_HOME`, or under `~/.config/` when it is unset or empty). A folder
+  the walk leaves out, such as an excluded, gitignored or dot folder, counts for
+  `update` and `new` when it holds a tracked file, since `git status` reads its
+  attributes. The path is relative to the wiki root, or in full for a global
+  file or a git folder outside the repository's folder. Before, `config` waited
+  for a writer to open a FIFO `.gitattributes`, `lint` waited inside
+  `git check-attr`, `update` and `new` inside `git status`, `new` with its new
+  index written, and every command that walks the wiki inside
+  `git check-ignore`, `init` with its first files written.
 
 ## [1.10.0] - 2026-11-27
 
