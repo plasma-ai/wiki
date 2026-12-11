@@ -104,6 +104,14 @@ The install is safe on a vault you already use:
   inside a staged plugin.
 - A vault file the install writes that is a symbolic link is replaced by a
   regular file; the link's target is left as it was.
+- The install checks every folder it makes and every file it writes, and
+  reads and merges every top-level ``.json`` file, before its first write. A
+  path of the wrong kind is refused with ``Cannot install the Obsidian
+  config: <path> is not a folder.`` (or ``... is a folder.`` where it writes
+  a file), and so is a staged plugin file that is not a regular file or that
+  it may not read (``... is not a regular file.``, ``... cannot be read
+  (<reason>).``), with nothing written. A malformed staged ``.json`` file is
+  named as ``.wiki/obsidian/<name>``.
 
 The Front Matter Title plugin
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

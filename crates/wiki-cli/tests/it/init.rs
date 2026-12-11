@@ -416,7 +416,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
         b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
     let denied = "[Errno 13] Permission denied: '[ROOT]/work";
     let cache = format!(r#"{{"core/design.md": {{"words": {}}}}}"#, "9".repeat(5000));
-    let rows: [(&str, &str, &[u8], String); 37] = [
+    let rows: [(&str, &str, &[u8], String); 40] = [
         (
             "wiki/core/_index.md",
             "fifo",
@@ -531,7 +531,16 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "wiki/.wiki/obsidian/app.json",
             "write",
             b"{bad",
-            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+            "Malformed JSON in .wiki/obsidian/app.json: Expecting property name enclosed in \
+            double quotes: line 1 column 2 (char 1)"
+                .to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/community-plugins.json",
+            "write",
+            b"{bad",
+            "Malformed JSON in .wiki/obsidian/community-plugins.json: Expecting property name \
+            enclosed in double quotes: line 1 column 2 (char 1)"
                 .to_owned(),
         ),
         (
@@ -610,6 +619,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.".to_owned(),
         ),
         (
+            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
+            "link",
+            b"../../../../core",
+            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.".to_owned(),
+        ),
+        (
             "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
             "fifo",
             b"",
@@ -638,6 +653,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "unreadable",
             b"*.md text\n",
             format!("{denied}/wiki/.gitattributes'"),
+        ),
+        (
+            ".gitattributes",
+            "folder",
+            b"",
+            "Cannot read ../.gitattributes (not a regular file).".to_owned(),
         ),
         (
             ".gitattributes",
@@ -686,7 +707,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
                 anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
             }
             "link" => unix::fs::symlink(OsStr::from_bytes(data), &path)?,
-            "folder" => fs::create_dir(&path)?,
+            "folder" => {
+                if path.is_file() {
+                    fs::remove_file(&path)?;
+                }
+                fs::create_dir(&path)?;
+            }
             _ => {
                 if !data.is_empty() {
                     fs::write(&path, data)?;
@@ -711,9 +737,10 @@ fn init_refuses_before_its_first_write() -> TestResult {
     Ok(())
 }
 
-/// Checks that `config` refuses an install that would stop part way before
-/// it writes, with `init`'s checks: the run says the one line, exits 2 and
-/// leaves the tree as it was. Each run is online, so the paths a plugin's
+/// Checks that `config` refuses an install that would stop part way, or an
+/// attributes file the merge driver's wiring cannot read, before it writes,
+/// with `init`'s checks: the run says the one line, exits 2 and leaves the
+/// tree as it was. Each run is online, so the paths a plugin's
 /// download writes are checked, with a stand-in `curl` that fails, so no
 /// download leaves the machine.
 #[test]
@@ -723,28 +750,60 @@ fn init_refuses_before_its_first_write() -> TestResult {
         the tree it builds and a stand-in curl"
 )]
 fn config_refuses_before_its_first_write() -> TestResult {
+    let install = "Cannot install the Obsidian config:";
+    let denied = "[Errno 13] Permission denied: '[ROOT]/work";
     let rows = [
         (
             ".obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
             "folder",
-            ".obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.",
+            format!(
+                "{install} .obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a \
+                folder."
+            ),
         ),
         (
             ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
             "folder",
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.",
+            format!(
+                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a \
+                folder."
+            ),
         ),
         (
             ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
             "fifo",
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json is not a \
-            regular file.",
+            format!(
+                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json is \
+                not a regular file."
+            ),
         ),
         (
             ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
             "unreadable",
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json cannot be read \
-            (Permission denied).",
+            format!(
+                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json \
+                cannot be read (Permission denied)."
+            ),
+        ),
+        (
+            ".gitattributes",
+            "folder",
+            "Cannot read .gitattributes (not a regular file).".to_owned(),
+        ),
+        (
+            "../.gitattributes",
+            "folder",
+            "Cannot read ../.gitattributes (not a regular file).".to_owned(),
+        ),
+        (
+            ".gitattributes",
+            "unreadable",
+            format!("{denied}/wiki/.gitattributes'"),
+        ),
+        (
+            "../.gitattributes",
+            "unreadable",
+            format!("{denied}/.gitattributes'"),
         ),
     ];
     for (planted, fault, error) in rows {
@@ -775,7 +834,14 @@ fn config_refuses_before_its_first_write() -> TestResult {
                 let made = Command::new("mkfifo").arg(&path).status()?;
                 anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
             }
-            "folder" => fs::create_dir(&path)?,
+            // `init` has wired the attributes files, so a planted folder
+            // takes the place of one.
+            "folder" => {
+                if path.is_file() {
+                    fs::remove_file(&path)?;
+                }
+                fs::create_dir(&path)?;
+            }
             _ => fs::set_permissions(&path, Permissions::from_mode(0o000))?,
         }
         let before = tree(&work)?;
@@ -785,11 +851,62 @@ fn config_refuses_before_its_first_write() -> TestResult {
         assert_eq!(output.status.code(), Some(2), "{planted} {fault}: {output}");
         assert_eq!(
             output.stderr,
-            format!("error: Cannot install the Obsidian config: {error}\n"),
+            format!("error: {error}\n"),
             "{planted} {fault}"
         );
         assert_eq!(tree(&work)?, before, "{planted} {fault}");
     }
+    Ok(())
+}
+
+/// Checks that an offline `init` passes over a folder where a run online
+/// writes a downloaded plugin's `main.js`: it downloads nothing, so it says
+/// to run `wiki config` online, exits 0 and leaves the folder as it was.
+#[test]
+fn init_offline_takes_a_folder_at_a_downloaded_asset() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let plugin = sandbox
+        .work()
+        .join("wiki/.obsidian/plugins/obsidian-front-matter-title-plugin");
+    fs::create_dir_all(plugin.join("main.js"))?;
+    let mut run = sandbox.command(&["init", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert!(output.status.success(), "{output}");
+    assert!(
+        output.stderr.ends_with(
+            "warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). \
+            Re-run `wiki config` online to finish setup.\n"
+        ),
+        "{output}"
+    );
+    assert!(sandbox.work().join("wiki/_index.md").is_file());
+    assert!(plugin.join("main.js").is_dir());
+    Ok(())
+}
+
+/// Checks that `init` seeds a settings file over a broken link that stood
+/// at its name before the run: the link reaches no file, so the run reads
+/// it as a missing file, and it was not made during the run.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds and reads the one the run writes"
+)]
+fn init_seeds_over_a_settings_link_that_stood_before_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let wiki = sandbox.work().join("wiki");
+    fs::create_dir_all(wiki.join("core"))?;
+    fs::write(wiki.join("core/design.md"), "# Design\n\nBody.\n")?;
+    fs::create_dir(wiki.join(".wiki"))?;
+    unix::fs::symlink("missing.json", wiki.join(".wiki/settings.json"))?;
+    let mut run = sandbox.command(&["init", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert!(output.status.success(), "{output}");
+    let settings = wiki.join(".wiki/settings.json");
+    assert!(!fs::symlink_metadata(&settings)?.is_symlink());
+    assert!(fs::read_to_string(&settings)?.contains("\"naming\""));
     Ok(())
 }
 

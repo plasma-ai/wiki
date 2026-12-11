@@ -12,6 +12,21 @@ releases.
 
 ### Fixed
 
+- `wiki config` reads the merge driver's `.gitattributes` files before its first
+  write, so one it cannot read, such as a folder or a file it may not read,
+  stops it with exit 2 and the vault as it was, naming the file from the wiki
+  root. Before, it installed the vault first. `wiki init` and `wiki config`
+  append the merge driver's lines to a `.gitattributes` as it stands when they
+  write it, so a line committed while `wiki init` ran is kept. 1.x does the
+  same.
+- `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
+  broken link before the run, as `wiki update` restores one. Before, it refused
+  with `Cannot initialize: .wiki/settings.json was made during init.` 1.x does
+  the same.
+- A malformed JSON file staged in `.wiki/obsidian/` is named, as in
+  `Malformed JSON in .wiki/obsidian/app.json: ...`. Before, `wiki init` and
+  `wiki config` named `.obsidian/app.json`, a file that did not exist, or named
+  no file. 1.x does the same.
 - `wiki update` stamps a tracked file saved with CRLF line ends that differs
   from the last commit as edited, however soon after its `updated:` stamp it was
   saved, and writes it once. Before, an edit saved within a minute of the stamp
@@ -325,8 +340,10 @@ commands match 1.11 apart from them and the output changes under Breaking.
   `_INDEX.md` on a volume that folds case), stops every command that walks the
   wiki with exit 2: `Cannot read <index> (not a regular file).` or
   `Cannot read <index> (the same file as <file>).` 1.x waits on a FIFO until it
-  gets a signal, and reads an aliased index both as the index and as a page, so
-  the wiki never settles.
+  gets a signal. It replaces a link to a page with a regular index built from
+  the page's text, so the folder's index takes the page's `desc` and body, and
+  it reads `_INDEX.md` both as the index and as a page, so the wiki never
+  settles.
 - `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
   outside the supported set, past the size limits, or with groups nested more
   than 20 deep is refused with a clear error, exit 2, and so is a search that
