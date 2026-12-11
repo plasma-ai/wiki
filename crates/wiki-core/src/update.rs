@@ -69,7 +69,7 @@ use crate::edited::EditedError;
 use crate::edited::Status;
 use crate::git;
 use crate::git::Git;
-use crate::merge_driver;
+use crate::git::Input;
 use crate::merge_driver::MergeDriverError;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
@@ -111,7 +111,7 @@ pub enum UpdateError {
     /// The walk of the scope fails.
     #[error(transparent)]
     Walk(WalkError),
-    /// An attributes file git reads for the scope is not a regular file, or
+    /// A file `git status` reads for the scope is not a regular file, or
     /// git cannot be run to find them.
     #[error(transparent)]
     Attributes(MergeDriverError),
@@ -500,6 +500,10 @@ fn planned(
     };
     let asked = sweep::refuse_lost_settings(git, &root, asked, context)?;
     let policy = settings.timestamp().map_err(UpdateError::Settings)?;
+    // A file `git status` reads for the scope that is not regular, such as
+    // a FIFO, would hold the read of the edits until a writer came, so it is
+    // refused before that read starts.
+    refuse_irregular_status_inputs(git, &root, &scope, context)?;
     // Read the files that differ from HEAD beside the walk, and give the
     // read up where the walk fails, as v1 never starts it on that path.
     let abandoned = AtomicBool::new(false);
@@ -608,9 +612,7 @@ fn planned(
 
 /// Walks the scope as `update` does, and pushes each notice onto `notices`
 /// as it is emitted: the walk, the untrackable check inside a repository,
-/// the refusal of a walk that reaches a wiki of its own, and that of an
-/// attributes file `git status` would read for the scope that is not a
-/// regular file ([`refuse_irregular_attributes`]).
+/// and the refusal of a walk that reaches a wiki of its own.
 fn walk(
     listing: &mut Listing<'_>,
     scope: &RelativePath,
@@ -629,33 +631,56 @@ fn walk(
         sweep::untrackable_rows(git, root, &tree, context, notices)?;
     }
     name::refuse_enclosed_wiki(root, &tree)?;
-    refuse_irregular_attributes(git, root, scope, &tree, context)?;
     Ok(tree)
 }
 
-/// Refuses an attributes file that is not a regular file, such as a FIFO,
-/// that `git status` reads for a file of the scope `scope`, whose walk is
-/// `tree`: the files from the repository's top folder down to the scope,
-/// and that of each folder the walk lists. git's read of a FIFO waits for a
-/// writer, so the read of the files that differ from HEAD would hang. A
-/// folder the walk takes out is not judged.
+/// Refuses a file that is not a regular file, such as a FIFO, that `git
+/// status` reads for the scope `scope`, as v1's
+/// `_refuse_irregular_status_inputs` does: the `.gitattributes` from the
+/// repository's top folder down to the folder of each tracked file of the
+/// scope, the repository's `info/attributes` and `info/exclude`, and the
+/// user's global files of both kinds. git's read of a FIFO waits for a
+/// writer, so the read of the files that differ from HEAD would hang. The
+/// tracked files come from the index, which `git ls-files` reads without a
+/// look at any attributes, so a folder the walk takes out (excluded,
+/// gitignored or a dot folder) is judged too, as is each folder between the
+/// scope and a tracked file. Outside a repository nothing is judged.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`merge_driver::refuse_irregular_attributes`].
-pub(crate) fn refuse_irregular_attributes(
+/// Returns [`MergeDriverError::NotFile`] for such a file, the failure of git
+/// where it cannot be run, and [`MergeDriverError::Interrupted`] where
+/// `context` asks the run to stop.
+pub(crate) fn refuse_irregular_status_inputs(
     git: &Git,
     root: &Path,
     scope: &RelativePath,
-    tree: &Tree,
     context: Context<'_>,
 ) -> Result<(), MergeDriverError> {
-    let parts: Vec<&str> = scope.as_str().split('/').collect();
-    let above: Vec<String> = (1..parts.len()).map(|end| parts[..end].join("/")).collect();
-    let below: Vec<&str> = above
-        .iter()
-        .map(String::as_str)
-        .chain(tree.folders.iter().map(|folder| folder.path.as_str()))
-        .collect();
-    merge_driver::refuse_irregular_attributes(git, root, &below, context)
+    if !git::in_repository(git, root) {
+        return Ok(());
+    }
+    // The scope goes as `./<path>`, as the read of the edits takes it.
+    let pathspec = format!("./{scope}");
+    let args = ["--no-optional-locks", "ls-files", "-z", "--", &pathspec];
+    let listed = git
+        .run(root, &args, None, context)?
+        .filter(|finished| finished.status.success());
+    // The folders from the root down to the scope, then those holding the
+    // scope's tracked files.
+    let mut names = vec![scope.as_str().as_bytes()];
+    if let Some(listed) = &listed {
+        names.extend(
+            listed
+                .stdout
+                .split(|&byte| byte == 0)
+                .filter(|entry| !entry.is_empty())
+                .map(git::parent),
+        );
+    }
+    let folders = git::enclosing_folders(names);
+    let inputs = git.inputs(root, true, context)?;
+    inputs.refuse(Input::Attributes, &folders, true)?;
+    inputs.refuse(Input::Ignores, &[] as &[&[u8]], true)?;
+    Ok(())
 }

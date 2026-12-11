@@ -40,6 +40,7 @@ use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::git::Git;
 use crate::git::IgnoreProbe;
+use crate::git::InputError;
 use crate::marker::DELIMITER;
 use crate::plan;
 use crate::settings::SETTINGS;
@@ -435,7 +436,7 @@ fn manages_page(
             && matched.contains(INDEX.as_bytes()))
             || !matched.contains(relative.as_bytes())),
         Ok(IgnoreProbe::NoRepository | IgnoreProbe::Unavailable) => Ok(true),
-        Err(RunChildError::Interrupted(interrupted)) => Err(interrupted.into()),
+        Err(InputError::Git(RunChildError::Interrupted(interrupted))) => Err(interrupted.into()),
         Err(_) => Ok(false),
     }
 }

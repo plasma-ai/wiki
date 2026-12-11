@@ -713,10 +713,11 @@ exist yet: under ``*``, ``!*/`` and ``!*.md`` the new folder is admitted. A
 repository that ignores ``_index.md`` files refuses every new folder, since
 that index could never be committed.
 The wiring sweep's own refusals (merge conflict markers or a nested wiki in the
-parent scope, or a missing ``.wiki/settings.json`` that git still holds, see
-:doc:`/configuration`) are checked before the index is written — marker-shaped
-lines in the authored inputs are refused the same way — so a refused adoption
-leaves nothing on disk.
+parent scope, a missing ``.wiki/settings.json`` that git still holds, see
+:doc:`/configuration`, or an attributes or ignore file that git reads for the
+scope and that is not a regular file) are checked before the index is written —
+marker-shaped lines in the authored inputs are refused the same way — so a
+refused adoption leaves nothing on disk.
 
 .. list-table::
    :header-rows: 1

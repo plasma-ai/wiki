@@ -47,6 +47,8 @@ use crate::filesystem;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
+use crate::git::InputError;
+use crate::git::IrregularInput;
 use crate::link;
 use crate::marker::DELIMITER;
 use crate::merge_driver::MergeDriverError;
@@ -137,6 +139,10 @@ pub enum NewError {
     /// The fence's probe of the target cannot be run.
     #[error(transparent)]
     Fence(RunChildError),
+    /// An ignore file the fence's probe of the target reads is not a
+    /// regular file, such as a FIFO, whose read would wait for a writer.
+    #[error(transparent)]
+    Input(IrregularInput),
     /// A file stands at the target.
     #[error("A file already stands at: {}", repr::py_repr(.name))]
     FileStands {
@@ -193,7 +199,7 @@ pub enum NewError {
     /// The walk of the parent's scope fails.
     #[error(transparent)]
     Walk(WalkError),
-    /// An attributes file git reads for the parent's scope is not a regular
+    /// A file `git status` reads for the parent's scope is not a regular
     /// file, or git cannot be run to find them.
     #[error(transparent)]
     Attributes(MergeDriverError),
@@ -224,6 +230,17 @@ impl From<MergeDriverError> for NewError {
         match error {
             MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
             error => Self::Attributes(error),
+        }
+    }
+}
+
+/// An ignore file that is not regular becomes this error's own variant, and
+/// a failure of git converts as it does alone.
+impl From<InputError> for NewError {
+    fn from(error: InputError) -> Self {
+        match error {
+            InputError::NotFile(irregular) => Self::Input(irregular),
+            InputError::Git(error) => error.into(),
         }
     }
 }
@@ -654,7 +671,7 @@ fn preflight(
     notices.extend(walked);
     let tree = result?;
     name::refuse_enclosed_wiki(&root, &tree)?;
-    update::refuse_irregular_attributes(listing.git(), &root, scope, &tree, context)?;
+    update::refuse_irregular_status_inputs(listing.git(), &root, scope, context)?;
     // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
     // own anywhere in the wiki, which a walk of a folder below the root does
     // not reach. The fence is drawn first, where the walk of the scope has

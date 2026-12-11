@@ -1,13 +1,26 @@
 //! Tests for the form a merged index is brought to, v1's
-//! `canonicalize_index`.
+//! `canonicalize_index`, and for a merge asked to stop.
 //!
 //! The merge driver itself runs git and the index merge script, so its tests
 //! run the binary (`crates/wiki-cli/tests/it/merge.rs`); these pin what the
-//! rewrite of an index changes and what it leaves alone.
+//! rewrite of an index changes and what it leaves alone, and that a stop
+//! asked for while the driver judges a page ends the merge.
+
+use std::ffi::OsStr;
+use std::fs;
+use std::sync::atomic::AtomicBool;
 
 use test_case::test_case;
+use wiki_core::Context;
+use wiki_core::child::RunChildError;
+use wiki_core::git::Git;
 use wiki_core::merge;
+use wiki_core::merge::MergeEnvironment;
+use wiki_core::merge::MergeFiles;
 use wiki_format::ReadFieldError;
+
+use crate::support;
+use crate::support::TestResult;
 
 /// Returns an index of the block `block`, the heading `heading` and the rows
 /// `rows`, with notes below its delimiter.
@@ -92,4 +105,46 @@ fn an_unreadable_title_fails_the_rewrite() {
         merge::canonicalize_index(text),
         Err(ReadFieldError::NoKeyLine("title".to_owned()))
     );
+}
+
+/// Checks that a merge of a page asked to stop while the driver judges
+/// whether the wiki manages it ends with the interrupt, which the read of
+/// where git keeps its ignore files meets.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test resolves a temporary directory it has just made, and writes the sides it merges"
+)]
+fn a_merge_asked_to_stop_while_a_page_is_judged_is_interrupted() -> TestResult {
+    static STOPPED: AtomicBool = AtomicBool::new(true);
+    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+    let top = guard.path().canonicalize()?;
+    let root = top.join("wiki");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    for side in ["base", "ours", "theirs"] {
+        fs::write(top.join(side), "# page\n")?;
+    }
+    let vars = support::vars(&top.join("home"), support::path());
+    let git = Git::new(vars.clone());
+    let pathname = root.join("page.md");
+    let files = MergeFiles {
+        base: &top.join("base"),
+        ours: &top.join("ours"),
+        theirs: &top.join("theirs"),
+        marker_size: OsStr::new("7"),
+        pathname: pathname.as_os_str(),
+    };
+    let environment = MergeEnvironment {
+        env: &vars,
+        git: &git,
+        tzpath: &[],
+        cwd: Some(&top),
+    };
+    let merged = merge::merge(files, environment, Context::new(&STOPPED));
+    assert!(
+        matches!(merged, Err(RunChildError::Interrupted(_))),
+        "{merged:?}"
+    );
+    Ok(())
 }

@@ -33,6 +33,7 @@ use wiki_core::Run;
 use wiki_core::apply;
 use wiki_core::counts;
 use wiki_core::git::Git;
+use wiki_core::merge_driver::MergeDriverError;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
 use wiki_core::plan::Listed;
@@ -46,7 +47,6 @@ use wiki_core::update::UpdateError;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
-use wiki_core::walk::WalkError;
 
 use crate::support;
 use crate::support::TestResult;
@@ -619,8 +619,9 @@ fn a_stopped_run_ends_with_the_interrupt(name: &str, lost: bool) -> TestResult {
 
 /// Checks that a failing `git status`, read of the root's folder below the
 /// top of its repository, or read of HEAD's texts leaves no file restamped,
-/// and that a run whose git cannot be started fails at the walk, which v1
-/// runs first, not at the read of `status` it holds.
+/// and that a run whose git cannot be started fails at its first call of
+/// git, the read of where git keeps the files `git status` reads, in the
+/// words v1 fails in at its walk, not at the read of `status` it holds.
 #[test]
 fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
@@ -643,7 +644,10 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     ));
     let Run { result, .. } = sandbox.check_with(&unstartable, support::running());
     assert!(
-        matches!(result, Err(UpdateError::Walk(WalkError::Git(_)))),
+        matches!(
+            result,
+            Err(UpdateError::Attributes(MergeDriverError::Git(_)))
+        ),
         "{result:?}"
     );
     Ok(())
@@ -809,20 +813,40 @@ fn a_failed_walk_gives_up_git_status() -> TestResult {
 
 /// Checks that a write of one folder refuses, before it writes, a FIFO it
 /// would read and wait on: an index beside the scope, which the refresh of
-/// the counts would meet after the writes, and an attributes file
-/// `git status` reads for the scope, from the repository's top folder down
-/// to a folder below the scope.
+/// the counts would meet after the writes, an attributes file `git status`
+/// reads for the scope, from the repository's top folder down to the
+/// folder of each tracked file below the scope, one the walk takes out
+/// among them, and an ignore file the probes read, each besides the
+/// repository's own and the global one.
 #[test_case("wiki/other/_index.md", "other/_index.md" ; "an index beside the scope")]
 #[test_case(".gitattributes", "../.gitattributes" ; "the top's attributes")]
 #[test_case("wiki/.gitattributes", ".gitattributes" ; "the root's attributes")]
 #[test_case("wiki/notes/.gitattributes", "notes/.gitattributes" ; "the scope's attributes")]
 #[test_case("wiki/notes/deep/.gitattributes", "notes/deep/.gitattributes" ; "attributes below the scope")]
+#[test_case("wiki/notes/.hidden/.gitattributes", "notes/.hidden/.gitattributes" ; "a dot folder's attributes")]
+#[test_case("wiki/notes/.cache/kept/.gitattributes", "notes/.cache/kept/.gitattributes" ; "attributes above a tracked file")]
+#[test_case(".git/info/attributes", "../.git/info/attributes" ; "the repository's attributes")]
+#[test_case("home/git/attributes", "{top}/home/git/attributes" ; "the global attributes")]
+#[test_case("wiki/notes/.gitignore", "notes/.gitignore" ; "the scope's ignore file")]
+#[test_case(".git/info/exclude", "../.git/info/exclude" ; "the repository's ignore file")]
+#[test_case("home/git/ignore", "{top}/home/git/ignore" ; "the global ignore file")]
 fn a_fifo_a_write_of_one_folder_reads_is_refused_first(fifo: &str, shown: &str) -> TestResult {
     let sandbox = Sandbox::new(&[
         ("notes", &["alpha"]),
         ("notes/deep", &["beta"]),
         ("other", &["gamma"]),
     ])?;
+    // Tracked files the walk takes out: in a dot folder, and two levels
+    // below a folder that holds no file.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds"
+    )]
+    for name in ["notes/.hidden/h.md", "notes/.cache/kept/z/f.md"] {
+        fs::create_dir_all(sandbox.path(name).parent().unwrap_or(&sandbox.root))?;
+        fs::write(sandbox.path(name), "Text.\n")?;
+    }
+    fs::create_dir_all(sandbox.top.join("home/git"))?;
     sandbox.commit()?;
     #[expect(
         clippy::disallowed_methods,
@@ -830,11 +854,12 @@ fn a_fifo_a_write_of_one_folder_reads_is_refused_first(fifo: &str, shown: &str) 
     )]
     fs::write(sandbox.path("notes/new.md"), page_text("new"))?;
     let index = fs::read(sandbox.path("notes/_index.md"))?;
-    if fifo.ends_with("_index.md") {
+    if fifo.ends_with("_index.md") || fifo.ends_with("exclude") {
         fs::remove_file(sandbox.top.join(fifo))?;
     }
     support::fifo(&sandbox.top.join(fifo))?;
     let result = sandbox.write("notes").result;
+    let shown = shown.replace("{top}", &sandbox.top.display().to_string());
     assert_eq!(
         result.map_err(|error| error.to_string()),
         Err(format!("Cannot read {shown} (not a regular file)."))
@@ -1352,7 +1377,10 @@ fn a_write_asks_git_once_whether_it_holds_a_missing_settings_file(name: &str) ->
     fs::remove_file(sandbox.path(".wiki/settings.json"))?;
     sandbox.commit()?;
     let asks = sandbox.top.join("asks");
-    let git = sandbox.stand_in("ls-files", &format!("echo >> '{}'", asks.display()))?;
+    // The read of the scope's tracked files is a listing too, so the ask is
+    // told by the tree it lays over the index.
+    let script = format!("echo >> '{}'", asks.display());
+    let git = sandbox.stand_in("--with-tree=HEAD", &script)?;
     let Run { result, notices } = sandbox.write_with(name, &git);
     result?;
     assert_eq!(

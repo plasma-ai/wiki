@@ -93,6 +93,8 @@ The install is safe on a vault you already use:
 
 - Each staged plugin directory is copied over the matching
   ``.obsidian/plugins/`` directory. Other installed plugins are untouched.
+  A dot-named entry of ``.wiki/obsidian/``, such as an AppleDouble ``._*``
+  file or ``.DS_Store``, is not copied.
 - Each staged top-level ``.json`` file (like ``community-plugins.json``) is
   created when absent; otherwise it is merged — arrays are union-merged
   (staged items appended when missing) and objects deep-merged with the

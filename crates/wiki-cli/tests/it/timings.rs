@@ -10,9 +10,10 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// Checks that each run under `WIKI_TIMINGS` appends one record for each
-/// stage it went through, in the order the stages ended: the git child of
-/// the fence, the walk that waits for it, then the reads. Each names its
-/// stage and its wall time in seconds, and the child its arguments.
+/// stage it went through, in the order the stages ended: the git children
+/// of the fence, the read of where git keeps the files it reads and the
+/// probe, the walk that waits for them, then the reads. Each names its
+/// stage and its wall time in seconds, and each child its arguments.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -50,7 +51,7 @@ fn a_timed_run_appends_a_record_of_each_stage() -> TestResult {
         .iter()
         .filter_map(|record| record["stage"].as_str())
         .collect();
-    assert_eq!(stages, ["git", "walk", "read"].repeat(2));
+    assert_eq!(stages, ["git", "git", "walk", "read"].repeat(2));
     assert!(
         records.iter().all(|record| record["seconds"].is_f64()),
         "{records:?}"
@@ -58,7 +59,10 @@ fn a_timed_run_appends_a_record_of_each_stage() -> TestResult {
     assert!(
         records[0]["args"]
             .as_array()
-            .is_some_and(|args| args.contains(&Value::from("check-ignore"))),
+            .is_some_and(|args| args.contains(&Value::from("rev-parse")))
+            && records[1]["args"]
+                .as_array()
+                .is_some_and(|args| args.contains(&Value::from("check-ignore"))),
         "{records:?}"
     );
     Ok(())

@@ -105,8 +105,9 @@ fn the_floor_does_not_turn_on_the_size_of_the_pool() -> TestResult {
     Ok(())
 }
 
-/// Checks that a timed run records the git child of the fence, then the
-/// walk that waits for it, then the reads.
+/// Checks that a timed run records the git children of the fence, the read
+/// of where git keeps the files it reads and the probe, then the walk that
+/// waits for them, then the reads.
 #[test]
 fn a_timed_floor_records_each_stage() -> TestResult {
     let (_guard, root) = tree()?;
@@ -121,7 +122,9 @@ fn a_timed_floor_records_each_stage() -> TestResult {
     assert!(
         matches!(
             &stages[..],
-            [Stage::Git { args }, Stage::Walk, Stage::Read] if args.contains(&"check-ignore".to_owned())
+            [Stage::Git { args: resolved }, Stage::Git { args }, Stage::Walk, Stage::Read]
+                if resolved.contains(&"rev-parse".to_owned())
+                    && args.contains(&"check-ignore".to_owned())
         ),
         "{stages:?}"
     );
