@@ -429,9 +429,10 @@ may include breaking changes, each listed under a Breaking heading.
   Obsidian install makes that stands as the wrong kind, such as a file at
   `.obsidian/plugins` or a folder at a plugin's `main.js`, refused with
   `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`; a
-  folder where a run online writes a downloaded plugin's `main.js`, and a file
-  under `.wiki/obsidian/plugins/` that is not a regular file, such as a FIFO, or
-  that it may not read, are refused the same way, with
+  folder where a run online writes a downloaded plugin's `main.js`, in the vault
+  or staged under `.wiki/obsidian/plugins/`, is refused the same way, with
+  `... is a folder.`, and a file under `.wiki/obsidian/plugins/` that is not a
+  regular file, such as a FIFO, or that it may not read, with
   `... is not a regular file.` or `... cannot be read (Permission denied).`;
   `.wiki/obsidian` that is a file is refused the same way, where before
   `wiki init` passed over it and exited 0. Before, it wrote `.wiki/` and the
@@ -441,8 +442,10 @@ may include breaking changes, each listed under a Breaking heading.
   `Cannot initialize: _index.md was made during init.`, not written over. A
   write that fails, such as one into a folder it may not write in, still stops
   it part way. `wiki config` reads and merges each top-level `.obsidian/` JSON
-  file before it writes any of them. A symlink to a file outside the wiki is
-  read as before. `Wiki` raises the error as a `ValueError`.
+  file before it writes any of them, and refuses the same Obsidian paths and
+  staged plugin files before its first write, where before it stopped part way.
+  A symlink to a file outside the wiki is read as before. `Wiki` raises the
+  error as a `ValueError`.
 
 ## [1.10.0] - 2026-11-27
 

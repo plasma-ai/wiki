@@ -1812,15 +1812,16 @@ class Wiki:
     def _check_vault(self: Wiki) -> None:
         """Check what the install of the staged config writes, writing nothing.
 
-        ``init`` checks before its first write, so an install
-        (:meth:`update_config`) that would stop part way is refused with
-        the tree as it was: each folder the install makes must be absent
-        or a folder, each file it writes must be no folder, and each
-        vault file it merges must read and merge (:meth:`_plan_vault`).
-        Each file of a staged plugin it copies must be a regular file it
-        can read, and in a run online each file a pinned plugin's
-        download writes must be no folder. Where no staged config stands,
-        the stock template the install seeds is read in its place.
+        ``wiki init`` and ``wiki config`` check before their first write,
+        so an install (:meth:`update_config`) that would stop part way is
+        refused with the tree as it was: each folder the install makes
+        must be absent or a folder, each file it writes must be no folder,
+        and each vault file it merges must read and merge
+        (:meth:`_plan_vault`). Each file of a staged plugin it copies must
+        be a regular file it can read, and in a run online each file a
+        pinned plugin's download writes must be no folder, in the vault or
+        staged. Where no staged config stands, the stock template the
+        install seeds is read in its place.
 
         Raises:
             ValueError: If ``OFFLINE_MODE`` holds an invalid value, a path
@@ -1845,10 +1846,18 @@ class Wiki:
                     continue
                 target = plugins_dir / plugin.name
                 _refuse_wrong_kinds(self._root, plugin, target)
-                # the code a run online downloads beside the plugin's copy
+                # the code a run online downloads beside the plugin's copy,
+                # where the copy makes a folder of a staged one (or a link
+                # to one) as it stands
                 if (plugin.name in _OBSIDIAN_PLUGINS) and not offline:
                     for asset in _OBSIDIAN_PLUGIN_DIGESTS[plugin.name]:
                         _refuse_wrong_kind(self._root, target / asset, folder=False)
+                        if (plugin / asset).is_dir():
+                            shown = (plugin / asset).relative_to(self._root)
+                            raise ValueError(
+                                f'Cannot install the Obsidian config: {shown} is a'
+                                ' folder.'
+                            )
         for plugin_id in _BUNDLED_PLUGINS:
             target = plugins_dir / plugin_id
             _refuse_wrong_kind(self._root, target, folder=True)

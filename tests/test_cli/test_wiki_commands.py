@@ -1205,6 +1205,14 @@ _DENIED = os.strerror(errno.EACCES)
             id='downloaded-asset-folder',
         ),
         pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            None,
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='staged-downloaded-asset-folder',
+        ),
+        pytest.param(
             'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
             'fifo',
             None,
@@ -4882,6 +4890,84 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
     plugin = root / '.obsidian' / 'plugins' / 'obsidian-front-matter-title-plugin'
     assert (plugin / 'main.js').is_file()
     assert (plugin / 'manifest.json').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'fault', 'error'),
+    argvalues=[
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='downloaded-asset-folder',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='staged-downloaded-asset-folder',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'fifo',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is not a regular file.',
+            id='staged-plugin-file-fifo',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'unreadable',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin/data.json cannot be read ({_DENIED}).',
+            id='staged-plugin-file-unreadable',
+            marks=_needs_unprivileged,
+        ),
+    ],
+)
+def test_config_refuses_before_its_first_write(
+    tmp_path: pathlib.Path,
+    planted: str,
+    fault: str,
+    error: str,
+) -> None:
+    """``config`` refuses an install that would stop part way before it writes.
+
+    The checks are ``init``'s: a refused run says the one line, exits 2
+    and leaves the tree as it was. Each run is online, so the paths a
+    plugin's download writes are checked, and its proxy is a local port
+    nothing listens on, so no download leaves the machine.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    path = root / planted
+    if fault == 'folder':
+        path.mkdir()
+    elif fault == 'fifo':
+        path.unlink()
+        os.mkfifo(path)
+    else:
+        os.chmod(path, 0o000)
+    before = _kinds(tmp_path)
+    # a port bound and released holds no listener
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        proxy = f'http://127.0.0.1:{probe.getsockname()[1]}'
+    env = {
+        'https_proxy': proxy,
+        'HTTPS_PROXY': None,
+        'no_proxy': None,
+        'NO_PROXY': None,
+    }
+
+    # the run says the one line and writes nothing
+    result = _wiki(root, 'config', '--path', str(root), env=env, allow_download=True)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
 
 
 @_needs_git
