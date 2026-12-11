@@ -2,8 +2,10 @@
 //! repository's config, and the attributes lines appended to the files that
 //! stand, in their own line endings, unless they have uncommitted changes.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -13,6 +15,8 @@ use test_case::test_case;
 use wiki_core::git::Git;
 use wiki_core::git::GitInputs;
 use wiki_core::git::Input;
+use wiki_core::git::InputError;
+use wiki_core::git::IrregularInput;
 use wiki_core::merge_driver;
 
 use crate::support;
@@ -227,6 +231,103 @@ fn a_git_input_that_is_a_fifo_is_refused(
     fs::remove_dir_all(top.join(".git"))?;
     let outside = Git::new(support::vars(&home, support::path()));
     assert_eq!(refuse(&outside, true)?, Ok(()));
+    Ok(())
+}
+
+/// Checks that a FIFO where git keeps a file it reads is refused, named in
+/// full: a global file the config names, as a full path or one git reads
+/// from the top folder, the default global file where only `HOME` is set,
+/// and the repository's own file seen from a linked worktree, whose git
+/// folder lies outside it.
+#[test_case("configured", Input::Ignores ; "a configured global file")]
+#[test_case("relative", Input::Attributes ; "a global file read from the top")]
+#[test_case("home", Input::Ignores ; "the default under HOME")]
+#[test_case("worktree", Input::Ignores ; "the repository's file from a worktree")]
+fn a_git_input_kept_outside_the_worktree_is_found(setup: &str, kind: Input) -> TestResult {
+    let (_guard, top, git) = repository()?;
+    let tmp = top.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut root = top.join("wiki");
+    let mut runner = git.clone();
+    let fifo = match setup {
+        "configured" => {
+            let fifo = tmp.join("elsewhere/ignore");
+            let path = fifo.display().to_string();
+            read(&git, &top, &["config", "core.excludesFile", &path])?;
+            fifo
+        }
+        "relative" => {
+            read(&git, &top, &["config", "core.attributesFile", "attributes"])?;
+            top.join("attributes")
+        }
+        "home" => {
+            let home = tmp.join("only-home");
+            runner = Git::new([
+                (OsString::from("PATH"), support::path()),
+                (OsString::from("HOME"), home.clone().into_os_string()),
+            ]);
+            home.join(".config/git/ignore")
+        }
+        _ => {
+            commit(&git, &top)?;
+            read(&git, &top, &["worktree", "add", "-q", "../tree"])?;
+            root = tmp.join("tree/wiki");
+            top.join(".git/info/exclude")
+        }
+    };
+    fs::create_dir_all(&root)?;
+    if let Some(parent) = fifo.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::remove_file(&fifo).or_else(|error| match error.kind() {
+        io::ErrorKind::NotFound => Ok(()),
+        _ => Err(error),
+    })?;
+    support::fifo(&fifo)?;
+    let inputs = GitInputs::resolve(&runner, &root, support::running())?;
+    let refused = inputs.refuse(&runner, kind, &[] as &[&[u8]], true, support::running());
+    let Err(InputError::NotFile(IrregularInput { shown })) = refused else {
+        anyhow::bail!("{refused:?}");
+    };
+    assert!(Path::new(&shown).is_absolute(), "{shown}");
+    let (shown, fifo) = (fs::metadata(&shown)?, fs::metadata(&fifo)?);
+    assert_eq!((shown.dev(), shown.ino()), (fifo.dev(), fifo.ino()));
+    Ok(())
+}
+
+/// Checks that a path inside a repository's git folder is in no worktree,
+/// so nothing is judged, and that a repository made after the files are
+/// first looked for is found by the next look.
+#[test]
+fn git_inputs_judge_a_worktree_alone_and_find_one_made_later() -> TestResult {
+    let (_guard, top, git) = repository()?;
+    support::fifo(&top.join(".gitattributes"))?;
+    let inside = top.join(".git/wiki");
+    fs::create_dir(&inside)?;
+    let refused = git.inputs(&inside, support::running())?.refuse(
+        &git,
+        Input::Attributes,
+        &[] as &[&[u8]],
+        true,
+        support::running(),
+    );
+    assert!(refused.is_ok(), "{refused:?}");
+    let root = top.join("wiki");
+    fs::create_dir(&root)?;
+    fs::remove_dir_all(top.join(".git"))?;
+    let refuse = || -> TestResult<bool> {
+        let inputs = git.inputs(&root, support::running())?;
+        let refused = inputs.refuse(
+            &git,
+            Input::Attributes,
+            &[] as &[&[u8]],
+            true,
+            support::running(),
+        );
+        Ok(refused.is_err())
+    };
+    assert!(!refuse()?);
+    read(&git, &top, &["init", "-q"])?;
+    assert!(refuse()?);
     Ok(())
 }
 
