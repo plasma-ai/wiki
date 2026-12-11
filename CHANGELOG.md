@@ -428,7 +428,11 @@ may include breaking changes, each listed under a Breaking heading.
   word-count cache holding a number past Python's digit limit, and a path the
   Obsidian install makes that stands as the wrong kind, such as a file at
   `.obsidian/plugins` or a folder at a plugin's `main.js`, refused with
-  `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`;
+  `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`; a
+  folder where a run online writes a downloaded plugin's `main.js`, and a file
+  under `.wiki/obsidian/plugins/` that is not a regular file, such as a FIFO, or
+  that it may not read, are refused the same way, with
+  `... is not a regular file.` or `... cannot be read (Permission denied).`;
   `.wiki/obsidian` that is a file is refused the same way, where before
   `wiki init` passed over it and exited 0. Before, it wrote `.wiki/` and the
   root `_index.md` first, and for the files it read later also the swept

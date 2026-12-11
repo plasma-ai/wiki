@@ -1817,16 +1817,20 @@ class Wiki:
         the tree as it was: each folder the install makes must be absent
         or a folder, each file it writes must be no folder, and each
         vault file it merges must read and merge (:meth:`_plan_vault`).
-        Where no staged config stands, the stock template the install
-        seeds is read in its place. A plugin's downloaded code is not
-        checked, as only a run online writes it.
+        Each file of a staged plugin it copies must be a regular file it
+        can read, and in a run online each file a pinned plugin's
+        download writes must be no folder. Where no staged config stands,
+        the stock template the install seeds is read in its place.
 
         Raises:
-            ValueError: If a path the install makes is of the wrong kind,
-                or a staged or vault file is malformed JSON.
+            ValueError: If ``OFFLINE_MODE`` holds an invalid value, a path
+                the install makes is of the wrong kind, a staged plugin's
+                file cannot be read, or a staged or vault file is
+                malformed JSON.
             TypeError: If a staged value and the vault's cannot merge.
 
         """
+        offline = _is_offline()
         config_dir = self._root / WIKI_DIR / 'obsidian'
         plugins_dir = self._root / '.obsidian' / 'plugins'
         # the folders the install makes, then the files it writes in each
@@ -1837,8 +1841,14 @@ class Wiki:
         _refuse_wrong_kind(self._root, plugins_dir, folder=True)
         if (source / 'plugins').is_dir():
             for plugin in sorted((source / 'plugins').iterdir()):
-                if plugin.is_dir():
-                    _refuse_wrong_kinds(self._root, plugin, plugins_dir / plugin.name)
+                if not plugin.is_dir():
+                    continue
+                target = plugins_dir / plugin.name
+                _refuse_wrong_kinds(self._root, plugin, target)
+                # the code a run online downloads beside the plugin's copy
+                if (plugin.name in _OBSIDIAN_PLUGINS) and not offline:
+                    for asset in _OBSIDIAN_PLUGIN_DIGESTS[plugin.name]:
+                        _refuse_wrong_kind(self._root, target / asset, folder=False)
         for plugin_id in _BUNDLED_PLUGINS:
             target = plugins_dir / plugin_id
             _refuse_wrong_kind(self._root, target, folder=True)
@@ -8125,13 +8135,41 @@ def _refuse_wrong_kinds(
     source: pathlib.Path,
     target: pathlib.Path,
 ) -> None:
-    """Refuse a path of the wrong kind that copying ``source`` to ``target`` writes."""
+    """Refuse what stops the copy of ``source`` to ``target`` part way.
+
+    A path the copy writes may be of the wrong kind, or a file of
+    ``source`` it reads may be no regular file or not readable.
+    """
     _refuse_wrong_kind(root, target, folder=True)
     for entry in sorted(source.iterdir()):
         if entry.is_dir():
             _refuse_wrong_kinds(root, entry, target / entry.name)
         else:
+            _refuse_unreadable(root, entry)
             _refuse_wrong_kind(root, target / entry.name, folder=False)
+
+
+def _refuse_unreadable(root: pathlib.Path, path: pathlib.Path) -> None:
+    """Refuse ``path``, a staged file the install copies, if no readable regular file.
+
+    The open does not wait (``O_NONBLOCK``), as an open of a FIFO waits for
+    a writer.
+    """
+    try:
+        regular = stat.S_ISREG(os.stat(path).st_mode)
+        if regular:
+            os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+    except OSError as e:
+        shown = path.relative_to(root)
+        raise ValueError(
+            f'Cannot install the Obsidian config: {shown} cannot be read'
+            f' ({e.strerror}).'
+        ) from e
+    if not regular:
+        shown = path.relative_to(root)
+        raise ValueError(
+            f'Cannot install the Obsidian config: {shown} is not a regular file.'
+        )
 
 
 def _read_vault_json(target: pathlib.Path, texts: dict[pathlib.Path, str]) -> Any:

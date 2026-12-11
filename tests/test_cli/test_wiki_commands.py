@@ -17,6 +17,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import stat
 import subprocess
 from collections.abc import Callable
@@ -1196,6 +1197,31 @@ _DENIED = os.strerror(errno.EACCES)
             id='staged-plugin-asset-folder',
         ),
         pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
+            'folder',
+            None,
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            id='downloaded-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'fifo',
+            None,
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is not a regular file.',
+            id='staged-plugin-file-fifo',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'unreadable',
+            b'{}\n',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin/data.json cannot be read ({_DENIED}).',
+            id='staged-plugin-file-unreadable',
+            marks=_needs_unprivileged,
+        ),
+        pytest.param(
             'wiki/.wiki/obsidian',
             'write',
             b'x\n',
@@ -1242,7 +1268,9 @@ def test_init_refuses_before_its_first_write(
     merges, and the attributes files the merge driver's wiring reads. A
     refused run says the one line, exits 2 and leaves the tree as it was:
     no settings file, root index, staged config, vault file, attributes
-    line or git config.
+    line or git config. Each run is online, so the paths a plugin's
+    download writes are checked, and its proxy is a local port nothing
+    listens on, so no download leaves the machine.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
@@ -1266,9 +1294,19 @@ def test_init_refuses_before_its_first_write(
         if fault == 'unreadable':
             os.chmod(path, 0o000)
     before = _kinds(tmp_path)
+    # a port bound and released holds no listener
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        proxy = f'http://127.0.0.1:{probe.getsockname()[1]}'
+    env = {
+        'https_proxy': proxy,
+        'HTTPS_PROXY': None,
+        'no_proxy': None,
+        'NO_PROXY': None,
+    }
 
     # the run says the one line and writes nothing
-    result = _wiki(tmp_path, 'init', '--path', str(root))
+    result = _wiki(tmp_path, 'init', '--path', str(root), env=env, allow_download=True)
     assert result.returncode == 2, result.stdout + result.stderr
     repo = os.path.realpath(tmp_path)
     shown = error.format(root=f'{repo}/wiki', repo=repo)
