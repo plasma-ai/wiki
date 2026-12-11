@@ -25,6 +25,7 @@ use sha2::Sha256;
 use wiki_pytext::codec;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::LoadError;
 use wiki_pytext::json::Value;
 use wiki_pytext::path;
 use wiki_pytext::repr;
@@ -267,7 +268,7 @@ pub enum ConfigError {
     Write(WriteAtomicError),
     /// A file of the staged config does not read as JSON.
     #[error("{0}")]
-    StagedJson(json::LoadError),
+    StagedJson(LoadError),
     /// A JSON file is not UTF-8, or one of the vault's does not read as
     /// JSON: the file, as v1 names it, and why.
     #[error("Malformed JSON in {name}: {reason}")]
@@ -379,6 +380,10 @@ pub fn seed_template(root: &Path, context: Context<'_>) -> Result<(), ConfigErro
 /// vault already holds, are left as they are. A dot-named entry of the
 /// staged config, such as an AppleDouble file, is passed over, and a file or
 /// folder the run makes takes the mode an ordinary create gives it.
+///
+/// `init` and `config` run [`check_vault`] first, which checks every folder
+/// this function makes and every file it writes, so a step added here gets
+/// its check there in the same change.
 ///
 /// # Errors
 ///
@@ -561,6 +566,8 @@ fn vault_texts(
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, ConfigError> {
     let vault = root.join(VAULT);
     let mut texts = Vec::new();
+    // The targets whose planned text is a staged file's as it stands.
+    let mut verbatim = Vec::new();
     for name in staged.json_names()? {
         let shown = name.to_string_lossy().into_owned();
         let bytes = staged.read(&name)?;
@@ -570,18 +577,27 @@ fn vault_texts(
         })?;
         let target = vault.join(&name);
         if fs::metadata(&target).is_err() {
+            verbatim.push(target.clone());
             plan_text(&mut texts, target, text.into_owned().into_bytes());
             continue;
         }
-        let source = json::loads(&text).map_err(ConfigError::StagedJson)?;
-        let existing = read_vault_json(&target, &texts)?;
+        // The staged file is named where it breaks the grammar of JSON, as
+        // v1 names a file whose `JSONDecodeError` it catches.
+        let source = json::loads(&text).map_err(|error| match error {
+            LoadError::Syntax(error) => ConfigError::MalformedJson {
+                name: format!("{STAGED}/{shown}"),
+                reason: error.to_string(),
+            },
+            error => ConfigError::StagedJson(error),
+        })?;
+        let existing = read_vault_json(&target, &texts, &verbatim)?;
         let merged = merge_settings(&existing, &source, &shown)?;
         plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
     let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(&target, &texts)?
+        read_vault_json(&target, &texts, &verbatim)?
     } else {
         Value::List(Vec::new())
     };
@@ -592,7 +608,7 @@ fn vault_texts(
     // user chose stands.
     let target = vault.join("app.json");
     let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(&target, &texts)?
+        read_vault_json(&target, &texts, &verbatim)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -953,7 +969,8 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 
 /// Reads the vault's JSON file `path`, as v1's `_read_vault_json` does: the
 /// text an earlier step of the install planned for it in `texts`, where
-/// there is one, or else the file's.
+/// there is one, or else the file's. For a path in `verbatim`, that text is
+/// a staged file's as it stands, and the staged file is named.
 ///
 /// # Errors
 ///
@@ -961,9 +978,18 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 /// [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
-fn read_vault_json(path: &Path, texts: &[(PathBuf, Vec<u8>)]) -> Result<Value, ConfigError> {
+fn read_vault_json(
+    path: &Path,
+    texts: &[(PathBuf, Vec<u8>)],
+    verbatim: &[PathBuf],
+) -> Result<Value, ConfigError> {
+    let folder = if verbatim.iter().any(|staged| staged == path) {
+        STAGED
+    } else {
+        VAULT
+    };
     let name = format!(
-        "{VAULT}/{}",
+        "{folder}/{}",
         path.file_name().unwrap_or_default().to_string_lossy()
     );
     let bytes = match texts.iter().find(|(planned, _)| planned == path) {

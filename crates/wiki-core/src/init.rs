@@ -288,6 +288,9 @@ fn initialized(
     // checked before the seed is written. Only a path that holds nothing is
     // a missing file: one the filesystem cannot reach is never seeded over.
     let path = root.join(SETTINGS);
+    // Whether an entry stands at the settings file's name, a broken link
+    // among them, for the probe before the writes.
+    let settings_stood = fs::symlink_metadata(&path).is_ok();
     let (settings, seed) = match fs::metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let seed = options.seed.unwrap_or_else(naming_defaults);
@@ -317,6 +320,7 @@ fn initialized(
     let titles_required = settings.titles_required().map_err(InitError::Settings)?;
     // The root index a new wiki gets, held until the writes.
     let index = root.join(INDEX);
+    let index_stood = fs::symlink_metadata(&index).is_ok();
     let root_text = fs::metadata(&index).is_err().then(|| {
         let frontmatter =
             wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
@@ -379,9 +383,14 @@ fn initialized(
     // The refresh of the word counts after the writes reads the cache, so a
     // cache it refuses is refused here, before the writes.
     counts::read_cache(root)?;
+    // An entry that stood before the run, such as a broken link, was not
+    // made during it.
     refuse_made_during_run(
         root,
-        [(root_text.is_some(), INDEX), (seed.is_some(), SETTINGS)],
+        [
+            (root_text.is_some() && !index_stood, INDEX),
+            (seed.is_some() && !settings_stood, SETTINGS),
+        ],
     )?;
     // Write the root and the settings file, the root's marker; the warnings
     // then name a file that stands.
@@ -456,11 +465,11 @@ fn initialized(
     Ok(())
 }
 
-/// Refuses each of `files`, whether the run holds it to write and its name
-/// below `root`, that the run holds and that stands there now: the plan
-/// holds the root index the run writes, so the check for a concurrent edit
-/// cannot see one made while the run read the tree, and the user's file is
-/// never written over.
+/// Refuses each of `files`, whether the run holds it to write where nothing
+/// stood before the run, and its name below `root`, that the run holds and
+/// that stands there now: the plan holds the root index the run writes, so
+/// the check for a concurrent edit cannot see one made while the run read
+/// the tree, and the user's file is never written over.
 fn refuse_made_during_run(root: &Path, files: [(bool, &'static str); 2]) -> Result<(), InitError> {
     for (held, name) in files {
         if held && fs::symlink_metadata(root.join(name)).is_ok() {
