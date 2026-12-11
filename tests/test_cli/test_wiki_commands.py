@@ -156,7 +156,6 @@ __all__ = [
     'test_setup_and_lint_refuse_a_git_file_that_is_a_fifo',
     'test_init_of_a_new_folder_refuses_a_git_file_that_is_a_fifo',
     'test_update_and_new_refuse_a_git_file_that_is_a_fifo',
-    'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
     'test_lint_notes_pages_unmapped_to_the_merge_driver',
     'test_merge_driver_merges_authored_frontmatter',
     'test_merge_driver_moves_regenerated_keys_with_their_bodies',
@@ -3524,7 +3523,11 @@ def test_map_shows_a_cached_count_only_where_its_entry_is_fresh(
     assert re.search(rf'^note \({shown}\)', result.stdout, re.MULTILINE), result.stdout
 
 
-@pytest.mark.parametrize(argnames='args', argvalues=[[], ['--no-words']])
+@pytest.mark.parametrize(
+    argnames='args',
+    argvalues=[[], ['--no-words']],
+    ids=['words', 'no-words'],
+)
 def test_map_refuses_a_root_index_that_is_a_fifo(
     tmp_path: pathlib.Path,
     args: list[str],
@@ -4556,7 +4559,7 @@ def test_init_and_config_name_a_gitattributes_they_skip(
 
 
 @_needs_git
-@pytest.mark.parametrize(argnames='command', argvalues=['init', 'config', 'lint'])
+@pytest.mark.parametrize('command', ['init', 'config', 'lint'])
 @pytest.mark.parametrize(
     argnames=('folder', 'fifo', 'shown'),
     argvalues=[
@@ -4776,25 +4779,6 @@ def test_update_and_new_refuse_a_git_file_that_is_a_fifo(
     error = f'Error: Cannot read {shown.format(home=home)} (not a regular file).'
     assert result.stderr.splitlines()[-1] == error
     assert _tree(tmp_path) == before
-
-
-@_needs_git
-def test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo(
-    tmp_path: pathlib.Path,
-) -> None:
-    """The wiring's own read refuses a ``.gitattributes`` that is a FIFO.
-
-    A file swapped for a FIFO after a command's check would hold the read
-    until a writer came, so the read judges the open file and names it
-    relative to the wiki root.
-    """
-    _git_repo(tmp_path)
-    root = tmp_path / 'wiki'
-    root.mkdir()
-    os.mkfifo(tmp_path / '.gitattributes')
-    with pytest.raises(ValueError) as caught:
-        configure_git_merge_driver(root)
-    assert str(caught.value) == 'Cannot read ../.gitattributes (not a regular file).'
 
 
 @_needs_git

@@ -80,6 +80,7 @@ __all__ = [
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
     'test_merge_driver_tolerates_undecodable_git_output',
     'test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki',
+    'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
 ]
 
 
@@ -1043,11 +1044,14 @@ def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
 
 
 @pytest.mark.parametrize(
-    argnames='inherited',
-    argvalues=[signal.SIG_DFL, signal.SIG_IGN],
+    argnames=('inherited', 'guarded'),
+    argvalues=[(signal.SIG_DFL, True), (signal.SIG_IGN, False)],
     ids=['default', 'ignored'],
 )
-def test_guard_sigterm_restores_the_action_it_found(inherited: Any) -> None:
+def test_guard_sigterm_restores_the_action_it_found(
+    inherited: signal.Handlers,
+    guarded: bool,
+) -> None:
     """The guard handles SIGTERM inside its block only, and an ignored one never.
 
     Over the default action, the block runs under the guard's handler and
@@ -1061,7 +1065,7 @@ def test_guard_sigterm_restores_the_action_it_found(inherited: Any) -> None:
         after = signal.getsignal(signal.SIGTERM)
     finally:
         signal.signal(signal.SIGTERM, previous)
-    assert (inside == inherited) == (inherited == signal.SIG_IGN)
+    assert (inside != inherited) is guarded
     assert after == inherited
 
 
@@ -1699,6 +1703,25 @@ def test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki(
     configure_git_merge_driver(wiki_dir)
     assert not (tmp_path / '.gitattributes').exists()
     assert not (wiki_dir / '.gitattributes').exists()
+
+
+@_needs_git
+def test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The wiring's own read refuses a ``.gitattributes`` that is a FIFO.
+
+    A file swapped for a FIFO after a command's check would hold the read
+    until a writer came, so the read judges the open file and names it
+    relative to the wiki root.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    os.mkfifo(tmp_path / '.gitattributes')
+    message = r'^Cannot read \.\./\.gitattributes \(not a regular file\)\.$'
+    with pytest.raises(ValueError, match=message):
+        configure_git_merge_driver(root)
 
 
 # ------ helpers

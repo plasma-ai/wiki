@@ -100,7 +100,7 @@ def test_git_inputs_finds_the_files_where_git_keeps_them(
     """
     repo = tmp_path / 'repo'
     repo.mkdir()
-    assert _git(repo, 'init', '-q').returncode == 0
+    _git_repo(repo)
     root = repo / 'wiki'
     if setup == 'absolute':
         _git(repo, 'config', 'core.excludesFile', str(tmp_path / fifo))
@@ -109,18 +109,7 @@ def test_git_inputs_finds_the_files_where_git_keeps_them(
     elif setup == 'xdg':
         monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'xdg'))
     else:
-        _git(
-            repo,
-            '-c',
-            'user.name=t',
-            '-c',
-            'user.email=t@t',
-            'commit',
-            '-q',
-            '--allow-empty',
-            '-m',
-            'first',
-        )
+        _git(repo, 'commit', '-q', '--allow-empty', '-m', 'first')
         assert _git(repo, 'worktree', 'add', '-q', '../tree').returncode == 0
         root = tmp_path / 'tree' / 'wiki'
     root.mkdir()
@@ -139,7 +128,7 @@ def test_git_inputs_finds_the_files_where_git_keeps_them(
 
 def test_git_inputs_judges_nothing_from_a_git_folder(tmp_path: pathlib.Path) -> None:
     """A path inside a repository's git folder is in no worktree: nothing is judged."""
-    assert _git(tmp_path, 'init', '-q').returncode == 0
+    _git_repo(tmp_path)
     os.mkfifo(tmp_path / '.gitattributes')
     inside = tmp_path / '.git' / 'wiki'
     inside.mkdir()
@@ -153,6 +142,16 @@ def test_git_inputs_finds_a_repository_made_after_it(tmp_path: pathlib.Path) -> 
     inputs = git.GitInputs(root)
     os.mkfifo(tmp_path / '.gitattributes')
     inputs.refuse('attributes')
-    assert _git(tmp_path, 'init', '-q').returncode == 0
+    _git_repo(tmp_path)
     with pytest.raises(ValueError, match=r'^Cannot read \.\./\.gitattributes '):
         inputs.refuse('attributes')
+
+
+# ------ helpers
+
+
+def _git_repo(path: pathlib.Path) -> None:
+    """Initialize a git repository at ``path`` on ``main``, with a local identity."""
+    assert _git(path, 'init', '-q', '-b', 'main').returncode == 0
+    _git(path, 'config', 'user.email', 't@t')
+    _git(path, 'config', 'user.name', 't')

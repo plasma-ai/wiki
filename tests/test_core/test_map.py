@@ -104,9 +104,7 @@ def test_update_announces_recreated_cache(
     assert 'Recreated .wiki/cache/' not in descriptions
 
 
-@pytest.mark.parametrize(
-    'damage', ['missing', 'corrupt', 'fifo'], ids=['missing', 'corrupt', 'fifo']
-)
+@pytest.mark.parametrize('damage', ['missing', 'corrupt', 'fifo'])
 def test_map_survives_cache_damage(tmp_path: pathlib.Path, damage: str) -> None:
     """A missing, corrupt or FIFO counts cache is rebuilt, never an error.
 

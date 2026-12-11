@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 from typing import Any
 
 import pytest
 
 from wiki.core.wiki import Wiki
 
-from ._helpers import _make_wiki, _set_exclude_patterns
+from ._helpers import _make_wiki, _require_folding, _set_exclude_patterns
 
 __all__ = [
     'test_authoring_workflow_init_update_lint_read_match',
@@ -392,9 +393,8 @@ def test_new_refuses_an_index_above_it_that_is_not_regular(
     os.mkfifo(tmp_path / fifo)
     before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
 
-    with pytest.raises(
-        ValueError, match=rf'^Cannot read {fifo} \(not a regular file\)\.$'
-    ):
+    message = rf'^Cannot read {re.escape(fifo)} \(not a regular file\)\.$'
+    with pytest.raises(ValueError, match=message):
         wiki.new(name, desc='A real desc.', content='Real content.')
     after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
     assert after == before
@@ -416,7 +416,7 @@ def test_new_takes_a_folder_index_above_the_parent_as_the_walk_does(
     assert (tmp_path / 'tools' / 'sub' / 'backup' / '_index.md').is_file()
 
 
-@pytest.mark.parametrize(argnames='name', argvalues=['notes/x', 'Notes/x'])
+@pytest.mark.parametrize('name', ['notes/x', 'Notes/x'])
 def test_new_judges_a_mis_cased_target_in_its_on_disk_casing(
     tmp_path: pathlib.Path,
     name: str,
@@ -429,14 +429,8 @@ def test_new_judges_a_mis_cased_target_in_its_on_disk_casing(
     refuse in its place. Both spellings are refused as excluded, before
     any write, and a mis-cased indexed parent takes its on-disk casing.
     """
-    # casing only diverges where the filesystem folds case; probe the
-    # tmp_path filesystem rather than assume the platform
-    case_probe = tmp_path / 'CaseProbe'
-    case_probe.mkdir()
-    insensitive = (tmp_path / 'caseprobe').exists()
-    case_probe.rmdir()
-    if not insensitive:
-        pytest.skip('requires a case-insensitive filesystem')
+    # casing only diverges where the filesystem folds case
+    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
     _make_wiki(tmp_path, folders={'Notes': ['alpha'], 'tools': []})
     alpha = tmp_path / 'Notes' / 'alpha.md'
     conflict = '\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n'
@@ -467,13 +461,8 @@ def test_new_judges_a_target_typed_composed_in_its_on_disk_spelling(
     """
     stored = 'Cafe\u0301'
     # the match only diverges where the filesystem folds both case and
-    # normalization; probe the tmp_path filesystem rather than assume it
-    case_probe = tmp_path / stored
-    case_probe.mkdir()
-    insensitive = (tmp_path / 'caf\u00e9').exists()
-    case_probe.rmdir()
-    if not insensitive:
-        pytest.skip('requires a case- and normalization-insensitive filesystem')
+    # normalization
+    _require_folding(tmp_path, stored, 'caf\u00e9')
     _make_wiki(tmp_path, folders={stored: ['alpha']})
     alpha = tmp_path / stored / 'alpha.md'
     before = alpha.read_text(encoding='utf-8')

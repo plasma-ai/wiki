@@ -6,6 +6,7 @@ import contextlib
 import errno
 import os
 import pathlib
+import shutil
 import socket
 import stat
 import subprocess
@@ -14,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from wiki.exceptions import _NotRegularFileError
+from wiki import exceptions
 from wiki.util import filesystem
 from wiki.util.filesystem import open_regular, write_atomic, write_new
 
@@ -22,7 +23,7 @@ __all__ = [
     'test_write_atomic_writes_lf_bytes',
     'test_write_atomic_writes_bytes_as_given',
     'test_write_atomic_preserves_mode',
-    'test_write_atomic_mode_of_a_new_file',
+    'test_write_atomic_gives_a_new_file_the_create_mode_and_keeps_an_old_ones',
     'test_write_atomic_new_file_takes_a_default_acl',
     'test_write_atomic_failure_discards_temp',
     'test_write_atomic_unencodable_discards_temp',
@@ -31,6 +32,9 @@ __all__ = [
     'test_write_new_never_replaces_a_taken_name',
     'test_open_regular_refuses_a_file_that_is_not_regular',
 ]
+
+# the umask the mode tests write under
+_UMASK = 0o027
 
 
 def test_write_atomic_writes_lf_bytes(tmp_path: pathlib.Path) -> None:
@@ -60,10 +64,14 @@ def test_write_atomic_preserves_mode(tmp_path: pathlib.Path) -> None:
 
 @pytest.mark.parametrize(
     argnames=('case', 'mode'),
-    argvalues=[('new', 0o640), ('kept', 0o600), ('gone-after-the-first-look', 0o640)],
+    argvalues=[
+        ('new', 0o666 & ~_UMASK),
+        ('kept', 0o600),
+        ('gone-after-the-first-look', 0o666 & ~_UMASK),
+    ],
     ids=['new', 'kept', 'gone-after-the-first-look'],
 )
-def test_write_atomic_mode_of_a_new_file(
+def test_write_atomic_gives_a_new_file_the_create_mode_and_keeps_an_old_ones(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
     case: str,
@@ -79,15 +87,8 @@ def test_write_atomic_mode_of_a_new_file(
         target.write_text('first\n', encoding='utf-8')
         os.chmod(target, 0o600)
     if case == 'gone-after-the-first-look':
-        real = os.fdopen
-
-        def fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
-            """Delete the target as its new text is written."""
-            target.unlink(missing_ok=True)
-            return real(fd, *args, **kwargs)
-
-        monkeypatch.setattr(os, 'fdopen', fdopen)
-    umask = os.umask(0o027)
+        _delete_as_written(monkeypatch, target)
+    umask = os.umask(_UMASK)
     try:
         write_atomic(target, 'second\n')
     finally:
@@ -97,10 +98,11 @@ def test_write_atomic_mode_of_a_new_file(
     assert list(tmp_path.iterdir()) == [target]
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='a default ACL needs Linux')
-@pytest.mark.parametrize(
-    argnames='case', argvalues=['new', 'gone-after-the-first-look']
+@pytest.mark.skipif(
+    (sys.platform != 'linux') or (shutil.which('setfacl') is None),
+    reason='a default ACL needs Linux and setfacl',
 )
+@pytest.mark.parametrize('case', ['new', 'gone-after-the-first-look'])
 def test_write_atomic_new_file_takes_a_default_acl(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -114,19 +116,11 @@ def test_write_atomic_new_file_takes_a_default_acl(
     """
     folder = tmp_path / 'notes'
     folder.mkdir()
-    cmd = ['setfacl', '-d', '-m', 'u::rwx,g::rwx,o::---', str(folder)]
-    subprocess.run(cmd, capture_output=True, check=True)
+    _set_default_acl(folder, 'u::rwx,g::rwx,o::---')
     target = folder / '_index.md'
     if case == 'gone-after-the-first-look':
         target.write_text('first\n', encoding='utf-8')
-        real = os.fdopen
-
-        def fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
-            """Delete the target as its new text is written."""
-            target.unlink(missing_ok=True)
-            return real(fd, *args, **kwargs)
-
-        monkeypatch.setattr(os, 'fdopen', fdopen)
+        _delete_as_written(monkeypatch, target)
     umask = os.umask(0o022)
     try:
         write_atomic(target, 'text\n')
@@ -253,9 +247,11 @@ def test_write_atomic_redraws_a_taken_temp_name(
     )
 
 
-@pytest.mark.parametrize(argnames='entry', argvalues=['none', 'file', 'dangling link'])
+@pytest.mark.parametrize('entry', ['none', 'file', 'dangling-link'])
 @pytest.mark.parametrize(
-    argnames='links', argvalues=[True, False], ids=['hard links', 'no hard links']
+    argnames='links',
+    argvalues=[True, False],
+    ids=['hard-links', 'no-hard-links'],
 )
 def test_write_new_never_replaces_a_taken_name(
     tmp_path: pathlib.Path,
@@ -272,7 +268,7 @@ def test_write_new_never_replaces_a_taken_name(
     target = tmp_path / '_index.md'
     if entry == 'file':
         target.write_text('another writer\n', encoding='utf-8')
-    elif entry == 'dangling link':
+    elif entry == 'dangling-link':
         target.symlink_to(tmp_path / 'missing')
     if not links:
 
@@ -281,7 +277,7 @@ def test_write_new_never_replaces_a_taken_name(
             raise OSError(errno.EPERM, os.strerror(errno.EPERM))
 
         monkeypatch.setattr(os, 'link', link)
-    umask = os.umask(0o027)
+    umask = os.umask(_UMASK)
     try:
         if entry == 'none':
             write_new(target, 'text\n')
@@ -292,7 +288,7 @@ def test_write_new_never_replaces_a_taken_name(
         os.umask(umask)
     if entry == 'none':
         assert target.read_text(encoding='utf-8') == 'text\n'
-        assert stat.S_IMODE(target.stat().st_mode) == 0o640
+        assert stat.S_IMODE(target.stat().st_mode) == 0o666 & ~_UMASK
         assert target.stat().st_nlink == 1
     elif entry == 'file':
         assert target.read_text(encoding='utf-8') == 'another writer\n'
@@ -301,7 +297,7 @@ def test_write_new_never_replaces_a_taken_name(
     assert list(tmp_path.iterdir()) == [target]
 
 
-@pytest.mark.parametrize(argnames='kind', argvalues=['fifo', 'folder', 'socket'])
+@pytest.mark.parametrize('kind', ['fifo', 'folder', 'socket'])
 def test_open_regular_refuses_a_file_that_is_not_regular(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -324,6 +320,30 @@ def test_open_regular_refuses_a_file_that_is_not_regular(
             monkeypatch.chdir(tmp_path)
             listener = stack.enter_context(socket.socket(socket.AF_UNIX))
             listener.bind(target.name)
-        with pytest.raises(_NotRegularFileError) as caught:
+        with pytest.raises(exceptions._NotRegularFileError) as caught:
             open_regular(target)
     assert caught.value.path == target
+
+
+# ------ helpers
+
+
+def _delete_as_written(monkeypatch: pytest.MonkeyPatch, target: pathlib.Path) -> None:
+    """Delete ``target`` as a write's new text goes into its temp file."""
+    real = os.fdopen
+
+    def fdopen(fd: int, *args: Any, **kwargs: Any) -> Any:
+        """Delete the target as its new text is written."""
+        target.unlink(missing_ok=True)
+        return real(fd, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'fdopen', fdopen)
+
+
+def _set_default_acl(folder: pathlib.Path, acl: str) -> None:
+    """Give ``folder`` the default ACL ``acl``; skip where its file system has none."""
+    cmd = ['setfacl', '-d', '-m', acl, str(folder)]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if 'Operation not supported' in result.stderr:
+        pytest.skip('requires a file system with ACLs')
+    assert result.returncode == 0, result.stderr

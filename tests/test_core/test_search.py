@@ -12,7 +12,12 @@ import pytest
 from wiki.core.wiki import Wiki
 from wiki.util import filesystem
 
-from ._helpers import _capture_notices, _make_wiki, _set_exclude_patterns
+from ._helpers import (
+    _capture_notices,
+    _make_wiki,
+    _require_folding,
+    _set_exclude_patterns,
+)
 
 __all__ = [
     'test_search_ranks_metadata_and_refreshes_incrementally',
@@ -315,14 +320,8 @@ def test_search_and_match_canonicalize_scope_casing(tmp_path: pathlib.Path) -> N
     reported paths in true casing: the spelled form would scope search
     to nothing while match reported paths under the caller's spelling.
     """
-    # scope casing only diverges where the filesystem folds case; probe
-    # the tmp_path filesystem rather than assume the platform
-    case_probe = tmp_path / 'CaseProbe'
-    case_probe.mkdir()
-    insensitive = (tmp_path / 'caseprobe').exists()
-    case_probe.rmdir()
-    if not insensitive:
-        pytest.skip('requires a case-insensitive filesystem')
+    # scope casing only diverges where the filesystem folds case
+    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
     wiki = _make_wiki(tmp_path, folders={'core': []})
     (tmp_path / 'core' / 'page.md').write_text(
         '# page\n\nScopetoken prose.\n',

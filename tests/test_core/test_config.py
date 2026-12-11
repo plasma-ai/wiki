@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 from typing import Any, Optional, Union
 
@@ -244,7 +245,7 @@ def test_update_config_refuses_a_checksum_mismatch(
 
 
 @pytest.mark.usefixtures('_stub_download')
-@pytest.mark.parametrize(argnames='step', argvalues=['create', 'download', 'swap'])
+@pytest.mark.parametrize('step', ['create', 'download', 'swap'])
 def test_update_config_interrupt_leaves_no_temp_file(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -504,19 +505,21 @@ def test_init_and_update_config_write_at_a_new_files_mode(
     ``update_config`` copies into ``.obsidian/`` is made as any new one
     is, under the umask, while a vault file that stands keeps its mode.
     """
-    umask = os.umask(0o027)
+    # the umask every file and folder is made under
+    creation_mask = 0o027
+    umask = os.umask(creation_mask)
     try:
         wiki = Wiki(tmp_path)
         wiki.init()
         wiki.update_config()
-        # the seeded template and the copied plugin, files 0640, folders 0750
-        made = [
-            *(tmp_path / '.wiki' / 'obsidian').rglob('*'),
-            *(tmp_path / '.obsidian' / 'plugins').rglob('*'),
-        ]
-        assert len(made) > 8
-        for path in made:
-            expected = 0o750 if path.is_dir() else 0o640
+        # the seeded template and the copied plugin each hold files and
+        # folders, so the mode of each kind is judged in both
+        seeded = list((tmp_path / '.wiki' / 'obsidian').rglob('*'))
+        copied = list((tmp_path / '.obsidian' / 'plugins').rglob('*'))
+        assert {path.is_dir() for path in seeded} == {True, False}
+        assert {path.is_dir() for path in copied} == {True, False}
+        for path in [*seeded, *copied]:
+            expected = (0o777 if path.is_dir() else 0o666) & ~creation_mask
             assert path.stat().st_mode & 0o777 == expected, path
         # the vault's own file keeps its mode under the staged settings
         plugin = (
@@ -605,9 +608,9 @@ def test_update_config_refuses_a_file_that_is_not_regular(
     (tmp_path / fifo).unlink(missing_ok=True)
     os.mkfifo(tmp_path / fifo)
 
-    with pytest.raises(ValueError) as caught:
+    message = rf'^Cannot read {re.escape(fifo)} \(not a regular file\)\.$'
+    with pytest.raises(ValueError, match=message):
         wiki.update_config()
-    assert str(caught.value) == f'Cannot read {fifo} (not a regular file).'
 
 
 # ------ config validation
