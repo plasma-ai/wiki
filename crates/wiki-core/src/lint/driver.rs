@@ -102,8 +102,8 @@ pub enum LintError {
     /// [`Git::run`](crate::git::Git::run)), to read the merge driver's wiring.
     #[error(transparent)]
     Git(RunChildError),
-    /// An attributes file git reads for the root is not a regular file, or
-    /// git cannot be run to find them.
+    /// An attributes file git reads for the root is a FIFO, or git cannot
+    /// be run to find them.
     #[error(transparent)]
     Attributes(MergeDriverError),
     /// The walk of the scope fails, or the cause of a row's target cannot
@@ -602,8 +602,8 @@ fn warn_merge_wiring(
 ) -> Result<(), LintError> {
     let root = listing.root().to_path_buf();
     let git = listing.git();
-    // An attributes file that is not regular, such as a FIFO, would hold
-    // check-attr until a writer came.
+    // An attributes file that is a FIFO would hold check-attr until a
+    // writer came.
     merge_driver::refuse_irregular_attributes(git, &root, context)?;
     let args = [
         "--no-optional-locks",

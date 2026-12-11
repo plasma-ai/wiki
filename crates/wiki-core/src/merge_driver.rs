@@ -441,8 +441,9 @@ fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError
 
 /// Reads the attributes file `path`, as v1 reads one through its
 /// `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
-/// FIFO waits for a writer, and the file is judged on the open handle.
-/// `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+/// FIFO waits for a writer, and the file is judged on the open handle, or
+/// as a socket where the open fails as a socket's does. `O_NONBLOCK`
+/// changes no read of a regular file, so the flag stays.
 ///
 /// # Errors
 ///
@@ -454,15 +455,24 @@ fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
         path: path.to_path_buf(),
         error,
     };
-    let mut file = OpenOptions::new()
+    let not_file = || MergeDriverError::NotFile {
+        shown: shown.to_owned(),
+    };
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(failed)?;
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        // A socket is never opened: its open fails, with `ENXIO` on Linux and
+        // `EOPNOTSUPP` on macOS.
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
+            return Err(not_file());
+        }
+        Err(error) => return Err(failed(error)),
+    };
     if !file.metadata().map_err(failed)?.file_type().is_file() {
-        return Err(MergeDriverError::NotFile {
-            shown: shown.to_owned(),
-        });
+        return Err(not_file());
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(failed)?;

@@ -932,8 +932,9 @@ fn below(root: &Path, path: &Path) -> PathBuf {
 /// Reads the file `path` of the staged config or the vault of the wiki at
 /// `root`, as v1 reads one through its `open_regular`: the open does not wait
 /// (`O_NONBLOCK`), as an open of a FIFO waits for a writer, and the file is
-/// judged on the open handle, which no later swap of its name changes.
-/// `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+/// judged on the open handle, which no later swap of its name changes, or
+/// as a socket where the open fails as a socket's does. `O_NONBLOCK`
+/// changes no read of a regular file, so the flag stays.
 ///
 /// # Errors
 ///
@@ -941,16 +942,25 @@ fn below(root: &Path, path: &Path) -> PathBuf {
 /// names it below `root`, and [`ConfigError::Io`] where the file cannot be
 /// opened or read.
 fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
-    let mut file = OpenOptions::new()
+    let not_file = || ConfigError::NotFile {
+        path: below(root, path),
+    };
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(naming(path))?;
+        .open(path);
+    let mut file = match opened {
+        Ok(file) => file,
+        // A socket is never opened: its open fails, with `ENXIO` on Linux and
+        // `EOPNOTSUPP` on macOS.
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
+            return Err(not_file());
+        }
+        Err(error) => return Err(naming(path)(error)),
+    };
     let metadata = file.metadata().map_err(naming(path))?;
     if !metadata.file_type().is_file() {
-        return Err(ConfigError::NotFile {
-            path: below(root, path),
-        });
+        return Err(not_file());
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(naming(path))?;

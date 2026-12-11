@@ -295,8 +295,8 @@ pub fn settings_in_git(
 /// pattern of each. A probe that fails ends the check with no notice. A hit
 /// whose last pattern is a negation is a file git takes back, so it draws
 /// none. The caller runs the check inside a repository alone. An ignore file
-/// the probes read that is not a regular file, the user's own among them, is
-/// refused first.
+/// the probes read that is a FIFO, the user's own among them, is refused
+/// first.
 ///
 /// # Errors
 ///
@@ -332,8 +332,8 @@ pub fn untrackable_rows(
     if payload.is_empty() {
         return Ok(());
     }
-    // An ignore file the probes read that is not regular, such as a FIFO,
-    // would hold them until a writer came; they read the user's own too.
+    // An ignore file the probes read that is a FIFO would hold them until a
+    // writer came; they read the user's own too.
     let parents = payload
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())

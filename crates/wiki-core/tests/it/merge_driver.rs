@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -154,8 +155,8 @@ fn the_write_appends_to_the_file_as_it_stands_then() -> TestResult {
 
 /// Checks that a driver git cannot register, its config locked by another
 /// writer, is refused with git's status and words, and that an attributes
-/// file that is no regular file, a folder here, or that cannot be read is
-/// refused, naming it, the first from the wiki's root.
+/// file that is no regular file, a folder or a socket here, or that cannot
+/// be read is refused, naming it, the first from the wiki's root.
 #[test]
 fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
     let (_guard, top, git) = repository()?;
@@ -177,6 +178,13 @@ fn a_locked_config_or_an_unreadable_attributes_file_is_refused() -> TestResult {
         Err("Cannot read .gitattributes (not a regular file).".to_owned())
     );
     fs::remove_dir(&shown)?;
+    UnixListener::bind(&shown)?;
+    let refused = merge_driver::configure(&git, &top, support::running());
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err("Cannot read .gitattributes (not a regular file).".to_owned())
+    );
+    fs::remove_file(&shown)?;
     write(&shown, "*.png binary\n")?;
     fs::set_permissions(&shown, fs::Permissions::from_mode(0o000))?;
     let refused = merge_driver::configure(&git, &top, support::running());

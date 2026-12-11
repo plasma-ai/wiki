@@ -211,7 +211,7 @@ pub enum WalkError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An ignore file that is not regular becomes this error's own variant, and
+/// An ignore file that is a FIFO becomes this error's own variant, and
 /// a failure of git converts as it does alone.
 impl From<InputError> for WalkError {
     fn from(error: InputError) -> Self {
