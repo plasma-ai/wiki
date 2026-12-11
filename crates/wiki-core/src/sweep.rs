@@ -27,7 +27,6 @@ use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::git::Git;
 use crate::git::Input;
-use crate::git::InputError;
 use crate::git::IrregularInput;
 use crate::notice::Notice;
 use crate::settings::CheckSettingsError;
@@ -112,17 +111,6 @@ pub enum SweepError {
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
-}
-
-/// An ignore file that is not regular becomes this error's own variant, and
-/// a failure of git converts as it does alone.
-impl From<InputError> for SweepError {
-    fn from(error: InputError) -> Self {
-        match error {
-            InputError::NotFile(irregular) => Self::Input(irregular),
-            InputError::Git(error) => error.into(),
-        }
-    }
 }
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
@@ -351,8 +339,9 @@ pub fn untrackable_rows(
         .filter(|entry| !entry.is_empty())
         .map(|entry| git::parent(entry.strip_prefix(b"./").unwrap_or(entry)));
     let folders = git::enclosing_folders(parents);
-    git.inputs(root, context)?
-        .refuse(git, Input::Ignores, &folders, true, context)?;
+    git.inputs(root, true, context)?
+        .refuse(Input::Ignores, &folders, true)
+        .map_err(SweepError::Input)?;
     // The probe against the index reads the whole index once per path, so
     // the probe of the patterns alone narrows the paths first, and git
     // writes its hits back in the framing of its input.

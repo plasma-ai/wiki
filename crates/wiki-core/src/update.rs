@@ -56,7 +56,6 @@ use std::thread;
 
 use crate::apply;
 use crate::apply::ApplyError;
-use crate::child::RunChildError;
 use crate::clock;
 use crate::conflict;
 use crate::conflict::ConflictedError;
@@ -71,7 +70,7 @@ use crate::edited::Status;
 use crate::git;
 use crate::git::Git;
 use crate::git::Input;
-use crate::git::InputError;
+use crate::merge_driver::MergeDriverError;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::name::ResolveNameError;
@@ -115,7 +114,7 @@ pub enum UpdateError {
     /// A file `git status` reads for the scope is not a regular file, or
     /// git cannot be run to find them.
     #[error(transparent)]
-    Input(InputError),
+    Attributes(MergeDriverError),
     /// The plan fails.
     #[error(transparent)]
     Plan(PlanError),
@@ -175,13 +174,11 @@ impl From<WalkError> for UpdateError {
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
 /// level down.
-impl From<InputError> for UpdateError {
-    fn from(error: InputError) -> Self {
+impl From<MergeDriverError> for UpdateError {
+    fn from(error: MergeDriverError) -> Self {
         match error {
-            InputError::Git(RunChildError::Interrupted(interrupted)) => {
-                Self::Interrupted(interrupted)
-            }
-            error => Self::Input(error),
+            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Attributes(error),
         }
     }
 }
@@ -650,16 +647,15 @@ fn walk(
 ///
 /// # Errors
 ///
-/// Returns [`InputError::NotFile`] for such a file, and [`InputError::Git`]
-/// where git cannot be started for a reason other than a missing file (see
-/// [`Git::run`]), where a pipe fails, or where `context` asks the run to
-/// stop.
+/// Returns [`MergeDriverError::NotFile`] for such a file, the failure of git
+/// where it cannot be run, and [`MergeDriverError::Interrupted`] where
+/// `context` asks the run to stop.
 pub(crate) fn refuse_irregular_status_inputs(
     git: &Git,
     root: &Path,
     scope: &RelativePath,
     context: Context<'_>,
-) -> Result<(), InputError> {
+) -> Result<(), MergeDriverError> {
     if !git::in_repository(git, root) {
         return Ok(());
     }
@@ -682,7 +678,8 @@ pub(crate) fn refuse_irregular_status_inputs(
         );
     }
     let folders = git::enclosing_folders(names);
-    let inputs = git.inputs(root, context)?;
-    inputs.refuse(git, Input::Attributes, &folders, true, context)?;
-    inputs.refuse(git, Input::Ignores, &[] as &[&[u8]], true, context)
+    let inputs = git.inputs(root, true, context)?;
+    inputs.refuse(Input::Attributes, &folders, true)?;
+    inputs.refuse(Input::Ignores, &[] as &[&[u8]], true)?;
+    Ok(())
 }

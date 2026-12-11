@@ -97,7 +97,8 @@ impl Git {
     /// `path` from, as v1's `Wiki._git_inputs` caches them for a run:
     /// resolved by the first call for `path` that a repository answers, and
     /// shared by the clones of this helper, so a run that makes the
-    /// repository finds it.
+    /// repository finds it. The global files are resolved too where
+    /// `personal` asks for them, once.
     ///
     /// # Errors
     ///
@@ -107,15 +108,22 @@ impl Git {
     pub fn inputs(
         &self,
         path: &Path,
+        personal: bool,
         context: Context<'_>,
     ) -> Result<Arc<GitInputs>, RunChildError> {
         let mut cached = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(inputs) = cached.get(path) {
-            return Ok(Arc::clone(inputs));
-        }
-        let inputs = Arc::new(GitInputs::resolve(self, path, context)?);
-        if inputs.depth.is_some() {
-            cached.insert(path.to_path_buf(), Arc::clone(&inputs));
+        let inputs = match cached.get(path) {
+            Some(inputs) => Arc::clone(inputs),
+            None => {
+                let inputs = Arc::new(GitInputs::resolve(self, path, context)?);
+                if inputs.depth.is_some() {
+                    cached.insert(path.to_path_buf(), Arc::clone(&inputs));
+                }
+                inputs
+            }
+        };
+        if personal {
+            inputs.resolve_personal(self, context)?;
         }
         Ok(inputs)
     }
@@ -260,8 +268,9 @@ pub enum InputError {
 /// `core.attributesFile` and `core.excludesFile` (by default `attributes`
 /// and `ignore` under `$XDG_CONFIG_HOME/git`, else `~/.config/git`). Their
 /// names are resolved from one `git rev-parse`, and the global files' from
-/// one `git config` when a judgment first asks for them; each judgment looks
-/// at the disk afresh. The path may not exist yet,
+/// one `git config` where a caller asks for them
+/// ([`GitInputs::resolve_personal`]); each judgment looks at the disk
+/// afresh. The path may not exist yet,
 /// as at `init`: the nearest folder that does answers for it. Outside a
 /// repository there is nothing to judge, and a file that cannot be looked
 /// at is left to git.
@@ -281,7 +290,7 @@ pub struct GitInputs {
     /// Each kind's file in the repository's git folder, and its name as a
     /// refusal shows it.
     private: [(PathBuf, String); 2],
-    /// Each kind's global file, where git reads one, once a judgment asks.
+    /// Each kind's global file, where git reads one, once resolved.
     personal: OnceLock<[Option<PathBuf>; 2]>,
 }
 
@@ -348,18 +357,20 @@ impl GitInputs {
         Ok(inputs)
     }
 
-    /// Returns the global file of each kind git reads one of, as v1's
+    /// Resolves the global file of each kind git reads one of, as v1's
     /// `GitInputs._personal_files` does: the last value of each key, read as
     /// git reads a path, else git's own default; git resolves a relative
-    /// value from the top folder, where it runs. Read once, when a judgment
-    /// first asks.
-    fn personal(
-        &self,
-        git: &Git,
-        context: Context<'_>,
-    ) -> Result<&[Option<PathBuf>; 2], RunChildError> {
-        if let Some(personal) = self.personal.get() {
-            return Ok(personal);
+    /// value from the top folder, where it runs. Read once; outside a
+    /// worktree there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunChildError`] where git cannot be started for a reason
+    /// other than a missing file (see [`Git::run`]), where a pipe fails, or
+    /// where `context` asks the run to stop.
+    pub fn resolve_personal(&self, git: &Git, context: Context<'_>) -> Result<(), RunChildError> {
+        if self.depth.is_none() || self.personal.get().is_some() {
+            return Ok(());
         }
         let args = [
             "config",
@@ -402,7 +413,8 @@ impl GitInputs {
                     .map(|home| home.join("git").join(default)),
             };
         }
-        Ok(self.personal.get_or_init(|| personal))
+        self.personal.get_or_init(|| personal);
+        Ok(())
     }
 
     /// Refuses a file of the kind `kind` that git reads for the path and that
@@ -412,24 +424,21 @@ impl GitInputs {
     /// repository's top folder and of each folder down to the path, that of
     /// each of `folders`, relative to the path, the repository's
     /// `info/attributes` (or `info/exclude`), and the user's global file,
-    /// unless `personal` is false, for a command that pins it out.
+    /// unless `personal` is false, for a command that pins it out. The
+    /// global file is judged where [`GitInputs::resolve_personal`] has found
+    /// it.
     ///
     /// # Errors
     ///
-    /// Returns [`InputError::NotFile`] for the first such file, named
-    /// relative to the path, or by the path git names where git names it
-    /// outside the worktree, and [`InputError::Git`] where git cannot be
-    /// started to read where the global file is for a reason other than a
-    /// missing file (see [`Git::run`]), where a pipe fails, or where
-    /// `context` asks the run to stop.
+    /// Returns [`IrregularInput`] for the first such file, named relative to
+    /// the path, or by the path git names where git names it outside the
+    /// worktree.
     pub fn refuse<F: AsRef<[u8]>>(
         &self,
-        git: &Git,
         kind: Input,
         folders: &[F],
         personal: bool,
-        context: Context<'_>,
-    ) -> Result<(), InputError> {
+    ) -> Result<(), IrregularInput> {
         let Some(depth) = self.depth else {
             return Ok(());
         };
@@ -444,39 +453,34 @@ impl GitInputs {
             if irregular(&self.start.join(&name)) {
                 return Err(IrregularInput {
                     shown: format!("{}{name}", self.lead),
-                }
-                .into());
+                });
             }
         }
-        // The path's own file is judged above.
         for folder in folders {
-            let folder = folder.as_ref();
-            if folder.is_empty() {
-                continue;
-            }
-            let file = Path::new(OsStr::from_bytes(folder)).join(filename);
+            let file = Path::new(OsStr::from_bytes(folder.as_ref())).join(filename);
             if irregular(&self.path.join(&file)) {
                 return Err(IrregularInput {
                     shown: path::py_display(&file),
-                }
-                .into());
+                });
             }
         }
         let (private, shown) = &self.private[kind.slot()];
         if irregular(private) {
             return Err(IrregularInput {
                 shown: shown.clone(),
-            }
-            .into());
+            });
         }
+        let global = self
+            .personal
+            .get()
+            .and_then(|files| files[kind.slot()].as_ref());
         if personal
-            && let Some(file) = &self.personal(git, context)?[kind.slot()]
+            && let Some(file) = global
             && irregular(file)
         {
             return Err(IrregularInput {
                 shown: path::py_display(file),
-            }
-            .into());
+            });
         }
         Ok(())
     }
@@ -694,8 +698,8 @@ fn probe(
         .filter(|entry| !entry.is_empty())
         .map(|entry| parent(entry.strip_prefix(b"./").unwrap_or(entry)));
     let folders = enclosing_folders(parents);
-    git.inputs(root, context)?
-        .refuse(git, Input::Ignores, &folders, false, context)?;
+    git.inputs(root, false, context)?
+        .refuse(Input::Ignores, &folders, false)?;
     let finished = git.run(root, &CHECK_IGNORE, Some(payload), context)?;
     let Some(finished) = finished.filter(|finished| matches!(finished.status.code(), Some(0 | 1)))
     else {

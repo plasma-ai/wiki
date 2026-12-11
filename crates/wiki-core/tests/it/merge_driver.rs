@@ -15,7 +15,6 @@ use test_case::test_case;
 use wiki_core::git::Git;
 use wiki_core::git::GitInputs;
 use wiki_core::git::Input;
-use wiki_core::git::InputError;
 use wiki_core::git::IrregularInput;
 use wiki_core::merge_driver;
 
@@ -205,8 +204,9 @@ fn a_git_input_that_is_a_fifo_is_refused(
     fs::create_dir_all(home.join("git"))?;
     let refuse = |git: &Git, personal: bool| -> TestResult<Result<(), String>> {
         let inputs = GitInputs::resolve(git, &top.join(root), support::running())?;
+        inputs.resolve_personal(git, support::running())?;
         Ok(inputs
-            .refuse(git, kind, &[b"sub"], personal, support::running())
+            .refuse(kind, &[b"sub"], personal)
             .map_err(|error| error.to_string()))
     };
     let fifo = if let Some(below) = fifo.strip_prefix(".home/") {
@@ -283,9 +283,9 @@ fn a_git_input_kept_outside_the_worktree_is_found(setup: &str, kind: Input) -> T
         _ => Err(error),
     })?;
     support::fifo(&fifo)?;
-    let inputs = GitInputs::resolve(&runner, &root, support::running())?;
-    let refused = inputs.refuse(&runner, kind, &[] as &[&[u8]], true, support::running());
-    let Err(InputError::NotFile(IrregularInput { shown })) = refused else {
+    let inputs = runner.inputs(&root, true, support::running())?;
+    let refused = inputs.refuse(kind, &[] as &[&[u8]], true);
+    let Err(IrregularInput { shown }) = refused else {
         anyhow::bail!("{refused:?}");
     };
     assert!(Path::new(&shown).is_absolute(), "{shown}");
@@ -303,27 +303,20 @@ fn git_inputs_judge_a_worktree_alone_and_find_one_made_later() -> TestResult {
     support::fifo(&top.join(".gitattributes"))?;
     let inside = top.join(".git/wiki");
     fs::create_dir(&inside)?;
-    let refused = git.inputs(&inside, support::running())?.refuse(
-        &git,
+    let refused = git.inputs(&inside, true, support::running())?.refuse(
         Input::Attributes,
         &[] as &[&[u8]],
         true,
-        support::running(),
     );
     assert!(refused.is_ok(), "{refused:?}");
     let root = top.join("wiki");
     fs::create_dir(&root)?;
     fs::remove_dir_all(top.join(".git"))?;
     let refuse = || -> TestResult<bool> {
-        let inputs = git.inputs(&root, support::running())?;
-        let refused = inputs.refuse(
-            &git,
-            Input::Attributes,
-            &[] as &[&[u8]],
-            true,
-            support::running(),
-        );
-        Ok(refused.is_err())
+        let inputs = git.inputs(&root, true, support::running())?;
+        Ok(inputs
+            .refuse(Input::Attributes, &[] as &[&[u8]], true)
+            .is_err())
     };
     assert!(!refuse()?);
     read(&git, &top, &["init", "-q"])?;

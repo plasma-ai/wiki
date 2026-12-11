@@ -51,6 +51,7 @@ use crate::git::InputError;
 use crate::git::IrregularInput;
 use crate::link;
 use crate::marker::DELIMITER;
+use crate::merge_driver::MergeDriverError;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::notice::Notice;
@@ -135,11 +136,10 @@ pub enum NewError {
     /// would hold.
     #[error("Folder is gitignored, or its _index.md is; gitignored paths are not indexed.")]
     Gitignored,
-    /// git cannot be run for the fence's probe of the target, or to find
-    /// the files it reads for the parent's scope.
+    /// The fence's probe of the target cannot be run.
     #[error(transparent)]
     Fence(RunChildError),
-    /// A file git reads for the target or the parent's scope is not a
+    /// An ignore file the fence's probe of the target reads is not a
     /// regular file, such as a FIFO, whose read would wait for a writer.
     #[error(transparent)]
     Input(IrregularInput),
@@ -199,6 +199,10 @@ pub enum NewError {
     /// The walk of the parent's scope fails.
     #[error(transparent)]
     Walk(WalkError),
+    /// A file `git status` reads for the parent's scope is not a regular
+    /// file, or git cannot be run to find them.
+    #[error(transparent)]
+    Attributes(MergeDriverError),
     /// The plan of the parent's scope fails.
     #[error(transparent)]
     Plan(PlanError),
@@ -219,8 +223,19 @@ pub enum NewError {
     Interrupted(#[from] Interrupted),
 }
 
-/// A file git reads that is not regular becomes this error's own variant,
-/// and a failure of git converts as it does alone.
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<MergeDriverError> for NewError {
+    fn from(error: MergeDriverError) -> Self {
+        match error {
+            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Attributes(error),
+        }
+    }
+}
+
+/// An ignore file that is not regular becomes this error's own variant, and
+/// a failure of git converts as it does alone.
 impl From<InputError> for NewError {
     fn from(error: InputError) -> Self {
         match error {

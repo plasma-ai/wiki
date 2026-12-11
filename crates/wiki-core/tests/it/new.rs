@@ -472,6 +472,30 @@ fn a_fifo_the_sweep_reads_is_refused_first(fifo: &str, shown: &str) -> TestResul
     Ok(())
 }
 
+/// Checks that a `new` whose git cannot be started fails at the fence's
+/// probe of the target, its first call of git, before it writes.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes a `git` no one may run"
+)]
+fn a_git_that_cannot_be_started_fails_new_at_the_fence() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let bin = sandbox.top.join("bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("git"), "#!/bin/sh\n")?;
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
+    let unstartable = Git::new(support::vars(
+        &sandbox.top.join("home"),
+        bin.into_os_string(),
+    ));
+    let Run { result, .. } =
+        sandbox.create_with("notes/new", "D.", "C.", &unstartable, Some(PINNED));
+    assert!(matches!(result, Err(NewError::Fence(_))), "{result:?}");
+    assert!(!sandbox.path("notes/new").exists());
+    Ok(())
+}
+
 /// Checks that a failure after the checks of the target ends the run in
 /// v1's words, with the index written only where the failure comes after
 /// its write: a folder of the parent's scope that the walk cannot list, a

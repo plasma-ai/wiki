@@ -25,7 +25,7 @@ use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
 use crate::git::Input;
-use crate::git::InputError;
+use crate::git::IrregularInput;
 
 /// The name the driver is registered under.
 const DRIVER_NAME: &str = "wiki merge (auto-resolve generated sections)";
@@ -85,6 +85,15 @@ pub enum MergeDriverError {
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
+}
+
+/// A file git reads that is not regular is refused in this error's words.
+impl From<IrregularInput> for MergeDriverError {
+    fn from(irregular: IrregularInput) -> Self {
+        Self::NotFile {
+            shown: irregular.shown,
+        }
+    }
 }
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
@@ -291,14 +300,9 @@ fn refuse_irregular(
     kind: Input,
     context: Context<'_>,
 ) -> Result<(), MergeDriverError> {
-    let inputs = git.inputs(path, context)?;
-    match inputs.refuse(git, kind, &[] as &[&[u8]], true, context) {
-        Ok(()) => Ok(()),
-        Err(InputError::NotFile(irregular)) => Err(MergeDriverError::NotFile {
-            shown: irregular.shown,
-        }),
-        Err(InputError::Git(error)) => Err(error.into()),
-    }
+    git.inputs(path, true, context)?
+        .refuse(kind, &[] as &[&[u8]], true)?;
+    Ok(())
 }
 
 /// Sets the key `key` of the local config of the repository at `repo` to
