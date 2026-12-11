@@ -178,7 +178,12 @@ while ``.wiki/settings.json`` is missing and git still holds it (see
 rule) before any write, refuses a re-init sweep over merge conflict markers,
 and fails on an invalid ``OFFLINE_MODE`` value before touching the filesystem
 (``OFFLINE_MODE=true`` skips the Front Matter Title download with a warning;
-the bundled plugin needs no network; see :doc:`/configuration`).
+the bundled plugin needs no network; see :doc:`/configuration`). Each of its
+refusals comes before its first write, so a refused run leaves the tree as it
+was: an ``_index.md`` that is not a file of its own (see
+:doc:`/guide/structure`) or that is a folder, a file of the tree it cannot
+read, a ``.gitattributes`` it cannot read, and an Obsidian install that would
+stop part way (see :doc:`/guide/obsidian`) among them.
 
 .. list-table::
    :header-rows: 1
@@ -240,9 +245,14 @@ The command exits 0 even when the Front Matter Title download fails —
 download failures (network, ``OFFLINE_MODE=true``, a digest mismatch) are
 stderr warnings, never the exit code; re-run online to finish setup, while
 the bundled plugin installs either way. It fails (exit 2) on an
-unresolvable wiki, malformed ``.obsidian/*.json``, or an untrusted
-``.wiki/wiki.py`` hook. Obsidian's Restricted Mode step is manual; the
-reminder prints on stderr only when attached to a terminal.
+unresolvable wiki, malformed ``.obsidian/*.json`` or ``.wiki/obsidian/*.json``,
+an untrusted ``.wiki/wiki.py`` hook, a ``.gitattributes`` it cannot read, or
+an install that would stop part way: a path it makes or writes that stands as
+the wrong kind, or a staged plugin file it cannot read, refused with
+``Cannot install the Obsidian config: <path> ...`` (see
+:doc:`/guide/obsidian`). Each refusal comes before its first write.
+Obsidian's Restricted Mode step is manual; the reminder prints on stderr only
+when attached to a terminal.
 
 .. list-table::
    :header-rows: 1
@@ -586,7 +596,12 @@ The sweep refuses (exit 2, dry run included) when the scope crosses a nested
 declared wiki or when any in-scope file carries git merge conflict markers
 outside a ``no-lint`` region — resolve the conflicts and re-run. It refuses
 the same way when ``.wiki/settings.json`` is missing while git still holds
-it — restore the file from git and re-run (see :doc:`/configuration`).
+it — restore the file from git and re-run (see :doc:`/configuration`). It
+refuses the same way at an ``_index.md`` in the scope that is not a file of
+its own (see :doc:`/guide/structure`). A writing run of one folder also
+refuses such an index anywhere else in the wiki, before it writes, since it
+refreshes the word counts of the whole wiki; ``--check`` of one folder does
+not look outside its scope.
 
 .. list-table::
    :header-rows: 1

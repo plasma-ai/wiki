@@ -13,6 +13,7 @@ authoring path lives in core.
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -29,6 +30,7 @@ __all__ = [
     'test_fresh_wiki_lints_clean',
     'test_update_path_joins_title',
     'test_new_generates_a_converged_index',
+    'test_new_counts_the_index_it_writes',
     'test_new_writes_multi_line_desc_as_block_scalar',
     'test_new_refuses_unauthored_inputs',
     'test_new_refuses_unreachable_targets',
@@ -182,6 +184,29 @@ def test_new_generates_a_converged_index(tmp_path: pathlib.Path) -> None:
     with pytest.raises(ValueError, match='Index already exists'):
         wiki.new('tools/backup', desc='Another.', content='More.')
     assert (backup / '_index.md').read_text(encoding='utf-8') == text
+
+
+@pytest.mark.parametrize(
+    'made', [True, False], ids=['folder-made', 'folder-that-stood']
+)
+def test_new_counts_the_index_it_writes(tmp_path: pathlib.Path, made: bool) -> None:
+    """``new`` leaves the word counts as a fresh count of the wiki gives them.
+
+    The run's counts refresh covers the whole wiki, the index it wrote
+    included, whether ``new`` made the index's folder or the folder
+    stood, so a later count changes nothing.
+    """
+    wiki = _make_wiki(tmp_path, folders={'tools': ['report']})
+    if not made:
+        (tmp_path / 'tools' / 'backup').mkdir()
+    wiki.new('tools/backup', desc='The backup tool.', content='Nightly copies.')
+
+    # the cache counts the new index, and a fresh count agrees with it
+    cache = tmp_path / '.wiki' / 'cache' / 'word_counts.json'
+    counts = json.loads(cache.read_text(encoding='utf-8'))
+    assert 'tools/backup/_index.md' in counts
+    assert Wiki(tmp_path).update() == []
+    assert json.loads(cache.read_text(encoding='utf-8')) == counts
 
 
 def test_new_writes_multi_line_desc_as_block_scalar(

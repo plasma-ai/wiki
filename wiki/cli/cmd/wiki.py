@@ -19,7 +19,6 @@ import wiki
 from wiki.cli.utils import (
     _no_wiki_error,
     command,
-    configure_git_merge_driver,
     load_wiki_class,
     parse_int,
     parse_settings,
@@ -439,6 +438,9 @@ def config(
         wiki = resolve(path)
         # refuse a git file the merge driver's wiring would wait on
         refuse_irregular_git_inputs(wiki._root)
+        # read the merge driver's wiring before anything is written, so an
+        # attributes file it cannot read leaves the tree as it was
+        wiring = read_merge_wiring(wiki._root)
         # merge Obsidian config, streaming notices (the restored-marker
         # line the help text documents) to stderr; what the install writes
         # is checked first, so a vault it would refuse is left as it was
@@ -457,7 +459,7 @@ def config(
                 typer.echo(_OBSIDIAN_SETUP_HINT, err=True)
         # (re)configure git merge driver, naming each .gitattributes left as
         # it stands for its uncommitted changes
-        skipped = configure_git_merge_driver(wiki._root)
+        skipped = write_merge_wiring(wiring)
         for line in skipped:
             typer.echo(line, err=True)
 

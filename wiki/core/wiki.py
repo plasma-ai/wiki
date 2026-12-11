@@ -242,6 +242,9 @@ class Wiki:
         # whether an enclosing operation has refused an index the walk of the
         # root refuses, so the operation it runs inside walks for none
         self._unwalkable_refused = False
+        # the root's walk that refusal took, for the counts refresh of the
+        # operation it runs inside; None when the walk failed
+        self._unwalkable_walk: Optional[list[_WalkStep]] = None
         # the notices of a walk taken before the run may say them, held for
         # it to say later; None says each as it comes
         self._held_notices: Optional[list[Event]] = None
@@ -260,10 +263,6 @@ class Wiki:
         """
         root_index = self._root / WIKI_INDEX
         if root_index.exists():
-            # a read of a FIFO waits for a writer, so a root index that is not
-            # a regular file is refused before the read
-            if not root_index.is_file():
-                raise _unreadable_index_error(WIKI_INDEX, 'not a regular file')
             text = self._read_text(root_index)
         else:
             return self._root.name
@@ -1599,6 +1598,9 @@ class Wiki:
         # policy rather than caching {} from the not-yet-written file
         settings_path = self._root / WIKI_SETTINGS
         seed = None
+        # whether an entry stands at the settings file's name, a broken link
+        # included, for the re-probe before the writes
+        settings_stood = os.path.lexists(settings_path)
         # NOTE: only a path that holds nothing is an absent file -- one the
         #   filesystem cannot reach is unreadable, never seeded over
         try:
@@ -1629,6 +1631,7 @@ class Wiki:
         # the root index a new wiki gets, held in memory until the writes
         root_index = self._root / WIKI_INDEX
         root_text = None
+        root_stood = os.path.lexists(root_index)
         if not root_index.exists():
             frontmatter = format.build_frontmatter(
                 name=name,
@@ -1678,9 +1681,14 @@ class Wiki:
         self._read_counts_cache()
         # a root index or settings file made while the run read the tree is
         # the user's, never written over: the plan holds the scaffold as the
-        # root index, so the concurrent-edit check cannot see one
-        for pending, path in ((root_text, root_index), (seed, settings_path)):
-            if (pending is not None) and os.path.lexists(path):
+        # root index, so the concurrent-edit check cannot see one; an entry
+        # that stood before the run, such as a broken link, was not made then
+        probes = (
+            (root_text, root_stood, root_index),
+            (seed, settings_stood, settings_path),
+        )
+        for pending, stood, path in probes:
+            if (pending is not None) and (not stood) and os.path.lexists(path):
                 shown = path.relative_to(self._root)
                 raise ValueError(f'Cannot initialize: {shown} was made during init.')
         # initialize wiki root
@@ -1732,6 +1740,11 @@ class Wiki:
         declared-root marker: a missing ``.wiki/settings.json`` is
         restored as ``{}`` with a notice, unless git still holds it
         (:meth:`_refuse_lost_settings`).
+
+        ``wiki init`` and ``wiki config`` run :meth:`_check_vault` first,
+        which checks every folder this method makes and every file it
+        writes, so a step added here gets its check there in the same
+        change.
 
         Returns:
             List of warning messages (e.g. when a plugin download
@@ -1887,6 +1900,9 @@ class Wiki:
         # plugin's folder, in the order it makes them
         _refuse_wrong_kind(self._root, config_dir, folder=True)
         source = config_dir if config_dir.exists() else _TEMPLATE_DIR
+        # a staged folder the run may not list is refused in the listing's
+        # words, before the probe of its plugins folder fails naming that
+        os.listdir(source)
         _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True)
         _refuse_wrong_kind(self._root, plugins_dir, folder=True)
         if (source / 'plugins').is_dir():
@@ -1935,10 +1951,18 @@ class Wiki:
         """
         obsidian_dir = self._root / '.obsidian'
         texts: dict[pathlib.Path, str] = {}
-        for source in sorted(config_dir.glob('*.json')):
+        # the targets whose planned text is a staged file's as it stands
+        staged: set[pathlib.Path] = set()
+        # a staged folder the run may not list is refused, never taken for
+        # one with no files; one that is absent holds none
+        try:
+            entries = sorted(config_dir.iterdir())
+        except FileNotFoundError:
+            entries = []
+        for source in entries:
             # a dot-named file, such as the ._<name> AppleDouble file macOS
             # keeps on an exFAT or SMB volume, is no part of the config
-            if source.name.startswith('.'):
+            if source.name.startswith('.') or not source.name.endswith('.json'):
                 continue
             target = obsidian_dir / source.name
             # a staged file that is not UTF-8 is named, as a vault file is;
@@ -1952,11 +1976,16 @@ class Wiki:
             # create from source when the target is absent
             if not target.exists():
                 texts[target] = text
+                staged.add(target)
                 continue
-            # load source and target for merge; the target is user-editable, so
+            # load source and target for merge; both are user-editable, so
             # name the file on bad JSON instead of a bare, undiagnosable error
-            source_data = json.loads(text)
-            target_data = _read_vault_json(target, texts)
+            try:
+                source_data = json.loads(text)
+            except json.JSONDecodeError as e:
+                name = f'{WIKI_DIR}/obsidian/{source.name}'
+                raise _malformed_json_error(name, e) from e
+            target_data = _read_vault_json(target, texts, staged=staged)
             # merge per the install policy (arrays union, dicts deep)
             merged = _obsidian.merge_settings(
                 target_data=target_data,
@@ -1969,7 +1998,7 @@ class Wiki:
         # only the pinned downloads
         target = obsidian_dir / 'community-plugins.json'
         exists = (target in texts) or target.exists()
-        target_data = _read_vault_json(target, texts) if exists else []
+        target_data = _read_vault_json(target, texts, staged=staged) if exists else []
         merged = _obsidian.merge_settings(
             target_data=target_data,
             source_data=list(_BUNDLED_PLUGINS),
@@ -1981,7 +2010,7 @@ class Wiki:
         # default must yield to the choice a user has made
         target = obsidian_dir / 'app.json'
         exists = (target in texts) or target.exists()
-        target_data = _read_vault_json(target, texts) if exists else {}
+        target_data = _read_vault_json(target, texts, staged=staged) if exists else {}
         # a file holding no object has no keys to keep; the merge names it
         chosen = target_data.keys() if isinstance(target_data, dict) else ()
         missing = {
@@ -2221,8 +2250,10 @@ class Wiki:
             # a write of one folder refuses, before it writes, an index the
             # counts refresh would refuse after the writes, and hands that
             # refresh the walk; the sweep `new` runs inside refuses none, as
-            # `new` refused before its write
-            if (folder != self._root) and not self._unwalkable_refused:
+            # `new` refused before its write, and takes the walk `new` took
+            if (folder != self._root) and self._unwalkable_refused:
+                counts_walk = self._unwalkable_walk
+            elif folder != self._root:
                 counts_walk = self._refuse_unwalkable()
             # restore the declared-root marker before reading policy from it
             for event in self._ensure_settings():
@@ -2500,33 +2531,42 @@ class Wiki:
                 raise _encloses_wiki_error(nested)
         self._refuse_irregular_status_inputs(parent)
         # the sweep of a folder below the root refuses an index beside its
-        # scope only as it refreshes the counts, after the write
+        # scope only as it refreshes the counts, after the write; the walk
+        # serves that refresh
+        root_walk = None
         if parent != self._root:
-            self._refuse_unwalkable()
+            root_walk = self._refuse_unwalkable()
         _, baseline, _ = self._plan(parent, now=now, walk=walk)
         self._refuse_conflicted(baseline)
         # free the pre-flight's walk and baseline before the sweep below walks and
-        # plans the scope again, so one copy of the scope sits in memory at a time
+        # plans the scope again, so one plan of the scope sits in memory at a
+        # time; the root's walk, which holds paths alone, stays for the refresh
         del walk, baseline
         # write the index, links left to the sweep below, with a step that
         # fails on a name taken since the check above, by another run or an
         # editor, so that index is never replaced
+        made = not folder.exists()
         folder.mkdir(exist_ok=True)
         try:
             wiki.util.fs.write_new(index_path, text)
         except FileExistsError:
             raise ValueError(index_exists) from None
+        # the root's walk lists a folder that stood; one made here joins it
+        if made and (root_walk is not None):
+            root_walk.append((folder, []))
         # the scoped sweep adds the folder's own rows and the parent's new
         # row, propagating the desc, so the adoption lands converged; the
         # settings warnings are out already, and so is the refusal of an
         # index the walk refuses
         self._settings_warned = True
         self._unwalkable_refused = True
+        self._unwalkable_walk = root_walk
         try:
             self.update(name=scope)
         finally:
             self._settings_warned = False
             self._unwalkable_refused = False
+            self._unwalkable_walk = None
         return str(index_path.relative_to(self._root))
 
     @format.run_scoped
@@ -5129,12 +5169,15 @@ class Wiki:
     def _refuse_shared_index(self: Wiki, walk: list[_WalkStep]) -> None:
         """Refuse an index of ``walk`` that is the same file as a file it keeps.
 
-        A run would read and write the one file both as the index and as
-        the file, each overwriting the other, so no run converges. Only an
-        index found through a symlink, or through a case variant of its
-        name on a case-insensitive filesystem, can be one, so a walk that
-        finds none stats nothing more. The ``ValueError`` names the first
-        file in walk order that such an index is.
+        Through a symlink, a write would replace the link with an index
+        built from the file's text, so the folder's index would take that
+        page's ``desc`` and body; under a case variant of its name, the
+        index and the page would overwrite each other on alternate runs,
+        so no run would converge. Only an index found through a symlink,
+        or through a case variant of its name on a case-insensitive
+        filesystem, can be one, so a walk that finds none stats nothing
+        more. The ``ValueError`` names the first file in walk order that
+        such an index is.
         """
         # key each index found through a symlink or a case variant of its
         # name by the file it is; a path that reaches no file is no index
@@ -8396,15 +8439,24 @@ def _refuse_unreadable(root: pathlib.Path, path: pathlib.Path) -> None:
         )
 
 
-def _read_vault_json(target: pathlib.Path, texts: dict[pathlib.Path, str]) -> Any:
+def _read_vault_json(
+    target: pathlib.Path,
+    texts: dict[pathlib.Path, str],
+    *,
+    staged: set[pathlib.Path],
+) -> Any:
     """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON.
 
     The text an earlier step of the install planned for ``target`` in
-    ``texts`` is read in place of the file's. A file that is not regular,
-    such as a FIFO, is refused before the read, which would wait for a
-    writer.
+    ``texts`` is read in place of the file's; for a target in ``staged``,
+    that text is the staged file's as it stands, and the staged file is
+    named. A file that is not regular, such as a FIFO, is refused before
+    the read, which would wait for a writer.
     """
-    name = f'.obsidian/{target.name}'
+    if target in staged:
+        name = f'{WIKI_DIR}/obsidian/{target.name}'
+    else:
+        name = f'.obsidian/{target.name}'
     try:
         if target in texts:
             text = texts[target]

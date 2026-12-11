@@ -764,6 +764,9 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     wiki keeps git's own merge and the rules set for it (working tree
     only -- the user commits both files). A wiki at the repository root
     carries both blocks in its one file. A no-op outside a git repo.
+    The one-call form of :func:`read_merge_wiring` and
+    :func:`write_merge_wiring`, which ``wiki init`` and ``wiki config``
+    call apart, so the read comes before their first write.
 
     Args:
         path: The wiki root (also used to find the enclosing repo).
@@ -779,18 +782,18 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
 def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
     """Read what :func:`configure_git_merge_driver` reads, writing nothing.
 
-    ``init`` reads the wiring before its first write, so an attributes
-    file it cannot read refuses the run with the tree as it was. The
-    wiki root ``path`` may not exist yet: git answers from the nearest
-    folder that does, and a root below that folder is never the
-    repository's top level.
+    ``wiki init`` and ``wiki config`` read the wiring before their first
+    write, so an attributes file it cannot read refuses the run with the
+    tree as it was. The wiki root ``path`` may not exist yet: git answers
+    from the nearest folder that does, and a root below that folder is
+    never the repository's top level.
 
     Args:
         path: The wiki root (also used to find the enclosing repo).
 
     Returns:
-        The repository, with each ``.gitattributes`` the wiring maps, the
-        blocks it maps there and the bytes the file holds; ``None``
+        The repository, with each ``.gitattributes`` the wiring maps, its
+        name from the wiki root and the blocks it maps there; ``None``
         outside a git repo.
 
     Raises:
@@ -821,25 +824,19 @@ def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
     if prefix or (start != path):
         depth = len(pathlib.PurePosixPath(prefix).parts)
         depth += len(path.relative_to(start).parts)
+        shown = '../' * depth + '.gitattributes'
         files = [
-            (repo / '.gitattributes', '../' * depth, [_INDEX_ATTRIBUTES]),
-            (path / '.gitattributes', '', [_PAGE_ATTRIBUTES]),
+            (repo / '.gitattributes', shown, [_INDEX_ATTRIBUTES]),
+            (path / '.gitattributes', '.gitattributes', [_PAGE_ATTRIBUTES]),
         ]
     else:
         blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
-        files = [(repo / '.gitattributes', '', blocks)]
-    # git reads the file as bytes, in any encoding; a file that is not
-    # regular, such as a FIFO, is refused before the read
-    read = []
-    for file, lead, blocks in files:
-        data = b''
-        if file.exists():
-            try:
-                data = wiki.util.fs.read_regular(file)
-            except _NotRegularFileError:
-                raise wiki.util.fs._not_regular_error(f'{lead}{file.name}') from None
-        read.append((file, data, blocks))
-    return _MergeWiring(repo=repo, files=read)
+        files = [(repo / '.gitattributes', '.gitattributes', blocks)]
+    # each file is read here only for its refusal: the write reads it again,
+    # so an edit made while the command ran is appended to, never lost
+    for file, shown, _ in files:
+        _read_attributes(file, shown=shown)
+    return _MergeWiring(repo=repo, files=files)
 
 
 def write_merge_wiring(wiring: Optional[_MergeWiring]) -> list[str]:
@@ -873,7 +870,8 @@ def write_merge_wiring(wiring: Optional[_MergeWiring]) -> list[str]:
     wiki.util.git._git(cmd, cwd=wiring.repo)
     # append the mapping each file lacks
     skipped = [
-        _append_attributes(file, data, blocks) for file, data, blocks in wiring.files
+        _append_attributes(file, blocks, shown=shown)
+        for file, shown, blocks in wiring.files
     ]
     return [line for line in skipped if line is not None]
 
@@ -908,8 +906,8 @@ class _MergeWiring:
 
     # the top level of the repository holding the wiki
     repo: pathlib.Path
-    # each .gitattributes mapped, with the bytes it holds and its blocks
-    files: list[tuple[pathlib.Path, bytes, list[tuple[str, str]]]]
+    # each .gitattributes mapped, with its name from the wiki root and its blocks
+    files: list[tuple[pathlib.Path, str, list[tuple[str, str]]]]
 
 
 class _Stderr:
@@ -1027,8 +1025,9 @@ def _point_at_null_device(stream: TextIO) -> None:
 
 def _append_attributes(
     path: pathlib.Path,
-    data: bytes,
     blocks: list[tuple[str, str]],
+    *,
+    shown: str,
 ) -> Optional[str]:
     """Append to ``path`` each attribute block whose mapping line it lacks.
 
@@ -1041,8 +1040,8 @@ def _append_attributes(
 
     Args:
         path: The ``.gitattributes`` file to append to.
-        data: The bytes the file holds, empty for a missing file.
         blocks: Comment and mapping-line pairs, in the order they land.
+        shown: The file's name relative to the wiki root, for a refusal.
 
     Returns:
         The line that says the file was left untouched and names each
@@ -1051,6 +1050,7 @@ def _append_attributes(
     """
     # git reads the file as bytes, in any encoding: a byte that is not UTF-8
     # rides through the append as it is, escaped here and restored at the write
+    data = _read_attributes(path, shown=shown)
     current = data.decode('utf-8', errors='surrogateescape')
     lines = current.splitlines()
     missing = [block for block in blocks if block[1] not in lines]
@@ -1079,6 +1079,20 @@ def _append_attributes(
     # (this command never touches the index)
     wiki.util.fs.write_atomic(path, text.encode('utf-8', errors='surrogateescape'))
     return None
+
+
+def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
+    """Return the bytes of the ``.gitattributes`` ``path``, empty for a missing file.
+
+    git reads the file as bytes, in any encoding. A file that is not
+    regular, such as a FIFO, is refused before the read, named ``shown``.
+    """
+    if not path.exists():
+        return b''
+    try:
+        return wiki.util.fs.read_regular(path)
+    except _NotRegularFileError:
+        raise wiki.util.fs._not_regular_error(shown) from None
 
 
 def _config_home() -> pathlib.Path:

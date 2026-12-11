@@ -30,6 +30,7 @@ __all__ = [
     'test_new_file_created_equals_updated',
     'test_update_preserves_concurrent_edit',
     'test_init_keeps_a_root_file_made_mid_run',
+    'test_init_seeds_over_a_settings_link_that_stood_before_it',
     'test_update_writes_are_atomic_for_concurrent_readers',
     'test_update_preserves_file_mode',
     'test_update_survives_page_deleted_mid_plan',
@@ -193,6 +194,30 @@ def test_init_keeps_a_root_file_made_mid_run(
     }
     assert (root / made).read_text(encoding='utf-8') == '{}\n'
     assert page.read_text(encoding='utf-8') == '# Readme\n\nBody.\n'
+
+
+def test_init_seeds_over_a_settings_link_that_stood_before_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A settings file that is a broken link before ``init`` is seeded over.
+
+    The link reaches no file, so the run reads it as a missing settings
+    file and seeds one in its place, as ``update`` restores one. It was
+    not made during the run, so the run does not refuse it as made then.
+    """
+    root = tmp_path / 'wiki'
+    page = root / 'notes' / 'readme.md'
+    page.parent.mkdir(parents=True)
+    page.write_text('# Readme\n\nBody.\n', encoding='utf-8')
+    settings = root / '.wiki' / 'settings.json'
+    settings.parent.mkdir()
+    settings.symlink_to('missing.json')
+
+    # the run seeds a regular settings file in the link's place
+    Wiki(root).init()
+    assert not settings.is_symlink()
+    assert 'naming' in json.loads(settings.read_text(encoding='utf-8'))
+    assert (root / '_index.md').is_file()
 
 
 def test_update_writes_are_atomic_for_concurrent_readers(
