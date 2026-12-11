@@ -499,12 +499,9 @@ may include breaking changes, each listed under a Breaking heading.
   `git check-ignore`, `init` with its first files written.
 - An `_index.md` that is not a file of its own stops every command that walks
   the wiki with an error that names it, and exit 2, before the command writes
-  anything. One that is not a regular file, such as a FIFO, gives
-  `Cannot read notes/_index.md (not a regular file).` Before, a command that
-  read it, such as `wiki update`, waited for a writer to open it. One that is
-  the same file as another file of the walk, through a symlink or a name that
-  differs only in case on a case-insensitive filesystem, gives
-  `Cannot read notes/_index.md (the same file as notes/page.md).` Before,
+  anything. One that is the same file as another file of the walk, through a
+  symlink or a name that differs only in case on a case-insensitive filesystem,
+  gives `Cannot read notes/_index.md (the same file as notes/page.md).` Before,
   `wiki update` replaced such a symlink with a regular index built from the
   page's text, so the folder's index took the page's `desc` and body; under a
   name that differs only in case, the index and the page overwrote each other on
@@ -517,11 +514,12 @@ may include breaking changes, each listed under a Breaking heading.
   sweeps a tree, and `wiki read` of a name it does not find. `wiki map` stops
   only at an index that is not a regular file or is a broken link, as it counts
   words. `wiki update` of a subtree and `wiki new` stop for such an index
-  anywhere in the wiki, since they refresh the word counts of the whole wiki;
-  before, they exited 0 with the folder written. `wiki update --check` of a
-  subtree looks at its scope alone. A symlink to a file outside the wiki is read
-  as before. `Wiki` raises the error as a `ValueError`.
-- `wiki init` makes every check it refuses on before its first write, so a
+  anywhere in the wiki, one that is a FIFO included, since they refresh the word
+  counts of the whole wiki; before, they wrote the folder first, then exited 0,
+  or waited for a writer at a FIFO. `wiki update --check` of a subtree looks at
+  its scope alone. A symlink to a file outside the wiki is read as before.
+  `Wiki` raises the error as a `ValueError`.
+- `wiki init` runs every check that can refuse it before its first write, so a
   refused run exits 2 and leaves the tree as it was. It checks for an
   `_index.md` that is not a file of its own, or that is a folder, which its
   sweep cannot read (`Cannot read notes/_index.md (not a regular file).`); a

@@ -56,6 +56,7 @@ __all__ = [
     'test_update_ignores_wikis_above_the_root',
     'test_update_refuses_conflict_markers',
     'test_update_refuses_an_index_that_is_not_a_file_of_its_own',
+    'test_update_takes_an_index_linked_out_of_the_wiki',
     'test_scoped_update_refuses_an_index_beside_its_scope_first',
     'test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh',
     'test_update_fails_at_the_read_of_an_index_link_it_may_not_follow',
@@ -576,7 +577,6 @@ def test_update_refuses_conflict_markers(tmp_path: pathlib.Path, width: int) -> 
             'design.md',
             r'Cannot read core/_index\.md \(the same file as core/design\.md\)\.',
         ),
-        ('../../outside.md', None),
         ('gone.md', r'Cannot read core/_index\.md \(a broken link\)\.'),
         ('_index.md', r'Cannot read core/_index\.md \(a broken link\)\.'),
         ('design.md/x', r'Cannot read core/_index\.md \(a broken link\)\.'),
@@ -584,7 +584,6 @@ def test_update_refuses_conflict_markers(tmp_path: pathlib.Path, width: int) -> 
     ids=[
         'fifo',
         'symlink-to-a-page',
-        'symlink-out-of-the-wiki',
         'dangling-symlink',
         'looped-symlink',
         'symlink-through-a-file',
@@ -593,7 +592,7 @@ def test_update_refuses_conflict_markers(tmp_path: pathlib.Path, width: int) -> 
 def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
     tmp_path: pathlib.Path,
     made: str,
-    error: Optional[str],
+    error: str,
 ) -> None:
     """An index that is no regular file or is a page of the walk refuses the sweep.
 
@@ -601,14 +600,10 @@ def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
     that reaches no file would be swept into a placeholder index, and an
     index that is a page would be written as both on alternate runs, so
     the write and the dry run refuse alike, naming the index, before
-    anything is written. A symlink to a file the walk does not keep is no
-    such index.
+    anything is written.
     """
-    root = tmp_path / 'wiki'
-    root.mkdir()
-    wiki = _make_wiki(root, folders={'core': ['design']})
-    (tmp_path / 'outside.md').write_text('# Outside\n', encoding='utf-8')
-    index = root / 'core' / '_index.md'
+    wiki = _make_wiki(tmp_path, folders={'core': ['design']})
+    index = tmp_path / 'core' / '_index.md'
     index.unlink()
     # stand the index in as a FIFO or as a symlink to the target
     if made == 'fifo':
@@ -616,19 +611,42 @@ def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
     else:
         index.symlink_to(made)
 
-    # a symlink to a file the walk does not keep is swept
-    if error is None:
-        wiki.update()
-        return
-
     # the write and the dry run refuse alike, and nothing is written
-    before = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
     with pytest.raises(ValueError, match=error):
         wiki.update(check=True)
     with pytest.raises(ValueError, match=error):
         wiki.update()
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
+    assert after == before
+
+
+def test_update_takes_an_index_linked_out_of_the_wiki(tmp_path: pathlib.Path) -> None:
+    """An index linked to a file outside the wiki is read, not refused.
+
+    The file is no file the walk keeps, so the index is a file of its own:
+    the run reads it through the link, says it holds no frontmatter, and
+    writes no page or index, the link and the file it reaches included.
+    """
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    wiki = _make_wiki(root, folders={'core': ['design']})
+    outside = tmp_path / 'outside.md'
+    outside.write_text('# Outside\n', encoding='utf-8')
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    index.symlink_to('../../outside.md')
+    before = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+
+    # the run names the index it read and writes no page or index
+    notices = _capture_notices(wiki)
+    assert wiki.update() == []
+    err = '\n'.join(event.description for event in notices)
+    assert 'Empty or truncated index (no frontmatter) in core/_index.md' in err
     after = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
     assert after == before
+    assert os.readlink(index) == '../../outside.md'
+    assert outside.read_text(encoding='utf-8') == '# Outside\n'
 
 
 @pytest.mark.parametrize(
@@ -710,14 +728,14 @@ def test_update_fails_at_the_read_of_an_index_link_it_may_not_follow(
     index = root / 'notes' / '_index.md'
     index.unlink()
     index.symlink_to('../../locked/index.md')
-    before = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    before = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
     os.chmod(locked, 0o000)
     try:
         with pytest.raises(PermissionError, match=r'notes/_index\.md'):
             wiki.update()
     finally:
         os.chmod(locked, 0o700)
-    after = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    after = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
     assert after == before
 
 

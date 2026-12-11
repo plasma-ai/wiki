@@ -1650,12 +1650,10 @@ class Wiki:
             #   and the plan name the root as the index not yet written does
             self._root_name = self._root_name_in(root_text)
         # walk and plan the tree before the first write, so a tree the sweep
-        # refuses -- an index the walk refuses, a file the plan cannot read, a
-        # merge conflict marker -- leaves the tree as it was; the plan reads
-        # the root index from memory, and a root not made yet holds no tree;
-        # the notice of a fence the walk cannot draw waits for the settings
-        # warnings, which lead
+        # refuses leaves the tree as it was; a root not made yet holds no tree
         plan = None
+        # hold the notice of a fence the walk cannot draw for the settings
+        # warnings, which lead
         held = self._held_notices = []
         try:
             if self._root.is_dir():
@@ -1666,9 +1664,8 @@ class Wiki:
                 for folder, _ in walk:
                     index = folder / WIKI_INDEX
                     if index.is_dir():
-                        raise _unreadable_index_error(
-                            self._relpath(index), 'not a regular file'
-                        )
+                        raise self._not_regular_error(index)
+                # the plan reads the root index from memory
                 plan = self._plan(self._root, now=now, walk=walk, root_text=root_text)
                 # a re-init sweeps an existing tree like update, so it refuses
                 # over merge conflict markers rather than bake one conflict
@@ -1908,7 +1905,10 @@ class Wiki:
         if (source / 'plugins').is_dir():
             for plugin in sorted((source / 'plugins').iterdir()):
                 # a dot-named entry, such as an AppleDouble file, is no plugin
-                if plugin.name.startswith('.') or (not plugin.is_dir()):
+                if plugin.name.startswith('.'):
+                    continue
+                # a file is no plugin
+                if not plugin.is_dir():
                     continue
                 target = plugins_dir / plugin.name
                 _refuse_wrong_kinds(self._root, plugin, target)
@@ -1919,11 +1919,8 @@ class Wiki:
                     for asset in _OBSIDIAN_PLUGIN_DIGESTS[plugin.name]:
                         _refuse_wrong_kind(self._root, target / asset, folder=False)
                         if (plugin / asset).is_dir():
-                            shown = (plugin / asset).relative_to(self._root)
-                            raise ValueError(
-                                f'Cannot install the Obsidian config: {shown} is a'
-                                ' folder.'
-                            )
+                            shown = str((plugin / asset).relative_to(self._root))
+                            raise _vault_install_error(shown, 'is a folder')
         for plugin_id in _BUNDLED_PLUGINS:
             target = plugins_dir / plugin_id
             _refuse_wrong_kind(self._root, target, folder=True)
@@ -1962,7 +1959,10 @@ class Wiki:
         for source in entries:
             # a dot-named file, such as the ._<name> AppleDouble file macOS
             # keeps on an exFAT or SMB volume, is no part of the config
-            if source.name.startswith('.') or not source.name.endswith('.json'):
+            if source.name.startswith('.'):
+                continue
+            # only the top-level json files are the config
+            if not source.name.endswith('.json'):
                 continue
             target = obsidian_dir / source.name
             # a staged file that is not UTF-8 is named, as a vault file is;
@@ -2196,6 +2196,12 @@ class Wiki:
                 reads for the scope is a FIFO
                 (:meth:`_refuse_irregular_ignores`,
                 :meth:`_refuse_irregular_status_inputs`).
+            ValueError: If an index in the scope is not a plain file of
+                its own -- neither a file nor a folder, a broken link, or
+                the same file as a file the walk keeps -- so the write and
+                the dry run refuse alike, naming it, before any write; a
+                write of one folder refuses such an index anywhere in the
+                wiki (:meth:`_walk_root`).
 
         Note:
             A scoped update (``name`` set) does not refresh the parent
@@ -2247,14 +2253,14 @@ class Wiki:
         # a dry run reports without mutating, so the marker guarantee
         # applies only to a writing run
         if not check:
-            # a write of one folder refuses, before it writes, an index the
-            # counts refresh would refuse after the writes, and hands that
-            # refresh the walk; the sweep `new` runs inside refuses none, as
-            # `new` refused before its write, and takes the walk `new` took
-            if (folder != self._root) and self._unwalkable_refused:
-                counts_walk = self._unwalkable_walk
-            elif folder != self._root:
-                counts_walk = self._refuse_unwalkable()
+            # refuse, before the writes, an index the counts refresh would
+            # refuse after them, and hand that refresh the walk
+            if folder != self._root:
+                # the sweep `new` runs inside takes the walk `new` took
+                if self._unwalkable_refused:
+                    counts_walk = self._unwalkable_walk
+                else:
+                    counts_walk = self._walk_root()
             # restore the declared-root marker before reading policy from it
             for event in self._ensure_settings():
                 self._dispatch_notice(event)
@@ -2461,11 +2467,9 @@ class Wiki:
                 f' run `wiki new` on it first (each level carries its'
                 f' own authored index).'
             )
-        # an index from the root down to the parent that is neither a file nor
-        # a folder, such as a FIFO, or one down to the target that is a broken
-        # link, stops any run that reads it, as it stops the walk: it is
-        # refused here, before the write, and not in the sweep with the index
-        # written
+        # refuse, before the write, an index from the root to the parent that
+        # is neither a file nor a folder (a FIFO), or one to the target that is
+        # a broken link -- the sweep would refuse it with the index written
         levels = folder.relative_to(self._root).parts
         for end in range(len(levels) + 1):
             index = self._root.joinpath(*levels[:end], WIKI_INDEX)
@@ -2473,15 +2477,12 @@ class Wiki:
                 status = os.stat(index)
             except OSError as e:
                 if _is_broken_link(index, e):
-                    raise _unreadable_index_error(
-                        self._relpath(index), 'a broken link'
-                    ) from e
+                    shown = self._relpath(index)
+                    raise _unreadable_index_error(shown, 'a broken link') from e
                 continue
             mode = status.st_mode
             if (end < len(levels)) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
-                raise _unreadable_index_error(
-                    self._relpath(index), 'not a regular file'
-                )
+                raise self._not_regular_error(index)
         # any entry at the index's name counts as one, a dangling link too
         index_path = folder / WIKI_INDEX
         index_exists = (
@@ -2535,7 +2536,7 @@ class Wiki:
         # serves that refresh
         root_walk = None
         if parent != self._root:
-            root_walk = self._refuse_unwalkable()
+            root_walk = self._walk_root()
         _, baseline, _ = self._plan(parent, now=now, walk=walk)
         self._refuse_conflicted(baseline)
         # free the pre-flight's walk and baseline before the sweep below walks and
@@ -5119,12 +5120,11 @@ class Wiki:
             status = os.stat(index)
         except OSError as e:
             if _is_broken_link(index, e):
-                raise _unreadable_index_error(
-                    self._relpath(index), 'a broken link'
-                ) from e
+                shown = self._relpath(index)
+                raise _unreadable_index_error(shown, 'a broken link') from e
             return children, pages
         if not (stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode)):
-            raise _unreadable_index_error(self._relpath(index), 'not a regular file')
+            raise self._not_regular_error(index)
         return children, pages
 
     def _walk(self: Wiki, folder: pathlib.Path) -> list[_WalkStep]:
@@ -5208,8 +5208,8 @@ class Wiki:
                     reason = f'the same file as {self._relpath(page)}'
                     raise _unreadable_index_error(self._relpath(index), reason)
 
-    def _refuse_unwalkable(self: Wiki) -> Optional[list[_WalkStep]]:
-        """Refuse an index anywhere in the wiki that a walk of the root refuses.
+    def _walk_root(self: Wiki) -> Optional[list[_WalkStep]]:
+        """Return the root's walk, or ``None`` when it fails without refusing an index.
 
         A run that writes one folder below the root walks the whole wiki
         only when it refreshes the counts, after the writes, so it walks
@@ -5220,6 +5220,10 @@ class Wiki:
         Returns:
             The root's walk, for the refresh of the counts, or ``None``
             when the walk failed.
+
+        Raises:
+            ValueError: If an index in the wiki is not a plain file of its
+                own (the walk's refusal).
 
         """
         try:
@@ -8359,6 +8363,11 @@ def _link_folder_error(folder: str, reason: str) -> ValueError:
     )
 
 
+def _vault_install_error(shown: str, reason: str) -> ValueError:
+    """Build the Obsidian install error, naming the path and the cause."""
+    return ValueError(f'Cannot install the Obsidian config: {shown} {reason}.')
+
+
 def _as_json(value: Any) -> str:
     """Return a wrong settings value as the JSON a settings error prints.
 
@@ -8389,8 +8398,8 @@ def _refuse_wrong_kind(
         wrong = path.is_dir() and not path.is_symlink()
     if wrong:
         kind = 'not a folder' if folder else 'a folder'
-        shown = path.relative_to(root)
-        raise ValueError(f'Cannot install the Obsidian config: {shown} is {kind}.')
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, f'is {kind}')
 
 
 def _refuse_wrong_kinds(
@@ -8427,16 +8436,11 @@ def _refuse_unreadable(root: pathlib.Path, path: pathlib.Path) -> None:
         if regular:
             os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
     except OSError as e:
-        shown = path.relative_to(root)
-        raise ValueError(
-            f'Cannot install the Obsidian config: {shown} cannot be read'
-            f' ({e.strerror}).'
-        ) from e
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, f'cannot be read ({e.strerror})') from e
     if not regular:
-        shown = path.relative_to(root)
-        raise ValueError(
-            f'Cannot install the Obsidian config: {shown} is not a regular file.'
-        )
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, 'is not a regular file')
 
 
 def _read_vault_json(

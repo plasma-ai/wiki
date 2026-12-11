@@ -146,11 +146,12 @@ def test_update_preserves_concurrent_edit(
 
 
 @pytest.mark.parametrize(
-    ('made', 'made_paths'),
-    [
+    argnames=('made', 'made_paths'),
+    argvalues=[
         ('_index.md', {'_index.md'}),
         ('.wiki/settings.json', {'.wiki', '.wiki/settings.json'}),
     ],
+    ids=['root-index', 'settings-file'],
 )
 def test_init_keeps_a_root_file_made_mid_run(
     tmp_path: pathlib.Path,

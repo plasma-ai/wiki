@@ -20,12 +20,21 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 from collections.abc import Callable
 from typing import Optional, Union
 
 import pytest
 
-from tests._helpers import GIT, _env, _git, _needs_git, _needs_unprivileged, _tzif
+from tests._helpers import (
+    GIT,
+    _env,
+    _git,
+    _needs_git,
+    _needs_unprivileged,
+    _require_folding,
+    _tzif,
+)
 from wiki import __version__ as WIKI_VERSION
 from wiki.cli.utils import configure_git_merge_driver
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CONFIG_DIR, WIKI_FREEZE_TIME
@@ -728,13 +737,13 @@ def test_index_that_is_no_regular_file_stops_every_policy_command(
     elif fault == 'symlink-to-itself':
         index.symlink_to('_index.md')
     elif fault == 'fifo-in-another-case':
+        # a variant of the index's name is the index only where the
+        # filesystem folds case
+        _require_folding(root / 'core', 'CaseProbe', 'caseprobe')
         os.mkfifo(root / 'core' / '_INDEX.md')
-        if not index.exists():
-            pytest.skip('requires a case-insensitive filesystem')
     else:
+        _require_folding(root / 'core', 'CaseProbe', 'caseprobe')
         (root / 'core' / '_INDEX.md').symlink_to('gone.md')
-        if not os.path.lexists(index):
-            pytest.skip('requires a case-insensitive filesystem')
     before = _tree(root)
 
     # each command says the one line and writes nothing
@@ -792,9 +801,10 @@ def test_index_that_is_a_page_of_the_walk_stops_every_walking_command(
         (root / 'guides' / '_index.md').unlink()
         (root / 'guides' / '_index.md').symlink_to('../core/design.md')
     else:
+        # a variant of the index's name is the index only where the
+        # filesystem folds case
+        _require_folding(root / 'core', 'CaseProbe', 'caseprobe')
         (root / 'core' / '_index.md').rename(root / 'core' / '_Index.md')
-        if not (root / 'core' / '_index.md').exists():
-            pytest.skip('requires a case-insensitive filesystem')
     before = _tree(root)
 
     # each command that walks the wiki says the one line and writes nothing,
@@ -982,9 +992,11 @@ def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
     assert not (outer / 'newsub').exists()
 
 
+# frontmatter over a body that holds one unresolved merge conflict
 _CONFLICT = (
     b'---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n'
 )
+# the strerror text of a read refused for permission
 _DENIED = os.strerror(errno.EACCES)
 
 
@@ -992,6 +1004,7 @@ _DENIED = os.strerror(errno.EACCES)
 @pytest.mark.parametrize(
     argnames=('planted', 'fault', 'data', 'error'),
     argvalues=[
+        # index faults
         pytest.param(
             'wiki/core/_index.md',
             'fifo',
@@ -1041,6 +1054,7 @@ _DENIED = os.strerror(errno.EACCES)
             'Cannot read _index.md (not a regular file).',
             id='root-index-folder',
         ),
+        # conflict markers and encodings
         pytest.param(
             'wiki/core/design.md',
             'write',
@@ -1069,11 +1083,12 @@ _DENIED = os.strerror(errno.EACCES)
             'core/_index.md: not valid UTF-8 at byte 8; re-save the file as UTF-8',
             id='index-not-utf8',
         ),
+        # unreadable pages and indexes
         pytest.param(
             'wiki/core/design.md',
             'unreadable',
             None,
-            f"[Errno 13] {_DENIED}: '{{root}}/core/design.md'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/core/design.md'",
             id='page-unreadable',
             marks=_needs_unprivileged,
         ),
@@ -1081,10 +1096,11 @@ _DENIED = os.strerror(errno.EACCES)
             'wiki/core/_index.md',
             'unreadable',
             b'# Core\n',
-            f"[Errno 13] {_DENIED}: '{{root}}/core/_index.md'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/core/_index.md'",
             id='index-unreadable',
             marks=_needs_unprivileged,
         ),
+        # vault and staged JSON
         pytest.param(
             'wiki/.obsidian/app.json',
             'write',
@@ -1118,7 +1134,7 @@ _DENIED = os.strerror(errno.EACCES)
             'wiki/.obsidian/app.json',
             'unreadable',
             None,
-            f"[Errno 13] {_DENIED}: '{{root}}/.obsidian/app.json'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.obsidian/app.json'",
             id='vault-unreadable',
             marks=_needs_unprivileged,
         ),
@@ -1153,15 +1169,17 @@ _DENIED = os.strerror(errno.EACCES)
             'Cannot merge list into dict: .obsidian/app.json',
             id='staged-app-list',
         ),
+        # counts cache
         pytest.param(
             'wiki/.wiki/cache/word_counts.json',
             'write',
-            b'{"core/design.md": {"words": ' + b'9' * 5000 + b'}}',
-            'Exceeds the limit (4300 digits) for integer string conversion: value'
-            ' has 5000 digits; use sys.set_int_max_str_digits() to increase the'
-            ' limit',
+            ('{"core/design.md": {"words": ' + _MANY_DIGITS + '}}').encode(),
+            f'Exceeds the limit ({sys.get_int_max_str_digits()} digits) for integer'
+            f' string conversion: value has {len(_MANY_DIGITS)} digits; use'
+            ' sys.set_int_max_str_digits() to increase the limit',
             id='counts-cache-past-the-digit-limit',
         ),
+        # Obsidian install paths
         pytest.param(
             'wiki/.obsidian',
             'write',
@@ -1274,15 +1292,16 @@ _DENIED = os.strerror(errno.EACCES)
             'wiki/.wiki/obsidian',
             'unreadable-folder',
             None,
-            f"[Errno 13] {_DENIED}: '{{root}}/.wiki/obsidian'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.wiki/obsidian'",
             id='staged-config-unreadable',
             marks=_needs_unprivileged,
         ),
+        # attributes files
         pytest.param(
             'wiki/.gitattributes',
             'unreadable',
             b'*.md text\n',
-            f"[Errno 13] {_DENIED}: '{{root}}/.gitattributes'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.gitattributes'",
             id='wiki-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
@@ -1290,7 +1309,7 @@ _DENIED = os.strerror(errno.EACCES)
             '.gitattributes',
             'unreadable',
             None,
-            f"[Errno 13] {_DENIED}: '{{repo}}/.gitattributes'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{repo}}/.gitattributes'",
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
@@ -5081,14 +5100,14 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
         pytest.param(
             '.wiki/obsidian',
             'unreadable',
-            f"[Errno 13] {_DENIED}: '{{root}}/.wiki/obsidian'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.wiki/obsidian'",
             id='staged-config-unreadable',
             marks=_needs_unprivileged,
         ),
         pytest.param(
             '.wiki/obsidian',
             'unlistable',
-            f"[Errno 13] {_DENIED}: '{{root}}/.wiki/obsidian'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.wiki/obsidian'",
             id='staged-config-unlistable',
             marks=_needs_unprivileged,
         ),
@@ -5107,14 +5126,14 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
         pytest.param(
             '.gitattributes',
             'unreadable',
-            f"[Errno 13] {_DENIED}: '{{root}}/.gitattributes'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{root}}/.gitattributes'",
             id='wiki-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
         pytest.param(
             '../.gitattributes',
             'unreadable',
-            f"[Errno 13] {_DENIED}: '{{repo}}/.gitattributes'",
+            f"[Errno {errno.EACCES}] {_DENIED}: '{{repo}}/.gitattributes'",
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
@@ -5173,15 +5192,21 @@ def test_config_refuses_before_its_first_write(
 
 
 @pytest.mark.parametrize(
-    argnames='planted',
+    argnames=('planted', 'held_file'),
     argvalues=[
-        pytest.param('.wiki/obsidian/plugins/.trash/data.json', id='dot-plugin'),
+        pytest.param(
+            '.wiki/obsidian/plugins/.trash/data.json',
+            True,
+            id='dot-plugin',
+        ),
         pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/._data.json',
+            False,
             id='dot-file-of-a-plugin',
         ),
         pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/.cache/x',
+            True,
             id='dot-folder-of-a-plugin',
         ),
     ],
@@ -5189,6 +5214,7 @@ def test_config_refuses_before_its_first_write(
 def test_config_passes_over_dot_named_staged_entries(
     tmp_path: pathlib.Path,
     planted: str,
+    held_file: bool,
 ) -> None:
     """A staged entry the install passes over is no reason to refuse it.
 
@@ -5205,13 +5231,13 @@ def test_config_passes_over_dot_named_staged_entries(
     # a file in the vault where the staged dot-named folder would be copied
     staged = pathlib.PurePosixPath(planted).relative_to('.wiki/obsidian')
     held = root / '.obsidian' / staged.parent
-    if held.name.startswith('.'):
+    if held_file:
         _write(held, 'Not a folder.\n')
 
     # the install runs, and the vault holds nothing it passed over
     result = _wiki(root, 'config', '--path', str(root))
     assert result.returncode == 0, result.stdout + result.stderr
-    if held.name.startswith('.'):
+    if held_file:
         assert held.read_text(encoding='utf-8') == 'Not a folder.\n'
     else:
         assert not (root / '.obsidian' / staged).exists()

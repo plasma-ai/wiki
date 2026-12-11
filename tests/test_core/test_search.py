@@ -9,13 +9,13 @@ import sqlite3
 
 import pytest
 
+from tests._helpers import _require_folding
 from wiki.core.wiki import Wiki
 from wiki.util import filesystem
 
 from ._helpers import (
     _capture_notices,
     _make_wiki,
-    _require_folding,
     _set_exclude_patterns,
 )
 

@@ -21,9 +21,10 @@ from typing import Any
 
 import pytest
 
+from tests._helpers import _require_folding
 from wiki.core.wiki import Wiki
 
-from ._helpers import _make_wiki, _require_folding, _set_exclude_patterns
+from ._helpers import _make_wiki, _set_exclude_patterns
 
 __all__ = [
     'test_authoring_workflow_init_update_lint_read_match',
@@ -187,7 +188,9 @@ def test_new_generates_a_converged_index(tmp_path: pathlib.Path) -> None:
 
 
 @pytest.mark.parametrize(
-    'made', [True, False], ids=['folder-made', 'folder-that-stood']
+    argnames='made',
+    argvalues=[True, False],
+    ids=['folder-made', 'folder-that-stood'],
 )
 def test_new_counts_the_index_it_writes(tmp_path: pathlib.Path, made: bool) -> None:
     """``new`` leaves the word counts as a fresh count of the wiki gives them.
@@ -407,13 +410,13 @@ def test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing(
         os.mkfifo(path)
     else:
         path.symlink_to(made)
-    before = {p: p.read_bytes() for p in tmp_path.rglob('*.md') if p.is_file()}
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
 
     # the refusal names the index, and nothing is written
     error = re.escape(f'Cannot read {index} ({reason}).')
     with pytest.raises(ValueError, match=error):
         Wiki(tmp_path).new('tools/sub/backup', desc='A real desc.', content='Body.')
-    after = {p: p.read_bytes() for p in tmp_path.rglob('*.md') if p.is_file()}
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
     assert after == before
 
 
