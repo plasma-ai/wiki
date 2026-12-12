@@ -499,8 +499,9 @@ other line of one is drift:
 - `crates/wiki-cli/src/config.rs`: the fields `user_home`, `trace`, `tzpath`,
   `temp`, `cwd`, `freeze_time`, whose judge is `src/app/clock.rs`, `git`,
   `threads`, whose judge is `src/app/threads.rs`, `timings`, and `env`, the
-  environment `init` and `config` read `OFFLINE_MODE` from and run `curl` in,
-  with the imports they need; the doc of `home`; and the doc and the `#[expect]`
+  environment `init` and `config` read `OFFLINE_MODE` from and run `curl` in and
+  the merge driver runs its merge in, with the imports they need; no field
+  `home`, since `install` reads `user_home`; and the doc and the `#[expect]`
   reason of `from_env`, which also reads the working folder.
 - `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
@@ -1666,9 +1667,11 @@ full-text table, so a binary whose C code does not work leaves none.
   Python's, so `LoadError` names them apart and the probe answers them as
   refusals.
 - **A path is spelled and resolved as Python does.** `wiki_pytext::path` holds
-  `normpath` and `relpath` over text, `realpath` over the file system, and
-  `PurePath`, a path as `pathlib` parses it, with the parts of `pathlib` v1
-  calls. Rust's own paths read a text otherwise: `Path` keeps a `.` that opens a
+  `realpath` over the file system and `PurePath`, a path as `pathlib` parses it,
+  with the parts of `pathlib` v1 calls. The engine joins and normalizes a link
+  target over bytes in `link::joined`, as `os.path.normpath` of `pathlib`'s
+  join, and spells a path from a folder in `link::relpath`, as `os.path.relpath`
+  does. Rust's own paths read a text otherwise: `Path` keeps a `.` that opens a
   path, reads `//` as `/`, writes back the separators it was given, and splits a
   name that opens with dots at another dot, so `clippy.toml` disallows
   `Path::extension`, `Path::file_stem`, `Path::with_extension` and
@@ -1679,15 +1682,13 @@ full-text table, so a binary whose C code does not work leaves none.
   a page path goes through `PurePath`. `canonicalize` fails where a part is
   missing and gives a name the case it has on the disk, where `realpath` keeps
   what it cannot read and the case it is typed in. `Path.resolve` is `realpath`
-  in the oracle's interpreter, so the engine calls `realpath` for it. `relpath`
-  takes absolute paths only, as v1 gives it, and panics on a relative one, which
-  Python reads from the working folder. `realpath` takes the working folder,
-  which the configuration module reads once (`clippy.toml` disallows
-  `env::current_dir` elsewhere) and keeps with the error where it cannot be
-  read, since only a relative path needs it and Python prints that error's own
-  text (`[Errno n] <strerror>`) there. `realpath` reads bytes, so a link whose
-  target is not UTF-8 resolves as in Python; a caller that needs text decides at
-  its boundary.
+  in the oracle's interpreter, so the engine calls `realpath` for it. `realpath`
+  takes the working folder, which the configuration module reads once
+  (`clippy.toml` disallows `env::current_dir` elsewhere) and keeps with the
+  error where it cannot be read, since only a relative path needs it and Python
+  prints that error's own text (`[Errno n] <strerror>`) there. `realpath` reads
+  bytes, so a link whose target is not UTF-8 resolves as in Python; a caller
+  that needs text decides at its boundary.
 - **`regex` and `fancy-regex` are taken without their default features.** The
   gateway passes nothing through, so no native Unicode class, case fold or word
   boundary is ever used, and the crates' Unicode tables are left out. A feature
@@ -1738,12 +1739,10 @@ full-text table, so a binary whose C code does not work leaves none.
   is a key no file is found for, which v1 calls a zone it does not know. jiff's
   own words for data it refuses are never printed: the judge refuses first, and
   `Unparsed` stands for data the judge takes and jiff refuses, of which none is
-  known. `strftime` fails where `%z` meets an offset of a day or more, as
-  `utcoffset()` does. jiff is taken without its default features, so neither its
-  own lookup of a zone nor a database of zones is compiled; `clippy.toml`
-  disallows the calls that look a zone up by name or read the host's zone, and
-  the engine parses no text into jiff's zoned datetime, whose parsers look a
-  name up too.
+  known. jiff is taken without its default features, so neither its own lookup
+  of a zone nor a database of zones is compiled; `clippy.toml` disallows the
+  calls that look a zone up by name or read the host's zone, and the engine
+  parses no text into jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

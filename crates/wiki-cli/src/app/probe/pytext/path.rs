@@ -1,5 +1,5 @@
-//! Python's paths: `os.path.normpath`, `relpath` and `realpath`, and how
-//! `pathlib` parses, joins and changes a path.
+//! Python's paths: `os.path.realpath`, and how `pathlib` parses, joins and
+//! changes a path.
 //!
 //! Where `pathlib` raises a `ValueError`, an answer is `None`, as the
 //! reference side answers it: v1 reads none of those messages.
@@ -31,19 +31,6 @@ const ROOT: &str = "<root>";
 
 /// The entries, in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
-    ProbeEntry {
-        name: "os_path_normpath",
-        home: || any::type_name_of_val(&path::normpath),
-        answer: |arguments| {
-            let text = arguments.text("path")?;
-            Ok(ProbeOutcome::Returned(Value::from(path::normpath(text))))
-        },
-    },
-    ProbeEntry {
-        name: "os_path_relpath",
-        home: || any::type_name_of_val(&path::relpath),
-        answer: relpath,
-    },
     ProbeEntry {
         name: "os_path_realpath",
         home: || any::type_name_of_val(&path::realpath),
@@ -89,15 +76,6 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         },
     },
 ];
-
-/// Answers the path that leads from `start` to `path`, two absolute paths.
-fn relpath(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let path = absolute(arguments, "path")?;
-    let start = absolute(arguments, "start")?;
-    Ok(ProbeOutcome::Returned(Value::from(path::relpath(
-        path, start,
-    ))))
-}
 
 /// Answers the path `path` names below a folder that holds the tree `tree`,
 /// as `realpath` resolves it and as `Path.resolve` does, with [`ROOT`] for
@@ -229,20 +207,4 @@ fn relative_to(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReq
 /// Returns the text of `path`, or `None` where there is no path.
 fn spelled(path: Option<PurePath>) -> Value {
     Value::from(path.map(|path| path.to_string()))
-}
-
-/// Reads the argument of the parameter `name`, an absolute path.
-fn absolute<'a>(
-    arguments: &mut Arguments<'a>,
-    name: &'static str,
-) -> Result<&'a str, InvalidRequestError> {
-    let path = arguments.text(name)?;
-    if path.starts_with('/') {
-        Ok(path)
-    } else {
-        Err(InvalidRequestError::WrongType {
-            name,
-            expected: "an absolute path",
-        })
-    }
 }
