@@ -1,4 +1,4 @@
-//! The path context that every filesystem error carries.
+//! The path context of the skill installer's filesystem errors.
 
 use std::io;
 use std::path::Path;

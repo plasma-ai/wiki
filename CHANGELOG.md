@@ -144,6 +144,13 @@ releases.
   Before, `wiki update` swept such an index into a fresh one, `wiki init`
   replaced a root one with a fresh index, and `wiki new` refused one as an index
   to edit. 1.x now does the same.
+- An `_index.md` that is the same file as another file of the walk is refused
+  only where the index is a symbolic link or its folder keeps a file whose name
+  differs from `_index.md` only in case. Before, on a volume that folds case, an
+  `_INDEX.md` that the exclude patterns or git's ignore rules take out,
+  hard-linked to a page, stopped every command that walks the wiki with exit 2;
+  on a volume that keeps case, a plain `_index.md` hard-linked to a page, beside
+  a page named `_Index.md`, was not refused. 1.x does the same.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
   that their git calls read and that is a FIFO, or a link to one, with
