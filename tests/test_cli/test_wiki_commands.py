@@ -1361,6 +1361,13 @@ _DENIED = os.strerror(errno.EACCES)
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
+        pytest.param(
+            '.gitattributes',
+            'symlink',
+            'victim/settings.json',
+            'Cannot read ../.gitattributes (a symlink).',
+            id='repository-attributes-symlink',
+        ),
     ],
 )
 def test_init_refuses_before_its_first_write(
@@ -5234,6 +5241,12 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
             f"[Errno {errno.EACCES}] {_DENIED}: '{{repo}}/.gitattributes'",
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
+        ),
+        pytest.param(
+            '.gitattributes',
+            'symlink',
+            'Cannot read .gitattributes (a symlink).',
+            id='wiki-attributes-symlink',
         ),
     ],
 )

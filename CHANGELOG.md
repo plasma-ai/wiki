@@ -628,6 +628,11 @@ may include breaking changes, each listed under a Breaking heading.
   link to a private file had its text copied into the vault, where the next
   commit takes it. A file the install copies that stands in the vault as a
   symlink is still replaced with a regular file.
+- `wiki init` and `wiki config` refuse a `.gitattributes` the merge driver's
+  wiring reads that is a symlink, with exit 2 and
+  `Cannot read <path> (a symlink).`, before their first write, as git reads none
+  through a link. Before, they copied the text of the file the link reaches into
+  a regular `.gitattributes` in its place, where the next commit takes it.
 
 ## [1.10.0] - 2026-11-27
 

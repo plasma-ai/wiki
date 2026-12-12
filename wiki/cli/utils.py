@@ -38,7 +38,7 @@ from wiki.constants import (
 )
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
-from wiki.exceptions import _NotRegularFileError, _Terminated
+from wiki.exceptions import _NotRegularFileError, _SymlinkError, _Terminated
 from wiki.util.git import GitInputs
 
 __all__ = [
@@ -806,7 +806,8 @@ def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
 
     Raises:
         ValueError: If a ``.gitattributes`` it maps is not a regular
-            file, such as a FIFO, naming it relative to ``path``.
+            file, such as a FIFO, or is a symlink, naming it relative to
+            ``path``.
 
     """
     # git answers for a root not made yet from the nearest folder that is
@@ -1102,14 +1103,19 @@ def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
     """Return the bytes of the ``.gitattributes`` ``path``, empty for a missing file.
 
     git reads the file as bytes, in any encoding. A file that is not
-    regular, such as a FIFO, is refused before the read, named ``shown``.
+    regular, such as a FIFO, is refused before the read, named ``shown``,
+    and so is a symlink: git reads no ``.gitattributes`` through a link,
+    and the wiring would copy the link's target into the file it writes
+    in the link's place.
     """
     if not path.exists():
         return b''
     try:
-        return wiki.util.fs.read_regular(path)
+        return wiki.util.fs.read_regular(path, follow=False)
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(shown) from None
+    except _SymlinkError:
+        raise ValueError(f'Cannot read {shown} (a symlink).') from None
 
 
 def _config_home() -> pathlib.Path:
