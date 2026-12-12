@@ -202,6 +202,14 @@ pub enum WalkError {
         /// The file, relative to the wiki's root.
         file: PathBuf,
     },
+    /// A folder's index is a symlink to a file the walk does not keep, such
+    /// as one outside the wiki or in `.git`, whose text a run would copy
+    /// into the regular index it writes in the link's place.
+    #[error("Cannot read {} (a symlink).", path::py_display(.path))]
+    IndexLink {
+        /// The index, relative to the wiki's root.
+        path: PathBuf,
+    },
     /// An ignore file the fence's probe reads is a FIFO, whose read would
     /// wait for a writer.
     #[error(transparent)]
@@ -288,6 +296,8 @@ struct Aliased {
     device: u64,
     /// The inode of the file it is.
     inode: u64,
+    /// Whether it is a symlink, where it is not just another spelling.
+    link: bool,
 }
 
 /// One entry of a folder, as the listing found it.
@@ -412,7 +422,8 @@ impl<'a> Listing<'a> {
     /// holds, for a write whose own walk covers one folder, since the
     /// refresh of the counts makes that walk only after the writes: a name
     /// that is not UTF-8 anywhere below the root (D4), and an index that is
-    /// no regular file, a link reaching no file or not a file of its own.
+    /// no regular file, a link reaching no file, not a file of its own or a
+    /// link.
     /// The walk is made on this listing, which reads only the folders it has
     /// not listed yet. Its other failures and its notices are dropped, so
     /// the run meets them where v1 does; a caller draws the fence first,
@@ -424,8 +435,9 @@ impl<'a> Listing<'a> {
     /// # Errors
     ///
     /// Returns [`WalkError::NotUtf8`], [`WalkError::IndexNotFile`],
-    /// [`WalkError::IndexBrokenLink`] or [`WalkError::IndexNotOwn`] for the
-    /// first such name or index in the walk's order, and
+    /// [`WalkError::IndexBrokenLink`], [`WalkError::IndexNotOwn`] or
+    /// [`WalkError::IndexLink`] for the first such name or index in the
+    /// walk's order, and
     /// [`WalkError::Interrupted`] where `context` asks the run to stop.
     pub(crate) fn refuse_unwalkable(&mut self, context: Context<'_>) -> Result<(), WalkError> {
         match self.walk(&RelativePath::root(), context).result {
@@ -434,6 +446,7 @@ impl<'a> Listing<'a> {
                 | WalkError::IndexNotFile { .. }
                 | WalkError::IndexBrokenLink { .. }
                 | WalkError::IndexNotOwn { .. }
+                | WalkError::IndexLink { .. }
                 | WalkError::Interrupted(_)),
             ) => Err(error),
             Ok(_) | Err(_) => Ok(()),
@@ -538,14 +551,16 @@ impl<'a> Listing<'a> {
     }
 
     /// Refuses an index of `aliased` that is the same file as a file the
-    /// walk of `tree` keeps. Only an index found through a link or under
-    /// another spelling can be, so a walk that finds none asks nothing more
-    /// of the file system.
+    /// walk of `tree` keeps, and then one that is a symlink to any other
+    /// file. Only an index found through a link or under another spelling
+    /// can be either, so a walk that finds none asks nothing more of the
+    /// file system.
     ///
     /// # Errors
     ///
-    /// Returns [`WalkError::IndexNotOwn`] for the first such index, at the
-    /// first file in the walk's order that it is.
+    /// Returns [`WalkError::IndexNotOwn`] for the first index that is a file
+    /// the walk keeps, at the first file in the walk's order that it is, and
+    /// [`WalkError::IndexLink`] for the first other index that is a symlink.
     fn refuse_shared_index(&self, tree: &Tree, aliased: &[Aliased]) -> Result<(), WalkError> {
         for file in tree.folders.iter().flat_map(|folder| &folder.files) {
             // A file gone since the walk listed it is no file the index is.
@@ -562,6 +577,11 @@ impl<'a> Listing<'a> {
                     file: PathBuf::from(file.as_str()),
                 });
             }
+        }
+        if let Some(index) = aliased.iter().find(|index| index.link) {
+            return Err(WalkError::IndexLink {
+                path: PathBuf::from(OsStr::from_bytes(&index.path)),
+            });
         }
         Ok(())
     }
@@ -665,6 +685,8 @@ impl<'a> Listing<'a> {
                             path: relative,
                             device: metadata.dev(),
                             inode: metadata.ino(),
+                            link: fs::symlink_metadata(&absolute)
+                                .is_ok_and(|metadata| metadata.is_symlink()),
                         });
                     }
                 }

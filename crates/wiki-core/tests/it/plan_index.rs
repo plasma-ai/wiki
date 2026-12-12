@@ -622,42 +622,6 @@ fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
     Ok(())
 }
 
-/// Checks that a row whose folder's index is a link out of the root keeps
-/// its own desc, though its label takes the category the file there gives,
-/// as v1 reads the planned text of that index and checks only the desc's
-/// page against the root.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the file outside the wiki that a link leads to"
-)]
-fn a_row_whose_index_leads_out_of_the_root_keeps_its_desc() -> TestResult {
-    let sandbox = Sandbox::new(&[("ext", &["p"])])?;
-    let outside = sandbox
-        .root
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("the root is in a folder"))?
-        .join("outside.md");
-    fs::write(
-        &outside,
-        "---\nname: outside\ndesc: Outside.\ncategory: far\n---\n",
-    )?;
-    let index = sandbox.path("ext/_index.md");
-    fs::remove_file(&index)?;
-    unix::fs::symlink(&outside, &index)?;
-    let plan = sandbox.plan_whole()?;
-    let root = plan
-        .changes()
-        .find(|(path, _)| path.as_str() == "_index.md")
-        .map(|(_, kept)| kept.text().to_owned())
-        .ok_or_else(|| anyhow::anyhow!("the root's index changes"))?;
-    assert!(
-        root.contains("[[ext/_index|[far] ext/]]: The ext section.\n"),
-        "{root}"
-    );
-    Ok(())
-}
-
 /// Checks that a plan from a folder below a link out of the root keeps a
 /// row's own desc, as v1 resolves the row's page whole and finds it outside
 /// the root, though no file on the way but the folder above the walk is a

@@ -637,32 +637,6 @@ fn a_new_file_is_written_over_a_dangling_link() -> TestResult {
     Ok(())
 }
 
-/// Checks that an index that is a link is read through by the plan and
-/// written as a plain file in the link's place, and that the file the link
-/// led to is left as it was.
-#[test]
-fn a_linked_index_is_read_through_and_written_as_a_plain_file() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    let read = sandbox.text("notes/_index.md")?;
-    let led = sandbox.outside("index.md");
-    fs::rename(sandbox.path("notes/_index.md"), &led)?;
-    unix::fs::symlink(&led, sandbox.path("notes/_index.md"))?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    assert_eq!(changed(&plan), ["notes/alpha.md", "notes/_index.md"]);
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/alpha.md", "notes/_index.md"]);
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    assert!(fs::symlink_metadata(sandbox.path("notes/_index.md"))?.is_file());
-    let text = sandbox.text("notes/_index.md")?;
-    assert!(text.contains("A changed alpha page."), "{text}");
-    assert_eq!(fs::read(&led)?, read.as_bytes());
-    assert!(changed(&sandbox.plan(NOW)?).is_empty());
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
 /// Checks that a write keeps the mode of the file it replaces, one only
 /// its owner may read and one no user may write among them.
 #[test_case(0o600; "owner only")]

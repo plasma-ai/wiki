@@ -79,6 +79,14 @@ pub enum MergeDriverError {
         /// The file, as the refusal names it.
         shown: String,
     },
+    /// An attributes file is a symlink: git reads no `.gitattributes`
+    /// through a link, and the wiring would copy the link's target into the
+    /// file it writes in the link's place.
+    #[error("Cannot read {shown} (a symlink).")]
+    Link {
+        /// The file, as the refusal names it.
+        shown: String,
+    },
     /// An attributes file cannot be written.
     #[error(transparent)]
     Write(WriteAtomicError),
@@ -443,13 +451,15 @@ fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError
 /// `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
 /// FIFO waits for a writer, and the file is judged on the open handle, or
 /// as a socket where the open fails as a socket's does. `O_NONBLOCK`
-/// changes no read of a regular file, so the flag stays.
+/// changes no read of a regular file, so the flag stays. The open follows
+/// no symlink at `path` (`O_NOFOLLOW`).
 ///
 /// # Errors
 ///
-/// Returns [`MergeDriverError::NotFile`], which names the file `shown`, for
-/// a file that is not regular, and [`MergeDriverError::Read`] where it
-/// cannot be opened or read.
+/// Returns [`MergeDriverError::Link`] for a symlink and
+/// [`MergeDriverError::NotFile`] for a file that is not regular, each
+/// naming the file `shown`, and [`MergeDriverError::Read`] where it cannot
+/// be opened or read.
 fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
     let failed = |error| MergeDriverError::Read {
         path: path.to_path_buf(),
@@ -460,7 +470,7 @@ fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
     };
     let opened = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path);
     let mut file = match opened {
         Ok(file) => file,
@@ -468,6 +478,16 @@ fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
         // `EOPNOTSUPP` on macOS.
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
             return Err(not_file());
+        }
+        // `O_NOFOLLOW` fails a symlink with `ELOOP`, as a loop in the
+        // folders above it fails.
+        Err(error)
+            if error.raw_os_error() == Some(libc::ELOOP)
+                && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) =>
+        {
+            return Err(MergeDriverError::Link {
+                shown: shown.to_owned(),
+            });
         }
         Err(error) => return Err(failed(error)),
     };
