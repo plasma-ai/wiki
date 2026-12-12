@@ -59,6 +59,7 @@ __all__ = [
     'test_init_says_when_settings_are_not_applied',
     'test_init_refuses_nested_wiki',
     'test_init_refuses_before_its_first_write',
+    'test_init_follows_an_obsidian_folder_git_does_not_track',
     'test_init_refuses_a_folder_index_ahead_of_its_plan',
     'test_init_names_a_repository_gitattributes_it_cannot_read_from_the_root',
     'test_init_offline_takes_a_folder_at_a_downloaded_asset',
@@ -167,6 +168,8 @@ __all__ = [
     'test_config_applies_obsidian',
     'test_config_downloads_plugin',
     'test_config_refuses_before_its_first_write',
+    'test_config_follows_a_symlink_git_does_not_track',
+    'test_config_refuses_a_tracked_symlink_committed_in_another_case',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
     'test_config_adopts_undeclared_tree',
@@ -1002,6 +1005,12 @@ _CONFLICT = (
 )
 # the strerror text of a read refused for permission
 _DENIED = os.strerror(errno.EACCES)
+# the refusal of a symlink git tracks where the Obsidian install writes in a
+# folder or reads a file, after the path
+_TRACKED_LINK = (
+    'is a symlink git tracks. Share a folder or file through a symlink git'
+    ' does not track.'
+)
 
 
 @_needs_git
@@ -1144,10 +1153,10 @@ _DENIED = os.strerror(errno.EACCES)
         ),
         pytest.param(
             'wiki/.obsidian/app.json',
-            'symlink',
+            'tracked-symlink',
             '../../victim/settings.json',
-            'Cannot install the Obsidian config: .obsidian/app.json is a symlink.',
-            id='vault-json-symlink',
+            f'Cannot install the Obsidian config: .obsidian/app.json {_TRACKED_LINK}',
+            id='vault-json-tracked-symlink',
         ),
         pytest.param(
             'wiki/.obsidian/app.json',
@@ -1198,10 +1207,10 @@ _DENIED = os.strerror(errno.EACCES)
         ),
         pytest.param(
             'wiki/.wiki/obsidian/app.json',
-            'symlink',
+            'tracked-symlink',
             '../../../victim/settings.json',
-            'Cannot install the Obsidian config: .wiki/obsidian/app.json is a symlink.',
-            id='staged-json-symlink',
+            f'Cannot install the Obsidian config: .wiki/obsidian/app.json {_TRACKED_LINK}',
+            id='staged-json-tracked-symlink',
         ),
         pytest.param(
             'wiki/.wiki/obsidian/app.json',
@@ -1228,17 +1237,32 @@ _DENIED = os.strerror(errno.EACCES)
         ),
         pytest.param(
             'wiki/.obsidian',
-            'symlink',
+            'tracked-symlink',
             '../victim',
-            'Cannot install the Obsidian config: .obsidian is a symlink.',
-            id='vault-symlink',
+            f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}',
+            id='vault-tracked-symlink',
         ),
         pytest.param(
             'wiki/.obsidian/plugins',
-            'symlink',
+            'tracked-symlink',
             '../core',
-            'Cannot install the Obsidian config: .obsidian/plugins is a symlink.',
-            id='vault-plugins-symlink',
+            f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}',
+            id='vault-plugins-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin',
+            'tracked-symlink',
+            '../../../victim',
+            f'Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin'
+            f' {_TRACKED_LINK}',
+            id='vault-plugin-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/wiki-root-links',
+            'tracked-symlink',
+            '../../../victim',
+            f'Cannot install the Obsidian config: .obsidian/plugins/wiki-root-links {_TRACKED_LINK}',
+            id='bundled-plugin-tracked-symlink',
         ),
         pytest.param(
             'wiki/.obsidian/plugins',
@@ -1300,7 +1324,7 @@ _DENIED = os.strerror(errno.EACCES)
             'symlink',
             '../../../../core',
             'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
-            'obsidian-front-matter-title-plugin/main.js is a symlink.',
+            'obsidian-front-matter-title-plugin/main.js is a folder.',
             id='staged-downloaded-asset-symlink-to-a-folder',
         ),
         pytest.param(
@@ -1322,11 +1346,19 @@ _DENIED = os.strerror(errno.EACCES)
         ),
         pytest.param(
             'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
-            'symlink',
+            'tracked-symlink',
             '../../../../../victim/settings.json',
             'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
-            'obsidian-front-matter-title-plugin/data.json is a symlink.',
-            id='staged-plugin-file-symlink',
+            f'obsidian-front-matter-title-plugin/data.json {_TRACKED_LINK}',
+            id='staged-plugin-file-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
+            'tracked-symlink',
+            '../../../../victim',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin {_TRACKED_LINK}',
+            id='staged-plugin-tracked-symlink',
         ),
         pytest.param(
             'wiki/.wiki/obsidian',
@@ -1344,24 +1376,24 @@ _DENIED = os.strerror(errno.EACCES)
         ),
         pytest.param(
             'wiki/.wiki/obsidian',
-            'symlink',
+            'tracked-symlink',
             '../../victim',
-            'Cannot install the Obsidian config: .wiki/obsidian is a symlink.',
-            id='staged-config-symlink',
+            f'Cannot install the Obsidian config: .wiki/obsidian {_TRACKED_LINK}',
+            id='staged-config-tracked-symlink',
         ),
         pytest.param(
             'wiki/.wiki/obsidian/plugins',
-            'symlink',
+            'tracked-symlink',
             '../../../victim',
-            'Cannot install the Obsidian config: .wiki/obsidian/plugins is a symlink.',
-            id='staged-plugins-symlink',
+            f'Cannot install the Obsidian config: .wiki/obsidian/plugins {_TRACKED_LINK}',
+            id='staged-plugins-tracked-symlink',
         ),
         pytest.param(
             'wiki/.wiki',
-            'symlink',
+            'tracked-symlink',
             '../victim',
-            'Cannot install the Obsidian config: .wiki is a symlink.',
-            id='wiki-folder-symlink',
+            f'Cannot install the Obsidian config: .wiki {_TRACKED_LINK}',
+            id='wiki-folder-tracked-symlink',
         ),
         pytest.param(
             'wiki/.wiki/obsidian',
@@ -1413,9 +1445,9 @@ def test_init_refuses_before_its_first_write(
     refused run says the one line, exits 2 and leaves the tree as it was:
     no settings file, root index, staged config, vault file, attributes
     line or git config, and nothing in the folder outside the wiki that a
-    symlink leads to. Each run is online, so the paths a plugin's
-    download writes are checked, and its proxy is a local port nothing
-    listens on, so no download leaves the machine.
+    symlink git tracks leads to. Each run is online, so the paths a
+    plugin's download writes are checked, and its proxy is a local port
+    nothing listens on, so no download leaves the machine.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
@@ -1430,12 +1462,15 @@ def test_init_refuses_before_its_first_write(
     # and a planted symlink that of a file
     if path.is_dir() and (fault != 'folder'):
         shutil.rmtree(path)
-    if path.is_file() and (fault == 'symlink'):
+    if path.is_file() and fault.endswith('symlink'):
         path.unlink()
     if fault == 'fifo':
         os.mkfifo(path)
-    elif fault == 'symlink':
+    elif fault.endswith('symlink'):
         path.symlink_to(data)
+        # git tracks a link a clone checks out, as it does one added
+        if fault == 'tracked-symlink':
+            assert _git(tmp_path, 'add', '--', planted).returncode == 0
     elif fault == 'folder':
         path.mkdir()
     elif fault == 'unreadable-folder':
@@ -1465,6 +1500,33 @@ def test_init_refuses_before_its_first_write(
     shown = error.format(root=f'{repo}/wiki', repo=repo)
     assert result.stderr.splitlines() == [f'Error: {shown}']
     assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_init_follows_an_obsidian_folder_git_does_not_track(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``init`` installs the vault through an ``.obsidian`` link git does not track.
+
+    Such a link is the user's own, such as a vault folder shared between
+    wikis: the run exits 0, the link stands, and the vault files land in
+    the folder it leads to, with its own settings kept.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    shared = tmp_path / 'shared'
+    _write(shared / 'app.json', '{"theme": "dark"}\n')
+    (root / '.obsidian').symlink_to(shared)
+
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / '.obsidian').is_symlink()
+    app = json.loads((shared / 'app.json').read_text(encoding='utf-8'))
+    assert app == {'theme': 'dark', 'newLinkFormat': 'absolute'}
+    enabled = (shared / 'community-plugins.json').read_text(encoding='utf-8')
+    assert 'wiki-root-links' in json.loads(enabled)
+    assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
 
 
 def test_init_refuses_a_folder_index_ahead_of_its_plan(tmp_path: pathlib.Path) -> None:
@@ -5205,43 +5267,51 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
         ),
         pytest.param(
             '.obsidian',
-            'symlink',
-            'Cannot install the Obsidian config: .obsidian is a symlink.',
-            id='vault-symlink',
+            'tracked-symlink',
+            f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}',
+            id='vault-tracked-symlink',
         ),
         pytest.param(
             '.obsidian/community-plugins.json',
-            'symlink',
+            'tracked-symlink',
             'Cannot install the Obsidian config: .obsidian/community-plugins.json'
-            ' is a symlink.',
-            id='vault-json-symlink',
+            f' {_TRACKED_LINK}',
+            id='vault-json-tracked-symlink',
+        ),
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin {_TRACKED_LINK}',
+            id='vault-plugin-tracked-symlink',
         ),
         pytest.param(
             '.wiki/obsidian/community-plugins.json',
-            'symlink',
+            'tracked-symlink',
             'Cannot install the Obsidian config: .wiki/obsidian/community-plugins.json'
-            ' is a symlink.',
-            id='staged-json-symlink',
+            f' {_TRACKED_LINK}',
+            id='staged-json-tracked-symlink',
         ),
         pytest.param(
             '.wiki/obsidian/plugins',
-            'symlink',
-            'Cannot install the Obsidian config: .wiki/obsidian/plugins is a symlink.',
-            id='staged-plugins-symlink',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins'
+            f' {_TRACKED_LINK}',
+            id='staged-plugins-tracked-symlink',
         ),
         pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
-            'symlink',
+            'tracked-symlink',
             'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
-            'obsidian-front-matter-title-plugin is a symlink.',
-            id='staged-plugin-symlink',
+            f'obsidian-front-matter-title-plugin {_TRACKED_LINK}',
+            id='staged-plugin-tracked-symlink',
         ),
         pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
-            'symlink',
+            'tracked-symlink',
             'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
-            'obsidian-front-matter-title-plugin/data.json is a symlink.',
-            id='staged-plugin-file-symlink',
+            f'obsidian-front-matter-title-plugin/data.json {_TRACKED_LINK}',
+            id='staged-plugin-file-tracked-symlink',
         ),
         pytest.param(
             '.gitattributes',
@@ -5288,12 +5358,12 @@ def test_config_refuses_before_its_first_write(
     The checks are ``init``'s: the paths the install of the staged config
     makes, the files it reads, and the attributes files the merge driver's
     wiring reads. A refused run says the one line, exits 2 and leaves the
-    tree as it was, the folder outside the wiki that a planted symlink
-    leads to among it, as a clone's committed link would have the install
-    merge its staged JSON into a tool's settings there. Each run is
-    online, so the paths a plugin's download writes are checked, and its
-    proxy is a local port nothing listens on, so no download leaves the
-    machine.
+    tree as it was, the folder outside the wiki that a planted symlink git
+    tracks leads to among it, as a clone's committed link would have the
+    install merge its staged JSON into a tool's settings there. Each run
+    is online, so the paths a plugin's download writes are checked, and
+    its proxy is a local port nothing listens on, so no download leaves
+    the machine.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
@@ -5304,13 +5374,16 @@ def test_config_refuses_before_its_first_write(
     path = root / planted
     # init has wired the attributes files, so a planted folder replaces one,
     # and a planted symlink takes a file's place or a folder's
-    if fault == 'symlink':
+    if fault.endswith('symlink'):
         if path.is_dir():
             shutil.rmtree(path)
             path.symlink_to(victim)
         else:
             path.unlink()
             path.symlink_to(victim / 'settings.json')
+        # git tracks a link a clone checks out, as it does one added
+        if fault == 'tracked-symlink':
+            assert _git(root, 'add', '--', planted).returncode == 0
     elif fault == 'folder':
         if path.is_file():
             path.unlink()
@@ -5340,6 +5413,112 @@ def test_config_refuses_before_its_first_write(
     repo = os.path.realpath(tmp_path)
     shown = error.format(root=f'{repo}/wiki', repo=repo)
     assert result.stderr.splitlines() == [f'Error: {shown}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'repository'),
+    argvalues=[
+        pytest.param('.wiki', True, id='wiki-folder'),
+        pytest.param('.wiki/obsidian', True, id='staged-config'),
+        pytest.param('.wiki/obsidian/community-plugins.json', True, id='staged-json'),
+        pytest.param('.wiki/obsidian/plugins', True, id='staged-plugins'),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
+            True,
+            id='staged-plugin',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            True,
+            id='staged-plugin-file',
+        ),
+        pytest.param('.obsidian', True, id='vault'),
+        pytest.param('.obsidian/community-plugins.json', True, id='vault-json'),
+        pytest.param('.obsidian/plugins', True, id='vault-plugins'),
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin',
+            True,
+            id='vault-plugin',
+        ),
+        pytest.param('.obsidian/plugins/wiki-root-links', True, id='bundled-plugin'),
+        pytest.param('.obsidian', False, id='vault-outside-git'),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            False,
+            id='staged-plugin-file-outside-git',
+        ),
+    ],
+)
+def test_config_follows_a_symlink_git_does_not_track(
+    tmp_path: pathlib.Path,
+    planted: str,
+    repository: bool,
+) -> None:
+    """``config`` writes and reads through a symlink git does not track.
+
+    Such a link is the user's own, such as an ``.obsidian`` folder shared
+    between vaults, and outside a repository git tracks none. The run
+    exits 0 and the wiki, read through the link, ends as it does with no
+    link there: what the install writes in a linked folder lands where
+    the link leads, and a linked file it reads is read through. A vault
+    file it writes whole replaces its link, as a written file replaces
+    any link, and leaves the file the link led to as it was.
+    """
+    base = tmp_path / 'base'
+    base.mkdir()
+    if repository:
+        _git_repo(base)
+    assert _wiki(base, 'init', '--path', str(base / 'wiki')).returncode == 0
+    # one copy as init left it, and one with the planted path moved out of
+    # the wiki and a link to it in its place
+    plain = tmp_path / 'plain'
+    linked = tmp_path / 'linked'
+    shutil.copytree(base, plain, symlinks=True)
+    shutil.copytree(base, linked, symlinks=True)
+    link = linked / 'wiki' / planted
+    shared = tmp_path / 'shared' / link.name
+    shared.parent.mkdir()
+    link.rename(shared)
+    link.symlink_to(shared)
+
+    for tree in (plain, linked):
+        result = _wiki(tree, 'config', '--path', str(tree / 'wiki'))
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert _resolved(linked / 'wiki') == _resolved(plain / 'wiki')
+    if planted == '.obsidian/community-plugins.json':
+        assert not link.is_symlink()
+        assert shared.read_bytes() == (base / 'wiki' / planted).read_bytes()
+    else:
+        assert link.is_symlink()
+
+
+@_needs_git
+def test_config_refuses_a_tracked_symlink_committed_in_another_case(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link git tracks where a volume finds it in another case.
+
+    A volume that folds case finds a link committed as ``.OBSIDIAN`` at
+    ``.obsidian``, so the install would write where the link leads: the
+    run refuses it as the vault folder and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _require_folding(root, 'CaseProbe', 'caseprobe')
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    shutil.rmtree(root / '.obsidian')
+    (root / '.OBSIDIAN').symlink_to(victim)
+    assert _git(root, 'add', '--', '.OBSIDIAN').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
     assert _kinds(tmp_path) == before
 
 
@@ -8622,6 +8801,24 @@ def _kinds(base: pathlib.Path) -> dict[str, tuple[str, int, bytes]]:
         else:
             entry = ('other', mode, b'')
         result[relative] = entry
+    return result
+
+
+def _resolved(base: pathlib.Path) -> dict[str, Optional[bytes]]:
+    """Return the bytes of every file under ``base``, read through its links.
+
+    A folder maps to ``None``. A linked folder is walked and a linked file
+    read, so a tree reads as it would with each link's target in its
+    place.
+    """
+    result: dict[str, Optional[bytes]] = {}
+    for folder, names, files in os.walk(base, followlinks=True):
+        relative = pathlib.Path(folder).relative_to(base)
+        for name in names:
+            result[(relative / name).as_posix()] = None
+        for name in files:
+            data = (pathlib.Path(folder) / name).read_bytes()
+            result[(relative / name).as_posix()] = data
     return result
 
 

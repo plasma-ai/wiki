@@ -40,7 +40,6 @@ from wiki.exceptions import (
     PageDecodeError,
     _NotRegularFileError,
     _PluginChecksumError,
-    _SymlinkError,
 )
 from wiki.typing import Link, PathLike
 from wiki.util.git import GitInputs
@@ -1093,6 +1092,47 @@ class Wiki:
             return False
         return bool(result.stdout)
 
+    def _tracked_links(self: Wiki) -> frozenset[tuple[int, int]]:
+        """Return the symlinks git tracks in ``.wiki`` and ``.obsidian``.
+
+        The index answers, from one listing, so a link the user has added
+        counts as one a clone checked out does. Each link is kept by the
+        device and inode of the link itself, and the listing matches the
+        two folders' names in any case: a volume that folds case finds a
+        link committed as ``.OBSIDIAN`` at ``.obsidian``, and that path is
+        then the same link. An entry the working tree holds no link for
+        is none. Empty outside a repository and when git gives no answer.
+        """
+        if not self._in_repository():
+            return frozenset()
+        cmd = [
+            '--no-optional-locks',
+            '--icase-pathspecs',
+            'ls-files',
+            '-z',
+            '--stage',
+            '--',
+            f'./{WIKI_DIR}',
+            './.obsidian',
+        ]
+        result = wiki.util.git._git(cmd, cwd=self._root, raw=True)
+        if (result is None) or (result.returncode != 0):
+            return frozenset()
+        links = set()
+        # each entry is '<mode> <object> <stage>\t<path>', and a symlink's
+        # mode is 120000
+        for entry in result.stdout.split(b'\0'):
+            fields, _, name = entry.partition(b'\t')
+            if not fields.startswith(b'120000 '):
+                continue
+            try:
+                found = os.lstat(self._root / os.fsdecode(name))
+            except OSError:
+                continue
+            if stat.S_ISLNK(found.st_mode):
+                links.add((found.st_dev, found.st_ino))
+        return frozenset(links)
+
     def _warn_untrackable_rows(self: Wiki, walk: Iterable[_WalkStep]) -> None:
         """Note indexed paths the caller's full ignore stack excludes.
 
@@ -1770,16 +1810,12 @@ class Wiki:
                 if source.name.startswith('.') or (not source.is_dir()):
                     continue
                 # copy curated settings into the vault; a file that is not
-                # regular is named as a page read names one, and a symlink
-                # as the check names one
+                # regular is named as a page read names one
                 target = obsidian_dir / 'plugins' / source.name
                 try:
                     _obsidian.copy_folder(source, target)
                 except _NotRegularFileError as e:
                     raise self._not_regular_error(e.path) from None
-                except _SymlinkError as e:
-                    shown = str(e.path.relative_to(self._root))
-                    raise _vault_install_error(shown, 'is a symlink') from None
                 # download pinned plugin code from its release, unless offline
                 release_url = _OBSIDIAN_PLUGINS.get(source.name)
                 if release_url and offline:
@@ -1864,8 +1900,9 @@ class Wiki:
                 wiki.util.fs.write_atomic(target / asset, text)
         # create or merge each top-level json file, every one read and merged
         # before any is written (atomically, so a crash mid-write never leaves
-        # a torn file the next merge rejects)
-        for target, text in self._plan_vault(config_dir).items():
+        # a torn file the next merge rejects); the check has refused each
+        # symlink git tracks, so the install follows every link
+        for target, text in self._plan_vault(config_dir, frozenset()).items():
             wiki.util.fs.write_atomic(target, text)
         return warnings
 
@@ -1884,36 +1921,40 @@ class Wiki:
         passes over, is passed over here too. Where no staged config
         stands, the stock template the install seeds is read in its place.
         No folder the install writes in, and no file or folder it reads,
-        may be a symlink, ``.wiki`` among them: a clone's committed link
-        would have the install write a file outside the wiki, such as a
-        tool's settings, or copy one into the vault, such as a private
-        key, and a link that stays in the wiki can lead to a file git does
-        not track, such as one in ``.git``. A file the install writes that
-        is a symlink is replaced, never followed.
+        may be a symlink git tracks (:meth:`_tracked_links`), ``.wiki``
+        among them: a clone's committed link would have the install write
+        a file outside the wiki, such as a tool's settings, or copy one
+        into the vault, such as a private key, and a link that stays in
+        the wiki can lead to a file git does not track, such as one in
+        ``.git``. A link git does not track is the user's own, such as an
+        ``.obsidian`` folder shared between vaults, and the install
+        follows it. A file the install writes that is a symlink is
+        replaced, never followed.
 
         Raises:
             ValueError: If ``OFFLINE_MODE`` holds an invalid value, a path
-                the install makes is of the wrong kind or a symlink where
-                it writes in a folder or reads a file, a staged plugin's
-                file cannot be read, or a staged or vault file is
-                malformed JSON.
+                the install makes is of the wrong kind or a symlink git
+                tracks where it writes in a folder or reads a file, a
+                staged plugin's file cannot be read, or a staged or vault
+                file is malformed JSON.
             TypeError: If a staged value and the vault's cannot merge.
 
         """
         offline = _is_offline()
         config_dir = self._root / WIKI_DIR / 'obsidian'
         plugins_dir = self._root / '.obsidian' / 'plugins'
+        tracked = self._tracked_links()
         # the folders the install makes, then the files it writes in each
         # plugin's folder, in the order it makes them
-        _refuse_link(self._root, self._root / WIKI_DIR)
-        _refuse_wrong_kind(self._root, config_dir, folder=True)
+        _refuse_link(self._root, self._root / WIKI_DIR, tracked)
+        _refuse_wrong_kind(self._root, config_dir, folder=True, tracked=tracked)
         source = config_dir if config_dir.exists() else _TEMPLATE_DIR
-        _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True)
-        _refuse_wrong_kind(self._root, plugins_dir, folder=True)
+        _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True, tracked=tracked)
+        _refuse_wrong_kind(self._root, plugins_dir, folder=True, tracked=tracked)
         # a staged folder the run may not search holds no plugins folder it
         # can reach; the listing in _plan_vault, run last, refuses it
         if os.path.isdir(source / 'plugins'):
-            _refuse_link(self._root, source / 'plugins')
+            _refuse_link(self._root, source / 'plugins', tracked)
             for plugin in sorted((source / 'plugins').iterdir()):
                 # a dot-named entry, such as an AppleDouble file, is no plugin
                 if plugin.name.startswith('.'):
@@ -1922,25 +1963,33 @@ class Wiki:
                 if not plugin.is_dir():
                     continue
                 target = plugins_dir / plugin.name
-                _refuse_wrong_kinds(self._root, plugin, target)
+                _refuse_wrong_kinds(self._root, plugin, target, tracked)
                 # the code a run online downloads beside the plugin's copy,
                 # where the copy makes a folder of a staged one (or a link
                 # to one) as it stands
                 if (plugin.name in _OBSIDIAN_PLUGINS) and not offline:
                     for asset in _OBSIDIAN_PLUGIN_DIGESTS[plugin.name]:
-                        _refuse_wrong_kind(self._root, target / asset, folder=False)
+                        _refuse_wrong_kind(
+                            self._root, target / asset, folder=False, tracked=tracked
+                        )
                         if (plugin / asset).is_dir():
                             shown = str((plugin / asset).relative_to(self._root))
                             raise _vault_install_error(shown, 'is a folder')
         for plugin_id in _BUNDLED_PLUGINS:
             target = plugins_dir / plugin_id
-            _refuse_wrong_kind(self._root, target, folder=True)
+            _refuse_wrong_kind(self._root, target, folder=True, tracked=tracked)
             for asset in _BUNDLED_PLUGIN_ASSETS:
-                _refuse_wrong_kind(self._root, target / asset, folder=False)
+                _refuse_wrong_kind(
+                    self._root, target / asset, folder=False, tracked=tracked
+                )
         # the top-level json files the install reads and merges
-        self._plan_vault(source)
+        self._plan_vault(source, tracked)
 
-    def _plan_vault(self: Wiki, config_dir: pathlib.Path) -> dict[pathlib.Path, str]:
+    def _plan_vault(
+        self: Wiki,
+        config_dir: pathlib.Path,
+        tracked: frozenset[tuple[int, int]],
+    ) -> dict[pathlib.Path, str]:
         """Return the text of each top-level ``.obsidian/`` file the install writes.
 
         Each top-level ``.json`` file of the staged config ``config_dir``
@@ -1950,10 +1999,12 @@ class Wiki:
         for seeded. A later step reads the text an earlier one plans, so
         every file is read and merged before the install writes one, and a
         file that does not read or merge is refused with the vault as it
-        stood.
+        stood. A file it reads that is a symlink in ``tracked``, the links
+        git tracks (:meth:`_tracked_links`), is refused before the read.
 
         Raises:
-            ValueError: If a staged or vault file is malformed JSON.
+            ValueError: If a staged or vault file is malformed JSON, or a
+                symlink git tracks.
             TypeError: If a staged value and the vault's cannot merge.
 
         """
@@ -1978,20 +2029,11 @@ class Wiki:
             target = obsidian_dir / source.name
             # a staged file that is not UTF-8 is named, as a vault file is;
             # one that is not regular, such as a FIFO, is refused before the
-            # read, which would wait for a writer, and so is a symlink, whose
-            # target the install would copy into the vault, unless it is one
-            # of the stock template's
+            # read, which would wait for a writer, and so is a symlink git
+            # tracks, whose target the install would copy into the vault
+            _refuse_link(self._root, source, tracked)
             try:
-                text = wiki.util.fs.read_regular(
-                    source,
-                    encoding='utf-8',
-                    follow=_obsidian.is_packaged(source),
-                )
-            except _NotRegularFileError:
-                raise self._not_regular_error(source) from None
-            except _SymlinkError:
-                shown = str(source.relative_to(self._root))
-                raise _vault_install_error(shown, 'is a symlink') from None
+                text = self._read_file(source, encoding='utf-8')
             except UnicodeDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
@@ -2008,7 +2050,9 @@ class Wiki:
             except json.JSONDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
-            target_data = _read_vault_json(target, texts, staged=staged)
+            target_data = _read_vault_json(
+                self._root, target, texts, staged=staged, tracked=tracked
+            )
             # merge per the install policy (arrays union, dicts deep)
             merged = _obsidian.merge_settings(
                 target_data=target_data,
@@ -2021,7 +2065,11 @@ class Wiki:
         # only the pinned downloads
         target = obsidian_dir / 'community-plugins.json'
         exists = (target in texts) or target.exists()
-        target_data = _read_vault_json(target, texts, staged=staged) if exists else []
+        target_data = (
+            _read_vault_json(self._root, target, texts, staged=staged, tracked=tracked)
+            if exists
+            else []
+        )
         merged = _obsidian.merge_settings(
             target_data=target_data,
             source_data=list(_BUNDLED_PLUGINS),
@@ -2033,7 +2081,11 @@ class Wiki:
         # default must yield to the choice a user has made
         target = obsidian_dir / 'app.json'
         exists = (target in texts) or target.exists()
-        target_data = _read_vault_json(target, texts, staged=staged) if exists else {}
+        target_data = (
+            _read_vault_json(self._root, target, texts, staged=staged, tracked=tracked)
+            if exists
+            else {}
+        )
         # a file holding no object has no keys to keep; the merge names it
         chosen = target_data.keys() if isinstance(target_data, dict) else ()
         missing = {
@@ -8416,12 +8468,13 @@ def _refuse_wrong_kind(
     path: pathlib.Path,
     *,
     folder: bool,
+    tracked: frozenset[tuple[int, int]],
 ) -> None:
     """Refuse ``path``, which the install of the staged config makes, if the wrong kind.
 
     A folder the install makes must be absent or a folder, and no symlink
-    to one (:func:`_refuse_link`); a file it writes replaces a symlink, so
-    it must only be no folder of its own.
+    git tracks (:func:`_refuse_link`); a file it writes replaces a symlink,
+    so it must only be no folder of its own.
     """
     if folder:
         wrong = os.path.lexists(path) and not path.is_dir()
@@ -8432,54 +8485,73 @@ def _refuse_wrong_kind(
         shown = str(path.relative_to(root))
         raise _vault_install_error(shown, f'is {kind}')
     if folder:
-        _refuse_link(root, path)
+        _refuse_link(root, path, tracked)
 
 
-def _refuse_link(root: pathlib.Path, path: pathlib.Path) -> None:
-    """Refuse ``path``, where the install of the staged config writes or reads, if a symlink.
+def _refuse_link(
+    root: pathlib.Path,
+    path: pathlib.Path,
+    tracked: frozenset[tuple[int, int]],
+) -> None:
+    """Refuse ``path``, where the install of the staged config writes or reads, if a tracked link.
 
-    The install would write or read where the link leads, which may be
-    outside the wiki or a file git does not track, such as one in ``.git``.
-    A link in the stock template the install seeds from is followed
-    (:func:`_obsidian.is_packaged`).
+    ``tracked`` holds the symlinks git tracks, each by the device and inode
+    of the link (:meth:`Wiki._tracked_links`). A clone's committed link
+    would have the install write or read where it leads, which may be
+    outside the wiki or a file git does not track, such as one in
+    ``.git``. A link git does not track is the user's own, such as a
+    folder shared between vaults, and the install follows it.
     """
-    if os.path.islink(path) and not _obsidian.is_packaged(path):
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(found.st_mode) and ((found.st_dev, found.st_ino) in tracked):
         shown = str(path.relative_to(root))
-        raise _vault_install_error(shown, 'is a symlink')
+        raise ValueError(
+            f'Cannot install the Obsidian config: {shown} is a symlink git tracks.'
+            ' Share a folder or file through a symlink git does not track.'
+        )
 
 
 def _refuse_wrong_kinds(
     root: pathlib.Path,
     source: pathlib.Path,
     target: pathlib.Path,
+    tracked: frozenset[tuple[int, int]],
 ) -> None:
     """Refuse what stops the copy of ``source`` to ``target`` part way.
 
     A path the copy writes may be of the wrong kind, or a file of
     ``source`` it reads may be no regular file or not readable, and a
-    folder or file of ``source`` may be a symlink. A dot-named entry,
-    which the copy passes over (:func:`_obsidian.copy_folder`), is passed
-    over here too.
+    folder or file of ``source`` may be a symlink git tracks
+    (``tracked``). A dot-named entry, which the copy passes over
+    (:func:`_obsidian.copy_folder`), is passed over here too.
     """
-    _refuse_link(root, source)
-    _refuse_wrong_kind(root, target, folder=True)
+    _refuse_link(root, source, tracked)
+    _refuse_wrong_kind(root, target, folder=True, tracked=tracked)
     for entry in sorted(source.iterdir()):
         if entry.name.startswith('.'):
             continue
         if entry.is_dir():
-            _refuse_wrong_kinds(root, entry, target / entry.name)
+            _refuse_wrong_kinds(root, entry, target / entry.name, tracked)
         else:
-            _refuse_unreadable(root, entry)
-            _refuse_wrong_kind(root, target / entry.name, folder=False)
+            _refuse_unreadable(root, entry, tracked)
+            _refuse_wrong_kind(root, target / entry.name, folder=False, tracked=tracked)
 
 
-def _refuse_unreadable(root: pathlib.Path, path: pathlib.Path) -> None:
+def _refuse_unreadable(
+    root: pathlib.Path,
+    path: pathlib.Path,
+    tracked: frozenset[tuple[int, int]],
+) -> None:
     """Refuse ``path``, a staged file the install copies, if no readable regular file.
 
-    A symlink is refused first (:func:`_refuse_link`). The open does not
-    wait (``O_NONBLOCK``), as an open of a FIFO waits for a writer.
+    A symlink git tracks (``tracked``) is refused first
+    (:func:`_refuse_link`). The open does not wait (``O_NONBLOCK``), as an
+    open of a FIFO waits for a writer.
     """
-    _refuse_link(root, path)
+    _refuse_link(root, path, tracked)
     try:
         regular = stat.S_ISREG(os.stat(path).st_mode)
         if regular:
@@ -8493,10 +8565,12 @@ def _refuse_unreadable(root: pathlib.Path, path: pathlib.Path) -> None:
 
 
 def _read_vault_json(
+    root: pathlib.Path,
     target: pathlib.Path,
     texts: dict[pathlib.Path, str],
     *,
     staged: set[pathlib.Path],
+    tracked: frozenset[tuple[int, int]],
 ) -> Any:
     """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON.
 
@@ -8504,8 +8578,8 @@ def _read_vault_json(
     ``texts`` is read in place of the file's; for a target in ``staged``,
     that text is the staged file's as it stands, and the staged file is
     named. A file that is not regular, such as a FIFO, is refused before
-    the read, which would wait for a writer, and so is a symlink, whose
-    target the merge would copy into the vault.
+    the read, which would wait for a writer, and so is a symlink git
+    tracks (``tracked``), whose target the merge would copy into the vault.
     """
     if target in staged:
         name = f'{WIKI_DIR}/obsidian/{target.name}'
@@ -8515,11 +8589,10 @@ def _read_vault_json(
         if target in texts:
             text = texts[target]
         else:
-            text = wiki.util.fs.read_regular(target, encoding='utf-8', follow=False)
+            _refuse_link(root, target, tracked)
+            text = wiki.util.fs.read_regular(target, encoding='utf-8')
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(name) from None
-    except _SymlinkError:
-        raise _vault_install_error(name, 'is a symlink') from None
     # undecodable bytes are corruption too, and escape json's own error
     except UnicodeDecodeError as e:
         raise _malformed_json_error(name, e) from e

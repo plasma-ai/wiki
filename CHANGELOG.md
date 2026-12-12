@@ -616,14 +616,20 @@ may include breaking changes, each listed under a Breaking heading.
   during a write could leave a temporary `.<name>.XXXXXXXX` file beside the file
   written. A signal the command started with ignored, as `nohup` starts it with
   SIGHUP, stays ignored.
-- `wiki init` and `wiki config` refuse a symlink where the Obsidian install
-  writes in a folder or reads a file, with exit 2 and
-  `Cannot install the Obsidian config: <path> is a symlink.`, before their first
-  write: `.wiki`, `.wiki/obsidian`, `.obsidian`, `.obsidian/plugins`, a plugin's
-  folder, a file or folder of a staged plugin, and a top-level `.json` file of
-  `.wiki/obsidian/` or `.obsidian/` that the install reads. A link that stays
-  inside the wiki is refused too, as it can lead to a file git does not track,
-  such as one in `.git`. Before, they followed each link: a clone's committed
+- `wiki init` and `wiki config` refuse a symlink git tracks where the Obsidian
+  install writes in a folder or reads a file, with exit 2 and
+  `Cannot install the Obsidian config: <path> is a symlink git tracks.`, which
+  goes on to say a folder or file can be shared through a symlink git does not
+  track, before their first write: `.wiki`, `.wiki/obsidian`, `.obsidian`,
+  `.obsidian/plugins`, a plugin's folder, a file or folder of a staged plugin,
+  and a top-level `.json` file of `.wiki/obsidian/` or `.obsidian/` that the
+  install reads. git tracks a link its index holds, one a clone checked out or
+  one the user added, also under a name in another case that a volume that folds
+  case finds at the path. A tracked link that stays inside the wiki is refused
+  too, as it can lead to a file git does not track, such as one in `.git`. A
+  link git does not track is the user's own, such as an `.obsidian` folder
+  shared between vaults, and they follow it, as they follow every link in a wiki
+  outside a repository. Before, they followed each link: a clone's committed
   `.obsidian` link to a folder outside the wiki had `wiki config` merge the
   staged JSON into the files there, such as a tool's settings, and a committed
   link to a private file had its text copied into the vault, where the next
