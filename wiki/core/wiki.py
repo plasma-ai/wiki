@@ -628,7 +628,7 @@ class Wiki:
         return strict
 
     @functools.cached_property
-    def _exclude_policy(self: Wiki) -> list[tuple[str, re.Pattern[str]]]:
+    def _exclude_policy(self: Wiki) -> list[tuple[str, wiki.util.glob.Glob]]:
         """Return the compiled ``exclude.patterns`` from ``settings.json``.
 
         Validates the per-wiki ``exclude`` block (``patterns`` -- a list
@@ -636,7 +636,7 @@ class Wiki:
         for the grammar) so a bad value fails loudly with a file+key
         message rather than leaking a raw exception from deep inside a
         walk (settings.json is user input). Each entry pairs the pattern
-        as written with its compiled regex, so a match can name its
+        as written with its compiled glob, so a match can name its
         cause.
         """
         # overlay the settings.json exclude block onto the default
@@ -684,13 +684,13 @@ class Wiki:
                     f'Invalid exclude.patterns pattern {pattern!r}: {reason}'
                     f' in {WIKI_SETTINGS}.'
                 )
-            result.append((pattern, re.compile(wiki.util.glob.translate(pattern))))
+            result.append((pattern, wiki.util.glob.translate(pattern)))
         return result
 
     @functools.cached_property
     def _exclude_lookup(
         self: Wiki,
-    ) -> tuple[dict[str, int], dict[str, int], list[tuple[int, re.Pattern[str]]]]:
+    ) -> tuple[dict[str, int], dict[str, int], list[tuple[int, wiki.util.glob.Glob]]]:
         """Return the ``exclude.patterns`` policy keyed for matching.
 
         Splits :attr:`_exclude_policy` three ways, each entry carrying
@@ -698,7 +698,7 @@ class Wiki:
         pattern in list order: the anchored wildcard-free patterns by
         their text, the floating ones (bare names) by their name -- see
         :func:`wiki.util.glob.literal` -- and the patterns holding a
-        wildcard with their compiled regex, in list order. A text listed
+        wildcard with their compiled glob, in list order. A text listed
         twice keeps its first position.
         """
         anchored: dict[str, int] = {}
@@ -4660,9 +4660,9 @@ class Wiki:
                 first = min(first, anchored[relative])
             parent, sep, name = relative.rpartition('/')
             if name in floating:
-                # NOTE: a bare name's regex reaches below the root through
-                #   the directory run '.+', which is never empty and never
-                #   spans a newline, so the name counts only under such a parent
+                # NOTE: a bare name's glob reaches below the root through
+                #   a run of folders, which is never empty and never spans a
+                #   newline, so the name counts only under such a parent
                 if (not sep) or (parent and ('\n' not in parent)):
                     first = min(first, floating[name])
             relative = parent

@@ -7,9 +7,107 @@ from typing import Optional
 
 __all__ = []
 
+# the parts a whole-segment '**' becomes: a run of whole folders, possibly
+# none, and, trailing, the rest of the path
+_FOLDERS = '**/'
+_REST = '/**'
 
-def translate(pattern: str, /) -> str:
-    r"""Translate a gitignore-style glob into anchored regex source.
+
+class Glob:
+    r"""A gitignore-style glob, matched against a path a segment at a time.
+
+    The candidate is a root-relative POSIX path, split at each ``/``.
+    :attr:`parts` lists what the glob matches, in order: ``'**/'`` for a
+    run of whole folders, possibly none, which a ``**`` segment other
+    than the last spans; ``'/**'`` for the rest of the path, which a
+    trailing ``**`` spans; and the regex source of each other segment of
+    the glob, which matches one segment of the path whole. A run's text
+    is never empty and spans no segment that holds a newline.
+
+    A glob with at most one run of folders matches by one regex of its
+    parts, which has one run to place and so judges a path at once. One
+    with more keeps the set of segments its next part can start at, so it
+    judges each part once at each place, where a regex would backtrack
+    through every way to place the runs.
+    """
+
+    #: what the glob matches, in order: ``'**/'``, ``'/**'``, or the regex
+    #: source of one segment
+    parts: tuple[str, ...]
+
+    def __init__(self: Glob, parts: tuple[str, ...]) -> None:
+        """Bind ``parts`` and compile the regex of each segment."""
+        self.parts = parts
+        # each segment's full match, and None for a run
+        self._segments = [
+            None if part in (_FOLDERS, _REST) else re.compile(part).fullmatch
+            for part in parts
+        ]
+        # the regex of the parts, where it has at most one run of folders to
+        # place: a '/' follows each segment but the last
+        self._regex = None
+        if parts.count(_FOLDERS) <= 1:
+            source = ''
+            for index, part in enumerate(parts):
+                if (index > 0) and (parts[index - 1] not in (_FOLDERS, _REST)):
+                    source += '/'
+                source += {_FOLDERS: '(?:.+/)?', _REST: '.+'}.get(part, part)
+            self._regex = re.compile(rf'\A{source}\Z')
+
+    def match(self: Glob, candidate: str) -> bool:
+        r"""Return whether the glob matches all of ``candidate``.
+
+        >>> translate('a/**/b').match('a/x/y/b')
+        True
+        >>> translate('a/**/b/**/c').match('a/x\ny/b/c')
+        False
+        """
+        if self._regex is not None:
+            return self._regex.match(candidate) is not None
+        return self._reach(candidate)
+
+    def __repr__(self: Glob) -> str:
+        """Return the glob's parts."""
+        return f'Glob({self.parts!r})'
+
+    def _reach(self: Glob, candidate: str) -> bool:
+        """Return whether the glob matches all of ``candidate``, a segment at a time."""
+        segments = candidate.split('/')
+        count = len(segments)
+        # a glob that ends in a segment matches only where that segment
+        # matches the last of the path, which most paths fail at once
+        last = self._segments[-1]
+        if (last is not None) and (not last(segments[-1])):
+            return False
+        # the index of the segment the next part starts at, past the '/'
+        # before it, or count once a part has reached the end of the path
+        places = {0}
+        for part, fullmatch in zip(self.parts, self._segments, strict=True):
+            reached = set()
+            for start in places:
+                if part == _FOLDERS:
+                    # no folders, or a non-empty text up to a '/' that spans
+                    # no newline
+                    reached.add(start)
+                    for end in range(start, count - 1):
+                        if '\n' in segments[end]:
+                            break
+                        if (end > start) or segments[start]:
+                            reached.add(end + 1)
+                elif part == _REST:
+                    rest = '/'.join(segments[start:])
+                    if rest and ('\n' not in rest):
+                        reached.add(count)
+                elif (start < count) and fullmatch(segments[start]):
+                    reached.add(start + 1)
+            if not reached:
+                return False
+            places = reached
+        return count in places
+
+
+def translate(pattern: str, /) -> Glob:
+    r"""Translate a gitignore-style glob into a :class:`Glob`.
 
     The candidate is a root-relative POSIX path. One trailing ``/`` is
     stripped first (gitignore paste-friendliness); a leading ``/`` is
@@ -22,33 +120,33 @@ def translate(pattern: str, /) -> str:
     within any other segment ``*``, ``?``, and ``[...]`` never match
     ``/`` (a reversed range, ``[z-a]``, matches nothing -- git's rule),
     and an embedded ``**`` (``a**b``) collapses to ``*``. Translation is
-    total -- any input yields a valid regex; validation is the caller's
+    total -- any input yields a valid glob; validation is the caller's
     job.
 
     >>> translate('*.tmp')
-    '\\A(?:.+/)?[^/]*\\.tmp\\Z'
+    Glob(('**/', '[^/]*\\.tmp'))
     >>> translate('/scratch.md')
-    '\\Ascratch\\.md\\Z'
+    Glob(('scratch\\.md',))
     >>> translate('vendor/')
-    '\\A(?:.+/)?vendor\\Z'
+    Glob(('**/', 'vendor'))
     >>> translate('a/b')
-    '\\Aa/b\\Z'
+    Glob(('a', 'b'))
     >>> translate('**/build')
-    '\\A(?:.+/)?build\\Z'
+    Glob(('**/', 'build'))
     >>> translate('a/**/b')
-    '\\Aa/(?:.+/)?b\\Z'
+    Glob(('a', '**/', 'b'))
     >>> translate('vendor/**')
-    '\\Avendor/.+\\Z'
+    Glob(('vendor', '/**'))
     >>> translate('a**b')
-    '\\A(?:.+/)?a[^/]*b\\Z'
-    >>> translate('**/**/x') == translate('**/x')
+    Glob(('**/', 'a[^/]*b'))
+    >>> translate('**/**/x').parts == translate('**/x').parts
     True
     >>> translate('file?.[ch]')
-    '\\A(?:.+/)?file[^/]\\.[ch]\\Z'
+    Glob(('**/', 'file[^/]\\.[ch]'))
     >>> translate('[!a]/[]x]')
-    '\\A(?!/)[^a]/[]x]\\Z'
+    Glob(('(?!/)[^a]', '[]x]'))
     >>> translate('[z-a]')
-    '\\A(?:.+/)?(?!)\\Z'
+    Glob(('**/', '(?!)'))
     """
     # strip one trailing '/' (the file/dir distinction buys nothing
     # under the subtree rule, so a pasted gitignore line just works)
@@ -62,34 +160,24 @@ def translate(pattern: str, /) -> str:
         floating = False
     else:
         floating = '/' not in pattern
-    # walk the segments: a whole-segment '**' becomes an optional
-    # directory run attached to what follows (or everything strictly
-    # inside the prefix when trailing), so it never leaks into a
-    # same-segment wildcard
-    result = '(?:.+/)?' if floating else ''
-    pending_sep = False
+    # walk the segments: a whole-segment '**' becomes a run of folders
+    # attached to what follows (or everything strictly inside the prefix
+    # when trailing), so it never leaks into a same-segment wildcard
+    parts = [_FOLDERS] if floating else []
     segments = pattern.split('/')
     # collapse a run of '**' segments to one: consecutive directory runs
-    # describe the same language, and leaving N of them adjacent makes the
-    # regex backtrack exponentially on a deep non-matching path
+    # describe the same language
     segments = [
         segment
         for index, segment in enumerate(segments)
         if segment != '**' or index == 0 or segments[index - 1] != '**'
     ]
     for index, segment in enumerate(segments):
-        if pending_sep:
-            result += '/'
-            pending_sep = False
         if segment == '**':
-            if index == len(segments) - 1:
-                result += '.+'
-            else:
-                result += '(?:.+/)?'
+            parts.append(_REST if index == len(segments) - 1 else _FOLDERS)
         else:
-            result += _translate_segment(segment)
-            pending_sep = True
-    return rf'\A{result}\Z'
+            parts.append(_translate_segment(segment))
+    return Glob(tuple(parts))
 
 
 def literal(pattern: str, /) -> Optional[tuple[str, bool]]:
@@ -98,10 +186,10 @@ def literal(pattern: str, /) -> Optional[tuple[str, bool]]:
     A pattern holding no ``*``, ``?``, or ``[`` translates
     (:func:`translate`) to its own escaped text, so it matches by string
     equality and a caller can key a lookup on it instead of running the
-    regex: an anchored pattern matches the candidate equal to its text,
+    glob: an anchored pattern matches the candidate equal to its text,
     and a floating one the candidate whose last segment is its text, at
-    the root or below a non-empty parent path that holds no newline (the
-    directory run ``.+`` is never empty and never spans one). The text
+    the root or below a non-empty parent path that holds no newline (a
+    run of folders is never empty and never spans one). The text
     is the pattern without its one trailing ``/`` and its leading ``/``.
     Returns ``None`` for a pattern holding a wildcard.
 

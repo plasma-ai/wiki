@@ -649,6 +649,10 @@ may include breaking changes, each listed under a Breaking heading.
   run of stars backtracked through every way to split a name it did not match,
   so every command that walks the wiki could run for minutes, or without end, on
   one page with a long name.
+- An `exclude.patterns` glob that holds many `**` segments, such as fourteen
+  `**/a/` and then `b`, judges a deep path at once. Before, the runs backtracked
+  through every way to place them in a path they did not match, so every command
+  that walks the wiki could run without end on one page deep in folders.
 
 ## [1.10.0] - 2026-11-27
 
