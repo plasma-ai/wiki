@@ -356,8 +356,12 @@ struct Fields {
 enum Read {
     /// The page's fields.
     Fields(Fields),
-    /// Nothing: the page cannot be read, or is not UTF-8.
+    /// Nothing: the page is not UTF-8 or not a regular file, which it stays
+    /// until it changes.
     Unreadable,
+    /// Nothing, for now: the read failed, such as for a permission or a
+    /// limit of open files, which can pass with no change to the page.
+    Failed,
 }
 
 // ------ helper functions
@@ -621,9 +625,11 @@ fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
 ///
 /// The write lock is taken first, so two searches that refresh at once take
 /// turns. A page that cannot be read keeps the row it had, with a
-/// read-skip notice, and one never indexed is recorded with no row, so it
-/// is not read again until it changes; a page larger than memory holds
-/// fails the refresh.
+/// read-skip notice. One never indexed that is not UTF-8 or not a regular
+/// file is recorded with no row, so it is not read again until it changes;
+/// one whose read failed otherwise is not recorded, so the next search
+/// reads it again, since a mode or a limit can change with no change to
+/// its time or size. A page larger than memory holds fails the refresh.
 fn refresh(
     connection: &mut Connection,
     root: &Path,
@@ -716,7 +722,10 @@ fn refresh(
                     {
                         Err(SearchError::Read(ReadError::Os { path, error }))
                     }
-                    Err(_) => Ok(Read::Unreadable),
+                    Err(ReadError::Decode { .. } | ReadError::NotFile { .. }) => {
+                        Ok(Read::Unreadable)
+                    }
+                    Err(ReadError::Os { .. }) => Ok(Read::Failed),
                 }
             })
         },
@@ -725,7 +734,7 @@ fn refresh(
         let (_, signature) = present[path];
         let Read::Fields(fields) = read else {
             notices.push(Notice::ReadSkip { path: path.clone() });
-            if !indexed.contains_key(path) {
+            if matches!(read, Read::Unreadable) && !indexed.contains_key(path) {
                 transaction.execute(
                     "INSERT INTO files(path, mtime_ns, size) VALUES (?, ?, ?)",
                     (path, signature.mtime_ns, signature.size),

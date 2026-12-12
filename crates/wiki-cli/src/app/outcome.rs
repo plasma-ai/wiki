@@ -167,7 +167,7 @@ pub(crate) enum CommandError {
     /// The engine's thread pool could not be built.
     #[error(transparent)]
     Threads(#[from] ThreadsError),
-    /// SIGINT and SIGTERM could not be watched.
+    /// The signals that stop a run could not be watched.
     #[error("cannot watch for signals")]
     WatchSignals(#[source] io::Error),
     /// A signal asked the run to stop.

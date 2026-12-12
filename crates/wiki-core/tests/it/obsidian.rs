@@ -28,9 +28,10 @@ const OFFLINE_WARNING: &str = "Skipped obsidian-front-matter-title-plugin downlo
     (OFFLINE_MODE). Re-run `wiki config` online to finish setup.";
 
 /// Checks that an array takes each staged item it lacks, as Python's `in`
-/// compares them, numbers by value and objects whatever their order; that
-/// an object is merged key by key, a staged value winning and a new key
-/// last; and that two values of other kinds are refused, as v1 names them.
+/// compares them, numbers by value, NaN as itself and objects whatever
+/// their order; that an object is merged key by key, a staged value winning
+/// and a new key last; and that two values of other kinds are refused, as
+/// v1 names them.
 #[test_case(
     r#"[1.0, 1, {"k": 1.0, "j": 2}, "y"]"#,
     r#"[1, true, "x", {"j": 2, "k": 1}, 0.5, null]"#,
@@ -48,6 +49,14 @@ const OFFLINE_WARNING: &str = "Skipped obsidian-front-matter-title-plugin downlo
     "[null, [1, 2], [2]]",
     Ok("[null, [1, 2], [2]]") ;
     "arrays of null and arrays"
+)]
+#[test_case("[NaN, 1]", "[NaN]", Ok("[NaN, 1]") ; "NaN")]
+#[test_case("[[NaN]]", "[[NaN], 2]", Ok("[[NaN], 2]") ; "NaN in an array")]
+#[test_case(
+    r#"[{"a": NaN}]"#,
+    r#"[{"a": NaN}, NaN]"#,
+    Ok(r#"[{"a": NaN}, NaN]"#) ;
+    "NaN in an object"
 )]
 #[test_case(
     "[1]",
@@ -93,13 +102,21 @@ fn offline_mode_reads_true_or_false(value: Option<&str>, offline: Result<bool, &
 }
 
 /// Checks that a value of `OFFLINE_MODE` that is not UTF-8 is refused, with
-/// its bytes shown as Python decodes them.
-#[test]
-fn offline_mode_refuses_a_value_that_is_not_utf8() {
-    let answer = obsidian::is_offline(Some(OsStr::from_bytes(b"tr\xffue")));
+/// its bytes shown as Python decodes, strips and lowers them: each byte
+/// that does not decode is a lone surrogate, which no strip passes and
+/// beside which a capital sigma lowers as at an end of the text.
+#[test_case(b"tr\xffue", r"'tr\udcffue'" ; "a byte in the middle")]
+#[test_case(b" Ab\xff ", r"'ab\udcff'" ; "white space about it")]
+#[test_case(b"\t\xffAB \xffC\n", r"'\udcffab \udcffc'" ; "white space inside")]
+#[test_case(b"A\xce\xa3\xff", "'a\u{3c2}\\udcff'" ; "a final sigma")]
+#[test_case(b"\xce\xa3\xff\xce\xa3", "'\u{3c3}\\udcff\u{3c3}'" ; "a sigma after a byte")]
+fn offline_mode_refuses_a_value_that_is_not_utf8(value: &[u8], shown: &str) {
+    let answer = obsidian::is_offline(Some(OsStr::from_bytes(value)));
     assert_eq!(
         answer.map_err(|error| error.to_string()),
-        Err("OFFLINE_MODE must be \"true\" or \"false\", got 'tr\\udcffue'.".to_owned())
+        Err(format!(
+            "OFFLINE_MODE must be \"true\" or \"false\", got {shown}."
+        ))
     );
 }
 

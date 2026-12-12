@@ -44,6 +44,11 @@ releases.
   it stands, with the `Skipping <path>: ...` line, also where git's
   `status.showUntrackedFiles` setting hides untracked files. Before, they
   appended the merge driver's lines to it. 1.x does the same.
+- `wiki init` and `wiki config` take a `NaN` in a staged JSON array as equal to
+  a `NaN` in the vault's array, as 1.x does, so the merge adds no second `NaN`.
+  Before, a staged `[NaN]` merged into `[NaN, 1]` wrote `[NaN, 1, NaN]`.
+- A value of `OFFLINE_MODE` that is not UTF-8 is shown stripped and in lower
+  case in its refusal, as 1.x shows it and as any other value is shown.
 - `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
   broken link before the run, as `wiki update` restores one. Before, it refused
   with `Cannot initialize: .wiki/settings.json was made during init.` 1.x does
@@ -76,6 +81,13 @@ releases.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
+- SIGHUP, such as from a terminal that closes or an ssh session that drops, and
+  SIGQUIT (`Ctrl-\`) stop a command as SIGINT does: it stops at its next check,
+  removes its temporary files, prints the notes it holds and ends by the signal.
+  Before, either signal ended the process at once, and one during a write could
+  leave a temporary `.<name>.XXXXXXXX` file beside the file written. A signal
+  the command started with ignored, as `nohup` starts it with SIGHUP, stays
+  ignored.
 - `wiki new` never replaces an `_index.md` that appears while it checks the
   parent folder, such as one another `wiki new` run or an editor writes. It
   refuses with
@@ -197,6 +209,26 @@ releases.
   its new index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- Every command that writes a file writes one whose name is within 10 characters
+  of the longest a folder takes, such as a page of 82 CJK characters on Linux,
+  where a name is at most 255 bytes. The temporary file of a write adds 10
+  characters to the file's name, so where that is too long, its own name is cut
+  short. Before, every `wiki update` failed with `File name too long` and wrote
+  nothing.
+- `wiki search` reads a page again on the next search where a read failed for a
+  reason that can pass with no change to the page, such as a mode it may not be
+  read under or too many open files, and prints its `Skipping` warning each
+  time. Before, a page that had never been read was left out of every later
+  search until its time or size changed, which `chmod` changes neither of. A
+  page that is not UTF-8 or not a regular file is still read again only once it
+  changes.
+- A `WIKI_THREADS` past what the limit of open files leaves room for, two files
+  a thread beside 32 for the rest of the run, runs as many threads as fit, with
+  a warning that says so: under macOS's default limit of 256 files, 256 threads
+  run as 112. Before, reads failed with `Too many open files`: `wiki search`
+  skipped the pages it failed and left them out of later searches, and
+  `wiki map`, `wiki update` and `wiki lint` stopped with exit 2. The default of
+  8 threads is cut the same way, without a word, under a limit below 48.
 - `wiki update` of a folder below the root, and `wiki new` of a folder below
   another, list the wiki's folders once, as 1.x does: the word counts take the
   walk of the whole wiki the run made before its writes. Before, they listed
@@ -506,13 +538,16 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Setup: init, config and install
 
-- A staged plugin folder that cannot be copied whole stops the copy at the first
-  failure, where 1.x copies every file it can and then lists each failure. Both
-  exit 2. A copy keeps a file's mode and times but not its BSD file flags or
-  extended attributes.
 - A vault plugin folder that is a link to its own staged folder is copied onto
   itself, which changes nothing, and setup finishes with exit 0. 1.x exits 2
   before the bundled plugin, the JSON merge and the merge driver.
+- A JSON file that `wiki init` or `wiki config` parses to merge in
+  `.wiki/obsidian/` or `.obsidian/` and that holds a lone surrogate escape, one
+  no other escape pairs, such as `"\ud800"`, is refused with exit 2 before any
+  write, with an error that ends
+  `lone surrogate '\ud800' in a string, which the engine does not hold`. 1.x
+  reads the file, merges it and writes the escape back. A staged file with no
+  vault copy is copied as it stands by both versions.
 - `wiki install` writes the installing version's own skill.
   `wiki install --link` links to the git checkout the binary was built from. In
   a binary installed from a wheel, or built from the source distribution, as an

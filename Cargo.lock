@@ -869,6 +869,7 @@ dependencies = [
  "insta",
  "libc",
  "rayon",
+ "rustix",
  "serde_json",
  "signal-hook",
  "tempfile",
