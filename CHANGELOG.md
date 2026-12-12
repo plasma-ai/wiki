@@ -290,8 +290,8 @@ it needs:
   is unchanged, on one line. An error only 2.0 has, such as a `WIKI_THREADS`
   whose threads cannot start, prints each cause on a `caused by:` line of its
   own. A few errors end with a `hint:` line that names a remedy: `wiki install`
-  with no `HOME` set, and `wiki install --link` in a binary with no checkout to
-  link. Usage errors keep the parser's own `error:` layout.
+  where it finds no home directory, and `wiki install --link` in a binary with
+  no checkout to link. Usage errors keep the parser's own `error:` layout.
 - Warnings and hints on stderr carry a label. A warning starts with `warning:`:
   a notice of a kind 1.x logs as a warning, such as a skipped file or name, an
   unknown or idle setting or a missing settings file, and a skipped plugin

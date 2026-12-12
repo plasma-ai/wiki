@@ -193,8 +193,6 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"strptime_pattern","rust":"wiki_pytext::time::format::Format::pattern"}
     {"name":"refusal","rust":"wiki_pytext::time::tzif::refusal"}
     {"name":"unified_diff","rust":"wiki_pytext::difflib::unified_diff"}
-    {"name":"os_path_normpath","rust":"wiki_pytext::path::normpath"}
-    {"name":"os_path_relpath","rust":"wiki_pytext::path::relpath"}
     {"name":"os_path_realpath","rust":"wiki_pytext::path::realpath"}
     {"name":"pathlib_parse","rust":"wiki_pytext::path::PurePath::new"}
     {"name":"pathlib_joinpath","rust":"wiki_pytext::path::PurePath::joinpath"}
@@ -1406,13 +1404,13 @@ fn a_diff_function_answers_as_python_does() -> TestResult {
     Ok(())
 }
 
-/// Checks one answer of each path function, each CPython 3.14.6's: a normal
-/// form that keeps two separators that open a path, a path read from another, a
+/// Checks one answer of each path function, each CPython 3.14.6's: a parse
+/// that keeps two separators that open a path, a path read from another, a
 /// name that opens with dots, a path that is no subpath, a root that has no
 /// name, a loop of links and an absolute link below a tree, a path that climbs
 /// out of its tree past a file, a NUL, and a request the probe does not take
-/// for a relative path for `relpath`, for a tree entry that is no folder, file
-/// or link, and for a tree that is no list of lists.
+/// for a tree entry that is no folder, file or link, and for a tree that is no
+/// list of lists.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -1421,9 +1419,6 @@ fn a_diff_function_answers_as_python_does() -> TestResult {
 fn a_path_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let requests = [
-        r#"{"name": "os_path_normpath", "args": {"path": "//a//b/./../c/"}}"#,
-        r#"{"name": "os_path_normpath", "args": {"path": "///../a/.."}}"#,
-        r#"{"name": "os_path_relpath", "args": {"path": "/a/b/c", "start": "/a/d/"}}"#,
         r#"{"name": "pathlib_parse", "args": {"path": "//a/..md/"}}"#,
         r#"{"name": "pathlib_joinpath", "args": {"path": "a", "other": "//b/"}}"#,
         r#"{"name": "pathlib_relative_to", "args": {"path": "/a", "other": "//a"}}"#,
@@ -1433,7 +1428,6 @@ fn a_path_function_answers_as_python_does() -> TestResult {
         r#"{"name": "os_path_realpath", "args": {"tree": [["dir", "d"], ["link", "a", "/d/e"]], "path": "a//f/.."}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": [["file", "f"]], "path": "f/../../x"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": [], "path": "a\u0000"}}"#,
-        r#"{"name": "os_path_relpath", "args": {"path": "a", "start": "/a"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": [["fifo", "a"]], "path": "a"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": ["a"], "path": "a"}}"#,
         r#"{"name": "os_path_realpath", "args": {"tree": "a", "path": "a"}}"#,
@@ -1445,9 +1439,6 @@ fn a_path_function_answers_as_python_does() -> TestResult {
         .env("TMPDIR", sandbox.work())
         .stdin(File::open(path)?);
     assert_snapshot!(sandbox.observe(command)?, @r#"
-    {"returned":"//a/c"}
-    {"returned":"/"}
-    {"returned":"../b/c"}
     {"returned":["//a/..md",["//","a","..md"],"..md","..md","","//a",["//a","//"],true]}
     {"returned":"//b"}
     {"returned":[false,null]}
@@ -1457,7 +1448,6 @@ fn a_path_function_answers_as_python_does() -> TestResult {
     {"returned":["<root>/d/e","<root>/d/e"]}
     {"returned":["[ROOT]/work/x","[ROOT]/work/x"]}
     {"raised":"ValueError","text":"lstat: embedded null character in path"}
-    {"invalid":"the argument for `path` is not an absolute path"}
     {"invalid":"the argument for `tree` is not a list of folders, files and links"}
     {"invalid":"the argument for `tree` is not a list of lists of strings"}
     {"invalid":"the argument for `tree` is not a list of lists of strings"}

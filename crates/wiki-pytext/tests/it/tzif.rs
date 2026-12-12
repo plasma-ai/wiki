@@ -1229,7 +1229,7 @@ fn a_zone_file_v1_reads_writes_v1s_stamp() -> TestResult {
         assert_eq!(tzif::refusal(&row.data), None, "{}", row.name);
         fs::write(folder.path().join("Zone"), &row.data)?;
         let tz = TzInfo::zoneinfo("Zone", &tzpath)?;
-        let stamp = DateTime::fromtimestamp(row.instant, &tz)?.strftime(&format)?;
+        let stamp = DateTime::fromtimestamp(row.instant, &tz)?.strftime(&format);
         if stamp != row.stamp {
             wrong.push((row.name, stamp));
         }
