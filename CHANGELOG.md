@@ -151,6 +151,13 @@ releases.
   index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- `wiki search` reads a page again on the next search where a read failed for a
+  reason that can pass with no change to the page, such as a mode it may not be
+  read under or too many open files, and prints its `Skipping` warning each
+  time. Before, a page that had never been read was left out of every later
+  search until its time or size changed, which `chmod` changes neither of. A
+  page that is not UTF-8 or not a regular file is still read again only once it
+  changes.
 
 ## [2.0.0rc1] - 2026-12-10
 
