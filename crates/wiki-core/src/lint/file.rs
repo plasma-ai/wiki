@@ -6,9 +6,10 @@
 //! These are the parts of a file's check, v1's helpers: each takes what it
 //! reads of the [`CheckedFile`] the plan hands on, or of the caller's mask
 //! of its text, so it reads no file and composes no block. The checks keep
-//! v1's order inside each helper; the pass that runs them in v1's order of
-//! a file places the checks of other modules between them and returns the
-//! file's [`Run`].
+//! v1's order inside each helper; the check that runs them in v1's order
+//! of a file, [`Checks`](crate::lint::Checks), places the checks of other
+//! modules between them and returns the file's
+//! [`Findings`](crate::lint::Findings).
 
 use std::collections::BTreeSet;
 

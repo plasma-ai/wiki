@@ -7,7 +7,6 @@
 
 use std::any;
 use std::collections::HashSet;
-use std::path::Path;
 
 use serde_json::json;
 use wiki_core::link;
@@ -124,7 +123,7 @@ fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
         }
         _ => None,
     };
-    let held = folder.map(|folder| spelled(&folder.joined, &root));
+    let held = folder.map(|folder| link::relpath(&folder.joined, &root));
     let notices = noticed.place(&mut HashSet::new());
     Ok(ProbeOutcome::Returned(json!([
         held,
@@ -196,12 +195,6 @@ fn canonical_link_target(
         }
         Err(error) => walk::failed(&error),
     })
-}
-
-/// Returns `path`, a normalized absolute path, spelled from the folder
-/// `start` as `os.path.relpath` spells it.
-fn spelled(path: &Path, start: &Path) -> String {
-    wiki_pytext::path::relpath(&path.to_string_lossy(), &start.to_string_lossy())
 }
 
 /// Returns the answer of a question that needs a guest wiki and fails: v1's

@@ -823,7 +823,11 @@ pub fn canonical_link_target(
 ///
 /// The names it holds past the two paths' shared ones come from a link's
 /// text, never from a root's, so the spelling is text.
-fn relpath(path: &Path, start: &Path) -> String {
+///
+/// # Panics
+///
+/// Panics where those names are not UTF-8.
+pub fn relpath(path: &Path, start: &Path) -> String {
     let names = |path: &'_ Path| -> Vec<Vec<u8>> {
         path.as_os_str()
             .as_bytes()
