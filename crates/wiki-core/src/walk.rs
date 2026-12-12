@@ -673,13 +673,11 @@ impl<'a> Listing<'a> {
                         let link = !plain
                             && fs::symlink_metadata(&absolute)
                                 .is_ok_and(|metadata| metadata.is_symlink());
-                        if variant || link {
-                            aliased.push(Aliased {
-                                path: relative,
-                                device: metadata.dev(),
-                                inode: metadata.ino(),
-                            });
-                        }
+                        aliased.extend((variant || link).then(|| Aliased {
+                            path: relative,
+                            device: metadata.dev(),
+                            inode: metadata.ino(),
+                        }));
                     }
                 }
                 Err(error) if is_broken_link(&absolute, &error) => {
