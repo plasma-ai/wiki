@@ -209,6 +209,10 @@ releases.
   opened without waiting, so a FIFO put in place of one while a command runs
   cannot hold the command. Before, a FIFO that took the file's place between the
   check of its kind and its open made the command wait for a peer.
+- `wiki install` follows an agent's skills folder that is a link to a folder not
+  made yet: it makes that folder and installs into it, and installs once where
+  the link leads to the other agent's folder. Before, it stopped with exit 2 and
+  `File exists (os error 17)`. 1.x does the same.
 
 ## [2.0.0rc1] - 2026-12-10
 
@@ -498,7 +502,9 @@ commands match 1.11 apart from them and the output changes under Breaking.
   `wiki install --link` links to the git checkout the binary was built from. In
   a binary installed from a wheel, or built from the source distribution, as an
   install does where no wheel fits, it is refused with exit 2 before any write:
-  the tree such a build ran in is gone or sits in the installer's cache.
+  the tree such a build ran in is gone or sits in the installer's cache. A
+  binary that an installer such as uv builds from a git URL links into the
+  installer's own clone, so the links break when that clone is removed.
 
 #### Other
 

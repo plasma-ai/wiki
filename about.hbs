@@ -9,6 +9,11 @@ that use it.
 {{name}} ({{id}}), used by:
 {{#each used_by}}
 - {{crate.name}} {{crate.version}}
+{{!-- include_dir ships no license file, so its text is the SPDX template; the
+copyright line is the one in its repository's LICENSE --}}
+{{#if (or (eq crate.name "include_dir") (eq crate.name "include_dir_macros"))}}
+  Copyright (c) 2017 Michael Bryan
+{{/if}}
 {{/each}}
 
 {{{text}}}

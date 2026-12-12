@@ -78,7 +78,9 @@ wiki install [--link]
 After upgrading the package, re-run the install command to refresh the copied
 skill. `--link` works only for a binary built in a git checkout: it links that
 checkout's skill, and a binary installed from a wheel or built from the source
-distribution has none.
+distribution has none. A binary that an installer such as uv builds from a git
+URL links into the installer's own clone, so the links break when that clone is
+removed.
 
 ## Usage
 

@@ -1077,9 +1077,12 @@ full-text table, so a binary whose C code does not work leaves none.
   fails a wheel or an sdist that lacks a file of `license-files`, so a tag
   cannot publish without it. The file stays as the tool writes it: the top-level
   `exclude` of `.pre-commit-config.yaml` keeps the hooks off it, and
-  `.gitattributes` marks it generated. A crate that brings a license outside
-  `accepted` fails the generation, as it fails `cargo deny`'s check, and is
-  added to both lists and to the expression together.
+  `.gitattributes` marks it generated. A crate that ships no license file gets
+  the SPDX template, whose copyright line is a placeholder, so `about.hbs`
+  prints the copyright line of the crate's repository under its name, as it does
+  for `include_dir`. A crate that brings a license outside `accepted` fails the
+  generation, as it fails `cargo deny`'s check, and is added to both lists and
+  to the expression together.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`

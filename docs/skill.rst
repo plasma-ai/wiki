@@ -90,7 +90,9 @@ into both agents' skill directories — ``.claude/skills/`` (Claude Code) and
        from instead of copying it, so source edits apply without
        re-installing. A binary installed from a wheel, or built from the
        source distribution, has no checkout, so the command fails before it
-       writes anything.
+       writes anything. A binary that an installer such as uv builds from a
+       git URL links into the installer's own clone, so the links break when
+       that clone is removed.
 
 Each run replaces any prior install at the destinations, so re-running
 ``wiki install`` after upgrading the package refreshes the copied skill.

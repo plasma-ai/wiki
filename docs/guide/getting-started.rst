@@ -58,7 +58,9 @@ through the CLI. ``wiki install`` copies it into both the Claude Code
        from instead of copying it, so source edits apply without
        re-installing (default: off). A binary installed from a wheel, or
        built from the source distribution, has no checkout, so the command
-       fails before it writes anything.
+       fails before it writes anything. A binary that an installer such as uv
+       builds from a git URL links into the installer's own clone, so the
+       links break when that clone is removed.
 
 ``wiki install`` replaces any prior install at each destination. After
 upgrading the package, re-run it to refresh a copied skill. The skill is also
