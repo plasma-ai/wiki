@@ -1244,11 +1244,10 @@ fn timestamp_policy(
     if authored.is_some() {
         for probe in STAMP_PROBES {
             let stamp = DateTime::fromtimestamp(probe, &zone)
-                .ok()
-                .and_then(|moment| moment.strftime(&parsed).ok())
-                .expect("a probe instant should write in a zone the judge takes");
+                .expect("a probe instant should fall in the years Python's datetime holds")
+                .strftime(&parsed);
             let reread = match DateTime::strptime(&stamp, &parsed) {
-                Ok(moment) => moment.strftime(&parsed).ok(),
+                Ok(moment) => Some(moment.strftime(&parsed)),
                 Err(StrptimeError::Uncompiled(error)) => {
                     panic!("a format within the length limit should compile: {error}")
                 }

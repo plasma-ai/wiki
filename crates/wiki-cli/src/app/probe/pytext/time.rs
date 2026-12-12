@@ -76,7 +76,7 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     };
     let stamp = DateTime::fromtimestamp(instant, &tz)
         .ok()
-        .and_then(|moment| moment.strftime(&format).ok());
+        .map(|moment| moment.strftime(&format));
     Ok(ProbeOutcome::Returned(Value::from(stamp)))
 }
 
@@ -102,9 +102,7 @@ fn strptime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
         i64::from(moment.second()),
     ];
     let offset = moment.offset().map(|offset| offset.microseconds());
-    // NOTE: A stamp `strptime` reads holds an offset of less than a day,
-    // which `strftime` writes.
-    let stamp = moment.strftime(&format).ok();
+    let stamp = moment.strftime(&format);
     Ok(ProbeOutcome::Returned(json!([fields, offset, stamp])))
 }
 
