@@ -65,8 +65,10 @@ when the environment is rebuilt or moved), so the CLI must be on ``PATH``
 when git runs the merge — an isolated install via ``pipx`` or ``uv tool``
 takes care of that. When it is not, the driver runs git's own text merge
 instead, its conflicts marked as the wiki's are, so a merge without the CLI
-still shows both sides. The index merge is a bash script the binary carries,
-so a clone also needs ``bash`` and the usual POSIX tools (``awk``, ``sed``,
+still shows both sides. That text merge refuses a binary file with an exit git
+reads as a failed driver, so there a file that holds a NUL byte stops the whole
+merge. The index merge is a bash script the binary carries, so a clone also
+needs ``bash`` and the usual POSIX tools (``awk``, ``sed``,
 ``grep``) on ``PATH``; without ``bash`` an index merge exits 2, which git
 records as a conflict. An external driver never sees ``git merge -X``
 options, so ``-X ours`` and ``-X theirs`` do not apply to the files it
@@ -275,11 +277,10 @@ through to git: nonzero means conflicts were left in the file. A binary file,
 one that holds a NUL byte, is a conflict too: the command exits 1 and leaves
 the current branch's copy in place, as git's own merge does, for a file git's
 text merge refuses and for an ``_index.md`` any side of which holds the byte.
-After a clean
-index merge the command sets the H1 and the row order as ``wiki update``
-writes them — except that a wiki that holds a hook, or an index not in the
-form update writes, skips that step rather than failing
-the merge. The rewrite replaces the file whole: a write that fails leaves it
+After a clean index merge the command sets the H1 and the row order as
+``wiki update`` writes them — except that a wiki that holds a hook, or an
+index not in the form update writes, skips that step rather than failing the
+merge. The rewrite replaces the file whole: a write that fails leaves it
 as merged, its exit code intact.
 
 The index dispatch is per-file and policy-free — it never reads

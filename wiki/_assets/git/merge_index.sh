@@ -134,11 +134,12 @@ split_frontmatter() {
 # ------ leave a binary side to git
 # a side that holds a NUL byte is binary to the tools below, which read lines:
 # grep answers "Binary file ... matches" where a line number belongs, and awk
-# cuts a line at the byte -- keep ours as it is and report a conflict, as git's
-# own merge does for a binary file
+# cuts a line at the byte -- keep ours as it is and report a conflict in git's
+# words, as git's own merge does for a binary file
 for FILE in "$OURS" "$BASE" "$THEIRS"; do
     NULS=$(tr -cd '\000' <"$FILE" | wc -c)
     if [[ "$NULS" -ne 0 ]]; then
+        echo "error: Cannot merge binary files: $FILE" >&2
         exit 1
     fi
 done
