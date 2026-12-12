@@ -1,11 +1,12 @@
 //! Tests for `update` that v1's tests do not hold: the order of the checks,
 //! each form of the notices, the files a write changes or a check would
 //! change and the exit code; a run that SIGINT or SIGTERM stops while `git
-//! status` is still running or while the files are written; a stream closed
-//! once the files are written; a write that fails after others; names
-//! written as UTF-8 under any locale; and a name that is not UTF-8 outside
-//! the folder a write names, refused before it writes. Every test of v1's
-//! also runs against the binary in the v1 comparison.
+//! status` is still running, and one that each signal that stops a run
+//! stops while the files are written; a stream closed once the files are
+//! written; a write that fails after others; names written as UTF-8 under
+//! any locale; and a name that is not UTF-8 outside the folder a write
+//! names, refused before it writes. Every test of v1's also runs against
+//! the binary in the v1 comparison.
 
 use std::fs;
 use std::io;
@@ -260,10 +261,12 @@ fn a_closed_stream_leaves_the_files_written_and_the_exit_code_as_it_is(
 /// Checks that a signal while the files are written stops the run between
 /// two files, every file whole, either as it was or as the run writes it,
 /// with no temporary file left, and ends the run by the signal with no
-/// count: either signal prints the notices the run holds, less the plan's
+/// count: each signal prints the notices the run holds, less the plan's
 /// changes, which the run made only in part. Nothing reaches stdout.
 #[test_case("INT", signal::SIGINT ; "sigint")]
 #[test_case("TERM", signal::SIGTERM ; "sigterm")]
+#[test_case("HUP", signal::SIGHUP ; "sighup")]
+#[test_case("QUIT", signal::SIGQUIT ; "sigquit")]
 fn a_signal_while_the_files_are_written_leaves_each_file_whole(
     name: &str,
     killed: i32,

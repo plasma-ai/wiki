@@ -1,9 +1,9 @@
 //! Tests for `search` and the SQLite built into the binary: the index kept
 //! level with the pages as they change, in a file of 2.0's own, a page that
-//! cannot be read or is swapped for a FIFO after the walk, a corrupt index
-//! and others filled again, the fields a page is found by, each failure of
-//! a search, the order and the limit of what is found, the scope, and the
-//! queries refused.
+//! is not UTF-8, cannot be opened or is swapped for a FIFO after the walk, a
+//! corrupt index and others filled again, the fields a page is found by,
+//! each failure of a search, the order and the limit of what is found, the
+//! scope, and the queries refused.
 
 use std::fs;
 use std::num::NonZeroU64;
@@ -209,6 +209,28 @@ fn a_page_that_cannot_be_read_is_told_once_until_it_changes() -> TestResult {
     fs::remove_file(sandbox.root.join("bad.md"))?;
     let gone = sandbox.search("walrus", "", None)?;
     assert_eq!((gone.found.len(), gone.notices.len()), (1, 0));
+    Ok(())
+}
+
+/// Checks that a page whose read fails for a reason that can pass with no
+/// change to the page, here a mode it may not be read under, is told on
+/// each search, and found once it can be read, its time and size as they
+/// were.
+#[test]
+fn a_page_that_cannot_be_opened_is_found_once_it_can_be() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("shut.md", b"walrus\n")])?;
+    let skip = "Skipping shut.md: unreadable, or not valid UTF-8";
+    let shut = sandbox.root.join("shut.md");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000))?;
+    for _ in 0..2 {
+        let searched = sandbox.search("walrus", "", None)?;
+        assert_eq!(searched.notices, [skip]);
+        assert_eq!(searched.found.len(), 1);
+    }
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o644))?;
+    let mut found = sandbox.paths("walrus")?;
+    found.sort();
+    assert_eq!(found, ["a.md", "shut.md"]);
     Ok(())
 }
 

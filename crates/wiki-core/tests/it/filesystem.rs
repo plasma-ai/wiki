@@ -1,7 +1,8 @@
 //! Tests for the atomic write of a file, which hold v1's tests of
 //! `write_atomic` under their names: the bytes land as given, a rewrite
-//! keeps the file's mode, and a write that fails or is asked to stop leaves
-//! the file as it was and no temporary file behind.
+//! keeps the file's mode, a file whose name is as long as a name may be is
+//! written, and a write that fails or is asked to stop leaves the file as it
+//! was and no temporary file behind.
 
 use std::fs;
 use std::fs::File;
@@ -23,6 +24,10 @@ use crate::support::TestResult;
 /// A run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
 
+/// The longest name a folder takes on the file systems the tests run on:
+/// 255 bytes on Linux's, and 255 characters on macOS's.
+const NAME_MAX: usize = 255;
+
 /// Checks that the bytes land as they are given: text with its line ends,
 /// and bytes that are not UTF-8, carriage returns and all, as v1's
 /// `test_write_atomic_writes_lf_bytes` and
@@ -35,6 +40,32 @@ fn write_atomic_writes_the_bytes_as_given(name: &str, bytes: &[u8]) -> TestResul
 
     filesystem::write_atomic(&target, bytes, support::running())?;
     assert_eq!(fs::read(&target)?, bytes);
+    assert_eq!(names(folder.path())?, [PathBuf::from(name)]);
+    Ok(())
+}
+
+/// Checks that a file whose name is [`NAME_MAX`] bytes, the limit where a
+/// file system counts bytes, is written new and over itself, and by the
+/// writer of a new file, though its temporary name would be longer: the
+/// name is cut for the temporary file alone, and no temporary file is left.
+///
+/// Where a file system counts characters, the three-byte name is under the
+/// limit, and the unit test of the cut covers it.
+#[test_case("x"; "one byte a character")]
+#[test_case("\u{8a9e}"; "three bytes a character")]
+fn a_name_as_long_as_the_limit_is_written(character: &str) -> TestResult {
+    let folder = TempDir::new()?;
+    let name = format!("{}.md", character.repeat((NAME_MAX - 3) / character.len()));
+    assert_eq!(name.len(), NAME_MAX);
+    let target = folder.path().join(&name);
+    let context = support::running();
+
+    filesystem::write_atomic(&target, b"first\n", context)?;
+    filesystem::write_atomic(&target, b"second\n", context)?;
+    assert_eq!(fs::read(&target)?, b"second\n");
+    fs::remove_file(&target)?;
+    assert!(filesystem::write_new(&target, b"third\n", context)?);
+    assert_eq!(fs::read(&target)?, b"third\n");
     assert_eq!(names(folder.path())?, [PathBuf::from(name)]);
     Ok(())
 }

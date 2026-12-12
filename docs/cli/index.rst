@@ -156,7 +156,8 @@ gating on one can never read a failed run as the other.
 A closed downstream pipe on stdout exits 0 silently, ``--help`` and
 ``--version`` included. A write to stderr that fails, such as one to a pipe
 whose reader has gone, is dropped and changes no exit code. An interrupted
-command (Ctrl-C, ``SIGINT``) or a terminated one (``SIGTERM``) stops at its
+command (Ctrl-C, ``SIGINT``), a terminated one (``SIGTERM``), one whose
+terminal closed (``SIGHUP``) or one told to quit (``SIGQUIT``) stops at its
 next check, removes its temporary files and ends by the signal, with no
 message, so a shell reports exit 130 for Ctrl-C and stops a script there. It
 still prints the notices it held, less the change counts of a write it

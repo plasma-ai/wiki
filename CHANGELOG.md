@@ -75,6 +75,13 @@ releases.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
+- SIGHUP, such as from a terminal that closes or an ssh session that drops, and
+  SIGQUIT (`Ctrl-\`) stop a command as SIGINT does: it stops at its next check,
+  removes its temporary files, prints the notes it holds and ends by the signal.
+  Before, either signal ended the process at once, and one during a write could
+  leave a temporary `.<name>.XXXXXXXX` file beside the file written. A signal
+  the command started with ignored, as `nohup` starts it with SIGHUP, stays
+  ignored.
 - `wiki new` never replaces an `_index.md` that appears while it checks the
   parent folder, such as one another `wiki new` run or an editor writes. It
   refuses with
@@ -196,6 +203,26 @@ releases.
   its new index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- Every command that writes a file writes one whose name is within 10 characters
+  of the longest a folder takes, such as a page of 82 CJK characters on Linux,
+  where a name is at most 255 bytes. The temporary file of a write adds 10
+  characters to the file's name, so where that is too long, its own name is cut
+  short. Before, every `wiki update` failed with `File name too long` and wrote
+  nothing.
+- `wiki search` reads a page again on the next search where a read failed for a
+  reason that can pass with no change to the page, such as a mode it may not be
+  read under or too many open files, and prints its `Skipping` warning each
+  time. Before, a page that had never been read was left out of every later
+  search until its time or size changed, which `chmod` changes neither of. A
+  page that is not UTF-8 or not a regular file is still read again only once it
+  changes.
+- A `WIKI_THREADS` past what the limit of open files leaves room for, two files
+  a thread beside 32 for the rest of the run, runs as many threads as fit, with
+  a warning that says so: under macOS's default limit of 256 files, 256 threads
+  run as 112. Before, reads failed with `Too many open files`: `wiki search`
+  skipped the pages it failed and left them out of later searches, and
+  `wiki map`, `wiki update` and `wiki lint` stopped with exit 2. The default of
+  8 threads is cut the same way, without a word, under a limit below 48.
 - `wiki update` of a folder below the root, and `wiki new` of a folder below
   another, list the wiki's folders once, as 1.x does: the word counts take the
   walk of the whole wiki the run made before its writes. Before, they listed

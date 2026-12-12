@@ -1,7 +1,8 @@
 //! Tests for the `search` command: its text and JSON forms of the pages
 //! found, with the scores, the snippets and the order v1 prints; the tag
-//! and the scope; no page found, in each form; and the refusals. Each
-//! expected output is v1's on the same wiki.
+//! and the scope; no page found, in each form; the refusals; and a thread
+//! pool cut to the limit of open files. Each expected output but the last
+//! is v1's on the same wiki.
 
 use std::fs;
 use std::path::PathBuf;
@@ -144,6 +145,43 @@ fn refusals_exit_2() -> TestResult {
     error: Invalid FTS5 query 'walrus OR': fts5: syntax error near ""
     [exit status: 2]
     "#);
+    Ok(())
+}
+
+/// Checks that a pool `WIKI_THREADS` sizes past the limit of open files is
+/// cut to the threads that fit within it, one where the limit leaves room
+/// for none, with a warning that names the counts, so the search reads and
+/// finds every page: the threads past the limit would fail their reads, and
+/// the search pass over those pages.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn a_pool_past_the_limit_of_open_files_is_cut_to_fit() -> TestResult {
+    const MANY: usize = 2000;
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(root.join("_index.md"), "# w\n\n***\n")?;
+    for page in 0..MANY {
+        fs::write(root.join(format!("p{page:04}.md")), "# p\n\nwalrus\n")?;
+    }
+    let output = sandbox.observe(sandbox.shell(
+        "ulimit -S -n 20 && WIKI_THREADS=256 exec \"$0\" search walrus --limit 5000 --path w",
+    ))?;
+    assert_eq!(
+        output.stderr,
+        "warning: WIKI_THREADS names 256 threads, but the limit of 20 open files \
+        leaves room for 1; running 1\n"
+    );
+    let found = output
+        .stdout
+        .split('\n')
+        .filter(|line| line.ends_with(".md"))
+        .count();
+    assert_eq!((output.status.code(), found), (Some(0), MANY));
     Ok(())
 }
 

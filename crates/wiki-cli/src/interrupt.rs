@@ -1,4 +1,5 @@
-//! SIGINT and SIGTERM as a flag, so an interrupted command unwinds.
+//! SIGINT, SIGTERM, SIGHUP and SIGQUIT as a flag, so an interrupted command
+//! unwinds.
 
 use std::ffi::c_int;
 use std::io;
@@ -10,7 +11,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use signal_hook::consts::SIGHUP;
 use signal_hook::consts::SIGINT;
+use signal_hook::consts::SIGQUIT;
 use signal_hook::consts::SIGTERM;
 use signal_hook::flag;
 use signal_hook::low_level;
@@ -35,17 +38,20 @@ impl Interrupt {
         }
     }
 
-    /// Makes SIGINT and SIGTERM set this record instead of ending the process.
+    /// Makes SIGINT, SIGTERM, SIGHUP and SIGQUIT set this record instead of
+    /// ending the process, so a closed terminal or `Ctrl-\` leaves no
+    /// temporary file, as Ctrl-C leaves none.
     ///
     /// A second signal kills each live child of the run and ends the process
     /// at once, as v1 kills its child on the way out. A signal the process
     /// inherited as ignored stays ignored, as v1 leaves it: Python installs
     /// its SIGINT handler, and v1 its SIGTERM handler, only over the default
-    /// action, and a shell starts a background job with SIGINT ignored. It
-    /// is called once a run: registered twice, the actions would end the
-    /// process on the first signal.
+    /// action, a shell starts a background job with SIGINT ignored, and
+    /// `nohup` starts its command with SIGHUP ignored. It is called once a
+    /// run: registered twice, the actions would end the process on the
+    /// first signal.
     pub(crate) fn watch(&self) -> io::Result<()> {
-        for signal in [SIGINT, SIGTERM] {
+        for signal in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
             if ignored(signal)? {
                 continue;
             }
@@ -146,7 +152,7 @@ fn ignored(signal: c_int) -> io::Result<bool> {
 /// sees the signal that stopped the run, as a shell that stops a loop on it
 /// and reports 130 for Ctrl-C needs.
 pub(crate) fn terminate(signal: c_int) -> ExitCode {
-    // The default action of SIGINT and SIGTERM ends the process, so this
+    // The default action of each signal watched ends the process, so this
     // returns only when that action could not be taken.
     let _ = low_level::emulate_default_handler(signal);
     ExitCode::from(2)
