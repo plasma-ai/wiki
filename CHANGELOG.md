@@ -509,16 +509,20 @@ may include breaking changes, each listed under a Breaking heading.
   symlink that reaches no file, gives
   `Cannot read notes/_index.md (a broken link).` Before, `wiki update` and
   `wiki init` swept such an index into a fresh one, and `wiki new` replaced one
-  at its target with a file. The commands that walk the wiki are `wiki update`,
-  `wiki new`, `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it
-  sweeps a tree, and `wiki read` of a name it does not find. `wiki map` stops
-  only at an index that is not a regular file or is a broken link, as it counts
-  words. `wiki update` of a subtree and `wiki new` stop for such an index
-  anywhere in the wiki, one that is a FIFO included, since they refresh the word
-  counts of the whole wiki; before, they wrote the folder first, then exited 0,
-  or waited for a writer at a FIFO. `wiki update --check` of a subtree looks at
-  its scope alone. A symlink to a file outside the wiki is read as before.
-  `Wiki` raises the error as a `ValueError`.
+  at its target with a file. One that is a symlink to any other file, such as
+  one outside the wiki or in `.git`, gives
+  `Cannot read notes/_index.md (a symlink).` Before, `wiki update` read such a
+  link and wrote the text of the file it reaches, where that file held a
+  frontmatter block, into a regular index in the tree, where the next commit
+  takes it. The commands that walk the wiki are `wiki update`, `wiki new`,
+  `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it sweeps a tree,
+  and `wiki read` of a name it does not find. `wiki map` stops only at an index
+  that is not a regular file or is a broken link, as it counts words.
+  `wiki update` of a subtree and `wiki new` stop for such an index anywhere in
+  the wiki, one that is a FIFO included, since they refresh the word counts of
+  the whole wiki; before, they wrote the folder first, then exited 0, or waited
+  for a writer at a FIFO. `wiki update --check` of a subtree looks at its scope
+  alone. `Wiki` raises the error as a `ValueError`.
 - `wiki init` runs every check that can refuse it before its first write, so a
   refused run exits 2 and leaves the tree as it was. It checks for an
   `_index.md` that is not a file of its own, or that is a folder, which its

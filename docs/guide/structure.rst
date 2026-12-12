@@ -71,13 +71,17 @@ then ``wiki map`` renders the folder as ``name/ (unindexed)`` with no
 children, and ``wiki lint`` reports the missing index.
 
 An ``_index.md`` must be a file of its own. One that is not a regular file,
-such as a FIFO, one that is a broken link (a symlink that reaches no file), and
+such as a FIFO, one that is a broken link (a symlink that reaches no file),
 one that is the same file as another file of the walk, through a symlink or a
-name that differs only in case on a case-insensitive filesystem, stop every
+name that differs only in case on a case-insensitive filesystem, and one that
+is a symlink to any other file, such as one outside the wiki, stop every
 command that walks the wiki with an error that names it:
 ``Cannot read notes/_index.md (not a regular file).``,
-``Cannot read notes/_index.md (a broken link).`` or
-``Cannot read notes/_index.md (the same file as notes/page.md).``
+``Cannot read notes/_index.md (a broken link).``,
+``Cannot read notes/_index.md (the same file as notes/page.md).`` or
+``Cannot read notes/_index.md (a symlink).`` A link that stays inside the
+wiki is refused too, as it can lead to a file git does not track, such as
+one in ``.git``.
 
 Navigation is index-driven, not filesystem-driven: ``wiki map`` walks the link
 blocks, so a file added to disk does not appear until ``wiki update`` links it

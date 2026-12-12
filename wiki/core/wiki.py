@@ -2193,11 +2193,11 @@ class Wiki:
                 (:meth:`_refuse_irregular_ignores`,
                 :meth:`_refuse_irregular_status_inputs`).
             ValueError: If an index in the scope is not a plain file of
-                its own -- neither a file nor a folder, a broken link, or
-                the same file as a file the walk keeps -- so the write and
-                the dry run refuse alike, naming it, before any write; a
-                write of one folder refuses such an index anywhere in the
-                wiki (:meth:`_walk_root`).
+                its own -- neither a file nor a folder, a broken link, the
+                same file as a file the walk keeps, or a symlink to any
+                other file -- so the write and the dry run refuse alike,
+                naming it, before any write; a write of one folder refuses
+                such an index anywhere in the wiki (:meth:`_walk_root`).
 
         Note:
             A scoped update (``name`` set) does not refresh the parent
@@ -5134,8 +5134,8 @@ class Wiki:
         stays absent from every pass it serves; the next run converges.
         A single pass over the tree streams :meth:`_iter_walk` instead of
         holding every folder's listing at once. An index that is the same
-        file as a file the walk keeps is refused
-        (:meth:`_refuse_shared_index`).
+        file as a file the walk keeps, or a symlink to any other file, is
+        refused (:meth:`_refuse_shared_index`).
         """
         walk = list(self._iter_walk(folder))
         self._refuse_shared_index(walk)
@@ -5173,15 +5173,20 @@ class Wiki:
         or through a case variant of its name on a case-insensitive
         filesystem, can be one, so a walk that finds none stats nothing
         more. The ``ValueError`` names the first file in walk order that
-        such an index is.
+        such an index is. An index that is a symlink to any other file is
+        refused next, the first in walk order: a write would copy the text
+        of the file the link reaches, such as one outside the wiki or in
+        ``.git``, into the regular index it writes in the link's place.
         """
         # key each index found through a symlink or a case variant of its
         # name by the file it is; a path that reaches no file is no index
         aliased: dict[tuple[int, int], pathlib.Path] = {}
+        links: list[pathlib.Path] = []
         for folder, pages in walk:
             index = folder / WIKI_INDEX
             variant = any(page.name.casefold() == WIKI_INDEX for page in pages)
-            if not (variant or os.path.islink(index)):
+            link = os.path.islink(index)
+            if not (variant or link):
                 continue
             try:
                 status = os.stat(index)
@@ -5189,6 +5194,8 @@ class Wiki:
                 continue
             if stat.S_ISREG(status.st_mode):
                 aliased.setdefault((status.st_dev, status.st_ino), index)
+                if link:
+                    links.append(index)
         if not aliased:
             return
         # name the first kept file that is such an index; a file vanishing
@@ -5203,6 +5210,9 @@ class Wiki:
                 if index is not None:
                     reason = f'the same file as {self._relpath(page)}'
                     raise _unreadable_index_error(self._relpath(index), reason)
+        # then the first index that is a symlink to a file the walk does not keep
+        if links:
+            raise _unreadable_index_error(self._relpath(links[0]), 'a symlink')
 
     def _walk_root(self: Wiki) -> Optional[list[_WalkStep]]:
         """Return the root's walk, or ``None`` when it fails without refusing an index.
