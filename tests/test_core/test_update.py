@@ -56,7 +56,7 @@ __all__ = [
     'test_update_ignores_wikis_above_the_root',
     'test_update_refuses_conflict_markers',
     'test_update_refuses_an_index_that_is_not_a_file_of_its_own',
-    'test_update_takes_an_index_linked_out_of_the_wiki',
+    'test_update_refuses_an_index_linked_to_a_file_it_does_not_keep',
     'test_scoped_update_refuses_an_index_beside_its_scope_first',
     'test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh',
     'test_update_fails_at_the_read_of_an_index_link_it_may_not_follow',
@@ -621,32 +621,48 @@ def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
     assert after == before
 
 
-def test_update_takes_an_index_linked_out_of_the_wiki(tmp_path: pathlib.Path) -> None:
-    """An index linked to a file outside the wiki is read, not refused.
+@pytest.mark.parametrize(
+    argnames='target',
+    argvalues=['../../outside.md', '../.git/config', '../.drafts/note.md'],
+    ids=['outside-the-wiki', 'in-git', 'in-a-dot-folder'],
+)
+def test_update_refuses_an_index_linked_to_a_file_it_does_not_keep(
+    tmp_path: pathlib.Path,
+    target: str,
+) -> None:
+    """An index that is a symlink to a file the walk does not keep refuses the run.
 
-    The file is no file the walk keeps, so the index is a file of its own:
-    the run reads it through the link, says it holds no frontmatter, and
-    writes no page or index, the link and the file it reaches included.
+    A write would copy the text of the file the link reaches, such as a
+    private one outside the wiki or one in ``.git``, into the regular
+    index it writes in the link's place, where the next commit takes it.
+    The write and the dry run refuse alike, naming the index, and nothing
+    is written, the link and the file it reaches included.
     """
     root = tmp_path / 'wiki'
     root.mkdir()
     wiki = _make_wiki(root, folders={'core': ['design']})
-    outside = tmp_path / 'outside.md'
-    outside.write_text('# Outside\n', encoding='utf-8')
+    for reached in (
+        tmp_path / 'outside.md',
+        root / '.git' / 'config',
+        root / '.drafts' / 'note.md',
+    ):
+        reached.parent.mkdir(exist_ok=True)
+        reached.write_text(
+            '---\nname: secret\ndesc: Private.\n---\n\n# Secret\n', encoding='utf-8'
+        )
     index = root / 'core' / '_index.md'
     index.unlink()
-    index.symlink_to('../../outside.md')
-    before = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    index.symlink_to(target)
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
 
-    # the run names the index it read and writes no page or index
-    notices = _capture_notices(wiki)
-    assert wiki.update() == []
-    err = '\n'.join(event.description for event in notices)
-    assert 'Empty or truncated index (no frontmatter) in core/_index.md' in err
-    after = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    error = re.escape('Cannot read core/_index.md (a symlink).')
+    with pytest.raises(ValueError, match=error):
+        wiki.update(check=True)
+    with pytest.raises(ValueError, match=error):
+        wiki.update()
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
     assert after == before
-    assert os.readlink(index) == '../../outside.md'
-    assert outside.read_text(encoding='utf-8') == '# Outside\n'
+    assert os.readlink(index) == target
 
 
 @pytest.mark.parametrize(

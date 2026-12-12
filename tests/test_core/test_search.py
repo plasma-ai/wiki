@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import pathlib
 import shutil
@@ -10,6 +11,7 @@ import sqlite3
 import pytest
 
 from tests._helpers import _require_folding
+from wiki import exceptions
 from wiki.core.wiki import Wiki
 from wiki.util import filesystem
 
@@ -31,7 +33,7 @@ __all__ = [
     'test_search_propagates_non_query_operational_errors',
     'test_search_scopes_to_exact_subtree',
     'test_search_and_match_canonicalize_scope_casing',
-    'test_search_does_not_reread_unchanged_unreadable_pages',
+    'test_search_rereads_an_unchanged_unreadable_page_only_where_a_read_can_pass',
     'test_search_notices_unreadable_pages_per_read_attempt',
     'test_search_notices_unreadable_pages_in_path_order',
     'test_search_retries_indexed_pages_after_a_transient_read_failure',
@@ -336,33 +338,57 @@ def test_search_and_match_canonicalize_scope_casing(tmp_path: pathlib.Path) -> N
     assert [relpath for relpath, _, _ in reported] == ['core/page.md']
 
 
-def test_search_does_not_reread_unchanged_unreadable_pages(
+@pytest.mark.parametrize(
+    argnames=('failure', 'attempts'),
+    argvalues=[('not-utf8', 1), ('not-regular', 1), ('denied', 2)],
+    ids=['not-utf8', 'not-regular', 'denied'],
+)
+def test_search_rereads_an_unchanged_unreadable_page_only_where_a_read_can_pass(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    attempts: int,
 ) -> None:
-    """An unchanged read failure stays off the incremental refresh path."""
-    wiki = _make_wiki(tmp_path, folders={'core': []})
-    unreadable = tmp_path / 'core' / 'unreadable.md'
-    unreadable.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
-    original_open_regular = filesystem.open_regular
-    attempts = 0
+    """A never-indexed page whose read fails is read again only where that can pass.
 
-    def open_regular(path: pathlib.Path) -> int:
-        nonlocal attempts
-        if path == unreadable:
-            attempts += 1
-            raise OSError('unreadable')
-        return original_open_regular(path)
+    A page that is not UTF-8 or not a regular file fails the same way
+    until it changes, so the next query leaves it alone. A read that
+    fails for another reason, such as a mode the page may not be read
+    under, can pass with no change to the page's time or size, which
+    ``chmod`` changes neither of, so each query reads it again and
+    narrates the skip again.
+    """
+    wiki = _make_wiki(tmp_path, folders={'core': []})
+    page = tmp_path / 'core' / 'unreadable.md'
+    if failure == 'not-utf8':
+        page.write_bytes(b'\xff\xfe hidden\n')
+    else:
+        page.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
+    original_open_regular = filesystem.open_regular
+    tried = 0
+
+    def open_regular(path: pathlib.Path, *, follow: bool = True) -> int:
+        nonlocal tried
+        if path != page:
+            return original_open_regular(path, follow=follow)
+        tried += 1
+        if failure == 'not-regular':
+            raise exceptions._NotRegularFileError(path=path)
+        if failure == 'denied':
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return original_open_regular(path, follow=follow)
 
     monkeypatch.setattr(filesystem, 'open_regular', open_regular)
+    notices = _capture_notices(wiki)
     assert wiki.search('hidden') == []
     assert wiki.search('hidden') == []
-    assert attempts == 1
+    assert tried == attempts
+    skips = [event for event in notices if type(event).__name__ == 'ReadSkipEvent']
+    assert [event.path for event in skips] == ['core/unreadable.md'] * attempts
 
 
 def test_search_notices_unreadable_pages_per_read_attempt(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed refresh read fires the typed skip notice, once per attempt.
 
@@ -370,16 +396,8 @@ def test_search_notices_unreadable_pages_per_read_attempt(
     tombstone never re-reads the page, so it draws no repeat notice.
     """
     wiki = _make_wiki(tmp_path, folders={'core': []})
-    unreadable = tmp_path / 'core' / 'unreadable.md'
-    unreadable.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
-    original_open_regular = filesystem.open_regular
-
-    def open_regular(path: pathlib.Path) -> int:
-        if path == unreadable:
-            raise OSError('unreadable')
-        return original_open_regular(path)
-
-    monkeypatch.setattr(filesystem, 'open_regular', open_regular)
+    # bytes no UTF-8 read decodes
+    (tmp_path / 'core' / 'unreadable.md').write_bytes(b'\xff\xfe hidden\n')
     notices = _capture_notices(wiki)
 
     # the attempted-and-failed read narrates the skip with its path
@@ -443,10 +461,10 @@ def test_search_retries_indexed_pages_after_a_transient_read_failure(
     page.write_text('# page\n\nSecondtoken revision.\n', encoding='utf-8')
     original_open_regular = filesystem.open_regular
 
-    def open_regular(path: pathlib.Path) -> int:
+    def open_regular(path: pathlib.Path, *, follow: bool = True) -> int:
         if path == page:
             raise OSError('transient')
-        return original_open_regular(path)
+        return original_open_regular(path, follow=follow)
 
     monkeypatch.setattr(filesystem, 'open_regular', open_regular)
     assert wiki.search('firsttoken')[0][0] == 'core/page.md'

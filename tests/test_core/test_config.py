@@ -36,6 +36,8 @@ __all__ = [
     'test_update_config_seeds_the_link_format_once',
     'test_update_config_is_idempotent',
     'test_update_config_seeds_missing_config_dir',
+    'test_setup_follows_the_links_of_a_template_an_installer_linked_in',
+    'test_update_config_refuses_a_staged_plugin_file_that_is_a_symlink',
     'test_update_config_takes_a_staged_file_for_no_config',
     'test_init_and_update_config_write_at_a_new_files_mode',
     'test_update_config_passes_over_dot_named_entries',
@@ -494,6 +496,68 @@ def test_update_config_seeds_missing_config_dir(tmp_path: pathlib.Path) -> None:
     assert (config_dir / 'plugins' / plugin_id / 'data.json').is_file()
     cp_file = tmp_path / '.obsidian' / 'community-plugins.json'
     assert plugin_id in json.loads(cp_file.read_text(encoding='utf-8'))
+
+
+def test_setup_follows_the_links_of_a_template_an_installer_linked_in(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stock template whose files are links into an installer's cache seeds the wiki.
+
+    An installer may link a package's files in from its cache, as uv's
+    symlink link mode does. The package's own files are trusted, so the
+    check and the install follow those links, where a link in the wiki is
+    refused, and the staged config takes regular copies.
+    """
+    linked = tmp_path / 'package' / 'obsidian'
+    for path in sorted(_obsidian._TEMPLATE_DIR.rglob('*')):
+        if path.is_file():
+            link = linked / path.relative_to(_obsidian._TEMPLATE_DIR)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(path)
+    monkeypatch.setattr(_obsidian, '_TEMPLATE_DIR', linked)
+    monkeypatch.setattr('wiki.core.wiki._TEMPLATE_DIR', linked)
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    monkeypatch.setenv(OFFLINE_MODE, 'true')
+
+    wiki = Wiki(root)
+    wiki._check_vault()
+    wiki.init()
+    assert len(wiki.update_config()) == 1
+    staged = root / '.wiki' / 'obsidian'
+    copied = sorted(path for path in staged.rglob('*') if not path.is_dir())
+    assert copied
+    assert not any(path.is_symlink() for path in copied)
+
+
+def test_update_config_refuses_a_staged_plugin_file_that_is_a_symlink(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A staged plugin file that links out of the wiki is refused, and none is copied.
+
+    The link could reach a private file, whose text would then land in
+    the vault, so the install reads each staged file without following a
+    link, and names the link it meets.
+    """
+    monkeypatch.setenv(OFFLINE_MODE, 'true')
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    wiki = Wiki(root)
+    wiki.init()
+    secret = tmp_path / 'secret.json'
+    secret.write_text('{"key": 1}\n', encoding='utf-8')
+    plugin = root / '.wiki' / 'obsidian' / 'plugins' / 'helper'
+    plugin.mkdir()
+    (plugin / 'data.json').symlink_to(secret)
+
+    with pytest.raises(
+        ValueError,
+        match=r'\.wiki/obsidian/plugins/helper/data\.json is a symlink',
+    ):
+        wiki.update_config()
+    assert not (root / '.obsidian' / 'plugins' / 'helper' / 'data.json').exists()
 
 
 def test_update_config_takes_a_staged_file_for_no_config(

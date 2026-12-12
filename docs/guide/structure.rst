@@ -71,13 +71,17 @@ then ``wiki map`` renders the folder as ``name/ (unindexed)`` with no
 children, and ``wiki lint`` reports the missing index.
 
 An ``_index.md`` must be a file of its own. One that is not a regular file,
-such as a FIFO, one that is a broken link (a symlink that reaches no file), and
+such as a FIFO, one that is a broken link (a symlink that reaches no file),
 one that is the same file as another file of the walk, through a symlink or a
-name that differs only in case on a case-insensitive filesystem, stop every
+name that differs only in case on a case-insensitive filesystem, and one that
+is a symlink to any other file, such as one outside the wiki, stop every
 command that walks the wiki with an error that names it:
 ``Cannot read notes/_index.md (not a regular file).``,
-``Cannot read notes/_index.md (a broken link).`` or
-``Cannot read notes/_index.md (the same file as notes/page.md).``
+``Cannot read notes/_index.md (a broken link).``,
+``Cannot read notes/_index.md (the same file as notes/page.md).`` or
+``Cannot read notes/_index.md (a symlink).`` A link that stays inside the
+wiki is refused too, as it can lead to a file git does not track, such as
+one in ``.git``.
 
 Navigation is index-driven, not filesystem-driven: ``wiki map`` walks the link
 blocks, so a file added to disk does not appear until ``wiki update`` links it
@@ -236,10 +240,9 @@ the region the ``wiki read`` slice options select and ``wiki match`` scans
 The cache maintains itself: entries whose mtime or size no longer match are
 recomputed lazily, and so is an entry whose count its file cannot hold (below
 zero, or more words than the file has bytes). A corrupt cache is discarded
-and rebuilt, one nested more than 512 levels deep or holding a lone surrogate
-escape included, and a failed cache write never fails a command. The one
-cache that stops a command holds an integer of more digits than Python reads
-(4,300 by default), and the command fails with Python's error. The cache
+and rebuilt, one nested more than 512 levels deep, holding a lone surrogate
+escape or holding an integer of more digits than Python reads (4,300 by
+default) included, and a failed cache write never fails a command. The cache
 directory carries its own ``.gitignore`` (containing ``*``) so it never needs
 host-repo ignore configuration, and it can be deleted at any time — the worst
 case is a full recompute on the next run.

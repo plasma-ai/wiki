@@ -14,9 +14,13 @@ import tempfile
 import typing
 from typing import Optional, Union
 
-from wiki.exceptions import _NotRegularFileError
+from wiki.exceptions import _NotRegularFileError, _SymlinkError
 
 __all__ = []
+
+# the characters a temp name adds to the file's own: two dots and the eight of
+# its random part
+_TEMP_NAME_EXTRA = 10
 
 
 def write_atomic(path: pathlib.Path, text: Union[str, bytes]) -> None:
@@ -123,26 +127,36 @@ def replace_temp(
     os.replace(tmp, path)
 
 
-def open_regular(path: pathlib.Path) -> int:
+def open_regular(path: pathlib.Path, *, follow: bool = True) -> int:
     """Open ``path`` for reading and return its descriptor, if a regular file.
 
     A read of a FIFO waits for a writer, and its open waits too unless it
     is non-blocking, so the open is ``O_NONBLOCK`` and the file is judged
     on the open descriptor, which no swap of the name can change; a
     regular file's descriptor is then made blocking again for the read.
+    Unless ``follow``, the open follows no symlink at ``path``
+    (``O_NOFOLLOW``).
 
     Raises:
         _NotRegularFileError: If ``path`` is not a regular file, such as a
             FIFO, a folder or a socket.
+        _SymlinkError: If ``path`` is a symlink and ``follow`` is false.
 
     """
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if not follow:
+        flags |= os.O_NOFOLLOW
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(path, flags)
     except OSError as e:
         # a socket is never opened: its open fails, with ENXIO on Linux and
         # EOPNOTSUPP on macOS
         if e.errno in (errno.ENXIO, errno.EOPNOTSUPP):
             raise _NotRegularFileError(path=path) from None
+        # O_NOFOLLOW fails a symlink with ELOOP, as a loop in the folders
+        # above it fails
+        if (not follow) and (e.errno == errno.ELOOP) and os.path.islink(path):
+            raise _SymlinkError(path=path) from None
         raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -155,30 +169,40 @@ def open_regular(path: pathlib.Path) -> int:
 
 
 @typing.overload
-def read_regular(path: pathlib.Path, *, encoding: None = None) -> bytes: ...
+def read_regular(
+    path: pathlib.Path,
+    *,
+    encoding: None = None,
+    follow: bool = True,
+) -> bytes: ...
 
 
 @typing.overload
-def read_regular(path: pathlib.Path, *, encoding: str) -> str: ...
+def read_regular(path: pathlib.Path, *, encoding: str, follow: bool = True) -> str: ...
 
 
 def read_regular(
     path: pathlib.Path,
     *,
     encoding: Optional[str] = None,
+    follow: bool = True,
 ) -> Union[str, bytes]:
     r"""Return the contents of ``path``, if a regular file (:func:`open_regular`).
 
     The contents are bytes when no ``encoding`` is given, else text read
     with universal newlines, so a ``\r\n`` or a lone ``\r`` reads as ``\n``.
+    Unless ``follow``, a symlink at ``path`` is refused, never read.
 
     Raises:
         _NotRegularFileError: If ``path`` is not a regular file, such as a
             FIFO, a folder or a socket.
+        _SymlinkError: If ``path`` is a symlink and ``follow`` is false.
 
     """
     mode = 'rb' if encoding is None else 'r'
-    with os.fdopen(open_regular(path), mode, encoding=encoding) as handle:
+    with os.fdopen(
+        open_regular(path, follow=follow), mode, encoding=encoding
+    ) as handle:
         return handle.read()
 
 
@@ -192,14 +216,26 @@ def _create(path: pathlib.Path, mode: int, staged: list[pathlib.Path]) -> int:
     default ACL sets it. Its random name is appended to ``staged`` before
     the create, so the caller can discard a file whose create an interrupt
     cut short; a name another file holds is taken back out and redrawn.
+    A name the file system finds too long is drawn once more from the
+    file's name with as many characters cut as the dots and the random
+    characters add, so a file whose own name fits its folder is written
+    however near the limit that name is, whether the file system counts
+    a name in bytes or in characters.
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+    name = path.name
     for _ in range(tempfile.TMP_MAX):
-        staged.append(path.parent / f'.{path.name}.{secrets.token_hex(4)}')
+        staged.append(path.parent / f'.{name}.{secrets.token_hex(4)}')
         try:
             return os.open(staged[-1], flags, mode)
         except FileExistsError:
             staged.pop()
+        except OSError as e:
+            cut = len(path.name) - _TEMP_NAME_EXTRA
+            if (e.errno != errno.ENAMETOOLONG) or (name != path.name) or (cut < 0):
+                raise
+            staged.pop()
+            name = path.name[:cut]
     raise FileExistsError(errno.EEXIST, 'No usable temporary file name found')
 
 

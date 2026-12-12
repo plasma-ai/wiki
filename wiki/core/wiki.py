@@ -40,6 +40,7 @@ from wiki.exceptions import (
     PageDecodeError,
     _NotRegularFileError,
     _PluginChecksumError,
+    _SymlinkError,
 )
 from wiki.typing import Link, PathLike
 from wiki.util.git import GitInputs
@@ -627,7 +628,7 @@ class Wiki:
         return strict
 
     @functools.cached_property
-    def _exclude_policy(self: Wiki) -> list[tuple[str, re.Pattern[str]]]:
+    def _exclude_policy(self: Wiki) -> list[tuple[str, wiki.util.glob.Glob]]:
         """Return the compiled ``exclude.patterns`` from ``settings.json``.
 
         Validates the per-wiki ``exclude`` block (``patterns`` -- a list
@@ -635,7 +636,7 @@ class Wiki:
         for the grammar) so a bad value fails loudly with a file+key
         message rather than leaking a raw exception from deep inside a
         walk (settings.json is user input). Each entry pairs the pattern
-        as written with its compiled regex, so a match can name its
+        as written with its compiled glob, so a match can name its
         cause.
         """
         # overlay the settings.json exclude block onto the default
@@ -683,13 +684,13 @@ class Wiki:
                     f'Invalid exclude.patterns pattern {pattern!r}: {reason}'
                     f' in {WIKI_SETTINGS}.'
                 )
-            result.append((pattern, re.compile(wiki.util.glob.translate(pattern))))
+            result.append((pattern, wiki.util.glob.translate(pattern)))
         return result
 
     @functools.cached_property
     def _exclude_lookup(
         self: Wiki,
-    ) -> tuple[dict[str, int], dict[str, int], list[tuple[int, re.Pattern[str]]]]:
+    ) -> tuple[dict[str, int], dict[str, int], list[tuple[int, wiki.util.glob.Glob]]]:
         """Return the ``exclude.patterns`` policy keyed for matching.
 
         Splits :attr:`_exclude_policy` three ways, each entry carrying
@@ -697,7 +698,7 @@ class Wiki:
         pattern in list order: the anchored wildcard-free patterns by
         their text, the floating ones (bare names) by their name -- see
         :func:`wiki.util.glob.literal` -- and the patterns holding a
-        wildcard with their compiled regex, in list order. A text listed
+        wildcard with their compiled glob, in list order. A text listed
         twice keeps its first position.
         """
         anchored: dict[str, int] = {}
@@ -1673,9 +1674,6 @@ class Wiki:
                 self._refuse_conflicted(plan[1])
         finally:
             self._held_notices = None
-        # the counts refresh after the writes reads the cache, so a cache it
-        # refuses is refused here, before the writes
-        self._read_counts_cache()
         # a root index or settings file made while the run read the tree is
         # the user's, never written over: the plan holds the scaffold as the
         # root index, so the concurrent-edit check cannot see one; an entry
@@ -1772,12 +1770,16 @@ class Wiki:
                 if source.name.startswith('.') or (not source.is_dir()):
                     continue
                 # copy curated settings into the vault; a file that is not
-                # regular is named as a page read names one
+                # regular is named as a page read names one, and a symlink
+                # as the check names one
                 target = obsidian_dir / 'plugins' / source.name
                 try:
                     _obsidian.copy_folder(source, target)
                 except _NotRegularFileError as e:
                     raise self._not_regular_error(e.path) from None
+                except _SymlinkError as e:
+                    shown = str(e.path.relative_to(self._root))
+                    raise _vault_install_error(shown, 'is a symlink') from None
                 # download pinned plugin code from its release, unless offline
                 release_url = _OBSIDIAN_PLUGINS.get(source.name)
                 if release_url and offline:
@@ -1881,10 +1883,18 @@ class Wiki:
         staged. A dot-named entry of the staged config, which the install
         passes over, is passed over here too. Where no staged config
         stands, the stock template the install seeds is read in its place.
+        No folder the install writes in, and no file or folder it reads,
+        may be a symlink, ``.wiki`` among them: a clone's committed link
+        would have the install write a file outside the wiki, such as a
+        tool's settings, or copy one into the vault, such as a private
+        key, and a link that stays in the wiki can lead to a file git does
+        not track, such as one in ``.git``. A file the install writes that
+        is a symlink is replaced, never followed.
 
         Raises:
             ValueError: If ``OFFLINE_MODE`` holds an invalid value, a path
-                the install makes is of the wrong kind, a staged plugin's
+                the install makes is of the wrong kind or a symlink where
+                it writes in a folder or reads a file, a staged plugin's
                 file cannot be read, or a staged or vault file is
                 malformed JSON.
             TypeError: If a staged value and the vault's cannot merge.
@@ -1895,6 +1905,7 @@ class Wiki:
         plugins_dir = self._root / '.obsidian' / 'plugins'
         # the folders the install makes, then the files it writes in each
         # plugin's folder, in the order it makes them
+        _refuse_link(self._root, self._root / WIKI_DIR)
         _refuse_wrong_kind(self._root, config_dir, folder=True)
         source = config_dir if config_dir.exists() else _TEMPLATE_DIR
         _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True)
@@ -1902,6 +1913,7 @@ class Wiki:
         # a staged folder the run may not search holds no plugins folder it
         # can reach; the listing in _plan_vault, run last, refuses it
         if os.path.isdir(source / 'plugins'):
+            _refuse_link(self._root, source / 'plugins')
             for plugin in sorted((source / 'plugins').iterdir()):
                 # a dot-named entry, such as an AppleDouble file, is no plugin
                 if plugin.name.startswith('.'):
@@ -1966,9 +1978,20 @@ class Wiki:
             target = obsidian_dir / source.name
             # a staged file that is not UTF-8 is named, as a vault file is;
             # one that is not regular, such as a FIFO, is refused before the
-            # read, which would wait for a writer
+            # read, which would wait for a writer, and so is a symlink, whose
+            # target the install would copy into the vault, unless it is one
+            # of the stock template's
             try:
-                text = self._read_file(source, encoding='utf-8')
+                text = wiki.util.fs.read_regular(
+                    source,
+                    encoding='utf-8',
+                    follow=_obsidian.is_packaged(source),
+                )
+            except _NotRegularFileError:
+                raise self._not_regular_error(source) from None
+            except _SymlinkError:
+                shown = str(source.relative_to(self._root))
+                raise _vault_install_error(shown, 'is a symlink') from None
             except UnicodeDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
@@ -1978,9 +2001,10 @@ class Wiki:
                 staged.add(target)
                 continue
             # load source and target for merge; both are user-editable, so
-            # name the file on bad JSON instead of a bare, undiagnosable error
+            # name the file on bad JSON instead of a bare, undiagnosable error,
+            # one nested past the bound or holding a lone surrogate included
             try:
-                source_data = json.loads(text)
+                source_data = wiki.util.json.bounded_loads(text)
             except json.JSONDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
@@ -2196,11 +2220,11 @@ class Wiki:
                 (:meth:`_refuse_irregular_ignores`,
                 :meth:`_refuse_irregular_status_inputs`).
             ValueError: If an index in the scope is not a plain file of
-                its own -- neither a file nor a folder, a broken link, or
-                the same file as a file the walk keeps -- so the write and
-                the dry run refuse alike, naming it, before any write; a
-                write of one folder refuses such an index anywhere in the
-                wiki (:meth:`_walk_root`).
+                its own -- neither a file nor a folder, a broken link, the
+                same file as a file the walk keeps, or a symlink to any
+                other file -- so the write and the dry run refuse alike,
+                naming it, before any write; a write of one folder refuses
+                such an index anywhere in the wiki (:meth:`_walk_root`).
 
         Note:
             A scoped update (``name`` set) does not refresh the parent
@@ -4636,9 +4660,9 @@ class Wiki:
                 first = min(first, anchored[relative])
             parent, sep, name = relative.rpartition('/')
             if name in floating:
-                # NOTE: a bare name's regex reaches below the root through
-                #   the directory run '.+', which is never empty and never
-                #   spans a newline, so the name counts only under such a parent
+                # NOTE: a bare name's glob reaches below the root through
+                #   a run of folders, which is never empty and never spans a
+                #   newline, so the name counts only under such a parent
                 if (not sep) or (parent and ('\n' not in parent)):
                     first = min(first, floating[name])
             relative = parent
@@ -5137,8 +5161,8 @@ class Wiki:
         stays absent from every pass it serves; the next run converges.
         A single pass over the tree streams :meth:`_iter_walk` instead of
         holding every folder's listing at once. An index that is the same
-        file as a file the walk keeps is refused
-        (:meth:`_refuse_shared_index`).
+        file as a file the walk keeps, or a symlink to any other file, is
+        refused (:meth:`_refuse_shared_index`).
         """
         walk = list(self._iter_walk(folder))
         self._refuse_shared_index(walk)
@@ -5176,15 +5200,20 @@ class Wiki:
         or through a case variant of its name on a case-insensitive
         filesystem, can be one, so a walk that finds none stats nothing
         more. The ``ValueError`` names the first file in walk order that
-        such an index is.
+        such an index is. An index that is a symlink to any other file is
+        refused next, the first in walk order: a write would copy the text
+        of the file the link reaches, such as one outside the wiki or in
+        ``.git``, into the regular index it writes in the link's place.
         """
         # key each index found through a symlink or a case variant of its
         # name by the file it is; a path that reaches no file is no index
         aliased: dict[tuple[int, int], pathlib.Path] = {}
+        links: list[pathlib.Path] = []
         for folder, pages in walk:
             index = folder / WIKI_INDEX
             variant = any(page.name.casefold() == WIKI_INDEX for page in pages)
-            if not (variant or os.path.islink(index)):
+            link = os.path.islink(index)
+            if not (variant or link):
                 continue
             try:
                 status = os.stat(index)
@@ -5192,6 +5221,8 @@ class Wiki:
                 continue
             if stat.S_ISREG(status.st_mode):
                 aliased.setdefault((status.st_dev, status.st_ino), index)
+                if link:
+                    links.append(index)
         if not aliased:
             return
         # name the first kept file that is such an index; a file vanishing
@@ -5206,6 +5237,9 @@ class Wiki:
                 if index is not None:
                     reason = f'the same file as {self._relpath(page)}'
                     raise _unreadable_index_error(self._relpath(index), reason)
+        # then the first index that is a symlink to a file the walk does not keep
+        if links:
+            raise _unreadable_index_error(self._relpath(links[0]), 'a symlink')
 
     def _walk_root(self: Wiki) -> Optional[list[_WalkStep]]:
         """Return the root's walk, or ``None`` when it fails without refusing an index.
@@ -5373,12 +5407,10 @@ class Wiki:
         entries for files that are gone, and rewrites the cache when anything
         changed. An entry whose count no file of its size can hold (below
         0, or more words than bytes) is recomputed too. A corrupt or
-        unreadable cache, one nested past the bound or holding a lone
-        surrogate included (see :func:`wiki.util.json.bounded_loads`), is
-        discarded and fully recomputed, and a failed cache write is
-        swallowed. Only a cache holding an integer past the interpreter's
-        digit limit breaks a command, with the ``ValueError`` its parse
-        raises.
+        unreadable cache, one nested past the bound, holding a lone
+        surrogate (see :func:`wiki.util.json.bounded_loads`) or holding an
+        integer past the interpreter's digit limit included, is discarded
+        and fully recomputed, and a failed cache write is swallowed.
         ``update`` calls this after writing, so the cache tracks the tree.
 
         Args:
@@ -5490,15 +5522,15 @@ class Wiki:
         """Return the entries of the counts cache, as :meth:`_load_counts` reads them.
 
         A missing, unreadable, or corrupt cache holds no entry, nor does a
-        file that is not regular, such as a FIFO; only an integer past the
-        interpreter's digit limit raises, with the ``ValueError`` its parse
-        raises.
+        file that is not regular, such as a FIFO.
         """
         cache_path = self._root / WIKI_CACHE / 'word_counts.json'
+        # an integer past the interpreter's digit limit raises a plain
+        # ValueError, which no run writes, so it reads as corrupt too
         try:
             text = wiki.util.fs.read_regular(cache_path, encoding='utf-8')
             cached = wiki.util.json.bounded_loads(text)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, ValueError):
             cached = {}
         if not isinstance(cached, dict):
             cached = {}
@@ -8387,9 +8419,9 @@ def _refuse_wrong_kind(
 ) -> None:
     """Refuse ``path``, which the install of the staged config makes, if the wrong kind.
 
-    A folder the install makes must be absent or a folder, a symlink to one
-    among them; a file it writes replaces a symlink, so it must only be no
-    folder of its own.
+    A folder the install makes must be absent or a folder, and no symlink
+    to one (:func:`_refuse_link`); a file it writes replaces a symlink, so
+    it must only be no folder of its own.
     """
     if folder:
         wrong = os.path.lexists(path) and not path.is_dir()
@@ -8399,6 +8431,21 @@ def _refuse_wrong_kind(
         kind = 'not a folder' if folder else 'a folder'
         shown = str(path.relative_to(root))
         raise _vault_install_error(shown, f'is {kind}')
+    if folder:
+        _refuse_link(root, path)
+
+
+def _refuse_link(root: pathlib.Path, path: pathlib.Path) -> None:
+    """Refuse ``path``, where the install of the staged config writes or reads, if a symlink.
+
+    The install would write or read where the link leads, which may be
+    outside the wiki or a file git does not track, such as one in ``.git``.
+    A link in the stock template the install seeds from is followed
+    (:func:`_obsidian.is_packaged`).
+    """
+    if os.path.islink(path) and not _obsidian.is_packaged(path):
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, 'is a symlink')
 
 
 def _refuse_wrong_kinds(
@@ -8409,10 +8456,12 @@ def _refuse_wrong_kinds(
     """Refuse what stops the copy of ``source`` to ``target`` part way.
 
     A path the copy writes may be of the wrong kind, or a file of
-    ``source`` it reads may be no regular file or not readable. A
-    dot-named entry, which the copy passes over
-    (:func:`_obsidian.copy_folder`), is passed over here too.
+    ``source`` it reads may be no regular file or not readable, and a
+    folder or file of ``source`` may be a symlink. A dot-named entry,
+    which the copy passes over (:func:`_obsidian.copy_folder`), is passed
+    over here too.
     """
+    _refuse_link(root, source)
     _refuse_wrong_kind(root, target, folder=True)
     for entry in sorted(source.iterdir()):
         if entry.name.startswith('.'):
@@ -8427,9 +8476,10 @@ def _refuse_wrong_kinds(
 def _refuse_unreadable(root: pathlib.Path, path: pathlib.Path) -> None:
     """Refuse ``path``, a staged file the install copies, if no readable regular file.
 
-    The open does not wait (``O_NONBLOCK``), as an open of a FIFO waits for
-    a writer.
+    A symlink is refused first (:func:`_refuse_link`). The open does not
+    wait (``O_NONBLOCK``), as an open of a FIFO waits for a writer.
     """
+    _refuse_link(root, path)
     try:
         regular = stat.S_ISREG(os.stat(path).st_mode)
         if regular:
@@ -8454,7 +8504,8 @@ def _read_vault_json(
     ``texts`` is read in place of the file's; for a target in ``staged``,
     that text is the staged file's as it stands, and the staged file is
     named. A file that is not regular, such as a FIFO, is refused before
-    the read, which would wait for a writer.
+    the read, which would wait for a writer, and so is a symlink, whose
+    target the merge would copy into the vault.
     """
     if target in staged:
         name = f'{WIKI_DIR}/obsidian/{target.name}'
@@ -8464,13 +8515,17 @@ def _read_vault_json(
         if target in texts:
             text = texts[target]
         else:
-            text = wiki.util.fs.read_regular(target, encoding='utf-8')
+            text = wiki.util.fs.read_regular(target, encoding='utf-8', follow=False)
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(name) from None
+    except _SymlinkError:
+        raise _vault_install_error(name, 'is a symlink') from None
     # undecodable bytes are corruption too, and escape json's own error
     except UnicodeDecodeError as e:
         raise _malformed_json_error(name, e) from e
+    # a file nested past the bound or holding a lone surrogate is malformed
+    # too (wiki.util.json.bounded_loads), whatever the interpreter's stack
     try:
-        return json.loads(text)
+        return wiki.util.json.bounded_loads(text)
     except json.JSONDecodeError as e:
         raise _malformed_json_error(name, e) from e
