@@ -159,7 +159,6 @@ mod tests {
     /// Returns a configuration whose home and working folder are `top`.
     fn config(top: &Path) -> Config {
         Config {
-            home: Some(top.to_path_buf()),
             user_home: Some(top.to_path_buf()),
             trace: None,
             tzpath: Vec::new(),

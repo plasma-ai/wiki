@@ -154,8 +154,9 @@ pub(crate) enum CommandError {
     /// The index `new` writes cannot be written, or its sweep fails.
     #[error(transparent)]
     New(NewError),
-    /// The environment names no home directory.
-    #[error("cannot find the home directory, because `HOME` is not set")]
+    /// Neither `HOME` nor the user database names a home directory, or
+    /// `HOME` opens with `~`, as `pathlib` words it.
+    #[error("Could not determine home directory.")]
     NoHomeDirectory,
     /// The merge the merge driver runs cannot be started or run.
     #[error(transparent)]
