@@ -117,6 +117,11 @@ uv run --no-sync pre-commit run [--all-files]
 # run supply-chain checks
 cargo deny --locked check bans licenses sources
 cargo shear --locked
+
+# write the third-party notices again, after a change to Cargo.lock
+cargo install --locked --features cli cargo-about@<version>
+cargo about generate --frozen --fail --manifest-path crates/wiki-cli/Cargo.toml \
+  --config about.toml --output-file THIRD-PARTY-NOTICES.txt about.hbs
 ```
 
 The Cargo workspace under `crates/` is tested with `cargo-nextest`, and the
@@ -466,9 +471,12 @@ this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
 `on:`, the `RUST_NIGHTLY` variable and the jobs `miri`, `fuzz` and `issue` in
-`tests.yaml`; the build-id step of the `wheels` job in `build.yaml`; one block
-of entries after the template's in `clippy.toml`; its hooks and the top-level
-`exclude` in `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+`tests.yaml`; the `issue` job of `lint.yaml`, which files a failed advisories
+check as `tests.yaml`'s files a failed scheduled or dispatched run; the build-id
+step and the license-file check of the `wheels` job, and the notices steps and
+the license-file check of the `build` job, in `build.yaml`; one block of entries
+after the template's in `clippy.toml`; its hooks and the top-level `exclude` in
+`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the `unsafe_code`
 level of the lint table in the root manifest; the place of `thiserror` in the
@@ -476,15 +484,17 @@ level of the lint table in the root manifest; the place of `thiserror` in the
 after the core crate's line, so a table of more crates is sorted by name; and
 the stylesheet and icon-link settings of `docs/conf.py`. In `tests.yaml` the
 `miri` job carries a guard that keeps it off the schedule and a dispatch, and
-the `fuzz` job carries the opposite guard; no added job carries a YAML comment.
-The three other crates are the repository's own files. A seed file takes a
-change only where no file of the repository's own can hold it, such as a `mod`
-line, an `#[expect]` or a field of the configuration. Each change wiki makes to
-a seed file is listed here or in the bullet named beside it, so a `.rej` on any
-other line of one is drift:
+the `fuzz` job carries the opposite guard, as does the `issue` job, so a failed
+pull request files no issue; no added job carries a YAML comment. The three
+other crates are the repository's own files. A seed file takes a change only
+where no file of the repository's own can hold it, such as a `mod` line, an
+`#[expect]` or a field of the configuration. Each change wiki makes to a seed
+file is listed here or in the bullet named beside it, so a `.rej` on any other
+line of one is drift:
 
 - `crates/wiki-cli/Cargo.toml`: `license.workspace = true` (The manifests carry
   the license, below); and the `[dependencies]`, which take `libc`, `rayon`,
+  `rustix`, which reads the limit of open files the thread pool keeps within,
   `serde_json`, `signal-hook`, `wiki-format`, `wiki-pytext` and `wiki-yaml`, in
   name order, so `thiserror` moves (above).
 - `crates/wiki-cli/src/lib.rs`, which runs wiki's own command line (below): its
@@ -526,13 +536,20 @@ other line of one is drift:
   directory in turn, where the seed returns them all once every agent's
   directory is made, so the command narrates each as v1 does (below); each file
   and directory of a skill takes the mode a package installs it with, 0644 and
-  0755, whatever the umask, as v1 copies its package's modes; and the
-  `#[expect]` of the three functions that make a disallowed call.
-  `crates/wiki-core/tests/it/skill.rs` follows: its imports, the `#[expect]` of
-  its tests and of `temp_root`, the helpers `install` and `link`, which collect
-  what the callback is handed, a test of a callback that fails and one of a
-  skills directory that cannot be written, and a check of the link in the test
-  of linked agent directories.
+  0755, whatever the umask, as v1 copies its package's modes; each agent's
+  directory is resolved through its links (`wiki_pytext::path::realpath`) before
+  it is made, as v1's `Path.resolve` resolves it, so a link to a folder not made
+  yet makes that folder, where the seed's `create_dir_all` fails on it; `link`
+  takes the root of a git checkout (`CHECKOUT_DIR`), not the skills folder, and
+  refuses a tree with no `.git`, such as the source archive an installer unpacks
+  into its cache and may clean; and the `#[expect]` of the three functions that
+  make a disallowed call. `crates/wiki-core/tests/it/skill.rs` follows: its
+  imports, the `#[expect]` of its tests and of `temp_root`, the helpers
+  `install` and `link`, which collect what the callback is handed, a test of a
+  callback that fails and one of a skills directory that cannot be written, the
+  rows of links not made yet in the test of linked agent directories, with a
+  check of the link there, and a test of a tree that is no checkout in place of
+  the seed's missing source.
 - `crates/wiki-core/tests/it/support.rs`: `ran`, the helper of its property
   tests, and the `mod` lines and re-exports of the helpers of wiki's own, files
   of `tests/it/support/`: the context of a run no test stops, how a run finds
@@ -874,22 +891,22 @@ full-text table, so a binary whose C code does not work leaves none.
   it, so a write past the file-size limit fails with `EFBIG` and unwinds. Once a
   signal has arrived, a command that prints its run's notices stops them at the
   next line and prints no answer or count (`condense::Said::print`). A command
-  watches for SIGINT and SIGTERM from its start (`src/interrupt.rs`), each but
-  one the process inherited as ignored, which stays ignored as in v1: the first
-  sets a flag that `wiki_core::Context` carries into the engine, which returns
-  `Interrupted` at its next check, and a second ends the process at once. The
-  error of an operation that checks the context has an
-  `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
-  error that has one, its conversion from that error is written by hand and
-  lifts the interrupt to its own variant, and `CommandError`'s conversion from
-  it, written by hand too, sends the variant to `CommandError::Interrupted`
-  (`ResolveWikiError` is the first). `main` reads the flag before it maps any
-  result, and once a signal has arrived the run ends by it:
-  `interrupt::terminate` restores the default action and raises the signal
-  again, after the command has unwound and every temporary file is gone, so a
-  shell reports 130 for Ctrl-C and stops a script there. A public command then
-  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line, as a warning, while
-  it is set; what the parser answers itself and the probe read no clock.
+  watches for SIGINT, SIGTERM, SIGHUP and SIGQUIT from its start
+  (`src/interrupt.rs`), each but one the process inherited as ignored, which
+  stays ignored as in v1: the first sets a flag that `wiki_core::Context`
+  carries into the engine, which returns `Interrupted` at its next check, and a
+  second ends the process at once. The error of an operation that checks the
+  context has an `Interrupted(#[from] Interrupted)` variant of its own; where it
+  wraps a lower error that has one, its conversion from that error is written by
+  hand and lifts the interrupt to its own variant, and `CommandError`'s
+  conversion from it, written by hand too, sends the variant to
+  `CommandError::Interrupted` (`ResolveWikiError` is the first). `main` reads
+  the flag before it maps any result, and once a signal has arrived the run ends
+  by it: `interrupt::terminate` restores the default action and raises the
+  signal again, after the command has unwound and every temporary file is gone,
+  so a shell reports 130 for Ctrl-C and stops a script there. A public command
+  then judges `WIKI_FREEZE_TIME` and opens stderr with v1's line, as a warning,
+  while it is set; what the parser answers itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
@@ -1046,10 +1063,27 @@ full-text table, so a binary whose C code does not work leaves none.
   `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
   fix that applies into the copy. The copy's MIT license is in `license-files`
   of `pyproject.toml`, so every wheel and the sdist carry it, and the README
-  names the copy. The notices of the other crates the binary links are owed
-  before the first 2.0 wheel is published: one generated notices file, added to
-  `license-files`, with the `license` expression left at `Apache-2.0` until
-  then.
+  names the copy.
+- **The notices of the linked crates are generated from the lock file.**
+  `THIRD-PARTY-NOTICES.txt` holds the license text of every crate the binary
+  links, for each target a wheel or the sdist builds, as `cargo-about` writes it
+  from `about.toml` and the template `about.hbs`, offline, so no lookup on the
+  network changes it. The file is in `license-files`, so every wheel and the
+  sdist carry it, and the `license` expression,
+  `Apache-2.0 AND MIT AND Unicode-3.0`, names the licenses it holds, a dual
+  license taken as Apache-2.0 first and MIT second, the order of `accepted`. A
+  change to `Cargo.lock` writes the file again in the same commit
+  (`cargo fetch --locked`, then the `cargo about generate` line of Build &
+  Development); the `build` job writes it again and fails where it differs, and
+  fails a wheel or an sdist that lacks a file of `license-files`, so a tag
+  cannot publish without it. The file stays as the tool writes it: the top-level
+  `exclude` of `.pre-commit-config.yaml` keeps the hooks off it, and
+  `.gitattributes` marks it generated. A crate that ships no license file gets
+  the SPDX template, whose copyright line is a placeholder, so `about.hbs`
+  prints the copyright line of the crate's repository under its name, as it does
+  for `include_dir`. A crate that brings a license outside `accepted` fails the
+  generation, as it fails `cargo deny`'s check, and is added to both lists and
+  to the expression together.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
@@ -1346,19 +1380,21 @@ full-text table, so a binary whose C code does not work leaves none.
   count of `write_skip` alone does not draw.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
-  in the target's folder, named after it with a dot first so a walk passes it
-  by, the target's mode kept or a new file's taken, then a rename. The temporary
-  file of a target that is there is made under mode 0600, less the umask, as v1
-  makes it, and takes its last mode once it holds the bytes and is closed, so no
-  other user reads a file's new text before the file has the mode it keeps; that
-  of a new file is made under a new file's mode, the mode it keeps. A target
-  that goes between the look that chose the mode and the write takes a new
-  file's mode, read from a file made to be asked and then removed. The close is
-  checked before the rename, as v1 closes the file before it, so a failure
-  reported only at the close leaves the target as it was. It is a guard that
-  removes itself on every path that leaves before the rename, an interrupt among
-  them. Nothing is synced, as v1 syncs nothing, and a target that is a link
-  becomes a plain file with the mode of the file the link led to, as v1's
+  in the target's folder, named after it with a dot first so a walk passes it by
+  (where the file system finds that name too long, it is drawn once more with
+  the last characters of the target's name cut, so it is no longer than the
+  target's own), the target's mode kept or a new file's taken, then a rename.
+  The temporary file of a target that is there is made under mode 0600, less the
+  umask, as v1 makes it, and takes its last mode once it holds the bytes and is
+  closed, so no other user reads a file's new text before the file has the mode
+  it keeps; that of a new file is made under a new file's mode, the mode it
+  keeps. A target that goes between the look that chose the mode and the write
+  takes a new file's mode, read from a file made to be asked and then removed.
+  The close is checked before the rename, as v1 closes the file before it, so a
+  failure reported only at the close leaves the target as it was. It is a guard
+  that removes itself on every path that leaves before the rename, an interrupt
+  among them. Nothing is synced, as v1 syncs nothing, and a target that is a
+  link becomes a plain file with the mode of the file the link led to, as v1's
   `os.replace` leaves it. A failure reads as Python's `OSError` of the step that
   failed (`WriteAtomicError`): with the temporary file where it cannot be made
   or given its mode, with the target where that cannot be asked for its mode,
@@ -1484,11 +1520,15 @@ full-text table, so a binary whose C code does not work leaves none.
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
-  binary's call alone. The `_merge` driver runs no parallel stage and git reads
-  its exit code as the merge's outcome, so it builds no pool and reads no
-  `WIKI_THREADS`. The size of the pool changes no output: the v1 comparison runs
-  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
-  `parallel` and `floor` hold one thread and four to one answer.
+  binary's call alone. The pool runs at most (soft limit of open files - 32) / 2
+  threads, and at least one, so its reads stay within the limit; a cut of a
+  count `WIKI_THREADS` names prints a warning after the `WIKI_FREEZE_TIME`
+  notice, and a cut of the default prints none. The `_merge` driver runs no
+  parallel stage and git reads its exit code as the merge's outcome, so it
+  builds no pool and reads no `WIKI_THREADS`. The size of the pool changes no
+  output: the v1 comparison runs the engine with `WIKI_THREADS=1` beside the
+  default, and the core tests of `parallel` and `floor` hold one thread and four
+  to one answer.
 - **A plan is one value, and a file's text belongs to the stage that reads it.**
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
   v1's order, the texts it keeps of them, its notices, and the stamp of the run.
@@ -1755,4 +1795,5 @@ full-text table, so a binary whose C code does not work leaves none.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
-  `allow` list of `deny.toml` in the same change.
+  `allow` list of `deny.toml` and the `accepted` list of `about.toml` in the
+  same change.

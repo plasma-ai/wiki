@@ -1,5 +1,5 @@
-//! Tests for SIGINT and SIGTERM, sent to a probe that waits for its next
-//! request.
+//! Tests for SIGINT, SIGTERM, SIGHUP and SIGQUIT, sent to a probe that
+//! waits for its next request.
 
 use std::io::BufRead as _;
 use std::io::BufReader;
@@ -15,6 +15,8 @@ use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
+
+use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
@@ -46,16 +48,18 @@ fn sigint_stops_the_run_at_its_next_check_and_ends_it_by_the_signal() -> TestRes
     Ok(())
 }
 
-/// Checks that SIGTERM lets the run unwind, and that the run then ends by
-/// the signal, with nothing printed.
-#[test]
-fn sigterm_unwinds_and_ends_the_run_by_the_signal() -> TestResult {
+/// Checks that SIGTERM, SIGHUP or SIGQUIT lets the run unwind, and that the
+/// run then ends by the signal, with nothing printed.
+#[test_case("TERM", signal::SIGTERM ; "sigterm")]
+#[test_case("HUP", signal::SIGHUP ; "sighup")]
+#[test_case("QUIT", signal::SIGQUIT ; "sigquit")]
+fn a_stopping_signal_unwinds_and_ends_the_run_by_the_signal(name: &str, killed: i32) -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut probe = Probe::start(&sandbox)?;
-    signal::send(&probe.child, "TERM")?;
+    signal::send(&probe.child, name)?;
     probe.assert_running()?;
     let (status, stdout, stderr) = probe.finish()?;
-    assert_eq!(status.signal(), Some(signal::SIGTERM), "{stderr}");
+    assert_eq!(status.signal(), Some(killed), "{stderr}");
     assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
     Ok(())
 }
@@ -97,12 +101,12 @@ fn a_second_signal_ends_the_run_at_once() -> TestResult {
     Ok(())
 }
 
-/// Checks that SIGINT or SIGTERM the run inherited as ignored stays
-/// ignored, as v1 leaves it: the run answers its next request and ends as it
-/// would have.
+/// Checks that SIGINT, SIGTERM, SIGHUP or SIGQUIT the run inherited as
+/// ignored stays ignored, as v1 leaves it and `nohup` sets SIGHUP: the run
+/// answers its next request and ends as it would have.
 #[test]
 fn a_signal_inherited_as_ignored_is_ignored() -> TestResult {
-    for name in ["INT", "TERM"] {
+    for name in ["INT", "TERM", "HUP", "QUIT"] {
         let sandbox = Sandbox::new()?;
         // A shell starts a background job with SIGINT ignored the same way.
         let ignoring = sandbox.shell(&format!("trap '' {name}; exec \"$0\" _probe"));

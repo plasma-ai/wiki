@@ -79,3 +79,28 @@ jobs:
           tool: cargo-deny@0.22.1
       - name: Check Rust advisories
         run: cargo deny --locked check advisories
+  issue:
+    name: issue
+    if: failure()
+    needs:
+      - advisories
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Add a failed run of the nightly job to its issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: The nightly job failed
+        run: |
+          run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          number=$(
+            gh issue list --state open --search "in:title \"$TITLE\"" --json number,title \
+              --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty"
+          )
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body "$run"
+          else
+            gh issue create --title "$TITLE" --body "$run"
+          fi

@@ -44,6 +44,11 @@ releases.
   it stands, with the `Skipping <path>: ...` line, also where git's
   `status.showUntrackedFiles` setting hides untracked files. Before, they
   appended the merge driver's lines to it. 1.x does the same.
+- `wiki init` and `wiki config` take a `NaN` in a staged JSON array as equal to
+  a `NaN` in the vault's array, as 1.x does, so the merge adds no second `NaN`.
+  Before, a staged `[NaN]` merged into `[NaN, 1]` wrote `[NaN, 1, NaN]`.
+- A value of `OFFLINE_MODE` that is not UTF-8 is shown stripped and in lower
+  case in its refusal, as 1.x shows it and as any other value is shown.
 - `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
   broken link before the run, as `wiki update` restores one. Before, it refused
   with `Cannot initialize: .wiki/settings.json was made during init.` 1.x does
@@ -67,9 +72,22 @@ releases.
   quadratic in them, so a block of 120,000 keys took about 9 seconds in
   `wiki update` where the same block that the reader accepts takes under half a
   second.
+- `wiki update`, `wiki update --check` and `wiki new` read the last commit's
+  text of the files that differ from it in time linear in the wiki's size.
+  Before, each file's read went through every folder above it again, so the
+  pages of one large folder that all differed from the last commit, as after
+  `wiki init` or an edit of every page, took time quadratic in the folder's
+  size: 50,000 such pages in one folder took about two minutes.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
+- SIGHUP, such as from a terminal that closes or an ssh session that drops, and
+  SIGQUIT (`Ctrl-\`) stop a command as SIGINT does: it stops at its next check,
+  removes its temporary files, prints the notes it holds and ends by the signal.
+  Before, either signal ended the process at once, and one during a write could
+  leave a temporary `.<name>.XXXXXXXX` file beside the file written. A signal
+  the command started with ignored, as `nohup` starts it with SIGHUP, stays
+  ignored.
 - `wiki new` never replaces an `_index.md` that appears while it checks the
   parent folder, such as one another `wiki new` run or an editor writes. It
   refuses with
@@ -191,6 +209,26 @@ releases.
   its new index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- Every command that writes a file writes one whose name is within 10 characters
+  of the longest a folder takes, such as a page of 82 CJK characters on Linux,
+  where a name is at most 255 bytes. The temporary file of a write adds 10
+  characters to the file's name, so where that is too long, its own name is cut
+  short. Before, every `wiki update` failed with `File name too long` and wrote
+  nothing.
+- `wiki search` reads a page again on the next search where a read failed for a
+  reason that can pass with no change to the page, such as a mode it may not be
+  read under or too many open files, and prints its `Skipping` warning each
+  time. Before, a page that had never been read was left out of every later
+  search until its time or size changed, which `chmod` changes neither of. A
+  page that is not UTF-8 or not a regular file is still read again only once it
+  changes.
+- A `WIKI_THREADS` past what the limit of open files leaves room for, two files
+  a thread beside 32 for the rest of the run, runs as many threads as fit, with
+  a warning that says so: under macOS's default limit of 256 files, 256 threads
+  run as 112. Before, reads failed with `Too many open files`: `wiki search`
+  skipped the pages it failed and left them out of later searches, and
+  `wiki map`, `wiki update` and `wiki lint` stopped with exit 2. The default of
+  8 threads is cut the same way, without a word, under a limit below 48.
 - `wiki update` of a folder below the root, and `wiki new` of a folder below
   another, list the wiki's folders once, as 1.x does: the word counts take the
   walk of the whole wiki the run made before its writes. Before, they listed
@@ -218,6 +256,10 @@ releases.
   opened without waiting, so a FIFO put in place of one while a command runs
   cannot hold the command. Before, a FIFO that took the file's place between the
   check of its kind and its open made the command wait for a peer.
+- `wiki install` follows an agent's skills folder that is a link to a folder not
+  made yet: it makes that folder and installs into it, and installs once where
+  the link leads to the other agent's folder. Before, it stopped with exit 2 and
+  `File exists (os error 17)`. 1.x does the same.
 
 ## [2.0.0rc1] - 2026-12-10
 
@@ -247,9 +289,10 @@ after the upgrade to refresh a copied skill.
 
 The wheels hold the binary for macOS on Apple silicon and for Linux on x86-64
 and ARM64, with glibc or musl. On any other platform the install builds the
-binary from the source distribution, which needs a Rust toolchain. The binary
-runs no Python, but the installers still need Python 3.11 or newer. At run time
-it needs:
+binary from the source distribution, which needs a Rust toolchain. Each wheel
+and the source distribution carries `THIRD-PARTY-NOTICES.txt`, the license texts
+of the Rust crates the binary links. The binary runs no Python, but the
+installers still need Python 3.11 or newer. At run time it needs:
 
 - `git`, as 1.x does, for the gitignore rules, the files git holds and the merge
   driver;
@@ -524,9 +567,20 @@ commands match 1.11 apart from them and the output changes under Breaking.
   exit 2 and
   `Malformed JSON in <path>: nested more than 512 levels deep, past the engine's limit`.
   1.x reads it as deep as Python's recursion limit allows, about 990 levels.
+- A JSON file that `wiki init` or `wiki config` parses to merge in
+  `.wiki/obsidian/` or `.obsidian/` and that holds a lone surrogate escape, one
+  no other escape pairs, such as `"\ud800"`, is refused with exit 2 before any
+  write, with an error that ends
+  `lone surrogate '\ud800' in a string, which the engine does not hold`. 1.x
+  reads the file, merges it and writes the escape back. A staged file with no
+  vault copy is copied as it stands by both versions.
 - `wiki install` writes the installing version's own skill.
-  `wiki install --link` links to the checkout the binary was built from, and in
-  a binary installed from a wheel it is refused with exit 2 before any write.
+  `wiki install --link` links to the git checkout the binary was built from. In
+  a binary installed from a wheel, or built from the source distribution, as an
+  install does where no wheel fits, it is refused with exit 2 before any write:
+  the tree such a build ran in is gone or sits in the installer's cache. A
+  binary that an installer such as uv builds from a git URL links into the
+  installer's own clone, so the links break when that clone is removed.
 
 #### Other
 
@@ -536,6 +590,10 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - `wiki map` follows rows that lead back to a folder above them for 1,000 levels
   before it fails with `maximum recursion depth exceeded`. 1.x fails where
   Python's recursion limit leaves room, at about 976 levels.
+- `WIKI_THREADS` sets how many threads a command reads and checks the wiki with,
+  8 by default, and changes no output. A value that is not a positive integer up
+  to 256 fails every command but the merge driver with exit 2. 1.x reads no such
+  variable.
 - 2.0 keeps its caches in files of its own, beside 1.x's `word_counts.json` and
   `search.db`: the word counts in `.wiki/cache/word_counts.v2.json` and the
   `wiki search` index in `.wiki/cache/search.v2.db`. Neither version reads or

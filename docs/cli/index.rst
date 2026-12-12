@@ -156,7 +156,8 @@ gating on one can never read a failed run as the other.
 A closed downstream pipe on stdout exits 0 silently, ``--help`` and
 ``--version`` included. A write to stderr that fails, such as one to a pipe
 whose reader has gone, is dropped and changes no exit code. An interrupted
-command (Ctrl-C, ``SIGINT``) or a terminated one (``SIGTERM``) stops at its
+command (Ctrl-C, ``SIGINT``), a terminated one (``SIGTERM``), one whose
+terminal closed (``SIGHUP``) or one told to quit (``SIGQUIT``) stops at its
 next check, removes its temporary files and ends by the signal, with no
 message, so a shell reports exit 130 for Ctrl-C and stops a script there. It
 still prints the notices it held, less the change counts of a write it
@@ -190,10 +191,13 @@ what the skill does.
      - Install under the current directory instead of the home directory.
    * - ``--link``
      - off
-     - Symlink the skill of the source checkout the binary was built from
+     - Symlink the skill of the git checkout the binary was built from
        instead of copying, so source edits apply without re-installing. A
-       binary installed from a wheel has no checkout to link, so the option
-       fails there with exit 2 before anything is written.
+       binary installed from a wheel, or built from the source distribution,
+       has no checkout to link, so the option fails there with exit 2 before
+       anything is written. A binary that an installer such as uv builds
+       from a git URL links into the installer's own clone, so the links
+       break when that clone is removed.
 
 .. code-block:: console
 
@@ -639,8 +643,10 @@ Files the sweep cannot safely fix are left alone with a notice: pages whose
 frontmatter never closes, is valid YAML but not ``key: value`` pairs, is a
 mapping with no column-0 ``key:`` lines, or would be left rejected by its own
 repair; emptied or truncated indexes (restore from git or delete to rebuild);
-entries with policy-invalid names; symlinks; and files edited concurrently
-during the run (re-run to converge).
+symlinks; and files edited concurrently during the run (re-run to converge).
+An entry with a policy-invalid name is left out of its parent index, with a
+``Skipping`` notice, and is otherwise swept as any other: a bare page still
+gains frontmatter, and a folder its own index.
 
 Narration goes to stderr — condensed to one count line per category by
 default (e.g. ``Created 1 new index (fill in its desc)``, ``Added 2 new
