@@ -67,3 +67,41 @@ fn a_timed_run_appends_a_record_of_each_stage() -> TestResult {
     );
     Ok(())
 }
+
+/// Checks that a writing `update` records its writes of the plan as an
+/// output stage, ahead of the refresh of the word counts, whose walk, reads
+/// and write of the cache follow.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn a_timed_update_records_its_writes_as_output() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}")?;
+    fs::write(root.join("page.md"), "Some words.\n")?;
+    let timings = sandbox.home().join("timings");
+    let mut command = sandbox.command(&["update", "--path", "w"]);
+    command.env("WIKI_TIMINGS", &timings);
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+
+    let records = fs::read(&timings)?;
+    let records: Vec<Value> = records
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(serde_json::from_slice)
+        .collect::<Result<_, _>>()?;
+    let stages: Vec<&str> = records
+        .iter()
+        .filter_map(|record| record["stage"].as_str())
+        .filter(|&stage| stage != "git")
+        .collect();
+    assert_eq!(
+        stages,
+        ["walk", "read", "rules", "output", "walk", "read", "output"]
+    );
+    Ok(())
+}

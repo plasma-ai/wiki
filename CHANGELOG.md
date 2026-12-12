@@ -145,12 +145,21 @@ releases.
   the walk leaves out, such as an excluded, gitignored or dot folder, counts for
   `update` and `new` when it holds a tracked file, since `git status` reads its
   attributes. The path is relative to the wiki root, or in full for a global
-  file or a git folder outside the repository's folder. Before, `config` waited
-  for a writer to open a FIFO `.gitattributes`, `lint` waited inside
-  `git check-attr`, `update` and `new` inside `git status`, `new` with its new
-  index written, and every command that walks the wiki inside
+  file or a git folder outside the repository's folder. `update` and `new`
+  refuse such a file once they have walked their scope, so a refusal of the
+  walk, such as of a wiki of its own below the scope, comes first, and
+  `update`'s notes of the paths git would not track come before it. Before,
+  `config` waited for a writer to open a FIFO `.gitattributes`, `lint` waited
+  inside `git check-attr`, `update` and `new` inside `git status`, `new` with
+  its new index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- `wiki update` of a folder below the root, and `wiki new` of a folder below
+  another, list the wiki's folders once, as 1.x does: the word counts take the
+  walk of the whole wiki the run made before its writes. Before, they listed
+  every folder again after the writes, which took up to a fifth of the run on a
+  wiki of 100,000 pages. A page another process adds during the run is counted
+  by the next run, as in 1.x.
 
 ## [2.0.0rc1] - 2026-12-10
 

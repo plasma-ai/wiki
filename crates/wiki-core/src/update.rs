@@ -9,42 +9,49 @@
 //! the scope is walked, the untrackable check runs inside a repository, and
 //! a walk that reaches a wiki of its own is refused, and so is an
 //! attributes file `git status` reads for the scope that is a FIFO; the
-//! clock is read. A writing run of one folder then refuses a name
-//! that is not UTF-8 (D4) or an index that is no file of its own anywhere
-//! in the wiki, which the refresh would meet only after the writes, unless
-//! the run is the sweep of `new`, whose pre-flight has refused it. A
-//! writing run then restores a missing settings file, and walks the scope
-//! again where the first walk found no folder, since the restore may have
-//! made the root. git is asked whether it holds a missing settings file
-//! once a run, as v1 asks it once. The plan is made, a file that holds a
-//! conflict marker refused, and a file edited since its stamp stamped
-//! again; then the plan's notices are said. A check lists the files that would change. A write writes them
+//! clock is read. A writing run of one folder then walks the whole wiki
+//! and refuses a name that is not UTF-8 (D4) or an index that is no file
+//! of its own anywhere in it, which the refresh would meet only after the
+//! writes, unless the run is the sweep of `new`, whose pre-flight has
+//! refused it and walked the wiki. A writing run then restores a missing
+//! settings file, and walks the scope again where the first walk found no
+//! folder, since the restore may have made the root. git is asked whether
+//! it holds a missing settings file once a run, as v1 asks it once. The
+//! plan is made, a file that holds a conflict marker refused, and a file
+//! edited since its stamp stamped again; then the plan's notices are said.
+//! A check lists the files that would change. A write writes them
 //! ([`apply::apply`]) and then refreshes the word counts of the whole wiki
-//! ([`refresh`]): from the run's own walk where the scope is the whole
-//! wiki, and else from a walk of the tree as it then stands. The refresh
-//! says where it made the cache folder again.
+//! ([`refresh`]) from the run's own walk of it, as v1 hands its walk on:
+//! the walk of the scope where the scope is the whole wiki, and else the
+//! walk of the whole wiki made before the writes, which lists the folders
+//! and pages they leave, since a write makes no page and no folder. Where
+//! that walk failed without a refusal, the refresh walks the tree as it
+//! then stands and meets the failure there. The refresh says where it made
+//! the cache folder again.
 //!
 //! A file would change where the plan's text of it is not the text it read,
 //! or where its bytes hold a carriage return. v1 reads each file again to
 //! tell; the engine reads none again and reports what the plan's one read
-//! found. So what it says of a file changed after the plan is an outcome
-//! under a concurrent edit (D8) where another process changes it, and the
-//! run's own outcome (D22) where the run's write of a page changes the file
-//! an index path also reads.
+//! found. So what it says of a file another process changes after the plan
+//! is an outcome under a concurrent edit (D8).
 //!
 //! `git status`, which the plan reads, is the slowest child of a run on a
-//! large wiki, so it starts beside the walk on a thread of its own. Its
-//! answer, or its failure, is held until the check of a file edited since
-//! its stamp reads it, where v1 runs it, so the failure a run reports is
-//! v1's. A walk that fails gives the read up and kills git at once, since
-//! v1 never starts it then. A refusal of a conflict marker and a failure of
-//! the plan still wait for it, since the plan reads its answer first; v1
-//! never starts it on those paths either. The clock is read once the walk
-//! ends, before the wait for git's answer, where v1 reads it after the
-//! settings restore and before it runs git; the steps between, which only
-//! refuse or restore the settings file, take no stamp. A writing run's
-//! restore of the settings file comes after git's answer, where v1's comes
-//! before it; the file is one git does not hold, and no file of the plan.
+//! large wiki, so it starts beside the walk on a thread of its own. The
+//! files it reads for the scope are judged before it starts, since a FIFO
+//! among them would hold it; a refusal of one waits for the walk, the
+//! untrackable check and the refusal of a wiki of its own, so the run
+//! reports it where v1 does. Its answer, or its failure, is held until the
+//! check of a file edited since its stamp reads it, where v1 runs it, so
+//! the failure a run reports is v1's. A walk that fails gives the read up
+//! and kills git at once, since v1 never starts it then. A refusal of a
+//! conflict marker and a failure of the plan still wait for it, since the
+//! plan reads its answer first; v1 never starts it on those paths either.
+//! The clock is read once the walk ends, before the wait for git's answer,
+//! where v1 reads it after the settings restore and before it runs git; the
+//! steps between, which only refuse or restore the settings file, take no
+//! stamp. A writing run's restore of the settings file comes after git's
+//! answer, where v1's comes before it; the file is one git does not hold,
+//! and no file of the plan.
 
 use std::collections::HashSet;
 use std::fs;
@@ -252,8 +259,9 @@ enum Before {
 struct Planned {
     /// The plan, the files edited since their stamps stamped again.
     plan: Plan,
-    /// The walk of the whole wiki, as the run walked it before the plan
-    /// judged it, where a writing run's scope is the whole wiki.
+    /// The walk of the whole wiki, as a writing run walked it before the
+    /// plan judged it: the walk of the scope where it is the whole wiki, and
+    /// else the refusal's walk, where the run made one and it did not fail.
     walked: Option<Tree>,
 }
 
@@ -289,6 +297,7 @@ pub fn write(
         name,
         pinned,
         Before::Nothing,
+        None,
         context,
         &mut notices,
     );
@@ -301,7 +310,10 @@ pub fn write(
 /// a missing settings file, as v1's `new` runs `update` once it has written
 /// its index: the settings are checked again, their warnings are not said
 /// again, the name is not refused again, and git is not asked again where
-/// it was asked.
+/// it was asked. `walked` is the pre-flight's walk of the whole wiki, where
+/// it made one, with each folder the run has made since: the refresh of the
+/// counts takes it where the scope is a folder below the root, as v1's
+/// takes the walk of `new`.
 ///
 /// # Errors
 ///
@@ -312,6 +324,7 @@ pub fn write_warned(
     settings: &Settings,
     name: &str,
     asked: Asked,
+    walked: Option<Tree>,
     pinned: Option<i64>,
     context: Context<'_>,
 ) -> Run<Vec<RelativePath>, UpdateError> {
@@ -322,6 +335,7 @@ pub fn write_warned(
         name,
         pinned,
         Before::Preflight(asked),
+        walked,
         context,
         &mut notices,
     );
@@ -358,9 +372,9 @@ pub fn check(
 
 /// Refreshes the word counts of the whole wiki `listing` lists once a
 /// write's files are written, as v1's `update` does, and returns them:
-/// from `walked`, the run's own walk, where the run's scope is the whole
-/// wiki, and else from a walk of the tree as it then stands, since only a
-/// walk of the whole wiki has listed every file. Each step is
+/// from `walked`, a walk of the whole wiki the run made before its writes,
+/// where it holds one, and else from a walk of the tree as it then stands,
+/// since only a walk of the whole wiki has listed every file. Each step is
 /// [`counts::load_counts`]'s.
 ///
 /// It says where it made the cache folder again, unless the root is no
@@ -397,13 +411,20 @@ pub fn refresh(
 }
 
 /// Writes the scope as [`write()`] does, and pushes each notice onto
-/// `notices` as it is emitted.
+/// `notices` as it is emitted. `handed` is the walk of the whole wiki the
+/// operation that runs the write made `before` it, which the refresh of the
+/// counts takes where the run's own walks hold none.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of a run, what was done before it, and the notices it pushes onto"
+)]
 fn written(
     listing: &mut Listing<'_>,
     settings: &Settings,
     name: &str,
     pinned: Option<i64>,
     before: Before,
+    handed: Option<Tree>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<RelativePath>, UpdateError> {
@@ -421,10 +442,11 @@ fn written(
     let Run {
         result,
         notices: applied,
-    } = apply::apply(&root, &plan, context);
+    } = context.time(|| Stage::Output, || apply::apply(&root, &plan, context));
     notices.extend(applied);
     let written = result?;
     drop(plan);
+    let walked = walked.or(handed);
     let Run {
         result,
         notices: counted,
@@ -501,9 +523,13 @@ fn planned(
     let asked = sweep::refuse_lost_settings(git, &root, asked, context)?;
     let policy = settings.timestamp().map_err(UpdateError::Settings)?;
     // A file `git status` reads for the scope that is a FIFO would hold the
-    // read of the edits until a writer came, so it is refused before that
-    // read starts.
-    refuse_irregular_status_inputs(git, &root, &scope, context)?;
+    // read of the edits until a writer came, so it is judged before that
+    // read starts; v1 judges it after the walk, so a refusal waits for the
+    // walk's own refusals and notices.
+    if let Err(error) = refuse_irregular_status_inputs(git, &root, &scope, context) {
+        walk(listing, &scope, context, notices)?;
+        return Err(error.into());
+    }
     // Read the files that differ from HEAD beside the walk, and give the
     // read up where the walk fails, as v1 never starts it on that path.
     let abandoned = AtomicBool::new(false);
@@ -525,12 +551,14 @@ fn planned(
     let mut tree = walked?;
     // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
     // own anywhere in the wiki before a write of one folder writes, since the
-    // refresh of the counts walks the whole wiki only after the writes. The
-    // resolution of the scope has drawn the fence on this listing, which
-    // listed every folder for it, so the walk reads no folder again and says
-    // nothing. The pre-flight of `new` has made this refusal for its sweep.
+    // refresh of the counts walks the whole wiki only after the writes, and
+    // keep the walk for that refresh. The resolution of the scope has drawn
+    // the fence on this listing, which listed every folder for it, so the
+    // walk reads no folder again and says nothing. The pre-flight of `new`
+    // has made this refusal for its sweep.
+    let mut walked = None;
     if (mode == Mode::Write) && !scope.is_root() && (before == Before::Nothing) {
-        context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
+        walked = context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
     }
     // Restore the settings file before the plan reads its policy, and walk
     // again a root the restore made, which the first walk found absent.
@@ -546,7 +574,9 @@ fn planned(
             tree = result?;
         }
     }
-    let walked = (mode == Mode::Write && scope.is_root()).then(|| tree.clone());
+    if (mode == Mode::Write) && scope.is_root() {
+        walked = Some(tree.clone());
+    }
     let listed = status.as_ref().map(Status::listed).unwrap_or_default();
     // Plan the scope under one stamp.
     let titles_required = settings.titles_required().map_err(UpdateError::Settings)?;
