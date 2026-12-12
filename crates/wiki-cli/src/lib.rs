@@ -41,8 +41,8 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 /// `error: <message>` and exits 2, as a usage error does; a reader that
 /// closed stdout early is not a failure and exits 0, or, for the merge
 /// driver, with the merge's code. A write to stderr that fails changes no
-/// exit code. A run that received SIGINT or SIGTERM ends by that signal. A
-/// panic exits 101.
+/// exit code. A run that received SIGINT, SIGTERM, SIGHUP or SIGQUIT ends by
+/// that signal. A panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
     catch_file_size_signal();

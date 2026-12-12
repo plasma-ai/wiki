@@ -8,8 +8,14 @@ use std::time::Duration;
 
 use crate::support::TestResult;
 
+/// The number of SIGHUP.
+pub(crate) const SIGHUP: i32 = 1;
+
 /// The number of SIGINT.
 pub(crate) const SIGINT: i32 = 2;
+
+/// The number of SIGQUIT.
+pub(crate) const SIGQUIT: i32 = 3;
 
 /// The number of SIGTERM.
 pub(crate) const SIGTERM: i32 = 15;

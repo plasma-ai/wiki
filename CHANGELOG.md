@@ -39,6 +39,13 @@ releases.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
+- SIGHUP, such as from a terminal that closes or an ssh session that drops, and
+  SIGQUIT (`Ctrl-\`) stop a command as SIGINT does: it stops at its next check,
+  removes its temporary files, prints the notes it holds and ends by the signal.
+  Before, either signal ended the process at once, and one during a write could
+  leave a temporary `.<name>.XXXXXXXX` file beside the file written. A signal
+  the command started with ignored, as `nohup` starts it with SIGHUP, stays
+  ignored.
 - `wiki new` never replaces an `_index.md` that appears while it checks the
   parent folder, such as one another `wiki new` run or an editor writes. It
   refuses with
