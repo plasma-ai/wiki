@@ -5,11 +5,12 @@
 //! holding a carriage return, which no write of the tool leaves. `update`
 //! stamps each again, as a write of the tool would.
 //!
-//! git answers twice. `git status` names the files that differ from HEAD,
-//! which the plan asks about before it drops a text, so [`status`] runs as
-//! the run starts, beside the walk, and its answer is held until v1 reads
-//! it. `git cat-file` reads HEAD's text of each such file the plan holds,
-//! once the plan is made (`edited_since_stamp`).
+//! git answers three times. `git status` names the files that differ from
+//! HEAD, which the plan asks about before it drops a text, so [`status`]
+//! runs as the run starts, beside the walk, and its answer is held until v1
+//! reads it. Once the plan is made (`edited_since_stamp`), `git ls-tree`
+//! names the object of each such file the plan holds, and `git cat-file`
+//! reads HEAD's text of each by its object.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -53,6 +54,11 @@ const STATUS: [&str; 7] = [
 /// The arguments of the read of the folder of the root below the top of
 /// its repository.
 const SHOW_PREFIX: [&str; 2] = ["rev-parse", "--show-prefix"];
+
+/// The arguments of the read of the files HEAD holds below a folder, before
+/// its pathspec: each with its type and object, each path as git spells it
+/// from the folder git runs in, ended by a NUL.
+const LS_TREE: [&str; 5] = ["ls-tree", "-r", "-z", "HEAD", "--"];
 
 /// The arguments of the read of HEAD's texts, one object named per line of
 /// stdin.
@@ -301,11 +307,18 @@ fn crlf(plan: &Plan, position: Position) -> bool {
 }
 
 /// Returns HEAD's text of each of `names` that HEAD holds, each relative to
-/// the root `root` as git spells it, as v1's `_head_texts` reads them: in
-/// one `git cat-file --batch`, each object's bytes read as UTF-8, a byte
-/// that does not decode read as U+FFFD, so an ASCII stamp stays readable.
-/// A name HEAD does not hold as a file has no text, and where git fails or
-/// gives no answer none has.
+/// the root `root` as git spells it, as v1's `_head_texts` reads them: each
+/// object's bytes read as UTF-8, a byte that does not decode read as U+FFFD,
+/// so an ASCII stamp stays readable. A name HEAD does not hold as a file has
+/// no text, and where git fails or gives no answer none has.
+///
+/// One `git ls-tree` of the deepest folder that holds every name finds each
+/// file's object, and one `git cat-file --batch` reads them. A name of the
+/// form `HEAD:<path>` would make git read each folder above the file again
+/// for each file, so many files of one large folder would cost time
+/// quadratic in its size. `ls-tree` lists no folder, submodule or path
+/// below a link as a blob, so none of them is a file, and a link's text is
+/// the path it holds, as `HEAD:<path>` reads them.
 ///
 /// # Errors
 ///
@@ -320,9 +333,44 @@ fn head_texts<'n>(
     names: &[&'n str],
     context: Context<'_>,
 ) -> Result<HashMap<&'n str, String>, EditedError> {
-    let payload: Vec<u8> = names
+    // List the files below the folder that holds every name, with their
+    // objects. The pathspec goes as `./<path>`, which `ls-tree` matches
+    // literally, by whole names.
+    let pathspec = format!("./{}", enclosing_folder(names));
+    let mut args: Vec<&OsStr> = LS_TREE.iter().map(OsStr::new).collect();
+    args.push(OsStr::new(&pathspec));
+    let Some(listed) = git
+        .run(root, &args, None, context)?
+        .filter(|finished| finished.status.success())
+    else {
+        return Ok(HashMap::new());
+    };
+    // An entry reads `<mode> <type> <object>`, a tab and the path.
+    let objects: HashMap<&[u8], &[u8]> = listed
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter_map(|entry| {
+            let tab = entry.iter().position(|&byte| byte == b'\t')?;
+            let fields: Vec<&[u8]> = entry[..tab].split(|&byte| byte == b' ').collect();
+            match fields.as_slice() {
+                [_, b"blob", object] => Some((&entry[tab + 1..], *object)),
+                _ => None,
+            }
+        })
+        .collect();
+    let asked: Vec<(&'n str, &[u8])> = names
         .iter()
-        .flat_map(|name| format!("HEAD:./{name}\n").into_bytes())
+        .filter_map(|&name| objects.get(name.as_bytes()).map(|&object| (name, object)))
+        .collect();
+    if asked.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // Read each file's text by its object.
+    let payload: Vec<u8> = asked
+        .iter()
+        .flat_map(|&(_, object)| [object, b"\n"])
+        .flatten()
+        .copied()
         .collect();
     let Some(read) = git
         .run(root, &CAT_FILE, Some(payload), context)?
@@ -333,9 +381,9 @@ fn head_texts<'n>(
     let output = read.stdout;
     let mut texts = HashMap::new();
     let mut offset = 0;
-    for &name in names {
+    for &(name, _) in &asked {
         // An object found is answered `<oid> <type> <size>`, then its bytes
-        // and a line break; any other answer, `<name> missing`, holds none.
+        // and a line break; any other answer, `<oid> missing`, holds none.
         let end = output
             .get(offset..)
             .and_then(|rest| rest.iter().position(|&byte| byte == b'\n'))
@@ -364,4 +412,23 @@ fn head_texts<'n>(
         offset = offset.saturating_add(size).saturating_add(1);
     }
     Ok(texts)
+}
+
+/// Returns the deepest folder that holds each of `names`, relative to the
+/// root they are named from, or the empty path where that is the root.
+fn enclosing_folder(names: &[&str]) -> String {
+    let mut folders = names.iter().map(|name| {
+        name.rsplit_once('/')
+            .map_or_else(Vec::new, |(folder, _)| folder.split('/').collect())
+    });
+    let mut common: Vec<&str> = folders.next().unwrap_or_default();
+    for parts in folders {
+        let shared = common
+            .iter()
+            .zip(&parts)
+            .take_while(|(left, right)| left == right)
+            .count();
+        common.truncate(shared);
+    }
+    common.join("/")
 }

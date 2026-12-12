@@ -56,6 +56,12 @@ releases.
   quadratic in them, so a block of 120,000 keys took about 9 seconds in
   `wiki update` where the same block that the reader accepts takes under half a
   second.
+- `wiki update`, `wiki update --check` and `wiki new` read the last commit's
+  text of the files that differ from it in time linear in the wiki's size.
+  Before, each file's read went through every folder above it again, so the
+  pages of one large folder that all differed from the last commit, as after
+  `wiki init` or an edit of every page, took time quadratic in the folder's
+  size: 50,000 such pages in one folder took about two minutes.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
