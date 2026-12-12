@@ -875,22 +875,22 @@ full-text table, so a binary whose C code does not work leaves none.
   it, so a write past the file-size limit fails with `EFBIG` and unwinds. Once a
   signal has arrived, a command that prints its run's notices stops them at the
   next line and prints no answer or count (`condense::Said::print`). A command
-  watches for SIGINT and SIGTERM from its start (`src/interrupt.rs`), each but
-  one the process inherited as ignored, which stays ignored as in v1: the first
-  sets a flag that `wiki_core::Context` carries into the engine, which returns
-  `Interrupted` at its next check, and a second ends the process at once. The
-  error of an operation that checks the context has an
-  `Interrupted(#[from] Interrupted)` variant of its own; where it wraps a lower
-  error that has one, its conversion from that error is written by hand and
-  lifts the interrupt to its own variant, and `CommandError`'s conversion from
-  it, written by hand too, sends the variant to `CommandError::Interrupted`
-  (`ResolveWikiError` is the first). `main` reads the flag before it maps any
-  result, and once a signal has arrived the run ends by it:
-  `interrupt::terminate` restores the default action and raises the signal
-  again, after the command has unwound and every temporary file is gone, so a
-  shell reports 130 for Ctrl-C and stops a script there. A public command then
-  judges `WIKI_FREEZE_TIME` and opens stderr with v1's line, as a warning, while
-  it is set; what the parser answers itself and the probe read no clock.
+  watches for SIGINT, SIGTERM, SIGHUP and SIGQUIT from its start
+  (`src/interrupt.rs`), each but one the process inherited as ignored, which
+  stays ignored as in v1: the first sets a flag that `wiki_core::Context`
+  carries into the engine, which returns `Interrupted` at its next check, and a
+  second ends the process at once. The error of an operation that checks the
+  context has an `Interrupted(#[from] Interrupted)` variant of its own; where it
+  wraps a lower error that has one, its conversion from that error is written by
+  hand and lifts the interrupt to its own variant, and `CommandError`'s
+  conversion from it, written by hand too, sends the variant to
+  `CommandError::Interrupted` (`ResolveWikiError` is the first). `main` reads
+  the flag before it maps any result, and once a signal has arrived the run ends
+  by it: `interrupt::terminate` restores the default action and raises the
+  signal again, after the command has unwound and every temporary file is gone,
+  so a shell reports 130 for Ctrl-C and stops a script there. A public command
+  then judges `WIKI_FREEZE_TIME` and opens stderr with v1's line, as a warning,
+  while it is set; what the parser answers itself and the probe read no clock.
 - **An operation returns a `Run`, and the command line renders it.** Every
   operation of `wiki-core` returns a `wiki_core::Run`: its result and the
   notices it emitted, in order, which a failure keeps, so the command line
@@ -1338,19 +1338,21 @@ full-text table, so a binary whose C code does not work leaves none.
   count of `write_skip` alone does not draw.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
-  in the target's folder, named after it with a dot first so a walk passes it
-  by, the target's mode kept or a new file's taken, then a rename. The temporary
-  file of a target that is there is made under mode 0600, less the umask, as v1
-  makes it, and takes its last mode once it holds the bytes and is closed, so no
-  other user reads a file's new text before the file has the mode it keeps; that
-  of a new file is made under a new file's mode, the mode it keeps. A target
-  that goes between the look that chose the mode and the write takes a new
-  file's mode, read from a file made to be asked and then removed. The close is
-  checked before the rename, as v1 closes the file before it, so a failure
-  reported only at the close leaves the target as it was. It is a guard that
-  removes itself on every path that leaves before the rename, an interrupt among
-  them. Nothing is synced, as v1 syncs nothing, and a target that is a link
-  becomes a plain file with the mode of the file the link led to, as v1's
+  in the target's folder, named after it with a dot first so a walk passes it by
+  (where the file system finds that name too long, it is drawn once more with
+  the last characters of the target's name cut, so it is no longer than the
+  target's own), the target's mode kept or a new file's taken, then a rename.
+  The temporary file of a target that is there is made under mode 0600, less the
+  umask, as v1 makes it, and takes its last mode once it holds the bytes and is
+  closed, so no other user reads a file's new text before the file has the mode
+  it keeps; that of a new file is made under a new file's mode, the mode it
+  keeps. A target that goes between the look that chose the mode and the write
+  takes a new file's mode, read from a file made to be asked and then removed.
+  The close is checked before the rename, as v1 closes the file before it, so a
+  failure reported only at the close leaves the target as it was. It is a guard
+  that removes itself on every path that leaves before the rename, an interrupt
+  among them. Nothing is synced, as v1 syncs nothing, and a target that is a
+  link becomes a plain file with the mode of the file the link led to, as v1's
   `os.replace` leaves it. A failure reads as Python's `OSError` of the step that
   failed (`WriteAtomicError`): with the temporary file where it cannot be made
   or given its mode, with the target where that cannot be asked for its mode,
@@ -1476,11 +1478,15 @@ full-text table, so a binary whose C code does not work leaves none.
   rayon starts every thread at once and cuts a larger count to its own limit
   unsaid. So `rayon` is declared by `wiki-core` for the map and by `wiki-cli`
   for the pool, and `grep -rn 'build_global' --include='*.rs' crates` finds the
-  binary's call alone. The `_merge` driver runs no parallel stage and git reads
-  its exit code as the merge's outcome, so it builds no pool and reads no
-  `WIKI_THREADS`. The size of the pool changes no output: the v1 comparison runs
-  the engine with `WIKI_THREADS=1` beside the default, and the core tests of
-  `parallel` and `floor` hold one thread and four to one answer.
+  binary's call alone. The pool runs at most (soft limit of open files - 32) / 2
+  threads, and at least one, so its reads stay within the limit; a cut of a
+  count `WIKI_THREADS` names prints a warning after the `WIKI_FREEZE_TIME`
+  notice, and a cut of the default prints none. The `_merge` driver runs no
+  parallel stage and git reads its exit code as the merge's outcome, so it
+  builds no pool and reads no `WIKI_THREADS`. The size of the pool changes no
+  output: the v1 comparison runs the engine with `WIKI_THREADS=1` beside the
+  default, and the core tests of `parallel` and `floor` hold one thread and four
+  to one answer.
 - **A plan is one value, and a file's text belongs to the stage that reads it.**
   `wiki_core::plan::Plan` is what `update` would write: the files of the plan in
   v1's order, the texts it keeps of them, its notices, and the stamp of the run.

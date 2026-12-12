@@ -24,8 +24,8 @@ use crate::support::TestResult;
 /// A run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
 
-/// The longest name, in bytes, a folder takes on the file systems the tests
-/// run on.
+/// The longest name a folder takes on the file systems the tests run on:
+/// 255 bytes on Linux's, and 255 characters on macOS's.
 const NAME_MAX: usize = 255;
 
 /// Checks that the bytes land as they are given: text with its line ends,
@@ -44,10 +44,13 @@ fn write_atomic_writes_the_bytes_as_given(name: &str, bytes: &[u8]) -> TestResul
     Ok(())
 }
 
-/// Checks that a file whose name is as long as a name may be, 255 bytes on
-/// the file systems at hand, is written new and over itself, and by the
+/// Checks that a file whose name is [`NAME_MAX`] bytes, the limit where a
+/// file system counts bytes, is written new and over itself, and by the
 /// writer of a new file, though its temporary name would be longer: the
 /// name is cut for the temporary file alone, and no temporary file is left.
+///
+/// Where a file system counts characters, the three-byte name is under the
+/// limit, and the unit test of the cut covers it.
 #[test_case("x"; "one byte a character")]
 #[test_case("\u{8a9e}"; "three bytes a character")]
 fn a_name_as_long_as_the_limit_is_written(character: &str) -> TestResult {

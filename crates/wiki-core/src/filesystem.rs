@@ -498,6 +498,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use tempfile::TempDir;
+    use test_case::test_case;
 
     use super::*;
 
@@ -668,6 +669,19 @@ mod tests {
         expected.sort();
         assert_eq!(names, expected);
         Ok(())
+    }
+
+    /// Checks that the prefix of a temporary name loses whole characters of
+    /// the file's name, as many as the dots and the random characters add,
+    /// and that a name with fewer gives no prefix.
+    #[test_case("abcdefghijkl.md", Some("abcde") ; "one byte a character")]
+    #[test_case("語語語語語語語語語.md", Some("語語") ; "three bytes a character")]
+    #[test_case("abcdefg.md", Some("") ; "a name of as many characters")]
+    #[test_case("abcdef.md", None ; "a name of fewer characters")]
+    fn a_prefix_is_cut_by_whole_characters(name: &str, kept: Option<&str>) {
+        let prefix = format!(".{name}.");
+        let cut = kept.map(|kept| OsString::from(format!(".{kept}.")));
+        assert_eq!(shortened(OsStr::new(&prefix)), cut);
     }
 
     /// Checks that the folders above a folder are made where they are
