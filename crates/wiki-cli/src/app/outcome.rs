@@ -155,7 +155,7 @@ pub(crate) enum CommandError {
     #[error(transparent)]
     New(NewError),
     /// Neither `HOME` nor the user database names a home directory, or
-    /// `HOME` opens with `~`, as `pathlib` words it.
+    /// `HOME` is `~`, as `pathlib` words it.
     #[error("Could not determine home directory.")]
     NoHomeDirectory,
     /// The merge the merge driver runs cannot be started or run.
@@ -215,8 +215,8 @@ impl CommandError {
     }
 
     /// Returns the remedies the command line knows for this failure, which
-    /// print after it. v1's messages carry their own remedies, so only the
-    /// failures of the command line's own words have one.
+    /// print after it: only a failure of `install` whose message names no
+    /// remedy of its own has one.
     pub(crate) fn hints(&self) -> &'static [&'static str] {
         match self {
             Self::NoHomeDirectory => &["pass `--project` to install into the current directory"],
@@ -404,7 +404,7 @@ mod tests {
     use super::*;
 
     /// Checks that the failures of `install` whose remedy the command line
-    /// knows name it, and that a failure in v1's words names none.
+    /// knows name it, and that other failures name none.
     #[test]
     fn a_failure_names_the_remedy_the_command_line_knows() {
         let unread = || PathError {

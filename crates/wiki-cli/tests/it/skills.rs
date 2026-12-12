@@ -86,14 +86,14 @@ fn a_failure_prints_one_error_line() -> TestResult {
     Ok(())
 }
 
-/// Checks that `install` under a `HOME` that opens with `~` fails before it
-/// writes anything, with the hint of its remedy, as `pathlib` finds no home
-/// there, rather than writing under a folder of that name.
+/// Checks that `install` under a `HOME` of `~` fails before it writes
+/// anything, with the hint of its remedy, as `pathlib` finds no home there,
+/// rather than writing under a folder of that name.
 #[test]
 fn install_without_a_home_fails_and_writes_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut command = sandbox.command(&["install"]);
-    command.env("HOME", "~ada");
+    command.env("HOME", "~");
     assert_snapshot!(sandbox.observe(command)?, @"
     ------- stderr -------
     error: Could not determine home directory.
