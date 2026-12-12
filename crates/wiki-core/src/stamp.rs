@@ -201,9 +201,7 @@ pub fn last_write_stamped(
     let (seconds, micros) =
         fromtimestamp_parts(modified_seconds(modified)).ok_or(OutOfRangeError)?;
     let moment = DateTime::fromtimestamp(seconds, &policy.zone)?;
-    // NOTE: The zone of a policy has an offset of less than a day, which
-    // `%z` writes.
-    if moment.strftime(&policy.format).ok().as_deref() == Some(stamp) {
+    if moment.strftime(&policy.format) == stamp {
         return Ok(true);
     }
     let Some(start) = stamp_instant(stamp, policy) else {

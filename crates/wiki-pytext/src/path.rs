@@ -1,6 +1,6 @@
 //! Python's paths on a POSIX system, as v1 spells and resolves them:
-//! `os.path.normpath` and `os.path.relpath` over text, `os.path.realpath`
-//! over the file system, and the parsing of `pathlib`'s paths.
+//! `os.path.realpath` over the file system, and the parsing of `pathlib`'s
+//! paths.
 //!
 //! Rust's own paths read a text otherwise: `std::path::Path` keeps a `.` that
 //! opens a path, reads `//` as `/`, keeps the separators it was given when it
@@ -28,75 +28,6 @@ use crate::repr;
 
 /// The separator of a path's parts.
 const SEP: char = '/';
-
-/// Returns `path` with its redundant separators and its `.` and `..` parts
-/// taken out, as `os.path.normpath` does.
-///
-/// A `..` takes out the part before it, or is kept where nothing stands
-/// before it in a relative path, and is dropped at the root of an absolute
-/// one. The text is read alone, so a `..` after a link names the folder the
-/// text names, not the one the link leads to. Two separators that open a
-/// path are kept, and three or more are read as one. An empty path, and one
-/// that comes to nothing, is `.`.
-pub fn normpath(path: &str) -> String {
-    if path.is_empty() {
-        return ".".to_owned();
-    }
-    let (anchor, rest) = split_root(path);
-    let mut kept: Vec<&str> = Vec::new();
-    for part in rest.split(SEP) {
-        if part.is_empty() || (part == ".") {
-            continue;
-        }
-        if (part != "..") || (anchor.is_empty() && kept.is_empty()) || (kept.last() == Some(&".."))
-        {
-            kept.push(part);
-        } else {
-            kept.pop();
-        }
-    }
-    let normal = format!("{anchor}{}", kept.join("/"));
-    if normal.is_empty() {
-        ".".to_owned()
-    } else {
-        normal
-    }
-}
-
-/// Returns the path that leads from the folder `start` to `path`, as
-/// `os.path.relpath` does: a `..` for each part of `start` past the parts
-/// the two share, then the parts of `path` past them, or `.` where the two
-/// are the same.
-///
-/// Each path is read as [`normpath`] reads it, so the text alone decides,
-/// whatever links it passes through.
-///
-/// # Panics
-///
-/// Panics if `path` or `start` is relative: Python reads a relative path
-/// from the working folder, and every path v1 gives it is absolute.
-pub fn relpath(path: &str, start: &str) -> String {
-    assert!(
-        path.starts_with(SEP) && start.starts_with(SEP),
-        "relpath takes absolute paths, and was given {path:?} from {start:?}"
-    );
-    let path = normpath(path);
-    let start = normpath(start);
-    let path: Vec<&str> = names(path.trim_start_matches(SEP)).collect();
-    let start: Vec<&str> = names(start.trim_start_matches(SEP)).collect();
-    let shared = path
-        .iter()
-        .zip(&start)
-        .take_while(|(theirs, ours)| theirs == ours)
-        .count();
-    let climbs = iter::repeat_n("..", start.len() - shared);
-    let relative: Vec<&str> = climbs.chain(path[shared..].iter().copied()).collect();
-    if relative.is_empty() {
-        ".".to_owned()
-    } else {
-        relative.join("/")
-    }
-}
 
 /// Returns the path `path` names with every link on it resolved, as
 /// `os.path.realpath` does when it is not strict.

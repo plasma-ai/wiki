@@ -1,16 +1,15 @@
 //! Tests for paths: what the function differential cannot show.
 //!
-//! The differential holds `normpath`, `relpath`, `pathlib`'s parsing and
-//! `realpath` to Python on drawn cases, the last on drawn trees, so these
-//! tests pin the trees a draw reaches only now and then: a loop of links, a
-//! link to a missing target, a missing name below a link, and a name typed
-//! in another case than the file's, on a file system that folds case or
-//! not. They also pin a relative path, which the differential never gives,
-//! a `..` past the root, which no drawn tree climbs to, a link target that is
-//! not UTF-8, which the probe's JSON cannot carry, one answer of each form
-//! the text functions and `pathlib`'s changes give, so the crate's own tests
-//! reach each of them, and what the Rust shape adds: a parsed path parses to
-//! itself. Each answer of Python's is CPython 3.14.6's.
+//! The differential holds `pathlib`'s parsing and `realpath` to Python on
+//! drawn cases, the last on drawn trees, so these tests pin the trees a draw
+//! reaches only now and then: a loop of links, a link to a missing target, a
+//! missing name below a link, and a name typed in another case than the
+//! file's, on a file system that folds case or not. They also pin a relative
+//! path, which the differential never gives, a `..` past the root, which no
+//! drawn tree climbs to, a link target that is not UTF-8, which the probe's
+//! JSON cannot carry, one answer of each form `pathlib`'s changes give, so
+//! the crate's own tests reach each of them, and what the Rust shape adds: a
+//! parsed path parses to itself. Each answer of Python's is CPython 3.14.6's.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -243,31 +242,16 @@ struct Changed {
     expected: Option<&'static str>,
 }
 
-/// Checks one answer of each form the text functions and `pathlib`'s
-/// changes give: a path that comes to nothing, the parent of a path of no
-/// name, a join onto the root and onto a relative path, a path relative to
-/// itself and to a path it is not below, and each name `with_name` and
-/// `with_suffix` refuse, with `None` where Python raises a `ValueError`.
+/// Checks one answer of each form `pathlib`'s changes give: the parent of a
+/// path of no name, a join onto the root and onto a relative path, a path
+/// relative to itself and to a path it is not below, and each name
+/// `with_name` and `with_suffix` refuse, with `None` where Python raises a
+/// `ValueError`.
 #[test]
 fn a_path_is_changed_as_pathlib_changes_it() {
     let parsed = PurePath::new;
     let text = |path: Option<PurePath>| path.map(|path| path.to_string());
     let answers = [
-        Changed {
-            label: "normpath ''",
-            answer: Some(path::normpath("")),
-            expected: Some("."),
-        },
-        Changed {
-            label: "normpath 'a/..'",
-            answer: Some(path::normpath("a/..")),
-            expected: Some("."),
-        },
-        Changed {
-            label: "relpath '/a/b' '/a/b/'",
-            answer: Some(path::relpath("/a/b", "/a/b/")),
-            expected: Some("."),
-        },
         Changed {
             label: "parent '/'",
             answer: Some(parsed("/").parent().to_string()),
@@ -403,14 +387,6 @@ fn a_path_is_changed_as_pathlib_changes_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Checks that `relpath` takes only absolute paths, which are all v1 gives
-/// it: Python reads a relative one from the working folder.
-#[test]
-#[should_panic(expected = "relpath takes absolute paths")]
-fn relpath_refuses_a_relative_path() {
-    path::relpath("a/b", "/a");
-}
-
 proptest! {
     /// Checks that no text panics a parse, and that the text of a parsed
     /// path parses to the same path, as `pathlib` reads its own text.
@@ -428,8 +404,6 @@ proptest! {
         text in "[/. a\u{e9}\u{4e2d}\u{1f600}]{0,12}",
         other in "[/. a\u{e9}\u{4e2d}\u{1f600}]{0,12}",
     ) {
-        support::ran(path::normpath(&text));
-        support::ran(path::relpath(&format!("/{text}"), &format!("/{other}")));
         let parsed = PurePath::new(&text);
         support::ran((parsed.name(), parsed.stem(), parsed.suffix()));
         support::ran((parsed.parent(), parsed.parents().count(), parsed.parts().count()));

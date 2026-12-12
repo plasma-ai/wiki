@@ -3,19 +3,20 @@
 //!
 //! The check of one file is made of parts, v1's helpers, each taking what
 //! it reads of a [`CheckedFile`], of the caller's mask of its text or of
-//! the wiki's settings. The pass that composes them returns a
-//! [`Run`](crate::Run) of the file's issues: the issues and the notices
-//! each in the order v1 emits them, the notices kept where a part fails.
+//! the wiki's settings. The check that composes them, [`Checks`], returns
+//! the file's [`Findings`]: its issues in the order v1 emits them, what it
+//! noticed, and the failure that ended it, where one did.
 //! The check runs in the stage of the plan that holds the file's text, a
 //! page's in the stage that plans the page and an index's in the stage
 //! that builds its rows, so `lint` reads no file a second time, and it
 //! reads the block the planner read, so it composes no text again.
 //! A wiki's fence, the host's or a guest's, is drawn once a run, and v1
-//! notices one git cannot draw at the first file that asks it, so the check
-//! of a file's links returns what it noticed for the pass to place in v1's
-//! order of files ([`pass`]), keyed by the wiki whose fence it is, as v1 holds one wiki for the host and one for each guest folder; a
-//! guest whose settings fail fails each file that needs it, so the first in
-//! v1's order ends the run.
+//! notices one git cannot draw at the first file that asks it, so a check
+//! keeps what it noticed as a [`Noticed`](crate::link::Noticed), which
+//! [`pass`] places in v1's order of files. A fence is keyed by its wiki,
+//! as v1 holds one wiki for the host and one for each guest folder; a
+//! guest whose settings fail fails each file that needs it, so the first
+//! in v1's order ends the run.
 //! The command line renders the issues: an engine operation prints nothing.
 
 use wiki_format::Frontmatter;
