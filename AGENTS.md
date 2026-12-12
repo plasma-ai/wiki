@@ -1581,10 +1581,10 @@ full-text table, so a binary whose C code does not work leaves none.
   the line v1 prints, the kind, the path, and the other fields in v1's order,
   with the row `lint --json` writes; `IssueKind` holds every issue kind of v1's,
   which the v1 comparison holds it to, and 2.0's `unknown_settings_key`, and a
-  test holds the list in the order of the kinds' names. The check of one file is
-  a function of a `lint::CheckedFile` and the settings that returns a
-  `Run<Vec<Issue>, _>`: the issues and the notices each in v1's order, the
-  notices kept where the check fails. It runs in the stage that holds the file's
+  test holds the list in the order of the kinds' names. The check of one file,
+  `lint::Checks`, reads a `lint::CheckedFile` and the settings and returns a
+  `lint::Findings`: the issues in v1's order, what it noticed for `lint::pass`
+  to place, and its failure, if any. It runs in the stage that holds the file's
   text, a page's in stage A and an index's in stage B, where its rows and the
   fields of its files are at hand, and it reads the `Frontmatter` the planner
   read, so `lint` reads no file twice and composes no text again. The checks of
