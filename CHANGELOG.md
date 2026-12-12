@@ -445,15 +445,19 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Refused input
 
-- An `_index.md` that is a FIFO or another file that is not a regular file, or
-  that is the same file as another file of the walk (a link to a page, or
-  `_INDEX.md` on a volume that folds case), stops every command that walks the
-  wiki with exit 2: `Cannot read <index> (not a regular file).` or
-  `Cannot read <index> (the same file as <file>).` 1.x waits on a FIFO until it
-  gets a signal. It replaces a link to a page with a regular index built from
-  the page's text, so the folder's index takes the page's `desc` and body, and
-  it reads `_INDEX.md` both as the index and as a page, so the wiki never
-  settles.
+- An `_index.md` that is a FIFO or another file that is not a regular file, that
+  is the same file as another file of the walk (a link to a page, or `_INDEX.md`
+  on a volume that folds case), or that is a symlink to any other file, such as
+  one outside the wiki, stops every command that walks the wiki with exit 2:
+  `Cannot read <index> (not a regular file).`,
+  `Cannot read <index> (the same file as <file>).` or
+  `Cannot read <index> (a symlink).` 1.x waits on a FIFO until it gets a signal.
+  It replaces a link to a page with a regular index built from the page's text,
+  so the folder's index takes the page's `desc` and body, and it reads
+  `_INDEX.md` both as the index and as a page, so the wiki never settles. It
+  reads a link to any other file the same way, so `wiki update` writes the text
+  of a file a clone's committed link leads to, such as a private one outside the
+  wiki, into a regular index in the tree.
 - `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
   outside the supported set, past the size limits, or with groups nested more
   than 20 deep is refused with a clear error, exit 2, and so is a search that
@@ -538,9 +542,32 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Setup: init, config and install
 
-- A vault plugin folder that is a link to its own staged folder is copied onto
-  itself, which changes nothing, and setup finishes with exit 0. 1.x exits 2
-  before the bundled plugin, the JSON merge and the merge driver.
+- A staged plugin folder that cannot be copied whole stops the copy at the first
+  failure, where 1.x copies every file it can and then lists each failure. Both
+  exit 2. A copy keeps a file's mode and times but not its BSD file flags or
+  extended attributes.
+- `wiki init` and `wiki config` refuse a symlink where the Obsidian install
+  writes in a folder or reads a file, with exit 2 and
+  `Cannot install the Obsidian config: <path> is a symlink.`, before their first
+  write: `.wiki`, `.wiki/obsidian`, `.obsidian`, `.obsidian/plugins`, a plugin's
+  folder, a file or folder of a staged plugin, and a top-level `.json` file of
+  `.wiki/obsidian/` or `.obsidian/` that the install reads. They refuse a
+  `.gitattributes` the merge driver's wiring reads that is a symlink the same
+  way, with `Cannot read <path> (a symlink).`, as git reads none through a link.
+  A link that stays inside the wiki is refused too, as it can lead to a file git
+  does not track, such as one in `.git`. 1.x follows each link: a clone's
+  committed `.obsidian` link to a folder outside the wiki has `wiki config`
+  merge the staged JSON into the files there, such as a tool's settings, and a
+  committed link to a private file has its text copied into the vault or the
+  `.gitattributes`, where the next commit takes it. A file the install copies
+  that stands in the vault as a symlink is replaced with a regular file, as in
+  1.x.
+- A JSON file `wiki init` or `wiki config` merges, in `.obsidian/` or
+  `.wiki/obsidian/`, that is nested more than 512 levels deep is refused with
+  exit 2 and
+  `Malformed JSON in <path>: nested more than 512 levels deep, past the engine's limit`.
+  1.x reads it as deep as the Python it runs under allows: about 990 levels on
+  3.11 and 3.12, about 10,000 on 3.13, and more on 3.14.
 - A JSON file that `wiki init` or `wiki config` parses to merge in
   `.wiki/obsidian/` or `.obsidian/` and that holds a lone surrogate escape, one
   no other escape pairs, such as `"\ud800"`, is refused with exit 2 before any

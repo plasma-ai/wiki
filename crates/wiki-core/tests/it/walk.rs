@@ -432,14 +432,16 @@ fn a_fifo_index_in_another_case_is_refused_where_the_volume_folds_case() -> Test
 /// one that is no regular file, such as a FIFO, whose read would wait for a
 /// writer, there or behind a link; a link that reaches no file, which a run
 /// would sweep into a placeholder index, whether its target is missing, it
-/// loops or its path runs through a file; and a link to a file the walk
-/// keeps, in its folder or another. A link to a file the walk does not
-/// keep, or to a folder, is taken as v1 takes it.
+/// loops or its path runs through a file; a link to a file the walk keeps,
+/// in its folder or another; and a link to any other file, out of the wiki
+/// or to a file the walk passes by, whose text a run would copy into the
+/// index it writes. A link to a folder is no index, as in v1.
 #[test_case(&[("w/a/_index.md", Made::Fifo)], Some("Cannot read a/_index.md (not a regular file).") ; "a fifo")]
 #[test_case(&[("w/a/fifo", Made::Fifo), ("w/a/_index.md", Made::Link("fifo"))], Some("Cannot read a/_index.md (not a regular file).") ; "a link to a fifo")]
 #[test_case(&[("w/a/_index.md", Made::Link("p.md"))], Some("Cannot read a/_index.md (the same file as a/p.md).") ; "a link to a page of its folder")]
 #[test_case(&[("w/b/_index.md", Made::Link("../a/p.md"))], Some("Cannot read b/_index.md (the same file as a/p.md).") ; "a link to a page of another folder")]
-#[test_case(&[("w/a/_index.md", Made::Link("../../outside.md"))], None ; "a link out of the wiki")]
+#[test_case(&[("w/a/_index.md", Made::Link("../../outside.md"))], Some("Cannot read a/_index.md (a symlink).") ; "a link out of the wiki")]
+#[test_case(&[("w/a/_index.md", Made::Link("../.hidden.md"))], Some("Cannot read a/_index.md (a symlink).") ; "a link to a file the walk passes by")]
 #[test_case(&[("w/a/_index.md", Made::Link("../b"))], None ; "a link to a folder")]
 #[test_case(&[("w/a/_index.md", Made::Link("gone.md"))], Some("Cannot read a/_index.md (a broken link).") ; "a link that leads nowhere")]
 #[test_case(&[("w/a/_index.md", Made::Link("_index.md"))], Some("Cannot read a/_index.md (a broken link).") ; "a link to itself")]
@@ -449,7 +451,12 @@ fn an_index_that_is_no_file_of_its_own_is_refused(
     refused: Option<&str>,
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/a/p.md", ""), ("w/b/q.md", ""), ("outside.md", "")])?;
+    sandbox.files(&[
+        ("w/a/p.md", ""),
+        ("w/b/q.md", ""),
+        ("w/.hidden.md", ""),
+        ("outside.md", ""),
+    ])?;
     for (relative, made) in made {
         let path = sandbox.top.join(relative);
         match made {

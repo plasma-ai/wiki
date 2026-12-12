@@ -42,6 +42,7 @@ use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
 use crate::notice::Notice;
 use crate::run::Run;
+use crate::settings::WIKI_DIR;
 use crate::sweep;
 use crate::sweep::Asked;
 use crate::sweep::SweepError;
@@ -146,6 +147,7 @@ impl StagedConfig<'_> {
                 if !fs::metadata(&source).is_ok_and(|metadata| metadata.is_dir()) {
                     return Ok(());
                 }
+                refuse_link(root, &source)?;
                 for name in sorted_names(&source)? {
                     let from = source.join(&name);
                     if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
@@ -265,10 +267,20 @@ pub enum ConfigError {
         /// The file, below the root.
         path: PathBuf,
     },
+    /// A folder the install writes in, or a file or folder it reads, is a
+    /// symlink: the install would write or read where the link leads, which
+    /// may be outside the wiki or a file git does not track, such as one in
+    /// `.git`.
+    #[error("Cannot install the Obsidian config: {} is a symlink.", path::py_display(.path))]
+    IsLink {
+        /// The link, below the root.
+        path: PathBuf,
+    },
     /// A file cannot be written.
     #[error(transparent)]
     Write(WriteAtomicError),
-    /// A file of the staged config does not read as JSON.
+    /// A file of the staged config holds an integer past Python's digit
+    /// limit, which v1 names no file for.
     #[error("{0}")]
     StagedJson(LoadError),
     /// A JSON file is not UTF-8, or one of the vault's does not read as
@@ -448,20 +460,29 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
 /// Where no staged config stands, the bundled template the install seeds is
 /// read in its place.
 ///
+/// No folder the install writes in, and no file or folder it reads, may be
+/// a symlink, `.wiki` among them: a clone's committed link would have the
+/// install write a file outside the wiki, such as a tool's settings, or copy
+/// one into the vault, such as a private key, and a link that stays in the
+/// wiki can lead to a file git does not track, such as one in `.git`. A
+/// file the install writes that is a link is replaced, never followed.
+///
 /// # Errors
 ///
 /// Returns [`ConfigError::Offline`] for a value of `OFFLINE_MODE` other than
 /// `true` or `false`, [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`]
-/// for a path of the wrong kind, [`ConfigError::NotRegular`] and
-/// [`ConfigError::Unreadable`] for a staged plugin's file the copy cannot
-/// read, and the failure [`update_config`] returns for a file it reads or
-/// merges, or a folder of the staged config it lists.
+/// for a path of the wrong kind, [`ConfigError::IsLink`] for a symlink,
+/// [`ConfigError::NotRegular`] and [`ConfigError::Unreadable`] for a staged
+/// plugin's file the copy cannot read, and the failure [`update_config`]
+/// returns for a file it reads or merges, or a folder of the staged config
+/// it lists.
 pub fn check_vault(root: &Path, offline: Option<&OsStr>) -> Result<(), ConfigError> {
     let online = !is_offline(offline)?;
     let staged = root.join(STAGED);
     let plugins = root.join(VAULT).join("plugins");
     // The folders the install makes, then the files it writes in each
     // plugin's folder, in the order it makes them.
+    refuse_link(root, &root.join(WIKI_DIR))?;
     refuse_not_folder(root, &staged)?;
     let source = if fs::metadata(&staged).is_ok() {
         StagedConfig::Folder(&staged)
@@ -584,13 +605,15 @@ fn vault_texts(
             continue;
         }
         // The staged file is named where it breaks the grammar of JSON, as
-        // v1 names a file whose `JSONDecodeError` it catches.
+        // v1 names a file whose `JSONDecodeError` it catches, and where it
+        // passes a limit of the engine's, which v1 reads; v1 names no file
+        // for an integer past its digit limit.
         let source = json::loads(&text).map_err(|error| match error {
-            LoadError::Syntax(error) => ConfigError::MalformedJson {
+            error @ LoadError::Digits(_) => ConfigError::StagedJson(error),
+            error => ConfigError::MalformedJson {
                 name: format!("{STAGED}/{shown}"),
                 reason: error.to_string(),
             },
-            error => ConfigError::StagedJson(error),
         })?;
         let existing = read_vault_json(root, &target, &texts, &verbatim)?;
         let merged = merge_settings(&existing, &source, &shown)?;
@@ -803,8 +826,10 @@ fn copy_tree(
 
 /// Refuses what stops [`copy_tree`] of the folder `source` into `target`
 /// part way: a path it writes of the wrong kind, or a file of `source` it
-/// reads that is not a regular file or cannot be read.
+/// reads that is not a regular file or cannot be read; and a folder or file
+/// of `source` that is a symlink.
 fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), ConfigError> {
+    refuse_link(root, source)?;
     refuse_not_folder(root, target)?;
     for name in sorted_names(source)? {
         let from = source.join(&name);
@@ -822,7 +847,7 @@ fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), Co
 /// Refuses a path of the wrong kind where the download of the plugin `name`
 /// into its vault folder `target` writes, where `name` is a pinned plugin:
 /// a folder in the vault, or one in `staged`, the plugin's staged folder,
-/// that the copy makes in the vault, following a link as the copy does.
+/// that the copy makes in the vault.
 fn refuse_download_kinds(
     root: &Path,
     name: &OsStr,
@@ -850,9 +875,11 @@ fn refuse_download_kinds(
 }
 
 /// Refuses the file `path` below `root`, a staged file the install copies,
-/// where it is not a regular file or cannot be opened to be read. The open
-/// does not wait (`O_NONBLOCK`), as an open of a FIFO waits for a writer.
+/// where it is a symlink, is not a regular file or cannot be opened to be
+/// read. The open does not wait (`O_NONBLOCK`), as an open of a FIFO waits
+/// for a writer.
 fn refuse_unreadable(root: &Path, path: &Path) -> Result<(), ConfigError> {
+    refuse_link(root, path)?;
     let unreadable = |error: io::Error| ConfigError::Unreadable {
         path: below(root, path),
         reason: error
@@ -900,11 +927,22 @@ fn visible<'a>(entries: &'a [DirEntry<'a>]) -> impl Iterator<Item = (&'a OsStr, 
 }
 
 /// Refuses the path `path` below `root`, a folder the install makes, where
-/// something stands there that is not a folder or a symlink to one.
+/// something stands there that is not a folder, a broken link among them,
+/// or that is a symlink to one.
 fn refuse_not_folder(root: &Path, path: &Path) -> Result<(), ConfigError> {
     let stands = fs::symlink_metadata(path).is_ok();
     if stands && !fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(ConfigError::NotFolder {
+            path: below(root, path),
+        });
+    }
+    refuse_link(root, path)
+}
+
+/// Refuses the path `path` below `root` where it is a symlink.
+fn refuse_link(root: &Path, path: &Path) -> Result<(), ConfigError> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
+        return Err(ConfigError::IsLink {
             path: below(root, path),
         });
     }
@@ -934,20 +972,22 @@ fn below(root: &Path, path: &Path) -> PathBuf {
 /// (`O_NONBLOCK`), as an open of a FIFO waits for a writer, and the file is
 /// judged on the open handle, which no later swap of its name changes, or
 /// as a socket where the open fails as a socket's does. `O_NONBLOCK`
-/// changes no read of a regular file, so the flag stays.
+/// changes no read of a regular file, so the flag stays. The open follows
+/// no symlink at `path` (`O_NOFOLLOW`), whose target the install would copy
+/// into the vault.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::NotFile`] for a file that is not regular, which
-/// names it below `root`, and [`ConfigError::Io`] where the file cannot be
-/// opened or read.
+/// Returns [`ConfigError::IsLink`] for a symlink, [`ConfigError::NotFile`]
+/// for a file that is not regular, each naming it below `root`, and
+/// [`ConfigError::Io`] where the file cannot be opened or read.
 fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
     let not_file = || ConfigError::NotFile {
         path: below(root, path),
     };
     let opened = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path);
     let mut file = match opened {
         Ok(file) => file,
@@ -955,6 +995,16 @@ fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
         // `EOPNOTSUPP` on macOS.
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
             return Err(not_file());
+        }
+        // `O_NOFOLLOW` fails a symlink with `ELOOP`, as a loop in the
+        // folders above it fails.
+        Err(error)
+            if error.raw_os_error() == Some(libc::ELOOP)
+                && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) =>
+        {
+            return Err(ConfigError::IsLink {
+                path: below(root, path),
+            });
         }
         Err(error) => return Err(naming(path)(error)),
     };

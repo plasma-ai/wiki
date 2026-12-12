@@ -251,8 +251,9 @@ the bundled plugin needs no network; see :doc:`/configuration`). Each of its
 refusals comes before its first write, so a refused run leaves the tree as it
 was: an ``_index.md`` that is not a file of its own (see
 :doc:`/guide/structure`) or that is a folder, a file of the tree it cannot
-read, a ``.gitattributes`` it cannot read, and an Obsidian install that would
-stop part way (see :doc:`/guide/obsidian`) among them.
+read, a ``.gitattributes`` it cannot read or that is a symlink, and an
+Obsidian install that would stop part way or go through a symlink (see
+:doc:`/guide/obsidian`) among them.
 
 .. list-table::
    :header-rows: 1
@@ -317,9 +318,11 @@ digest mismatch) are stderr warnings, never the exit code; re-run online to
 finish setup, while the bundled plugin installs either way. It fails (exit
 2) on an unresolvable wiki, malformed ``.obsidian/*.json`` or
 ``.wiki/obsidian/*.json``, a ``.wiki/wiki.py`` hook, a ``.gitattributes`` it
-cannot read, or an install that would stop part way: a path it makes or
-writes that stands as the wrong kind, or a staged plugin file it cannot read,
-refused with ``Cannot install the Obsidian config: <path> ...`` (see
+cannot read or that is a symlink, or an install that would stop part way or
+go through a symlink: a path it makes or writes that stands as the wrong
+kind, a staged plugin file it cannot read, or a symlink where it writes in a
+folder or reads a file, refused with
+``Cannot install the Obsidian config: <path> ...`` (see
 :doc:`/guide/obsidian`). Each refusal comes before its first write.
 Obsidian's Restricted Mode step is manual; the reminder prints on stderr only
 when attached to a terminal.

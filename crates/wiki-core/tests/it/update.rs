@@ -1597,6 +1597,43 @@ fn an_index_linked_to_a_page_is_refused_before_any_write() -> TestResult {
     Ok(())
 }
 
+/// Checks that an index that is a link to a file out of the wiki is refused
+/// before anything is written, by a write of the whole wiki or of another
+/// folder: a run would write the file's text into the regular index it puts
+/// in the link's place, so a private file a clone's committed link leads to
+/// would be staged in the tree.
+#[test_case("" ; "the whole wiki")]
+#[test_case("notes" ; "another folder")]
+fn an_index_linked_out_of_the_wiki_is_refused_before_any_write(scope: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    sandbox.commit()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a page of the tree it builds"
+    )]
+    fs::write(sandbox.path("notes/new.md"), page_text("new"))?;
+    let index = fs::read(sandbox.path("notes/_index.md"))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the file outside the wiki that a link leads to"
+    )]
+    fs::write(
+        sandbox.top.join("private.md"),
+        "# Private\n\nprivate notes\n",
+    )?;
+    fs::create_dir(sandbox.path("b"))?;
+    unix::fs::symlink("../../private.md", sandbox.path("b/_index.md"))?;
+    let Run { result, .. } = sandbox.write(scope);
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("Cannot read b/_index.md (a symlink).")
+    );
+    assert!(fs::symlink_metadata(sandbox.path("b/_index.md"))?.is_symlink());
+    assert_eq!(fs::read(sandbox.path("notes/_index.md"))?, index);
+    assert!(!sandbox.path(counts::CACHE).exists());
+    Ok(())
+}
+
 /// Checks that a new index in a folder with a default ACL takes the mode the
 /// ACL gives an ordinary create, as v1's does: `u::rwx,g::rwx,o::---` gives
 /// 0660 whatever the umask.

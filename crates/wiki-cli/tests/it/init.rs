@@ -402,7 +402,8 @@ fn setup_passes_a_git_file_that_is_the_null_device_or_a_folder() -> TestResult {
 /// and the vault files it merges, and the attributes files the wiring of
 /// the merge driver reads. The tree stays as it was: no
 /// settings file, root index, staged config, vault file, attributes line or
-/// git config. Each run is online, so the paths a plugin's download writes
+/// git config, and nothing in the folder outside the wiki that a symlink
+/// leads to. Each run is online, so the paths a plugin's download writes
 /// are checked, with a stand-in `curl` that fails, so no download leaves the
 /// machine.
 #[test]
@@ -415,7 +416,9 @@ fn init_refuses_before_its_first_write() -> TestResult {
     const CONFLICT: &[u8] =
         b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
     let denied = "[Errno 13] Permission denied: '[ROOT]/work";
-    let rows: [(&str, &str, &[u8], String); 39] = [
+    let deep = format!(r#"{{"x": {}{}}}"#, "[".repeat(600), "]".repeat(600));
+    let digits = format!(r#"{{"x": {}}}"#, "9".repeat(5000));
+    let rows: [(&str, &str, &[u8], String); 51] = [
         (
             "wiki/core/_index.md",
             "fifo",
@@ -433,6 +436,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "link",
             b"design.md",
             "Cannot read core/_index.md (the same file as core/design.md).".to_owned(),
+        ),
+        (
+            "wiki/core/_index.md",
+            "link",
+            b"../../victim/notes.md",
+            "Cannot read core/_index.md (a symlink).".to_owned(),
         ),
         (
             "wiki/core/_index.md",
@@ -527,6 +536,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
             format!("{denied}/wiki/.obsidian/app.json'"),
         ),
         (
+            "wiki/.obsidian/app.json",
+            "link",
+            b"../../victim/settings.json",
+            "Cannot install the Obsidian config: .obsidian/app.json is a symlink.".to_owned(),
+        ),
+        (
             "wiki/.wiki/obsidian/app.json",
             "write",
             b"{bad",
@@ -556,6 +571,28 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "Cannot merge list into dict: .obsidian/app.json".to_owned(),
         ),
         (
+            "wiki/.wiki/obsidian/app.json",
+            "write",
+            deep.as_bytes(),
+            "Malformed JSON in .wiki/obsidian/app.json: nested more than 512 levels deep, past \
+            the engine's limit"
+                .to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/app.json",
+            "write",
+            digits.as_bytes(),
+            "Exceeds the limit (4300 digits) for integer string conversion: value has 5000 \
+            digits; use sys.set_int_max_str_digits() to increase the limit"
+                .to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/app.json",
+            "link",
+            b"../../../victim/settings.json",
+            "Cannot install the Obsidian config: .wiki/obsidian/app.json is a symlink.".to_owned(),
+        ),
+        (
             "wiki/.obsidian",
             "write",
             b"x\n",
@@ -566,6 +603,18 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "link",
             b"gone",
             "Cannot install the Obsidian config: .obsidian is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian",
+            "link",
+            b"../victim",
+            "Cannot install the Obsidian config: .obsidian is a symlink.".to_owned(),
+        ),
+        (
+            "wiki/.obsidian/plugins",
+            "link",
+            b"../core",
+            "Cannot install the Obsidian config: .obsidian/plugins is a symlink.".to_owned(),
         ),
         (
             "wiki/.obsidian/plugins",
@@ -613,7 +662,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
             "link",
             b"../../../../core",
-            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.".to_owned(),
+            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a symlink.".to_owned(),
         ),
         (
             "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
@@ -628,6 +677,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json cannot be read (Permission denied).".to_owned(),
         ),
         (
+            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
+            "link",
+            b"../../../../../victim/settings.json",
+            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json is a symlink.".to_owned(),
+        ),
+        (
             "wiki/.wiki/obsidian",
             "write",
             b"x\n",
@@ -638,6 +693,24 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "link",
             b"gone",
             "Cannot install the Obsidian config: .wiki/obsidian is not a folder.".to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian",
+            "link",
+            b"../../victim",
+            "Cannot install the Obsidian config: .wiki/obsidian is a symlink.".to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/plugins",
+            "link",
+            b"../../../victim",
+            "Cannot install the Obsidian config: .wiki/obsidian/plugins is a symlink.".to_owned(),
+        ),
+        (
+            "wiki/.wiki",
+            "link",
+            b"../victim",
+            "Cannot install the Obsidian config: .wiki is a symlink.".to_owned(),
         ),
         (
             "wiki/.gitattributes",
@@ -656,6 +729,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "unreadable",
             b"",
             format!("{denied}/.gitattributes'"),
+        ),
+        (
+            ".gitattributes",
+            "link",
+            b"victim/settings.json",
+            "Cannot read ../.gitattributes (a symlink).".to_owned(),
         ),
     ];
     for (planted, fault, data, error) in rows {
@@ -683,6 +762,13 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "{\"theme\": \"dark\"}\n",
         )?;
         fs::write(work.join(".gitattributes"), "*.png binary\n")?;
+        // A folder outside the wiki, where a planted link may lead.
+        fs::create_dir(work.join("victim"))?;
+        fs::write(work.join("victim/settings.json"), "{\"model\": \"opus\"}\n")?;
+        fs::write(
+            work.join("victim/notes.md"),
+            "---\nname: core\ndesc: Private.\n---\n\nprivate notes\n",
+        )?;
         let path = work.join(planted);
         fs::create_dir_all(
             path.parent()
@@ -697,7 +783,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
                 let made = Command::new("mkfifo").arg(&path).status()?;
                 anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
             }
-            "link" => unix::fs::symlink(OsStr::from_bytes(data), &path)?,
+            "link" => {
+                if path.is_file() {
+                    fs::remove_file(&path)?;
+                }
+                unix::fs::symlink(OsStr::from_bytes(data), &path)?;
+            }
             "folder" => {
                 if path.is_file() {
                     fs::remove_file(&path)?;
@@ -728,10 +819,13 @@ fn init_refuses_before_its_first_write() -> TestResult {
     Ok(())
 }
 
-/// Checks that `config` refuses an install that would stop part way, or an
-/// attributes file the merge driver's wiring cannot read, before it writes,
-/// with `init`'s checks: the run says the one line, exits 2 and leaves the
-/// tree as it was. Each run is online, so the paths a plugin's
+/// Checks that `config` refuses an install that would stop part way, an
+/// attributes file the merge driver's wiring cannot read, or a symlink
+/// where either would write or read, before it writes, with `init`'s
+/// checks: the run says the one line, exits 2 and leaves the tree as it
+/// was, the folder outside the wiki that a link leads to among it, as a
+/// clone's committed link would have the install merge its staged JSON into
+/// a tool's settings there. Each run is online, so the paths a plugin's
 /// download writes are checked, with a stand-in `curl` that fails, so no
 /// download leaves the machine.
 #[test]
@@ -796,6 +890,46 @@ fn config_refuses_before_its_first_write() -> TestResult {
             "unreadable",
             format!("{denied}/.gitattributes'"),
         ),
+        (
+            ".obsidian",
+            "link",
+            format!("{install} .obsidian is a symlink."),
+        ),
+        (
+            ".obsidian/community-plugins.json",
+            "link",
+            format!("{install} .obsidian/community-plugins.json is a symlink."),
+        ),
+        (
+            ".wiki/obsidian/community-plugins.json",
+            "link",
+            format!("{install} .wiki/obsidian/community-plugins.json is a symlink."),
+        ),
+        (
+            ".wiki/obsidian/plugins",
+            "link",
+            format!("{install} .wiki/obsidian/plugins is a symlink."),
+        ),
+        (
+            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin",
+            "link",
+            format!(
+                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin is a symlink."
+            ),
+        ),
+        (
+            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
+            "link",
+            format!(
+                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json is \
+                a symlink."
+            ),
+        ),
+        (
+            ".gitattributes",
+            "link",
+            "Cannot read .gitattributes (a symlink).".to_owned(),
+        ),
     ];
     for (planted, fault, error) in rows {
         let sandbox = Sandbox::new()?;
@@ -818,12 +952,29 @@ fn config_refuses_before_its_first_write() -> TestResult {
         init.env("OFFLINE_MODE", "true");
         let made = sandbox.observe(init)?;
         assert!(made.status.success(), "{made}");
+        // A folder outside the wiki, which a planted link leads to, and a
+        // tool's settings in it.
+        let victim = work.join("victim");
+        fs::create_dir(&victim)?;
+        fs::write(victim.join("settings.json"), "{\"model\": \"opus\"}\n")?;
         let path = work.join("wiki").join(planted);
         match fault {
             "fifo" => {
                 fs::remove_file(&path)?;
                 let made = Command::new("mkfifo").arg(&path).status()?;
                 anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+            }
+            // A link takes the place of what `init` made: a folder leads to
+            // the folder outside, and a file to the settings in it.
+            "link" => {
+                let target = if path.is_dir() {
+                    fs::remove_dir_all(&path)?;
+                    victim.clone()
+                } else {
+                    fs::remove_file(&path)?;
+                    victim.join("settings.json")
+                };
+                unix::fs::symlink(target, &path)?;
             }
             // `init` has wired the attributes files, so a planted folder
             // takes the place of one.
