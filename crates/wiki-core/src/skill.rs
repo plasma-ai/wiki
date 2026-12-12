@@ -222,9 +222,8 @@ fn checkout_skills(checkout: &Path) -> Result<Vec<(String, PathBuf)>, PathError>
 )]
 fn prepare_target(root: &Path, dir: &str) -> Result<PathBuf, PathError> {
     let path = root.join(dir);
-    let resolved = path::realpath(&path, Path::new("/"))
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
-        .with_path(&path)?;
+    let resolved = path::realpath(&path, Path::new("/"));
+    let resolved = resolved.map_err(io::Error::other).with_path(&path)?;
     fs::create_dir_all(&resolved).with_path(&resolved)?;
     fs::canonicalize(&resolved).with_path(&resolved)
 }

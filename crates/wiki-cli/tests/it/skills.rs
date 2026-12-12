@@ -138,3 +138,19 @@ fn install_reads_a_relative_home_from_the_working_folder() -> TestResult {
     ");
     Ok(())
 }
+
+/// Checks that `install --project` in a working folder that is gone fails
+/// before it writes anything, in the words of Python's `Path.cwd()`.
+#[test]
+fn install_into_a_working_folder_that_is_gone_fails() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let command =
+        sandbox.shell("mkdir gone && cd gone && rmdir ../gone && exec \"$0\" install --project");
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    error: [Errno 2] No such file or directory
+    [exit status: 2]
+    ");
+    assert_eq!(fs::read_dir(sandbox.work())?.count(), 0);
+    Ok(())
+}
