@@ -218,9 +218,10 @@ def guard_stop_signals() -> Iterator[None]:
     Inside the block, each of these signals raises an exception the
     command does not catch, so a write in progress removes its temp file
     on the way out; once the run has unwound, the process ends by the
-    signal, as an unhandled one ends it. A second such signal of one kind
-    ends the process at once, and so does one after the block. A signal
-    the process inherited as ignored, as ``nohup`` starts a command with
+    signal, as an unhandled one ends it, whatever the unwind raised in
+    the exception's place. A second such signal of one kind ends the
+    process at once, and so does one after the block. A signal the
+    process inherited as ignored, as ``nohup`` starts a command with
     SIGHUP, or with a handler stays as it was, and off the main thread,
     where Python sets no signal handler, the block runs unguarded.
     """
@@ -232,14 +233,25 @@ def guard_stop_signals() -> Iterator[None]:
     guarded = [
         signum for signum in _STOP_SIGNALS if signal.getsignal(signum) == signal.SIG_DFL
     ]
+    received: list[int] = []
+
+    def terminate(signum: int, frame: Optional[FrameType]) -> None:
+        """Unwind the run on the first stop signal, and leave the next to end it."""
+        received.append(signum)
+        signal.signal(signum, signal.SIG_DFL)
+        raise _Terminated
+
     for signum in guarded:
-        signal.signal(signum, _terminate)
+        signal.signal(signum, terminate)
     try:
         yield
-    except _Terminated as e:
-        # the handler restored the default action, so this ends the process
-        signal.raise_signal(e.signum)
     finally:
+        # NOTE: the unwind can raise in the exception's place (a held note
+        #   printed to a terminal that hung up fails with EIO), so the record,
+        #   not the exception, ends the process; the handler restored the
+        #   default action, so this ends it
+        if received:
+            signal.raise_signal(received[-1])
         for signum in guarded:
             signal.signal(signum, signal.SIG_DFL)
 
@@ -1010,12 +1022,6 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
             except OSError:
                 _point_at_null_device(sys.stdout)
         raise SystemExit(0)
-
-
-def _terminate(signum: int, frame: Optional[FrameType]) -> None:
-    """Unwind the run on the first stop signal, and leave the next to end it."""
-    signal.signal(signum, signal.SIG_DFL)
-    raise _Terminated(signum)
 
 
 def _point_at_null_device(stream: TextIO) -> None:

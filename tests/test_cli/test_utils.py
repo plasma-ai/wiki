@@ -36,6 +36,7 @@ from wiki.cli.utils import (
     write_merge_wiring,
 )
 from wiki.core.wiki import Wiki
+from wiki.exceptions import _Terminated
 
 from .conftest import _git_repo
 
@@ -68,6 +69,7 @@ __all__ = [
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
     'test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal',
+    'test_a_terminal_that_hangs_up_mid_write_ends_the_run_by_sighup',
     'test_guard_stop_signals_restores_the_action_it_found',
     'test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread',
     'test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again',
@@ -1054,6 +1056,79 @@ def test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal(
     assert staged == []
 
 
+# the CLI's update on a terminal it takes as its own, waiting as its first
+# write is about to take its file's place until the test closes the terminal;
+# the script sets the default action of SIGHUP, as a shell sets it
+_HUNG_UP = """
+import fcntl
+import os
+import signal
+import sys
+import termios
+import time
+
+from wiki.cli import cli
+
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+ready = int(sys.argv[2])
+
+
+def replace(src, dst):
+    os.write(ready, b'.')
+    time.sleep(60)
+
+
+os.replace = replace
+sys.argv = ['wiki', 'update', '--path', sys.argv[1]]
+cli()
+"""
+
+
+def test_a_terminal_that_hangs_up_mid_write_ends_the_run_by_sighup(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A run whose terminal closes mid-write ends by SIGHUP, leaving no temp file.
+
+    The unwind prints the note the run holds to the terminal that hung
+    up, which fails, and the run still ends by the signal rather than on
+    that error.
+    """
+    Wiki(tmp_path).init()
+    page = tmp_path / 'page.md'
+    page.write_text('# page\n\nBody.\n', encoding='utf-8')
+    master, terminal = os.openpty()
+    reader, writer = os.pipe()
+    try:
+        process = subprocess.Popen(
+            [sys.executable, '-c', _HUNG_UP, str(tmp_path), str(writer)],
+            stdin=terminal,
+            stdout=terminal,
+            stderr=terminal,
+            pass_fds=(writer,),
+            start_new_session=True,
+            env=_env(),
+        )
+    finally:
+        os.close(terminal)
+        os.close(writer)
+    try:
+        # the run reports its first write, or closes the pipe as it exits
+        ready = os.read(reader, 1)
+    finally:
+        os.close(reader)
+        # the terminal hangs up
+        os.close(master)
+    code = process.wait(timeout=60)
+    assert ready == b'.'
+    assert code == -signal.SIGHUP
+    assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'
+    staged = [
+        path for path in tmp_path.rglob('.*') if path.name.startswith('.page.md.')
+    ]
+    assert staged == []
+
+
 @pytest.mark.parametrize(
     argnames='signum',
     argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
@@ -1116,25 +1191,42 @@ def test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread() -> No
     argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
     ids=['term', 'hup', 'quit'],
 )
+@pytest.mark.parametrize(
+    argnames='fails',
+    argvalues=[False, True],
+    ids=['unwinds', 'unwind-fails'],
+)
 def test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again(
     monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
     signum: signal.Signals,
 ) -> None:
     """A stop signal in the block unwinds it, and the guard then raises it again.
 
     The rest of the block never runs, the signal is raised again once the
     block has unwound (here recorded rather than delivered), and the
-    default action is in place for it.
+    default action is in place for it. The signal is raised again too
+    where the unwind raises another error in its exception's place, as a
+    note printed to a terminal that hung up fails.
     """
     raised: list[int] = []
     reached = []
+
+    def run() -> None:
+        with utils.guard_stop_signals():
+            try:
+                os.kill(os.getpid(), signum)
+                reached.append(True)
+            finally:
+                if fails:
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
     previous = signal.signal(signum, signal.SIG_DFL)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(signal, 'raise_signal', raised.append)
-            with utils.guard_stop_signals():
-                os.kill(os.getpid(), signum)
-                reached.append(True)
+            with pytest.raises(OSError if fails else _Terminated):
+                run()
         action = signal.getsignal(signum)
     finally:
         signal.signal(signum, previous)

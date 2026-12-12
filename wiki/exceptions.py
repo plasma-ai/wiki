@@ -84,19 +84,7 @@ class _PluginChecksumError(ValueError):
 
 
 class _Terminated(BaseException):
-    """Raised by the handler of ``guard_stop_signals`` when a stop signal arrives.
-
-    Its ``signum`` names the signal, which ends the process once the run
-    has unwound.
-    """
-
-    #: the signal that arrived
-    signum: int
-
-    def __init__(self: _Terminated, signum: int) -> None:
-        """Bind the signal's number."""
-        super().__init__(signum)
-        self.signum = signum
+    """Raised by the handler of ``guard_stop_signals`` when a stop signal arrives."""
 
 
 # ------ helper functions

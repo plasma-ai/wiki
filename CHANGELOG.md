@@ -611,10 +611,11 @@ may include breaking changes, each listed under a Breaking heading.
 - SIGHUP, such as from a terminal that closes or an ssh session that drops, and
   SIGQUIT (`Ctrl-\`) stop a command as SIGTERM does: it unwinds as after a
   SIGINT, removes the temporary file of a write in progress, prints the notes it
-  holds and ends by the signal, with no `Interrupted.` line. Before, either
-  signal ended the process at once, and one during a write could leave a
-  temporary `.<name>.XXXXXXXX` file beside the file written. A signal the
-  command started with ignored, as `nohup` starts it with SIGHUP, stays ignored.
+  holds where stderr still takes them and ends by the signal, with no
+  `Interrupted.` line. Before, either signal ended the process at once, and one
+  during a write could leave a temporary `.<name>.XXXXXXXX` file beside the file
+  written. A signal the command started with ignored, as `nohup` starts it with
+  SIGHUP, stays ignored.
 - `wiki init` and `wiki config` refuse a symlink where the Obsidian install
   writes in a folder or reads a file, with exit 2 and
   `Cannot install the Obsidian config: <path> is a symlink.`, before their first

@@ -461,9 +461,11 @@ See `pyproject.toml` for formatter/linter config.
   (`cli/utils.py`), whose handler raises `_Terminated` for each signal whose
   action the process started with is the default, so the run unwinds as on
   Ctrl-C (a write removes its temp file; `update`, `new` and `lint` print their
-  notes) and then ends the process by the signal, with no `Interrupted.` line,
-  past a closed stderr pipe too; `_run_past_closed_stderr` re-raises
-  `_Terminated` as it does `KeyboardInterrupt`
+  notes) and then ends the process by the signal it recorded, with no
+  `Interrupted.` line, past a closed stderr pipe too and whatever the unwind
+  raised in the exception's place (a note printed to a terminal that hung up
+  fails with `EIO`); `_run_past_closed_stderr` re-raises `_Terminated` as it
+  does `KeyboardInterrupt`
 
 ### Errors
 
