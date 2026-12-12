@@ -409,15 +409,17 @@ impl<'a> Listing<'a> {
         Run { result, notices }
     }
 
-    /// Refuses a wiki that the walk of the whole tree refuses for what it
-    /// holds, for a write whose own walk covers one folder, since the
-    /// refresh of the counts makes that walk only after the writes: a name
-    /// that is not UTF-8 anywhere below the root (D4), and an index that is
-    /// no regular file, a link reaching no file or not a file of its own.
-    /// The walk is made on this listing, which reads only the folders it has
-    /// not listed yet. Its other failures and its notices are dropped, so
-    /// the run meets them where v1 does; a caller draws the fence first,
-    /// where its notice must be said.
+    /// Walks the whole tree, for a write whose own walk covers one folder,
+    /// as v1's `_walk_root` does: the walk refuses what the tree holds
+    /// before the run writes, where the refresh of the counts would refuse
+    /// it only after the writes, and it serves that refresh, which then
+    /// lists no folder again. It refuses a name that is not UTF-8 anywhere
+    /// below the root (D4), and an index that is no regular file, a link
+    /// reaching no file or not a file of its own. The walk is made on this
+    /// listing, which reads only the folders it has not listed yet. Its
+    /// notices are dropped, and so is any other failure, which leaves no
+    /// walk, so the run meets it where v1 does; a caller draws the fence
+    /// first, where its notice must be said.
     ///
     /// A name made after a folder is listed is met only by the next walk of
     /// the whole wiki, which may come after the run has written.
@@ -428,8 +430,9 @@ impl<'a> Listing<'a> {
     /// [`WalkError::IndexBrokenLink`] or [`WalkError::IndexNotOwn`] for the
     /// first such name or index in the walk's order, and
     /// [`WalkError::Interrupted`] where `context` asks the run to stop.
-    pub(crate) fn refuse_unwalkable(&mut self, context: Context<'_>) -> Result<(), WalkError> {
+    pub(crate) fn walk_root(&mut self, context: Context<'_>) -> Result<Option<Tree>, WalkError> {
         match self.walk(&RelativePath::root(), context).result {
+            Ok(tree) => Ok(Some(tree)),
             Err(
                 error @ (WalkError::NotUtf8 { .. }
                 | WalkError::IndexNotFile { .. }
@@ -437,7 +440,7 @@ impl<'a> Listing<'a> {
                 | WalkError::IndexNotOwn { .. }
                 | WalkError::Interrupted(_)),
             ) => Err(error),
-            Ok(_) | Err(_) => Ok(()),
+            Err(_) => Ok(None),
         }
     }
 

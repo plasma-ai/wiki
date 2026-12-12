@@ -44,6 +44,17 @@ releases.
   it stands, with the `Skipping <path>: ...` line, also where git's
   `status.showUntrackedFiles` setting hides untracked files. Before, they
   appended the merge driver's lines to it. 1.x does the same.
+- `wiki init` and `wiki config` take a `NaN` in a staged JSON array as equal to
+  a `NaN` in the vault's array, as 1.x does, so the merge adds no second `NaN`.
+  Before, a staged `[NaN]` merged into `[NaN, 1]` wrote `[NaN, 1, NaN]`.
+- `wiki new` below a folder and `wiki update` of one folder refresh the word
+  counts from the walk of the whole wiki they make before their writes, as 1.x
+  does, so they list its folders once. On 100,000 pages the refresh after
+  `wiki new` takes 0.1 s where it took 0.4 s. A page another program adds during
+  the run is counted by the next run. Before, they listed every folder again
+  after the writes.
+- A value of `OFFLINE_MODE` that is not UTF-8 is shown stripped and in lower
+  case in its refusal, as 1.x shows it and as any other value is shown.
 - `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
   broken link before the run, as `wiki update` restores one. Before, it refused
   with `Cannot initialize: .wiki/settings.json was made during init.` 1.x does
@@ -466,13 +477,15 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Setup: init, config and install
 
-- A staged plugin folder that cannot be copied whole stops the copy at the first
-  failure, where 1.x copies every file it can and then lists each failure. Both
-  exit 2. A copy keeps a file's mode and times but not its BSD file flags or
-  extended attributes.
 - A vault plugin folder that is a link to its own staged folder is copied onto
   itself, which changes nothing, and setup finishes with exit 0. 1.x exits 2
   before the bundled plugin, the JSON merge and the merge driver.
+- A JSON file that `wiki init` or `wiki config` reads in `.wiki/obsidian/` or
+  `.obsidian/` and that holds a lone surrogate escape, one no other escape
+  pairs, such as `"\ud800"`, is refused with exit 2 before any write, with an
+  error that ends
+  `lone surrogate '\ud800' in a string, which the engine does not hold`. 1.x
+  reads the file, merges it and writes the escape back.
 - `wiki install` writes the installing version's own skill.
   `wiki install --link` links to the checkout the binary was built from, and in
   a binary installed from a wheel it is refused with exit 2 before any write.

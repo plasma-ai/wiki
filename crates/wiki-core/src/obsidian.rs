@@ -330,7 +330,7 @@ pub fn is_offline(value: Option<&OsStr>) -> Result<bool, OfflineModeError> {
     let bytes = value.map_or(&b""[..], OsStr::as_bytes);
     let Ok(value) = str::from_utf8(bytes) else {
         return Err(OfflineModeError {
-            shown: repr::py_repr_code_points(codec::decode_surrogateescape(bytes)),
+            shown: repr::py_repr_code_points(stripped_lower(bytes).into_iter()),
         });
     };
     let value = text::lower(text::strip(value));
@@ -1076,9 +1076,13 @@ fn merge_objects(target: &[(String, Value)], source: &[(String, Value)]) -> Vec<
     merged
 }
 
-/// Returns whether Python's `==` holds `first` and `second` equal: numbers
+/// Returns whether Python's `in` holds `first` and `second` equal: numbers
 /// by their value, whatever their type, `True` and `False` among them, and
 /// an object by its keys and their values, in any order.
+///
+/// `in`, and `==` of a list or a dict, take an object as equal to itself
+/// before they compare values, and every NaN `json.loads` reads is the one
+/// object, so two NaN are equal here, at any depth.
 fn python_eq(first: &Value, second: &Value) -> bool {
     match (first, second) {
         (Value::Null, Value::Null) => true,
@@ -1099,6 +1103,9 @@ fn python_eq(first: &Value, second: &Value) -> bool {
                 })
         }
         _ => match (number(first), number(second)) {
+            (Some(Number::Fraction(first)), Some(Number::Fraction(second))) => {
+                (first == second) || (first.is_nan() && second.is_nan())
+            }
             (Some(first), Some(second)) => first == second,
             _ => false,
         },
@@ -1141,6 +1148,30 @@ fn kind(value: &Value) -> &'static str {
         Value::List(_) => "list",
         Value::Dict(_) => "dict",
     }
+}
+
+/// Returns the code points of `bytes`, which are not UTF-8, as Python's
+/// `strip` and then `lower` leave the text `os.environ` reads from them.
+///
+/// A byte that does not decode is a lone surrogate, which is no white space
+/// and no cased letter: the white space before the first such byte and after
+/// the last is stripped, and each run of text between them lowers by
+/// itself, as `lower` reads a capital sigma's neighbors no further.
+fn stripped_lower(bytes: &[u8]) -> Vec<u32> {
+    let chunks: Vec<_> = bytes.utf8_chunks().collect();
+    let mut points = Vec::new();
+    for (at, chunk) in chunks.iter().enumerate() {
+        let mut valid = chunk.valid();
+        if at == 0 {
+            valid = text::lstrip(valid);
+        }
+        if (at == chunks.len() - 1) && chunk.invalid().is_empty() {
+            valid = text::rstrip(valid);
+        }
+        points.extend(text::lower(valid).chars().map(u32::from));
+        points.extend(chunk.invalid().iter().map(|&byte| 0xDC00 + u32::from(byte)));
+    }
+    points
 }
 
 /// Returns v1's phrase for bytes that are not UTF-8, from the first byte

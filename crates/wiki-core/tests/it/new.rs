@@ -176,6 +176,7 @@ impl Sandbox {
             &settings,
             draft.scope().as_str(),
             draft.asked(),
+            draft.walked(),
             Some(PINNED),
             context,
         )
@@ -604,6 +605,36 @@ fn the_clock_is_read_before_the_write_and_again_by_the_sweep() -> TestResult {
     let created = field(&text, "created").ok_or_else(|| anyhow::anyhow!("{text}"))?;
     let updated = field(&text, "updated").ok_or_else(|| anyhow::anyhow!("{text}"))?;
     assert!(created < updated, "{created} {updated}");
+    Ok(())
+}
+
+/// Checks that the sweep of a folder below the root counts the words of the
+/// pre-flight's walk of the whole wiki, as v1 does, the folder made with
+/// it: a page made after that walk, here while the sweep runs
+/// `git status`, is left to the next run.
+#[test]
+fn the_sweep_counts_the_words_of_the_preflights_walk() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["add", "-A"])?;
+    sandbox.git(&["commit", "-q", "-m", "wiki"])?;
+    let late = sandbox.path("late.md");
+    let git = sandbox.stand_in(
+        "status",
+        &format!("printf 'one two\\n' > '{}'", late.display()),
+    )?;
+    let Run { result, .. } = sandbox.create_with(
+        "notes/fresh",
+        "The fresh folder.",
+        "Its content.",
+        &git,
+        Some(PINNED),
+    );
+    result?;
+    assert!(late.exists());
+    let cache = sandbox.read(".wiki/cache/word_counts.v2.json")?;
+    assert!(cache.contains("\"notes/fresh/_index.md\""), "{cache}");
+    assert!(!cache.contains("\"late.md\""), "{cache}");
     Ok(())
 }
 

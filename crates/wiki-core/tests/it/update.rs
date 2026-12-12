@@ -1311,9 +1311,8 @@ fn a_write_writes_what_a_check_lists_and_converges() -> TestResult {
 }
 
 /// Checks that a write of one folder refreshes the counts of the whole wiki
-/// from a walk of the tree as it stands after the writes: a file of
-/// another folder is counted too, and a file written by the run is counted
-/// as written.
+/// once its writes are made: a file of another folder is counted too, and
+/// a file written by the run is counted as written.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -1334,17 +1333,13 @@ fn a_scoped_write_counts_the_whole_wiki_after_its_writes() -> TestResult {
     Ok(())
 }
 
-/// Checks that a write of the whole wiki counts the words from the walk it
-/// planned from, and a write of one folder from a walk of the tree as it
-/// stands after its writes, as v1 counts them: a page made while git reads
-/// HEAD's text of a page edited since its stamp, which both runs stamp
-/// again, is counted by the write of one folder alone.
-#[test_case("", false ; "whole wiki")]
-#[test_case("notes", true ; "one folder")]
-fn only_a_write_of_one_folder_counts_a_page_made_after_its_walk(
-    name: &str,
-    counted: bool,
-) -> TestResult {
+/// Checks that a write counts the words from the walk of the whole wiki it
+/// made before its writes, as v1 counts them: a page made while git reads
+/// HEAD's text of a page edited since its stamp, which the run stamps
+/// again, is counted by the next write alone.
+#[test_case("" ; "whole wiki")]
+#[test_case("notes" ; "one folder")]
+fn a_page_made_after_the_walk_is_counted_by_the_next_write(name: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["edited"]), ("other", &["alpha"])])?;
     sandbox.commit()?;
     edit(&sandbox.path("notes/edited.md"), 7_200)?;
@@ -1362,7 +1357,9 @@ fn only_a_write_of_one_folder_counts_a_page_made_after_its_walk(
         lines(&notices)
     );
     assert!(late.exists());
-    assert_eq!(sandbox.cache()?.contains("\"other/late.md\""), counted);
+    assert!(!sandbox.cache()?.contains("\"other/late.md\""));
+    sandbox.write(name).result?;
+    assert!(sandbox.cache()?.contains("\"other/late.md\""));
     Ok(())
 }
 

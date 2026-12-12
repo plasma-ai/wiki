@@ -20,9 +20,12 @@
 //! conflict marker refused, and a file edited since its stamp stamped
 //! again; then the plan's notices are said. A check lists the files that would change. A write writes them
 //! ([`apply::apply`]) and then refreshes the word counts of the whole wiki
-//! ([`refresh`]): from the run's own walk where the scope is the whole
-//! wiki, and else from a walk of the tree as it then stands. The refresh
-//! says where it made the cache folder again.
+//! ([`refresh`]) from a walk of it made before the writes: the run's own
+//! where the scope is the whole wiki, and else the one its refusal of a
+//! name or an index made, or the pre-flight of `new`'s, as v1 hands its
+//! refresh the root's walk. Where that walk failed, the refresh walks the
+//! tree as it then stands. The refresh says where it made the cache folder
+//! again.
 //!
 //! A file would change where the plan's text of it is not the text it read,
 //! or where its bytes hold a carriage return. v1 reads each file again to
@@ -46,6 +49,7 @@
 //! restore of the settings file comes after git's answer, where v1's comes
 //! before it; the file is one git does not hold, and no file of the plan.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::panic;
@@ -239,23 +243,31 @@ enum Mode {
 
 /// What the operation that runs a write has done before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Before {
+enum Before<'w> {
     /// Nothing: the run is `update`'s own, and says the settings warnings
     /// ahead of its other notices.
     Nothing,
     /// The pre-flight of `new`: the settings warnings said, a name that is
     /// not UTF-8 anywhere in the wiki refused (D4), and git asked about a
-    /// missing settings file as this answer says.
-    Preflight(Asked),
+    /// missing settings file as `asked` says. `walked` is its walk of the
+    /// whole wiki, where the scope is a folder below the root and that walk
+    /// did not fail.
+    Preflight {
+        /// What git was heard to say about a missing settings file.
+        asked: Asked,
+        /// The walk of the whole wiki, for the refresh of the counts.
+        walked: Option<&'w Tree>,
+    },
 }
 
 /// A plan of a run's scope, with what a write needs beside it.
-struct Planned {
+struct Planned<'w> {
     /// The plan, the files edited since their stamps stamped again.
     plan: Plan,
-    /// The walk of the whole wiki, as the run walked it before the plan
-    /// judged it, where a writing run's scope is the whole wiki.
-    walked: Option<Tree>,
+    /// The walk of the whole wiki that a writing run made before the plan
+    /// judged its scope, or was handed, for the refresh of the counts: the
+    /// walk of the scope where it is the whole wiki.
+    walked: Option<Cow<'w, Tree>>,
 }
 
 /// Writes each file a plan of the scope `name` of the wiki `listing` lists
@@ -302,7 +314,10 @@ pub fn write(
 /// a missing settings file, as v1's `new` runs `update` once it has written
 /// its index: the settings are checked again, their warnings are not said
 /// again, the name is not refused again, and git is not asked again where
-/// it was asked.
+/// it was asked. `walked` is the pre-flight's walk of the whole wiki, which
+/// the refresh of the counts takes where the scope is a folder below the
+/// root, as v1's `new` hands its walk on; where it is `None`, the refresh
+/// walks the tree as it then stands.
 ///
 /// # Errors
 ///
@@ -313,6 +328,7 @@ pub fn write_warned(
     settings: &Settings,
     name: &str,
     asked: Asked,
+    walked: Option<&Tree>,
     pinned: Option<i64>,
     context: Context<'_>,
 ) -> Run<Vec<RelativePath>, UpdateError> {
@@ -322,7 +338,7 @@ pub fn write_warned(
         settings,
         name,
         pinned,
-        Before::Preflight(asked),
+        Before::Preflight { asked, walked },
         context,
         &mut notices,
     );
@@ -359,9 +375,9 @@ pub fn check(
 
 /// Refreshes the word counts of the whole wiki `listing` lists once a
 /// write's files are written, as v1's `update` does, and returns them:
-/// from `walked`, the run's own walk, where the run's scope is the whole
-/// wiki, and else from a walk of the tree as it then stands, since only a
-/// walk of the whole wiki has listed every file. Each step is
+/// from `walked`, the run's walk of the whole wiki before its writes, where
+/// it made one, and else from a walk of the tree as it then stands, since
+/// only a walk of the whole wiki has listed every file. Each step is
 /// [`counts::load_counts`]'s.
 ///
 /// It says where it made the cache folder again, unless the root is no
@@ -404,7 +420,7 @@ fn written(
     settings: &Settings,
     name: &str,
     pinned: Option<i64>,
-    before: Before,
+    before: Before<'_>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<RelativePath>, UpdateError> {
@@ -429,7 +445,7 @@ fn written(
     let Run {
         result,
         notices: counted,
-    } = refresh(listing, walked.as_ref(), context);
+    } = refresh(listing, walked.as_deref(), context);
     notices.extend(counted);
     result?;
     Ok(written)
@@ -466,16 +482,16 @@ fn checked(
     clippy::too_many_arguments,
     reason = "the inputs of a run, what it does with its plan, what was done before it, and the notices it pushes onto"
 )]
-fn planned(
+fn planned<'w>(
     listing: &mut Listing<'_>,
     settings: &Settings,
     name: &str,
     pinned: Option<i64>,
     mode: Mode,
-    before: Before,
+    before: Before<'w>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Planned, UpdateError> {
+) -> Result<Planned<'w>, UpdateError> {
     // Check every block, then say what the file holds to no effect.
     settings.validate().map_err(UpdateError::Settings)?;
     if before == Before::Nothing {
@@ -497,7 +513,7 @@ fn planned(
     sweep::refuse_legacy_layout(&root)?;
     let asked = match before {
         Before::Nothing => Asked::NotYet,
-        Before::Preflight(asked) => asked,
+        Before::Preflight { asked, .. } => asked,
     };
     let asked = sweep::refuse_lost_settings(git, &root, asked, context)?;
     let policy = settings.timestamp().map_err(UpdateError::Settings)?;
@@ -525,13 +541,19 @@ fn planned(
     });
     let mut tree = walked?;
     // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
-    // own anywhere in the wiki before a write of one folder writes, since the
-    // refresh of the counts walks the whole wiki only after the writes. The
+    // own anywhere in the wiki before a write of one folder writes, by the
+    // walk of the whole wiki the refresh of the counts then takes. The
     // resolution of the scope has drawn the fence on this listing, which
     // listed every folder for it, so the walk reads no folder again and says
-    // nothing. The pre-flight of `new` has made this refusal for its sweep.
-    if (mode == Mode::Write) && !scope.is_root() && (before == Before::Nothing) {
-        context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
+    // nothing. The pre-flight of `new` has made this walk for its sweep.
+    let mut root_walk = None;
+    if (mode == Mode::Write) && !scope.is_root() {
+        root_walk = match before {
+            Before::Nothing => context
+                .time(|| Stage::Walk, || listing.walk_root(context))?
+                .map(Cow::Owned),
+            Before::Preflight { walked, .. } => walked.map(Cow::Borrowed),
+        };
     }
     // Restore the settings file before the plan reads its policy, and walk
     // again a root the restore made, which the first walk found absent.
@@ -547,7 +569,11 @@ fn planned(
             tree = result?;
         }
     }
-    let walked = (mode == Mode::Write && scope.is_root()).then(|| tree.clone());
+    let walked = if (mode == Mode::Write) && scope.is_root() {
+        Some(Cow::Owned(tree.clone()))
+    } else {
+        root_walk
+    };
     let listed = status.as_ref().map(Status::listed).unwrap_or_default();
     // Plan the scope under one stamp.
     let titles_required = settings.titles_required().map_err(UpdateError::Settings)?;
