@@ -67,10 +67,10 @@ __all__ = [
     'test_reused_command_honors_resolve_override',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
-    'test_sigterm_during_a_write_unwinds_and_ends_by_the_signal',
-    'test_guard_sigterm_restores_the_action_it_found',
-    'test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread',
-    'test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again',
+    'test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal',
+    'test_guard_stop_signals_restores_the_action_it_found',
+    'test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread',
+    'test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
@@ -990,9 +990,9 @@ def test_interrupt_reports_and_exits_130() -> None:
     assert result.stderr == 'Interrupted.\n'
 
 
-# the CLI's update, with a SIGTERM landing as its first write is about to
-# take its file's place; a run started with SIGTERM ignored would drop it, so
-# the script sets the default action, as a shell sets for its commands
+# the CLI's update, with a stop signal landing as its first write is about to
+# take its file's place; a run started with the signal ignored would drop it,
+# so the script sets the default action, as a shell sets for its commands
 _TERMINATED = """
 import os
 import signal
@@ -1000,12 +1000,13 @@ import sys
 
 from wiki.cli import cli
 
-signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signum = signal.Signals[sys.argv[2]]
+signal.signal(signum, signal.SIG_DFL)
 real = os.replace
 
 
 def replace(src, dst):
-    os.kill(os.getpid(), signal.SIGTERM)
+    os.kill(os.getpid(), signum)
     real(src, dst)
 
 
@@ -1015,27 +1016,34 @@ cli()
 """
 
 
-def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+def test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal(
     tmp_path: pathlib.Path,
+    signum: signal.Signals,
 ) -> None:
-    """A SIGTERM mid-write removes the temp file and ends the run by the signal.
+    """A stop signal mid-write removes the temp file and ends the run by the signal.
 
-    The run unwinds as an interrupt does, so the write in progress
+    SIGTERM, SIGHUP from a terminal that closes and SIGQUIT from the quit
+    key each unwind the run as an interrupt does, so the write in progress
     discards its temp file and leaves its target as it was, and the
-    command's narration prints, and then the process ends by SIGTERM,
+    command's narration prints, and then the process ends by the signal,
     with no ``Interrupted.`` line, as one with no handler ends.
     """
     Wiki(tmp_path).init()
     page = tmp_path / 'page.md'
     page.write_text('# page\n\nBody.\n', encoding='utf-8')
     result = subprocess.run(
-        [sys.executable, '-c', _TERMINATED, str(tmp_path)],
+        [sys.executable, '-c', _TERMINATED, str(tmp_path), signum.name],
         capture_output=True,
         text=True,
         env=_env(),
         timeout=60,
     )
-    assert result.returncode == -signal.SIGTERM, result.stderr
+    assert result.returncode == -signum, result.stderr
     assert 'Adopted 1 bare page' in result.stderr
     assert 'Traceback' not in result.stderr
     assert 'Interrupted.' not in result.stderr
@@ -1047,32 +1055,38 @@ def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
 
 
 @pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+@pytest.mark.parametrize(
     argnames=('inherited', 'guarded'),
     argvalues=[(signal.SIG_DFL, True), (signal.SIG_IGN, False)],
     ids=['default', 'ignored'],
 )
-def test_guard_sigterm_restores_the_action_it_found(
+def test_guard_stop_signals_restores_the_action_it_found(
     inherited: signal.Handlers,
     guarded: bool,
+    signum: signal.Signals,
 ) -> None:
-    """The guard handles SIGTERM inside its block only, and an ignored one never.
+    """The guard handles a stop signal inside its block only, and an ignored one never.
 
     Over the default action, the block runs under the guard's handler and
-    the default action is back after it; a SIGTERM inherited as ignored
-    stays ignored throughout.
+    the default action is back after it; a signal inherited as ignored,
+    as ``nohup`` starts a command with SIGHUP, stays ignored throughout.
     """
-    previous = signal.signal(signal.SIGTERM, inherited)
+    previous = signal.signal(signum, inherited)
     try:
-        with utils.guard_sigterm():
-            inside = signal.getsignal(signal.SIGTERM)
-        after = signal.getsignal(signal.SIGTERM)
+        with utils.guard_stop_signals():
+            inside = signal.getsignal(signum)
+        after = signal.getsignal(signum)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        signal.signal(signum, previous)
     assert (inside != inherited) is guarded
     assert after == inherited
 
 
-def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
+def test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread() -> None:
     """Off the main thread, the guard runs its block and sets no handler.
 
     Python sets a signal handler only on the main thread, so a host that
@@ -1082,7 +1096,7 @@ def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
 
     def run() -> None:
         try:
-            with utils.guard_sigterm():
+            with utils.guard_stop_signals():
                 outcome.append(signal.getsignal(signal.SIGTERM))
         except Exception as error:
             outcome.append(error)
@@ -1097,10 +1111,16 @@ def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
     assert outcome == [signal.SIG_DFL]
 
 
-def test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again(
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+def test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again(
     monkeypatch: pytest.MonkeyPatch,
+    signum: signal.Signals,
 ) -> None:
-    """A SIGTERM in the block unwinds it, and the guard then raises SIGTERM again.
+    """A stop signal in the block unwinds it, and the guard then raises it again.
 
     The rest of the block never runs, the signal is raised again once the
     block has unwound (here recorded rather than delivered), and the
@@ -1108,23 +1128,23 @@ def test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again(
     """
     raised: list[int] = []
     reached = []
-    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    previous = signal.signal(signum, signal.SIG_DFL)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(signal, 'raise_signal', raised.append)
-            with utils.guard_sigterm():
-                os.kill(os.getpid(), signal.SIGTERM)
+            with utils.guard_stop_signals():
+                os.kill(os.getpid(), signum)
                 reached.append(True)
-        action = signal.getsignal(signal.SIGTERM)
+        action = signal.getsignal(signum)
     finally:
-        signal.signal(signal.SIGTERM, previous)
-    assert raised == [signal.SIGTERM]
+        signal.signal(signum, previous)
+    assert raised == [signum]
     assert reached == []
     assert action == signal.SIG_DFL
 
 
 # a wrapped command that may say a line on stderr and then ends one way,
-# run as the CLI runs one: under the stderr and SIGTERM guards, through typer;
+# run as the CLI runs one: under the stderr and stop-signal guards, through typer;
 # the script sets the signal actions it drives, since a run started as a
 # background job inherits SIGINT ignored
 _ENDING = """
@@ -1135,7 +1155,7 @@ import sys
 
 import typer
 
-from wiki.cli.utils import command, guard_sigterm, guard_stderr
+from wiki.cli.utils import command, guard_stderr, guard_stop_signals
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -1176,7 +1196,7 @@ def body() -> None:
 
 
 guard_stderr()
-with guard_sigterm():
+with guard_stop_signals():
     app([name])
 """
 

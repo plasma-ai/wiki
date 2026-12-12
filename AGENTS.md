@@ -456,13 +456,14 @@ See `pyproject.toml` for formatter/linter config.
   first write to find the pipe closed, and an interrupt exit 1; `_merge` keeps
   its own code, which git reads. `cli()` alone catches errors around `app()`:
   help or the version that stdout refuses exits 1 with nothing on stderr
-- SIGTERM is this repository's second exception to the org's exit-code
-  convention: `cli()` runs `app()` under `guard_sigterm()` (`cli/utils.py`),
-  whose handler raises `_Terminated`, so the run unwinds as on Ctrl-C (a write
-  removes its temp file; `update`, `new` and `lint` print their notes) and then
-  ends the process by the signal, with no `Interrupted.` line, past a closed
-  stderr pipe too; `_run_past_closed_stderr` re-raises `_Terminated` as it does
-  `KeyboardInterrupt`
+- SIGTERM, SIGHUP and SIGQUIT are this repository's second exception to the
+  org's exit-code convention: `cli()` runs `app()` under `guard_stop_signals()`
+  (`cli/utils.py`), whose handler raises `_Terminated` for each signal whose
+  action the process started with is the default, so the run unwinds as on
+  Ctrl-C (a write removes its temp file; `update`, `new` and `lint` print their
+  notes) and then ends the process by the signal, with no `Interrupted.` line,
+  past a closed stderr pipe too; `_run_past_closed_stderr` re-raises
+  `_Terminated` as it does `KeyboardInterrupt`
 
 ### Errors
 

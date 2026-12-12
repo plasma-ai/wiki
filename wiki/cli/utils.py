@@ -44,7 +44,7 @@ from wiki.util.git import GitInputs
 __all__ = [
     'command',
     'guard_stderr',
-    'guard_sigterm',
+    'guard_stop_signals',
     'parse_int',
     'parse_slice',
     'parse_settings',
@@ -92,6 +92,10 @@ _PINNED_CLOCK_NOTICE = (
 # is a breaking change)
 _INDEX_ATTRIBUTES = ('# Wiki index merge driver', '**/_index.md merge=wiki')
 _PAGE_ATTRIBUTES = ('# Wiki page merge driver', '*.md merge=wiki')
+
+# the signals that end a run as SIGTERM does: a terminal that closes (SIGHUP)
+# and Ctrl-\ (SIGQUIT) beside it, each unwound as SIGINT unwinds a run
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 # the one form a number argument takes: an optional sign, then ASCII digits,
 # with the leading zeros grouped apart from the digits that carry the value
@@ -208,32 +212,36 @@ def guard_stderr() -> None:
 
 
 @contextlib.contextmanager
-def guard_sigterm() -> Iterator[None]:
-    """Unwind the run on SIGTERM, as Python unwinds it on SIGINT.
+def guard_stop_signals() -> Iterator[None]:
+    """Unwind the run on SIGTERM, SIGHUP or SIGQUIT, as Python unwinds it on SIGINT.
 
-    Inside the block, SIGTERM raises an exception the command does not
-    catch, so a write in progress removes its temp file on the way out;
-    once the run has unwound, the process ends by the signal, as an
-    unhandled SIGTERM ends it. A second SIGTERM ends the process at once,
-    and so does one after the block. A SIGTERM the process inherited as
-    ignored stays ignored, and off the main thread, where Python sets no
-    signal handler, the block runs unguarded.
+    Inside the block, each of these signals raises an exception the
+    command does not catch, so a write in progress removes its temp file
+    on the way out; once the run has unwound, the process ends by the
+    signal, as an unhandled one ends it. A second such signal of one kind
+    ends the process at once, and so does one after the block. A signal
+    the process inherited as ignored, as ``nohup`` starts a command with
+    SIGHUP, or with a handler stays as it was, and off the main thread,
+    where Python sets no signal handler, the block runs unguarded.
     """
     # Python sets no signal handler off the main thread
-    off_main = threading.current_thread() is not threading.main_thread()
-    # a handler or an ignore the process inherited stays in force
-    inherited = signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
-    if off_main or inherited:
+    if threading.current_thread() is not threading.main_thread():
         yield
         return
-    signal.signal(signal.SIGTERM, _terminate)
+    # a handler or an ignore the process inherited stays in force
+    guarded = [
+        signum for signum in _STOP_SIGNALS if signal.getsignal(signum) == signal.SIG_DFL
+    ]
+    for signum in guarded:
+        signal.signal(signum, _terminate)
     try:
         yield
-    except _Terminated:
+    except _Terminated as e:
         # the handler restored the default action, so this ends the process
-        signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(e.signum)
     finally:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        for signum in guarded:
+            signal.signal(signum, signal.SIG_DFL)
 
 
 def parse_int(value: str) -> int:
@@ -972,9 +980,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     The body's lines to such a stderr are dropped. A public command's
     run then exits 0 however the body ended, as after a closed stdout,
     save an interrupt, whose line meets the closed pipe and exits 1, as
-    typer exits on one, and a SIGTERM, which ends the process by the
-    signal (:func:`guard_sigterm`). A private command keeps the body's
-    outcome, the exit code its caller reads.
+    typer exits on one, and a SIGTERM, SIGHUP or SIGQUIT, which ends the
+    process by the signal (:func:`guard_stop_signals`). A private command
+    keeps the body's outcome, the exit code its caller reads.
     """
     stderr = sys.stderr
     if not isinstance(stderr, _Stderr):
@@ -1004,9 +1012,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
 
 
 def _terminate(signum: int, frame: Optional[FrameType]) -> None:
-    """Unwind the run on the first SIGTERM, and leave the next to end it."""
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    raise _Terminated
+    """Unwind the run on the first stop signal, and leave the next to end it."""
+    signal.signal(signum, signal.SIG_DFL)
+    raise _Terminated(signum)
 
 
 def _point_at_null_device(stream: TextIO) -> None:

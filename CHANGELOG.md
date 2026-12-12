@@ -604,6 +604,13 @@ may include breaking changes, each listed under a Breaking heading.
   search until its time or size changed, which `chmod` changes neither of. A
   page that is not UTF-8 or not a regular file is still read again only once it
   changes.
+- SIGHUP, such as from a terminal that closes or an ssh session that drops, and
+  SIGQUIT (`Ctrl-\`) stop a command as SIGTERM does: it unwinds as after a
+  SIGINT, removes the temporary file of a write in progress, prints the notes it
+  holds and ends by the signal, with no `Interrupted.` line. Before, either
+  signal ended the process at once, and one during a write could leave a
+  temporary `.<name>.XXXXXXXX` file beside the file written. A signal the
+  command started with ignored, as `nohup` starts it with SIGHUP, stays ignored.
 
 ## [1.10.0] - 2026-11-27
 

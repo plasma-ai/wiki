@@ -92,8 +92,11 @@ exits 2, as does invalid option usage — mutually exclusive flags, a bad
 slice/``--depth``/``--desc-limit`` value, or malformed ``--settings`` JSON,
 which prints a usage message; a closed downstream pipe exits 0 silently, and an
 interrupted command (Ctrl-C) prints ``Interrupted.`` to stderr and exits 130. A
-command sent SIGTERM unwinds as after Ctrl-C, removing the temporary file of a
-write in progress, and then ends by the signal, with no ``Interrupted.`` line.
+command sent SIGTERM, one whose terminal closed (SIGHUP) or one told to quit
+(SIGQUIT) unwinds as after Ctrl-C, removing the temporary file of a write in
+progress, and then ends by the signal, with no ``Interrupted.`` line. A signal
+the command started with ignored, as ``nohup`` starts it with SIGHUP, stays
+ignored.
 Exit 1 is left to each command's own nonzero outcome, documented in its
 section: ``search`` and ``match`` follow the grep convention (0 match, 1 no
 match, 2 error), ``update --check`` exits 1 when changes are pending, and
