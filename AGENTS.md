@@ -1283,28 +1283,33 @@ full-text table, so a binary whose C code does not work leaves none.
   still holds) after the refusal of a scope inside a wiki of its own, walk, note
   inside a repository each path the user's own excludes file ignores
   (`sweep::untrackable_rows`, the two probes of 1.10.0), refuse a walk that
-  reaches a wiki of its own; a write then restores a missing settings file
-  (`sweep::ensure_settings`, which makes the two refusals again, while git is
-  asked once per run whether it holds the file, `sweep::Asked`) and walks again
-  where the first walk found no folder; then plan, refuse conflict markers
-  (`conflict::refuse_conflicted`) and restamp each file edited since its stamp
-  (`wiki_core::edited`). A check lists the plan's changes, and nothing is read
-  again after the plan. A write writes them (`wiki_core::apply`) and refreshes
-  the counts cache (`counts::load_counts`): from the run's own walk, cloned
-  before the plan judges it, when the scope is the whole wiki, and from a fresh
-  listing that keeps the fence (`Listing::relisted`) for a scoped run; every
-  file is asked for its stat before any is read, and `cache_restore` follows
-  where `.wiki/cache` was missing and the root is still a plain folder.
-  `edited::status` runs on a scoped thread beside the walk; its answer and its
-  failure are judged after the conflict refusal, and `git cat-file` reads HEAD's
-  texts there. The command condenses the notices as v1's `_condense` does
-  (`app::condense`), worded for a write or for a check; `--full` prints each
-  notice's description, or words each change as pending in a check
-  (`condense::check_line`); and the notices print before the count or the files
-  and before an error, so a run that fails after a write still says what it
-  wrote. After either signal the condensed notices print, as v1 prints what it
-  holds once the run has unwound. Once any signal has arrived, a command whose
-  run returned ends after its notices with no answer or count
+  reaches a wiki of its own, refuse a FIFO among the files `git status` reads
+  (judged before `git status` starts, and reported only once the walk's own
+  refusals have passed); a write of one folder then walks the whole wiki
+  (`Listing::refuse_unwalkable`) and keeps the walk; a write then restores a
+  missing settings file (`sweep::ensure_settings`, which makes the two refusals
+  again, while git is asked once per run whether it holds the file,
+  `sweep::Asked`) and walks again where the first walk found no folder; then
+  plan, refuse conflict markers (`conflict::refuse_conflicted`) and restamp each
+  file edited since its stamp (`wiki_core::edited`). A check lists the plan's
+  changes, and nothing is read again after the plan. A write writes them
+  (`wiki_core::apply`) and refreshes the counts cache (`counts::load_counts`)
+  from the run's own walk of the whole wiki, as v1 hands `_load_counts` its
+  walk: the scope's, cloned before the plan judges it, when the scope is the
+  whole wiki, else the one kept above, or the one `new`'s pre-flight made; only
+  where that walk failed does it take a fresh listing that keeps the fence
+  (`Listing::relisted`); every file is asked for its stat before any is read,
+  and `cache_restore` follows where `.wiki/cache` was missing and the root is
+  still a plain folder. `edited::status` runs on a scoped thread beside the
+  walk; its answer and its failure are judged after the conflict refusal, and
+  `git cat-file` reads HEAD's texts there. The command condenses the notices as
+  v1's `_condense` does (`app::condense`), worded for a write or for a check;
+  `--full` prints each notice's description, or words each change as pending in
+  a check (`condense::check_line`); and the notices print before the count or
+  the files and before an error, so a run that fails after a write still says
+  what it wrote. After either signal the condensed notices print, as v1 prints
+  what it holds once the run has unwound. Once any signal has arrived, a command
+  whose run returned ends after its notices with no answer or count
   (`Interrupt::ends`), since v1 meets a signal between any two steps; each
   command's choice of lines and that end are one function, `said`, which its
   unit tests hold. `lint` makes the same checks of a sweep, so
@@ -1322,10 +1327,11 @@ full-text table, so a binary whose C code does not work leaves none.
   below the root it also draws the fence, where the walk did not, and walks the
   whole wiki on its listing for a name that is not UTF-8 (D4) or an index that
   is no file of its own (`Listing::refuse_unwalkable`), as `update` does before
-  a write of one folder, since the counts refresh walks the whole wiki only
-  after the writes. The `Draft` it returns has private fields and carries the
-  root it was cleared against, so `new::write_index` writes only a draft
-  `prepare` made: it makes the folder without its parents
+  a write of one folder, which the counts refresh would otherwise meet only
+  after the writes; the `Draft` keeps that walk, and `new` adds the folder it
+  makes and hands it to the sweep's refresh. The `Draft` it returns has private
+  fields and carries the root it was cleared against, so `new::write_index`
+  writes only a draft `prepare` made: it makes the folder without its parents
   (`filesystem::make_folder`) and writes the index with `filesystem::write_new`,
   refusing a name any entry holds, a dangling link among them
   (`NewError::IndexExists`). `update::write_warned` then sweeps the scope on the

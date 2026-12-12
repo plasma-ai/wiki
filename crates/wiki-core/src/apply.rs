@@ -19,11 +19,9 @@
 //! at all ([`filesystem::write_atomic`]).
 //!
 //! A file the plan changes nothing of is not read again, where v1 reads
-//! every planned file: a change to one during the run draws no notice and
-//! is kept. Where another process makes the change, that is an outcome
-//! under a concurrent edit (registry entry D8); where the run's own write
-//! of a page makes it, through an index path that reads the page's file,
-//! it is D22.
+//! every planned file: another process's change to one during the run draws
+//! no notice and is kept, an outcome under a concurrent edit (registry
+//! entry D8).
 
 use std::borrow::Cow;
 use std::io;
@@ -171,10 +169,9 @@ fn applied(
 ) -> Result<Vec<RelativePath>, ApplyError> {
     let mut written = Vec::new();
     // Only the files the plan changes are read again: v1 reads every
-    // planned file, and says of one changed since the plan that it skipped
-    // it, where this pass leaves the file unread and says nothing, whether
-    // another process changed it (D8) or this pass's write of a page under
-    // another name did (D22).
+    // planned file, and says of one another process changed since the plan
+    // that it skipped it, where this pass leaves the file unread and says
+    // nothing (D8).
     for (path, kept) in plan.changes() {
         context.check_interrupt()?;
         match write_file(root, path, kept, plan.now(), context)? {

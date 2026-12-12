@@ -421,10 +421,11 @@ impl<'a> Listing<'a> {
 
     /// Refuses a wiki that the walk of the whole tree refuses for what it
     /// holds, for a write whose own walk covers one folder, since the
-    /// refresh of the counts makes that walk only after the writes: a name
-    /// that is not UTF-8 anywhere below the root (D4), and an index that is
-    /// no regular file, a link reaching no file, not a file of its own or a
-    /// link.
+    /// refresh of the counts would make that walk only after the writes: a
+    /// name that is not UTF-8 anywhere below the root (D4), and an index
+    /// that is no regular file, a link reaching no file, not a file of its
+    /// own or a link. Returns the walk, which the refresh then takes, as v1's
+    /// `_walk_root` returns it, or `None` where the walk fails otherwise.
     /// The walk is made on this listing, which reads only the folders it has
     /// not listed yet. Its other failures and its notices are dropped, so
     /// the run meets them where v1 does; a caller draws the fence first,
@@ -440,8 +441,12 @@ impl<'a> Listing<'a> {
     /// [`WalkError::IndexLink`] for the first such name or index in the
     /// walk's order, and
     /// [`WalkError::Interrupted`] where `context` asks the run to stop.
-    pub(crate) fn refuse_unwalkable(&mut self, context: Context<'_>) -> Result<(), WalkError> {
+    pub(crate) fn refuse_unwalkable(
+        &mut self,
+        context: Context<'_>,
+    ) -> Result<Option<Tree>, WalkError> {
         match self.walk(&RelativePath::root(), context).result {
+            Ok(tree) => Ok(Some(tree)),
             Err(
                 error @ (WalkError::NotUtf8 { .. }
                 | WalkError::IndexNotFile { .. }
@@ -450,7 +455,7 @@ impl<'a> Listing<'a> {
                 | WalkError::IndexLink { .. }
                 | WalkError::Interrupted(_)),
             ) => Err(error),
-            Ok(_) | Err(_) => Ok(()),
+            Err(_) => Ok(None),
         }
     }
 
