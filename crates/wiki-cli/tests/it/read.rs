@@ -5,7 +5,8 @@
 //! The rest are tests v1's do not hold: a slice with neither bound, a `~`
 //! under an empty `HOME`, a page under a locale that is not UTF-8, a long
 //! page whose reader stops reading or is
-//! interrupted, a notice of the walk, the refusals that differ from v1 (D6,
+//! interrupted, a notice of the walk, a page larger than memory holds, which
+//! fails each command that reads it, the refusals that differ from v1 (D6,
 //! and D4 on Linux), and a link to a file whose name is not UTF-8 (Linux).
 //! Every test of v1's also runs against the binary in the v1 comparison.
 
@@ -417,6 +418,39 @@ fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     [exit status: 2]
     "#);
     assert_eq!(read_tree(&root)?, before);
+    Ok(())
+}
+
+/// Checks that a page larger than memory holds, a sparse one, fails each
+/// command that reads it with exit 2, as v1 fails it, and never ends the
+/// process on the failed allocation.
+#[test]
+fn a_page_larger_than_memory_fails_each_read_of_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox, &[])?;
+    let file = fs::File::create(root.join("huge.md"))?;
+    // 4 PiB is past every address space; a file system that holds no file
+    // that large, such as ext4, holds 8 TiB, past what a test machine's
+    // memory and swap hold.
+    if file.set_len(1 << 52).is_err() {
+        file.set_len(1 << 43)?;
+    }
+    let path = root.display().to_string();
+    for args in [
+        &["read", "huge"][..],
+        &["match", "x"],
+        &["map"],
+        &["search", "x"],
+    ] {
+        let output = sandbox.run(&[args, &["--path", &path]].concat())?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
+        assert!(
+            output
+                .stderr
+                .ends_with("out of memory: '[ROOT]/work/w/huge.md'\n"),
+            "{args:?}: {output}"
+        );
+    }
     Ok(())
 }
 
