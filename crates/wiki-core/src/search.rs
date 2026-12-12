@@ -22,6 +22,7 @@ use std::fs::OpenOptions;
 use std::io;
 use std::num::NonZeroU64;
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -166,6 +167,10 @@ pub enum SearchError {
         /// Why FTS5 cannot run it.
         message: String,
     },
+    /// A page is larger than memory holds, which v1 fails on as Python's
+    /// `MemoryError`; any other page that cannot be read keeps its row.
+    #[error(transparent)]
+    Read(ReadError),
     /// A field of a page's frontmatter cannot be read.
     #[error("cannot read the frontmatter of {path}")]
     ReadField {
@@ -191,6 +196,13 @@ pub enum SearchError {
     /// SQLite fails on the index.
     #[error("cannot use the search index")]
     Index(#[source] rusqlite::Error),
+    /// A page's modification time, in nanoseconds, is past the 64 bits a
+    /// column of the index holds, as for a time after 2262 or before 1677.
+    #[error("cannot index {path}: its modification time is out of range")]
+    Mtime {
+        /// The page.
+        path: RelativePath,
+    },
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -234,16 +246,18 @@ impl From<rusqlite::Error> for SearchError {
 /// whose rows of links repeat their children's names and descriptions. A
 /// page whose size or modification time differs from what the index holds
 /// is read again, and one that cannot be read keeps the row it had, with a
-/// read-skip notice. An index SQLite finds corrupt or cannot write is
-/// removed and filled again, once.
+/// read-skip notice, unless it is larger than memory holds. An index SQLite
+/// finds corrupt or cannot write is removed and filled again, once.
 ///
 /// # Errors
 ///
 /// Returns [`SearchError::Settings`] for a block that fails its check, the
 /// errors of the scope and of the walk, [`SearchError::EmptyQuery`] for a
 /// query with no term, [`SearchError::InvalidQuery`] for an expression FTS5
-/// cannot run, [`SearchError::ReadField`] for a block whose field cannot be
-/// read, the errors of the cache folder and of the index, and
+/// cannot run, [`SearchError::Read`] for a page larger than memory holds,
+/// [`SearchError::ReadField`] for a block whose field cannot be read,
+/// [`SearchError::Mtime`] for a page whose modification time the index
+/// cannot hold, the errors of the cache folder and of the index, and
 /// [`SearchError::Interrupted`] where `context` asks the run to stop. The
 /// notices before the failure stay in the [`Run`].
 pub fn search(
@@ -539,8 +553,10 @@ fn rank(
 ///
 /// A file of the write-ahead log that cannot be written is left by another
 /// user, and SQLite builds differ in how they fail on one, so the index is
-/// removed first. An index that cannot be opened is removed and made anew,
-/// once.
+/// removed first. The test opens each file for writing without waiting
+/// (`O_NONBLOCK`), as an open of a FIFO waits for a reader, and a failed
+/// open counts only where the file is regular. An index that cannot be
+/// opened is removed and made anew, once.
 fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
     let cache = root.join(CACHE);
     fs::create_dir_all(&cache).map_err(|error| SearchError::Cache {
@@ -558,7 +574,12 @@ fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
     }
     let stale = DATABASE_SUFFIXES[1..].iter().any(|suffix| {
         let companion = cache.join(format!("{DATABASE}{suffix}"));
-        companion.is_file() && OpenOptions::new().write(true).open(&companion).is_err()
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&companion)
+            .is_err()
+            && companion.is_file()
     });
     if stale {
         discard(&cache)?;
@@ -608,7 +629,7 @@ fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
 /// file is recorded with no row, so it is not read again until it changes;
 /// one whose read failed otherwise is not recorded, so the next search
 /// reads it again, since a mode or a limit can change with no change to
-/// its time or size.
+/// its time or size. A page larger than memory holds fails the refresh.
 fn refresh(
     connection: &mut Connection,
     root: &Path,
@@ -630,7 +651,8 @@ fn refresh(
             continue;
         };
         let signature = Signature {
-            mtime_ns: metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
+            mtime_ns: mtime_ns(metadata.mtime(), metadata.mtime_nsec())
+                .ok_or_else(|| SearchError::Mtime { path: path.clone() })?,
             size: i64::try_from(metadata.size()).expect("a file's size should fit an i64"),
         };
         present.insert(unicode::nfc(path.as_str()).into_owned(), (path, signature));
@@ -695,6 +717,11 @@ fn refresh(
                             error,
                         }
                     }),
+                    Err(ReadError::Os { path, error })
+                        if error.kind() == io::ErrorKind::OutOfMemory =>
+                    {
+                        Err(SearchError::Read(ReadError::Os { path, error }))
+                    }
                     Err(ReadError::Decode { .. } | ReadError::NotFile { .. }) => {
                         Ok(Read::Unreadable)
                     }
@@ -778,6 +805,13 @@ fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+/// Returns the modification time `seconds` and `nanoseconds` after them as
+/// nanoseconds since the epoch, v1's `st_mtime_ns`, or `None` where it is
+/// past an `i64`, which the index cannot hold.
+fn mtime_ns(seconds: i64, nanoseconds: i64) -> Option<i64> {
+    i64::try_from(i128::from(seconds) * 1_000_000_000 + i128::from(nanoseconds)).ok()
+}
+
 /// Returns the fields of the page `path` whose text is `text`, as v1's
 /// `_read_fields` reads them: the title is the page's stem, then its name
 /// and its title where each is set and differs from those before it.
@@ -809,4 +843,21 @@ fn fields(path: &RelativePath, text: &str) -> Result<Fields, ReadFieldError> {
         tags,
         body: body.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that a modification time is the signature's nanoseconds up to
+    /// the first and the last an `i64` holds, and none past them.
+    #[test]
+    fn a_modification_time_past_64_bits_has_no_signature() {
+        assert_eq!(mtime_ns(1, 5), Some(1_000_000_005));
+        assert_eq!(mtime_ns(-1, 500_000_000), Some(-500_000_000));
+        assert_eq!(mtime_ns(9_223_372_036, 854_775_807), Some(i64::MAX));
+        assert_eq!(mtime_ns(9_223_372_036, 854_775_808), None);
+        assert_eq!(mtime_ns(-9_223_372_037, 145_224_192), Some(i64::MIN));
+        assert_eq!(mtime_ns(-9_223_372_037, 145_224_191), None);
+    }
 }
