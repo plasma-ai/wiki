@@ -418,7 +418,8 @@ fn init_refuses_before_its_first_write() -> TestResult {
     let denied = "[Errno 13] Permission denied: '[ROOT]/work";
     let cache = format!(r#"{{"core/design.md": {{"words": {}}}}}"#, "9".repeat(5000));
     let deep = format!(r#"{{"x": {}{}}}"#, "[".repeat(600), "]".repeat(600));
-    let rows: [(&str, &str, &[u8], String); 50] = [
+    let digits = format!(r#"{{"x": {}}}"#, "9".repeat(5000));
+    let rows: [(&str, &str, &[u8], String); 51] = [
         (
             "wiki/core/_index.md",
             "fifo",
@@ -576,6 +577,14 @@ fn init_refuses_before_its_first_write() -> TestResult {
             deep.as_bytes(),
             "Malformed JSON in .wiki/obsidian/app.json: nested more than 512 levels deep, past \
             the engine's limit"
+                .to_owned(),
+        ),
+        (
+            "wiki/.wiki/obsidian/app.json",
+            "write",
+            digits.as_bytes(),
+            "Exceeds the limit (4300 digits) for integer string conversion: value has 5000 \
+            digits; use sys.set_int_max_str_digits() to increase the limit"
                 .to_owned(),
         ),
         (

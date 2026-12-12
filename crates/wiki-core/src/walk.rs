@@ -578,12 +578,14 @@ impl<'a> Listing<'a> {
                 });
             }
         }
-        if let Some(index) = aliased.iter().find(|index| index.link) {
-            return Err(WalkError::IndexLink {
-                path: PathBuf::from(OsStr::from_bytes(&index.path)),
-            });
-        }
-        Ok(())
+        aliased
+            .iter()
+            .find(|index| index.link)
+            .map_or(Ok(()), |index| {
+                Err(WalkError::IndexLink {
+                    path: PathBuf::from(OsStr::from_bytes(&index.path)),
+                })
+            })
     }
 
     /// Lists the folder `folder` as [`Listing::find_entries`] does, pushes
