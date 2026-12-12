@@ -633,6 +633,16 @@ may include breaking changes, each listed under a Breaking heading.
   `Cannot read <path> (a symlink).`, before their first write, as git reads none
   through a link. Before, they copied the text of the file the link reaches into
   a regular `.gitattributes` in its place, where the next commit takes it.
+- A JSON file `wiki init` or `wiki config` merges, in `.obsidian/` or
+  `.wiki/obsidian/`, that is nested more than 512 levels deep or that holds a
+  lone surrogate escape, one no other escape pairs, such as `"\ud800"`, is
+  refused with exit 2 before any write, as
+  `Malformed JSON in <path>: nested more than 512 levels deep: ...` or
+  `Malformed JSON in <path>: lone surrogate '\ud800' in a string: ...`. Before,
+  the file was read as deep as the Python running wiki allows, about 990 levels
+  on 3.11 and 3.12 and about 10,000 on 3.13, so whether it merged depended on
+  the Python, and a lone surrogate was merged and written back. A staged file
+  with no vault copy is still copied as it stands.
 
 ## [1.10.0] - 2026-11-27
 

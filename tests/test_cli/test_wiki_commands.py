@@ -392,6 +392,9 @@ _PLANTED = 7
 # arrays that, inside a counts cache's top-level object, nest to the bound the
 # cache is read to, one level short of passing it
 _NESTED_TO_THE_BOUND = '[' * 511 + ']' * 511
+# arrays that, inside a JSON file's top-level object, nest one level past the
+# bound a merged Obsidian file is read to
+_NESTED_PAST_THE_BOUND = '[' * 512 + ']' * 512
 # arrays nested past where the interpreter's stack runs out
 _NESTED_PAST_THE_STACK = '[' * 100_000 + ']' * 100_000
 # an integer of more digits than Python's int reads from a text by default
@@ -1147,6 +1150,22 @@ _DENIED = os.strerror(errno.EACCES)
             id='vault-json-symlink',
         ),
         pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            ('{"x": ' + _NESTED_PAST_THE_BOUND + '}').encode(),
+            'Malformed JSON in .obsidian/app.json: nested more than 512 levels deep:'
+            ' line 1 column 518 (char 517)',
+            id='vault-nested-past-the-bound',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'{"a": "\\ud800"}',
+            "Malformed JSON in .obsidian/app.json: lone surrogate '\\ud800' in a"
+            ' string: line 1 column 16 (char 15)',
+            id='vault-lone-surrogate',
+        ),
+        pytest.param(
             'wiki/.wiki/obsidian/app.json',
             'write',
             b'{bad',
@@ -1183,6 +1202,14 @@ _DENIED = os.strerror(errno.EACCES)
             '../../../victim/settings.json',
             'Cannot install the Obsidian config: .wiki/obsidian/app.json is a symlink.',
             id='staged-json-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/app.json',
+            'write',
+            ('{"x": ' + _NESTED_PAST_THE_BOUND + '}').encode(),
+            'Malformed JSON in .wiki/obsidian/app.json: nested more than 512 levels'
+            ' deep: line 1 column 518 (char 517)',
+            id='staged-nested-past-the-bound',
         ),
         # Obsidian install paths
         pytest.param(

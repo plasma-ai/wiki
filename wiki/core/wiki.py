@@ -2001,9 +2001,10 @@ class Wiki:
                 staged.add(target)
                 continue
             # load source and target for merge; both are user-editable, so
-            # name the file on bad JSON instead of a bare, undiagnosable error
+            # name the file on bad JSON instead of a bare, undiagnosable error,
+            # one nested past the bound or holding a lone surrogate included
             try:
-                source_data = json.loads(text)
+                source_data = wiki.util.json.bounded_loads(text)
             except json.JSONDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
@@ -8522,7 +8523,9 @@ def _read_vault_json(
     # undecodable bytes are corruption too, and escape json's own error
     except UnicodeDecodeError as e:
         raise _malformed_json_error(name, e) from e
+    # a file nested past the bound or holding a lone surrogate is malformed
+    # too (wiki.util.json.bounded_loads), whatever the interpreter's stack
     try:
-        return json.loads(text)
+        return wiki.util.json.bounded_loads(text)
     except json.JSONDecodeError as e:
         raise _malformed_json_error(name, e) from e

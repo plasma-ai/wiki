@@ -98,7 +98,9 @@ The install is safe on a vault you already use:
   (staged items appended when missing) and objects deep-merged with the
   staged side winning, so your own enabled plugins and settings survive.
   Malformed JSON in an existing ``.obsidian/*.json`` file fails the command
-  with an error naming the file.
+  with an error naming the file. A file the install merges that is nested
+  more than 512 levels deep, or that holds a lone surrogate escape such as
+  ``"\ud800"``, is malformed too, whatever Python runs the command.
 - A dot-named entry of ``.wiki/obsidian/``, such as an AppleDouble ``._*``
   file or ``.DS_Store``, is neither read nor copied, at the top level or
   inside a staged plugin.
