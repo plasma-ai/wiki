@@ -569,6 +569,10 @@ may include breaking changes, each listed under a Breaking heading.
   without it: where a folder of that shorter name beside it held a repository,
   they wrote git's merge config and the index mapping there, and else they
   stopped with exit 2, `wiki init` after it had written the wiki.
+- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
+  it stands, with the `Skipping <path>: ...` line, also where git's
+  `status.showUntrackedFiles` setting hides untracked files. Before, they
+  appended the merge driver's lines to it.
 
 ## [1.10.0] - 2026-11-27
 

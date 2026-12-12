@@ -1637,6 +1637,30 @@ def test_merge_driver_names_each_gitattributes_it_skips(
 
 
 @_needs_git
+def test_merge_driver_skips_an_untracked_gitattributes_git_status_hides(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An untracked ``.gitattributes`` is pending work whatever git's status shows.
+
+    With ``status.showUntrackedFiles`` set to ``no``, a plain status lists
+    no untracked file, yet the file is still the user's uncommitted work:
+    it keeps its bytes and draws its skip line.
+    """
+    _git_repo(tmp_path)
+    _git(tmp_path, 'config', 'status.showUntrackedFiles', 'no')
+    (tmp_path / 'wiki').mkdir()
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_bytes(b'*.png binary\n')
+
+    skipped = configure_git_merge_driver(tmp_path / 'wiki')
+    assert skipped == [
+        f'Skipping {attributes}: it has uncommitted changes, so wiki did not add'
+        " '**/_index.md merge=wiki'; commit the file, then run `wiki config`"
+    ]
+    assert attributes.read_bytes() == b'*.png binary\n'
+
+
+@_needs_git
 def test_merge_driver_reads_gitattributes_without_the_index_lock(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,

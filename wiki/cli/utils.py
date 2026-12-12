@@ -1058,8 +1058,16 @@ def _append_attributes(
     if not missing:
         return None
     # read without the optional index lock a plain status takes, which would
-    # fail a concurrent git add or commit in the same repository
-    cmd = ['--no-optional-locks', 'status', '--porcelain', '--', f'./{path.name}']
+    # fail a concurrent git add or commit in the same repository; an untracked
+    # file counts as pending work also where status.showUntrackedFiles hides it
+    cmd = [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=normal',
+        '--',
+        f'./{path.name}',
+    ]
     if wiki.util.git._git(cmd, cwd=path.parent, check=False):
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
         return (
