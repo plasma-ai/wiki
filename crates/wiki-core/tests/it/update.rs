@@ -63,6 +63,10 @@ const NOW_SECONDS: u64 = 1_767_323_045;
 /// The instant a test's check runs at, a day after [`NOW`].
 const LATER: i64 = 1_767_409_445;
 
+/// The pages of the folder whose every page a test edits, enough that a
+/// read per page of each folder above it shows.
+const PAGES_EDITED: usize = 200;
+
 /// The longest a test waits on a run that is asked to stop, far above the
 /// time it needs.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -292,6 +296,35 @@ impl Sandbox {
             &program,
             format!(
                 "#!/bin/sh\nfor arg; do if [ \"$arg\" = {command} ]; then {script}; fi; done\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        let mut path = bin.into_os_string();
+        path.push(":/usr/bin:/bin");
+        Ok(Git::new(support::vars(&self.top.join("home"), path)))
+    }
+
+    /// Writes a stand-in `git` that hands every call to the real git with
+    /// each read of an object from a pack logged, a line each, to `log`, and
+    /// returns the helper of a run that finds it first on its `PATH`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes a stand-in `git`"
+    )]
+    fn traced(&self, log: &Path) -> TestResult<Git> {
+        let real = env::split_paths(&support::path())
+            .map(|folder| folder.join("git"))
+            .find(|program| program.is_file())
+            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
+        let bin = self.top.join("bin");
+        fs::create_dir_all(&bin)?;
+        let program = bin.join("git");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nGIT_TRACE_PACK_ACCESS='{}' exec '{}' \"$@\"\n",
+                log.display(),
                 real.display()
             ),
         )?;
@@ -536,6 +569,37 @@ fn a_listed_file_is_restamped_only_where_it_is_an_edit() -> TestResult {
     Ok(())
 }
 
+/// Checks that the pages of a folder HEAD spells decomposed are each
+/// restamped where git composes the names it is given
+/// (`core.precomposeUnicode`, which `git init` sets on macOS), as where it
+/// does not: HEAD's objects are not looked for below a folder named in
+/// letters outside ASCII, which git would compose and so not find.
+#[test]
+fn the_pages_of_a_decomposed_folder_are_restamped_where_git_composes_names() -> TestResult {
+    let folder = "cafe\u{301}";
+    let sandbox = Sandbox::new(&[(folder, &["p", "q"])])?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["-c", "core.precomposeUnicode=false", "add", "-A"])?;
+    sandbox.git(&["commit", "-q", "-m", "wiki"])?;
+    sandbox.git(&["config", "core.precomposeUnicode", "true"])?;
+    for page in ["p", "q"] {
+        edit(&sandbox.path(&format!("{folder}/{page}.md")), 7_200)?;
+    }
+
+    let Run { result, notices } = sandbox.check();
+    result?;
+    let restamps: Vec<String> = lines(&notices)
+        .into_iter()
+        .filter(|line| line.starts_with("Restamped"))
+        .collect();
+    assert_eq!(
+        restamps,
+        ["p", "q"]
+            .map(|page| format!("Restamped {folder}/{page}.md: edited since its updated: stamp"))
+    );
+    Ok(())
+}
+
 /// A root index whose block the plan reports as malformed, its keys not
 /// column-0 `key: value` lines, which a stamp, an order and a strip would
 /// make one the next run repairs.
@@ -618,10 +682,10 @@ fn a_stopped_run_ends_with_the_interrupt(name: &str, lost: bool) -> TestResult {
 }
 
 /// Checks that a failing `git status`, read of the root's folder below the
-/// top of its repository, or read of HEAD's texts leaves no file restamped,
-/// and that a run whose git cannot be started fails at its walk, as v1
-/// fails, though its first call of git, the read of where git keeps the
-/// files `git status` reads, failed before it, and not at the read of
+/// top of its repository, or read of HEAD's objects or texts leaves no file
+/// restamped, and that a run whose git cannot be started fails at its walk,
+/// as v1 fails, though its first call of git, the read of where git keeps
+/// the files `git status` reads, failed before it, and not at the read of
 /// `status` it holds.
 #[test]
 fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult {
@@ -629,7 +693,7 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     sandbox.commit()?;
     edit(&sandbox.path("notes/edited.md"), 7_200)?;
 
-    for command in ["status", "--show-prefix", "cat-file"] {
+    for command in ["status", "--show-prefix", "ls-tree", "cat-file"] {
         let failing = sandbox.stand_in(command, "exit 128")?;
         let Run { result, notices } = sandbox.check_with(&failing, support::running());
         assert!(result?.is_empty(), "{command}");
@@ -718,6 +782,12 @@ fn a_git_answer_outside_its_format_fails_in_v1s_words(
 )]
 #[test_case("cat-file", r#"rm "$2/notes/edited.md""#, &[] ; "gone")]
 #[test_case("cat-file", r"printf 'oid tree 0\n\n'; exit 0", &[] ; "folder in head")]
+#[test_case(
+    "ls-tree",
+    r#"printf '160000 commit %s\tnotes/edited.md\0' "$(git -C "$2" rev-parse HEAD:./notes/edited.md)"; exit 0"#,
+    &[] ;
+    "submodule in head"
+)]
 fn a_file_is_restamped_as_git_answers_about_it(
     command: &str,
     script: &str,
@@ -734,6 +804,41 @@ fn a_file_is_restamped_as_git_answers_about_it(
         .filter(|line| line.starts_with("Restamped"))
         .collect();
     assert_eq!(found, restamps);
+    Ok(())
+}
+
+/// Checks that HEAD's texts of every page of a folder, each edited since
+/// its stamp, as after `wiki init`, and of a page in a folder beside it are
+/// read with about one read of an object of git's per page, so the read
+/// takes time linear in the folder's size: git reads no folder above a page
+/// again for each page.
+#[test]
+fn the_heads_of_a_folder_of_edits_are_read_once_each() -> TestResult {
+    let names: Vec<String> = (0..PAGES_EDITED).map(|page| format!("p{page}")).collect();
+    let pages: Vec<&str> = names.iter().map(String::as_str).collect();
+    let sandbox = Sandbox::new(&[("notes", &pages), ("other", &["alpha"])])?;
+    sandbox.commit()?;
+    // Only an object read from a pack is logged.
+    sandbox.git(&["repack", "-a", "-d", "-q"])?;
+    for page in &pages {
+        edit(&sandbox.path(&format!("notes/{page}.md")), 7_200)?;
+    }
+    edit(&sandbox.path("other/alpha.md"), 7_200)?;
+    let log = sandbox.top.join("reads");
+    let traced = sandbox.traced(&log)?;
+    let Run { result, notices } = sandbox.check_with(&traced, support::running());
+    result?;
+    let restamps = lines(&notices)
+        .iter()
+        .filter(|line| line.starts_with("Restamped"))
+        .count();
+    assert_eq!(restamps, PAGES_EDITED + 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the log its stand-in `git` wrote"
+    )]
+    let reads = fs::read_to_string(&log)?.lines().count();
+    assert!(reads < 2 * PAGES_EDITED, "{reads} reads");
     Ok(())
 }
 
@@ -762,9 +867,10 @@ fn a_missing_scope_and_a_page_that_is_not_utf8_fail_the_check() -> TestResult {
 }
 
 /// Checks that a run asked to stop while `git status`, or git's read of
-/// HEAD's texts, is still running stops it and ends with the interrupt, long
-/// before git would end.
+/// HEAD's objects or texts, is still running stops it and ends with the
+/// interrupt, long before git would end.
 #[test_case("status" ; "status")]
+#[test_case("ls-tree" ; "head objects")]
 #[test_case("cat-file" ; "head texts")]
 fn a_slow_git_stops_at_the_interrupt(command: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
