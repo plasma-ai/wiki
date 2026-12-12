@@ -825,32 +825,33 @@ full-text table, so a binary whose C code does not work leaves none.
   Every help text is v1's sentence less the period that ends its summary, as
   clap writes a doc comment's summary, given as an attribute, where the template
   writes it as the doc comment: the doc comment of an `Args` type stays the doc
-  of the Rust item. An unknown argument gets clap's own message (D2). A valued
-  option takes no value that opens with a dash from the next argument, so a
-  missing value never swallows the option after it; only an option whose value
-  may mean something with a dash takes one: the slices of `read` and the text of
+  of the Rust item. An unknown argument gets clap's own message. A valued option
+  takes no value that opens with a dash from the next argument, so a missing
+  value never swallows the option after it; only an option whose value may mean
+  something with a dash takes one: the slices of `read` and the text of
   `new --desc` and `--content` take `allow_hyphen_values`, and each number
   option takes `allow_negative_numbers`, so a negative number reaches the
   command's range check (`--desc-limit -1` is valid). An option whose empty
   value the command refuses in v1's words takes it as an `OsString`
   (`--path ""`). A parameter error that v1's command raises is a `CommandError`
-  whose message opens with `Invalid value: `, printed with no usage lines (D2
-  excuses them). stdout carries a command's product alone, through the writer's
-  `data` (and `data_text`, which adds no newline): a page, a map, the lines
-  `search`, `match` and `lint` find, the `Would update:` lines of a check,
-  `--json`, help, the version and a completion script. Every other line goes to
-  stderr, each kind through a method of its own: `status` for narration, which
-  `--quiet` silences (the lines of `install`, `init`, `config` and `new`, the
-  count of `update` and the count line of `update --check`, each in v1's words);
-  `event` for a notice of the engine, after `warning:` where v1 logs its kind as
-  a warning (`wiki_core::notice::Level`) and with no label where it is
-  narration; `warning` and `hint` for those a command words itself, a hint
-  silenced by `--quiet`; and `notice` for the other text v1 prints there, such
-  as a search's `No matches found.`. The condensed notices of `update`, `new`
-  and `lint` are `output::Line`s that carry their kinds' labels, and the line
-  that closes them, saying how to list each, is a hint. Only the labels take a
-  color, as `--color` says, or under `auto` as `anstream` reads the environment
-  and stderr's terminal; clap writes its help and usage errors with no color
+  whose message opens with `Invalid value: `, printed with no usage lines, as
+  the framing lines of a usage error are the parser's own. stdout carries a
+  command's product alone, through the writer's `data` (and `data_text`, which
+  adds no newline): a page, a map, the lines `search`, `match` and `lint` find,
+  the `Would update:` lines of a check, `--json`, help, the version and a
+  completion script. Every other line goes to stderr, each kind through a method
+  of its own: `status` for narration, which `--quiet` silences (the lines of
+  `install`, `init`, `config` and `new`, the count of `update` and the count
+  line of `update --check`, each in v1's words); `event` for a notice of the
+  engine, after `warning:` where v1 logs its kind as a warning
+  (`wiki_core::notice::Level`) and with no label where it is narration;
+  `warning` and `hint` for those a command words itself, a hint silenced by
+  `--quiet`; and `notice` for the other text v1 prints there, such as a search's
+  `No matches found.`. The condensed notices of `update`, `new` and `lint` are
+  `output::Line`s that carry their kinds' labels, and the line that closes them,
+  saying how to list each, is a hint. Only the labels take a color, as `--color`
+  says, or under `auto` as `anstream` reads the environment and stderr's
+  terminal; clap writes its help and usage errors with no color
   (`color = Never`), where the template leaves clap's coloring on, as v1's are
   plain and help is stdout's product. No byte of a line is stripped from either
   stream, since v1 writes with color on, so stderr does not go through
@@ -1280,10 +1281,10 @@ full-text table, so a binary whose C code does not work leaves none.
   byte that is no UTF-8 read as its surrogate, as Python sorts a folder's paths.
   It asks git for the fence the first time an entry needs it, as v1 does, so a
   walk that needs none runs no git and emits no `git_fence_unavailable`. A name
-  the walk would keep that is no UTF-8 is refused (D4), one only a pattern for
-  the name itself would take out among them: the patterns are matched against
-  such a name's folder alone, which is text, so a name below a folder a pattern
-  takes out goes with the folder, and the fence reads a name's bytes; neither is
+  the walk would keep that is no UTF-8 is refused, one only a pattern for the
+  name itself would take out among them: the patterns are matched against such a
+  name's folder alone, which is text, so a name below a folder a pattern takes
+  out goes with the folder, and the fence reads a name's bytes; neither is
   decoded. A folder's index is the listing's `_index.md`, or else what the file
   system finds under that name, as v1's `is_file` asks it, and a folder that can
   be read but not searched walks as empty, as v1 walks it. The reads of a file
@@ -1309,8 +1310,8 @@ full-text table, so a binary whose C code does not work leaves none.
   a count of backtracks it gives up past, doubled each round, since one call of
   the engine cannot be stopped and Python's stops at a signal. The command
   learns from `compile` whether the engine runs the pattern before it prints a
-  hint line: a refusal (D3) prints none, since the one line that refuses the
-  pattern stands for v1's hint lines and its error.
+  hint line: a refusal prints none, since the one line that refuses the pattern
+  stands for v1's hint lines and its error.
 - **`update` runs v1's steps in v1's order, with `git status` beside the walk.**
   `wiki_core::update::write` and `update::check` share one body up to the plan's
   changes: check the settings and say their warnings, resolve the scope, make
@@ -1360,25 +1361,26 @@ full-text table, so a binary whose C code does not work leaves none.
   the sweep's refusals against the parent's scope with a plan it throws away,
   the plan's notices with it and the walk's and the fence's kept. For a parent
   below the root it also draws the fence, where the walk did not, and walks the
-  whole wiki on its listing for a name that is not UTF-8 (D4) or an index that
-  is no file of its own (`Listing::refuse_unwalkable`), as `update` does before
-  a write of one folder, which the counts refresh would otherwise meet only
-  after the writes; the `Draft` keeps that walk, and `new` adds the folder it
-  makes and hands it to the sweep's refresh. The `Draft` it returns has private
-  fields and carries the root it was cleared against, so `new::write_index`
-  writes only a draft `prepare` made: it makes the folder without its parents
+  whole wiki on its listing for a name that is not UTF-8 or an index that is no
+  file of its own (`Listing::refuse_unwalkable`), as `update` does before a
+  write of one folder, which the counts refresh would otherwise meet only after
+  the writes; the `Draft` keeps that walk, and `new` adds the folder it makes
+  and hands it to the sweep's refresh. The `Draft` it returns has private fields
+  and carries the root it was cleared against, so `new::write_index` writes only
+  a draft `prepare` made: it makes the folder without its parents
   (`filesystem::make_folder`) and writes the index with `filesystem::write_new`,
   refusing a name any entry holds, a dangling link among them
   (`NewError::IndexExists`). `update::write_warned` then sweeps the scope on the
   caller's listing, relisted, which keeps the fence: it reads the clock again,
-  says no settings warning, makes no second walk for D4, and asks git nothing
-  about the settings file that the pre-flight asked. A cause that lands after
-  the pre-flight fails the sweep with the index written, as in v1. The command
-  refuses an argument that is not UTF-8 in v1's words after the empty `--path`,
-  so `NAME`, `--desc` and `--content` are taken as bytes; refuses a `--path`
-  inside a wiki (`Inside::Refuse`); and condenses the sweep's notices as a
-  write's, closed by the line that names `wiki update --check --full`, which a
-  count of `write_skip` alone does not draw.
+  says no settings warning, makes no second walk for a name that is not UTF-8,
+  and asks git nothing about the settings file that the pre-flight asked. A
+  cause that lands after the pre-flight fails the sweep with the index written,
+  as in v1. The command refuses an argument that is not UTF-8 in v1's words
+  after the empty `--path`, so `NAME`, `--desc` and `--content` are taken as
+  bytes; refuses a `--path` inside a wiki (`Inside::Refuse`); and condenses the
+  sweep's notices as a write's, closed by the line that names
+  `wiki update --check --full`, which a count of `write_skip` alone does not
+  draw.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it by
@@ -1474,16 +1476,15 @@ full-text table, so a binary whose C code does not work leaves none.
   `.md` that `read` adds is added to the name as typed, never to the resolved
   path, which may lead through a link of the same stem elsewhere. A scope whose
   folder is not UTF-8, which only a link leads to, is refused as the walk
-  refuses such a name (D4). Where v1 catches a `ValueError` (`_is_scope`), the
-  engine treats each of its errors v1 raises as one alike, a broken exclude
-  block among them. `refuse_enclosing_wiki` and `refuse_enclosed_wiki` are v1's
-  two refusals of a scope inside or around another declared wiki, and
-  `path_to_name`, `link_target`, `target_page`, `links_by_stem`, `inside_root`
-  and `relpath` the names and links of a path. The probe's `resolve_path`,
-  `resolve_folder`, `path_to_name` and `target_page` hold them to v1's on every
-  root of the pool and on names drawn from each tree, on each host's own file
-  system; the Rust tests of `tests/it/name.rs` hold what those trees do not
-  show.
+  refuses such a name. Where v1 catches a `ValueError` (`_is_scope`), the engine
+  treats each of its errors v1 raises as one alike, a broken exclude block among
+  them. `refuse_enclosing_wiki` and `refuse_enclosed_wiki` are v1's two refusals
+  of a scope inside or around another declared wiki, and `path_to_name`,
+  `link_target`, `target_page`, `links_by_stem`, `inside_root` and `relpath` the
+  names and links of a path. The probe's `resolve_path`, `resolve_folder`,
+  `path_to_name` and `target_page` hold them to v1's on every root of the pool
+  and on names drawn from each tree, on each host's own file system; the Rust
+  tests of `tests/it/name.rs` hold what those trees do not show.
 - **A link means what its text says.** `wiki_core::link` reads the folders of
   `links.external` as v1 does: a target is joined onto a folder by its text
   (`link::joined`, `os.path.normpath` of `pathlib`'s join), contained by its
@@ -1608,10 +1609,10 @@ full-text table, so a binary whose C code does not work leaves none.
   puts every file and notice in v1's order. A failure travels with its index to
   the pass, so the run reports v1's first: a page's, then the deepest index's,
   and within an index the step where v1 raises. The engine lists a folder once,
-  so a file created after the walk gets no row until the next run (D8). The
-  root's name is read from the block of its index as stage A read it, so a plan
-  composes each distinct block text of a file once, which the test binary
-  `tests/composes` counts.
+  so a file created after the walk gets no row until the next run, an outcome
+  under a concurrent edit. The root's name is read from the block of its index
+  as stage A read it, so a plan composes each distinct block text of a file
+  once, which the test binary `tests/composes` counts.
 - **The clock is read once, through `wiki_core::clock`.** `clock::now` is v1's
   `_now`, the one read of the wall clock: it takes the instant
   `WIKI_FREEZE_TIME` pins, which the command line judges (`src/app/clock.rs`),

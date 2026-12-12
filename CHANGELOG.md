@@ -533,9 +533,9 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - A wiki root whose name starts with `~`, at the top of a repository, is not
   read as a home directory.
 - A merge whose git writes to stderr while stderr is a closed pipe exits with
-  git's own code. 1.x exits 243, which git takes as a failed merge, not a
-  conflict: where git's code is 0 or 1, 2.0 settles the merge or records the
-  conflict, and 1.x stops the merge with
+  git's own code, or with 1 where git's code is above 128. 1.x exits 243, which
+  git takes as a failed merge, not a conflict: where git's code is 0 or 1, 2.0
+  settles the merge or records the conflict, and 1.x stops the merge with
   `error: failed to execute internal merge`.
 - A merge interrupted while git runs prints nothing git wrote to stderr, where
   1.x prints it before `Interrupted.`.
