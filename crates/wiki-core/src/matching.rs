@@ -170,7 +170,8 @@ pub fn compile(
 /// A page's frontmatter is left out of its body, and a file that is no page
 /// has no frontmatter. Where `fields` names frontmatter keys, the lines of
 /// those fields are searched in place of the body, each by its value
-/// ([`wiki_format::field_value`]), and a file with no frontmatter has none to search.
+/// ([`wiki_format::field_value`]), and a file with no frontmatter has none
+/// to search.
 ///
 /// A file that is gone before it is read is passed over. A page that is not
 /// UTF-8 is passed over with a notice, and any other such file in silence.
