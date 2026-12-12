@@ -151,6 +151,12 @@ releases.
   index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- Every command that writes a file writes one whose name is within 10 characters
+  of the longest a folder takes, such as a page of 82 CJK characters on Linux,
+  where a name is at most 255 bytes. The temporary file of a write adds 10
+  characters to the file's name, so where that is too long, its own name is cut
+  short. Before, every `wiki update` failed with `File name too long` and wrote
+  nothing.
 - `wiki search` reads a page again on the next search where a read failed for a
   reason that can pass with no change to the page, such as a mode it may not be
   read under or too many open files, and prints its `Skipping` warning each

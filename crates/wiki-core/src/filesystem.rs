@@ -13,6 +13,8 @@ use std::fs::Permissions;
 use std::io;
 use std::io::Write as _;
 use std::os::fd::IntoRawFd as _;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -395,9 +397,49 @@ fn kept_mode(
 /// as v1 names one, under `mode` less the umask, which is removed when it is
 /// dropped.
 ///
+/// A name the file system finds too long is drawn once more from the prefix
+/// [`shortened`] cuts, so a file whose own name fits its folder can be
+/// written however near the limit that name is.
+fn make(folder: &Path, prefix: &OsStr, mode: u32) -> Result<NamedTempFile, WriteAtomicError> {
+    let made = make_named(folder, prefix, mode);
+    if let Err(WriteAtomicError::Os { error, .. }) = &made
+        && error.kind() == io::ErrorKind::InvalidFilename
+        && let Some(shorter) = shortened(prefix)
+    {
+        return make_named(folder, &shorter, mode);
+    }
+    made
+}
+
+/// Returns `prefix`, a dot, a file's name and a dot, with the last
+/// characters of the name cut, as many as the dots and the random
+/// characters add to it, or `None` where the name holds fewer.
+///
+/// A temporary name drawn from it is then no longer than the file's own,
+/// counted in bytes or in characters, as a file system counts a name's
+/// length. A byte that is no UTF-8 counts as a character.
+fn shortened(prefix: &OsStr) -> Option<OsString> {
+    let bytes = prefix.as_bytes();
+    let name = bytes.get(1..bytes.len().checked_sub(1)?)?;
+    let mut cut = name.len();
+    for _ in 0..RANDOM_CHARACTERS + 2 {
+        cut = cut.checked_sub(1)?;
+        // A continuation byte belongs to the character before it.
+        while cut > 0 && (name[cut] & 0xc0) == 0x80 {
+            cut -= 1;
+        }
+    }
+    let mut shorter = b".".to_vec();
+    shorter.extend_from_slice(&name[..cut]);
+    shorter.push(b'.');
+    Some(OsString::from_vec(shorter))
+}
+
+/// Makes the file [`make`] makes, its name drawn from `prefix` alone.
+///
 /// The file is opened here, so a failure keeps the number of its error and
 /// the name it asked for.
-fn make(folder: &Path, prefix: &OsStr, mode: u32) -> Result<NamedTempFile, WriteAtomicError> {
+fn make_named(folder: &Path, prefix: &OsStr, mode: u32) -> Result<NamedTempFile, WriteAtomicError> {
     let mut asked = None;
     let made = Builder::new()
         .prefix(prefix)
