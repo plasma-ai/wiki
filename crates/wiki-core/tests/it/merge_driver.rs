@@ -88,12 +88,19 @@ fn a_wiki_at_the_top_maps_both_in_one_file() -> TestResult {
 }
 
 /// Checks that an attributes file with uncommitted changes, or one git does
-/// not track, is left as it stands, with a line that names it and the
-/// mapping it lacks, while the driver is still registered.
-#[test_case(true ; "uncommitted changes")]
-#[test_case(false ; "untracked")]
-fn a_file_with_pending_work_is_left_as_it_stands(tracked: bool) -> TestResult {
+/// not track, also where the user's config hides untracked files, is left
+/// as it stands, with a line that names it and the mapping it lacks, while
+/// the driver is still registered.
+#[test_case(true, "normal" ; "uncommitted changes")]
+#[test_case(false, "normal" ; "untracked")]
+#[test_case(false, "no" ; "untracked with untracked files hidden")]
+fn a_file_with_pending_work_is_left_as_it_stands(tracked: bool, untracked: &str) -> TestResult {
     let (_guard, top, git) = repository()?;
+    read(
+        &git,
+        &top,
+        &["config", "status.showUntrackedFiles", untracked],
+    )?;
     let wiki = top.join("wiki");
     fs::create_dir(&wiki)?;
     write(top.join(".gitattributes"), "*.png binary\n")?;
@@ -118,6 +125,42 @@ fn a_file_with_pending_work_is_left_as_it_stands(tracked: bool) -> TestResult {
         read(&git, &top, &["config", "merge.wiki.driver"])?,
         merge_driver::DRIVER
     );
+    Ok(())
+}
+
+/// Checks that a repository whose top folder's name ends in white space is
+/// wired there, and that a repository beside it, named without that white
+/// space, is left as it is.
+#[test_case(" " ; "a space")]
+#[test_case("\n" ; "a line break")]
+fn a_top_whose_name_ends_in_white_space_is_wired(white: &str) -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let git = Git::new(support::vars(&root.join(".home"), support::path()));
+    let top = root.join(format!("repo{white}"));
+    let beside = root.join("repo");
+    for repository in [&top, &beside] {
+        fs::create_dir(repository)?;
+        read(&git, repository, &["init", "-q"])?;
+    }
+    let wiki = top.join("wiki");
+    fs::create_dir(&wiki)?;
+
+    let skipped = merge_driver::configure(&git, &wiki, support::running())?;
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(read_text(top.join(".gitattributes"))?, INDEX_BLOCK);
+    assert_eq!(read_text(wiki.join(".gitattributes"))?, PAGE_BLOCK);
+    assert_eq!(
+        read(&git, &top, &["config", "merge.wiki.driver"])?,
+        merge_driver::DRIVER
+    );
+    assert!(!beside.join(".gitattributes").exists());
+    let unset = git.run(
+        &beside,
+        &["config", "merge.wiki.driver"],
+        None,
+        support::running(),
+    )?;
+    assert_eq!(unset.map(|finished| finished.status.code()), Some(Some(1)));
     Ok(())
 }
 

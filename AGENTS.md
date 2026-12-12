@@ -957,7 +957,10 @@ full-text table, so a binary whose C code does not work leaves none.
   (`git::gitignore_matches`); its answer is data, and the caller reports
   `IgnoreProbe::Unavailable` as `git_fence_unavailable`. Whether a repository
   encloses the root is read from the file system alone (`git::in_repository`),
-  up to the ceiling git honors.
+  up to the ceiling git honors. The merge driver's own merge is the one
+  exception: it runs `git merge-file` and `bash` through `child::run` in the
+  environment git hands the driver, as v1's `subprocess.run` does, so git's
+  `GIT_*` variables reach the merge and a missing program fails it.
 - **A build script is tested as a program.** Cargo runs no test inside a build
   script, and a test target on `build.rs` would put one file into two targets.
   The tests of the build script (`crates/wiki-cli/tests/it/build_script.rs`)

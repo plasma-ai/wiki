@@ -190,10 +190,18 @@ pub fn read_wiring(
             .parent()
             .expect("a wiki's root should lie below the root of the file system");
     }
-    let Some(toplevel) = git.read(start, &["rev-parse", "--show-toplevel"], context)? else {
+    let Some(finished) = git
+        .run(start, &["rev-parse", "--show-toplevel"], None, context)?
+        .filter(|finished| finished.status.success())
+    else {
         return Ok(None);
     };
-    let repo = PathBuf::from(OsStr::from_bytes(&toplevel));
+    // A folder's name may end in white space, so only git's line break goes.
+    let toplevel = finished
+        .stdout
+        .strip_suffix(b"\n")
+        .unwrap_or(&finished.stdout);
+    let repo = PathBuf::from(OsStr::from_bytes(toplevel));
     // git names the wiki's place in the repository, empty at the top, so no
     // comparison of paths misjudges a spelling folded or behind a link.
     let Some(prefix) = git.read(start, &["rev-parse", "--show-prefix"], context)? else {
@@ -377,7 +385,8 @@ fn append(
         return Ok(None);
     }
     // Read without the optional index lock a plain status takes, which would
-    // fail a concurrent git add or commit in the same repository.
+    // fail a concurrent git add or commit in the same repository, and with
+    // untracked files shown whatever the user's config hides.
     let folder = path.parent().unwrap_or(Path::new(""));
     let mut pathspec = b"./".to_vec();
     pathspec.extend_from_slice(path.file_name().unwrap_or_default().as_bytes());
@@ -385,6 +394,7 @@ fn append(
         OsStr::new("--no-optional-locks"),
         OsStr::new("status"),
         OsStr::new("--porcelain"),
+        OsStr::new("--untracked-files=normal"),
         OsStr::new("--"),
         OsStr::from_bytes(&pathspec),
     ];
