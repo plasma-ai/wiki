@@ -26,8 +26,10 @@
 //! took meanwhile. `update` then sweeps the parent's scope, the whole
 //! wiki for a folder in the root, and reads the clock again: the index
 //! gains its rows there, so its `updated` is the sweep's stamp and its
-//! `created` the first. A cause that lands between the pre-flight and the
-//! sweep fails the sweep with the index written, as in v1.
+//! `created` the first. The sweep's refresh of the counts takes the
+//! pre-flight's walk of the whole wiki, with the folder made since, where
+//! the pre-flight walked it. A cause that lands between the pre-flight and
+//! the sweep fails the sweep with the index written, as in v1.
 
 use std::fs;
 use std::path::Path;
@@ -72,8 +74,10 @@ use crate::timing::Stage;
 use crate::update;
 use crate::update::UpdateError;
 use crate::walk;
+use crate::walk::Folder;
 use crate::walk::INDEX;
 use crate::walk::Listing;
+use crate::walk::Tree;
 use crate::walk::WalkError;
 
 /// The text that stands in for an authored desc or content, which `new`
@@ -330,6 +334,10 @@ pub struct Draft {
     /// What the pre-flight heard from git about a missing settings file,
     /// which the sweep does not ask again.
     asked: Asked,
+    /// The pre-flight's walk of the whole wiki, where the scope is a folder
+    /// below the root and the walk did not fail, which the sweep's refresh
+    /// of the counts takes.
+    walked: Option<Tree>,
 }
 
 impl Draft {
@@ -468,10 +476,23 @@ fn created(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<RelativePath, NewError> {
-    let draft = prepared(
+    let mut draft = prepared(
         listing, settings, name, desc, content, pinned, context, notices,
     )?;
-    write_index(&draft, context)?;
+    let made = !draft.root.join(draft.folder.as_str()).exists();
+    context.time(|| Stage::Output, || write_index(&draft, context))?;
+    // The pre-flight's walk of the whole wiki lists each folder that stood,
+    // and the one made here joins it, so the refresh of the counts walks the
+    // wiki no more, as v1's does.
+    let mut walked = draft.walked.take();
+    if let Some(tree) = walked.as_mut().filter(|_| made) {
+        tree.folders.push(Folder {
+            path: draft.folder.clone(),
+            index: true,
+            folders: Vec::new(),
+            files: Vec::new(),
+        });
+    }
     // The sweep lists the tree as it stands now, the new index in it, and
     // reads the clock again; the settings warnings are said already.
     *listing = listing.relisted();
@@ -483,6 +504,7 @@ fn created(
         settings,
         draft.scope.as_str(),
         draft.asked,
+        walked,
         pinned,
         context,
     );
@@ -631,7 +653,7 @@ fn prepared(
     if !conflict::conflict_marker_lines(&text).is_empty() {
         return Err(NewError::AuthoredConflict);
     }
-    let asked = preflight(listing, settings, &scope, now, context, notices)?;
+    let (asked, walked) = preflight(listing, settings, &scope, now, context, notices)?;
     Ok(Draft {
         root,
         folder,
@@ -639,6 +661,7 @@ fn prepared(
         text,
         scope,
         asked,
+        walked,
     })
 }
 
@@ -646,11 +669,13 @@ fn prepared(
 /// written, as v1's `new` does, and pushes each notice onto `notices` as it
 /// is emitted: the legacy layout, a settings file git still holds, a wiki of
 /// its own that the walk of the scope reaches, an attributes file git reads
-/// for the scope that is a FIFO, a name that is not UTF-8 (D4)
-/// or an index that is no file of its own anywhere in the wiki where the
-/// scope is a folder below the root, and a file that holds a conflict
-/// marker, as a plan under the stamp `now` finds it. The plan is thrown away, its notices with it. Returns what git
-/// was heard to say about a missing settings file, for the sweep.
+/// for the scope that is a FIFO, a name that is not UTF-8 (D4) or an index
+/// that is no file of its own anywhere in the wiki where the scope is a
+/// folder below the root, and a file that holds a conflict marker, as a plan
+/// under the stamp `now` finds it. The plan is thrown away, its notices with
+/// it. Returns what git was heard to say about a missing settings file, and
+/// the walk of the whole wiki where the scope is a folder below the root and
+/// the walk did not fail, for the sweep.
 fn preflight(
     listing: &mut Listing<'_>,
     settings: &Settings,
@@ -658,7 +683,7 @@ fn preflight(
     now: String,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Asked, NewError> {
+) -> Result<(Asked, Option<Tree>), NewError> {
     let root = listing.root().to_path_buf();
     sweep::refuse_legacy_layout(&root)?;
     let asked = sweep::refuse_lost_settings(listing.git(), &root, Asked::NotYet, context)?;
@@ -677,6 +702,7 @@ fn preflight(
     // not reach. The fence is drawn first, where the walk of the scope has
     // not drawn it, so its notice is said here: the sweep shares the fence
     // and draws it no more.
+    let mut walked = None;
     if !scope.is_root() {
         let Run {
             result,
@@ -684,7 +710,7 @@ fn preflight(
         } = listing.fence(context);
         notices.extend(fenced);
         result?;
-        context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
+        walked = context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
     }
     let titles_required = settings.titles_required().map_err(NewError::Settings)?;
     let Run {
@@ -707,7 +733,7 @@ fn preflight(
     notices.extend(emitted);
     let plan = result?;
     conflict::refuse_conflicted(plan.conflicted())?;
-    Ok(asked)
+    Ok((asked, walked))
 }
 
 /// Returns the target `folder`, below the wiki's root `root`, with each name

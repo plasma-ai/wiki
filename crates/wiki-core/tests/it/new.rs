@@ -163,7 +163,8 @@ impl Sandbox {
     }
 
     /// Sweeps the scope of `draft`, at [`PINNED`] and under `context`, as
-    /// `new` does once it has written the index.
+    /// `new` does once it has written the index, with no walk handed to the
+    /// refresh of the counts.
     fn sweep(&self, draft: &Draft, context: Context<'_>) -> Run<Vec<RelativePath>, UpdateError> {
         let settings = self.settings();
         let mut listing = Listing::new(
@@ -176,6 +177,7 @@ impl Sandbox {
             &settings,
             draft.scope().as_str(),
             draft.asked(),
+            None,
             Some(PINNED),
             context,
         )
@@ -493,6 +495,33 @@ fn a_git_that_cannot_be_started_fails_new_at_the_fence() -> TestResult {
         sandbox.create_with("notes/new", "D.", "C.", &unstartable, Some(PINNED));
     assert!(matches!(result, Err(NewError::Fence(_))), "{result:?}");
     assert!(!sandbox.path("notes/new").exists());
+    Ok(())
+}
+
+/// Checks that `new` of a folder below another counts the words from its
+/// pre-flight's walk of the whole wiki, with the folder it makes, as v1
+/// counts them: the new index is counted, and a page made while the sweep
+/// reads git's status is not.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the cache the run wrote"
+)]
+fn new_counts_the_wiki_its_pre_flight_walked() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    let late = sandbox.path("late.md");
+    let git = sandbox.stand_in(
+        "status",
+        &format!("printf 'one two\\n' > '{}'", late.display()),
+    )?;
+    let Run { result, .. } = sandbox.create_with("notes/x", "D.", "C.", &git, Some(PINNED));
+    assert_eq!(result?.as_str(), "notes/x/_index.md");
+    assert!(late.exists());
+    let cache = fs::read_to_string(sandbox.path(".wiki/cache/word_counts.v2.json"))?;
+    assert!(cache.contains("\"notes/x/_index.md\""), "{cache}");
+    assert!(cache.contains("\"notes/alpha.md\""), "{cache}");
+    assert!(!cache.contains("\"late.md\""), "{cache}");
     Ok(())
 }
 

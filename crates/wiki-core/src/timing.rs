@@ -20,7 +20,8 @@ pub enum Stage {
     Read,
     /// The rules a run applies to what it read.
     Rules,
-    /// The command line's writes of what the run found.
+    /// The writes of a run: the files of its plan, and its caches, such as
+    /// the word counts.
     Output,
 }
 
