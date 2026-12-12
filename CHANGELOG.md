@@ -260,6 +260,13 @@ releases.
   made yet: it makes that folder and installs into it, and installs once where
   the link leads to the other agent's folder. Before, it stopped with exit 2 and
   `File exists (os error 17)`. 1.x does the same.
+- `wiki install` installs into the home the user database names where `HOME` is
+  not set, and under `/` where `HOME` is empty. A `HOME` of `~` is refused with
+  `Could not determine home directory.` and exit 2. Before, `HOME` unset or
+  empty stopped it with exit 2 and
+  `` cannot find the home directory, because `HOME` is not set ``, and a `HOME`
+  of `~` had it write the skills under a folder named `~` in the working folder.
+  1.x does the same.
 
 ## [2.0.0rc1] - 2026-12-10
 
@@ -526,11 +533,10 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - A wiki root whose name starts with `~`, at the top of a repository, is not
   read as a home directory.
 - A merge whose git writes to stderr while stderr is a closed pipe exits with
-  git's own code. 1.x exits 243, which git takes as a failed merge, not a
-  conflict: where git's code is 0 or 1, 2.0 settles the merge or records the
-  conflict, and 1.x stops the merge with
-  `error: failed to execute internal merge`. A binary page git refuses fails the
-  merge in both, with 255 in 2.0.
+  git's own code, or with 1 where git's code is above 128. 1.x exits 243, which
+  git takes as a failed merge, not a conflict: where git's code is 0 or 1, 2.0
+  settles the merge or records the conflict, and 1.x stops the merge with
+  `error: failed to execute internal merge`.
 - A merge interrupted while git runs prints nothing git wrote to stderr, where
   1.x prints it before `Interrupted.`.
 - When `bash` or `git` cannot be started, the error line starts `error:` where
@@ -542,10 +548,6 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Setup: init, config and install
 
-- A staged plugin folder that cannot be copied whole stops the copy at the first
-  failure, where 1.x copies every file it can and then lists each failure. Both
-  exit 2. A copy keeps a file's mode and times but not its BSD file flags or
-  extended attributes.
 - `wiki init` and `wiki config` refuse a symlink where the Obsidian install
   writes in a folder or reads a file, with exit 2 and
   `Cannot install the Obsidian config: <path> is a symlink.`, before their first
