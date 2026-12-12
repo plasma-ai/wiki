@@ -508,12 +508,13 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - A vault plugin folder that is a link to its own staged folder is copied onto
   itself, which changes nothing, and setup finishes with exit 0. 1.x exits 2
   before the bundled plugin, the JSON merge and the merge driver.
-- A JSON file that `wiki init` or `wiki config` reads in `.wiki/obsidian/` or
-  `.obsidian/` and that holds a lone surrogate escape, one no other escape
-  pairs, such as `"\ud800"`, is refused with exit 2 before any write, with an
-  error that ends
+- A JSON file that `wiki init` or `wiki config` parses to merge in
+  `.wiki/obsidian/` or `.obsidian/` and that holds a lone surrogate escape, one
+  no other escape pairs, such as `"\ud800"`, is refused with exit 2 before any
+  write, with an error that ends
   `lone surrogate '\ud800' in a string, which the engine does not hold`. 1.x
-  reads the file, merges it and writes the escape back.
+  reads the file, merges it and writes the escape back. A staged file with no
+  vault copy is copied as it stands by both versions.
 - `wiki install` writes the installing version's own skill.
   `wiki install --link` links to the git checkout the binary was built from. In
   a binary installed from a wheel, or built from the source distribution, as an
