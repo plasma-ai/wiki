@@ -566,7 +566,8 @@ commands match 1.11 apart from them and the output changes under Breaking.
   `.wiki/obsidian/`, that is nested more than 512 levels deep is refused with
   exit 2 and
   `Malformed JSON in <path>: nested more than 512 levels deep, past the engine's limit`.
-  1.x reads it as deep as Python's recursion limit allows, about 990 levels.
+  1.x reads it as deep as the Python it runs under allows: about 990 levels on
+  3.11 and 3.12, about 10,000 on 3.13, and more on 3.14.
 - A JSON file that `wiki init` or `wiki config` parses to merge in
   `.wiki/obsidian/` or `.obsidian/` and that holds a lone surrogate escape, one
   no other escape pairs, such as `"\ud800"`, is refused with exit 2 before any

@@ -847,7 +847,7 @@ fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), Co
 /// Refuses a path of the wrong kind where the download of the plugin `name`
 /// into its vault folder `target` writes, where `name` is a pinned plugin:
 /// a folder in the vault, or one in `staged`, the plugin's staged folder,
-/// that the copy makes in the vault, following a link as the copy does.
+/// that the copy makes in the vault.
 fn refuse_download_kinds(
     root: &Path,
     name: &OsStr,

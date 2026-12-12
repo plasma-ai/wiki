@@ -418,7 +418,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
     let denied = "[Errno 13] Permission denied: '[ROOT]/work";
     let deep = format!(r#"{{"x": {}{}}}"#, "[".repeat(600), "]".repeat(600));
     let digits = format!(r#"{{"x": {}}}"#, "9".repeat(5000));
-    let rows: [(&str, &str, &[u8], String); 50] = [
+    let rows: [(&str, &str, &[u8], String); 51] = [
         (
             "wiki/core/_index.md",
             "fifo",
@@ -701,6 +701,12 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "Cannot install the Obsidian config: .wiki/obsidian is a symlink.".to_owned(),
         ),
         (
+            "wiki/.wiki/obsidian/plugins",
+            "link",
+            b"../../../victim",
+            "Cannot install the Obsidian config: .wiki/obsidian/plugins is a symlink.".to_owned(),
+        ),
+        (
             "wiki/.wiki",
             "link",
             b"../victim",
@@ -898,6 +904,11 @@ fn config_refuses_before_its_first_write() -> TestResult {
             ".wiki/obsidian/community-plugins.json",
             "link",
             format!("{install} .wiki/obsidian/community-plugins.json is a symlink."),
+        ),
+        (
+            ".wiki/obsidian/plugins",
+            "link",
+            format!("{install} .wiki/obsidian/plugins is a symlink."),
         ),
         (
             ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin",
