@@ -3,12 +3,26 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 
 import pytest
 
 from wiki.util.glob import translate
 
-__all__ = ['test_translate_matching']
+__all__ = [
+    'test_translate_matching',
+    'test_translate_matches_a_run_of_stars_in_linear_time',
+]
+
+# a probe that matches a segment of many stars against a long name it misses
+_STARS = """
+import re
+
+from wiki.util.glob import translate
+
+assert re.match(translate('*a' * 10 + '*b'), 'a' * 60) is None
+"""
 
 
 @pytest.mark.parametrize(
@@ -57,6 +71,15 @@ __all__ = ['test_translate_matching']
         ('[^a]', 'b', False),
         # matching is case-sensitive
         ('Vendor', 'vendor', False),
+        # a run of stars matches wherever its chunks fit, in order
+        ('*a*b*c', 'xaybzc', True),
+        ('*a*b*c', 'xcybza', False),
+        ('*ab*ab', 'abab', True),
+        ('*ab*ab', 'aab', False),
+        ('a*?b*[cd]e', 'axbbde', True),
+        ('a*?b*[cd]e', 'abde', False),
+        ('*a*', 'x/a', True),
+        ('*a*', 'xa/y', False),
     ],
     ids=[
         'floating-root',
@@ -93,6 +116,14 @@ __all__ = ['test_translate_matching']
         'caret-class-holds-its-member',
         'caret-class-misses-another',
         'case-sensitive',
+        'stars-in-order',
+        'stars-out-of-order',
+        'stars-overlapping-chunks',
+        'stars-too-short',
+        'stars-around-classes',
+        'stars-around-classes-too-short',
+        'stars-in-the-last-segment',
+        'stars-never-cross-slash',
     ],
 )
 def test_translate_matching(pattern: str, candidate: str, matches: bool) -> None:
@@ -104,3 +135,23 @@ def test_translate_matching(pattern: str, candidate: str, matches: bool) -> None
     doctests pin those).
     """
     assert bool(re.match(translate(pattern), candidate)) is matches
+
+
+def test_translate_matches_a_run_of_stars_in_linear_time() -> None:
+    """A segment of many stars misses a long name at once.
+
+    Each star but the last matches up to its chunk's first place, in a
+    group no later failure re-enters, so ``*a`` ten times and then ``*b``
+    fails against sixty ``a`` at once, rather than backtracking through
+    every way to split the name, as it would for an exclude pattern on
+    every page the walk judges. The probe runs in a child process, so a
+    regression fails the test at its timeout rather than stalling the
+    suite.
+    """
+    result = subprocess.run(
+        [sys.executable, '-c', _STARS],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr

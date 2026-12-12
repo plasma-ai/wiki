@@ -137,16 +137,22 @@ def _translate_segment(segment: str, /) -> str:
     collapses to ``*``, and everything else is escaped literally.
     Adapted from the stdlib `fnmatch
     <https://github.com/python/cpython/blob/main/Lib/fnmatch.py>`_
-    translator.
+    translator, which also matches each star but the last in an atomic
+    group, so a run of stars matches in time linear in the name.
     """
     # collapse an embedded '**' run to '*' ('**' only spans whole segments)
     segment = re.sub(r'\*{2,}', '*', segment)
+    # the source of the text before the first star, then of the text after
+    # each star
+    pieces = ['']
     result = ''
     index = 0
     while index < len(segment):
         char = segment[index]
         if char == '*':
-            result += '[^/]*'
+            pieces[-1] = result
+            pieces.append('')
+            result = ''
             index += 1
         elif char == '?':
             result += '[^/]'
@@ -227,4 +233,14 @@ def _translate_segment(segment: str, /) -> str:
         else:
             result += re.escape(char)
             index += 1
-    return result
+    pieces[-1] = result
+    # every character matcher takes one character, so a star between two
+    # pieces matches up to the piece's first place, in an atomic group no
+    # later failure re-enters: leaving the rest of the name widest, the first
+    # place matches wherever any does, and a run of stars never backtracks
+    # through every way to split the name; the last star takes the rest
+    if len(pieces) == 1:
+        return pieces[0]
+    head, *middle, tail = pieces
+    stars = ''.join(f'(?>[^/]*?{piece})' for piece in middle)
+    return f'{head}{stars}[^/]*{tail}'

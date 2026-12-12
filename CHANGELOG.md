@@ -643,6 +643,11 @@ may include breaking changes, each listed under a Breaking heading.
   on 3.11 and 3.12 and about 10,000 on 3.13, so whether it merged depended on
   the Python, and a lone surrogate was merged and written back. A staged file
   with no vault copy is still copied as it stands.
+- An `exclude.patterns` glob that holds many stars in one segment, such as
+  `*a*a*a*a*a*a*a*a*b`, judges a name in time linear in its length. Before, a
+  run of stars backtracked through every way to split a name it did not match,
+  so every command that walks the wiki could run for minutes, or without end, on
+  one page with a long name.
 
 ## [1.10.0] - 2026-11-27
 
