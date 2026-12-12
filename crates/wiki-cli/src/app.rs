@@ -51,14 +51,15 @@ const PINNED_CLOCK_NOTICE: &str =
 ///
 /// What the parser answers itself, help, the version or a usage error, it
 /// prints as v1's parser does, and it reads no clock. A command applies the
-/// global options to the output, watches for SIGINT and SIGTERM from its
-/// start, since v1 reports an interrupt of any command, and builds the
-/// engine's thread pool, of the size `WIKI_THREADS` names. A public one then
-/// judges `WIKI_FREEZE_TIME` before it does anything else: a set value opens
-/// stderr with [`PINNED_CLOCK_NOTICE`], as a warning, and an invalid one is
-/// the command's error. A private command's exit code is its caller's
-/// protocol, so it never reads the variable, and the merge driver, which
-/// runs no parallel stage, never reads `WIKI_THREADS` either. Where
+/// global options to the output, watches for SIGINT, SIGTERM, SIGHUP and
+/// SIGQUIT from its start, since v1 reports an interrupt of any command, and
+/// builds the engine's thread pool, of the size `WIKI_THREADS` names. A
+/// public one then judges `WIKI_FREEZE_TIME` before it does anything else: a
+/// set value opens stderr with [`PINNED_CLOCK_NOTICE`], as a warning, and an
+/// invalid one is the command's error. A warning that the limit of open
+/// files cuts the pool follows. A private command's exit code is its
+/// caller's protocol, so it never reads the variable, and the merge driver,
+/// which runs no parallel stage, never reads `WIKI_THREADS` either. Where
 /// `timings` is given, the engine records the wall time of each stage in
 /// it.
 pub(crate) fn run(
@@ -73,11 +74,16 @@ pub(crate) fn run(
     };
     output.configure(cli.global.color, cli.global.quiet);
     interrupt.watch().map_err(CommandError::WatchSignals)?;
-    if !matches!(cli.command, Command::Merge(_)) {
-        threads::build_pool(config)?;
-    }
+    let cut = if matches!(cli.command, Command::Merge(_)) {
+        None
+    } else {
+        threads::build_pool(config)?
+    };
     if cli.command.is_public() && clock::pinned_now(config)?.is_some() {
         output.warning(PINNED_CLOCK_NOTICE)?;
+    }
+    if let Some(cut) = cut {
+        output.warning(&cut.to_string())?;
     }
     let context = match timings {
         Some(timings) => interrupt.context().with_timings(timings),

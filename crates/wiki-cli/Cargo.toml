@@ -20,6 +20,7 @@ clap = { workspace = true, features = ["derive", "string"] }
 clap_complete.workspace = true
 libc.workspace = true
 rayon.workspace = true
+rustix.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
 thiserror.workspace = true

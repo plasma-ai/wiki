@@ -1,7 +1,12 @@
-//! The size of the engine's thread pool: `WIKI_THREADS`, or the default.
+//! The size of the engine's thread pool: `WIKI_THREADS`, or the default,
+//! within the limit of open files.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::num::NonZeroUsize;
+
+use rustix::process;
+use rustix::process::Resource;
 
 use crate::config::Config;
 
@@ -21,23 +26,80 @@ const DEFAULT_THREADS: NonZeroUsize =
 /// started or cut.
 const MAX_THREADS: usize = 256;
 
+/// The files a run holds open besides those of the pool's threads, with
+/// room to spare: the standard streams, the search index's database with
+/// its journal, and the pipes of a git child.
+const RESERVED_FILES: u64 = 32;
+
+/// The open files the pool leaves room for a thread: each reads one file
+/// at a time, and the second is room to spare.
+const FILES_PER_THREAD: u64 = 2;
+
+/// A count of threads `WIKI_THREADS` names that the limit of open files
+/// cuts, which displays as the warning that says so.
+#[derive(Debug)]
+pub(crate) struct Cut {
+    /// The count `WIKI_THREADS` names.
+    asked: NonZeroUsize,
+    /// The count the pool runs.
+    threads: NonZeroUsize,
+    /// The soft limit of open files.
+    limit: u64,
+}
+
+impl fmt::Display for Cut {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            asked,
+            threads,
+            limit,
+        } = self;
+        write!(
+            formatter,
+            "WIKI_THREADS names {asked} threads, but the limit of {limit} open files \
+            leaves room for {threads}; running {threads}"
+        )
+    }
+}
+
 /// Builds the pool every parallel stage of the engine runs on, of the size
-/// `config`'s `WIKI_THREADS` names, or of [`DEFAULT_THREADS`].
+/// `config`'s `WIKI_THREADS` names, or of [`DEFAULT_THREADS`], and returns
+/// the [`Cut`] of a count `WIKI_THREADS` names past [`allowed`].
 ///
 /// It is called once, as a command starts: the pool is the process's, and
-/// the engine runs on it without naming it.
+/// the engine runs on it without naming it. Each thread holds files open
+/// as it reads, so a pool past the limit of open files would fail reads a
+/// run with fewer threads makes; the default is cut without a word.
 ///
 /// # Errors
 ///
 /// Returns [`ThreadsError::Invalid`] for a value that is no positive
 /// integer up to [`MAX_THREADS`], and [`ThreadsError::Pool`] where the
 /// threads cannot be started.
-pub(crate) fn build_pool(config: &Config) -> Result<(), ThreadsError> {
-    let threads = threads(config.threads.as_deref())?;
+pub(crate) fn build_pool(config: &Config) -> Result<Option<Cut>, ThreadsError> {
+    let asked = threads(config.threads.as_deref())?;
+    let limit = process::getrlimit(Resource::Nofile).current;
+    let threads = limit.map_or(asked, |limit| asked.min(allowed(limit)));
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.get())
         .build_global()
-        .map_err(|source| ThreadsError::Pool { threads, source })
+        .map_err(|source| ThreadsError::Pool { threads, source })?;
+    Ok(limit
+        .filter(|_| config.threads.is_some() && threads < asked)
+        .map(|limit| Cut {
+            asked,
+            threads,
+            limit,
+        }))
+}
+
+/// Returns the most threads whose open files fit the soft limit `limit`
+/// beside the [`RESERVED_FILES`] of the rest of the run: one where none
+/// does, since a run needs a thread.
+fn allowed(limit: u64) -> NonZeroUsize {
+    let threads = usize::try_from(limit.saturating_sub(RESERVED_FILES) / FILES_PER_THREAD)
+        .unwrap_or(usize::MAX);
+    NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// Returns the count of threads `value`, the value of `WIKI_THREADS`, names:

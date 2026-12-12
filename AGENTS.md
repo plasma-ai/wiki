@@ -485,6 +485,7 @@ other line of one is drift:
 
 - `crates/wiki-cli/Cargo.toml`: `license.workspace = true` (The manifests carry
   the license, below); and the `[dependencies]`, which take `libc`, `rayon`,
+  `rustix`, which reads the limit of open files the thread pool keeps within,
   `serde_json`, `signal-hook`, `wiki-format`, `wiki-pytext` and `wiki-yaml`, in
   name order, so `thiserror` moves (above).
 - `crates/wiki-cli/src/lib.rs`, which runs wiki's own command line (below): its
