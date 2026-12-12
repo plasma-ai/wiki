@@ -190,8 +190,10 @@ jobs:
           import pathlib, tomllib, zipfile
 
           files = tomllib.load(open('pyproject.toml', 'rb'))['project']['license-files']
-          if 'THIRD-PARTY-NOTICES.txt' not in files:
-              raise SystemExit('::error::license-files lacks THIRD-PARTY-NOTICES.txt')
+          # the musl wheels' binary links musl libc statically, under musl's license
+          for name in ('THIRD-PARTY-NOTICES.txt', 'licenses/musl/COPYRIGHT'):
+              if name not in files:
+                  raise SystemExit(f'::error::license-files lacks {name}')
           wheel = next(pathlib.Path('dist').glob('*.whl'))
           # a wheel keeps each license file's path under its dist-info licenses folder
           names = {name.split('.dist-info/licenses/', 1)[-1] for name in zipfile.ZipFile(wheel).namelist()}

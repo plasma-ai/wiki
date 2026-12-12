@@ -335,6 +335,11 @@ license texts are in
 [THIRD-PARTY-NOTICES.txt](https://github.com/plasma-ai/wiki/blob/main/THIRD-PARTY-NOTICES.txt),
 which ships with the package.
 
+On Linux with musl, the binary also links [musl](https://musl.libc.org) libc
+statically. It is licensed MIT; its copyright notice is in
+[licenses/musl/COPYRIGHT](https://github.com/plasma-ai/wiki/blob/main/licenses/musl/COPYRIGHT),
+which ships with the package.
+
 ## License
 
 Licensed under the Apache License 2.0 — see

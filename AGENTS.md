@@ -1087,6 +1087,21 @@ full-text table, so a binary whose C code does not work leaves none.
   for `include_dir`. A crate that brings a license outside `accepted` fails the
   generation, as it fails `cargo deny`'s check, and is added to both lists
   together.
+- **The musl wheels carry musl's notice.** The `*-unknown-linux-musl` targets
+  link the musl libc the Rust toolchain ships, statically, so the binary of a
+  musllinux wheel holds musl's code, under its MIT license.
+  `licenses/musl/COPYRIGHT` is musl's `COPYRIGHT` file, byte for byte, from the
+  release the pinned toolchain ships: 1.2.5 for Rust 1.100.0, the version
+  `strings` finds in `lib/rustlib/<target>/lib/self-contained/libc.a` under
+  `rustc --print sysroot`. A toolchain change that moves musl to another release
+  takes that release's file in the same commit. The file is in `license-files`,
+  so every wheel and the sdist carry it, and the license-file check of the
+  `wheels` job fails a wheel without it. The top-level `exclude` of
+  `.pre-commit-config.yaml` keeps the hooks off it, and `.gitattributes` marks
+  it vendored. Nothing else the musl targets link adds a notice: LLVM's
+  exception waives attribution for the libunwind and `crtbegin` objects the
+  toolchain links in, musl's `COPYRIGHT` waives it for musl's startup files, and
+  the SQLite that `libsqlite3-sys` builds is in the public domain.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
