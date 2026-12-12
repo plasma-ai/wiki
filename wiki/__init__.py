@@ -10,4 +10,4 @@ from . import cli, constants, core, exceptions, typing, util
 from .constants import *
 from .core import *
 
-__version__ = '1.10.0'
+__version__ = '1.11.0'
