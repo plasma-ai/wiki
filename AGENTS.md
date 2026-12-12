@@ -1070,11 +1070,12 @@ full-text table, so a binary whose C code does not work leaves none.
   `THIRD-PARTY-NOTICES.txt` holds the license text of every crate the binary
   links, for each target a wheel or the sdist builds, as `cargo-about` writes it
   from `about.toml` and the template `about.hbs`, offline, so no lookup on the
-  network changes it. The file is in `license-files`, so every wheel and the
-  sdist carry it, and the `license` expression,
-  `Apache-2.0 AND MIT AND Unicode-3.0`, names the licenses it holds, a dual
-  license taken as Apache-2.0 first and MIT second, the order of `accepted`. A
-  change to `Cargo.lock` writes the file again in the same commit
+  network changes it. It takes a dual license as Apache-2.0 first and MIT
+  second, the order of `accepted`. The file is in `license-files`, so every
+  wheel and the sdist carry it. The `license` expression is `Apache-2.0`, the
+  license of wiki's own code; the license texts of the code the binary links
+  ship as files of `license-files`, which the expression does not name. A change
+  to `Cargo.lock` writes the file again in the same commit
   (`cargo fetch --locked`, then the `cargo about generate` line of Build &
   Development); the `build` job writes it again and fails where it differs, and
   fails a wheel or an sdist that lacks a file of `license-files`, so a tag
@@ -1084,8 +1085,8 @@ full-text table, so a binary whose C code does not work leaves none.
   the SPDX template, whose copyright line is a placeholder, so `about.hbs`
   prints the copyright line of the crate's repository under its name, as it does
   for `include_dir`. A crate that brings a license outside `accepted` fails the
-  generation, as it fails `cargo deny`'s check, and is added to both lists and
-  to the expression together.
+  generation, as it fails `cargo deny`'s check, and is added to both lists
+  together.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
