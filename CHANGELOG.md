@@ -564,6 +564,11 @@ may include breaking changes, each listed under a Breaking heading.
   exit 2 and Python's
   `Exceeds the limit (4300 digits) for integer string conversion` message, which
   told the user to call `sys.set_int_max_str_digits()`.
+- `wiki init` and `wiki config` wire the merge driver in a repository whose top
+  folder's name ends in white space, such as a space. Before, they read the name
+  without it: where a folder of that shorter name beside it held a repository,
+  they wrote git's merge config and the index mapping there, and else they
+  stopped with exit 2, `wiki init` after it had written the wiki.
 
 ## [1.10.0] - 2026-11-27
 

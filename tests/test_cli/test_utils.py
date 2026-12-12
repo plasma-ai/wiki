@@ -1345,6 +1345,36 @@ def test_merge_driver_wiring_ignores_ambient_git_dir(
 
 
 @_needs_git
+@pytest.mark.parametrize('white', [' ', '\n'], ids=['space', 'line-break'])
+def test_merge_driver_wires_a_top_whose_name_ends_in_white_space(
+    tmp_path: pathlib.Path,
+    white: str,
+) -> None:
+    """A top folder whose name ends in white space is wired, not the one beside it.
+
+    git ends the top folder's name with a line break of its own, and only
+    that one is dropped: a repository beside it, named without the white
+    space, gets neither the merge config nor the index mapping.
+    """
+    top = tmp_path / f'repo{white}'
+    beside = tmp_path / 'repo'
+    for repository in (top, beside):
+        repository.mkdir()
+        _git(repository, 'init', '-q', '-b', 'main')
+    (top / 'wiki').mkdir()
+
+    assert configure_git_merge_driver(top / 'wiki') == []
+    assert (top / '.gitattributes').read_text(encoding='utf-8') == _INDEX_BLOCK
+    own = (top / 'wiki' / '.gitattributes').read_text(encoding='utf-8')
+    assert own == _PAGE_BLOCK
+    driver = _git(top, 'config', '--get', 'merge.wiki.driver')
+    assert 'wiki _merge %O %A %B %L %P' in driver.stdout
+    # the repository beside it is left as it was
+    assert not (beside / '.gitattributes').exists()
+    assert _git(beside, 'config', '--get', 'merge.wiki.driver').returncode == 1
+
+
+@_needs_git
 def test_merge_driver_wiring_sets_the_driver_and_glob_without_committing(
     tmp_path: pathlib.Path,
 ) -> None:

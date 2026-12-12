@@ -805,12 +805,13 @@ def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
     start = path
     while not start.is_dir():
         start = start.parent
-    # resolve enclosing git repo (no-op outside one)
+    # resolve enclosing git repo (no-op outside one); only git's line break
+    # is dropped, since a top folder's name may end in white space
     cmd = ['rev-parse', '--show-toplevel']
-    toplevel = wiki.util.git._git(cmd, cwd=start, check=False)
-    if toplevel is None:
+    result = wiki.util.git._git(cmd, cwd=start, raw=True)
+    if (result is None) or (result.returncode != 0):
         return None
-    repo = pathlib.Path(toplevel)
+    repo = pathlib.Path(os.fsdecode(result.stdout.removesuffix(b'\n')))
     # map index files at the root and pages in the wiki's own file; git names
     # the wiki's place in the repo (an empty prefix at the top level), so no
     # path comparison can misjudge a case-folded or symlinked spelling
