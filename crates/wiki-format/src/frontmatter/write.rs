@@ -2,6 +2,7 @@
 //! block whole.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use wiki_pytext::text;
 use wiki_yaml::ScalarStyle;
@@ -612,7 +613,14 @@ pub fn repair_breaks_frontmatter(
         let read_keys = before.as_str().split('\n').filter_map(grammar::key_of);
         required.extend(read_keys.filter(|key| !REMOVED.contains(key)));
     }
-    Ok(required.iter().any(|key| written.field(key).is_none()))
+    // A set of the written keys keeps the check linear in a block of many
+    // keys the line grammar reads.
+    let present: HashSet<&str> = written
+        .fields
+        .iter()
+        .map(|field| field.key.as_str())
+        .collect();
+    Ok(required.iter().any(|key| !present.contains(key)))
 }
 
 /// Returns whether the quoted value a field opens on its key line, left

@@ -9,11 +9,17 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::time::Duration;
+use std::time::Instant;
 
 use proptest::prelude::*;
 use wiki_format::Frontmatter;
 
 use crate::support;
+
+/// How long a check of a block may take where it takes time linear in the
+/// block's keys.
+const DEADLINE: Duration = Duration::from_secs(10);
 
 /// Returns the pieces a drawn block is made of: fences, the end of a
 /// document, keys and their colons, quotes left open and closed, items,
@@ -436,4 +442,36 @@ fn a_block_of_a_megabyte_line_is_read_as_v1_reads_it() {
         }
     }
     assert_eq!(wrong, Vec::<&str>::new());
+}
+
+/// Checks that the check of a repair of a block the reader rejects takes
+/// time linear in the keys the line grammar reads: a block of a hundred
+/// thousand keys is checked in well under the deadline, where a search of
+/// the written fields for each key takes most of a minute.
+#[test]
+fn a_rejected_block_of_many_keys_is_checked_in_linear_time() {
+    let keys: String = (0..100_000).map(|key| format!("k{key}: v\n")).collect();
+    let block = |name: &str, keys: &str| {
+        Frontmatter::new(format!(
+            "---\nname: {name}\ndesc: d.\n{keys}created: c\nupdated: u\n---"
+        ))
+    };
+    let before = block("a: b", &keys);
+    let kept = block("N", &keys);
+    let lost = block("N", keys.strip_suffix("k99999: v\n").unwrap_or_default());
+    // The blocks compose before the clock starts, so only the check is
+    // timed.
+    for frontmatter in [&before, &kept, &lost] {
+        frontmatter.block();
+    }
+    let begun = Instant::now();
+    assert_eq!(
+        wiki_format::repair_breaks_frontmatter(&before, &kept),
+        Ok(false)
+    );
+    assert_eq!(
+        wiki_format::repair_breaks_frontmatter(&before, &lost),
+        Ok(true)
+    );
+    assert!(begun.elapsed() < DEADLINE, "{:?}", begun.elapsed());
 }
