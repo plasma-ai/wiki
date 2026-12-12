@@ -7,16 +7,12 @@
 //! [`ScalarTag::resolve`] is the resolver, and [`ScalarTag::construct`] answers
 //! whether the constructor would raise.
 
+use wiki_pytext::json::INT_MAX_STR_DIGITS;
 use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
 
 use crate::patterns;
-
-/// The most decimal digits Python's `int` reads from a text: the default of
-/// `sys.get_int_max_str_digits()`. A base that is a power of two has no
-/// limit.
-const INT_MAX_STR_DIGITS: usize = 4_300;
 
 /// The first power of 60 that is no double: `60**174` is past `2**1024`, so
 /// Python raises where it multiplies a float by it.
@@ -248,7 +244,8 @@ fn construct_int(value: &str) -> Result<(), ConstructError> {
 }
 
 /// Checks a run of decimal digits as Python's `int` reads one: at most
-/// [`INT_MAX_STR_DIGITS`] of them.
+/// [`INT_MAX_STR_DIGITS`] of them. A base that is a power of two has no
+/// limit.
 fn decimal(digits: &str) -> Result<(), ConstructError> {
     if digit_count(digits)? > INT_MAX_STR_DIGITS {
         return Err(ConstructError::TooManyDigits);
