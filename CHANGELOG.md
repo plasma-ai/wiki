@@ -36,6 +36,11 @@ releases.
   even in a file edited since its stamp. Before, it stamped the block, put it in
   order and stripped its blank lines, which could leave a block the next run
   repaired and wrote again.
+- `wiki update` repairs a frontmatter block that a strict YAML reader rejects in
+  time linear in the block's keys. Before, its check that the repair keeps every
+  key took time quadratic in them, so a block of 120,000 keys took about 9
+  seconds where the same block that the reader accepts takes under half a
+  second.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
