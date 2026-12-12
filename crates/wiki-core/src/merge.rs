@@ -42,7 +42,6 @@ use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::git::Git;
-use crate::git::IgnoreProbe;
 use crate::git::InputError;
 use crate::marker::DELIMITER;
 use crate::plan;
@@ -440,10 +439,7 @@ fn manages_page(
     }
     let candidates = [".", INDEX, relative];
     match git::check_ignore(environment.git, root, candidates, context) {
-        Ok(IgnoreProbe::Matched(matched)) => Ok((matched.contains(b".".as_slice())
-            && matched.contains(INDEX.as_bytes()))
-            || !matched.contains(relative.as_bytes())),
-        Ok(IgnoreProbe::NoRepository | IgnoreProbe::Unavailable) => Ok(true),
+        Ok(probe) => Ok(!probe.fences(relative.as_bytes())),
         Err(InputError::Git(RunChildError::Interrupted(interrupted))) => Err(interrupted.into()),
         Err(_) => Ok(false),
     }

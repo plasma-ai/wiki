@@ -30,6 +30,20 @@ releases.
   append the merge driver's lines to a `.gitattributes` as it stands when they
   write it, so a line committed while `wiki init` ran is kept. 1.x does the
   same.
+- `wiki init` and `wiki config` wire the merge driver in a repository whose top
+  folder's name ends in white space, such as a space. Before, they read the name
+  without it: where a folder of that shorter name beside it held a repository,
+  they wrote git's merge config and the index mapping there, and else they
+  stopped with exit 2, `wiki init` after it had written the wiki. 1.x does the
+  same.
+- `wiki init` and `wiki config` name the top folder's `.gitattributes` from the
+  wiki root also where a folder between is named with white space alone, such as
+  a space, as in `Cannot read ../.gitattributes (not a regular file).` Before,
+  they counted one folder too few.
+- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
+  it stands, with the `Skipping <path>: ...` line, also where git's
+  `status.showUntrackedFiles` setting hides untracked files. Before, they
+  appended the merge driver's lines to it. 1.x does the same.
 - `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
   broken link before the run, as `wiki update` restores one. Before, it refused
   with `Cannot initialize: .wiki/settings.json was made during init.` 1.x does
@@ -141,6 +155,13 @@ releases.
   Before, `wiki update` swept such an index into a fresh one, `wiki init`
   replaced a root one with a fresh index, and `wiki new` refused one as an index
   to edit. 1.x now does the same.
+- An `_index.md` that is the same file as another file of the walk is refused
+  only where the index is a symbolic link or its folder keeps a file whose name
+  differs from `_index.md` only in case. Before, on a volume that folds case, an
+  `_INDEX.md` that the exclude patterns or git's ignore rules take out,
+  hard-linked to a page, stopped every command that walks the wiki with exit 2;
+  on a volume that keeps case, a plain `_index.md` hard-linked to a page, beside
+  a page named `_Index.md`, was not refused. 1.x does the same.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
   that their git calls read and that is a FIFO, or a link to one, with

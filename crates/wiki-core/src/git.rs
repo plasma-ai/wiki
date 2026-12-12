@@ -33,6 +33,7 @@ use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::timing::Stage;
+use crate::walk;
 use crate::walk::INDEX;
 
 /// The variables a caller sets to restrict git around the wiki, a discovery
@@ -486,15 +487,6 @@ impl GitInputs {
     }
 }
 
-/// Returns the folder of `relative`, a path relative to a root and joined
-/// with `/`: empty for an entry of the root.
-pub(crate) fn parent(relative: &[u8]) -> &[u8] {
-    relative
-        .iter()
-        .rposition(|&byte| byte == b'/')
-        .map_or(b"".as_slice(), |at| &relative[..at])
-}
-
 /// Returns each folder of `names`, relative to a root and joined with `/`,
 /// with every folder above it below the root, sorted and each once, as v1's
 /// `_enclosing_folders` does.
@@ -503,7 +495,7 @@ pub(crate) fn enclosing_folders<'a>(names: impl IntoIterator<Item = &'a [u8]>) -
     for mut name in names {
         while !name.is_empty() && !folders.contains(name) {
             folders.insert(name.to_vec());
-            name = parent(name);
+            name = walk::parent(name);
         }
     }
     folders.into_iter().collect()
@@ -696,7 +688,7 @@ fn probe(
     let parents = payload
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
-        .map(|entry| parent(entry.strip_prefix(b"./").unwrap_or(entry)));
+        .map(|entry| walk::parent(entry.strip_prefix(b"./").unwrap_or(entry)));
     let folders = enclosing_folders(parents);
     git.inputs(root, false, context)?
         .refuse(Input::Ignores, &folders, false)?;
