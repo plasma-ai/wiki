@@ -50,7 +50,7 @@ mapping line it lacks:
 
 .. code-block:: text
 
-   Skipping /repo/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
+   warning: Skipping /repo/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
 
 The command still exits 0 and still registers the driver config. Until the
 line is added, the files it would map merge as plain text.

@@ -200,7 +200,7 @@ plugin download prints its warning in place of the reminder — re-run
 
 .. code-block:: text
 
-   In Obsidian: Settings -> Community plugins -> turn off Restricted Mode, then enable Front Matter Title and Wiki Root Links if needed.
+   hint: In Obsidian: Settings -> Community plugins -> turn off Restricted Mode, then enable Front Matter Title and Wiki Root Links if needed.
 
 How the vault maps onto the wiki
 --------------------------------

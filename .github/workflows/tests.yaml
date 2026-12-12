@@ -128,8 +128,9 @@ jobs:
           if-no-files-found: ignore
   issue:
     name: issue
-    if: failure()
+    if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     needs:
+      - tests
       - fuzz
     runs-on: ubuntu-latest
     permissions:

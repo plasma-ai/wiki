@@ -76,8 +76,11 @@ wiki install [--link]
 ```
 
 After upgrading the package, re-run the install command to refresh the copied
-skill. `--link` works only for a binary built from a source checkout: it links
-that checkout's skill.
+skill. `--link` works only for a binary built in a git checkout: it links that
+checkout's skill, and a binary installed from a wheel or built from the source
+distribution has none. A binary that an installer such as uv builds from a git
+URL links into the installer's own clone, so the links break when that clone is
+removed.
 
 ## Usage
 
@@ -326,6 +329,11 @@ in a sibling wiki's own registered vault.
 0.2.15, a Rust translation of the libyaml parser, kept in
 `crates/wiki-yaml/unsafe-libyaml-norway/` with one line changed. It is licensed
 MIT; its license text is in that folder and ships with the package.
+
+The binary links Rust crates licensed Apache-2.0, MIT or Unicode-3.0. Their
+license texts are in
+[THIRD-PARTY-NOTICES.txt](https://github.com/plasma-ai/wiki/blob/main/THIRD-PARTY-NOTICES.txt),
+which ships with the package.
 
 ## License
 

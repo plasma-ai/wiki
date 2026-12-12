@@ -4,8 +4,12 @@ version = "2.0.0-rc.1"
 description = "Indexed knowledge bases with command-line tools for agents."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "Apache-2.0"
-license-files = ["LICENSE", "crates/wiki-yaml/unsafe-libyaml-norway/LICENSE-MIT"]
+license = "Apache-2.0 AND MIT AND Unicode-3.0"
+license-files = [
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.txt",
+    "crates/wiki-yaml/unsafe-libyaml-norway/LICENSE-MIT",
+]
 authors = [
     { name = "Plasma AI", email = "eng@plasma.ai" },
 ]
