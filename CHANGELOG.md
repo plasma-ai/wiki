@@ -597,6 +597,13 @@ may include breaking changes, each listed under a Breaking heading.
   characters to the file's name, so where that is too long, its own name is cut
   short. Before, every `wiki update` failed with `File name too long` and wrote
   nothing.
+- `wiki search` reads a page again on the next search where a read failed for a
+  reason that can pass with no change to the page, such as a mode it may not be
+  read under or too many open files, and prints its `Skipping` warning each
+  time. Before, a page that had never been read was left out of every later
+  search until its time or size changed, which `chmod` changes neither of. A
+  page that is not UTF-8 or not a regular file is still read again only once it
+  changes.
 
 ## [1.10.0] - 2026-11-27
 
