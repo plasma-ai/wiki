@@ -452,7 +452,7 @@ fn initialized(
     let Run {
         result,
         notices: applied,
-    } = apply::apply(root, &plan, context);
+    } = context.time(|| Stage::Output, || apply::apply(root, &plan, context));
     notices.extend(applied);
     result?;
     drop(plan);

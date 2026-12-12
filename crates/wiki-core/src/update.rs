@@ -551,8 +551,8 @@ fn planned(
     });
     let mut tree = walked?;
     // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
-    // own anywhere in the wiki before a write of one folder writes, since the
-    // refresh of the counts walks the whole wiki only after the writes, and
+    // own anywhere in the wiki before a write of one folder writes, which the
+    // refresh of the counts would otherwise meet only after the writes, and
     // keep the walk for that refresh. The resolution of the scope has drawn
     // the fence on this listing, which listed every folder for it, so the
     // walk reads no folder again and says nothing. The pre-flight of `new`

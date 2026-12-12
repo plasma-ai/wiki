@@ -1327,7 +1327,7 @@ full-text table, so a binary whose C code does not work leaves none.
   below the root it also draws the fence, where the walk did not, and walks the
   whole wiki on its listing for a name that is not UTF-8 (D4) or an index that
   is no file of its own (`Listing::refuse_unwalkable`), as `update` does before
-  a write of one folder, since the counts refresh walks the whole wiki only
+  a write of one folder, which the counts refresh would otherwise meet only
   after the writes; the `Draft` keeps that walk, and `new` adds the folder it
   makes and hands it to the sweep's refresh. The `Draft` it returns has private
   fields and carries the root it was cleared against, so `new::write_index`

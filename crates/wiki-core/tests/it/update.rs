@@ -1360,9 +1360,8 @@ fn a_write_writes_what_a_check_lists_and_converges() -> TestResult {
 }
 
 /// Checks that a write of one folder refreshes the counts of the whole wiki
-/// from a walk of the tree as it stands after the writes: a file of
-/// another folder is counted too, and a file written by the run is counted
-/// as written.
+/// from the walk it made before its writes: a file of another folder is
+/// counted too, and a file written by the run is counted as written.
 #[test]
 #[expect(
     clippy::disallowed_methods,

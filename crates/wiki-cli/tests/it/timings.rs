@@ -5,6 +5,7 @@ use std::fs;
 use std::fs::File;
 
 use serde_json::Value;
+use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
@@ -68,22 +69,30 @@ fn a_timed_run_appends_a_record_of_each_stage() -> TestResult {
     Ok(())
 }
 
-/// Checks that a writing `update` records its writes of the plan as an
-/// output stage, ahead of the refresh of the word counts, whose walk, reads
-/// and write of the cache follow.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+/// Checks that a writing run records its writes as an output stage: the
+/// files of the plan of `update` and `init`, and the index of `new` ahead of
+/// its sweep, each ahead of the refresh of the word counts, whose walk,
+/// reads and write of the cache follow.
+#[test_case(
+    &["update", "--path", "w"],
+    &["walk", "read", "rules", "output", "walk", "read", "output"] ;
+    "update"
 )]
-fn a_timed_update_records_its_writes_as_output() -> TestResult {
+#[test_case(
+    &["init", "--path", "w"],
+    &["walk", "read", "output", "walk", "read", "output"] ;
+    "init"
+)]
+#[test_case(
+    &["new", "sub", "--desc", "A folder.", "--content", "Words.", "--path", "w"],
+    &["walk", "read", "output", "walk", "read", "rules", "output", "walk", "read", "output"] ;
+    "new"
+)]
+fn a_timed_write_records_its_writes_as_output(args: &[&str], expected: &[&str]) -> TestResult {
     let sandbox = Sandbox::new()?;
-    let root = sandbox.work().join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}")?;
-    fs::write(root.join("page.md"), "Some words.\n")?;
+    wiki(&sandbox)?;
     let timings = sandbox.home().join("timings");
-    let mut command = sandbox.command(&["update", "--path", "w"]);
+    let mut command = sandbox.command(args);
     command.env("WIKI_TIMINGS", &timings);
     let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
@@ -99,9 +108,20 @@ fn a_timed_update_records_its_writes_as_output() -> TestResult {
         .filter_map(|record| record["stage"].as_str())
         .filter(|&stage| stage != "git")
         .collect();
-    assert_eq!(
-        stages,
-        ["walk", "read", "rules", "output", "walk", "read", "output"]
-    );
+    assert_eq!(stages, expected);
+    Ok(())
+}
+
+/// Makes a declared wiki at `w` in the sandbox's working folder that holds
+/// one bare page.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds, which nothing reads yet"
+)]
+fn wiki(sandbox: &Sandbox) -> TestResult {
+    let root = sandbox.work().join("w");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}")?;
+    fs::write(root.join("page.md"), "Some words.\n")?;
     Ok(())
 }

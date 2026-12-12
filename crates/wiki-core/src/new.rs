@@ -480,7 +480,7 @@ fn created(
         listing, settings, name, desc, content, pinned, context, notices,
     )?;
     let made = !draft.root.join(draft.folder.as_str()).exists();
-    write_index(&draft, context)?;
+    context.time(|| Stage::Output, || write_index(&draft, context))?;
     // The pre-flight's walk of the whole wiki lists each folder that stood,
     // and the one made here joins it, so the refresh of the counts walks the
     // wiki no more, as v1's does.
@@ -669,13 +669,13 @@ fn prepared(
 /// written, as v1's `new` does, and pushes each notice onto `notices` as it
 /// is emitted: the legacy layout, a settings file git still holds, a wiki of
 /// its own that the walk of the scope reaches, an attributes file git reads
-/// for the scope that is a FIFO, a name that is not UTF-8 (D4)
-/// or an index that is no file of its own anywhere in the wiki where the
-/// scope is a folder below the root, and a file that holds a conflict
-/// marker, as a plan under the stamp `now` finds it. The plan is thrown away, its notices with it. Returns what git
-/// was heard to say about a missing settings file, and the walk of the whole
-/// wiki where the scope is a folder below the root and the walk did not
-/// fail, for the sweep.
+/// for the scope that is a FIFO, a name that is not UTF-8 (D4) or an index
+/// that is no file of its own anywhere in the wiki where the scope is a
+/// folder below the root, and a file that holds a conflict marker, as a plan
+/// under the stamp `now` finds it. The plan is thrown away, its notices with
+/// it. Returns what git was heard to say about a missing settings file, and
+/// the walk of the whole wiki where the scope is a folder below the root and
+/// the walk did not fail, for the sweep.
 fn preflight(
     listing: &mut Listing<'_>,
     settings: &Settings,
