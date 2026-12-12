@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use anyhow::Context as _;
 use tempfile::TempDir;
+use test_case::test_case;
 use wiki_core::skill;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::InstalledSkill;
@@ -41,46 +42,61 @@ fn install_copies_the_bundled_skills_and_replaces_an_earlier_copy() -> TestResul
     Ok(())
 }
 
-/// Checks that agent directories linked to one place receive one copy, and
-/// one link.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves the source folder as the installer does"
-)]
-fn install_writes_linked_agent_directories_once() -> TestResult {
+/// Checks that an agent directory that is a link is resolved before it is
+/// made, as v1 resolves it: a link to a folder not made yet makes that
+/// folder, and agent directories that lead to one place receive one copy,
+/// and one link.
+#[test_case(".agents/skills", "../.claude/skills", true, &["/.claude/skills"] ; "a link to the other agent's folder")]
+#[test_case(".claude/skills", "../.agents/skills", false, &["/.agents/skills"] ; "a broken link to the other agent's folder")]
+#[test_case(".claude/skills", "../shared", false, &["/shared", "/.agents/skills"] ; "a broken link to a third folder")]
+fn install_resolves_linked_agent_directories_before_it_makes_them(
+    agent: &str,
+    target: &str,
+    made: bool,
+    places: &[&str],
+) -> TestResult {
     let (_guard, root) = temp_root()?;
-    let claude = root.join(".claude/skills");
-    fs::create_dir_all(&claude)?;
-    fs::create_dir(root.join(".agents"))?;
-    unix::fs::symlink(&claude, root.join(".agents/skills"))?;
+    let link_path = root.join(agent);
+    let parent = link_path.parent().context("an agent folder has a parent")?;
+    fs::create_dir_all(parent)?;
+    if made {
+        fs::create_dir_all(parent.join(target))?;
+    }
+    unix::fs::symlink(target, &link_path)?;
+    let mut names: Vec<String> = fs::read_dir(skill::SOURCE_DIR)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect::<TestResult<_>>()?;
+    names.sort();
+    let expected: Vec<PathBuf> = names
+        .iter()
+        .flat_map(|name| {
+            let root = &root;
+            places
+                .iter()
+                .map(move |place| PathBuf::from(format!("{}{place}/{name}", root.display())))
+        })
+        .collect();
 
     let installed = install(&root)?;
-    let bundled = fs::read_dir(skill::SOURCE_DIR)?.count();
-    assert_eq!(installed.len(), bundled);
-    for skill in &installed {
-        assert_eq!(skill.path.parent(), Some(claude.as_path()));
+    let paths: Vec<PathBuf> = installed.iter().map(|skill| skill.path.clone()).collect();
+    assert_eq!(paths, expected);
+    for path in &paths {
+        assert!(path.join("SKILL.md").is_file(), "{}", path.display());
     }
-    let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
-    assert_eq!(link(&source, &root)?, installed);
+    assert_eq!(link(Path::new(skill::CHECKOUT_DIR), &root)?, installed);
     Ok(())
 }
 
 /// Checks that a skills directory that cannot be written to is a typed
 /// failure that names the skill, for a copy and for a link.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves the source folder as the installer does"
-)]
 fn a_skills_directory_that_cannot_be_written_fails_with_the_skill() -> TestResult {
     let (_guard, root) = temp_root()?;
-    let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
     let claude = root.join(".claude/skills");
     fs::create_dir_all(&claude)?;
     fs::set_permissions(&claude, Permissions::from_mode(0o555))?;
     let installed = install(&root);
-    let linked = link(&source, &root);
+    let linked = link(Path::new(skill::CHECKOUT_DIR), &root);
     fs::set_permissions(&claude, Permissions::from_mode(0o755))?;
     assert!(
         matches!(&installed, Err(InstallSkillsError::WriteSkill { name, .. }) if name == "wiki"),
@@ -105,7 +121,7 @@ fn link_points_both_agents_at_the_source_folder() -> TestResult {
     let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
     let installed = install(&root)?;
 
-    let linked = link(&source, &root)?;
+    let linked = link(Path::new(skill::CHECKOUT_DIR), &root)?;
     assert_eq!(linked, installed);
     for skill in &linked {
         assert_eq!(fs::read_link(&skill.path)?, source.join(&skill.name));
@@ -117,16 +133,45 @@ fn link_points_both_agents_at_the_source_folder() -> TestResult {
     Ok(())
 }
 
-/// Checks that a source folder that is not there is a typed failure, which is
-/// what a binary built on another machine meets.
-#[test]
-fn link_fails_when_the_source_folder_is_missing() -> TestResult {
+/// Checks that a link is made only into a git checkout: a tree that is not
+/// there, which a binary built on another machine meets, and a tree that
+/// holds the skills but no `.git`, as a source archive unpacked into an
+/// installer's cache does, are typed failures that write nothing.
+#[test_case(false, false ; "no tree")]
+#[test_case(true, false ; "a tree that is no checkout")]
+#[test_case(true, true ; "a checkout")]
+fn link_takes_the_skills_of_a_checkout_alone(skills: bool, git: bool) -> TestResult {
     let (_guard, root) = temp_root()?;
-    let result = link(&root.join("no-clone"), &root);
-    assert!(
-        matches!(result, Err(LinkSkillsError::ReadSource(_))),
-        "{result:?}"
-    );
+    let tree = root.join("tree");
+    let skill = tree.join("wiki/skills/demo");
+    if skills {
+        fs::create_dir_all(&skill)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test writes the files of the tree it builds, which nothing reads yet"
+        )]
+        fs::write(skill.join("SKILL.md"), "a skill\n")?;
+    }
+    if git {
+        fs::create_dir(tree.join(".git"))?;
+    }
+    let home = root.join("home");
+    fs::create_dir(&home)?;
+
+    let result = link(&tree, &home);
+    if git {
+        let linked = result?;
+        assert_eq!(linked.len(), 2);
+        for placed in &linked {
+            assert_eq!(fs::read_link(&placed.path)?, skill);
+        }
+    } else {
+        assert!(
+            matches!(result, Err(LinkSkillsError::ReadSource(_))),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_dir(&home)?.count(), 0);
+    }
     Ok(())
 }
 
@@ -158,10 +203,11 @@ fn install(root: &Path) -> Result<Vec<InstalledSkill>, InstallSkillsError> {
     Ok(placed)
 }
 
-/// Links the skills of `source` under `root`, and returns each as placed.
-fn link(source: &Path, root: &Path) -> Result<Vec<InstalledSkill>, LinkSkillsError> {
+/// Links the skills of the checkout `checkout` under `root`, and returns
+/// each as placed.
+fn link(checkout: &Path, root: &Path) -> Result<Vec<InstalledSkill>, LinkSkillsError> {
     let mut placed = Vec::new();
-    skill::link(source, root, |skill| {
+    skill::link(checkout, root, |skill| {
         placed.push(skill);
         Ok::<(), LinkSkillsError>(())
     })?;

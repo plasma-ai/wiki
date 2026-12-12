@@ -398,9 +398,9 @@ fn setup_passes_a_git_file_that_is_the_null_device_or_a_folder() -> TestResult {
 /// Checks that `init` refuses whatever it would refuse before its first
 /// write, in v1's words and with exit 2: every check of the run comes
 /// first, the walk of the tree and the plan of its sweep, with the root
-/// index held in memory, the word-count cache, the paths the install of the
-/// staged config makes and the vault files it merges, and the attributes
-/// files the wiring of the merge driver reads. The tree stays as it was: no
+/// index held in memory, the paths the install of the staged config makes
+/// and the vault files it merges, and the attributes files the wiring of
+/// the merge driver reads. The tree stays as it was: no
 /// settings file, root index, staged config, vault file, attributes line or
 /// git config. Each run is online, so the paths a plugin's download writes
 /// are checked, with a stand-in `curl` that fails, so no download leaves the
@@ -415,8 +415,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
     const CONFLICT: &[u8] =
         b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
     let denied = "[Errno 13] Permission denied: '[ROOT]/work";
-    let cache = format!(r#"{{"core/design.md": {{"words": {}}}}}"#, "9".repeat(5000));
-    let rows: [(&str, &str, &[u8], String); 40] = [
+    let rows: [(&str, &str, &[u8], String); 39] = [
         (
             "wiki/core/_index.md",
             "fifo",
@@ -555,14 +554,6 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "write",
             b"[]\n",
             "Cannot merge list into dict: .obsidian/app.json".to_owned(),
-        ),
-        (
-            "wiki/.wiki/cache/word_counts.v2.json",
-            "write",
-            cache.as_bytes(),
-            "Exceeds the limit (4300 digits) for integer string conversion: value has 5000 \
-            digits; use sys.set_int_max_str_digits() to increase the limit"
-                .to_owned(),
         ),
         (
             "wiki/.obsidian",

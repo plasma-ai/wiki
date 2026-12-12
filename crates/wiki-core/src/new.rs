@@ -26,11 +26,10 @@
 //! took meanwhile. `update` then sweeps the parent's scope, the whole
 //! wiki for a folder in the root, and reads the clock again: the index
 //! gains its rows there, so its `updated` is the sweep's stamp and its
-//! `created` the first. The sweep of a folder below the root refreshes the
-//! word counts from the pre-flight's walk of the whole wiki, the folder
-//! made added to it, as v1 hands its walk on, so no walk lists the tree
-//! again. A cause that lands between the pre-flight and the sweep fails the
-//! sweep with the index written, as in v1.
+//! `created` the first. The sweep's refresh of the counts takes the
+//! pre-flight's walk of the whole wiki, with the folder made since, where
+//! the pre-flight walked it. A cause that lands between the pre-flight and
+//! the sweep fails the sweep with the index written, as in v1.
 
 use std::fs;
 use std::path::Path;
@@ -358,12 +357,6 @@ impl Draft {
     pub fn asked(&self) -> Asked {
         self.asked
     }
-
-    /// Returns the pre-flight's walk of the whole wiki, where it made one,
-    /// for the sweep's refresh of the counts.
-    pub fn walked(&self) -> Option<&Tree> {
-        self.walked.as_ref()
-    }
 }
 
 /// Writes the index of the folder `name` of the wiki `listing` lists, with
@@ -486,11 +479,13 @@ fn created(
     let mut draft = prepared(
         listing, settings, name, desc, content, pinned, context, notices,
     )?;
-    let made = fs::metadata(draft.root.join(draft.folder.as_str())).is_err();
-    write_index(&draft, context)?;
-    // The pre-flight's walk lists the folders that stood; one made here
-    // joins it, so the refresh of the counts reads its index.
-    if made && let Some(tree) = &mut draft.walked {
+    let made = !draft.root.join(draft.folder.as_str()).exists();
+    context.time(|| Stage::Output, || write_index(&draft, context))?;
+    // The pre-flight's walk of the whole wiki lists each folder that stood,
+    // and the one made here joins it, so the refresh of the counts walks the
+    // wiki no more, as v1's does.
+    let mut walked = draft.walked.take();
+    if let Some(tree) = walked.as_mut().filter(|_| made) {
         tree.folders.push(Folder {
             path: draft.folder.clone(),
             index: true,
@@ -509,7 +504,7 @@ fn created(
         settings,
         draft.scope.as_str(),
         draft.asked,
-        draft.walked.as_ref(),
+        walked,
         pinned,
         context,
     );
@@ -676,11 +671,11 @@ fn prepared(
 /// its own that the walk of the scope reaches, an attributes file git reads
 /// for the scope that is a FIFO, a name that is not UTF-8 (D4) or an index
 /// that is no file of its own anywhere in the wiki where the scope is a
-/// folder below the root, and a file that holds a conflict marker, as a
-/// plan under the stamp `now` finds it. The plan is thrown away, its
-/// notices with it. Returns what git was heard to say about a missing
-/// settings file, and the walk of the whole wiki where the scope is a
-/// folder below the root and that walk did not fail, for the sweep.
+/// folder below the root, and a file that holds a conflict marker, as a plan
+/// under the stamp `now` finds it. The plan is thrown away, its notices with
+/// it. Returns what git was heard to say about a missing settings file, and
+/// the walk of the whole wiki where the scope is a folder below the root and
+/// the walk did not fail, for the sweep.
 fn preflight(
     listing: &mut Listing<'_>,
     settings: &Settings,
@@ -704,10 +699,9 @@ fn preflight(
     update::refuse_irregular_status_inputs(listing.git(), &root, scope, context)?;
     // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
     // own anywhere in the wiki, which a walk of a folder below the root does
-    // not reach, by the walk of the whole wiki the sweep's refresh of the
-    // counts then takes. The fence is drawn first, where the walk of the
-    // scope has not drawn it, so its notice is said here: the sweep shares
-    // the fence and draws it no more.
+    // not reach. The fence is drawn first, where the walk of the scope has
+    // not drawn it, so its notice is said here: the sweep shares the fence
+    // and draws it no more.
     let mut walked = None;
     if !scope.is_root() {
         let Run {
@@ -716,7 +710,7 @@ fn preflight(
         } = listing.fence(context);
         notices.extend(fenced);
         result?;
-        walked = context.time(|| Stage::Walk, || listing.walk_root(context))?;
+        walked = context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
     }
     let titles_required = settings.titles_required().map_err(NewError::Settings)?;
     let Run {

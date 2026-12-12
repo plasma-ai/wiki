@@ -117,6 +117,11 @@ uv run --no-sync pre-commit run [--all-files]
 # run supply-chain checks
 cargo deny --locked check bans licenses sources
 cargo shear --locked
+
+# write the third-party notices again, after a change to Cargo.lock
+cargo install --locked --features cli cargo-about@<version>
+cargo about generate --frozen --fail --manifest-path crates/wiki-cli/Cargo.toml \
+  --config about.toml --output-file THIRD-PARTY-NOTICES.txt about.hbs
 ```
 
 The Cargo workspace under `crates/` is tested with `cargo-nextest`, and the
@@ -466,9 +471,12 @@ this repository has changed comes back as a `.rej` to resolve by hand. Its own
 additions therefore sit beside the rendered content: the integration branches in
 the trigger lists of the workflows; `schedule` and `workflow_dispatch` under
 `on:`, the `RUST_NIGHTLY` variable and the jobs `miri`, `fuzz` and `issue` in
-`tests.yaml`; the build-id step of the `wheels` job in `build.yaml`; one block
-of entries after the template's in `clippy.toml`; its hooks and the top-level
-`exclude` in `.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
+`tests.yaml`; the `issue` job of `lint.yaml`, which files a failed advisories
+check as `tests.yaml`'s files a failed scheduled or dispatched run; the build-id
+step and the license-file check of the `wheels` job, and the notices steps and
+the license-file check of the `build` job, in `build.yaml`; one block of entries
+after the template's in `clippy.toml`; its hooks and the top-level `exclude` in
+`.pre-commit-config.yaml`; and its entries in `pyproject.toml` and
 `.gitattributes`. These changes replace a rendered line and do not sit beside
 one: the `mdformat-wiki` swap in `.pre-commit-config.yaml`; the `unsafe_code`
 level of the lint table in the root manifest; the place of `thiserror` in the
@@ -476,12 +484,13 @@ level of the lint table in the root manifest; the place of `thiserror` in the
 after the core crate's line, so a table of more crates is sorted by name; and
 the stylesheet and icon-link settings of `docs/conf.py`. In `tests.yaml` the
 `miri` job carries a guard that keeps it off the schedule and a dispatch, and
-the `fuzz` job carries the opposite guard; no added job carries a YAML comment.
-The three other crates are the repository's own files. A seed file takes a
-change only where no file of the repository's own can hold it, such as a `mod`
-line, an `#[expect]` or a field of the configuration. Each change wiki makes to
-a seed file is listed here or in the bullet named beside it, so a `.rej` on any
-other line of one is drift:
+the `fuzz` job carries the opposite guard, as does the `issue` job, so a failed
+pull request files no issue; no added job carries a YAML comment. The three
+other crates are the repository's own files. A seed file takes a change only
+where no file of the repository's own can hold it, such as a `mod` line, an
+`#[expect]` or a field of the configuration. Each change wiki makes to a seed
+file is listed here or in the bullet named beside it, so a `.rej` on any other
+line of one is drift:
 
 - `crates/wiki-cli/Cargo.toml`: `license.workspace = true` (The manifests carry
   the license, below); and the `[dependencies]`, which take `libc`, `rayon`,
@@ -526,13 +535,20 @@ other line of one is drift:
   directory in turn, where the seed returns them all once every agent's
   directory is made, so the command narrates each as v1 does (below); each file
   and directory of a skill takes the mode a package installs it with, 0644 and
-  0755, whatever the umask, as v1 copies its package's modes; and the
-  `#[expect]` of the three functions that make a disallowed call.
-  `crates/wiki-core/tests/it/skill.rs` follows: its imports, the `#[expect]` of
-  its tests and of `temp_root`, the helpers `install` and `link`, which collect
-  what the callback is handed, a test of a callback that fails and one of a
-  skills directory that cannot be written, and a check of the link in the test
-  of linked agent directories.
+  0755, whatever the umask, as v1 copies its package's modes; each agent's
+  directory is resolved through its links (`wiki_pytext::path::realpath`) before
+  it is made, as v1's `Path.resolve` resolves it, so a link to a folder not made
+  yet makes that folder, where the seed's `create_dir_all` fails on it; `link`
+  takes the root of a git checkout (`CHECKOUT_DIR`), not the skills folder, and
+  refuses a tree with no `.git`, such as the source archive an installer unpacks
+  into its cache and may clean; and the `#[expect]` of the three functions that
+  make a disallowed call. `crates/wiki-core/tests/it/skill.rs` follows: its
+  imports, the `#[expect]` of its tests and of `temp_root`, the helpers
+  `install` and `link`, which collect what the callback is handed, a test of a
+  callback that fails and one of a skills directory that cannot be written, the
+  rows of links not made yet in the test of linked agent directories, with a
+  check of the link there, and a test of a tree that is no checkout in place of
+  the seed's missing source.
 - `crates/wiki-core/tests/it/support.rs`: `ran`, the helper of its property
   tests, and the `mod` lines and re-exports of the helpers of wiki's own, files
   of `tests/it/support/`: the context of a run no test stops, how a run finds
@@ -1046,10 +1062,27 @@ full-text table, so a binary whose C code does not work leaves none.
   `unsafe-libyaml-norway` and upstream libyaml's security fixes, and carries a
   fix that applies into the copy. The copy's MIT license is in `license-files`
   of `pyproject.toml`, so every wheel and the sdist carry it, and the README
-  names the copy. The notices of the other crates the binary links are owed
-  before the first 2.0 wheel is published: one generated notices file, added to
-  `license-files`, with the `license` expression left at `Apache-2.0` until
-  then.
+  names the copy.
+- **The notices of the linked crates are generated from the lock file.**
+  `THIRD-PARTY-NOTICES.txt` holds the license text of every crate the binary
+  links, for each target a wheel or the sdist builds, as `cargo-about` writes it
+  from `about.toml` and the template `about.hbs`, offline, so no lookup on the
+  network changes it. The file is in `license-files`, so every wheel and the
+  sdist carry it, and the `license` expression,
+  `Apache-2.0 AND MIT AND Unicode-3.0`, names the licenses it holds, a dual
+  license taken as Apache-2.0 first and MIT second, the order of `accepted`. A
+  change to `Cargo.lock` writes the file again in the same commit
+  (`cargo fetch --locked`, then the `cargo about generate` line of Build &
+  Development); the `build` job writes it again and fails where it differs, and
+  fails a wheel or an sdist that lacks a file of `license-files`, so a tag
+  cannot publish without it. The file stays as the tool writes it: the top-level
+  `exclude` of `.pre-commit-config.yaml` keeps the hooks off it, and
+  `.gitattributes` marks it generated. A crate that ships no license file gets
+  the SPDX template, whose copyright line is a placeholder, so `about.hbs`
+  prints the copyright line of the crate's repository under its name, as it does
+  for `include_dir`. A crate that brings a license outside `accepted` fails the
+  generation, as it fails `cargo deny`'s check, and is added to both lists and
+  to the expression together.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
@@ -1283,28 +1316,33 @@ full-text table, so a binary whose C code does not work leaves none.
   still holds) after the refusal of a scope inside a wiki of its own, walk, note
   inside a repository each path the user's own excludes file ignores
   (`sweep::untrackable_rows`, the two probes of 1.10.0), refuse a walk that
-  reaches a wiki of its own; a write then restores a missing settings file
-  (`sweep::ensure_settings`, which makes the two refusals again, while git is
-  asked once per run whether it holds the file, `sweep::Asked`) and walks again
-  where the first walk found no folder; then plan, refuse conflict markers
-  (`conflict::refuse_conflicted`) and restamp each file edited since its stamp
-  (`wiki_core::edited`). A check lists the plan's changes, and nothing is read
-  again after the plan. A write writes them (`wiki_core::apply`) and refreshes
-  the counts cache (`counts::load_counts`): from the run's own walk, cloned
-  before the plan judges it, when the scope is the whole wiki, and from a fresh
-  listing that keeps the fence (`Listing::relisted`) for a scoped run; every
-  file is asked for its stat before any is read, and `cache_restore` follows
-  where `.wiki/cache` was missing and the root is still a plain folder.
-  `edited::status` runs on a scoped thread beside the walk; its answer and its
-  failure are judged after the conflict refusal, and `git cat-file` reads HEAD's
-  texts there. The command condenses the notices as v1's `_condense` does
-  (`app::condense`), worded for a write or for a check; `--full` prints each
-  notice's description, or words each change as pending in a check
-  (`condense::check_line`); and the notices print before the count or the files
-  and before an error, so a run that fails after a write still says what it
-  wrote. After either signal the condensed notices print, as v1 prints what it
-  holds once the run has unwound. Once any signal has arrived, a command whose
-  run returned ends after its notices with no answer or count
+  reaches a wiki of its own, refuse a FIFO among the files `git status` reads
+  (judged before `git status` starts, and reported only once the walk's own
+  refusals have passed); a write of one folder then walks the whole wiki
+  (`Listing::refuse_unwalkable`) and keeps the walk; a write then restores a
+  missing settings file (`sweep::ensure_settings`, which makes the two refusals
+  again, while git is asked once per run whether it holds the file,
+  `sweep::Asked`) and walks again where the first walk found no folder; then
+  plan, refuse conflict markers (`conflict::refuse_conflicted`) and restamp each
+  file edited since its stamp (`wiki_core::edited`). A check lists the plan's
+  changes, and nothing is read again after the plan. A write writes them
+  (`wiki_core::apply`) and refreshes the counts cache (`counts::load_counts`)
+  from the run's own walk of the whole wiki, as v1 hands `_load_counts` its
+  walk: the scope's, cloned before the plan judges it, when the scope is the
+  whole wiki, else the one kept above, or the one `new`'s pre-flight made; only
+  where that walk failed does it take a fresh listing that keeps the fence
+  (`Listing::relisted`); every file is asked for its stat before any is read,
+  and `cache_restore` follows where `.wiki/cache` was missing and the root is
+  still a plain folder. `edited::status` runs on a scoped thread beside the
+  walk; its answer and its failure are judged after the conflict refusal, and
+  `git cat-file` reads HEAD's texts there. The command condenses the notices as
+  v1's `_condense` does (`app::condense`), worded for a write or for a check;
+  `--full` prints each notice's description, or words each change as pending in
+  a check (`condense::check_line`); and the notices print before the count or
+  the files and before an error, so a run that fails after a write still says
+  what it wrote. After either signal the condensed notices print, as v1 prints
+  what it holds once the run has unwound. Once any signal has arrived, a command
+  whose run returned ends after its notices with no answer or count
   (`Interrupt::ends`), since v1 meets a signal between any two steps; each
   command's choice of lines and that end are one function, `said`, which its
   unit tests hold. `lint` makes the same checks of a sweep, so
@@ -1321,25 +1359,24 @@ full-text table, so a binary whose C code does not work leaves none.
   the plan's notices with it and the walk's and the fence's kept. For a parent
   below the root it also draws the fence, where the walk did not, and walks the
   whole wiki on its listing for a name that is not UTF-8 (D4) or an index that
-  is no file of its own (`Listing::walk_root`), as `update` does before a write
-  of one folder, since the counts refresh would meet them only after the writes;
-  the draft keeps that walk for the refresh. The `Draft` it returns has private
+  is no file of its own (`Listing::refuse_unwalkable`), as `update` does before
+  a write of one folder, which the counts refresh would otherwise meet only
+  after the writes; the `Draft` keeps that walk, and `new` adds the folder it
+  makes and hands it to the sweep's refresh. The `Draft` it returns has private
   fields and carries the root it was cleared against, so `new::write_index`
   writes only a draft `prepare` made: it makes the folder without its parents
   (`filesystem::make_folder`) and writes the index with `filesystem::write_new`,
   refusing a name any entry holds, a dangling link among them
   (`NewError::IndexExists`). `update::write_warned` then sweeps the scope on the
   caller's listing, relisted, which keeps the fence: it reads the clock again,
-  says no settings warning, makes no second walk for D4, asks git nothing about
-  the settings file that the pre-flight asked, and refreshes the counts from the
-  draft's walk, the folder `new` made added to it, as v1 hands its walk on, so
-  no walk lists the whole tree again. A cause that lands after the pre-flight
-  fails the sweep with the index written, as in v1. The command refuses an
-  argument that is not UTF-8 in v1's words after the empty `--path`, so `NAME`,
-  `--desc` and `--content` are taken as bytes; refuses a `--path` inside a wiki
-  (`Inside::Refuse`); and condenses the sweep's notices as a write's, closed by
-  the line that names `wiki update --check --full`, which a count of
-  `write_skip` alone does not draw.
+  says no settings warning, makes no second walk for D4, and asks git nothing
+  about the settings file that the pre-flight asked. A cause that lands after
+  the pre-flight fails the sweep with the index written, as in v1. The command
+  refuses an argument that is not UTF-8 in v1's words after the empty `--path`,
+  so `NAME`, `--desc` and `--content` are taken as bytes; refuses a `--path`
+  inside a wiki (`Inside::Refuse`); and condenses the sweep's notices as a
+  write's, closed by the line that names `wiki update --check --full`, which a
+  count of `write_skip` alone does not draw.
 - **A wiki's file is written whole or not at all.**
   `wiki_core::filesystem::write_atomic` is v1's `write_atomic`: a temporary file
   in the target's folder, named after it with a dot first so a walk passes it
@@ -1374,26 +1411,26 @@ full-text table, so a binary whose C code does not work leaves none.
   time.** `wiki_core::apply::apply` is v1's `_apply_plan` over
   `Plan::changes()`, in v1's order, and `apply::write_file` is one turn of it. A
   file is read again once, its text and its bytes together
-  (`read::read_source`), through the opener every read of a page or an index
-  takes, `read::read_regular`: it opens `O_NONBLOCK` and refuses a file that is
-  not regular on the open handle, so a FIFO swapped in since the plan ends the
-  run rather than holding it. The checks keep v1's order: a file that holds the
-  planned text, with no carriage return, is left silently; then a file whose
-  text is not the text the plan read is left with `Notice::WriteSkip`; so an
-  edit that lands on the planned text draws no notice. A write is stamped only
-  where it changes the file's text, and the block is put in order and stripped
-  of stray blank lines after the stamp, never before: the stamp can drop the
-  alias that kept the order or close the quote that kept a blank line. A write
-  of line ends alone and a text with no closed block are not stamped. A write
-  that finds its folder gone is dropped, and so is any other failed write once
-  the folder is no folder; a failure while the folder is there ends the run. The
-  writes are serial on purpose: a failure leaves every file before it written
-  and none after it touched, which a parallel write could not promise. A file
-  the plan changes nothing of is not read again, where v1 reads every planned
-  file, so an edit to one during the run draws no notice and is kept (registry
-  entry D8). The run is asked whether to stop before each file, and
-  `write_atomic` asks again before its rename, so after an interrupt every file
-  is the old one or the new one.
+  (`read::read_source`), through the opener every read of a page, an index or
+  the counts cache takes, `read::read_regular`: it opens `O_NONBLOCK` and
+  refuses a file that is not regular on the open handle, so a FIFO swapped in
+  since the plan ends the run rather than holding it. The checks keep v1's
+  order: a file that holds the planned text, with no carriage return, is left
+  silently; then a file whose text is not the text the plan read is left with
+  `Notice::WriteSkip`; so an edit that lands on the planned text draws no
+  notice. A write is stamped only where it changes the file's text, and the
+  block is put in order and stripped of stray blank lines after the stamp, never
+  before: the stamp can drop the alias that kept the order or close the quote
+  that kept a blank line. A write of line ends alone and a text with no closed
+  block are not stamped. A write that finds its folder gone is dropped, and so
+  is any other failed write once the folder is no folder; a failure while the
+  folder is there ends the run. The writes are serial on purpose: a failure
+  leaves every file before it written and none after it touched, which a
+  parallel write could not promise. A file the plan changes nothing of is not
+  read again, where v1 reads every planned file, so an edit to one during the
+  run draws no notice and is kept (registry entry D8). The run is asked whether
+  to stop before each file, and `write_atomic` asks again before its rename, so
+  after an interrupt every file is the old one or the new one.
 - **The counts cache is 2.0's own file.** `wiki_core::counts` keeps the word
   counts in `.wiki/cache/word_counts.v2.json`, which holds what v1's
   `word_counts.json` holds, each mtime as Python's `st_mtime` and the file as
@@ -1751,4 +1788,5 @@ full-text table, so a binary whose C code does not work leaves none.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
-  `allow` list of `deny.toml` in the same change.
+  `allow` list of `deny.toml` and the `accepted` list of `about.toml` in the
+  same change.

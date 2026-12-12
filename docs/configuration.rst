@@ -732,6 +732,15 @@ Environment variables
    modification time, so while the stamp is frozen it can report ``Restamped``
    for the same edited file on every run and leave the file's bytes unchanged.
 
+``WIKI_THREADS``
+   A positive integer up to 256, in ASCII digits: the number of threads a
+   command reads and checks the wiki's files with. Unset or empty means 8. The
+   count changes no output, only how fast a command runs. A command reads the
+   variable as it starts, once its command line has parsed, and any other
+   value, such as ``0``, ``-1`` or ``1000``, fails it with exit 2 before it
+   does anything. Help, ``--version``, a command line that does not parse and
+   the git merge driver never read the variable.
+
 Other files under ``.wiki/``
 ----------------------------
 

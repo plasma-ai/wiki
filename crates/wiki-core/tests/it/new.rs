@@ -163,7 +163,8 @@ impl Sandbox {
     }
 
     /// Sweeps the scope of `draft`, at [`PINNED`] and under `context`, as
-    /// `new` does once it has written the index.
+    /// `new` does once it has written the index, with no walk handed to the
+    /// refresh of the counts.
     fn sweep(&self, draft: &Draft, context: Context<'_>) -> Run<Vec<RelativePath>, UpdateError> {
         let settings = self.settings();
         let mut listing = Listing::new(
@@ -176,7 +177,7 @@ impl Sandbox {
             &settings,
             draft.scope().as_str(),
             draft.asked(),
-            draft.walked(),
+            None,
             Some(PINNED),
             context,
         )
@@ -497,6 +498,33 @@ fn a_git_that_cannot_be_started_fails_new_at_the_fence() -> TestResult {
     Ok(())
 }
 
+/// Checks that `new` of a folder below another counts the words from its
+/// pre-flight's walk of the whole wiki, with the folder it makes, as v1
+/// counts them: the new index is counted, and a page made while the sweep
+/// reads git's status is not.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the cache the run wrote"
+)]
+fn new_counts_the_wiki_its_pre_flight_walked() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&["init", "-q"])?;
+    let late = sandbox.path("late.md");
+    let git = sandbox.stand_in(
+        "status",
+        &format!("printf 'one two\\n' > '{}'", late.display()),
+    )?;
+    let Run { result, .. } = sandbox.create_with("notes/x", "D.", "C.", &git, Some(PINNED));
+    assert_eq!(result?.as_str(), "notes/x/_index.md");
+    assert!(late.exists());
+    let cache = fs::read_to_string(sandbox.path(".wiki/cache/word_counts.v2.json"))?;
+    assert!(cache.contains("\"notes/x/_index.md\""), "{cache}");
+    assert!(cache.contains("\"notes/alpha.md\""), "{cache}");
+    assert!(!cache.contains("\"late.md\""), "{cache}");
+    Ok(())
+}
+
 /// Checks that a failure after the checks of the target ends the run in
 /// v1's words, with the index written only where the failure comes after
 /// its write: a folder of the parent's scope that the walk cannot list, a
@@ -605,36 +633,6 @@ fn the_clock_is_read_before_the_write_and_again_by_the_sweep() -> TestResult {
     let created = field(&text, "created").ok_or_else(|| anyhow::anyhow!("{text}"))?;
     let updated = field(&text, "updated").ok_or_else(|| anyhow::anyhow!("{text}"))?;
     assert!(created < updated, "{created} {updated}");
-    Ok(())
-}
-
-/// Checks that the sweep of a folder below the root counts the words of the
-/// pre-flight's walk of the whole wiki, as v1 does, the folder made with
-/// it: a page made after that walk, here while the sweep runs
-/// `git status`, is left to the next run.
-#[test]
-fn the_sweep_counts_the_words_of_the_preflights_walk() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.git(&["init", "-q"])?;
-    sandbox.git(&["add", "-A"])?;
-    sandbox.git(&["commit", "-q", "-m", "wiki"])?;
-    let late = sandbox.path("late.md");
-    let git = sandbox.stand_in(
-        "status",
-        &format!("printf 'one two\\n' > '{}'", late.display()),
-    )?;
-    let Run { result, .. } = sandbox.create_with(
-        "notes/fresh",
-        "The fresh folder.",
-        "Its content.",
-        &git,
-        Some(PINNED),
-    );
-    result?;
-    assert!(late.exists());
-    let cache = sandbox.read(".wiki/cache/word_counts.v2.json")?;
-    assert!(cache.contains("\"notes/fresh/_index.md\""), "{cache}");
-    assert!(!cache.contains("\"late.md\""), "{cache}");
     Ok(())
 }
 

@@ -33,7 +33,6 @@ use wiki_core::Run;
 use wiki_core::apply;
 use wiki_core::counts;
 use wiki_core::git::Git;
-use wiki_core::merge_driver::MergeDriverError;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
 use wiki_core::plan::Listed;
@@ -47,6 +46,7 @@ use wiki_core::update::UpdateError;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
+use wiki_core::walk::WalkError;
 
 use crate::support;
 use crate::support::TestResult;
@@ -619,9 +619,10 @@ fn a_stopped_run_ends_with_the_interrupt(name: &str, lost: bool) -> TestResult {
 
 /// Checks that a failing `git status`, read of the root's folder below the
 /// top of its repository, or read of HEAD's texts leaves no file restamped,
-/// and that a run whose git cannot be started fails at its first call of
-/// git, the read of where git keeps the files `git status` reads, in the
-/// words v1 fails in at its walk, not at the read of `status` it holds.
+/// and that a run whose git cannot be started fails at its walk, as v1
+/// fails, though its first call of git, the read of where git keeps the
+/// files `git status` reads, failed before it, and not at the read of
+/// `status` it holds.
 #[test]
 fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
@@ -644,10 +645,7 @@ fn a_failing_git_status_restamps_nothing_and_fails_where_v1_does() -> TestResult
     ));
     let Run { result, .. } = sandbox.check_with(&unstartable, support::running());
     assert!(
-        matches!(
-            result,
-            Err(UpdateError::Attributes(MergeDriverError::Git(_)))
-        ),
+        matches!(result, Err(UpdateError::Walk(WalkError::Git(_)))),
         "{result:?}"
     );
     Ok(())
@@ -866,6 +864,57 @@ fn a_fifo_a_write_of_one_folder_reads_is_refused_first(fifo: &str, shown: &str) 
     );
     assert_eq!(fs::read(sandbox.path("notes/_index.md"))?, index);
     assert!(!sandbox.path(counts::CACHE).exists());
+    Ok(())
+}
+
+/// Checks that a FIFO among the files `git status` reads for the scope is
+/// refused only once the walk is done, as v1 refuses it: a wiki of its own
+/// that the walk reaches is refused first, and the untrackable check's
+/// notes are said ahead of the refusal.
+#[test_case(true ; "a wiki of its own")]
+#[test_case(false ; "an untrackable page")]
+fn a_fifo_git_status_reads_is_refused_after_the_walk(nested: bool) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds"
+    )]
+    if nested {
+        fs::create_dir_all(sandbox.path("notes/inner/.wiki"))?;
+        fs::write(sandbox.path("notes/inner/.wiki/settings.json"), "{}\n")?;
+    }
+    sandbox.commit()?;
+    let excludes = sandbox.top.join("home/git/ignore");
+    fs::create_dir_all(excludes.parent().unwrap_or(&sandbox.top))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds"
+    )]
+    for (path, text) in [
+        (sandbox.path("notes/secret.md"), page_text("secret")),
+        (excludes, "secret.md\n".to_owned()),
+    ] {
+        fs::write(path, text)?;
+    }
+    support::fifo(&sandbox.path(".gitattributes"))?;
+    let Run { result, notices } = sandbox.check();
+    if nested {
+        assert!(matches!(result, Err(UpdateError::Nested(_))), "{result:?}");
+    } else {
+        assert_eq!(
+            result.map_err(|error| error.to_string()),
+            Err("Cannot read .gitattributes (not a regular file).".to_owned())
+        );
+    }
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|notice| notice.kind() == "path_untrackable")
+            .count(),
+        1,
+        "{:?}",
+        lines(&notices)
+    );
     Ok(())
 }
 
@@ -1311,8 +1360,8 @@ fn a_write_writes_what_a_check_lists_and_converges() -> TestResult {
 }
 
 /// Checks that a write of one folder refreshes the counts of the whole wiki
-/// once its writes are made: a file of another folder is counted too, and
-/// a file written by the run is counted as written.
+/// from the walk it made before its writes: a file of another folder is
+/// counted too, and a file written by the run is counted as written.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -1333,13 +1382,14 @@ fn a_scoped_write_counts_the_whole_wiki_after_its_writes() -> TestResult {
     Ok(())
 }
 
-/// Checks that a write counts the words from the walk of the whole wiki it
-/// made before its writes, as v1 counts them: a page made while git reads
-/// HEAD's text of a page edited since its stamp, which the run stamps
-/// again, is counted by the next write alone.
+/// Checks that a write counts the words from its own walk of the whole wiki,
+/// made before its writes, as v1 counts them: the walk it planned from where
+/// the scope is the whole wiki, and the walk of its refusals where it is one
+/// folder. A page made while git reads HEAD's text of a page edited since
+/// its stamp, which both runs stamp again, is counted by neither.
 #[test_case("" ; "whole wiki")]
 #[test_case("notes" ; "one folder")]
-fn a_page_made_after_the_walk_is_counted_by_the_next_write(name: &str) -> TestResult {
+fn a_write_counts_no_page_made_after_its_walk(name: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["edited"]), ("other", &["alpha"])])?;
     sandbox.commit()?;
     edit(&sandbox.path("notes/edited.md"), 7_200)?;
@@ -1357,9 +1407,9 @@ fn a_page_made_after_the_walk_is_counted_by_the_next_write(name: &str) -> TestRe
         lines(&notices)
     );
     assert!(late.exists());
-    assert!(!sandbox.cache()?.contains("\"other/late.md\""));
-    sandbox.write(name).result?;
-    assert!(sandbox.cache()?.contains("\"other/late.md\""));
+    let cache = sandbox.cache()?;
+    assert!(cache.contains("\"other/alpha.md\""), "{cache}");
+    assert!(!cache.contains("\"other/late.md\""), "{cache}");
     Ok(())
 }
 
@@ -1506,35 +1556,5 @@ fn a_fifo_as_the_counts_cache_holds_no_entry() -> TestResult {
     assert!(result?.is_empty());
     assert!(fs::metadata(cache.join(counts::COUNTS))?.is_file());
     assert!(sandbox.cache()?.contains("\"notes/alpha.md\""));
-    Ok(())
-}
-
-/// Checks that a refresh of the counts that fails after the writes fails
-/// the write in v1's words and keeps the files it wrote: the cache holds an
-/// integer of more digits than Python reads.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
-fn a_refresh_that_fails_keeps_the_writes_before_it() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    let cache = sandbox.path(counts::CACHE);
-    fs::create_dir_all(&cache)?;
-    fs::write(
-        cache.join(counts::COUNTS),
-        format!("{{\"x\": {}}}\n", "1".repeat(5_000)),
-    )?;
-    fs::write(sandbox.path("notes/bare.md"), "Text.\n")?;
-    let Run { result, notices } = sandbox.write("");
-    assert!(matches!(result, Err(UpdateError::Counts(_))), "{result:?}");
-    assert!(
-        lines(&notices)
-            .iter()
-            .any(|line| line.starts_with("Adopted bare page: notes/bare.md")),
-        "{:?}",
-        lines(&notices)
-    );
-    assert!(fs::read_to_string(sandbox.path("notes/bare.md"))?.starts_with("---\n"));
     Ok(())
 }
