@@ -569,6 +569,37 @@ fn a_listed_file_is_restamped_only_where_it_is_an_edit() -> TestResult {
     Ok(())
 }
 
+/// Checks that the pages of a folder HEAD spells decomposed are each
+/// restamped where git composes the names it is given
+/// (`core.precomposeUnicode`, which `git init` sets on macOS), as where it
+/// does not: HEAD's objects are not looked for below a folder named in
+/// letters outside ASCII, which git would compose and so not find.
+#[test]
+fn the_pages_of_a_decomposed_folder_are_restamped_where_git_composes_names() -> TestResult {
+    let folder = "cafe\u{301}";
+    let sandbox = Sandbox::new(&[(folder, &["p", "q"])])?;
+    sandbox.git(&["init", "-q"])?;
+    sandbox.git(&["-c", "core.precomposeUnicode=false", "add", "-A"])?;
+    sandbox.git(&["commit", "-q", "-m", "wiki"])?;
+    sandbox.git(&["config", "core.precomposeUnicode", "true"])?;
+    for page in ["p", "q"] {
+        edit(&sandbox.path(&format!("{folder}/{page}.md")), 7_200)?;
+    }
+
+    let Run { result, notices } = sandbox.check();
+    result?;
+    let restamps: Vec<String> = lines(&notices)
+        .into_iter()
+        .filter(|line| line.starts_with("Restamped"))
+        .collect();
+    assert_eq!(
+        restamps,
+        ["p", "q"]
+            .map(|page| format!("Restamped {folder}/{page}.md: edited since its updated: stamp"))
+    );
+    Ok(())
+}
+
 /// A root index whose block the plan reports as malformed, its keys not
 /// column-0 `key: value` lines, which a stamp, an order and a strip would
 /// make one the next run repairs.
@@ -755,7 +786,7 @@ fn a_git_answer_outside_its_format_fails_in_v1s_words(
 #[test_case("cat-file", r"printf 'oid tree 0\n\n'; exit 0", &[] ; "folder in head")]
 #[test_case(
     "ls-tree",
-    r"printf '160000 commit 0123\tnotes/edited.md\0'; exit 0",
+    r#"printf '160000 commit %s\tnotes/edited.md\0' "$(git -C "$2" rev-parse HEAD:./notes/edited.md)"; exit 0"#,
     &[] ;
     "submodule in head"
 )]

@@ -335,7 +335,9 @@ fn head_texts<'n>(
 ) -> Result<HashMap<&'n str, String>, EditedError> {
     // List the files below the folder that holds every name, with their
     // objects. The pathspec goes as `./<path>`, which `ls-tree` matches
-    // literally, by whole names.
+    // literally, by whole names, and holds only ASCII: git composes a
+    // non-ASCII argument where `core.precomposeUnicode` is set, so a folder
+    // HEAD spells decomposed would match nothing.
     let pathspec = format!("./{}", enclosing_folder(names));
     let mut args: Vec<&OsStr> = LS_TREE.iter().map(OsStr::new).collect();
     args.push(OsStr::new(&pathspec));
@@ -414,8 +416,9 @@ fn head_texts<'n>(
     Ok(texts)
 }
 
-/// Returns the deepest folder that holds each of `names`, relative to the
-/// root they are named from, or the empty path where that is the root.
+/// Returns the deepest folder that holds each of `names` and whose path is
+/// ASCII, relative to the root they are named from, or the empty path where
+/// that is the root.
 fn enclosing_folder(names: &[&str]) -> String {
     let mut folders = names.iter().map(|name| {
         name.rsplit_once('/')
@@ -430,5 +433,7 @@ fn enclosing_folder(names: &[&str]) -> String {
             .count();
         common.truncate(shared);
     }
+    let ascii = common.iter().take_while(|part| part.is_ascii()).count();
+    common.truncate(ascii);
     common.join("/")
 }
