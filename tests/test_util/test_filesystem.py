@@ -361,7 +361,7 @@ def test_read_regular_refuses_a_symlink_unless_it_follows(
 ) -> None:
     """A read that follows no link refuses a symlink, naming it, and reads nothing.
 
-    A read that follows links reads the file the link reaches, as before.
+    A read that follows links reads the file the link reaches.
     """
     target = tmp_path / 'target.json'
     if reached == 'file':
