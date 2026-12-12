@@ -508,7 +508,7 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
 /// read in its place.
 ///
 /// No folder the install writes in, and no file or folder it reads, may be
-/// a symlink git tracks ([`tracked_links`]), `.wiki` among them: a clone's
+/// a symlink git tracks, one git's index holds, `.wiki` among them: a clone's
 /// committed link would have the install write a file outside the wiki,
 /// such as a tool's settings, or copy one into the vault, such as a private
 /// key, and a link that stays in the wiki can lead to a file git does not
