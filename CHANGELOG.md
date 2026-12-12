@@ -339,11 +339,13 @@ commands match 1.11 apart from them and the output changes under Breaking.
   that is the same file as another file of the walk (a link to a page, or
   `_INDEX.md` on a volume that folds case), stops every command that walks the
   wiki with exit 2: `Cannot read <index> (not a regular file).` or
-  `Cannot read <index> (the same file as <file>).` 1.x waits on a FIFO until it
-  gets a signal. It replaces a link to a page with a regular index built from
-  the page's text, so the folder's index takes the page's `desc` and body, and
-  it reads `_INDEX.md` both as the index and as a page, so the wiki never
-  settles.
+  `Cannot read <index> (the same file as <file>).` The second is checked, as in
+  1.x, only where the index is a link or its folder keeps a page whose name
+  differs from `_index.md` only in case, so an `_INDEX.md` that the exclude
+  patterns take out is not refused. 1.x waits on a FIFO until it gets a signal.
+  It replaces a link to a page with a regular index built from the page's text,
+  so the folder's index takes the page's `desc` and body, and it reads
+  `_INDEX.md` both as the index and as a page, so the wiki never settles.
 - `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
   outside the supported set, past the size limits, or with groups nested more
   than 20 deep is refused with a clear error, exit 2, and so is a search that
