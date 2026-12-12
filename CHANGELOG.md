@@ -578,6 +578,13 @@ may include breaking changes, each listed under a Breaking heading.
   Before, it read the home folder's settings in its place, so a merge of the
   wiki's pages and indexes ignored its own settings, such as its timezone, and
   two sides whose zoned `updated:` stamps differed conflicted on the stamp.
+- The merge driver git runs, `wiki _merge`, takes an `_index.md` any side of
+  which holds a NUL byte as git's own merge takes a binary file: it exits 1, a
+  conflict, leaves the current branch's copy in place and prints git's
+  `error: Cannot merge binary files:` line naming that side's file. Before, the
+  index merge stopped on an unbound variable, which macOS's `/bin/bash` 3.2 ends
+  with exit 0, so git recorded a clean merge that dropped the other branch's
+  edits.
 
 ## [1.10.0] - 2026-11-27
 

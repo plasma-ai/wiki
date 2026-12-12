@@ -27,6 +27,7 @@ import pytest
 
 from tests._helpers import (
     GIT,
+    VENV_BIN,
     _env,
     _git,
     _needs_git,
@@ -7532,6 +7533,58 @@ def test_merge_settles_the_stamps_of_a_managed_page(
     else:
         assert result.returncode != 0
         assert '<<<<<<<' in merged
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('pathname', 'binary'),
+    argvalues=[
+        ('wiki/_index.md', 'base'),
+        ('wiki/_index.md', 'ours'),
+        ('wiki/_index.md', 'theirs'),
+    ],
+    ids=['index-base', 'index-ours', 'index-theirs'],
+)
+def test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict(
+    tmp_path: pathlib.Path,
+    pathname: str,
+    binary: str,
+) -> None:
+    """A side that holds a NUL byte is a conflict that keeps ours as it is.
+
+    git's own merge takes such a file as binary: it exits 1, keeps the
+    current branch's copy and names the file in its error line. The
+    driver does the same, since the index merge's line tools cannot read
+    such a side. The merge runs the system's ``/bin/bash``, which on
+    macOS is bash 3.2, where a failed expansion exits 0.
+    """
+    _git_repo(tmp_path)
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    base_text = (
+        '---\nname: wiki\nupdated: 2026-01-01T00:00:00Z\n---\n'
+        '\n# wiki\n\n***\n\nFirst line.\n\nMiddle line.\n\nLast line.\n'
+    )
+    texts = {
+        'base': base_text,
+        'ours': base_text.replace('First line.', 'Our first line.'),
+        'theirs': base_text.replace('Last line.', 'Their last line.'),
+    }
+    texts[binary] += '\0\n'
+    sides = {name: tmp_path / name for name in texts}
+    for name, text in texts.items():
+        _write(sides[name], text)
+    # put the system's bash ahead of any other on the PATH
+    shim = tmp_path.parent / f'{tmp_path.name}_bin'
+    shim.mkdir()
+    (shim / 'bash').symlink_to('/bin/bash')
+    path = os.pathsep.join([str(shim), str(VENV_BIN), os.environ['PATH']])
+
+    args = [str(sides[name]) for name in ('base', 'ours', 'theirs')]
+    result = _wiki(tmp_path, '_merge', *args, '7', pathname, env={'PATH': path})
+    assert result.returncode == 1, result.stdout + result.stderr
+    error = f'error: Cannot merge binary files: {sides[binary]}'
+    assert error in result.stderr.splitlines()
+    assert sides['ours'].read_text(encoding='utf-8') == texts['ours']
 
 
 @_needs_git
