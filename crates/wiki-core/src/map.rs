@@ -356,8 +356,9 @@ impl Indexes {
     /// their rows asked about in parallel. A folder whose index is no file
     /// is neither listed nor read, as v1 lists a folder only once it has an
     /// index to read. The scope's index is read before the scope is listed,
-    /// as v1 reads it, so an index that fails to read asks git nothing. A failure to read is kept with its folder, for the
-    /// pass that reaches the folder to meet where v1 meets it.
+    /// as v1 reads it, so an index that fails to read asks git nothing. A
+    /// failure to read is kept with its folder, for the pass that reaches
+    /// the folder to meet where v1 meets it.
     ///
     /// # Errors
     ///

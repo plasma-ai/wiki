@@ -134,10 +134,9 @@ releases.
   write, so a refused run leaves the tree as it was: a page or index with merge
   conflict markers, one that is not UTF-8 or that it may not read, a
   `.obsidian/` or `.wiki/obsidian/` JSON file that does not read or merge, a
-  `.gitattributes` it may not read, a word-count cache holding a number past
-  Python's digit limit, and a path the Obsidian install makes that stands as the
-  wrong kind, such as a file at `.obsidian/plugins` or a folder at a plugin's
-  `main.js`, refused with
+  `.gitattributes` it may not read, and a path the Obsidian install makes that
+  stands as the wrong kind, such as a file at `.obsidian/plugins` or a folder at
+  a plugin's `main.js`, refused with
   `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`; a
   folder where a run online writes a downloaded plugin's `main.js`, in the vault
   or staged under `.wiki/obsidian/plugins/`, is refused the same way, with
@@ -198,6 +197,27 @@ releases.
   every folder again after the writes, which took up to a fifth of the run on a
   wiki of 100,000 pages. A page another process adds during the run is counted
   by the next run, as in 1.x.
+- A file larger than memory holds, such as a sparse file of a few petabytes,
+  fails each command that reads it with exit 2 and `out of memory: '<path>'`,
+  where 1.x prints a bare `Error: ` line. `wiki search` fails on such a page
+  too, where it skips a page it cannot read for any other reason. Before, the
+  process aborted with exit 134.
+- A word-count cache, `.wiki/cache/word_counts.v2.json`, that holds an integer
+  of more than 4,300 digits is discarded and rebuilt, as a corrupt cache is.
+  Before, `wiki map`, `wiki init`, `wiki update` and `wiki new` stopped with
+  exit 2 and Python's
+  `Exceeds the limit (4300 digits) for integer string conversion` message, which
+  told the user to call `sys.set_int_max_str_digits()`. 1.x still fails this way
+  on its own `word_counts.json`.
+- `wiki search` fails with exit 2 and
+  `cannot index <path>: its modification time is out of range` on a page
+  modified after April 2262 or before September 1677, whose time in nanoseconds
+  the index cannot hold, as 1.x fails. Before, it indexed the page under a wrong
+  time and exited 0.
+- The word-count cache, and the journal files of the `wiki search` index, are
+  opened without waiting, so a FIFO put in place of one while a command runs
+  cannot hold the command. Before, a FIFO that took the file's place between the
+  check of its kind and its open made the command wait for a peer.
 
 ## [2.0.0rc1] - 2026-12-10
 

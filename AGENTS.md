@@ -1378,26 +1378,26 @@ full-text table, so a binary whose C code does not work leaves none.
   time.** `wiki_core::apply::apply` is v1's `_apply_plan` over
   `Plan::changes()`, in v1's order, and `apply::write_file` is one turn of it. A
   file is read again once, its text and its bytes together
-  (`read::read_source`), through the opener every read of a page or an index
-  takes, `read::read_regular`: it opens `O_NONBLOCK` and refuses a file that is
-  not regular on the open handle, so a FIFO swapped in since the plan ends the
-  run rather than holding it. The checks keep v1's order: a file that holds the
-  planned text, with no carriage return, is left silently; then a file whose
-  text is not the text the plan read is left with `Notice::WriteSkip`; so an
-  edit that lands on the planned text draws no notice. A write is stamped only
-  where it changes the file's text, and the block is put in order and stripped
-  of stray blank lines after the stamp, never before: the stamp can drop the
-  alias that kept the order or close the quote that kept a blank line. A write
-  of line ends alone and a text with no closed block are not stamped. A write
-  that finds its folder gone is dropped, and so is any other failed write once
-  the folder is no folder; a failure while the folder is there ends the run. The
-  writes are serial on purpose: a failure leaves every file before it written
-  and none after it touched, which a parallel write could not promise. A file
-  the plan changes nothing of is not read again, where v1 reads every planned
-  file, so an edit to one during the run draws no notice and is kept (registry
-  entry D8). The run is asked whether to stop before each file, and
-  `write_atomic` asks again before its rename, so after an interrupt every file
-  is the old one or the new one.
+  (`read::read_source`), through the opener every read of a page, an index or
+  the counts cache takes, `read::read_regular`: it opens `O_NONBLOCK` and
+  refuses a file that is not regular on the open handle, so a FIFO swapped in
+  since the plan ends the run rather than holding it. The checks keep v1's
+  order: a file that holds the planned text, with no carriage return, is left
+  silently; then a file whose text is not the text the plan read is left with
+  `Notice::WriteSkip`; so an edit that lands on the planned text draws no
+  notice. A write is stamped only where it changes the file's text, and the
+  block is put in order and stripped of stray blank lines after the stamp, never
+  before: the stamp can drop the alias that kept the order or close the quote
+  that kept a blank line. A write of line ends alone and a text with no closed
+  block are not stamped. A write that finds its folder gone is dropped, and so
+  is any other failed write once the folder is no folder; a failure while the
+  folder is there ends the run. The writes are serial on purpose: a failure
+  leaves every file before it written and none after it touched, which a
+  parallel write could not promise. A file the plan changes nothing of is not
+  read again, where v1 reads every planned file, so an edit to one during the
+  run draws no notice and is kept (registry entry D8). The run is asked whether
+  to stop before each file, and `write_atomic` asks again before its rename, so
+  after an interrupt every file is the old one or the new one.
 - **The counts cache is 2.0's own file.** `wiki_core::counts` keeps the word
   counts in `.wiki/cache/word_counts.v2.json`, which holds what v1's
   `word_counts.json` holds, each mtime as Python's `st_mtime` and the file as

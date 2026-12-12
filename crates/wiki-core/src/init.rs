@@ -13,14 +13,13 @@
 //! which the sweep cannot read, is refused, and the sweep is planned, with
 //! the root index the run writes held in memory, and a file that holds a
 //! conflict marker refused; a root not made yet holds no tree, and is
-//! walked and planned once it is made. The word-count cache is read, and a
-//! root index or settings file the run holds to write that was made while
-//! it read the tree is refused, never written over. Only then are the root
-//! and the settings file written and the settings
-//! warnings said, and the walk's notices after them. The staged config is
-//! seeded, the root index written where there is none, and the plan written
-//! under the one stamp of the run. The notices of the plan are not said, as
-//! v1 drops them. The word counts are refreshed last.
+//! walked and planned once it is made. A root index or settings file the
+//! run holds to write that was made while it read the tree is refused,
+//! never written over. Only then are the root and the settings file written
+//! and the settings warnings said, and the walk's notices after them. The
+//! staged config is seeded, the root index written where there is none, and
+//! the plan written under the one stamp of the run. The notices of the plan
+//! are not said, as v1 drops them. The word counts are refreshed last.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -128,8 +127,7 @@ pub enum InitError {
     /// A write of the plan fails.
     #[error(transparent)]
     Apply(ApplyError),
-    /// The word-count cache holds an integer Python does not read, or the
-    /// refresh of the word counts fails.
+    /// The refresh of the word counts fails.
     #[error(transparent)]
     Counts(CountsError),
     /// The run was asked to stop.
@@ -380,9 +378,6 @@ fn initialized(
     } else {
         None
     };
-    // The refresh of the word counts after the writes reads the cache, so a
-    // cache it refuses is refused here, before the writes.
-    counts::read_cache(root)?;
     // An entry that stood before the run, such as a broken link, was not
     // made during it.
     refuse_made_during_run(
