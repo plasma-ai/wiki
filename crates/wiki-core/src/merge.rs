@@ -8,7 +8,10 @@
 //! Both wiki merges keep the later `updated` stamp, and a clean index merge
 //! gets the H1 and the row order `update` writes. The merge's exit code is
 //! git's verdict, and no step around the merge changes it: a step that fails
-//! leaves the files as the merge left them.
+//! leaves the files as the merge left them. A binary file is a conflict that
+//! keeps ours, as in git's own merge: the text merge's refusal of one passes
+//! on as a conflict, and the index merge reports one for a side that holds a
+//! NUL byte.
 //!
 //! A wiki whose `.wiki/wiki.py` hook names its own class is merged as v1
 //! merges one whose hook will not load: the engine runs no hook, so every
@@ -39,7 +42,6 @@ use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::git::Git;
-use crate::git::IgnoreProbe;
 use crate::git::InputError;
 use crate::marker::DELIMITER;
 use crate::plan;
@@ -94,8 +96,9 @@ pub struct MergeEnvironment<'a> {
 #[derive(Debug)]
 pub struct Merged {
     /// The exit code the driver passes on to git, as v1's `SystemExit`
-    /// gives it: the process's own code, or, for a process a signal ended,
-    /// the low byte of the negated signal.
+    /// gives it: the process's own code, 1 where git's text merge fails
+    /// above 128, or, for a process a signal ended, the low byte of the
+    /// negated signal.
     pub code: u8,
     /// What the merge wrote on stdout.
     pub stdout: Vec<u8>,
@@ -165,13 +168,17 @@ pub fn merge(
         None => ("git", text_merge()),
     };
     let finished = child::run(program, &args, environment.env, None, context)?;
-    // a process a signal ended returns the negated signal, which Python
-    // exits with modulo 256
-    let code = finished
-        .status
-        .code()
-        .or_else(|| finished.status.signal().map(i32::wrapping_neg))
-        .map_or(1, |code| code.to_le_bytes()[0]);
+    // git's text merge exits 255 where it refuses a binary file, leaving ours
+    // as it was, and git reads a driver's exit above 128 as a crash that
+    // fails the whole merge: pass it on as the conflict git's own merge makes
+    // of a binary file. A process a signal ended returns the negated signal,
+    // which Python exits with modulo 256
+    let code = match finished.status.code() {
+        Some(code) if (program == "git") && (code > 128) => 1,
+        code => code
+            .or_else(|| finished.status.signal().map(i32::wrapping_neg))
+            .map_or(1, |code| code.to_le_bytes()[0]),
+    };
     // bring a clean index merge's H1 and row order to update's form; a
     // conflicted merge is resolved by hand, then updated
     if canonicalize && (code == 0) {
@@ -432,10 +439,7 @@ fn manages_page(
     }
     let candidates = [".", INDEX, relative];
     match git::check_ignore(environment.git, root, candidates, context) {
-        Ok(IgnoreProbe::Matched(matched)) => Ok((matched.contains(b".".as_slice())
-            && matched.contains(INDEX.as_bytes()))
-            || !matched.contains(relative.as_bytes())),
-        Ok(IgnoreProbe::NoRepository | IgnoreProbe::Unavailable) => Ok(true),
+        Ok(probe) => Ok(!probe.fences(relative.as_bytes())),
         Err(InputError::Git(RunChildError::Interrupted(interrupted))) => Err(interrupted.into()),
         Err(_) => Ok(false),
     }

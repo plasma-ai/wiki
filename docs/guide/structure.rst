@@ -72,9 +72,9 @@ children, and ``wiki lint`` reports the missing index.
 
 An ``_index.md`` must be a file of its own. One that is not a regular file,
 such as a FIFO, one that is a broken link (a symlink that reaches no file), and
-one that is the same file as another file of the walk, through a symlink or a
-name that differs only in case on a volume that folds case, stop every command
-that walks the wiki with an error that names it:
+one that is the same file as another file of the walk, where it is a symlink or
+its folder holds a page whose name differs from ``_index.md`` only in case, stop
+every command that walks the wiki with an error that names it:
 ``Cannot read notes/_index.md (not a regular file).``,
 ``Cannot read notes/_index.md (a broken link).`` or
 ``Cannot read notes/_index.md (the same file as notes/page.md).``
@@ -237,13 +237,12 @@ the region the ``wiki read`` slice options select and ``wiki match`` scans
 The cache maintains itself: entries whose mtime or size no longer match are
 recomputed lazily, and so is an entry whose count its file cannot hold (below
 zero, or more words than the file has bytes). A corrupt cache is discarded
-and rebuilt, one nested more than 512 levels deep or holding a lone surrogate
-escape included, and a failed cache write never fails a command. The one
-cache that stops a command holds an integer of more than 4,300 digits, and the
-command fails with the message Python's reader gives for it, as 1.x fails.
-The cache directory carries its own ``.gitignore`` (containing ``*``) so it
-never needs host-repo ignore configuration, and it can be deleted at any
-time — the worst case is a full recompute on the next run.
+and rebuilt, one nested more than 512 levels deep, holding a lone surrogate
+escape or holding an integer of more than 4,300 digits included, and a failed
+cache write never fails a command. The cache directory carries its own
+``.gitignore`` (containing ``*``) so it never needs host-repo ignore
+configuration, and it can be deleted at any time — the worst case is a full
+recompute on the next run.
 
 ``wiki search`` keeps a second derived store beside the counts,
 ``.wiki/cache/search.v2.db``, on the same contract: each search refreshes the

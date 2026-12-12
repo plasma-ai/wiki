@@ -270,7 +270,7 @@ fn map_survives_page_deleted_mid_count() -> TestResult {
     );
     let context = support::running();
 
-    let cache = counts::read_cache(&sandbox.root)?;
+    let cache = counts::read_cache(&sandbox.root);
     let survey = counts::survey(&mut listing, context).result?;
     fs::remove_file(sandbox.path("core/doomed.md"))?;
     let counted = counts::count(&sandbox.root, survey, &cache, context)?;
@@ -374,7 +374,7 @@ fn a_write_of_the_counts_that_fails_or_stops_leaves_no_temp_file() -> TestResult
         &sandbox.git,
     );
     let context = support::running();
-    let cache = counts::read_cache(&sandbox.root)?;
+    let cache = counts::read_cache(&sandbox.root);
     let survey = counts::survey(&mut listing, context).result?;
     let counted = counts::count(&sandbox.root, survey, &cache, context)?;
     let stored = counts::store(&sandbox.root, &cache, &counted, Context::new(&STOPPED));
@@ -412,8 +412,9 @@ fn a_run_asked_to_stop_ends_the_map() -> TestResult {
 /// numbers with the file's: an integer mtime and a float size among them,
 /// and a count as large as the file. A `bool` or a value of another type,
 /// a size with a fraction, a count no file's body can hold, and a cache
-/// that is damaged are counted again with no failure: where v1 shows such
-/// a count, fails on such a cache or reads its other entries (D15).
+/// that is damaged, one holding an integer past Python's digit limit
+/// among them, are counted again with no failure: the cache only saves
+/// work.
 #[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE.0, "words": 5}}"#, "5"; "an integer mtime and a float size")]
 #[test_case(r#"{"core/design.md": {"mtime": MTIME.0, "size": SIZE, "words": SIZE}}"#, "SIZE"; "a count as large as the file")]
 #[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE, "words": true}}"#, "6"; "a count that is a bool")]
@@ -427,6 +428,7 @@ fn a_run_asked_to_stop_ends_the_map() -> TestResult {
 #[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE, "words": 18446744073709551616}}"#, "6"; "a count past 64 bits")]
 #[test_case(r#"{"\ud800": 1, "core/design.md": {"mtime": MTIME, "size": SIZE, "words": 5}}"#, "6"; "a key with a lone surrogate")]
 #[test_case(r#"{"core/design.md": DEEP}"#, "6"; "a cache nested past the reader")]
+#[test_case(r#"{"x": MANY, "core/design.md": {"mtime": MTIME, "size": SIZE, "words": 5}}"#, "6"; "a cache with an integer past the digit limit")]
 #[test_case("{", "6"; "a cache that is no JSON")]
 #[test_case("[]", "6"; "a cache that is no mapping")]
 #[test_case("{\"core/design.md\": <ff>}", "6"; "a cache that is not UTF-8")]
@@ -442,6 +444,7 @@ fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) ->
             .replace("PAST", &(size + 1).to_string())
             .replace("SIZE", &size.to_string())
             .replace("DEEP", &("[".repeat(NESTING) + &"]".repeat(NESTING)))
+            .replace("MANY", &"9".repeat(5_000))
     };
     // A NUL stands in for the byte that is not UTF-8 until the text is bytes.
     let bytes: Vec<u8> = filled(cache)
@@ -665,9 +668,8 @@ fn a_description_is_cut_as_v1_cuts_it(desc_limit: Option<DescLimit>, expected: &
 /// category filter's pass ahead of the render or not: a scope that names no
 /// folder; a folder that can be searched but not listed, met by the walk of
 /// the counts where the lines show words; an index that cannot be read,
-/// where its folder holds nothing to link too; a page that cannot be read
-/// for its count; and a cache that holds an integer of more digits than
-/// Python reads.
+/// where its folder holds nothing to link too; and a page that cannot be
+/// read for its count.
 #[test_case(Fault::NoScope, false, false, Failure::Scope; "a scope that names no folder")]
 #[test_case(Fault::Unlisted, false, false, Failure::Walk; "a folder that cannot be listed")]
 #[test_case(Fault::Unlisted, false, true, Failure::Walk; "a folder that cannot be listed, filtered")]
@@ -676,7 +678,6 @@ fn a_description_is_cut_as_v1_cuts_it(desc_limit: Option<DescLimit>, expected: &
 #[test_case(Fault::Unreadable, false, true, Failure::Read; "an index that cannot be read, filtered")]
 #[test_case(Fault::UnreadableAlone, false, false, Failure::Read; "an index that cannot be read alone in its folder")]
 #[test_case(Fault::UnreadablePage, true, false, Failure::CountsRead; "a page that cannot be read")]
-#[test_case(Fault::Digits, true, false, Failure::CountsCache; "a cache of too many digits")]
 fn a_run_fails_where_v1_fails(
     fault: Fault,
     words: bool,
@@ -697,17 +698,6 @@ fn a_run_fails_where_v1_fails(
             mode("core/_index.md", 0o000)?;
         }
         Fault::UnreadablePage => mode("core/design.md", 0o000)?,
-        Fault::Digits => {
-            fs::create_dir_all(sandbox.path(counts::CACHE))?;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test writes the files of the tree it builds, which nothing reads yet"
-            )]
-            fs::write(
-                sandbox.path(counts::CACHE).join(counts::COUNTS),
-                format!("{{\"a\": 1{}}}", "0".repeat(5_000)),
-            )?;
-        }
     }
     let options = MapOptions {
         category: filtered.then(Vec::new),
@@ -761,7 +751,7 @@ fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     let keys: Vec<&str> = survey.files.iter().map(|file| file.key.as_str()).collect();
     assert_eq!(keys, ["_index.md", "core/_index.md", "core/design.md"]);
     assert!(survey.stopped.is_none());
-    let cache = counts::read_cache(&sandbox.root)?;
+    let cache = counts::read_cache(&sandbox.root);
     let counted = counts::count(&sandbox.root, survey, &cache, context)?;
     assert_eq!(counted.counts().get("core/design.md"), Some(&0));
 
@@ -790,8 +780,6 @@ enum Fault {
     UnreadableAlone,
     /// The page `core/design.md` cannot be read.
     UnreadablePage,
-    /// The cache holds an integer of more digits than Python reads.
-    Digits,
 }
 
 /// The failure a run ends with.
@@ -807,8 +795,6 @@ enum Failure {
     CountsWalk,
     /// A page cannot be read for its count.
     CountsRead,
-    /// The cache cannot be read as Python reads it.
-    CountsCache,
 }
 
 impl Failure {
@@ -820,7 +806,6 @@ impl Failure {
             Self::Read => matches!(error, MapError::Read(_)),
             Self::CountsWalk => matches!(error, MapError::Counts(CountsError::Walk(_))),
             Self::CountsRead => matches!(error, MapError::Counts(CountsError::Read(_))),
-            Self::CountsCache => matches!(error, MapError::Counts(CountsError::Cache(_))),
         }
     }
 }

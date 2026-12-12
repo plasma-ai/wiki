@@ -30,7 +30,6 @@ use wiki_pytext::codec;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
-use wiki_pytext::json::LoadError;
 use wiki_pytext::json::Value;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::unicode;
@@ -69,10 +68,6 @@ pub type Counts = HashMap<String, u64>;
 /// The failure of a refresh of the counts.
 #[derive(Debug, thiserror::Error)]
 pub enum CountsError {
-    /// The cache holds an integer of more digits than Python's `int` reads,
-    /// which v1 fails on as Python's `ValueError` words it.
-    #[error(transparent)]
-    Cache(LoadError),
     /// The walk cannot list a folder, finds a name it refuses, or cannot
     /// run git.
     #[error(transparent)]
@@ -152,7 +147,7 @@ impl Counted {
 ///
 /// # Errors
 ///
-/// Returns the errors of [`read_cache`], [`survey`] and [`count`], and
+/// Returns the errors of [`survey`] and [`count`], and
 /// [`CountsError::Interrupted`] where `context` asks the run to stop. A
 /// failed write of the cache is no error. The notices of the walk stay in
 /// the [`Run`].
@@ -167,7 +162,7 @@ pub fn load_counts(
         if fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_symlink()) {
             return Ok(Counts::new());
         }
-        let cache = read_cache(&root)?;
+        let cache = read_cache(&root);
         let surveyed = context.time(
             || Stage::Walk,
             || match walked {
@@ -189,43 +184,26 @@ pub fn load_counts(
     Run { result, notices }
 }
 
-/// Reads the cache of the wiki at `root`, as v1 does before its walk.
+/// Reads the cache of the wiki at `root`, before the walk.
 ///
-/// Only a regular file, or a link to one, is read: anything else holds no
-/// entry, so a FIFO at the path holds no run in its open.
-///
-/// # Errors
-///
-/// Returns [`CountsError::Cache`] where the file holds an integer of more
-/// digits than Python reads; any other file that does not read as JSON
-/// holds no entry, and so does one nested past the reader's depth or with
-/// a lone surrogate, which v1 reads (D15).
-pub fn read_cache(root: &Path) -> Result<Cache, CountsError> {
-    let path = root.join(CACHE).join(COUNTS);
-    if !fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
-        return Ok(Cache::default());
-    }
-    let Ok(bytes) = fs::read(&path) else {
-        return Ok(Cache::default());
+/// The cache only saves work, so a file that cannot be read, or holds no
+/// JSON object Python's reader takes, holds no entry, and every file is
+/// counted again. It is opened as a page is, without waiting, and judged on
+/// the open handle, so a FIFO at the path, there from the start or swapped
+/// in, holds no run in its open.
+pub fn read_cache(root: &Path) -> Cache {
+    let Ok(bytes) = read::read_regular(root, &Path::new(CACHE).join(COUNTS)) else {
+        return Cache::default();
     };
     let Ok(text) = codec::read_text(&bytes) else {
-        return Ok(Cache::default());
+        return Cache::default();
     };
-    let value = match json::loads(&text) {
-        Ok(value) => value,
-        Err(LoadError::Digits(digits)) => {
-            return Err(CountsError::Cache(LoadError::Digits(digits)));
-        }
-        Err(LoadError::Syntax(_) | LoadError::UnheldSurrogate(_) | LoadError::TooDeep) => {
-            return Ok(Cache::default());
-        }
+    let Ok(Value::Dict(pairs)) = json::loads(&text) else {
+        return Cache::default();
     };
-    let Value::Dict(pairs) = value else {
-        return Ok(Cache::default());
-    };
-    Ok(Cache {
+    Cache {
         entries: pairs.into_iter().collect(),
-    })
+    }
 }
 
 /// Walks the wiki `listing` lists from its root, as v1's `_load_counts`
@@ -439,9 +417,9 @@ impl Cache {
     /// whose `words` is an integer that is no `bool`.
     ///
     /// A count below 0 or past the file's size in bytes is stale and
-    /// counted again (D15): a word takes a byte at least, so only a cache
-    /// written by hand holds one, and the sums of the counts stay below the
-    /// size of the tree.
+    /// counted again: a word takes a byte at least, so only a cache written
+    /// by hand holds one, and the sums of the counts stay below the size of
+    /// the tree.
     fn fresh(&self, file: &Surveyed) -> Option<u64> {
         let Some(Value::Dict(fields)) = self.entries.get(&file.key) else {
             return None;

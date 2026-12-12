@@ -31,6 +31,7 @@ use crate::git::IrregularInput;
 use crate::notice::Notice;
 use crate::settings::CheckSettingsError;
 use crate::settings::SETTINGS;
+use crate::walk;
 use crate::walk::INDEX;
 use crate::walk::Tree;
 
@@ -337,7 +338,7 @@ pub fn untrackable_rows(
     let parents = payload
         .split(|&byte| byte == 0)
         .filter(|entry| !entry.is_empty())
-        .map(|entry| git::parent(entry.strip_prefix(b"./").unwrap_or(entry)));
+        .map(|entry| walk::parent(entry.strip_prefix(b"./").unwrap_or(entry)));
     let folders = git::enclosing_folders(parents);
     git.inputs(root, true, context)?
         .refuse(Input::Ignores, &folders, true)
