@@ -7,6 +7,7 @@
 //! download runs `curl`, so a machine without it finishes setup as one
 //! offline does, with a warning that says to run the command again.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
@@ -14,6 +15,7 @@ use std::fs::OpenOptions;
 use std::io;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -39,6 +41,7 @@ use crate::context::Interrupted;
 use crate::filesystem;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
+use crate::git;
 use crate::git::Git;
 use crate::notice::Notice;
 use crate::run::Run;
@@ -132,14 +135,15 @@ impl StagedConfig<'_> {
     }
 
     /// Refuses what stops the copy of each staged plugin into the vault's
-    /// plugins folder `plugins` part way ([`refuse_copy_kinds`]), and, where
-    /// `online`, a path of the wrong kind where a pinned plugin's download
-    /// writes.
+    /// plugins folder `plugins` part way ([`refuse_copy_kinds`]), a symlink
+    /// in `links` among it, and, where `online`, a path of the wrong kind
+    /// where a pinned plugin's download writes.
     fn refuse_plugin_kinds(
         &self,
         root: &Path,
         plugins: &Path,
         online: bool,
+        links: &TrackedLinks,
     ) -> Result<(), ConfigError> {
         match self {
             Self::Folder(folder) => {
@@ -147,12 +151,12 @@ impl StagedConfig<'_> {
                 if !fs::metadata(&source).is_ok_and(|metadata| metadata.is_dir()) {
                     return Ok(());
                 }
-                refuse_link(root, &source)?;
+                refuse_link(root, &source, links)?;
                 for name in sorted_names(&source)? {
                     let from = source.join(&name);
                     if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
                         let target = plugins.join(&name);
-                        refuse_copy_kinds(root, &from, &target)?;
+                        refuse_copy_kinds(root, &from, &target, links)?;
                         if online {
                             refuse_download_kinds(root, &name, &target, Some(&from))?;
                         }
@@ -166,7 +170,7 @@ impl StagedConfig<'_> {
                 for (name, entry) in visible(source.entries()) {
                     if let DirEntry::Dir(child) = entry {
                         let target = plugins.join(name);
-                        refuse_template_kinds(root, child, &target)?;
+                        refuse_template_kinds(root, child, &target, links)?;
                         if online {
                             refuse_download_kinds(root, name, &target, None)?;
                         }
@@ -178,16 +182,41 @@ impl StagedConfig<'_> {
     }
 
     /// Returns the bytes of the top-level file `name` of the staged config
-    /// of the wiki at `root`.
-    fn read(&self, root: &Path, name: &OsStr) -> Result<Vec<u8>, ConfigError> {
+    /// of the wiki at `root`, refused where it is a symlink in `links`.
+    fn read(
+        &self,
+        root: &Path,
+        name: &OsStr,
+        links: &TrackedLinks,
+    ) -> Result<Vec<u8>, ConfigError> {
         match self {
-            Self::Folder(folder) => read_regular(root, &folder.join(name)),
+            Self::Folder(folder) => {
+                let path = folder.join(name);
+                refuse_link(root, &path, links)?;
+                read_regular(root, &path)
+            }
             Self::Template => Ok(asset::OBSIDIAN
                 .get_file(Path::new(name))
                 .expect("a listed file of the template should be there")
                 .contents()
                 .to_vec()),
         }
+    }
+}
+
+/// The symlinks git tracks in a wiki's `.wiki` and `.obsidian` folders
+/// ([`tracked_links`]), each kept by the device and inode of the link
+/// itself, so a path that reaches a link under a name in another case is the
+/// same link.
+#[derive(Default)]
+struct TrackedLinks(HashSet<(u64, u64)>);
+
+impl TrackedLinks {
+    /// Returns whether `path` is a symlink git tracks.
+    fn holds(&self, path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|metadata| {
+            metadata.is_symlink() && self.0.contains(&(metadata.dev(), metadata.ino()))
+        })
     }
 }
 
@@ -268,14 +297,21 @@ pub enum ConfigError {
         path: PathBuf,
     },
     /// A folder the install writes in, or a file or folder it reads, is a
-    /// symlink: the install would write or read where the link leads, which
-    /// may be outside the wiki or a file git does not track, such as one in
-    /// `.git`.
-    #[error("Cannot install the Obsidian config: {} is a symlink.", path::py_display(.path))]
-    IsLink {
+    /// symlink git tracks: a clone's committed link would have the install
+    /// write or read where it leads, which may be outside the wiki or a file
+    /// git does not track, such as one in `.git`.
+    #[error(
+        "Cannot install the Obsidian config: {} is a symlink git tracks.",
+        path::py_display(.path)
+    )]
+    TrackedLink {
         /// The link, below the root.
         path: PathBuf,
     },
+    /// git cannot be run for a reason other than a missing file (see
+    /// [`Git::run`]), or a pipe to it fails.
+    #[error(transparent)]
+    Git(RunChildError),
     /// A file cannot be written.
     #[error(transparent)]
     Write(WriteAtomicError),
@@ -315,6 +351,17 @@ impl From<SweepError> for ConfigError {
         match error {
             SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
             error => Self::Settings(error),
+        }
+    }
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<RunChildError> for ConfigError {
+    fn from(error: RunChildError) -> Self {
+        match error {
+            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Git(error),
         }
     }
 }
@@ -461,46 +508,56 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
 /// read in its place.
 ///
 /// No folder the install writes in, and no file or folder it reads, may be
-/// a symlink, `.wiki` among them: a clone's committed link would have the
-/// install write a file outside the wiki, such as a tool's settings, or copy
-/// one into the vault, such as a private key, and a link that stays in the
-/// wiki can lead to a file git does not track, such as one in `.git`. A
-/// file the install writes that is a link is replaced, never followed.
+/// a symlink git tracks ([`tracked_links`]), `.wiki` among them: a clone's
+/// committed link would have the install write a file outside the wiki,
+/// such as a tool's settings, or copy one into the vault, such as a private
+/// key, and a link that stays in the wiki can lead to a file git does not
+/// track, such as one in `.git`. A link git does not track is the user's
+/// own, such as an `.obsidian` folder shared between vaults, and the install
+/// follows it. A file the install writes that is a link is replaced, never
+/// followed.
 ///
 /// # Errors
 ///
 /// Returns [`ConfigError::Offline`] for a value of `OFFLINE_MODE` other than
-/// `true` or `false`, [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`]
-/// for a path of the wrong kind, [`ConfigError::IsLink`] for a symlink,
+/// `true` or `false`, [`ConfigError::Git`] where git cannot be run,
+/// [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`] for a path of
+/// the wrong kind, [`ConfigError::TrackedLink`] for a symlink git tracks,
 /// [`ConfigError::NotRegular`] and [`ConfigError::Unreadable`] for a staged
-/// plugin's file the copy cannot read, and the failure [`update_config`]
-/// returns for a file it reads or merges, or a folder of the staged config
-/// it lists.
-pub fn check_vault(root: &Path, offline: Option<&OsStr>) -> Result<(), ConfigError> {
+/// plugin's file the copy cannot read, the failure [`update_config`] returns
+/// for a file it reads or merges, or a folder of the staged config it lists,
+/// and [`ConfigError::Interrupted`] where `context` asks the run to stop.
+pub fn check_vault(
+    git: &Git,
+    root: &Path,
+    offline: Option<&OsStr>,
+    context: Context<'_>,
+) -> Result<(), ConfigError> {
     let online = !is_offline(offline)?;
     let staged = root.join(STAGED);
     let plugins = root.join(VAULT).join("plugins");
+    let links = tracked_links(git, root, context)?;
     // The folders the install makes, then the files it writes in each
     // plugin's folder, in the order it makes them.
-    refuse_link(root, &root.join(WIKI_DIR))?;
-    refuse_not_folder(root, &staged)?;
+    refuse_link(root, &root.join(WIKI_DIR), &links)?;
+    refuse_not_folder(root, &staged, &links)?;
     let source = if fs::metadata(&staged).is_ok() {
         StagedConfig::Folder(&staged)
     } else {
         StagedConfig::Template
     };
-    refuse_not_folder(root, &root.join(VAULT))?;
-    refuse_not_folder(root, &plugins)?;
-    source.refuse_plugin_kinds(root, &plugins, online)?;
+    refuse_not_folder(root, &root.join(VAULT), &links)?;
+    refuse_not_folder(root, &plugins, &links)?;
+    source.refuse_plugin_kinds(root, &plugins, online, &links)?;
     for id in BUNDLED {
         let target = plugins.join(id);
-        refuse_not_folder(root, &target)?;
+        refuse_not_folder(root, &target, &links)?;
         for name in BUNDLED_ASSETS {
             refuse_folder(root, &target.join(name))?;
         }
     }
     // The top-level JSON files the install reads and merges.
-    vault_texts(root, &source)?;
+    vault_texts(root, &source, &links)?;
     Ok(())
 }
 
@@ -562,11 +619,74 @@ fn updated(
         }
     }
     // Write or merge each top-level JSON file of the staged config, each
-    // read and merged before any is written.
-    for (path, bytes) in vault_texts(root, &StagedConfig::Folder(&staged))? {
+    // read and merged before any is written. The check has refused each
+    // symlink git tracks, so the install follows every link.
+    let links = TrackedLinks::default();
+    for (path, bytes) in vault_texts(root, &StagedConfig::Folder(&staged), &links)? {
         filesystem::write_atomic(&path, &bytes, context)?;
     }
     Ok(warnings)
+}
+
+/// Returns the symlinks git tracks in the `.wiki` and `.obsidian` folders of
+/// the wiki at `root`, as v1's `_tracked_links` does. The index answers, from
+/// one listing, so a link the user has added counts as one a clone checked
+/// out does. Each link is kept by the device and inode of the link itself,
+/// and the listing matches the two folders' names in any case: a volume that
+/// folds case finds a link committed as `.OBSIDIAN` at `.obsidian`, and that
+/// path is then the same link. An entry the working tree holds no link for
+/// is none. Empty outside a repository and where git gives no answer.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::Git`] where git cannot be started for a reason
+/// other than a missing file (see [`Git::run`]) or where a pipe fails, and
+/// [`ConfigError::Interrupted`] where `context` asks the run to stop.
+fn tracked_links(
+    git: &Git,
+    root: &Path,
+    context: Context<'_>,
+) -> Result<TrackedLinks, ConfigError> {
+    let mut links = TrackedLinks::default();
+    if !git::in_repository(git, root) {
+        return Ok(links);
+    }
+    let wiki_dir = format!("./{WIKI_DIR}");
+    let vault = format!("./{VAULT}");
+    let args = [
+        "--no-optional-locks",
+        "--icase-pathspecs",
+        "ls-files",
+        "-z",
+        "--stage",
+        "--",
+        &wiki_dir,
+        &vault,
+    ];
+    let listed = git
+        .run(root, &args, None, context)?
+        .filter(|finished| finished.status.success());
+    let Some(listed) = listed else {
+        return Ok(links);
+    };
+    // Each entry is `<mode> <object> <stage>\t<path>`, and a symlink's mode
+    // is 120000.
+    for entry in listed.stdout.split(|&byte| byte == 0) {
+        let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else {
+            continue;
+        };
+        if !entry.starts_with(b"120000 ") {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(root.join(OsStr::from_bytes(&entry[tab + 1..])))
+        else {
+            continue;
+        };
+        if metadata.is_symlink() {
+            links.0.insert((metadata.dev(), metadata.ino()));
+        }
+    }
+    Ok(links)
 }
 
 /// Returns the text of each top-level file of the vault of the wiki at
@@ -576,16 +696,19 @@ fn updated(
 /// own where it does ([`merge_settings`]); the bundled plugins are then
 /// enabled, and each key of `app.json` the vault holds no value for is
 /// seeded. A later step reads the text an earlier one planned, so every file
-/// is read and merged before the install writes one.
+/// is read and merged before the install writes one. A file it reads that is
+/// a symlink in `links`, the links git tracks, is refused before the read.
 ///
 /// # Errors
 ///
-/// Returns the failure v1 raises first: a staged file that cannot be read,
-/// is not UTF-8 or does not read as JSON, a vault file that cannot be read,
-/// is not UTF-8 or does not read as JSON, and two values that do not merge.
+/// Returns the failure v1 raises first: a staged file that is a symlink in
+/// `links`, cannot be read, is not UTF-8 or does not read as JSON, a vault
+/// file that is a symlink in `links`, cannot be read, is not UTF-8 or does
+/// not read as JSON, and two values that do not merge.
 fn vault_texts(
     root: &Path,
     staged: &StagedConfig<'_>,
+    links: &TrackedLinks,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, ConfigError> {
     let vault = root.join(VAULT);
     let mut texts = Vec::new();
@@ -593,7 +716,7 @@ fn vault_texts(
     let mut verbatim = Vec::new();
     for name in staged.json_names()? {
         let shown = name.to_string_lossy().into_owned();
-        let bytes = staged.read(root, &name)?;
+        let bytes = staged.read(root, &name, links)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: format!("{STAGED}/{shown}"),
             reason: invalid_utf8(error.start()),
@@ -615,14 +738,14 @@ fn vault_texts(
                 reason: error.to_string(),
             },
         })?;
-        let existing = read_vault_json(root, &target, &texts, &verbatim)?;
+        let existing = read_vault_json(root, &target, &texts, &verbatim, links)?;
         let merged = merge_settings(&existing, &source, &shown)?;
         plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
     let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(root, &target, &texts, &verbatim)?
+        read_vault_json(root, &target, &texts, &verbatim, links)?
     } else {
         Value::List(Vec::new())
     };
@@ -633,7 +756,7 @@ fn vault_texts(
     // user chose stands.
     let target = vault.join("app.json");
     let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(root, &target, &texts, &verbatim)?
+        read_vault_json(root, &target, &texts, &verbatim, links)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -827,17 +950,22 @@ fn copy_tree(
 /// Refuses what stops [`copy_tree`] of the folder `source` into `target`
 /// part way: a path it writes of the wrong kind, or a file of `source` it
 /// reads that is not a regular file or cannot be read; and a folder or file
-/// of `source` that is a symlink.
-fn refuse_copy_kinds(root: &Path, source: &Path, target: &Path) -> Result<(), ConfigError> {
-    refuse_link(root, source)?;
-    refuse_not_folder(root, target)?;
+/// of `source`, or a folder of `target`, that is a symlink in `links`.
+fn refuse_copy_kinds(
+    root: &Path,
+    source: &Path,
+    target: &Path,
+    links: &TrackedLinks,
+) -> Result<(), ConfigError> {
+    refuse_link(root, source, links)?;
+    refuse_not_folder(root, target, links)?;
     for name in sorted_names(source)? {
         let from = source.join(&name);
         let to = target.join(&name);
         if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-            refuse_copy_kinds(root, &from, &to)?;
+            refuse_copy_kinds(root, &from, &to, links)?;
         } else {
-            refuse_unreadable(root, &from)?;
+            refuse_unreadable(root, &from, links)?;
             refuse_folder(root, &to)?;
         }
     }
@@ -875,11 +1003,11 @@ fn refuse_download_kinds(
 }
 
 /// Refuses the file `path` below `root`, a staged file the install copies,
-/// where it is a symlink, is not a regular file or cannot be opened to be
-/// read. The open does not wait (`O_NONBLOCK`), as an open of a FIFO waits
-/// for a writer.
-fn refuse_unreadable(root: &Path, path: &Path) -> Result<(), ConfigError> {
-    refuse_link(root, path)?;
+/// where it is a symlink in `links`, is not a regular file or cannot be
+/// opened to be read. The open does not wait (`O_NONBLOCK`), as an open of a
+/// FIFO waits for a writer.
+fn refuse_unreadable(root: &Path, path: &Path, links: &TrackedLinks) -> Result<(), ConfigError> {
+    refuse_link(root, path, links)?;
     let unreadable = |error: io::Error| ConfigError::Unreadable {
         path: below(root, path),
         reason: error
@@ -900,14 +1028,20 @@ fn refuse_unreadable(root: &Path, path: &Path) -> Result<(), ConfigError> {
 }
 
 /// Refuses a path of the wrong kind where the embedded folder `dir`, a
-/// plugin of the template, is copied into `target`, a dot-named entry
-/// passed over as [`write_template`] passes one over.
-fn refuse_template_kinds(root: &Path, dir: &Dir<'_>, target: &Path) -> Result<(), ConfigError> {
-    refuse_not_folder(root, target)?;
+/// plugin of the template, is copied into `target`, a folder that is a
+/// symlink in `links` among them, a dot-named entry passed over as
+/// [`write_template`] passes one over.
+fn refuse_template_kinds(
+    root: &Path,
+    dir: &Dir<'_>,
+    target: &Path,
+    links: &TrackedLinks,
+) -> Result<(), ConfigError> {
+    refuse_not_folder(root, target, links)?;
     for (name, entry) in visible(dir.entries()) {
         let to = target.join(name);
         match entry {
-            DirEntry::Dir(child) => refuse_template_kinds(root, child, &to)?,
+            DirEntry::Dir(child) => refuse_template_kinds(root, child, &to, links)?,
             DirEntry::File(_) => refuse_folder(root, &to)?,
         }
     }
@@ -928,21 +1062,22 @@ fn visible<'a>(entries: &'a [DirEntry<'a>]) -> impl Iterator<Item = (&'a OsStr, 
 
 /// Refuses the path `path` below `root`, a folder the install makes, where
 /// something stands there that is not a folder, a broken link among them,
-/// or that is a symlink to one.
-fn refuse_not_folder(root: &Path, path: &Path) -> Result<(), ConfigError> {
+/// or a symlink to one that is in `links`.
+fn refuse_not_folder(root: &Path, path: &Path, links: &TrackedLinks) -> Result<(), ConfigError> {
     let stands = fs::symlink_metadata(path).is_ok();
     if stands && !fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(ConfigError::NotFolder {
             path: below(root, path),
         });
     }
-    refuse_link(root, path)
+    refuse_link(root, path, links)
 }
 
-/// Refuses the path `path` below `root` where it is a symlink.
-fn refuse_link(root: &Path, path: &Path) -> Result<(), ConfigError> {
-    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
-        return Err(ConfigError::IsLink {
+/// Refuses the path `path` below `root` where it is a symlink in `links`,
+/// the links git tracks.
+fn refuse_link(root: &Path, path: &Path, links: &TrackedLinks) -> Result<(), ConfigError> {
+    if links.holds(path) {
+        return Err(ConfigError::TrackedLink {
             path: below(root, path),
         });
     }
@@ -972,22 +1107,20 @@ fn below(root: &Path, path: &Path) -> PathBuf {
 /// (`O_NONBLOCK`), as an open of a FIFO waits for a writer, and the file is
 /// judged on the open handle, which no later swap of its name changes, or
 /// as a socket where the open fails as a socket's does. `O_NONBLOCK`
-/// changes no read of a regular file, so the flag stays. The open follows
-/// no symlink at `path` (`O_NOFOLLOW`), whose target the install would copy
-/// into the vault.
+/// changes no read of a regular file, so the flag stays.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::IsLink`] for a symlink, [`ConfigError::NotFile`]
-/// for a file that is not regular, each naming it below `root`, and
-/// [`ConfigError::Io`] where the file cannot be opened or read.
+/// Returns [`ConfigError::NotFile`] for a file that is not regular, which
+/// names it below `root`, and [`ConfigError::Io`] where the file cannot be
+/// opened or read.
 fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
     let not_file = || ConfigError::NotFile {
         path: below(root, path),
     };
     let opened = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NONBLOCK)
         .open(path);
     let mut file = match opened {
         Ok(file) => file,
@@ -995,16 +1128,6 @@ fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
         // `EOPNOTSUPP` on macOS.
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
             return Err(not_file());
-        }
-        // `O_NOFOLLOW` fails a symlink with `ELOOP`, as a loop in the
-        // folders above it fails.
-        Err(error)
-            if error.raw_os_error() == Some(libc::ELOOP)
-                && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) =>
-        {
-            return Err(ConfigError::IsLink {
-                path: below(root, path),
-            });
         }
         Err(error) => return Err(naming(path)(error)),
     };
@@ -1044,8 +1167,9 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::NotFile`] for a file that is not regular,
-/// [`ConfigError::Io`] where it cannot be read, and
+/// Returns [`ConfigError::TrackedLink`] for a file it reads that is a
+/// symlink in `links`, [`ConfigError::NotFile`] for a file that is not
+/// regular, [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
 fn read_vault_json(
@@ -1053,6 +1177,7 @@ fn read_vault_json(
     path: &Path,
     texts: &[(PathBuf, Vec<u8>)],
     verbatim: &[PathBuf],
+    links: &TrackedLinks,
 ) -> Result<Value, ConfigError> {
     let folder = if verbatim.iter().any(|staged| staged == path) {
         STAGED
@@ -1065,7 +1190,10 @@ fn read_vault_json(
     );
     let bytes = match texts.iter().find(|(planned, _)| planned == path) {
         Some((_, bytes)) => bytes.clone(),
-        None => read_regular(root, path)?,
+        None => {
+            refuse_link(root, path, links)?;
+            read_regular(root, path)?
+        }
     };
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),
@@ -1307,15 +1435,18 @@ mod tests {
         for path in ["note.txt", ".hidden", "p/.x.json/y"] {
             fs::create_dir_all(vault.join(path))?;
         }
-        check_vault(root, None)?;
+        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
+        let running = AtomicBool::new(false);
+        let check = || check_vault(&git, root, None, Context::new(&running));
+        check()?;
         fs::create_dir_all(vault.join("p/sub/x.json"))?;
-        let refused = check_vault(root, None).map_err(|error| error.to_string());
+        let refused = check().map_err(|error| error.to_string());
         let shown =
             "Cannot install the Obsidian config: .obsidian/plugins/p/sub/x.json is a folder.";
         assert_eq!(refused, Err(shown.to_owned()));
         fs::remove_dir_all(vault.join("p/sub"))?;
         fs::write(vault.join("p/sub"), "")?;
-        let refused = check_vault(root, None).map_err(|error| error.to_string());
+        let refused = check().map_err(|error| error.to_string());
         let shown = "Cannot install the Obsidian config: .obsidian/plugins/p/sub is not a folder.";
         assert_eq!(refused, Err(shown.to_owned()));
         Ok(())
@@ -1340,9 +1471,10 @@ mod tests {
         );
         let target = root.join("p");
         fs::create_dir_all(target.join(".DS_Store"))?;
-        refuse_template_kinds(root, &PLUGIN, &target)?;
+        let links = TrackedLinks::default();
+        refuse_template_kinds(root, &PLUGIN, &target, &links)?;
         fs::create_dir_all(target.join("sub/x.json"))?;
-        let refused = refuse_template_kinds(root, &PLUGIN, &target);
+        let refused = refuse_template_kinds(root, &PLUGIN, &target, &links);
         assert!(
             matches!(&refused, Err(ConfigError::IsFolder { path }) if path == Path::new("p/sub/x.json")),
             "{refused:?}"

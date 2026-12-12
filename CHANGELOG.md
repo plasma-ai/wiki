@@ -44,6 +44,26 @@ releases.
   it stands, with the `Skipping <path>: ...` line, also where git's
   `status.showUntrackedFiles` setting hides untracked files. Before, they
   appended the merge driver's lines to it. 1.x does the same.
+- `wiki init` and `wiki config` refuse a symlink git tracks where the Obsidian
+  install writes in a folder or reads a file, with exit 2,
+  `Cannot install the Obsidian config: <path> is a symlink git tracks.` and a
+  `hint:` line that says a folder or file can be shared through a symlink git
+  does not track, before their first write: `.wiki`, `.wiki/obsidian`,
+  `.obsidian`, `.obsidian/plugins`, a plugin's folder, a file or folder of a
+  staged plugin, and a top-level `.json` file of `.wiki/obsidian/` or
+  `.obsidian/` that the install reads. git tracks a link its index holds, one a
+  clone checked out or one the user added, also under a name in another case
+  that a volume that folds case finds at the path. A tracked link that stays
+  inside the wiki is refused too, as it can lead to a file git does not track,
+  such as one in `.git`. A link git does not track is the user's own, such as an
+  `.obsidian` folder shared between vaults, and they follow it, as they follow
+  every link in a wiki outside a repository. Before, they followed each link: a
+  clone's committed `.obsidian` link to a folder outside the wiki had
+  `wiki config` merge the staged JSON into the files there, such as a tool's
+  settings, and a committed link to a private file had its text copied into the
+  vault, where the next commit takes it. A file the install copies that stands
+  in the vault as a symlink is still replaced with a regular file. 1.x does the
+  same.
 - `wiki init` and `wiki config` take a `NaN` in a staged JSON array as equal to
   a `NaN` in the vault's array, as 1.x does, so the merge adds no second `NaN`.
   Before, a staged `[NaN]` merged into `[NaN, 1]` wrote `[NaN, 1, NaN]`.
@@ -548,22 +568,12 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Setup: init, config and install
 
-- `wiki init` and `wiki config` refuse a symlink where the Obsidian install
-  writes in a folder or reads a file, with exit 2 and
-  `Cannot install the Obsidian config: <path> is a symlink.`, before their first
-  write: `.wiki`, `.wiki/obsidian`, `.obsidian`, `.obsidian/plugins`, a plugin's
-  folder, a file or folder of a staged plugin, and a top-level `.json` file of
-  `.wiki/obsidian/` or `.obsidian/` that the install reads. They refuse a
-  `.gitattributes` the merge driver's wiring reads that is a symlink the same
-  way, with `Cannot read <path> (a symlink).`, as git reads none through a link.
-  A link that stays inside the wiki is refused too, as it can lead to a file git
-  does not track, such as one in `.git`. 1.x follows each link: a clone's
-  committed `.obsidian` link to a folder outside the wiki has `wiki config`
-  merge the staged JSON into the files there, such as a tool's settings, and a
-  committed link to a private file has its text copied into the vault or the
-  `.gitattributes`, where the next commit takes it. A file the install copies
-  that stands in the vault as a symlink is replaced with a regular file, as in
-  1.x.
+- `wiki init` and `wiki config` refuse a `.gitattributes` the merge driver's
+  wiring reads that is a symlink, with exit 2 and
+  `Cannot read <path> (a symlink).`, before their first write, as git reads none
+  through a link. 1.x follows such a link: a clone's committed link to a private
+  file has its text copied into the `.gitattributes`, where the next commit
+  takes it.
 - A JSON file `wiki init` or `wiki config` merges, in `.obsidian/` or
   `.wiki/obsidian/`, that is nested more than 512 levels deep is refused with
   exit 2 and
