@@ -147,6 +147,35 @@ fn refusals_exit_2() -> TestResult {
     Ok(())
 }
 
+/// Checks that a page modified after 2262, whose time in nanoseconds is
+/// past 64 bits, fails the search with exit 2, as v1 fails it, and is not
+/// indexed under a wrong time. macOS stores no time that late.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_modified_past_64_bits_of_nanoseconds_exits_2() -> TestResult {
+    use std::fs::FileTimes;
+    use std::time::Duration;
+    use std::time::SystemTime;
+
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    // 2300-01-01, in seconds since the epoch.
+    let late = SystemTime::UNIX_EPOCH + Duration::from_secs(10_413_792_000);
+    fs::File::options()
+        .write(true)
+        .open(root.join("keep.md"))?
+        .set_times(FileTimes::new().set_modified(late))?;
+    let output = sandbox.run(&["search", "walrus", "--path", &root.display().to_string()])?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(
+        output
+            .stderr
+            .contains("cannot index keep.md: its modification time is out of range"),
+        "{output}"
+    );
+    Ok(())
+}
+
 /// Cuts the mantissa of each JSON score in `output` to 12 decimals, keeping
 /// the exponent as printed: SQLite's BM25 takes the platform's `log`, whose
 /// last bit differs between macOS and Linux.
