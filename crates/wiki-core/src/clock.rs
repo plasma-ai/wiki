@@ -40,13 +40,9 @@ pub fn now(pinned: Option<i64>, zone: &TzInfo) -> DateTime {
 ///
 /// # Panics
 ///
-/// Panics where [`now`] does. A zone whose offset is a day or more, which
-/// `%z` does not write, is no zone a policy holds: the settings refuse its
-/// file.
+/// Panics where [`now`] does.
 pub fn utc_now(policy: &TimestampPolicy, pinned: Option<i64>) -> String {
-    now(pinned, &policy.zone)
-        .strftime(&policy.format)
-        .expect("the zone of a policy should have an offset of less than a day")
+    now(pinned, &policy.zone).strftime(&policy.format)
 }
 
 /// Returns the wall clock's instant, in whole seconds since the epoch.

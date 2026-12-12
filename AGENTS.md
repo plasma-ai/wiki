@@ -1738,12 +1738,10 @@ full-text table, so a binary whose C code does not work leaves none.
   is a key no file is found for, which v1 calls a zone it does not know. jiff's
   own words for data it refuses are never printed: the judge refuses first, and
   `Unparsed` stands for data the judge takes and jiff refuses, of which none is
-  known. `strftime` fails where `%z` meets an offset of a day or more, as
-  `utcoffset()` does. jiff is taken without its default features, so neither its
-  own lookup of a zone nor a database of zones is compiled; `clippy.toml`
-  disallows the calls that look a zone up by name or read the host's zone, and
-  the engine parses no text into jiff's zoned datetime, whose parsers look a
-  name up too.
+  known. jiff is taken without its default features, so neither its own lookup
+  of a zone nor a database of zones is compiled; `clippy.toml` disallows the
+  calls that look a zone up by name or read the host's zone, and the engine
+  parses no text into jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the
