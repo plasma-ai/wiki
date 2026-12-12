@@ -1262,7 +1262,9 @@ def merge(app: typer.Typer) -> typer.Typer:
         root = None
         for ancestor in (folder, *folder.parents):
             if (ancestor / WIKI_SETTINGS).is_file():
-                root = ancestor
+                # joined to the cwd, a root in a folder named ~ is never read
+                # as the home folder
+                root = ancestor.absolute()
                 break
         index = pathlib.PurePosixPath(pathname).name == WIKI_INDEX
         if index and (root is not None):
@@ -1281,7 +1283,10 @@ def merge(app: typer.Typer) -> typer.Typer:
         # a page the wiki manages: settle both sides' stamps first, so a
         # merge whose sides differ in them alone comes out clean, then the
         # text merge, labeled as the index merge labels its conflicts
-        elif (root is not None) and _is_managed_page(root, pathlib.Path(pathname)):
+        elif (root is not None) and _is_managed_page(
+            root,
+            pathlib.Path(pathname).absolute(),
+        ):
             _merge_stamps(
                 root=root,
                 base=pathlib.Path(base),
@@ -1309,7 +1314,13 @@ def merge(app: typer.Typer) -> typer.Typer:
         # below ours' (a conflicted merge is resolved by hand, then updated)
         if (wiki is not None) and (result.returncode == 0):
             _canonicalize_index(wiki, pathlib.Path(ours))
-        raise SystemExit(result.returncode)
+        # git's text merge refuses a binary file with a code above 128, which
+        # git reads as a failed driver and stops the whole merge on; git's own
+        # merge takes such a file as a conflict, so the driver reports one
+        code = result.returncode
+        if (cmd[0] == 'git') and (code > 128):
+            code = 1
+        raise SystemExit(code)
 
     return app
 
@@ -1656,7 +1667,7 @@ def _is_managed_page(root: pathlib.Path, path: pathlib.Path) -> bool:
 
     Args:
         root: Wiki root the page sits under.
-        path: The page's repo-relative pathname (%P).
+        path: The page's pathname (%P), joined to the cwd as ``root`` is.
 
     Returns:
         Whether the page takes the merge over settled stamps.

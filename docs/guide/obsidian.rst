@@ -98,12 +98,23 @@ The install is safe on a vault you already use:
   (staged items appended when missing) and objects deep-merged with the
   staged side winning, so your own enabled plugins and settings survive.
   Malformed JSON in an existing ``.obsidian/*.json`` file fails the command
-  with an error naming the file.
+  with an error naming the file. A file the install merges that is nested
+  more than 512 levels deep, or that holds a lone surrogate escape such as
+  ``"\ud800"``, is malformed too, whatever Python runs the command.
 - A dot-named entry of ``.wiki/obsidian/``, such as an AppleDouble ``._*``
   file or ``.DS_Store``, is neither read nor copied, at the top level or
   inside a staged plugin.
 - A vault file the install writes that is a symbolic link is replaced by a
-  regular file; the link's target is left as it was.
+  regular file; the link's target is left as it was. A symbolic link where
+  the install writes in a folder or reads a file is refused with
+  ``Cannot install the Obsidian config: <path> is a symlink.``, before its
+  first write: ``.wiki``, ``.wiki/obsidian``, ``.obsidian``,
+  ``.obsidian/plugins`` and each plugin folder, each file and folder of a
+  staged plugin, and each top-level ``.json`` file it reads in
+  ``.wiki/obsidian/`` or ``.obsidian/``. A clone's committed link could
+  otherwise lead the install out of the wiki, to merge the staged settings
+  into another tool's config or copy a private file into the vault, or to a
+  file git does not track, such as one in ``.git``.
 - The install checks every folder it makes and every file it writes, and
   reads and merges every top-level ``.json`` file, before its first write. A
   path of the wrong kind is refused with ``Cannot install the Obsidian

@@ -20,7 +20,6 @@ import shutil
 import socket
 import stat
 import subprocess
-import sys
 from collections.abc import Callable
 from typing import Optional, Union
 
@@ -28,6 +27,7 @@ import pytest
 
 from tests._helpers import (
     GIT,
+    VENV_BIN,
     _env,
     _git,
     _needs_git,
@@ -392,6 +392,9 @@ _PLANTED = 7
 # arrays that, inside a counts cache's top-level object, nest to the bound the
 # cache is read to, one level short of passing it
 _NESTED_TO_THE_BOUND = '[' * 511 + ']' * 511
+# arrays that, inside a JSON file's top-level object, nest one level past the
+# bound a merged Obsidian file is read to
+_NESTED_PAST_THE_BOUND = '[' * 512 + ']' * 512
 # arrays nested past where the interpreter's stack runs out
 _NESTED_PAST_THE_STACK = '[' * 100_000 + ']' * 100_000
 # an integer of more digits than Python's int reads from a text by default
@@ -1140,6 +1143,29 @@ _DENIED = os.strerror(errno.EACCES)
             marks=_needs_unprivileged,
         ),
         pytest.param(
+            'wiki/.obsidian/app.json',
+            'symlink',
+            '../../victim/settings.json',
+            'Cannot install the Obsidian config: .obsidian/app.json is a symlink.',
+            id='vault-json-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            ('{"x": ' + _NESTED_PAST_THE_BOUND + '}').encode(),
+            'Malformed JSON in .obsidian/app.json: nested more than 512 levels deep:'
+            ' line 1 column 518 (char 517)',
+            id='vault-nested-past-the-bound',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'{"a": "\\ud800"}',
+            "Malformed JSON in .obsidian/app.json: lone surrogate '\\ud800' in a"
+            ' string: line 1 column 16 (char 15)',
+            id='vault-lone-surrogate',
+        ),
+        pytest.param(
             'wiki/.wiki/obsidian/app.json',
             'write',
             b'{bad',
@@ -1170,15 +1196,20 @@ _DENIED = os.strerror(errno.EACCES)
             'Cannot merge list into dict: .obsidian/app.json',
             id='staged-app-list',
         ),
-        # counts cache
         pytest.param(
-            'wiki/.wiki/cache/word_counts.json',
+            'wiki/.wiki/obsidian/app.json',
+            'symlink',
+            '../../../victim/settings.json',
+            'Cannot install the Obsidian config: .wiki/obsidian/app.json is a symlink.',
+            id='staged-json-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/app.json',
             'write',
-            ('{"core/design.md": {"words": ' + _MANY_DIGITS + '}}').encode(),
-            f'Exceeds the limit ({sys.get_int_max_str_digits()} digits) for integer'
-            f' string conversion: value has {len(_MANY_DIGITS)} digits; use'
-            ' sys.set_int_max_str_digits() to increase the limit',
-            id='counts-cache-past-the-digit-limit',
+            ('{"x": ' + _NESTED_PAST_THE_BOUND + '}').encode(),
+            'Malformed JSON in .wiki/obsidian/app.json: nested more than 512 levels'
+            ' deep: line 1 column 518 (char 517)',
+            id='staged-nested-past-the-bound',
         ),
         # Obsidian install paths
         pytest.param(
@@ -1194,6 +1225,20 @@ _DENIED = os.strerror(errno.EACCES)
             'gone',
             'Cannot install the Obsidian config: .obsidian is not a folder.',
             id='vault-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/.obsidian',
+            'symlink',
+            '../victim',
+            'Cannot install the Obsidian config: .obsidian is a symlink.',
+            id='vault-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins',
+            'symlink',
+            '../core',
+            'Cannot install the Obsidian config: .obsidian/plugins is a symlink.',
+            id='vault-plugins-symlink',
         ),
         pytest.param(
             'wiki/.obsidian/plugins',
@@ -1255,7 +1300,7 @@ _DENIED = os.strerror(errno.EACCES)
             'symlink',
             '../../../../core',
             'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
-            'obsidian-front-matter-title-plugin/main.js is a folder.',
+            'obsidian-front-matter-title-plugin/main.js is a symlink.',
             id='staged-downloaded-asset-symlink-to-a-folder',
         ),
         pytest.param(
@@ -1276,6 +1321,14 @@ _DENIED = os.strerror(errno.EACCES)
             marks=_needs_unprivileged,
         ),
         pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'symlink',
+            '../../../../../victim/settings.json',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is a symlink.',
+            id='staged-plugin-file-symlink',
+        ),
+        pytest.param(
             'wiki/.wiki/obsidian',
             'write',
             b'x\n',
@@ -1288,6 +1341,27 @@ _DENIED = os.strerror(errno.EACCES)
             'gone',
             'Cannot install the Obsidian config: .wiki/obsidian is not a folder.',
             id='staged-config-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian',
+            'symlink',
+            '../../victim',
+            'Cannot install the Obsidian config: .wiki/obsidian is a symlink.',
+            id='staged-config-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins',
+            'symlink',
+            '../../../victim',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins is a symlink.',
+            id='staged-plugins-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki',
+            'symlink',
+            '../victim',
+            'Cannot install the Obsidian config: .wiki is a symlink.',
+            id='wiki-folder-symlink',
         ),
         pytest.param(
             'wiki/.wiki/obsidian',
@@ -1314,6 +1388,13 @@ _DENIED = os.strerror(errno.EACCES)
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
+        pytest.param(
+            '.gitattributes',
+            'symlink',
+            'victim/settings.json',
+            'Cannot read ../.gitattributes (a symlink).',
+            id='repository-attributes-symlink',
+        ),
     ],
 )
 def test_init_refuses_before_its_first_write(
@@ -1331,7 +1412,8 @@ def test_init_refuses_before_its_first_write(
     merges, and the attributes files the merge driver's wiring reads. A
     refused run says the one line, exits 2 and leaves the tree as it was:
     no settings file, root index, staged config, vault file, attributes
-    line or git config. Each run is online, so the paths a plugin's
+    line or git config, and nothing in the folder outside the wiki that a
+    symlink leads to. Each run is online, so the paths a plugin's
     download writes are checked, and its proxy is a local port nothing
     listens on, so no download leaves the machine.
     """
@@ -1340,11 +1422,16 @@ def test_init_refuses_before_its_first_write(
     _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
     _write(root / '.obsidian' / 'app.json', '{"theme": "dark"}\n')
     _write(tmp_path / '.gitattributes', '*.png binary\n')
+    # a folder outside the wiki, where a planted link may lead
+    _write(tmp_path / 'victim' / 'settings.json', '{"model": "opus"}\n')
     path = tmp_path / planted
     path.parent.mkdir(parents=True, exist_ok=True)
-    # a planted file or symlink takes the place of a folder the tree holds
+    # a planted file or symlink takes the place of a folder the tree holds,
+    # and a planted symlink that of a file
     if path.is_dir() and (fault != 'folder'):
         shutil.rmtree(path)
+    if path.is_file() and (fault == 'symlink'):
+        path.unlink()
     if fault == 'fifo':
         os.mkfifo(path)
     elif fault == 'symlink':
@@ -4138,6 +4225,8 @@ def test_map_stat_and_desc_limit_bounds(wiki: pathlib.Path) -> None:
             lambda size: _PLANTED,
             False,
         ),
+        # an integer past the interpreter's digit limit
+        ('"big": ' + _MANY_DIGITS + ', ', lambda size: _PLANTED, False),
         # a key named twice keeps its later value, though the earlier one's
         # nesting counts
         (
@@ -4160,6 +4249,7 @@ def test_map_stat_and_desc_limit_bounds(wiki: pathlib.Path) -> None:
         'nested-past-the-bound',
         'nested-past-the-stack',
         'nested-past-the-bound-before-many-digits',
+        'past-the-digit-limit',
         'nested-past-the-bound-in-a-dropped-value',
         'lone-surrogate-in-a-dropped-value',
         'lone-surrogate-in-a-kept-value',
@@ -4176,7 +4266,8 @@ def test_map_shows_a_cached_count_only_where_its_entry_is_fresh(
     A fresh entry's count stands unless no file of its size holds it: a
     word takes a byte at least. A cache holding a lone surrogate, or
     nested past the bound the reader holds on every interpreter, holds no
-    entry at all, and the page is counted again. A key named twice keeps
+    entry at all, and the page is counted again, as does one holding an
+    integer past the interpreter's digit limit. A key named twice keeps
     its later value, but the nesting of the earlier one counts.
     """
     root = tmp_path / 'wiki'
@@ -5113,6 +5204,46 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
             marks=_needs_unprivileged,
         ),
         pytest.param(
+            '.obsidian',
+            'symlink',
+            'Cannot install the Obsidian config: .obsidian is a symlink.',
+            id='vault-symlink',
+        ),
+        pytest.param(
+            '.obsidian/community-plugins.json',
+            'symlink',
+            'Cannot install the Obsidian config: .obsidian/community-plugins.json'
+            ' is a symlink.',
+            id='vault-json-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/community-plugins.json',
+            'symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/community-plugins.json'
+            ' is a symlink.',
+            id='staged-json-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins',
+            'symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins is a symlink.',
+            id='staged-plugins-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
+            'symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin is a symlink.',
+            id='staged-plugin-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'obsidian-front-matter-title-plugin/data.json is a symlink.',
+            id='staged-plugin-file-symlink',
+        ),
+        pytest.param(
             '.gitattributes',
             'folder',
             'Cannot read .gitattributes (not a regular file).',
@@ -5138,6 +5269,12 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
+        pytest.param(
+            '.gitattributes',
+            'symlink',
+            'Cannot read .gitattributes (a symlink).',
+            id='wiki-attributes-symlink',
+        ),
     ],
 )
 def test_config_refuses_before_its_first_write(
@@ -5151,16 +5288,30 @@ def test_config_refuses_before_its_first_write(
     The checks are ``init``'s: the paths the install of the staged config
     makes, the files it reads, and the attributes files the merge driver's
     wiring reads. A refused run says the one line, exits 2 and leaves the
-    tree as it was. Each run is online, so the paths a plugin's download
-    writes are checked, and its proxy is a local port nothing listens on,
-    so no download leaves the machine.
+    tree as it was, the folder outside the wiki that a planted symlink
+    leads to among it, as a clone's committed link would have the install
+    merge its staged JSON into a tool's settings there. Each run is
+    online, so the paths a plugin's download writes are checked, and its
+    proxy is a local port nothing listens on, so no download leaves the
+    machine.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    # a folder outside the wiki, where a planted link leads
+    victim = tmp_path / 'victim'
+    _write(victim / 'settings.json', '{"model": "opus"}\n')
     path = root / planted
-    # init has wired the attributes files, so a planted folder replaces one
-    if fault == 'folder':
+    # init has wired the attributes files, so a planted folder replaces one,
+    # and a planted symlink takes a file's place or a folder's
+    if fault == 'symlink':
+        if path.is_dir():
+            shutil.rmtree(path)
+            path.symlink_to(victim)
+        else:
+            path.unlink()
+            path.symlink_to(victim / 'settings.json')
+    elif fault == 'folder':
         if path.is_file():
             path.unlink()
         path.mkdir()
@@ -6252,6 +6403,63 @@ def test_merge_driver_keeps_the_later_updated_stamp(
     assert re.findall(r'^updated:.*$', merged, re.M) == [f'updated: {kept}']
     assert 'desc: Edited by theirs.' in merged
     assert ('<<<<<<< ours' in merged) == conflict
+
+
+@_needs_git
+@pytest.mark.parametrize('name', ['a.md', '_index.md'], ids=['page', 'index'])
+def test_merge_driver_reads_a_wiki_in_a_folder_named_tilde(
+    tmp_path: pathlib.Path,
+    name: str,
+) -> None:
+    """A wiki in a folder named ``~`` merges under its own settings, not the home's.
+
+    git hands the driver a pathname relative to the repository's top, so
+    a wiki in a folder named ``~`` is named ``~/...``, which is never the
+    home folder. Its zoned stamps settle under its own timezone, so two
+    sides that differ in the stamp and in lines apart merge clean.
+    """
+    root = tmp_path / '~'
+    settings = json.dumps({'timestamp': {'timezone': 'Asia/Tokyo'}})
+    _git_repo(tmp_path)
+    init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
+    assert init.returncode == 0, init.stdout + init.stderr
+    path = root / name
+    base = (
+        '---\n'
+        'name: a\n'
+        'updated: 2026-01-01T09:00:00+0900\n'
+        '---\n'
+        '\n'
+        '# a\n'
+        '\n'
+        '***\n'
+        '\n'
+        'x1\nx2\nx3\nx4\nx5\n'
+    )
+    _write(path, base)
+    _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'commit', '-q', '-m', 'base')
+    # each side edits a line apart from the other's under a later stamp
+    _git(tmp_path, 'checkout', '-q', '-b', 'theirs')
+    theirs = base.replace('x5', 'X5').replace('2026-01-01T09', '2026-03-01T09')
+    _write(path, theirs)
+    _git(tmp_path, 'commit', '-q', '-am', 'theirs')
+    _git(tmp_path, 'checkout', '-q', 'main')
+    ours = base.replace('x1', 'X1').replace('2026-01-01T09', '2026-02-01T09')
+    _write(path, ours)
+    _git(tmp_path, 'commit', '-q', '-am', 'ours')
+
+    # the home holds no wiki, so its defaults would read no zoned stamp
+    home = tmp_path / 'home'
+    home.mkdir()
+    merge = _git(tmp_path, 'merge', 'theirs', env={'HOME': str(home)})
+    assert merge.returncode == 0, merge.stdout + merge.stderr
+    merged = path.read_text(encoding='utf-8')
+    assert re.findall(r'^updated:.*$', merged, re.M) == [
+        'updated: 2026-03-01T09:00:00+0900'
+    ]
+    assert 'X1' in merged
+    assert 'X5' in merged
 
 
 @_needs_git
@@ -7482,6 +7690,70 @@ def test_merge_settles_the_stamps_of_a_managed_page(
     else:
         assert result.returncode != 0
         assert '<<<<<<<' in merged
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('pathname', 'binary'),
+    argvalues=[
+        ('wiki/notes.md', 'base'),
+        ('wiki/notes.md', 'ours'),
+        ('notes.md', 'theirs'),
+        ('wiki/_index.md', 'base'),
+        ('wiki/_index.md', 'ours'),
+        ('wiki/_index.md', 'theirs'),
+    ],
+    ids=[
+        'page-base',
+        'page-ours',
+        'outside-every-wiki-theirs',
+        'index-base',
+        'index-ours',
+        'index-theirs',
+    ],
+)
+def test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict(
+    tmp_path: pathlib.Path,
+    pathname: str,
+    binary: str,
+) -> None:
+    """A side that holds a NUL byte is a conflict that keeps ours as it is.
+
+    git's own merge takes such a file as binary: it exits 1, keeps the
+    current branch's copy and names the file in its error line. The
+    driver does the same: git's text merge refuses a page or another
+    file with a code above 128, which git would read as a failed driver,
+    and the index merge's line tools cannot read such a side. The merge
+    runs the system's ``/bin/bash``, which on macOS is bash 3.2, where a
+    failed expansion exits 0.
+    """
+    _git_repo(tmp_path)
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    base_text = (
+        '---\nname: wiki\nupdated: 2026-01-01T00:00:00Z\n---\n'
+        '\n# wiki\n\n***\n\nFirst line.\n\nMiddle line.\n\nLast line.\n'
+    )
+    texts = {
+        'base': base_text,
+        'ours': base_text.replace('First line.', 'Our first line.'),
+        'theirs': base_text.replace('Last line.', 'Their last line.'),
+    }
+    texts[binary] += '\0\n'
+    sides = {name: tmp_path / name for name in texts}
+    for name, text in texts.items():
+        _write(sides[name], text)
+    # put the system's bash ahead of any other on the PATH
+    shim = tmp_path.parent / f'{tmp_path.name}_bin'
+    shim.mkdir()
+    (shim / 'bash').symlink_to('/bin/bash')
+    path = os.pathsep.join([str(shim), str(VENV_BIN), os.environ['PATH']])
+
+    args = [str(sides[name]) for name in ('base', 'ours', 'theirs')]
+    result = _wiki(tmp_path, '_merge', *args, '7', pathname, env={'PATH': path})
+    assert result.returncode == 1, result.stdout + result.stderr
+    error = f'error: Cannot merge binary files: {sides[binary]}'
+    assert error in result.stderr.splitlines()
+    assert sides['ours'].read_text(encoding='utf-8') == texts['ours']
 
 
 @_needs_git

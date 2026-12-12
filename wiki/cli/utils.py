@@ -38,13 +38,13 @@ from wiki.constants import (
 )
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
-from wiki.exceptions import _NotRegularFileError, _Terminated
+from wiki.exceptions import _NotRegularFileError, _SymlinkError, _Terminated
 from wiki.util.git import GitInputs
 
 __all__ = [
     'command',
     'guard_stderr',
-    'guard_sigterm',
+    'guard_stop_signals',
     'parse_int',
     'parse_slice',
     'parse_settings',
@@ -92,6 +92,10 @@ _PINNED_CLOCK_NOTICE = (
 # is a breaking change)
 _INDEX_ATTRIBUTES = ('# Wiki index merge driver', '**/_index.md merge=wiki')
 _PAGE_ATTRIBUTES = ('# Wiki page merge driver', '*.md merge=wiki')
+
+# the signals that end a run as SIGTERM does: a terminal that closes (SIGHUP)
+# and Ctrl-\ (SIGQUIT) beside it, each unwound as SIGINT unwinds a run
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 # the one form a number argument takes: an optional sign, then ASCII digits,
 # with the leading zeros grouped apart from the digits that carry the value
@@ -208,32 +212,48 @@ def guard_stderr() -> None:
 
 
 @contextlib.contextmanager
-def guard_sigterm() -> Iterator[None]:
-    """Unwind the run on SIGTERM, as Python unwinds it on SIGINT.
+def guard_stop_signals() -> Iterator[None]:
+    """Unwind the run on SIGTERM, SIGHUP or SIGQUIT, as Python unwinds it on SIGINT.
 
-    Inside the block, SIGTERM raises an exception the command does not
-    catch, so a write in progress removes its temp file on the way out;
-    once the run has unwound, the process ends by the signal, as an
-    unhandled SIGTERM ends it. A second SIGTERM ends the process at once,
-    and so does one after the block. A SIGTERM the process inherited as
-    ignored stays ignored, and off the main thread, where Python sets no
-    signal handler, the block runs unguarded.
+    Inside the block, each of these signals raises an exception the
+    command does not catch, so a write in progress removes its temp file
+    on the way out; once the run has unwound, the process ends by the
+    signal, as an unhandled one ends it, whatever the unwind raised in
+    the exception's place. A second such signal of one kind ends the
+    process at once, and so does one after the block. A signal the
+    process inherited as ignored, as ``nohup`` starts a command with
+    SIGHUP, or with a handler stays as it was, and off the main thread,
+    where Python sets no signal handler, the block runs unguarded.
     """
     # Python sets no signal handler off the main thread
-    off_main = threading.current_thread() is not threading.main_thread()
-    # a handler or an ignore the process inherited stays in force
-    inherited = signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
-    if off_main or inherited:
+    if threading.current_thread() is not threading.main_thread():
         yield
         return
-    signal.signal(signal.SIGTERM, _terminate)
+    # a handler or an ignore the process inherited stays in force
+    guarded = [
+        signum for signum in _STOP_SIGNALS if signal.getsignal(signum) == signal.SIG_DFL
+    ]
+    received: list[int] = []
+
+    def terminate(signum: int, frame: Optional[FrameType]) -> None:
+        """Unwind the run on the first stop signal, and leave the next to end it."""
+        received.append(signum)
+        signal.signal(signum, signal.SIG_DFL)
+        raise _Terminated
+
+    for signum in guarded:
+        signal.signal(signum, terminate)
     try:
         yield
-    except _Terminated:
-        # the handler restored the default action, so this ends the process
-        signal.raise_signal(signal.SIGTERM)
     finally:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # NOTE: the unwind can raise in the exception's place (a held note
+        #   printed to a terminal that hung up fails with EIO), so the record,
+        #   not the exception, ends the process; the handler restored the
+        #   default action, so this ends it
+        if received:
+            signal.raise_signal(received[-1])
+        for signum in guarded:
+            signal.signal(signum, signal.SIG_DFL)
 
 
 def parse_int(value: str) -> int:
@@ -798,19 +818,21 @@ def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
 
     Raises:
         ValueError: If a ``.gitattributes`` it maps is not a regular
-            file, such as a FIFO, naming it relative to ``path``.
+            file, such as a FIFO, or is a symlink, naming it relative to
+            ``path``.
 
     """
     # git answers for a root not made yet from the nearest folder that is
     start = path
     while not start.is_dir():
         start = start.parent
-    # resolve enclosing git repo (no-op outside one)
+    # resolve enclosing git repo (no-op outside one); only git's line break
+    # is dropped, since a top folder's name may end in white space
     cmd = ['rev-parse', '--show-toplevel']
-    toplevel = wiki.util.git._git(cmd, cwd=start, check=False)
-    if toplevel is None:
+    result = wiki.util.git._git(cmd, cwd=start, raw=True)
+    if (result is None) or (result.returncode != 0):
         return None
-    repo = pathlib.Path(toplevel)
+    repo = pathlib.Path(os.fsdecode(result.stdout.removesuffix(b'\n')))
     # map index files at the root and pages in the wiki's own file; git names
     # the wiki's place in the repo (an empty prefix at the top level), so no
     # path comparison can misjudge a case-folded or symlinked spelling
@@ -971,9 +993,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     The body's lines to such a stderr are dropped. A public command's
     run then exits 0 however the body ended, as after a closed stdout,
     save an interrupt, whose line meets the closed pipe and exits 1, as
-    typer exits on one, and a SIGTERM, which ends the process by the
-    signal (:func:`guard_sigterm`). A private command keeps the body's
-    outcome, the exit code its caller reads.
+    typer exits on one, and a SIGTERM, SIGHUP or SIGQUIT, which ends the
+    process by the signal (:func:`guard_stop_signals`). A private command
+    keeps the body's outcome, the exit code its caller reads.
     """
     stderr = sys.stderr
     if not isinstance(stderr, _Stderr):
@@ -1000,12 +1022,6 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
             except OSError:
                 _point_at_null_device(sys.stdout)
         raise SystemExit(0)
-
-
-def _terminate(signum: int, frame: Optional[FrameType]) -> None:
-    """Unwind the run on the first SIGTERM, and leave the next to end it."""
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    raise _Terminated
 
 
 def _point_at_null_device(stream: TextIO) -> None:
@@ -1057,8 +1073,16 @@ def _append_attributes(
     if not missing:
         return None
     # read without the optional index lock a plain status takes, which would
-    # fail a concurrent git add or commit in the same repository
-    cmd = ['--no-optional-locks', 'status', '--porcelain', '--', f'./{path.name}']
+    # fail a concurrent git add or commit in the same repository; an untracked
+    # file counts as pending work also where status.showUntrackedFiles hides it
+    cmd = [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=normal',
+        '--',
+        f'./{path.name}',
+    ]
     if wiki.util.git._git(cmd, cwd=path.parent, check=False):
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
         return (
@@ -1085,14 +1109,19 @@ def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
     """Return the bytes of the ``.gitattributes`` ``path``, empty for a missing file.
 
     git reads the file as bytes, in any encoding. A file that is not
-    regular, such as a FIFO, is refused before the read, named ``shown``.
+    regular, such as a FIFO, is refused before the read, named ``shown``,
+    and so is a symlink: git reads no ``.gitattributes`` through a link,
+    and the wiring would copy the link's target into the file it writes
+    in the link's place.
     """
     if not path.exists():
         return b''
     try:
-        return wiki.util.fs.read_regular(path)
+        return wiki.util.fs.read_regular(path, follow=False)
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(shown) from None
+    except _SymlinkError:
+        raise ValueError(f'Cannot read {shown} (a symlink).') from None
 
 
 def _config_home() -> pathlib.Path:

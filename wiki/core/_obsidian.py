@@ -60,6 +60,16 @@ def seed_template(root: pathlib.Path) -> None:
             copy_folder(_TEMPLATE_DIR, config_dir)
 
 
+def is_packaged(path: pathlib.Path) -> bool:
+    """Return whether ``path`` lies in the stock template the package ships.
+
+    The package's own files are trusted, and an installer may link them in
+    from its cache, as uv's symlink link mode does, so a link among them is
+    followed where a link in the wiki is refused.
+    """
+    return path.is_relative_to(_TEMPLATE_DIR)
+
+
 def copy_folder(source: pathlib.Path, target: pathlib.Path) -> None:
     """Copy the folder ``source`` into ``target``, as wiki writes a file.
 
@@ -70,7 +80,9 @@ def copy_folder(source: pathlib.Path, target: pathlib.Path) -> None:
     passed over: macOS keeps a ``._<name>`` AppleDouble file beside each
     file on an exFAT or SMB volume, and it is no part of the config. A
     file that is not regular, such as a FIFO, is refused before it is
-    read, since its read would wait for a writer.
+    read, since its read would wait for a writer, and so is a symlink,
+    whose target may be a file outside the wiki, unless it is one of the
+    stock template's (:func:`is_packaged`).
     """
     target.mkdir(parents=True, exist_ok=True)
     for entry in sorted(source.iterdir()):
@@ -79,7 +91,7 @@ def copy_folder(source: pathlib.Path, target: pathlib.Path) -> None:
         if entry.is_dir():
             copy_folder(entry, target / entry.name)
             continue
-        data = wiki.util.fs.read_regular(entry)
+        data = wiki.util.fs.read_regular(entry, follow=is_packaged(entry))
         wiki.util.fs.write_atomic(target / entry.name, data)
 
 

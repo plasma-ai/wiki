@@ -509,28 +509,31 @@ may include breaking changes, each listed under a Breaking heading.
   symlink that reaches no file, gives
   `Cannot read notes/_index.md (a broken link).` Before, `wiki update` and
   `wiki init` swept such an index into a fresh one, and `wiki new` replaced one
-  at its target with a file. The commands that walk the wiki are `wiki update`,
-  `wiki new`, `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it
-  sweeps a tree, and `wiki read` of a name it does not find. `wiki map` stops
-  only at an index that is not a regular file or is a broken link, as it counts
-  words. `wiki update` of a subtree and `wiki new` stop for such an index
-  anywhere in the wiki, one that is a FIFO included, since they refresh the word
-  counts of the whole wiki; before, they wrote the folder first, then exited 0,
-  or waited for a writer at a FIFO. `wiki update --check` of a subtree looks at
-  its scope alone. A symlink to a file outside the wiki is read as before.
-  `Wiki` raises the error as a `ValueError`.
+  at its target with a file. One that is a symlink to any other file, such as
+  one outside the wiki or in `.git`, gives
+  `Cannot read notes/_index.md (a symlink).` Before, `wiki update` read such a
+  link and wrote the text of the file it reaches, where that file held a
+  frontmatter block, into a regular index in the tree, where the next commit
+  takes it. The commands that walk the wiki are `wiki update`, `wiki new`,
+  `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it sweeps a tree,
+  and `wiki read` of a name it does not find. `wiki map` stops only at an index
+  that is not a regular file or is a broken link, as it counts words.
+  `wiki update` of a subtree and `wiki new` stop for such an index anywhere in
+  the wiki, one that is a FIFO included, since they refresh the word counts of
+  the whole wiki; before, they wrote the folder first, then exited 0, or waited
+  for a writer at a FIFO. `wiki update --check` of a subtree looks at its scope
+  alone. `Wiki` raises the error as a `ValueError`.
 - `wiki init` runs every check that can refuse it before its first write, so a
   refused run exits 2 and leaves the tree as it was. It checks for an
   `_index.md` that is not a file of its own, or that is a folder, which its
   sweep cannot read (`Cannot read notes/_index.md (not a regular file).`); a
   page or index with merge conflict markers, or one that is not UTF-8 or that it
   may not read; a `.obsidian/` or `.wiki/obsidian/` JSON file that does not read
-  or merge; a `.gitattributes` that is a folder or that it may not read; a
-  word-count cache holding a number past Python's digit limit; and the Obsidian
-  install, as the next entry says. Before, it wrote `.wiki/` and the root
-  `_index.md` first, and for the files it read later also the swept indexes, the
-  Obsidian config and git's merge config; at an index that is a FIFO it then
-  waited for a writer, and at one that is a folder it stopped with
+  or merge; a `.gitattributes` that is a folder or that it may not read; and the
+  Obsidian install, as the next entry says. Before, it wrote `.wiki/` and the
+  root `_index.md` first, and for the files it read later also the swept
+  indexes, the Obsidian config and git's merge config; at an index that is a
+  FIFO it then waited for a writer, and at one that is a folder it stopped with
   `[Errno 21] Is a directory`. A root `_index.md` or settings file that another
   writer makes while `wiki init` reads the tree is refused with
   `Cannot initialize: _index.md was made during init.`, not written over. A
@@ -559,6 +562,97 @@ may include breaking changes, each listed under a Breaking heading.
   passed over, and the run exited 0 with part of the config installed; and a
   malformed staged file was named as the vault file the install had just written
   with its text, or not named at all.
+- A word-count cache, `.wiki/cache/word_counts.json`, that holds an integer of
+  more than 4,300 digits is discarded and rebuilt, as a corrupt cache is.
+  Before, `wiki map`, `wiki init`, `wiki update` and `wiki new` stopped with
+  exit 2 and Python's
+  `Exceeds the limit (4300 digits) for integer string conversion` message, which
+  told the user to call `sys.set_int_max_str_digits()`.
+- `wiki init` and `wiki config` wire the merge driver in a repository whose top
+  folder's name ends in white space, such as a space. Before, they read the name
+  without it: where a folder of that shorter name beside it held a repository,
+  they wrote git's merge config and the index mapping there, and else they
+  stopped with exit 2, `wiki init` after it had written the wiki.
+- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
+  it stands, with the `Skipping <path>: ...` line, also where git's
+  `status.showUntrackedFiles` setting hides untracked files. Before, they
+  appended the merge driver's lines to it.
+- The merge driver git runs, `wiki _merge`, reads a wiki in a folder at the top
+  of the repository whose name starts with `~`, such as `~`, as that folder.
+  Before, it read the home folder's settings in its place, so a merge of the
+  wiki's pages and indexes ignored its own settings, such as its timezone, and
+  two sides whose zoned `updated:` stamps differed conflicted on the stamp.
+- The merge driver git runs, `wiki _merge`, takes an `_index.md` any side of
+  which holds a NUL byte as git's own merge takes a binary file: it exits 1, a
+  conflict, leaves the current branch's copy in place and prints git's
+  `error: Cannot merge binary files:` line naming that side's file. Before, the
+  index merge stopped on an unbound variable, which macOS's `/bin/bash` 3.2 ends
+  with exit 0, so git recorded a clean merge that dropped the other branch's
+  edits.
+- The merge driver git runs where `wiki` is on the `PATH`, `wiki _merge`, takes
+  a page or other file that holds a NUL byte, which git's text merge refuses, as
+  git's own merge takes a binary file: it exits 1, a conflict, and leaves the
+  current branch's copy in place. Before, it exited 255, which git reads as a
+  failed driver, so `git merge` stopped with `Merge with strategy ort failed.`
+  and merged nothing.
+- Every command that writes a file writes one whose name is within 10 characters
+  of the longest a folder takes, such as a page of 82 CJK characters on Linux,
+  where a name is at most 255 bytes. The temporary file of a write adds 10
+  characters to the file's name, so where that is too long, its own name is cut
+  short. Before, every `wiki update` failed with `File name too long` and wrote
+  nothing.
+- `wiki search` reads a page again on the next search where a read failed for a
+  reason that can pass with no change to the page, such as a mode it may not be
+  read under or too many open files, and prints its `Skipping` warning each
+  time. Before, a page that had never been read was left out of every later
+  search until its time or size changed, which `chmod` changes neither of. A
+  page that is not UTF-8 or not a regular file is still read again only once it
+  changes.
+- SIGHUP, such as from a terminal that closes or an ssh session that drops, and
+  SIGQUIT (`Ctrl-\`) stop a command as SIGTERM does: it unwinds as after a
+  SIGINT, removes the temporary file of a write in progress, prints the notes it
+  holds where stderr still takes them and ends by the signal, with no
+  `Interrupted.` line. Before, either signal ended the process at once, and one
+  during a write could leave a temporary `.<name>.XXXXXXXX` file beside the file
+  written. A signal the command started with ignored, as `nohup` starts it with
+  SIGHUP, stays ignored.
+- `wiki init` and `wiki config` refuse a symlink where the Obsidian install
+  writes in a folder or reads a file, with exit 2 and
+  `Cannot install the Obsidian config: <path> is a symlink.`, before their first
+  write: `.wiki`, `.wiki/obsidian`, `.obsidian`, `.obsidian/plugins`, a plugin's
+  folder, a file or folder of a staged plugin, and a top-level `.json` file of
+  `.wiki/obsidian/` or `.obsidian/` that the install reads. A link that stays
+  inside the wiki is refused too, as it can lead to a file git does not track,
+  such as one in `.git`. Before, they followed each link: a clone's committed
+  `.obsidian` link to a folder outside the wiki had `wiki config` merge the
+  staged JSON into the files there, such as a tool's settings, and a committed
+  link to a private file had its text copied into the vault, where the next
+  commit takes it. A file the install copies that stands in the vault as a
+  symlink is still replaced with a regular file.
+- `wiki init` and `wiki config` refuse a `.gitattributes` the merge driver's
+  wiring reads that is a symlink, with exit 2 and
+  `Cannot read <path> (a symlink).`, before their first write, as git reads none
+  through a link. Before, they copied the text of the file the link reaches into
+  a regular `.gitattributes` in its place, where the next commit takes it.
+- A JSON file `wiki init` or `wiki config` merges, in `.obsidian/` or
+  `.wiki/obsidian/`, that is nested more than 512 levels deep or that holds a
+  lone surrogate escape, one no other escape pairs, such as `"\ud800"`, is
+  refused with exit 2 before any write, as
+  `Malformed JSON in <path>: nested more than 512 levels deep: ...` or
+  `Malformed JSON in <path>: lone surrogate '\ud800' in a string: ...`. Before,
+  the file was read as deep as the Python running wiki allows, about 990 levels
+  on 3.11 and 3.12 and about 10,000 on 3.13, so whether it merged depended on
+  the Python, and a lone surrogate was merged and written back. A staged file
+  with no vault copy is still copied as it stands.
+- An `exclude.patterns` glob that holds many stars in one segment, such as
+  `*a*a*a*a*a*a*a*a*b`, judges a name in time linear in its length. Before, a
+  run of stars backtracked through every way to split a name it did not match,
+  so every command that walks the wiki could run for minutes, or without end, on
+  one page with a long name.
+- An `exclude.patterns` glob that holds many `**` segments, such as fourteen
+  `**/a/` and then `b`, judges a deep path at once. Before, the runs backtracked
+  through every way to place them in a path they did not match, so every command
+  that walks the wiki could run without end on one page deep in folders.
 
 ## [1.10.0] - 2026-11-27
 
