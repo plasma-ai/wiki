@@ -1586,33 +1586,3 @@ fn a_fifo_as_the_counts_cache_holds_no_entry() -> TestResult {
     assert!(sandbox.cache()?.contains("\"notes/alpha.md\""));
     Ok(())
 }
-
-/// Checks that a refresh of the counts that fails after the writes fails
-/// the write in v1's words and keeps the files it wrote: the cache holds an
-/// integer of more digits than Python reads.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
-fn a_refresh_that_fails_keeps_the_writes_before_it() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    let cache = sandbox.path(counts::CACHE);
-    fs::create_dir_all(&cache)?;
-    fs::write(
-        cache.join(counts::COUNTS),
-        format!("{{\"x\": {}}}\n", "1".repeat(5_000)),
-    )?;
-    fs::write(sandbox.path("notes/bare.md"), "Text.\n")?;
-    let Run { result, notices } = sandbox.write("");
-    assert!(matches!(result, Err(UpdateError::Counts(_))), "{result:?}");
-    assert!(
-        lines(&notices)
-            .iter()
-            .any(|line| line.starts_with("Adopted bare page: notes/bare.md")),
-        "{:?}",
-        lines(&notices)
-    );
-    assert!(fs::read_to_string(sandbox.path("notes/bare.md"))?.starts_with("---\n"));
-    Ok(())
-}

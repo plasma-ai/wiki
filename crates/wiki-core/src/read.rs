@@ -316,18 +316,19 @@ fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntry
 }
 
 /// Reads the bytes of the file `relative` below the wiki's root `root`, the
-/// one opener of every read of a page or an index, as v1's `_open_file`
-/// opens one: the open does not wait (`O_NONBLOCK`), as an open of a FIFO
-/// waits for a writer, and the file is judged on the open handle, which no
-/// later swap of its name changes. A regular file is read on that handle:
-/// `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+/// one opener of every read of a page, an index or the word-count cache,
+/// as v1's `_open_file` opens one: the open does not wait (`O_NONBLOCK`),
+/// as an open of a FIFO waits for a writer, and the file is judged on the
+/// open handle, which no later swap of its name changes. A regular file is
+/// read on that handle: `O_NONBLOCK` changes no read of a regular file, so
+/// the flag stays.
 ///
 /// # Errors
 ///
 /// Returns [`ReadError::NotFile`] for a file that is not regular, and
 /// [`ReadError::Os`] where the file cannot be opened or read, a file that
-/// is gone among them.
-fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
+/// is gone and one larger than memory holds among them.
+pub(crate) fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
     let path = root.join(relative);
     let read = || -> io::Result<Option<Vec<u8>>> {
         let mut file = OpenOptions::new()
@@ -338,7 +339,10 @@ fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
         if !metadata.file_type().is_file() {
             return Ok(None);
         }
-        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or_default());
+        // The read reserves the file's size with a reservation that can
+        // fail, so a size past what memory holds fails the read, not the
+        // process.
+        let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(Some(bytes))
     };
