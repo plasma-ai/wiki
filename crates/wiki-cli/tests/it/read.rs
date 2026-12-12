@@ -431,8 +431,13 @@ fn a_page_larger_than_memory_fails_each_read_of_it() -> TestResult {
     let file = fs::File::create(root.join("huge.md"))?;
     // 4 PiB is past every address space; a file system that holds no file
     // that large, such as ext4, holds 8 TiB, past what a test machine's
-    // memory and swap hold.
+    // memory and swap hold. A kernel that grants every reservation
+    // (`vm.overcommit_memory` 1) would then read 8 TiB until it runs out.
     if file.set_len(1 << 52).is_err() {
+        let overcommit = fs::read("/proc/sys/vm/overcommit_memory");
+        if overcommit.is_ok_and(|mode| mode == b"1\n") {
+            return Ok(());
+        }
         file.set_len(1 << 43)?;
     }
     let path = root.display().to_string();

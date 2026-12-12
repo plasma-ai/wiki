@@ -161,10 +161,12 @@ fn a_page_modified_past_64_bits_of_nanoseconds_exits_2() -> TestResult {
     let root = wiki(&sandbox)?;
     // 2300-01-01, in seconds since the epoch.
     let late = SystemTime::UNIX_EPOCH + Duration::from_secs(10_413_792_000);
-    fs::File::options()
-        .write(true)
-        .open(root.join("keep.md"))?
-        .set_times(FileTimes::new().set_modified(late))?;
+    let page = fs::File::options().write(true).open(root.join("keep.md"))?;
+    page.set_times(FileTimes::new().set_modified(late))?;
+    // A file system that stores no time past 2038 keeps another time.
+    if page.metadata()?.modified()? != late {
+        return Ok(());
+    }
     let output = sandbox.run(&["search", "walrus", "--path", &root.display().to_string()])?;
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert!(
