@@ -1314,7 +1314,13 @@ def merge(app: typer.Typer) -> typer.Typer:
         # below ours' (a conflicted merge is resolved by hand, then updated)
         if (wiki is not None) and (result.returncode == 0):
             _canonicalize_index(wiki, pathlib.Path(ours))
-        raise SystemExit(result.returncode)
+        # git's text merge refuses a binary file with a code above 128, which
+        # git reads as a failed driver and stops the whole merge on; git's own
+        # merge takes such a file as a conflict, so the driver reports one
+        code = result.returncode
+        if (cmd[0] == 'git') and (code > 128):
+            code = 1
+        raise SystemExit(code)
 
     return app
 

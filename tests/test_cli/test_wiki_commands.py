@@ -7539,11 +7539,21 @@ def test_merge_settles_the_stamps_of_a_managed_page(
 @pytest.mark.parametrize(
     argnames=('pathname', 'binary'),
     argvalues=[
+        ('wiki/notes.md', 'base'),
+        ('wiki/notes.md', 'ours'),
+        ('notes.md', 'theirs'),
         ('wiki/_index.md', 'base'),
         ('wiki/_index.md', 'ours'),
         ('wiki/_index.md', 'theirs'),
     ],
-    ids=['index-base', 'index-ours', 'index-theirs'],
+    ids=[
+        'page-base',
+        'page-ours',
+        'outside-every-wiki-theirs',
+        'index-base',
+        'index-ours',
+        'index-theirs',
+    ],
 )
 def test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict(
     tmp_path: pathlib.Path,
@@ -7554,9 +7564,11 @@ def test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict(
 
     git's own merge takes such a file as binary: it exits 1, keeps the
     current branch's copy and names the file in its error line. The
-    driver does the same, since the index merge's line tools cannot read
-    such a side. The merge runs the system's ``/bin/bash``, which on
-    macOS is bash 3.2, where a failed expansion exits 0.
+    driver does the same: git's text merge refuses a page or another
+    file with a code above 128, which git would read as a failed driver,
+    and the index merge's line tools cannot read such a side. The merge
+    runs the system's ``/bin/bash``, which on macOS is bash 3.2, where a
+    failed expansion exits 0.
     """
     _git_repo(tmp_path)
     _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')

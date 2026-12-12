@@ -585,6 +585,12 @@ may include breaking changes, each listed under a Breaking heading.
   index merge stopped on an unbound variable, which macOS's `/bin/bash` 3.2 ends
   with exit 0, so git recorded a clean merge that dropped the other branch's
   edits.
+- The merge driver git runs where `wiki` is on the `PATH`, `wiki _merge`, takes
+  a page or other file that holds a NUL byte, which git's text merge refuses, as
+  git's own merge takes a binary file: it exits 1, a conflict, and leaves the
+  current branch's copy in place. Before, it exited 255, which git reads as a
+  failed driver, so `git merge` stopped with `Merge with strategy ort failed.`
+  and merged nothing.
 
 ## [1.10.0] - 2026-11-27
 
