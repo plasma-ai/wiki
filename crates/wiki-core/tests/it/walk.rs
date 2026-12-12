@@ -472,6 +472,38 @@ fn an_index_that_is_no_file_of_its_own_is_refused(
     Ok(())
 }
 
+/// Checks that an index that is the same file as a page, here through a
+/// hard link, is refused only where v1 asks: where a page the walk keeps
+/// is named as the index in another case. A plain index beside such a page
+/// is refused, on a volume that keeps both names apart; an index the volume
+/// finds under a spelling the patterns take out is not, nor is a plain
+/// index with no such page beside it.
+#[test_case("_index.md", &["_Index.md"], &[], None, Some("Cannot read sub/_index.md (the same file as sub/page.md).") ; "a plain index beside a page in another case")]
+#[test_case("_INDEX.md", &[], &["_INDEX.md"], None, None ; "an index in another case the patterns take out")]
+#[test_case("_index.md", &[], &[], None, None ; "a plain index alone")]
+fn an_index_that_is_the_same_file_as_a_page_is_refused_where_v1_asks(
+    index: &str,
+    variants: &[&str],
+    patterns: &[&str],
+    folded: Option<&str>,
+    apart: Option<&str>,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.files(&[(&format!("w/sub/{index}"), "")])?;
+    let folds = sandbox.top.join("W").exists();
+    let folder = sandbox.top.join("w/sub");
+    fs::hard_link(folder.join(index), folder.join("page.md"))?;
+    for variant in variants {
+        sandbox.files(&[(&format!("w/sub/{variant}"), "")])?;
+    }
+    let (walked, _) = walk(&sandbox.top.join("w"), patterns, "", &support::git());
+    assert_eq!(
+        walked.err().map(|error| error.to_string()).as_deref(),
+        if folds { folded } else { apart }
+    );
+    Ok(())
+}
+
 /// Checks that a page deleted after the walk lists it, before the walk
 /// asks whether an index is the same file as a page, is passed by there,
 /// and the index is still refused at the page it is.

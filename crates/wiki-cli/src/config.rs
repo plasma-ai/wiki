@@ -11,12 +11,10 @@ use wiki_pytext::time;
 /// The environment, read once at startup.
 #[derive(Debug)]
 pub(crate) struct Config {
-    /// The user's home directory, when `HOME` names one, which `install`
-    /// reads.
-    pub(crate) home: Option<PathBuf>,
     /// The user's home directory as Python's `expanduser` reads `~`, which
-    /// the resolution of a wiki's root reads: `HOME`, even empty, or the
-    /// user's entry in the user database where `HOME` is not set.
+    /// the resolution of a wiki's root and `install` read: `HOME`, even
+    /// empty, or the user's entry in the user database where `HOME` is not
+    /// set.
     pub(crate) user_home: Option<PathBuf>,
     /// The file the identity record is appended to, when `WIKI_TRACE` names
     /// one.
@@ -44,7 +42,8 @@ pub(crate) struct Config {
     /// `WIKI_TIMINGS` names one.
     pub(crate) timings: Option<PathBuf>,
     /// The environment as the binary was given it, which `init` and
-    /// `config` read `OFFLINE_MODE` from and run `curl` in.
+    /// `config` read `OFFLINE_MODE` from and run `curl` in, and the merge
+    /// driver runs its merge in.
     pub(crate) env: Vec<(OsString, OsString)>,
 }
 
@@ -56,10 +55,8 @@ impl Config {
         reason = "this is the one place that reads the environment and the working folder"
     )]
     pub(crate) fn from_env() -> Self {
+        let env: Vec<(OsString, OsString)> = env::vars_os().collect();
         Self {
-            home: env::var_os("HOME")
-                .filter(|home| !home.is_empty())
-                .map(PathBuf::from),
             // NOTE: Python reads a `HOME` that is set, even empty, and only
             // where it is not set the user's own entry, through
             // `pwd.getpwuid`. std reads an empty `HOME` as not set, so it
@@ -75,12 +72,12 @@ impl Config {
             temp: env::temp_dir(),
             cwd: env::current_dir(),
             freeze_time: env::var_os("WIKI_FREEZE_TIME"),
-            git: Git::new(env::vars_os()),
+            git: Git::new(env.iter().cloned()),
             threads: env::var_os("WIKI_THREADS").filter(|threads| !threads.is_empty()),
             timings: env::var_os("WIKI_TIMINGS")
                 .filter(|timings| !timings.is_empty())
                 .map(PathBuf::from),
-            env: env::vars_os().collect(),
+            env,
         }
     }
 }

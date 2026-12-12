@@ -12,6 +12,17 @@ releases.
 
 ### Fixed
 
+- `wiki _merge`, the merge driver git runs where `wiki` is on the `PATH`, takes
+  a file that holds a NUL byte as git's own merge takes a binary file: it exits
+  1, a conflict, and leaves the current branch's copy in place. That holds for a
+  page or other file git's text merge refuses, and for an `_index.md` any side
+  of which holds the byte, which now prints git's
+  `error: Cannot merge binary files:` line naming that side's file. Before, a
+  page or other file ended the driver with 255, which git reads as a failed
+  driver, so `git merge` stopped with `Merge with strategy ort failed.` and
+  merged nothing; an `_index.md` stopped the index merge on an unbound variable,
+  which macOS's `/bin/bash` 3.2 ends with exit 0, so git recorded a clean merge
+  that dropped the other branch's edits. 1.x does the same.
 - `wiki config` reads the merge driver's `.gitattributes` files before its first
   write, so one it cannot read, such as a folder or a file it may not read,
   stops it with exit 2 and the vault as it was, naming the file from the wiki
@@ -19,6 +30,20 @@ releases.
   append the merge driver's lines to a `.gitattributes` as it stands when they
   write it, so a line committed while `wiki init` ran is kept. 1.x does the
   same.
+- `wiki init` and `wiki config` wire the merge driver in a repository whose top
+  folder's name ends in white space, such as a space. Before, they read the name
+  without it: where a folder of that shorter name beside it held a repository,
+  they wrote git's merge config and the index mapping there, and else they
+  stopped with exit 2, `wiki init` after it had written the wiki. 1.x does the
+  same.
+- `wiki init` and `wiki config` name the top folder's `.gitattributes` from the
+  wiki root also where a folder between is named with white space alone, such as
+  a space, as in `Cannot read ../.gitattributes (not a regular file).` Before,
+  they counted one folder too few.
+- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
+  it stands, with the `Skipping <path>: ...` line, also where git's
+  `status.showUntrackedFiles` setting hides untracked files. Before, they
+  appended the merge driver's lines to it. 1.x does the same.
 - `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
   broken link before the run, as `wiki update` restores one. Before, it refused
   with `Cannot initialize: .wiki/settings.json was made during init.` 1.x does
@@ -36,6 +61,12 @@ releases.
   even in a file edited since its stamp. Before, it stamped the block, put it in
   order and stripped its blank lines, which could leave a block the next run
   repaired and wrote again.
+- `wiki update`, `wiki lint`, `wiki new` and `wiki init` check a repair of a
+  frontmatter block that a strict YAML reader rejects in time linear in the
+  block's keys. Before, the check that the repair keeps every key took time
+  quadratic in them, so a block of 120,000 keys took about 9 seconds in
+  `wiki update` where the same block that the reader accepts takes under half a
+  second.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
@@ -103,10 +134,9 @@ releases.
   write, so a refused run leaves the tree as it was: a page or index with merge
   conflict markers, one that is not UTF-8 or that it may not read, a
   `.obsidian/` or `.wiki/obsidian/` JSON file that does not read or merge, a
-  `.gitattributes` it may not read, a word-count cache holding a number past
-  Python's digit limit, and a path the Obsidian install makes that stands as the
-  wrong kind, such as a file at `.obsidian/plugins` or a folder at a plugin's
-  `main.js`, refused with
+  `.gitattributes` it may not read, and a path the Obsidian install makes that
+  stands as the wrong kind, such as a file at `.obsidian/plugins` or a folder at
+  a plugin's `main.js`, refused with
   `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`; a
   folder where a run online writes a downloaded plugin's `main.js`, in the vault
   or staged under `.wiki/obsidian/plugins/`, is refused the same way, with
@@ -130,6 +160,13 @@ releases.
   Before, `wiki update` swept such an index into a fresh one, `wiki init`
   replaced a root one with a fresh index, and `wiki new` refused one as an index
   to edit. 1.x now does the same.
+- An `_index.md` that is the same file as another file of the walk is refused
+  only where the index is a symbolic link or its folder keeps a file whose name
+  differs from `_index.md` only in case. Before, on a volume that folds case, an
+  `_INDEX.md` that the exclude patterns or git's ignore rules take out,
+  hard-linked to a page, stopped every command that walks the wiki with exit 2;
+  on a volume that keeps case, a plain `_index.md` hard-linked to a page, beside
+  a page named `_Index.md`, was not refused. 1.x does the same.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
   that their git calls read and that is a FIFO, or a link to one, with
@@ -151,6 +188,27 @@ releases.
   index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- A file larger than memory holds, such as a sparse file of a few petabytes,
+  fails each command that reads it with exit 2 and `out of memory: '<path>'`,
+  where 1.x prints a bare `Error: ` line. `wiki search` fails on such a page
+  too, where it skips a page it cannot read for any other reason. Before, the
+  process aborted with exit 134.
+- A word-count cache, `.wiki/cache/word_counts.v2.json`, that holds an integer
+  of more than 4,300 digits is discarded and rebuilt, as a corrupt cache is.
+  Before, `wiki map`, `wiki init`, `wiki update` and `wiki new` stopped with
+  exit 2 and Python's
+  `Exceeds the limit (4300 digits) for integer string conversion` message, which
+  told the user to call `sys.set_int_max_str_digits()`. 1.x still fails this way
+  on its own `word_counts.json`.
+- `wiki search` fails with exit 2 and
+  `cannot index <path>: its modification time is out of range` on a page
+  modified after April 2262 or before September 1677, whose time in nanoseconds
+  the index cannot hold, as 1.x fails. Before, it indexed the page under a wrong
+  time and exited 0.
+- The word-count cache, and the journal files of the `wiki search` index, are
+  opened without waiting, so a FIFO put in place of one while a command runs
+  cannot hold the command. Before, a FIFO that took the file's place between the
+  check of its kind and its open made the command wait for a peer.
 
 ## [2.0.0rc1] - 2026-12-10
 
@@ -280,8 +338,8 @@ it needs:
   is unchanged, on one line. An error only 2.0 has, such as a `WIKI_THREADS`
   whose threads cannot start, prints each cause on a `caused by:` line of its
   own. A few errors end with a `hint:` line that names a remedy: `wiki install`
-  with no `HOME` set, and `wiki install --link` in a binary with no checkout to
-  link. Usage errors keep the parser's own `error:` layout.
+  where it finds no home directory, and `wiki install --link` in a binary with
+  no checkout to link. Usage errors keep the parser's own `error:` layout.
 - Warnings and hints on stderr carry a label. A warning starts with `warning:`:
   a notice of a kind 1.x logs as a warning, such as a skipped file or name, an
   unknown or idle setting or a missing settings file, and a skipped plugin

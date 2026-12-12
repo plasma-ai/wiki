@@ -1,6 +1,5 @@
 //! The hidden `_merge` command, the git merge driver.
 
-use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -49,7 +48,6 @@ pub(crate) fn run(
     config: &Config,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    let env: Vec<(OsString, OsString)> = env::vars_os().collect();
     let files = MergeFiles {
         base: Path::new(&args.base),
         ours: Path::new(&args.ours),
@@ -58,7 +56,7 @@ pub(crate) fn run(
         pathname: &args.pathname,
     };
     let environment = MergeEnvironment {
-        env: &env,
+        env: &config.env,
         git: &config.git,
         tzpath: &config.tzpath,
         cwd: config.cwd.as_deref().ok(),

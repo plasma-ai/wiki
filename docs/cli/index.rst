@@ -172,7 +172,8 @@ Rust's panic message and exits 101.
 
 Installs the bundled agent skill into both ``.claude/skills/`` (Claude Code)
 and ``.agents/skills/`` (Codex) under the target root — the home directory by
-default, the current directory with ``--project``. Any prior install at each
+default (``HOME``, or your entry in the user database where ``HOME`` is not
+set), the current directory with ``--project``. Any prior install at each
 destination is replaced. The command does not touch any wiki; after upgrading
 the package, run it again to refresh the copied skill. See :doc:`/skill` for
 what the skill does.
@@ -440,7 +441,12 @@ The exit code follows the grep convention: matches exit 0; no match prints
 ``No matches found.`` on stderr and exits 1; an invalid FTS5 query, an
 unresolved wiki, or an index that cannot be used exits 2. The last prints
 ``cannot use the search index`` with SQLite's reason, such as a database
-another process holds locked for more than 30 seconds. The binary carries its
+another process holds locked for more than 30 seconds. A page larger than
+memory holds exits 2 too, and so does a page modified after April 2262 or
+before September 1677, whose time in nanoseconds the index cannot hold
+(``cannot index <path>: its modification time is out of range``). A page it
+cannot read or decode for any other reason is skipped with a warning and keeps
+its indexed row. The binary carries its
 own SQLite, built with FTS5. With ``--json``, no match still
 prints a document on stdout, the object with an empty ``results`` list.
 
