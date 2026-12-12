@@ -94,6 +94,7 @@ use crate::sweep;
 use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
+use crate::walk;
 use crate::walk::Listing;
 use crate::walk::Tree;
 use crate::walk::WalkError;
@@ -705,7 +706,7 @@ pub(crate) fn refuse_irregular_status_inputs(
                 .stdout
                 .split(|&byte| byte == 0)
                 .filter(|entry| !entry.is_empty())
-                .map(git::parent),
+                .map(walk::parent),
         );
     }
     let folders = git::enclosing_folders(names);

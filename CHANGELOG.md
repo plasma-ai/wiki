@@ -12,6 +12,17 @@ releases.
 
 ### Fixed
 
+- `wiki _merge`, the merge driver git runs where `wiki` is on the `PATH`, takes
+  a file that holds a NUL byte as git's own merge takes a binary file: it exits
+  1, a conflict, and leaves the current branch's copy in place. That holds for a
+  page or other file git's text merge refuses, and for an `_index.md` any side
+  of which holds the byte, which now prints git's
+  `error: Cannot merge binary files:` line naming that side's file. Before, a
+  page or other file ended the driver with 255, which git reads as a failed
+  driver, so `git merge` stopped with `Merge with strategy ort failed.` and
+  merged nothing; an `_index.md` stopped the index merge on an unbound variable,
+  which macOS's `/bin/bash` 3.2 ends with exit 0, so git recorded a clean merge
+  that dropped the other branch's edits. 1.x does the same.
 - `wiki config` reads the merge driver's `.gitattributes` files before its first
   write, so one it cannot read, such as a folder or a file it may not read,
   stops it with exit 2 and the vault as it was, naming the file from the wiki
@@ -19,6 +30,20 @@ releases.
   append the merge driver's lines to a `.gitattributes` as it stands when they
   write it, so a line committed while `wiki init` ran is kept. 1.x does the
   same.
+- `wiki init` and `wiki config` wire the merge driver in a repository whose top
+  folder's name ends in white space, such as a space. Before, they read the name
+  without it: where a folder of that shorter name beside it held a repository,
+  they wrote git's merge config and the index mapping there, and else they
+  stopped with exit 2, `wiki init` after it had written the wiki. 1.x does the
+  same.
+- `wiki init` and `wiki config` name the top folder's `.gitattributes` from the
+  wiki root also where a folder between is named with white space alone, such as
+  a space, as in `Cannot read ../.gitattributes (not a regular file).` Before,
+  they counted one folder too few.
+- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
+  it stands, with the `Skipping <path>: ...` line, also where git's
+  `status.showUntrackedFiles` setting hides untracked files. Before, they
+  appended the merge driver's lines to it. 1.x does the same.
 - `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
   broken link before the run, as `wiki update` restores one. Before, it refused
   with `Cannot initialize: .wiki/settings.json was made during init.` 1.x does
@@ -36,6 +61,12 @@ releases.
   even in a file edited since its stamp. Before, it stamped the block, put it in
   order and stripped its blank lines, which could leave a block the next run
   repaired and wrote again.
+- `wiki update`, `wiki lint`, `wiki new` and `wiki init` check a repair of a
+  frontmatter block that a strict YAML reader rejects in time linear in the
+  block's keys. Before, the check that the repair keeps every key took time
+  quadratic in them, so a block of 120,000 keys took about 9 seconds in
+  `wiki update` where the same block that the reader accepts takes under half a
+  second.
 - After SIGTERM, `wiki update`, `wiki new` and `wiki lint` print the notes they
   hold, as after SIGINT, and then end by the signal. 1.x now unwinds on SIGTERM
   the same way.
@@ -130,6 +161,13 @@ releases.
   Before, `wiki update` swept such an index into a fresh one, `wiki init`
   replaced a root one with a fresh index, and `wiki new` refused one as an index
   to edit. 1.x now does the same.
+- An `_index.md` that is the same file as another file of the walk is refused
+  only where the index is a symbolic link or its folder keeps a file whose name
+  differs from `_index.md` only in case. Before, on a volume that folds case, an
+  `_INDEX.md` that the exclude patterns or git's ignore rules take out,
+  hard-linked to a page, stopped every command that walks the wiki with exit 2;
+  on a volume that keeps case, a plain `_index.md` hard-linked to a page, beside
+  a page named `_Index.md`, was not refused. 1.x does the same.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
   that their git calls read and that is a FIFO, or a link to one, with
@@ -289,8 +327,8 @@ it needs:
   is unchanged, on one line. An error only 2.0 has, such as a `WIKI_THREADS`
   whose threads cannot start, prints each cause on a `caused by:` line of its
   own. A few errors end with a `hint:` line that names a remedy: `wiki install`
-  with no `HOME` set, and `wiki install --link` in a binary with no checkout to
-  link. Usage errors keep the parser's own `error:` layout.
+  where it finds no home directory, and `wiki install --link` in a binary with
+  no checkout to link. Usage errors keep the parser's own `error:` layout.
 - Warnings and hints on stderr carry a label. A warning starts with `warning:`:
   a notice of a kind 1.x logs as a warning, such as a skipped file or name, an
   unknown or idle setting or a missing settings file, and a skipped plugin

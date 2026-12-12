@@ -5,8 +5,11 @@
 //! registration does: `wiki _merge %O %A %B %L %P`. The merged text and the
 //! exit code are v1's for the same files.
 
+use std::env;
 use std::fs;
 use std::io;
+use std::iter;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 
 use test_case::test_case;
@@ -395,6 +398,73 @@ fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
     let mut command = sandbox.command(&args);
     command.stderr(writer);
     assert_eq!(command.output()?.status.code(), open.status.code());
+    Ok(())
+}
+
+/// Checks that a side that holds a NUL byte is a conflict that leaves ours
+/// as the driver restamped it and names that side in git's error line, as
+/// git's own merge treats a binary file: git's text merge refuses a page or
+/// another file with a failure above 128, which git would read as a crashed
+/// driver, and the index merge's line tools cannot read such a side. The
+/// merge runs the system's `/bin/bash`, which on macOS is bash 3.2, where a
+/// failed expansion in the index merge exits 0.
+#[test_case("w/p.md", 0, "2025-03-01T00:00:00Z"; "a page whose base holds one")]
+#[test_case("w/p.md", 1, "2025-03-01T00:00:00Z"; "a page whose ours holds one")]
+#[test_case("f.md", 2, "2025-02-01T00:00:00Z"; "a file outside the wiki whose theirs holds one")]
+#[test_case("w/_index.md", 0, "2025-03-01T00:00:00Z"; "an index whose base holds one")]
+#[test_case("w/_index.md", 1, "2025-03-01T00:00:00Z"; "an index whose ours holds one")]
+#[test_case("w/_index.md", 2, "2025-03-01T00:00:00Z"; "an index whose theirs holds one")]
+fn a_side_with_a_nul_byte_is_a_conflict_that_keeps_ours(
+    pathname: &str,
+    binary: usize,
+    updated: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let rows: [&[&str]; 3] = [&["[[a|a]]: a"], OURS_ROWS, THEIRS_ROWS];
+    let edits: [&[(usize, &str)]; 3] = [&[], &[(0, "ours")], &[(5, "theirs")]];
+    let side = |at: usize, updated: &str| {
+        let mut text = if pathname.ends_with("_index.md") {
+            index(updated, rows[at])
+        } else {
+            page(updated, edits[at])
+        };
+        if at == binary {
+            text.push_str("\0\n");
+        }
+        text
+    };
+    let base = side(0, "2025-01-01T00:00:00Z");
+    let ours = side(1, "2025-02-01T00:00:00Z");
+    let theirs = side(2, "2025-03-01T00:00:00Z");
+    lay_out(
+        &sandbox,
+        &[],
+        [&base, &ours, &theirs].map(|text| text.as_bytes()),
+    )?;
+    let bin = sandbox.home().join("bin");
+    fs::create_dir(&bin)?;
+    unix::fs::symlink("/bin/bash", bin.join("bash"))?;
+    let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", pathname]);
+    // put the system's bash ahead of the PATH the sandbox passes on
+    let inherited: Vec<_> = command
+        .get_envs()
+        .filter(|&(name, _)| name == "PATH")
+        .filter_map(|(_, value)| value)
+        .flat_map(env::split_paths)
+        .collect();
+    command.env("PATH", env::join_paths(iter::once(bin).chain(inherited))?);
+    let run = sandbox.observe(command)?;
+    assert_eq!(run.status.code(), Some(1), "{run}");
+    let named = [".base", ".ours", ".theirs"][binary];
+    assert!(
+        run.stderr
+            .contains(&format!("error: Cannot merge binary files: {named}\n")),
+        "{run}"
+    );
+    assert_eq!(
+        fs::read(sandbox.work().join(".ours"))?,
+        side(1, updated).into_bytes()
+    );
     Ok(())
 }
 

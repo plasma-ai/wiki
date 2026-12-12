@@ -36,6 +36,7 @@ use std::sync::Arc;
 use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
+use wiki_pytext::text;
 
 use crate::child::RunChildError;
 use crate::context::Context;
@@ -187,10 +188,10 @@ pub enum WalkError {
         /// The index, relative to the wiki's root.
         path: PathBuf,
     },
-    /// A folder's index is the same file as a file the walk keeps, through
-    /// a link or a name that the volume folds to the index's, so a run
-    /// reads and writes the one file both as the index and as the file, and
-    /// no run converges.
+    /// A folder's index is the same file as a file the walk keeps, and is a
+    /// link or has a file the walk keeps named as it in another case, so a
+    /// run reads and writes the one file both as the index and as the file,
+    /// and no run converges. v1 asks of no other index.
     #[error(
         "Cannot read {} (the same file as {}).",
         path::py_display(.index),
@@ -278,8 +279,8 @@ enum Listed {
     Failed(io::Error),
 }
 
-/// An index found through a link or under another spelling of its name,
-/// which may be a file the walk keeps too, by the file it is.
+/// An index that is a link, or whose folder keeps a file named as it in
+/// another case, which may be a file the walk keeps too, by the file it is.
 #[derive(Debug)]
 struct Aliased {
     /// The index, relative to the root, as its bytes.
@@ -544,9 +545,9 @@ impl<'a> Listing<'a> {
     }
 
     /// Refuses an index of `aliased` that is the same file as a file the
-    /// walk of `tree` keeps. Only an index found through a link or under
-    /// another spelling can be, so a walk that finds none asks nothing more
-    /// of the file system.
+    /// walk of `tree` keeps. v1 asks only of an index that is a link or
+    /// whose folder keeps a file named as the index in another case, so a
+    /// walk that finds none asks nothing more of the file system.
     ///
     /// # Errors
     ///
@@ -575,10 +576,10 @@ impl<'a> Listing<'a> {
     /// Lists the folder `folder` as [`Listing::find_entries`] does, pushes
     /// each notice onto `notices` as it is emitted, each entry the walk
     /// takes out onto `excluded`, in the order it meets them, and the index
-    /// onto `aliased` where it is found through a link or under another
-    /// spelling. An index that is there and is neither a file nor a folder,
-    /// or that is a link reaching no file, is refused before anything reads
-    /// it.
+    /// onto `aliased` where it is a link or a file it keeps has a name that
+    /// folds to the index's, as `str.casefold` folds it. An index that is
+    /// there and is neither a file nor a folder, or that is a link reaching
+    /// no file, is refused before anything reads it.
     fn entries(
         &mut self,
         folder: RelativePath,
@@ -609,7 +610,8 @@ impl<'a> Listing<'a> {
             }
         }
         // A plain file or a folder spelled as the index needs no more
-        // questions; a link, anything else, and no such name at all do.
+        // questions unless a kept file's name folds to the index's; a link,
+        // anything else, and no such name at all do.
         let plain = entries.iter().any(|entry| {
             (entry.name.as_bytes() == INDEX.as_bytes())
                 && matches!(entry.kind, Kind::File | Kind::Folder)
@@ -655,7 +657,15 @@ impl<'a> Listing<'a> {
         }
         // NOTE: v1 asks the file system whether the index is a file, which
         // may find it through a link or under another spelling of the name.
-        if !plain {
+        // It asks whether the index is the same file as a kept file only
+        // where `_index.md` is a link or a kept file's name folds to it: a
+        // plain index beside such a file is asked, and an index under a
+        // spelling the walk does not keep is not.
+        let variant = kept.files.iter().any(|file| {
+            let name = file.as_str().rsplit('/').next().unwrap_or_default();
+            text::casefold(name) == INDEX
+        });
+        if !plain || variant {
             let relative = joined(kept.path.as_str().as_bytes(), INDEX.as_bytes());
             let absolute = self.absolute(&relative);
             match fs::metadata(&absolute) {
@@ -667,11 +677,14 @@ impl<'a> Listing<'a> {
                     }
                     if metadata.is_file() {
                         kept.index = true;
-                        aliased.push(Aliased {
+                        let link = !plain
+                            && fs::symlink_metadata(&absolute)
+                                .is_ok_and(|metadata| metadata.is_symlink());
+                        aliased.extend((variant || link).then(|| Aliased {
                             path: relative,
                             device: metadata.dev(),
                             inode: metadata.ino(),
-                        });
+                        }));
                     }
                 }
                 Err(error) if is_broken_link(&absolute, &error) => {

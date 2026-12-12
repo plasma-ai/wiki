@@ -140,13 +140,8 @@ impl DateTime {
     /// Writes the datetime in `format`, as `datetime.strftime(format)` does:
     /// the year in four digits and each other number in two, and the offset
     /// as [`UtcOffset`] writes it, or nothing for a naive datetime.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StrftimeError`] where the format names `%z` and the offset
-    /// is a day or more, which Python's `utcoffset()` rejects. Only a zone
-    /// gives such an offset; a stamp `strptime` reads holds none.
-    pub fn strftime(&self, format: &Format) -> Result<String, StrftimeError> {
+    #[must_use]
+    pub fn strftime(&self, format: &Format) -> String {
         let mut text = String::new();
         for item in format.items() {
             match item {
@@ -171,9 +166,6 @@ impl DateTime {
                 }
                 Item::Directive(directive @ (Directive::Offset | Directive::ColonOffset)) => {
                     if let Some(offset) = self.offset {
-                        if offset.0.abs() >= DAY {
-                            return Err(StrftimeError);
-                        }
                         let separator = if *directive == Directive::ColonOffset {
                             ":"
                         } else {
@@ -185,7 +177,7 @@ impl DateTime {
                 Item::Directive(Directive::Percent) => text.push('%'),
             }
         }
-        Ok(text)
+        text
     }
 
     /// Returns the datetime in the zone `tz`, its date and time of day as
@@ -265,9 +257,9 @@ impl DateTime {
 }
 
 /// The offset from UTC of an aware datetime, the `timedelta` its
-/// `utcoffset()` returns, to the microsecond: less than a day either way for
-/// a stamp `strptime` reads, and less than 26 hours for an offset a zone
-/// gives, which `utcoffset()` rejects from a day on.
+/// `utcoffset()` returns, to the microsecond: less than a day either way,
+/// since `strptime` refuses a stamp of a day or more and the judge of a zone
+/// file refuses a zone that gives one.
 ///
 /// It is written as `%z` writes it: a sign, the hours and the minutes, then
 /// the seconds where the offset holds seconds or microseconds, then a dot
@@ -334,12 +326,6 @@ pub enum StrptimeError {
     #[error("the pattern of the format does not compile")]
     Uncompiled(#[source] Arc<CompileError>),
 }
-
-/// The reason a datetime does not write in a format: the format names `%z`,
-/// and the offset is a day or more, which Python's `utcoffset()` rejects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the offset is a day or more, which `%z` does not write")]
-pub struct StrftimeError;
 
 /// The reason an instant is no datetime: it falls outside the years Python's
 /// `datetime` holds.
