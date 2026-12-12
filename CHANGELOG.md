@@ -130,6 +130,13 @@ releases.
   Before, `wiki update` swept such an index into a fresh one, `wiki init`
   replaced a root one with a fresh index, and `wiki new` refused one as an index
   to edit. 1.x now does the same.
+- An `_index.md` that is the same file as another file of the walk is refused
+  only where the index is a symbolic link or its folder keeps a file whose name
+  differs from `_index.md` only in case. Before, on a volume that folds case, an
+  `_INDEX.md` that the exclude patterns or git's ignore rules take out,
+  hard-linked to a page, stopped every command that walks the wiki with exit 2;
+  on a volume that keeps case, a plain `_index.md` hard-linked to a page, beside
+  a page named `_Index.md`, was not refused. 1.x does the same.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
   that their git calls read and that is a FIFO, or a link to one, with
@@ -339,13 +346,11 @@ commands match 1.11 apart from them and the output changes under Breaking.
   that is the same file as another file of the walk (a link to a page, or
   `_INDEX.md` on a volume that folds case), stops every command that walks the
   wiki with exit 2: `Cannot read <index> (not a regular file).` or
-  `Cannot read <index> (the same file as <file>).` The second is checked, as in
-  1.x, only where the index is a link or its folder keeps a page whose name
-  differs from `_index.md` only in case, so an `_INDEX.md` that the exclude
-  patterns take out is not refused. 1.x waits on a FIFO until it gets a signal.
-  It replaces a link to a page with a regular index built from the page's text,
-  so the folder's index takes the page's `desc` and body, and it reads
-  `_INDEX.md` both as the index and as a page, so the wiki never settles.
+  `Cannot read <index> (the same file as <file>).` 1.x waits on a FIFO until it
+  gets a signal. It replaces a link to a page with a regular index built from
+  the page's text, so the folder's index takes the page's `desc` and body, and
+  it reads `_INDEX.md` both as the index and as a page, so the wiki never
+  settles.
 - `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
   outside the supported set, past the size limits, or with groups nested more
   than 20 deep is refused with a clear error, exit 2, and so is a search that

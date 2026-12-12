@@ -279,8 +279,8 @@ enum Listed {
     Failed(io::Error),
 }
 
-/// An index found through a link or under another spelling of its name,
-/// which may be a file the walk keeps too, by the file it is.
+/// An index that is a link, or whose folder keeps a file named as it in
+/// another case, which may be a file the walk keeps too, by the file it is.
 #[derive(Debug)]
 struct Aliased {
     /// The index, relative to the root, as its bytes.
@@ -604,7 +604,8 @@ impl<'a> Listing<'a> {
             }
         }
         // A plain file or a folder spelled as the index needs no more
-        // questions; a link, anything else, and no such name at all do.
+        // questions unless a kept file's name folds to the index's; a link,
+        // anything else, and no such name at all do.
         let plain = entries.iter().any(|entry| {
             (entry.name.as_bytes() == INDEX.as_bytes())
                 && matches!(entry.kind, Kind::File | Kind::Folder)
