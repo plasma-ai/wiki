@@ -164,6 +164,31 @@ fn a_top_whose_name_ends_in_white_space_is_wired(white: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that the top's attributes file is named from the wiki's root also
+/// where a folder between has a name of white space alone, the root made or
+/// not yet made.
+#[test_case(" ", " ", "../.gitattributes" ; "a root named a space")]
+#[test_case(" /wiki", " /wiki", "../../.gitattributes" ; "a root below a space")]
+#[test_case(" /wiki", " ", "../../.gitattributes" ; "a root not made below a space")]
+#[test_case("\t/ /wiki", "\t/ /wiki", "../../../.gitattributes" ; "a root below two")]
+fn the_top_file_is_named_past_a_folder_of_white_space(
+    root: &str,
+    made: &str,
+    shown: &str,
+) -> TestResult {
+    let (_guard, top, git) = repository()?;
+    let wiki = top.join(root);
+    fs::create_dir_all(top.join(made))?;
+    fs::create_dir(top.join(".gitattributes"))?;
+
+    let refused = merge_driver::configure(&git, &wiki, support::running());
+    assert_eq!(
+        refused.map_err(|error| error.to_string()),
+        Err(format!("Cannot read {shown} (not a regular file)."))
+    );
+    Ok(())
+}
+
 /// Checks that a wiki outside any repository is left as it is.
 #[test]
 fn a_wiki_outside_a_repository_is_left_as_it_is() -> TestResult {

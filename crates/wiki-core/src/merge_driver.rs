@@ -204,12 +204,20 @@ pub fn read_wiring(
     let repo = PathBuf::from(OsStr::from_bytes(toplevel));
     // git names the wiki's place in the repository, empty at the top, so no
     // comparison of paths misjudges a spelling folded or behind a link.
-    let Some(prefix) = git.read(start, &["rev-parse", "--show-prefix"], context)? else {
+    let Some(finished) = git
+        .run(start, &["rev-parse", "--show-prefix"], None, context)?
+        .filter(|finished| finished.status.success())
+    else {
         return Ok(Some(Wiring {
             repo,
             files: Vec::new(),
         }));
     };
+    // A folder's name may be white space alone, so only git's line break goes.
+    let prefix = finished
+        .stdout
+        .strip_suffix(b"\n")
+        .unwrap_or(&finished.stdout);
     let files = if prefix.is_empty() && start == path {
         vec![Mapped {
             path: repo.join(ATTRIBUTES),

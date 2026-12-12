@@ -25,6 +25,10 @@ releases.
   they wrote git's merge config and the index mapping there, and else they
   stopped with exit 2, `wiki init` after it had written the wiki. 1.x does the
   same.
+- `wiki init` and `wiki config` name the top folder's `.gitattributes` from the
+  wiki root also where a folder between is named with white space alone, such as
+  a space, as in `Cannot read ../.gitattributes (not a regular file).` Before,
+  they counted one folder too few.
 - `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
   it stands, with the `Skipping <path>: ...` line, also where git's
   `status.showUntrackedFiles` setting hides untracked files. Before, they
