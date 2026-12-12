@@ -172,7 +172,8 @@ Rust's panic message and exits 101.
 
 Installs the bundled agent skill into both ``.claude/skills/`` (Claude Code)
 and ``.agents/skills/`` (Codex) under the target root — the home directory by
-default, the current directory with ``--project``. Any prior install at each
+default (``HOME``, or your entry in the user database where ``HOME`` is not
+set), the current directory with ``--project``. Any prior install at each
 destination is replaced. The command does not touch any wiki; after upgrading
 the package, run it again to refresh the copied skill. See :doc:`/skill` for
 what the skill does.

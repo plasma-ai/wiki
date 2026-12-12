@@ -132,7 +132,7 @@ fn an_offset_reads_as_python_reads_it(text: &str, expected: Option<(i64, &str)>)
         return Ok(());
     };
     let offset = moment.offset().map(|offset| offset.microseconds());
-    let written = moment.strftime(&format)?;
+    let written = moment.strftime(&format);
     assert_eq!(
         Some((offset, written.as_str())),
         expected.map(|(microseconds, written)| (Some(microseconds), written))
@@ -156,8 +156,8 @@ fn a_colon_offset_writes_colons_and_reads_either_form(
 ) -> TestResult {
     let colon_format = Format::new("%:z")?;
     let moment = DateTime::strptime(text, &colon_format)?;
-    assert_eq!(moment.strftime(&Format::new("%z")?)?, plain);
-    assert_eq!(moment.strftime(&colon_format)?, colon);
+    assert_eq!(moment.strftime(&Format::new("%z")?), plain);
+    assert_eq!(moment.strftime(&colon_format), colon);
     assert!(matches!(
         DateTime::strptime("+0530 +05:30", &Format::new("%z %:z")?),
         Err(StrptimeError::Repeated(_))
@@ -227,7 +227,7 @@ fn a_zone_file_reads_as_zoneinfo_reads_it(
     let format = Format::new(format)?;
     let stamp = DateTime::fromtimestamp(instant, &tz)
         .ok()
-        .and_then(|moment| moment.strftime(&format).ok());
+        .map(|moment| moment.strftime(&format));
     assert_eq!(stamp.as_deref(), expected);
     Ok(())
 }
@@ -259,7 +259,7 @@ fn a_local_time_takes_the_offset_zoneinfo_gives_it(
     )?;
     let tz = TzInfo::zoneinfo("Zone", &[folder.path().to_owned()])?;
     let naive = DateTime::strptime(local, &Format::new("%Y-%m-%dT%H:%M:%S")?)?;
-    let offset = naive.replace_tzinfo(&tz).strftime(&Format::new("%z")?)?;
+    let offset = naive.replace_tzinfo(&tz).strftime(&Format::new("%z")?);
     assert_eq!(offset, expected);
     Ok(())
 }
@@ -423,7 +423,7 @@ fn a_zone_file_is_read_by_the_versions_zoneinfo_reads(
     let read = match TzInfo::zoneinfo("Zone", &[folder.path().to_owned()]) {
         Ok(tz) => {
             let moment = DateTime::fromtimestamp(2 * TRANSITION, &tz)?;
-            Read::Stamp(moment.strftime(&Format::new(STAMP)?)?.leak())
+            Read::Stamp(moment.strftime(&Format::new(STAMP)?).leak())
         }
         Err(ZoneInfoError::Unusable { reason, .. }) => Read::Refused(reason),
         Err(error) => return Err(error.into()),
@@ -471,7 +471,7 @@ fn a_format_is_shared_between_threads() -> TestResult {
             .collect::<Vec<_>>()
     });
     for moment in moments {
-        assert_eq!(moment?.strftime(&format)?, "2023-11-25T22:14:56+0530");
+        assert_eq!(moment?.strftime(&format), "2023-11-25T22:14:56+0530");
     }
     Ok(())
 }
