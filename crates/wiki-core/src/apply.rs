@@ -20,8 +20,7 @@
 //!
 //! A file the plan changes nothing of is not read again, where v1 reads
 //! every planned file: another process's change to one during the run draws
-//! no notice and is kept, an outcome under a concurrent edit (registry
-//! entry D8).
+//! no notice and is kept, an outcome under a concurrent edit.
 
 use std::borrow::Cow;
 use std::io;

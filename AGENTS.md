@@ -926,15 +926,16 @@ full-text table, so a binary whose C code does not work leaves none.
   stderr, and returns them with the root, for `lint --json` to report among its
   notes. The resolution ports v1's step for step, held by the Rust tests of
   `crates/wiki-core/tests/it/root.rs` with v1's answers, and refuses a wiki with
-  a hook (`.wiki/wiki.py`, registry entry D6) once its notices are out; the
-  merge driver never resolves a wiki, and a guest wiki is judged without it, so
-  neither refuses a hook. The home directory and the parent of the config home
-  (`.wiki` in the home directory, resolved) are never a root. The user's own
-  home is read as Python reads it, `HOME` or, where it is not set, the user
-  database through `std::env::home_dir`; no other user is looked up, so a path
-  that opens with another user's `~name` fails with the words of `pathlib`'s own
-  failure to find a home (registry entry D12). Each walk below a folder checks
-  the run's `Context` before it lists a folder.
+  a hook (`.wiki/wiki.py`), which the engine never runs, once its notices are
+  out; the merge driver never resolves a wiki, and a guest wiki is judged
+  without it, so neither refuses a hook. The home directory and the parent of
+  the config home (`.wiki` in the home directory, resolved) are never a root.
+  The user's own home is read as Python reads it, `HOME` or, where it is not
+  set, the user database through `std::env::home_dir`; no other user is looked
+  up, so a path that opens with another user's `~name` fails with the words of
+  `pathlib`'s own failure to find a home, where v1 reads that user's home from
+  the user database. Each walk below a folder checks the run's `Context` before
+  it lists a folder.
 - **Every child process runs through `wiki_core::child`.** `child::run` is the
   one function that starts a process, and `clippy.toml` disallows
   `std::process::Command::new` everywhere else; a test helper that runs a
@@ -1178,14 +1179,14 @@ full-text table, so a binary whose C code does not work leaves none.
   has read a named character `\N{...}`, and it refuses every pattern that names
   one, whatever else it holds. A construct outside the supported set is
   `CompileError::Unsupported` and names its `Construct`, and a pattern the
-  native engine does not compile is `CompileError::Native`: both are refusals
-  under registry entry D3, never a pattern run by rules that are not Python's.
-  So the backtracking engine runs a pattern as it is written, without the
-  rewrites it makes first by default, two of which read a pattern by rules that
-  are not Python's. The differential excuses a refusal only where the
-  comparison's judge calls the pattern outside the set, so a construct the
-  gateway comes to refuse goes into the judge's walk and the spec's table, under
-  the Decision that puts it outside, in the same change.
+  native engine does not compile is `CompileError::Native`: both are refusals,
+  never a pattern run by rules that are not Python's. So the backtracking engine
+  runs a pattern as it is written, without the rewrites it makes first by
+  default, two of which read a pattern by rules that are not Python's. The
+  differential excuses a refusal only where the comparison's judge calls the
+  pattern outside the set, so a construct the gateway comes to refuse goes into
+  the judge's walk and the spec's table, under the Decision that puts it
+  outside, in the same change.
 - **A search on the backtracking engine can run out of its stack.** The
   backtracking engine keeps at most 1,000,000 places to go back to, and Python's
   has no such limit: a greedy repeat it runs keeps one for each round and one
@@ -1263,38 +1264,38 @@ full-text table, so a binary whose C code does not work leaves none.
   not again in the `update` it runs. The refusal of a link folder an alias leads
   back into the wiki follows a path in the checkout, so it is `lint`'s and
   `init`'s, not the check's. Every message is v1's but three refusals of input
-  v1 runs, each naming its key: a naming pattern outside the regex gateway's set
-  and a zone no folder of the search path holds a file of, which registry entry
-  D3 covers, and a format whose stamps the gateway cannot read back, which no
-  entry covers, since no drawn format and no corpus reaches it. The probe's
-  `settings` and `name_violation` hold the check, its warnings, each policy and
-  the naming rules to v1's on drawn settings files.
+  v1 runs, each naming its key: a naming pattern outside the regex gateway's
+  set, a zone no folder of the search path holds a file of, and a format whose
+  stamps the gateway cannot read back. The probe's `settings` and
+  `name_violation` hold the check, its warnings, each policy and the naming
+  rules to v1's on drawn settings files.
 - **The tree is listed once.** `wiki_core::walk::Listing` lists each folder the
   first time anything asks about it and keeps the listing, raw names and all,
   for the walk, the fence's candidates and a planner's view of a folder, where
   v1 lists a folder each time it asks and the whole tree again for the fence. A
-  folder another process changes during a run is therefore seen as first listed
-  (registry entry D8). `Listing::walk` classifies each entry in v1's order (an
-  index, a dot, a link, a pattern, the fence) and sorts siblings by the code
-  points of their names, a byte that is no UTF-8 read as its surrogate, as
-  Python sorts a folder's paths. It asks git for the fence the first time an
-  entry needs it, as v1 does, so a walk that needs none runs no git and emits no
-  `git_fence_unavailable`. A name the walk would keep that is no UTF-8 is
-  refused (D4), one only a pattern for the name itself would take out among
-  them: the patterns are matched against such a name's folder alone, which is
-  text, so a name below a folder a pattern takes out goes with the folder, and
-  the fence reads a name's bytes; neither is decoded. A folder's index is the
-  listing's `_index.md`, or else what the file system finds under that name, as
-  v1's `is_file` asks it, and a folder that can be read but not searched walks
-  as empty, as v1 walks it. The reads of a file (`wiki_core::read`) give v1's
-  text, v1's line for bytes that are no UTF-8, and a file that is gone as gone
-  where v1 tolerates it. The probe's `walk` and `page_text` hold both to v1's.
-  The listing takes the settings (`PatternSource::Settings`) and reads the
-  exclude block the first time it tests an entry against a pattern, which is
-  where v1 first reads it, so a command that runs no settings check, such as
-  `read`, reads the block and fails on a broken one only where v1 does.
-  `Listing::find_entries` is one folder of the walk, v1's `_find_entries`, for a
-  command that lists only the folders its rows reach.
+  folder another process changes during a run is therefore seen as first listed,
+  an outcome under a concurrent edit that depends on timing in v1 too.
+  `Listing::walk` classifies each entry in v1's order (an index, a dot, a link,
+  a pattern, the fence) and sorts siblings by the code points of their names, a
+  byte that is no UTF-8 read as its surrogate, as Python sorts a folder's paths.
+  It asks git for the fence the first time an entry needs it, as v1 does, so a
+  walk that needs none runs no git and emits no `git_fence_unavailable`. A name
+  the walk would keep that is no UTF-8 is refused (D4), one only a pattern for
+  the name itself would take out among them: the patterns are matched against
+  such a name's folder alone, which is text, so a name below a folder a pattern
+  takes out goes with the folder, and the fence reads a name's bytes; neither is
+  decoded. A folder's index is the listing's `_index.md`, or else what the file
+  system finds under that name, as v1's `is_file` asks it, and a folder that can
+  be read but not searched walks as empty, as v1 walks it. The reads of a file
+  (`wiki_core::read`) give v1's text, v1's line for bytes that are no UTF-8, and
+  a file that is gone as gone where v1 tolerates it. The probe's `walk` and
+  `page_text` hold both to v1's. The listing takes the settings
+  (`PatternSource::Settings`) and reads the exclude block the first time it
+  tests an entry against a pattern, which is where v1 first reads it, so a
+  command that runs no settings check, such as `read`, reads the block and fails
+  on a broken one only where v1 does. `Listing::find_entries` is one folder of
+  the walk, v1's `_find_entries`, for a command that lists only the folders its
+  rows reach.
 - **`match` searches each file of the walk in parallel.**
   `wiki_core::matching::compile` is the start of v1's `match`, the settings
   check and then the pattern, and `match_lines` resolves the scope, walks it and
@@ -1431,9 +1432,10 @@ full-text table, so a binary whose C code does not work leaves none.
   leaves every file before it written and none after it touched, which a
   parallel write could not promise. A file the plan changes nothing of is not
   read again, where v1 reads every planned file, so an edit to one during the
-  run draws no notice and is kept (registry entry D8). The run is asked whether
-  to stop before each file, and `write_atomic` asks again before its rename, so
-  after an interrupt every file is the old one or the new one.
+  run draws no notice and is kept, an outcome under a concurrent edit. The run
+  is asked whether to stop before each file, and `write_atomic` asks again
+  before its rename, so after an interrupt every file is the old one or the new
+  one.
 - **The counts cache is 2.0's own file.** `wiki_core::counts` keeps the word
   counts in `.wiki/cache/word_counts.v2.json`, which holds what v1's
   `word_counts.json` holds, each mtime as Python's `st_mtime` and the file as
@@ -1441,8 +1443,8 @@ full-text table, so a binary whose C code does not work leaves none.
   file. A refresh is three stages a test runs apart: `survey` (the walk and a
   stat of each Markdown file), `count` (a read of each stale file, in parallel)
   and `store` (a write where an entry changed, a failure passed over). A cached
-  count below 0 or past its file's size is stale (D15), which keeps the sums of
-  the counts within 64 bits.
+  count below 0 or past its file's size is stale, which keeps the sums of the
+  counts within 64 bits.
 - **The search index is 2.0's own file.** `wiki_core::search` keeps its index in
   `.wiki/cache/search.v2.db`, beside v1's `search.db`, and never opens, migrates
   or removes v1's file or the files of its write-ahead log. A new cache file is
@@ -1553,12 +1555,11 @@ full-text table, so a binary whose C code does not work leaves none.
   text; its answer and any failure are held and judged where v1 runs it, after
   the conflict refusal, so the error a run reports is v1's. `--check` reads no
   file again: it reports what the plan's one read found, so what it says of a
-  file edited after the plan is an outcome under a concurrent edit (registry
-  entry D8). A new reader of a file's text joins the stage that holds the text.
-  A step that runs after the plan takes what it needs from the stage as a value,
-  such as a flag or a field, and never the text; a reader that could not move
-  without changing what a run prints would keep its texts, and this bullet would
-  say so.
+  file edited after the plan is an outcome under a concurrent edit. A new reader
+  of a file's text joins the stage that holds the text. A step that runs after
+  the plan takes what it needs from the stage as a value, such as a flag or a
+  field, and never the text; a reader that could not move without changing what
+  a run prints would keep its texts, and this bullet would say so.
 - **The plan is two parallel stages and one pass.** Stage A plans every page
   whole and the frontmatter block of every index; stage B builds the rows of
   every index and renders it; each is one `parallel::map`, and one pass then
@@ -1573,18 +1574,17 @@ full-text table, so a binary whose C code does not work leaves none.
   planned index is the block stage A made. A change that has a plan read another
   file's rows or content, derive a block from a listing or from another file, or
   rewrite a block as it renders, breaks the equality, and so would a hook that
-  edits a block, which v1 has (`_enrich_frontmatter`) and the engine never runs
-  (registry entry D6). v1 sees a planned text only once it is planned, so
-  `Children::seen_from` gives an index the files that come before it in v1's
-  order, and a path spelled otherwise than the walk spells it is read from the
-  disk, as v1 reads it. A read of a field that fails where v1 raises is kept in
-  `ChildFields` as its error, and raised by the index that reads it. A worker
-  returns a failure v1 would meet later as its answer, and the pass reports the
-  first failure in v1's order: every page's, then each index's, and for `lint`
-  every failure of the plan before any of a check. A page that is gone since the
-  walk plans as absent and has no row. The stages are functions a caller runs
-  one after the other, so a test changes a tree between the walk, each stage and
-  the write.
+  edits a block, which v1 has (`_enrich_frontmatter`) and the engine never runs.
+  v1 sees a planned text only once it is planned, so `Children::seen_from` gives
+  an index the files that come before it in v1's order, and a path spelled
+  otherwise than the walk spells it is read from the disk, as v1 reads it. A
+  read of a field that fails where v1 raises is kept in `ChildFields` as its
+  error, and raised by the index that reads it. A worker returns a failure v1
+  would meet later as its answer, and the pass reports the first failure in v1's
+  order: every page's, then each index's, and for `lint` every failure of the
+  plan before any of a check. A page that is gone since the walk plans as absent
+  and has no row. The stages are functions a caller runs one after the other, so
+  a test changes a tree between the walk, each stage and the write.
 - **A page's plan is the one stage that reads it.** `plan::stage_pages` judges
   each `.md` file of the walk again, as v1 judges it, reads it once, and in the
   one worker plans it (`plan::plan_page`), scans it for merge conflict markers
@@ -1751,47 +1751,48 @@ full-text table, so a binary whose C code does not work leaves none.
   and `strptime` refuses it. A named zone is the TZif file of its key in the
   folder `TZDIR` names, or on the interpreter's own folders where it is not set,
   as `zoneinfo` finds it on its search path; the configuration module reads the
-  variable, and a key no folder holds a file of is a refusal under registry
-  entry D3. `%:z`, which writes the offset with colons, is the one directive
-  `_strptime` does not take: it reads by the group of `%z`. v1 judges the file
-  before `zoneinfo` reads it, and `wiki_pytext::time::tzif` is that judge:
-  `wiki.core._tzif` ported function for function, each under v1's name.
-  `refusal` runs v1's checks in v1's order, so data with several faults is
-  refused for the reason v1 names, and `UnusableError` holds v1's reasons as its
-  texts. Change a check only with v1, in `dev` first: a file one side reads and
-  the other refuses is a difference, and so is another reason. The judge refuses
-  what `zoneinfo` reads otherwise than RFC 8536: a header whose version has it
-  read another block or footer, a first type of daylight time at another offset
-  than standard time, transitions out of order or whose wall-clock times its
-  tables misread, a daylight type a day or more from standard time, a footer
-  rule with a zero-based day or `J59`, with daylight time a day or more from
-  standard time, with dates within three days of each other or of a year's end
-  or that first changes the clock within four days of the last transition, and a
-  first transition where its 64-bit sums wrap. It also refuses what a strict
-  reader of the RFC refuses and what Python's `datetime` does not hold: data cut
-  short, counts, indices, abbreviations or indicators that are not valid, an
-  offset of a day or more, a footer that is no rule or disagrees with the last
-  transition, and a transition in the last 400 years the strict reader holds,
-  where the engine reads an instant past them 400 years before. v1 has one
-  reason more: a last transition to a daylight type that `zoneinfo` looks past
-  the transitions for, under the Python releases without the bound check (before
-  3.13.13, and 3.14.0 to 3.14.3). The oracle's interpreter has the check and
-  reads such a file by the RFC, so the engine reads it too and has no such
-  reason. `jiff` builds the zone from data the judge takes and gives the offset
-  of an instant. A local time up to the last transition takes its offset from
-  `zoneinfo`'s table of wall-clock times (`tzif::Walls`), and `jiff`'s past it.
-  `zoneinfo` gives the last local time type, not the first, to a zone with no
-  transition and no rule, and the engine follows it there with one fixed offset.
-  `ZoneInfoError::reason` gives the words v1's settings error holds between its
-  parentheses: the judge's reason, or `it cannot be read: ` and the platform's
-  text for a file that does not read. A folder, or a name too long for a file,
-  is a key no file is found for, which v1 calls a zone it does not know. jiff's
-  own words for data it refuses are never printed: the judge refuses first, and
-  `Unparsed` stands for data the judge takes and jiff refuses, of which none is
-  known. jiff is taken without its default features, so neither its own lookup
-  of a zone nor a database of zones is compiled; `clippy.toml` disallows the
-  calls that look a zone up by name or read the host's zone, and the engine
-  parses no text into jiff's zoned datetime, whose parsers look a name up too.
+  variable, and a key no folder holds a file of is refused, as the engine cannot
+  load a zone from Python's `tzdata` package. `%:z`, which writes the offset
+  with colons, is the one directive `_strptime` does not take: it reads by the
+  group of `%z`. v1 judges the file before `zoneinfo` reads it, and
+  `wiki_pytext::time::tzif` is that judge: `wiki.core._tzif` ported function for
+  function, each under v1's name. `refusal` runs v1's checks in v1's order, so
+  data with several faults is refused for the reason v1 names, and
+  `UnusableError` holds v1's reasons as its texts. Change a check only with v1,
+  in `dev` first: a file one side reads and the other refuses is a difference,
+  and so is another reason. The judge refuses what `zoneinfo` reads otherwise
+  than RFC 8536: a header whose version has it read another block or footer, a
+  first type of daylight time at another offset than standard time, transitions
+  out of order or whose wall-clock times its tables misread, a daylight type a
+  day or more from standard time, a footer rule with a zero-based day or `J59`,
+  with daylight time a day or more from standard time, with dates within three
+  days of each other or of a year's end or that first changes the clock within
+  four days of the last transition, and a first transition where its 64-bit sums
+  wrap. It also refuses what a strict reader of the RFC refuses and what
+  Python's `datetime` does not hold: data cut short, counts, indices,
+  abbreviations or indicators that are not valid, an offset of a day or more, a
+  footer that is no rule or disagrees with the last transition, and a transition
+  in the last 400 years the strict reader holds, where the engine reads an
+  instant past them 400 years before. v1 has one reason more: a last transition
+  to a daylight type that `zoneinfo` looks past the transitions for, under the
+  Python releases without the bound check (before 3.13.13, and 3.14.0 to
+  3.14.3). The oracle's interpreter has the check and reads such a file by the
+  RFC, so the engine reads it too and has no such reason. `jiff` builds the zone
+  from data the judge takes and gives the offset of an instant. A local time up
+  to the last transition takes its offset from `zoneinfo`'s table of wall-clock
+  times (`tzif::Walls`), and `jiff`'s past it. `zoneinfo` gives the last local
+  time type, not the first, to a zone with no transition and no rule, and the
+  engine follows it there with one fixed offset. `ZoneInfoError::reason` gives
+  the words v1's settings error holds between its parentheses: the judge's
+  reason, or `it cannot be read: ` and the platform's text for a file that does
+  not read. A folder, or a name too long for a file, is a key no file is found
+  for, which v1 calls a zone it does not know. jiff's own words for data it
+  refuses are never printed: the judge refuses first, and `Unparsed` stands for
+  data the judge takes and jiff refuses, of which none is known. jiff is taken
+  without its default features, so neither its own lookup of a zone nor a
+  database of zones is compiled; `clippy.toml` disallows the calls that look a
+  zone up by name or read the host's zone, and the engine parses no text into
+  jiff's zoned datetime, whose parsers look a name up too.
 - **`rusqlite` is taken without its default features.** The engine uses the
   bundled SQLite and nothing else of the crate, so the dependency graph holds no
   license beyond the template's three; a feature that brings one adds it to the

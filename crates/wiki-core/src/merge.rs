@@ -15,7 +15,7 @@
 //!
 //! A wiki whose `.wiki/wiki.py` hook names its own class is merged as v1
 //! merges one whose hook will not load: the engine runs no hook, so every
-//! step that would run the wiki's class is left out (registry entry D6).
+//! step that would run the wiki's class is left out.
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
