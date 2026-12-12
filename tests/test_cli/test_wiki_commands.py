@@ -6248,6 +6248,63 @@ def test_merge_driver_keeps_the_later_updated_stamp(
 
 
 @_needs_git
+@pytest.mark.parametrize('name', ['a.md', '_index.md'], ids=['page', 'index'])
+def test_merge_driver_reads_a_wiki_in_a_folder_named_tilde(
+    tmp_path: pathlib.Path,
+    name: str,
+) -> None:
+    """A wiki in a folder named ``~`` merges under its own settings, not the home's.
+
+    git hands the driver a pathname relative to the repository's top, so
+    a wiki in a folder named ``~`` is named ``~/...``, which is never the
+    home folder. Its zoned stamps settle under its own timezone, so two
+    sides that differ in the stamp and in lines apart merge clean.
+    """
+    root = tmp_path / '~'
+    settings = json.dumps({'timestamp': {'timezone': 'Asia/Tokyo'}})
+    _git_repo(tmp_path)
+    init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
+    assert init.returncode == 0, init.stdout + init.stderr
+    path = root / name
+    base = (
+        '---\n'
+        'name: a\n'
+        'updated: 2026-01-01T09:00:00+0900\n'
+        '---\n'
+        '\n'
+        '# a\n'
+        '\n'
+        '***\n'
+        '\n'
+        'x1\nx2\nx3\nx4\nx5\n'
+    )
+    _write(path, base)
+    _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'commit', '-q', '-m', 'base')
+    # each side edits a line apart from the other's under a later stamp
+    _git(tmp_path, 'checkout', '-q', '-b', 'theirs')
+    theirs = base.replace('x5', 'X5').replace('2026-01-01T09', '2026-03-01T09')
+    _write(path, theirs)
+    _git(tmp_path, 'commit', '-q', '-am', 'theirs')
+    _git(tmp_path, 'checkout', '-q', 'main')
+    ours = base.replace('x1', 'X1').replace('2026-01-01T09', '2026-02-01T09')
+    _write(path, ours)
+    _git(tmp_path, 'commit', '-q', '-am', 'ours')
+
+    # the home holds no wiki, so its defaults would read no zoned stamp
+    home = tmp_path / 'home'
+    home.mkdir()
+    merge = _git(tmp_path, 'merge', 'theirs', env={'HOME': str(home)})
+    assert merge.returncode == 0, merge.stdout + merge.stderr
+    merged = path.read_text(encoding='utf-8')
+    assert re.findall(r'^updated:.*$', merged, re.M) == [
+        'updated: 2026-03-01T09:00:00+0900'
+    ]
+    assert 'X1' in merged
+    assert 'X5' in merged
+
+
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('ours_stamp', 'theirs_stamp'),
     argvalues=[

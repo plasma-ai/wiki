@@ -573,6 +573,11 @@ may include breaking changes, each listed under a Breaking heading.
   it stands, with the `Skipping <path>: ...` line, also where git's
   `status.showUntrackedFiles` setting hides untracked files. Before, they
   appended the merge driver's lines to it.
+- The merge driver git runs, `wiki _merge`, reads a wiki in a folder at the top
+  of the repository whose name starts with `~`, such as `~`, as that folder.
+  Before, it read the home folder's settings in its place, so a merge of the
+  wiki's pages and indexes ignored its own settings, such as its timezone, and
+  two sides whose zoned `updated:` stamps differed conflicted on the stamp.
 
 ## [1.10.0] - 2026-11-27
 
