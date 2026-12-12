@@ -591,6 +591,12 @@ may include breaking changes, each listed under a Breaking heading.
   current branch's copy in place. Before, it exited 255, which git reads as a
   failed driver, so `git merge` stopped with `Merge with strategy ort failed.`
   and merged nothing.
+- Every command that writes a file writes one whose name is within 10 characters
+  of the longest a folder takes, such as a page of 82 CJK characters on Linux,
+  where a name is at most 255 bytes. The temporary file of a write adds 10
+  characters to the file's name, so where that is too long, its own name is cut
+  short. Before, every `wiki update` failed with `File name too long` and wrote
+  nothing.
 
 ## [1.10.0] - 2026-11-27
 

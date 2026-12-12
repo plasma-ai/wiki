@@ -18,6 +18,10 @@ from wiki.exceptions import _NotRegularFileError
 
 __all__ = []
 
+# the characters a temp name adds to the file's own: two dots and the eight of
+# its random part
+_TEMP_NAME_EXTRA = 10
+
 
 def write_atomic(path: pathlib.Path, text: Union[str, bytes]) -> None:
     """Write ``text`` to ``path`` atomically (temp file + rename).
@@ -192,14 +196,26 @@ def _create(path: pathlib.Path, mode: int, staged: list[pathlib.Path]) -> int:
     default ACL sets it. Its random name is appended to ``staged`` before
     the create, so the caller can discard a file whose create an interrupt
     cut short; a name another file holds is taken back out and redrawn.
+    A name the file system finds too long is drawn once more from the
+    file's name with as many characters cut as the dots and the random
+    characters add, so a file whose own name fits its folder is written
+    however near the limit that name is, whether the file system counts
+    a name in bytes or in characters.
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_BINARY', 0)
+    name = path.name
     for _ in range(tempfile.TMP_MAX):
-        staged.append(path.parent / f'.{path.name}.{secrets.token_hex(4)}')
+        staged.append(path.parent / f'.{name}.{secrets.token_hex(4)}')
         try:
             return os.open(staged[-1], flags, mode)
         except FileExistsError:
             staged.pop()
+        except OSError as e:
+            cut = len(path.name) - _TEMP_NAME_EXTRA
+            if (e.errno != errno.ENAMETOOLONG) or (name != path.name) or (cut < 0):
+                raise
+            staged.pop()
+            name = path.name[:cut]
     raise FileExistsError(errno.EEXIST, 'No usable temporary file name found')
 
 

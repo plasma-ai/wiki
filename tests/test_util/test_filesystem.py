@@ -29,12 +29,15 @@ __all__ = [
     'test_write_atomic_unencodable_discards_temp',
     'test_write_atomic_interrupt_discards_temp',
     'test_write_atomic_redraws_a_taken_temp_name',
+    'test_write_atomic_writes_a_name_as_long_as_the_limit',
     'test_write_new_never_replaces_a_taken_name',
     'test_open_regular_refuses_a_file_that_is_not_regular',
 ]
 
 # the umask the mode tests write under
 _UMASK = 0o027
+# the longest name a folder takes: 255 characters on macOS, 255 bytes elsewhere
+_NAME_MAX = 255
 
 
 def test_write_atomic_writes_lf_bytes(tmp_path: pathlib.Path) -> None:
@@ -245,6 +248,31 @@ def test_write_atomic_redraws_a_taken_temp_name(
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
         ['.page.md.taken', *(['page.md'] if free else [])]
     )
+
+
+@pytest.mark.parametrize('character', ['x', '\u8a9e'], ids=['one-byte', 'three-bytes'])
+def test_write_atomic_writes_a_name_as_long_as_the_limit(
+    tmp_path: pathlib.Path,
+    character: str,
+) -> None:
+    """A file whose name is as long as a folder takes is written new and over itself.
+
+    Its temp name would be longer than the limit, so it is cut, for the
+    temp file alone, by whole characters: the name is written whether
+    the file system counts it in bytes or in characters, and no temp
+    file is left.
+    """
+    width = 1 if sys.platform == 'darwin' else len(character.encode('utf-8'))
+    name = character * ((_NAME_MAX - 3) // width) + '.md'
+    target = tmp_path / name
+
+    write_atomic(target, 'first\n')
+    write_atomic(target, 'second\n')
+    assert target.read_text(encoding='utf-8') == 'second\n'
+    target.unlink()
+    write_new(target, 'third\n')
+    assert target.read_text(encoding='utf-8') == 'third\n'
+    assert list(tmp_path.iterdir()) == [target]
 
 
 @pytest.mark.parametrize('entry', ['none', 'file', 'dangling-link'])
