@@ -615,6 +615,19 @@ may include breaking changes, each listed under a Breaking heading.
   signal ended the process at once, and one during a write could leave a
   temporary `.<name>.XXXXXXXX` file beside the file written. A signal the
   command started with ignored, as `nohup` starts it with SIGHUP, stays ignored.
+- `wiki init` and `wiki config` refuse a symlink where the Obsidian install
+  writes in a folder or reads a file, with exit 2 and
+  `Cannot install the Obsidian config: <path> is a symlink.`, before their first
+  write: `.wiki`, `.wiki/obsidian`, `.obsidian`, `.obsidian/plugins`, a plugin's
+  folder, a file or folder of a staged plugin, and a top-level `.json` file of
+  `.wiki/obsidian/` or `.obsidian/` that the install reads. A link that stays
+  inside the wiki is refused too, as it can lead to a file git does not track,
+  such as one in `.git`. Before, they followed each link: a clone's committed
+  `.obsidian` link to a folder outside the wiki had `wiki config` merge the
+  staged JSON into the files there, such as a tool's settings, and a committed
+  link to a private file had its text copied into the vault, where the next
+  commit takes it. A file the install copies that stands in the vault as a
+  symlink is still replaced with a regular file.
 
 ## [1.10.0] - 2026-11-27
 

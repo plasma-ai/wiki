@@ -40,6 +40,7 @@ from wiki.exceptions import (
     PageDecodeError,
     _NotRegularFileError,
     _PluginChecksumError,
+    _SymlinkError,
 )
 from wiki.typing import Link, PathLike
 from wiki.util.git import GitInputs
@@ -1769,12 +1770,16 @@ class Wiki:
                 if source.name.startswith('.') or (not source.is_dir()):
                     continue
                 # copy curated settings into the vault; a file that is not
-                # regular is named as a page read names one
+                # regular is named as a page read names one, and a symlink
+                # as the check names one
                 target = obsidian_dir / 'plugins' / source.name
                 try:
                     _obsidian.copy_folder(source, target)
                 except _NotRegularFileError as e:
                     raise self._not_regular_error(e.path) from None
+                except _SymlinkError as e:
+                    shown = str(e.path.relative_to(self._root))
+                    raise _vault_install_error(shown, 'is a symlink') from None
                 # download pinned plugin code from its release, unless offline
                 release_url = _OBSIDIAN_PLUGINS.get(source.name)
                 if release_url and offline:
@@ -1878,10 +1883,18 @@ class Wiki:
         staged. A dot-named entry of the staged config, which the install
         passes over, is passed over here too. Where no staged config
         stands, the stock template the install seeds is read in its place.
+        No folder the install writes in, and no file or folder it reads,
+        may be a symlink, ``.wiki`` among them: a clone's committed link
+        would have the install write a file outside the wiki, such as a
+        tool's settings, or copy one into the vault, such as a private
+        key, and a link that stays in the wiki can lead to a file git does
+        not track, such as one in ``.git``. A file the install writes that
+        is a symlink is replaced, never followed.
 
         Raises:
             ValueError: If ``OFFLINE_MODE`` holds an invalid value, a path
-                the install makes is of the wrong kind, a staged plugin's
+                the install makes is of the wrong kind or a symlink where
+                it writes in a folder or reads a file, a staged plugin's
                 file cannot be read, or a staged or vault file is
                 malformed JSON.
             TypeError: If a staged value and the vault's cannot merge.
@@ -1892,6 +1905,7 @@ class Wiki:
         plugins_dir = self._root / '.obsidian' / 'plugins'
         # the folders the install makes, then the files it writes in each
         # plugin's folder, in the order it makes them
+        _refuse_link(self._root, self._root / WIKI_DIR)
         _refuse_wrong_kind(self._root, config_dir, folder=True)
         source = config_dir if config_dir.exists() else _TEMPLATE_DIR
         _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True)
@@ -1899,6 +1913,7 @@ class Wiki:
         # a staged folder the run may not search holds no plugins folder it
         # can reach; the listing in _plan_vault, run last, refuses it
         if os.path.isdir(source / 'plugins'):
+            _refuse_link(self._root, source / 'plugins')
             for plugin in sorted((source / 'plugins').iterdir()):
                 # a dot-named entry, such as an AppleDouble file, is no plugin
                 if plugin.name.startswith('.'):
@@ -1963,9 +1978,20 @@ class Wiki:
             target = obsidian_dir / source.name
             # a staged file that is not UTF-8 is named, as a vault file is;
             # one that is not regular, such as a FIFO, is refused before the
-            # read, which would wait for a writer
+            # read, which would wait for a writer, and so is a symlink, whose
+            # target the install would copy into the vault, unless it is one
+            # of the stock template's
             try:
-                text = self._read_file(source, encoding='utf-8')
+                text = wiki.util.fs.read_regular(
+                    source,
+                    encoding='utf-8',
+                    follow=_obsidian.is_packaged(source),
+                )
+            except _NotRegularFileError:
+                raise self._not_regular_error(source) from None
+            except _SymlinkError:
+                shown = str(source.relative_to(self._root))
+                raise _vault_install_error(shown, 'is a symlink') from None
             except UnicodeDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
@@ -8392,9 +8418,9 @@ def _refuse_wrong_kind(
 ) -> None:
     """Refuse ``path``, which the install of the staged config makes, if the wrong kind.
 
-    A folder the install makes must be absent or a folder, a symlink to one
-    among them; a file it writes replaces a symlink, so it must only be no
-    folder of its own.
+    A folder the install makes must be absent or a folder, and no symlink
+    to one (:func:`_refuse_link`); a file it writes replaces a symlink, so
+    it must only be no folder of its own.
     """
     if folder:
         wrong = os.path.lexists(path) and not path.is_dir()
@@ -8404,6 +8430,21 @@ def _refuse_wrong_kind(
         kind = 'not a folder' if folder else 'a folder'
         shown = str(path.relative_to(root))
         raise _vault_install_error(shown, f'is {kind}')
+    if folder:
+        _refuse_link(root, path)
+
+
+def _refuse_link(root: pathlib.Path, path: pathlib.Path) -> None:
+    """Refuse ``path``, where the install of the staged config writes or reads, if a symlink.
+
+    The install would write or read where the link leads, which may be
+    outside the wiki or a file git does not track, such as one in ``.git``.
+    A link in the stock template the install seeds from is followed
+    (:func:`_obsidian.is_packaged`).
+    """
+    if os.path.islink(path) and not _obsidian.is_packaged(path):
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, 'is a symlink')
 
 
 def _refuse_wrong_kinds(
@@ -8414,10 +8455,12 @@ def _refuse_wrong_kinds(
     """Refuse what stops the copy of ``source`` to ``target`` part way.
 
     A path the copy writes may be of the wrong kind, or a file of
-    ``source`` it reads may be no regular file or not readable. A
-    dot-named entry, which the copy passes over
-    (:func:`_obsidian.copy_folder`), is passed over here too.
+    ``source`` it reads may be no regular file or not readable, and a
+    folder or file of ``source`` may be a symlink. A dot-named entry,
+    which the copy passes over (:func:`_obsidian.copy_folder`), is passed
+    over here too.
     """
+    _refuse_link(root, source)
     _refuse_wrong_kind(root, target, folder=True)
     for entry in sorted(source.iterdir()):
         if entry.name.startswith('.'):
@@ -8432,9 +8475,10 @@ def _refuse_wrong_kinds(
 def _refuse_unreadable(root: pathlib.Path, path: pathlib.Path) -> None:
     """Refuse ``path``, a staged file the install copies, if no readable regular file.
 
-    The open does not wait (``O_NONBLOCK``), as an open of a FIFO waits for
-    a writer.
+    A symlink is refused first (:func:`_refuse_link`). The open does not
+    wait (``O_NONBLOCK``), as an open of a FIFO waits for a writer.
     """
+    _refuse_link(root, path)
     try:
         regular = stat.S_ISREG(os.stat(path).st_mode)
         if regular:
@@ -8459,7 +8503,8 @@ def _read_vault_json(
     ``texts`` is read in place of the file's; for a target in ``staged``,
     that text is the staged file's as it stands, and the staged file is
     named. A file that is not regular, such as a FIFO, is refused before
-    the read, which would wait for a writer.
+    the read, which would wait for a writer, and so is a symlink, whose
+    target the merge would copy into the vault.
     """
     if target in staged:
         name = f'{WIKI_DIR}/obsidian/{target.name}'
@@ -8469,9 +8514,11 @@ def _read_vault_json(
         if target in texts:
             text = texts[target]
         else:
-            text = wiki.util.fs.read_regular(target, encoding='utf-8')
+            text = wiki.util.fs.read_regular(target, encoding='utf-8', follow=False)
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(name) from None
+    except _SymlinkError:
+        raise _vault_install_error(name, 'is a symlink') from None
     # undecodable bytes are corruption too, and escape json's own error
     except UnicodeDecodeError as e:
         raise _malformed_json_error(name, e) from e

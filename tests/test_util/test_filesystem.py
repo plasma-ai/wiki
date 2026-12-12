@@ -32,6 +32,7 @@ __all__ = [
     'test_write_atomic_writes_a_name_as_long_as_the_limit',
     'test_write_new_never_replaces_a_taken_name',
     'test_open_regular_refuses_a_file_that_is_not_regular',
+    'test_read_regular_refuses_a_symlink_unless_it_follows',
 ]
 
 # the umask the mode tests write under
@@ -351,6 +352,28 @@ def test_open_regular_refuses_a_file_that_is_not_regular(
         with pytest.raises(exceptions._NotRegularFileError) as caught:
             open_regular(target)
     assert caught.value.path == target
+
+
+@pytest.mark.parametrize('reached', ['file', 'missing'])
+def test_read_regular_refuses_a_symlink_unless_it_follows(
+    tmp_path: pathlib.Path,
+    reached: str,
+) -> None:
+    """A read that follows no link refuses a symlink, naming it, and reads nothing.
+
+    A read that follows links reads the file the link reaches, as before.
+    """
+    target = tmp_path / 'target.json'
+    if reached == 'file':
+        target.write_text('{"secret": true}\n', encoding='utf-8')
+    link = tmp_path / 'app.json'
+    link.symlink_to(target)
+    with pytest.raises(exceptions._SymlinkError) as caught:
+        filesystem.read_regular(link, encoding='utf-8', follow=False)
+    assert caught.value.path == link
+    if reached == 'file':
+        text = filesystem.read_regular(link, encoding='utf-8')
+        assert text == '{"secret": true}\n'
 
 
 # ------ helpers

@@ -367,16 +367,16 @@ def test_search_rereads_an_unchanged_unreadable_page_only_where_a_read_can_pass(
     original_open_regular = filesystem.open_regular
     tried = 0
 
-    def open_regular(path: pathlib.Path) -> int:
+    def open_regular(path: pathlib.Path, *, follow: bool = True) -> int:
         nonlocal tried
         if path != page:
-            return original_open_regular(path)
+            return original_open_regular(path, follow=follow)
         tried += 1
         if failure == 'not-regular':
             raise exceptions._NotRegularFileError(path=path)
         if failure == 'denied':
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
-        return original_open_regular(path)
+        return original_open_regular(path, follow=follow)
 
     monkeypatch.setattr(filesystem, 'open_regular', open_regular)
     notices = _capture_notices(wiki)
@@ -461,10 +461,10 @@ def test_search_retries_indexed_pages_after_a_transient_read_failure(
     page.write_text('# page\n\nSecondtoken revision.\n', encoding='utf-8')
     original_open_regular = filesystem.open_regular
 
-    def open_regular(path: pathlib.Path) -> int:
+    def open_regular(path: pathlib.Path, *, follow: bool = True) -> int:
         if path == page:
             raise OSError('transient')
-        return original_open_regular(path)
+        return original_open_regular(path, follow=follow)
 
     monkeypatch.setattr(filesystem, 'open_regular', open_regular)
     assert wiki.search('firsttoken')[0][0] == 'core/page.md'

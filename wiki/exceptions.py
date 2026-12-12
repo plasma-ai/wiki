@@ -64,6 +64,21 @@ class _NotRegularFileError(OSError):
         self.path = path
 
 
+class _SymlinkError(OSError):
+    """A file opened for reading with no link followed is a symlink.
+
+    Its ``path`` names the link, for a caller that shows it its own way.
+    """
+
+    #: the link opened for reading
+    path: pathlib.Path
+
+    def __init__(self: _SymlinkError, *, path: pathlib.Path) -> None:
+        """Bind the link's ``path`` and name it in the message."""
+        super().__init__(f'A symlink: {path}')
+        self.path = path
+
+
 class _PluginChecksumError(ValueError):
     """A downloaded plugin asset failed its pinned-digest check."""
 
