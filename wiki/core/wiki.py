@@ -1673,9 +1673,6 @@ class Wiki:
                 self._refuse_conflicted(plan[1])
         finally:
             self._held_notices = None
-        # the counts refresh after the writes reads the cache, so a cache it
-        # refuses is refused here, before the writes
-        self._read_counts_cache()
         # a root index or settings file made while the run read the tree is
         # the user's, never written over: the plan holds the scaffold as the
         # root index, so the concurrent-edit check cannot see one; an entry
@@ -5373,12 +5370,10 @@ class Wiki:
         entries for files that are gone, and rewrites the cache when anything
         changed. An entry whose count no file of its size can hold (below
         0, or more words than bytes) is recomputed too. A corrupt or
-        unreadable cache, one nested past the bound or holding a lone
-        surrogate included (see :func:`wiki.util.json.bounded_loads`), is
-        discarded and fully recomputed, and a failed cache write is
-        swallowed. Only a cache holding an integer past the interpreter's
-        digit limit breaks a command, with the ``ValueError`` its parse
-        raises.
+        unreadable cache, one nested past the bound, holding a lone
+        surrogate (see :func:`wiki.util.json.bounded_loads`) or holding an
+        integer past the interpreter's digit limit included, is discarded
+        and fully recomputed, and a failed cache write is swallowed.
         ``update`` calls this after writing, so the cache tracks the tree.
 
         Args:
@@ -5490,15 +5485,15 @@ class Wiki:
         """Return the entries of the counts cache, as :meth:`_load_counts` reads them.
 
         A missing, unreadable, or corrupt cache holds no entry, nor does a
-        file that is not regular, such as a FIFO; only an integer past the
-        interpreter's digit limit raises, with the ``ValueError`` its parse
-        raises.
+        file that is not regular, such as a FIFO.
         """
         cache_path = self._root / WIKI_CACHE / 'word_counts.json'
+        # an integer past the interpreter's digit limit raises a plain
+        # ValueError, which no run writes, so it reads as corrupt too
         try:
             text = wiki.util.fs.read_regular(cache_path, encoding='utf-8')
             cached = wiki.util.json.bounded_loads(text)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, ValueError):
             cached = {}
         if not isinstance(cached, dict):
             cached = {}

@@ -20,7 +20,6 @@ import shutil
 import socket
 import stat
 import subprocess
-import sys
 from collections.abc import Callable
 from typing import Optional, Union
 
@@ -1169,16 +1168,6 @@ _DENIED = os.strerror(errno.EACCES)
             b'[]\n',
             'Cannot merge list into dict: .obsidian/app.json',
             id='staged-app-list',
-        ),
-        # counts cache
-        pytest.param(
-            'wiki/.wiki/cache/word_counts.json',
-            'write',
-            ('{"core/design.md": {"words": ' + _MANY_DIGITS + '}}').encode(),
-            f'Exceeds the limit ({sys.get_int_max_str_digits()} digits) for integer'
-            f' string conversion: value has {len(_MANY_DIGITS)} digits; use'
-            ' sys.set_int_max_str_digits() to increase the limit',
-            id='counts-cache-past-the-digit-limit',
         ),
         # Obsidian install paths
         pytest.param(
@@ -4138,6 +4127,8 @@ def test_map_stat_and_desc_limit_bounds(wiki: pathlib.Path) -> None:
             lambda size: _PLANTED,
             False,
         ),
+        # an integer past the interpreter's digit limit
+        ('"big": ' + _MANY_DIGITS + ', ', lambda size: _PLANTED, False),
         # a key named twice keeps its later value, though the earlier one's
         # nesting counts
         (
@@ -4160,6 +4151,7 @@ def test_map_stat_and_desc_limit_bounds(wiki: pathlib.Path) -> None:
         'nested-past-the-bound',
         'nested-past-the-stack',
         'nested-past-the-bound-before-many-digits',
+        'past-the-digit-limit',
         'nested-past-the-bound-in-a-dropped-value',
         'lone-surrogate-in-a-dropped-value',
         'lone-surrogate-in-a-kept-value',
@@ -4176,7 +4168,8 @@ def test_map_shows_a_cached_count_only_where_its_entry_is_fresh(
     A fresh entry's count stands unless no file of its size holds it: a
     word takes a byte at least. A cache holding a lone surrogate, or
     nested past the bound the reader holds on every interpreter, holds no
-    entry at all, and the page is counted again. A key named twice keeps
+    entry at all, and the page is counted again, as does one holding an
+    integer past the interpreter's digit limit. A key named twice keeps
     its later value, but the nesting of the earlier one counts.
     """
     root = tmp_path / 'wiki'

@@ -525,12 +525,11 @@ may include breaking changes, each listed under a Breaking heading.
   sweep cannot read (`Cannot read notes/_index.md (not a regular file).`); a
   page or index with merge conflict markers, or one that is not UTF-8 or that it
   may not read; a `.obsidian/` or `.wiki/obsidian/` JSON file that does not read
-  or merge; a `.gitattributes` that is a folder or that it may not read; a
-  word-count cache holding a number past Python's digit limit; and the Obsidian
-  install, as the next entry says. Before, it wrote `.wiki/` and the root
-  `_index.md` first, and for the files it read later also the swept indexes, the
-  Obsidian config and git's merge config; at an index that is a FIFO it then
-  waited for a writer, and at one that is a folder it stopped with
+  or merge; a `.gitattributes` that is a folder or that it may not read; and the
+  Obsidian install, as the next entry says. Before, it wrote `.wiki/` and the
+  root `_index.md` first, and for the files it read later also the swept
+  indexes, the Obsidian config and git's merge config; at an index that is a
+  FIFO it then waited for a writer, and at one that is a folder it stopped with
   `[Errno 21] Is a directory`. A root `_index.md` or settings file that another
   writer makes while `wiki init` reads the tree is refused with
   `Cannot initialize: _index.md was made during init.`, not written over. A
@@ -559,6 +558,12 @@ may include breaking changes, each listed under a Breaking heading.
   passed over, and the run exited 0 with part of the config installed; and a
   malformed staged file was named as the vault file the install had just written
   with its text, or not named at all.
+- A word-count cache, `.wiki/cache/word_counts.json`, that holds an integer of
+  more than 4,300 digits is discarded and rebuilt, as a corrupt cache is.
+  Before, `wiki map`, `wiki init`, `wiki update` and `wiki new` stopped with
+  exit 2 and Python's
+  `Exceeds the limit (4300 digits) for integer string conversion` message, which
+  told the user to call `sys.set_int_max_str_digits()`.
 
 ## [1.10.0] - 2026-11-27
 

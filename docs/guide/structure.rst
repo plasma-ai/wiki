@@ -236,10 +236,9 @@ the region the ``wiki read`` slice options select and ``wiki match`` scans
 The cache maintains itself: entries whose mtime or size no longer match are
 recomputed lazily, and so is an entry whose count its file cannot hold (below
 zero, or more words than the file has bytes). A corrupt cache is discarded
-and rebuilt, one nested more than 512 levels deep or holding a lone surrogate
-escape included, and a failed cache write never fails a command. The one
-cache that stops a command holds an integer of more digits than Python reads
-(4,300 by default), and the command fails with Python's error. The cache
+and rebuilt, one nested more than 512 levels deep, holding a lone surrogate
+escape or holding an integer of more digits than Python reads (4,300 by
+default) included, and a failed cache write never fails a command. The cache
 directory carries its own ``.gitignore`` (containing ``*``) so it never needs
 host-repo ignore configuration, and it can be deleted at any time — the worst
 case is a full recompute on the next run.
