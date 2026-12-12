@@ -1076,46 +1076,60 @@ fn config_refuses_before_its_first_write() -> TestResult {
 /// Checks that `config` writes and reads through a symlink git does not
 /// track, at each path where the install writes in a folder or reads a
 /// file. Such a link is the user's own, such as an `.obsidian` folder shared
-/// between vaults, and outside a repository git tracks none. The run exits 0
-/// and the wiki, read through the link, ends as a wiki made the same way
-/// with no link there ends: what the install writes in a linked folder lands
-/// where the link leads, and a linked file it reads is read through. A vault
-/// file it writes whole replaces its link, as a written file replaces any
-/// link, and leaves the file the link led to as it was.
+/// between vaults: in a repository that tracks nothing, in place of a file
+/// or folder git's index holds, and outside a repository, where git tracks
+/// none. The run exits 0 and the wiki, read through the link, ends as a wiki
+/// made the same way with no link there ends: what the install writes in a
+/// linked folder lands where the link leads, and a linked file it reads is
+/// read through. A vault file it writes whole replaces its link, as a
+/// written file replaces any link, and leaves the file the link led to as
+/// it was.
 #[test]
 fn config_follows_a_link_git_does_not_track() -> TestResult {
     let plugin = ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin";
     let staged_file = format!("{plugin}/data.json");
     let rows = [
-        (".wiki", true),
-        (".wiki/obsidian", true),
-        (".wiki/obsidian/community-plugins.json", true),
-        (".wiki/obsidian/plugins", true),
-        (plugin, true),
-        (&staged_file, true),
-        (".obsidian", true),
-        (".obsidian/community-plugins.json", true),
-        (".obsidian/plugins", true),
-        (".obsidian/plugins/obsidian-front-matter-title-plugin", true),
-        (".obsidian/plugins/wiki-root-links", true),
-        (".obsidian", false),
-        (&staged_file, false),
+        (".wiki", "untracked"),
+        (".wiki/obsidian", "untracked"),
+        (".wiki/obsidian/community-plugins.json", "untracked"),
+        (".wiki/obsidian/plugins", "untracked"),
+        (plugin, "untracked"),
+        (&staged_file, "untracked"),
+        (".obsidian", "untracked"),
+        (".obsidian/community-plugins.json", "untracked"),
+        (".obsidian/plugins", "untracked"),
+        (
+            ".obsidian/plugins/obsidian-front-matter-title-plugin",
+            "untracked",
+        ),
+        (".obsidian/plugins/wiki-root-links", "untracked"),
+        (".obsidian", "in place of a tracked path"),
+        (
+            ".obsidian/community-plugins.json",
+            "in place of a tracked path",
+        ),
+        (&staged_file, "in place of a tracked path"),
+        (".obsidian", "outside git"),
+        (&staged_file, "outside git"),
     ];
-    for (planted, repository) in rows {
+    for (planted, link_kind) in rows {
         // Two wikis made alike on a pinned clock, the second with the planted
         // path moved out of it and a link to it in its place. Each drops its
         // word-count cache, which holds the time of its root index.
         let wikis = [Sandbox::new()?, Sandbox::new()?];
         for sandbox in &wikis {
-            if repository {
+            if link_kind != "outside git" {
                 sandbox.git(&sandbox.work(), &["init", "-q"])?;
             }
             let mut init = sandbox.command(&["init", "--path", "wiki"]);
             init.env("OFFLINE_MODE", "true")
                 .env("WIKI_FREEZE_TIME", "2026-01-01T00:00:00Z");
             let made = sandbox.observe(init)?;
-            assert!(made.status.success(), "{planted}: {made}");
+            assert!(made.status.success(), "{planted} {link_kind}: {made}");
             fs::remove_dir_all(sandbox.work().join("wiki/.wiki/cache"))?;
+            if link_kind == "in place of a tracked path" {
+                sandbox.git(&sandbox.work(), &["add", "--", "wiki"])?;
+            }
         }
         let link = wikis[1].work().join("wiki").join(planted);
         let shared = wikis[1]
@@ -1132,22 +1146,57 @@ fn config_follows_a_link_git_does_not_track() -> TestResult {
             let mut run = sandbox.command(&["config", "--path", "wiki"]);
             run.env("OFFLINE_MODE", "true");
             let output = sandbox.observe(run)?;
-            assert!(output.status.success(), "{planted}: {output}");
+            assert!(output.status.success(), "{planted} {link_kind}: {output}");
         }
         assert_eq!(
             resolved(&wikis[1].work().join("wiki"))?,
             resolved(&wikis[0].work().join("wiki"))?,
-            "{planted}"
+            "{planted} {link_kind}"
         );
         let replaced = planted == ".obsidian/community-plugins.json";
         assert_eq!(
             fs::symlink_metadata(&link)?.is_symlink(),
             !replaced,
-            "{planted}"
+            "{planted} {link_kind}"
         );
         if replaced {
-            assert_eq!(Some(fs::read(&shared)?), held, "{planted}");
+            assert_eq!(Some(fs::read(&shared)?), held, "{planted} {link_kind}");
         }
+    }
+    Ok(())
+}
+
+/// Checks that `config` installs as it does on any wiki where git's index
+/// holds a link at `.obsidian` that the working tree no longer holds: one
+/// replaced by a folder, and one removed. Only a link that stands at its
+/// path is refused.
+#[test]
+fn config_installs_where_a_tracked_link_no_longer_stands() -> TestResult {
+    for left in ["a folder", "nothing"] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        sandbox.git(&work, &["init", "-q"])?;
+        let mut init = sandbox.command(&["init", "--path", "wiki"]);
+        init.env("OFFLINE_MODE", "true");
+        let made = sandbox.observe(init)?;
+        assert!(made.status.success(), "{left}: {made}");
+        let vault = work.join("wiki/.obsidian");
+        fs::remove_dir_all(&vault)?;
+        unix::fs::symlink(sandbox.home(), &vault)?;
+        sandbox.git(&work, &["add", "--", "wiki/.obsidian"])?;
+        fs::remove_file(&vault)?;
+        if left == "a folder" {
+            fs::create_dir(&vault)?;
+        }
+        let mut run = sandbox.command(&["config", "--path", "wiki"]);
+        run.env("OFFLINE_MODE", "true");
+        let output = sandbox.observe(run)?;
+        assert!(output.status.success(), "{left}: {output}");
+        assert!(fs::symlink_metadata(&vault)?.is_dir(), "{left}");
+        assert!(
+            vault.join("plugins/wiki-root-links/main.js").is_file(),
+            "{left}"
+        );
     }
     Ok(())
 }

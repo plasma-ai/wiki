@@ -1482,14 +1482,15 @@ mod tests {
         Ok(())
     }
 
-    /// Checks that an interrupt from the settings restore or from a write
-    /// becomes the run's own, and that any other failure keeps its own
-    /// variant.
+    /// Checks that an interrupt from the settings restore, from a write or
+    /// from git becomes the run's own, and that any other failure keeps its
+    /// own variant.
     #[test]
     fn an_interrupt_from_any_step_is_the_runs_own() {
         let stopped = [
             ConfigError::from(SweepError::Interrupted(Interrupted)),
             ConfigError::from(WriteAtomicError::Interrupted(Interrupted)),
+            ConfigError::from(RunChildError::Interrupted(Interrupted)),
         ];
         for error in stopped {
             assert!(matches!(error, ConfigError::Interrupted(_)), "{error:?}");
@@ -1502,6 +1503,8 @@ mod tests {
             error: io::Error::other("no room"),
         };
         assert!(matches!(ConfigError::from(failed), ConfigError::Write(_)));
+        let broken = RunChildError::Io(io::Error::other("broken pipe"));
+        assert!(matches!(ConfigError::from(broken), ConfigError::Git(_)));
     }
 
     /// Checks that a download whose assets match their digests places both,
