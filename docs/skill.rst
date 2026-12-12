@@ -86,10 +86,13 @@ into both agents' skill directories — ``.claude/skills/`` (Claude Code) and
        the skill applies to one project only.
    * - ``--link``
      - off
-     - Symlink the skill folder of the source checkout the binary was built
+     - Symlink the skill folder of the git checkout the binary was built
        from instead of copying it, so source edits apply without
-       re-installing. A binary installed from a wheel has no such folder, so
-       the command fails before it writes anything.
+       re-installing. A binary installed from a wheel, or built from the
+       source distribution, has no checkout, so the command fails before it
+       writes anything. A binary that an installer such as uv builds from a
+       git URL links into the installer's own clone, so the links break when
+       that clone is removed.
 
 Each run replaces any prior install at the destinations, so re-running
 ``wiki install`` after upgrading the package refreshes the copied skill.

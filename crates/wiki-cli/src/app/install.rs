@@ -3,10 +3,13 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
+use std::path::PathBuf;
 
 use clap::Args;
+use wiki_core::root::ResolveRootError;
 use wiki_core::skill;
 use wiki_core::skill::InstalledSkill;
+use wiki_pytext::codec;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
@@ -45,10 +48,24 @@ pub(crate) fn run(
     args: &InstallArgs,
     config: &Config,
 ) -> Result<CommandOutcome, CommandError> {
-    let root = if args.project {
-        Path::new(".")
+    // The root is absolute, as v1's `Path.cwd()` gives it and its
+    // `Path.resolve` reads a relative home from the working folder.
+    let cwd = || {
+        config.cwd.as_deref().map_err(|error| {
+            CommandError::ResolveRoot(ResolveRootError::Cwd {
+                text: codec::os_error_text(error),
+            })
+        })
+    };
+    let root: PathBuf = if args.project {
+        cwd()?.to_path_buf()
     } else {
-        home(config.user_home.as_deref())?
+        let home = home(config.user_home.as_deref())?;
+        if home.is_absolute() {
+            home.to_path_buf()
+        } else {
+            cwd()?.join(home)
+        }
     };
     let mut placed = |verb: &str, skill: InstalledSkill| -> Result<(), CommandError> {
         let path = skill.path.display();
@@ -56,11 +73,11 @@ pub(crate) fn run(
         Ok(())
     };
     if args.link {
-        skill::link(Path::new(skill::SOURCE_DIR), root, |skill| {
+        skill::link(Path::new(skill::CHECKOUT_DIR), &root, |skill| {
             placed("Linked", skill)
         })?;
     } else {
-        skill::install(root, |skill| placed("Installed", skill))?;
+        skill::install(&root, |skill| placed("Installed", skill))?;
     }
     Ok(CommandOutcome::Success)
 }

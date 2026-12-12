@@ -54,10 +54,13 @@ through the CLI. ``wiki install`` copies it into both the Claude Code
      - Install under the current directory instead of the home directory
        (default: off — the skill installs user-wide).
    * - ``--link``
-     - Symlink the skill folder of the source checkout the binary was built
+     - Symlink the skill folder of the git checkout the binary was built
        from instead of copying it, so source edits apply without
-       re-installing (default: off). A binary installed from a wheel has no
-       such folder, so the command fails before it writes anything.
+       re-installing (default: off). A binary installed from a wheel, or
+       built from the source distribution, has no checkout, so the command
+       fails before it writes anything. A binary that an installer such as uv
+       builds from a git URL links into the installer's own clone, so the
+       links break when that clone is removed.
 
 ``wiki install`` replaces any prior install at each destination. After
 upgrading the package, re-run it to refresh a copied skill. The skill is also
@@ -76,8 +79,7 @@ under the current directory, named after the project:
    $ cd myproject
    $ wiki init
    Initialized wiki at: /home/user/myproject/wiki
-
-   In Obsidian: Settings -> Community plugins -> turn off Restricted Mode, then enable Front Matter Title and Wiki Root Links if needed.
+   hint: In Obsidian: Settings -> Community plugins -> turn off Restricted Mode, then enable Front Matter Title and Wiki Root Links if needed.
 
 The command sets up:
 
@@ -242,7 +244,7 @@ it reports them as notes, one count line per repeated kind (``wiki lint
    $ wiki lint
    3 pages need a desc
    2 indexes have empty content
-   Run with --full to list each note.
+   hint: Run with --full to list each note.
    No issues found (5 notes).
 
 Lint distinguishes **issues** from **notes**. Issues are hard problems — files
@@ -267,7 +269,7 @@ again:
    Updated 2 files.
    $ wiki lint
    2 indexes have empty content
-   Run with --full to list each note.
+   hint: Run with --full to list each note.
    No issues found (2 notes).
 
 Update propagated each description into the parent index's link row, and lint

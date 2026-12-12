@@ -188,12 +188,21 @@ releases.
   the walk leaves out, such as an excluded, gitignored or dot folder, counts for
   `update` and `new` when it holds a tracked file, since `git status` reads its
   attributes. The path is relative to the wiki root, or in full for a global
-  file or a git folder outside the repository's folder. Before, `config` waited
-  for a writer to open a FIFO `.gitattributes`, `lint` waited inside
-  `git check-attr`, `update` and `new` inside `git status`, `new` with its new
-  index written, and every command that walks the wiki inside
+  file or a git folder outside the repository's folder. `update` and `new`
+  refuse such a file once they have walked their scope, so a refusal of the
+  walk, such as of a wiki of its own below the scope, comes first, and
+  `update`'s notes of the paths git would not track come before it. Before,
+  `config` waited for a writer to open a FIFO `.gitattributes`, `lint` waited
+  inside `git check-attr`, `update` and `new` inside `git status`, `new` with
+  its new index written, and every command that walks the wiki inside
   `git check-ignore`, `init` with its first files written. 1.x now refuses the
   same way.
+- `wiki update` of a folder below the root, and `wiki new` of a folder below
+  another, list the wiki's folders once, as 1.x does: the word counts take the
+  walk of the whole wiki the run made before its writes. Before, they listed
+  every folder again after the writes, which took up to a fifth of the run on a
+  wiki of 100,000 pages. A page another process adds during the run is counted
+  by the next run, as in 1.x.
 - A file larger than memory holds, such as a sparse file of a few petabytes,
   fails each command that reads it with exit 2 and `out of memory: '<path>'`,
   where 1.x prints a bare `Error: ` line. `wiki search` fails on such a page
@@ -215,6 +224,10 @@ releases.
   opened without waiting, so a FIFO put in place of one while a command runs
   cannot hold the command. Before, a FIFO that took the file's place between the
   check of its kind and its open made the command wait for a peer.
+- `wiki install` follows an agent's skills folder that is a link to a folder not
+  made yet: it makes that folder and installs into it, and installs once where
+  the link leads to the other agent's folder. Before, it stopped with exit 2 and
+  `File exists (os error 17)`. 1.x does the same.
 
 ## [2.0.0rc1] - 2026-12-10
 
@@ -244,9 +257,10 @@ after the upgrade to refresh a copied skill.
 
 The wheels hold the binary for macOS on Apple silicon and for Linux on x86-64
 and ARM64, with glibc or musl. On any other platform the install builds the
-binary from the source distribution, which needs a Rust toolchain. The binary
-runs no Python, but the installers still need Python 3.11 or newer. At run time
-it needs:
+binary from the source distribution, which needs a Rust toolchain. Each wheel
+and the source distribution carries `THIRD-PARTY-NOTICES.txt`, the license texts
+of the Rust crates the binary links. The binary runs no Python, but the
+installers still need Python 3.11 or newer. At run time it needs:
 
 - `git`, as 1.x does, for the gitignore rules, the files git holds and the merge
   driver;
@@ -500,8 +514,12 @@ commands match 1.11 apart from them and the output changes under Breaking.
   itself, which changes nothing, and setup finishes with exit 0. 1.x exits 2
   before the bundled plugin, the JSON merge and the merge driver.
 - `wiki install` writes the installing version's own skill.
-  `wiki install --link` links to the checkout the binary was built from, and in
-  a binary installed from a wheel it is refused with exit 2 before any write.
+  `wiki install --link` links to the git checkout the binary was built from. In
+  a binary installed from a wheel, or built from the source distribution, as an
+  install does where no wheel fits, it is refused with exit 2 before any write:
+  the tree such a build ran in is gone or sits in the installer's cache. A
+  binary that an installer such as uv builds from a git URL links into the
+  installer's own clone, so the links break when that clone is removed.
 
 #### Other
 
@@ -511,6 +529,10 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - `wiki map` follows rows that lead back to a folder above them for 1,000 levels
   before it fails with `maximum recursion depth exceeded`. 1.x fails where
   Python's recursion limit leaves room, at about 976 levels.
+- `WIKI_THREADS` sets how many threads a command reads and checks the wiki with,
+  8 by default, and changes no output. A value that is not a positive integer up
+  to 256 fails every command but the merge driver with exit 2. 1.x reads no such
+  variable.
 - 2.0 keeps its caches in files of its own, beside 1.x's `word_counts.json` and
   `search.db`: the word counts in `.wiki/cache/word_counts.v2.json` and the
   `wiki search` index in `.wiki/cache/search.v2.db`. Neither version reads or

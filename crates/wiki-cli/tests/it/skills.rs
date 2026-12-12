@@ -1,6 +1,7 @@
 //! Tests for the `install` command, which places the bundled skills.
 
 use std::fs;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 
 use insta::assert_snapshot;
@@ -103,5 +104,53 @@ fn install_without_a_home_fails_and_writes_nothing() -> TestResult {
     for folder in [sandbox.home(), sandbox.work()] {
         assert_eq!(fs::read_dir(&folder)?.count(), 0, "{}", folder.display());
     }
+    Ok(())
+}
+
+/// Checks that an agent's skills folder that is a link to a folder not made
+/// yet, such as the other agent's, is followed and made, as v1 resolves it,
+/// and that the skill lands there once.
+#[test]
+fn install_follows_a_skills_link_to_a_folder_not_made_yet() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::create_dir(sandbox.home().join(".claude"))?;
+    unix::fs::symlink("../.agents/skills", sandbox.home().join(".claude/skills"))?;
+    assert_snapshot!(sandbox.run(&["install"])?, @"
+    ------- stderr -------
+    Installed wiki -> [ROOT]/home/.agents/skills/wiki.
+    ");
+    let skill = sandbox.home().join(".agents/skills/wiki/SKILL.md");
+    assert!(skill.is_file(), "{} should exist", skill.display());
+    Ok(())
+}
+
+/// Checks that a relative `HOME` is read from the working folder, as v1's
+/// `Path.resolve` reads it.
+#[test]
+fn install_reads_a_relative_home_from_the_working_folder() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["install"]);
+    command.env("HOME", "../home");
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    Installed wiki -> [ROOT]/home/.claude/skills/wiki.
+    Installed wiki -> [ROOT]/home/.agents/skills/wiki.
+    ");
+    Ok(())
+}
+
+/// Checks that `install --project` in a working folder that is gone fails
+/// before it writes anything, in the words of Python's `Path.cwd()`.
+#[test]
+fn install_into_a_working_folder_that_is_gone_fails() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let command =
+        sandbox.shell("mkdir gone && cd gone && rmdir ../gone && exec \"$0\" install --project");
+    assert_snapshot!(sandbox.observe(command)?, @"
+    ------- stderr -------
+    error: [Errno 2] No such file or directory
+    [exit status: 2]
+    ");
+    assert_eq!(fs::read_dir(sandbox.work())?.count(), 0);
     Ok(())
 }
