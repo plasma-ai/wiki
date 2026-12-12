@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use include_dir::Dir;
 use include_dir::DirEntry;
 use include_dir::include_dir;
+use wiki_pytext::path;
 
 use crate::path_error::IoResultExt as _;
 use crate::path_error::PathError;
@@ -18,11 +19,22 @@ use crate::path_error::PathError;
 /// The skills folder of the repository, embedded at build time.
 static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../wiki/skills");
 
-/// The skills folder of the clone this crate was built in.
+/// The root of the source tree this crate was built in.
 ///
-/// The folder exists only on the machine that built the crate, and only while
-/// the clone does. It is the source [`link`] is given in a development build.
+/// The tree exists only on the machine that built the crate, and only while
+/// it does. It is the checkout [`link`] is given, which refuses a tree that
+/// is no checkout, such as the one an installer unpacks a source archive
+/// into and may delete later.
+pub const CHECKOUT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// The skills folder of the source tree this crate was built in.
 pub const SOURCE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wiki/skills");
+
+/// The skills folder of a checkout, relative to its root.
+const CHECKOUT_SKILLS: &str = "wiki/skills";
+
+/// The git folder or file that marks a checkout, relative to its root.
+const CHECKOUT_GIT: &str = ".git";
 
 /// The mode of a file of a skill, as a package installs it.
 const FILE_MODE: u32 = 0o644;
@@ -61,7 +73,8 @@ pub enum InstallSkillsError {
 /// The failure of [`link`].
 #[derive(Debug, thiserror::Error)]
 pub enum LinkSkillsError {
-    /// The source folder could not be read, as when no clone holds it.
+    /// The source folder could not be read, as when no clone holds it, or
+    /// the tree that holds it is no git checkout.
     #[error("cannot read the skills of the development clone")]
     ReadSource(#[source] PathError),
     /// An agent's skills directory could not be created or resolved.
@@ -77,14 +90,16 @@ pub enum LinkSkillsError {
     },
 }
 
-/// Installs every bundled skill for Claude Code and Codex under `root`, and
-/// hands each skill to `placed` as soon as it is written, as v1 reports
-/// each: one skill after another, into each agent's directory in turn.
+/// Installs every bundled skill for Claude Code and Codex under `root`, an
+/// absolute path, and hands each skill to `placed` as soon as it is written,
+/// as v1 reports each: one skill after another, into each agent's directory
+/// in turn.
 ///
 /// Each skill replaces whatever its directory held before. An agent's skills
-/// directory is created as the first skill is written into it, and agent
-/// directories that resolve to one place, through a symlink, are written
-/// once. A failure of `placed` stops the install there.
+/// directory is resolved through its links and then created, as the first
+/// skill is written into it, so a link to a folder not made yet makes that
+/// folder; agent directories that resolve to one place are written once. A
+/// failure of `placed` stops the install there.
 ///
 /// # Errors
 ///
@@ -122,29 +137,30 @@ where
     Ok(())
 }
 
-/// Links every skill folder under `source` for Claude Code and Codex under
-/// `root`, and hands each link to `placed` as soon as it is made, as
-/// [`install`] hands each skill.
+/// Links every skill folder of the git checkout `checkout` for Claude Code
+/// and Codex under `root`, an absolute path, and hands each link to `placed`
+/// as soon as it is made, as [`install`] hands each skill.
 ///
 /// Each link replaces whatever its place held before, so an edit to a skill
-/// under `source` applies with no further install. Agent directories that
+/// in the checkout applies with no further install. Agent directories that
 /// resolve to one place are linked once.
 ///
 /// # Errors
 ///
-/// Returns [`LinkSkillsError::ReadSource`] when `source` cannot be read,
+/// Returns [`LinkSkillsError::ReadSource`] when `checkout` holds no `.git`
+/// or its skills folder cannot be read,
 /// [`LinkSkillsError::PrepareDirectory`] when a skills directory cannot be
 /// created or resolved, [`LinkSkillsError::LinkSkill`] when a link cannot
 /// be created, and the error of `placed`.
 pub fn link<E>(
-    source: &Path,
+    checkout: &Path,
     root: &Path,
     mut placed: impl FnMut(InstalledSkill) -> Result<(), E>,
 ) -> Result<(), E>
 where
     E: From<LinkSkillsError>,
 {
-    let skills = source_skills(source).map_err(LinkSkillsError::ReadSource)?;
+    let skills = checkout_skills(checkout).map_err(LinkSkillsError::ReadSource)?;
     for (name, skill) in &skills {
         let mut targets = Vec::new();
         for dir in AGENT_DIRS {
@@ -169,14 +185,19 @@ where
     Ok(())
 }
 
-/// Returns the name and canonical path of each skill folder under `source`,
-/// in name order.
+/// Returns the name and canonical path of each skill folder of the git
+/// checkout `checkout`, in name order.
 #[expect(
     clippy::disallowed_methods,
     reason = "the installer resolves a folder of its own, which is no wiki path"
 )]
-fn source_skills(source: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
-    let source = fs::canonicalize(source).with_path(source)?;
+fn checkout_skills(checkout: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
+    // A source archive unpacked into an installer's cache holds the skills
+    // folder too, and a link into it breaks once the cache is cleaned.
+    let git = checkout.join(CHECKOUT_GIT);
+    fs::symlink_metadata(&git).with_path(&git)?;
+    let source = checkout.join(CHECKOUT_SKILLS);
+    let source = fs::canonicalize(&source).with_path(&source)?;
     let mut skills = Vec::new();
     for entry in fs::read_dir(&source).with_path(&source)? {
         let entry = entry.with_path(&source)?;
@@ -189,16 +210,23 @@ fn source_skills(source: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
     Ok(skills)
 }
 
-/// Creates the skills directory `dir` of an agent under `root`, and returns
-/// its canonical path.
+/// Creates the skills directory `dir` of an agent under the absolute path
+/// `root`, and returns its canonical path.
+///
+/// The path is resolved through its links before anything is made, as v1's
+/// `Path.resolve` does, so a link to a folder that does not exist yet makes
+/// that folder.
 #[expect(
     clippy::disallowed_methods,
     reason = "the installer resolves a folder of its own, which is no wiki path"
 )]
 fn prepare_target(root: &Path, dir: &str) -> Result<PathBuf, PathError> {
     let path = root.join(dir);
-    fs::create_dir_all(&path).with_path(&path)?;
-    fs::canonicalize(&path).with_path(&path)
+    let resolved = path::realpath(&path, Path::new("/"))
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+        .with_path(&path)?;
+    fs::create_dir_all(&resolved).with_path(&resolved)?;
+    fs::canonicalize(&resolved).with_path(&resolved)
 }
 
 /// Removes what `path` holds: a directory tree, a file or a link.

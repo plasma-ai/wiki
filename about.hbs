@@ -1,0 +1,15 @@
+Third-party notices
+
+The wiki binary links the Rust crates below. Each license follows the crates
+that use it.
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+
+{{name}} ({{id}}), used by:
+{{#each used_by}}
+- {{crate.name}} {{crate.version}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

@@ -36,6 +36,20 @@ jobs:
       - name: Check Rust advisories
         if: startsWith(github.ref, 'refs/tags/v')
         run: cargo deny --locked check advisories
+      - name: Install the notices generator
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: Check third-party notices match Cargo.lock
+        run: |
+          cargo fetch --locked
+          cargo about generate --frozen --fail --manifest-path crates/wiki-cli/Cargo.toml \
+            --config about.toml --output-file THIRD-PARTY-NOTICES.txt about.hbs
+          stale=$(git status --porcelain -- THIRD-PARTY-NOTICES.txt)
+          if [[ -n "$stale" ]]; then
+            echo "::error::THIRD-PARTY-NOTICES.txt is stale: regenerate it with cargo about (AGENTS.md)"
+            exit 1
+          fi
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
@@ -80,6 +94,22 @@ jobs:
           PY
       - name: Check distribution metadata
         run: uvx twine check dist/*
+      - name: Check sdist ships the license files and the notices
+        run: |
+          python3 - <<'PY'
+          import pathlib, tarfile, tomllib
+
+          files = tomllib.load(open('pyproject.toml', 'rb'))['project']['license-files']
+          if 'THIRD-PARTY-NOTICES.txt' not in files:
+              raise SystemExit('::error::license-files lacks THIRD-PARTY-NOTICES.txt')
+          sdist = next(pathlib.Path('dist').glob('*.tar.gz'))
+          # the sdist nests every path under its top folder
+          names = {name.split('/', 1)[-1] for name in tarfile.open(sdist).getnames()}
+          missing = [name for name in files if name not in names]
+          if missing:
+              raise SystemExit(f'::error::sdist lacks {", ".join(missing)}')
+          print(f'The sdist ships {", ".join(files)}')
+          PY
       - name: Check sdist ships every tracked skill file
         run: |
           export LC_ALL=C
@@ -154,6 +184,22 @@ jobs:
             echo "::error::wheel should hold only the binary, found: $entries"
             exit 1
           fi
+      - name: Check wheel ships the license files and the notices
+        run: |
+          python3 - <<'PY'
+          import pathlib, tomllib, zipfile
+
+          files = tomllib.load(open('pyproject.toml', 'rb'))['project']['license-files']
+          if 'THIRD-PARTY-NOTICES.txt' not in files:
+              raise SystemExit('::error::license-files lacks THIRD-PARTY-NOTICES.txt')
+          wheel = next(pathlib.Path('dist').glob('*.whl'))
+          # a wheel keeps each license file's path under its dist-info licenses folder
+          names = {name.split('.dist-info/licenses/', 1)[-1] for name in zipfile.ZipFile(wheel).namelist()}
+          missing = [name for name in files if name not in names]
+          if missing:
+              raise SystemExit(f'::error::wheel lacks {", ".join(missing)}')
+          print(f'The wheel ships {", ".join(files)}')
+          PY
       - name: Smoke-test installed wheel
         if: matrix.manylinux != 'musllinux_1_2'
         run: |
