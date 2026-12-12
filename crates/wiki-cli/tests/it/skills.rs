@@ -86,17 +86,17 @@ fn a_failure_prints_one_error_line() -> TestResult {
     Ok(())
 }
 
-/// Checks that `install` with no `HOME` fails before it writes anything,
-/// with the hint of its remedy, and reads no home from anywhere else, which
-/// would be the real one of whoever runs it.
+/// Checks that `install` under a `HOME` of `~` fails before it writes
+/// anything, with the hint of its remedy, as `pathlib` finds no home there,
+/// rather than writing under a folder of that name.
 #[test]
 fn install_without_a_home_fails_and_writes_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut command = sandbox.command(&["install"]);
-    command.env_remove("HOME");
+    command.env("HOME", "~");
     assert_snapshot!(sandbox.observe(command)?, @"
     ------- stderr -------
-    error: cannot find the home directory, because `HOME` is not set
+    error: Could not determine home directory.
     hint: pass `--project` to install into the current directory
     [exit status: 2]
     ");

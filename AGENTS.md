@@ -499,8 +499,9 @@ other line of one is drift:
 - `crates/wiki-cli/src/config.rs`: the fields `user_home`, `trace`, `tzpath`,
   `temp`, `cwd`, `freeze_time`, whose judge is `src/app/clock.rs`, `git`,
   `threads`, whose judge is `src/app/threads.rs`, `timings`, and `env`, the
-  environment `init` and `config` read `OFFLINE_MODE` from and run `curl` in,
-  with the imports they need; the doc of `home`; and the doc and the `#[expect]`
+  environment `init` and `config` read `OFFLINE_MODE` from and run `curl` in and
+  the merge driver runs its merge in, with the imports they need; no field
+  `home`, since `install` reads `user_home`; and the doc and the `#[expect]`
   reason of `from_env`, which also reads the working folder.
 - `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
