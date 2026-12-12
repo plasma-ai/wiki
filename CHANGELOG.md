@@ -12,6 +12,15 @@ releases.
 
 ### Fixed
 
+- The merge driver takes a file that holds a NUL byte as git's own merge takes a
+  binary file: it exits 1, a conflict, and leaves the current branch's copy in
+  place. That holds for a page or other file git's text merge refuses, and for
+  an `_index.md` any side of which holds the byte. Before, a page or other file
+  ended the driver with 255, which git reads as a failed driver, so `git merge`
+  stopped with `Merge with strategy ort failed.` and merged nothing; an
+  `_index.md` stopped the index merge on an unbound variable, which macOS's
+  `/bin/bash` 3.2 ends with exit 0, so git recorded a clean merge that dropped
+  the other branch's edits. 1.x now does the same.
 - `wiki config` reads the merge driver's `.gitattributes` files before its first
   write, so one it cannot read, such as a folder or a file it may not read,
   stops it with exit 2 and the vault as it was, naming the file from the wiki

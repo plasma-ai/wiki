@@ -271,7 +271,11 @@ above, a page the wiki manages gets its stamps settled and a three-way text
 merge, and every other file — including an ``_index.md`` outside any wiki,
 such as a static-site generator's content page — gets a plain three-way text
 merge, its conflicts labeled ``ours``/``theirs``. The exit code passes
-through to git: nonzero means conflicts were left in the file. After a clean
+through to git: nonzero means conflicts were left in the file. A binary file,
+one that holds a NUL byte, is a conflict too: the command exits 1 and leaves
+the current branch's copy in place, as git's own merge does, for a file git's
+text merge refuses and for an ``_index.md`` any side of which holds the byte.
+After a clean
 index merge the command sets the H1 and the row order as ``wiki update``
 writes them — except that a wiki that holds a hook, or an index not in the
 form update writes, skips that step rather than failing

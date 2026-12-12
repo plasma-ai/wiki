@@ -131,6 +131,18 @@ split_frontmatter() {
     cp "$FILE" "$LINKS"
 }
 
+# ------ leave a binary side to git
+# a side that holds a NUL byte is binary to the tools below, which read lines:
+# grep answers "Binary file ... matches" where a line number belongs, and awk
+# cuts a line at the byte -- keep ours as it is and report a conflict, as git's
+# own merge does for a binary file
+for FILE in "$OURS" "$BASE" "$THEIRS"; do
+    NULS=$(tr -cd '\000' <"$FILE" | wc -c)
+    if [[ "$NULS" -ne 0 ]]; then
+        exit 1
+    fi
+done
+
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
