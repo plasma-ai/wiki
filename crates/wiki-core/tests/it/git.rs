@@ -233,6 +233,8 @@ fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestRes
     let argv = fs::read(record.join("argv"))?;
     let mut expected = Vec::new();
     for arg in [
+        OsStr::new("-c"),
+        OsStr::new("safe.bareRepository=explicit"),
         OsStr::new("-C"),
         root.as_os_str(),
         OsStr::new("--no-optional-locks"),

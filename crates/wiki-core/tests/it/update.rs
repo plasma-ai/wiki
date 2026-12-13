@@ -279,7 +279,8 @@ impl Sandbox {
     /// Writes a stand-in `git` that runs the shell `script` for a call of
     /// its `command`, such as `status`, and hands every other call to the
     /// real git, and returns the helper of a run that finds it first on its
-    /// `PATH`.
+    /// `PATH`. The script finds the folder git runs in as `$4`, after the
+    /// option every call takes.
     #[expect(
         clippy::disallowed_methods,
         reason = "the test writes a stand-in `git`"
@@ -780,11 +781,11 @@ fn a_git_answer_outside_its_format_fails_in_v1s_words(
     &["Restamped notes/edited.md: edited since its updated: stamp"] ;
     "one file twice"
 )]
-#[test_case("cat-file", r#"rm "$2/notes/edited.md""#, &[] ; "gone")]
+#[test_case("cat-file", r#"rm "$4/notes/edited.md""#, &[] ; "gone")]
 #[test_case("cat-file", r"printf 'oid tree 0\n\n'; exit 0", &[] ; "folder in head")]
 #[test_case(
     "ls-tree",
-    r#"printf '160000 commit %s\tnotes/edited.md\0' "$(git -C "$2" rev-parse HEAD:./notes/edited.md)"; exit 0"#,
+    r#"printf '160000 commit %s\tnotes/edited.md\0' "$(git -C "$4" rev-parse HEAD:./notes/edited.md)"; exit 0"#,
     &[] ;
     "submodule in head"
 )]

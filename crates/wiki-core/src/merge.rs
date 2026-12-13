@@ -125,7 +125,8 @@ pub fn merge(
     let index = parts.last().is_some_and(|name| name == INDEX);
     let size = flag("--marker-size=", files.marker_size);
     let text_merge = || -> Vec<OsString> {
-        let mut args = vec![OsString::from("merge-file"), size.clone()];
+        let mut args: Vec<OsString> = git::OPTIONS.iter().map(OsString::from).collect();
+        args.extend([OsString::from("merge-file"), size.clone()]);
         args.extend(LABELS.iter().map(OsString::from));
         args.extend([files.ours, files.base, files.theirs].map(OsString::from));
         args

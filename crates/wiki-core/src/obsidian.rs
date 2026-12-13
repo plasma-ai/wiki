@@ -250,15 +250,18 @@ impl<'a> TrackedLinks<'a> {
     }
 
     /// Returns whether git tracks the symlink `path`, whose own metadata is
-    /// `link`, as v1's `_link_tracking` does. The repository is the one git
-    /// finds from the link's folder: the wiki's own, a submodule, or one
-    /// cloned inside the wiki. Every symlink its index holds is compared with
-    /// the link by device and inode ([`index_links`]), so a link committed
-    /// under a name that a volume that folds case finds at `path`, such as
-    /// `.OBSIDIAN` or `Wiki/.obsidian` for `wiki/.obsidian`, is the same
-    /// link. A folder no repository holds tracks nothing. Where one does, and
-    /// git is missing or fails, as in a repository it refuses for its owner,
-    /// git cannot tell.
+    /// `link`, as v1's `_link_tracking` does. Each repository that encloses
+    /// the link is asked, as git finds it from the link's folder and then
+    /// from above each one's top folder: the wiki's own, a submodule, or one
+    /// cloned inside the wiki, and the repository around a submodule, whose
+    /// index can hold a link in the submodule's folder under another
+    /// spelling. Every symlink an index holds is compared with the link by
+    /// device and inode ([`index_links`]), so a link committed under a name
+    /// that a volume that folds case finds at `path`, such as `.OBSIDIAN` or
+    /// `Wiki/.obsidian` for `wiki/.obsidian`, is the same link. A folder no
+    /// repository holds tracks nothing. Where one does, and git is missing or
+    /// fails, as in a repository it refuses for its owner or a bare
+    /// repository it finds on its own, git cannot tell.
     ///
     /// # Errors
     ///
@@ -269,41 +272,49 @@ impl<'a> TrackedLinks<'a> {
         let parent = path
             .parent()
             .expect("a checked path should lie in a folder");
-        // git finds the repository from the folder's real path, so the search
+        // git finds a repository from the folder's real path, so the search
         // for one starts there too.
-        let folder = path::realpath(parent, Path::new("/"))
+        let mut folder = path::realpath(parent, Path::new("/"))
             .expect("a path read from the file system should hold no NUL");
-        if !git::in_repository(self.git, &folder) {
-            return Ok(Tracking::Untracked);
-        }
-        let args = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
-        let finished = self
-            .git
-            .run(&folder, &args, None, self.context)?
-            .filter(|finished| finished.status.success());
-        let Some(finished) = finished else {
-            return Ok(Tracking::Unknown);
-        };
-        // Only the line end goes, as a top folder's name may end in white
-        // space.
-        let top = finished
-            .stdout
-            .strip_suffix(b"\n")
-            .unwrap_or(&finished.stdout);
-        let top = PathBuf::from(OsStr::from_bytes(top));
-        let mut listed = self.listed.borrow_mut();
-        let links = match listed.get(&top) {
-            Some(links) => links,
-            None => {
-                let links = index_links(self.git, &top, self.context)?;
-                listed.entry(top).or_insert(links)
+        // The top folder last asked, so the walk ends at the root of the file
+        // system, which is its own parent.
+        let mut asked: Option<PathBuf> = None;
+        while (asked.as_ref() != Some(&folder)) && git::in_repository(self.git, &folder) {
+            let args = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
+            let finished = self
+                .git
+                .run(&folder, &args, None, self.context)?
+                .filter(|finished| finished.status.success());
+            let Some(finished) = finished else {
+                return Ok(Tracking::Unknown);
+            };
+            // Only the line end goes, as a top folder's name may end in white
+            // space.
+            let top = finished
+                .stdout
+                .strip_suffix(b"\n")
+                .unwrap_or(&finished.stdout);
+            let top = PathBuf::from(OsStr::from_bytes(top));
+            let mut listed = self.listed.borrow_mut();
+            let links = match listed.get(&top) {
+                Some(links) => links,
+                None => {
+                    let links = index_links(self.git, &top, self.context)?;
+                    listed.entry(top.clone()).or_insert(links)
+                }
+            };
+            match links {
+                None => return Ok(Tracking::Unknown),
+                Some(links) if links.contains(&(link.dev(), link.ino())) => {
+                    return Ok(Tracking::Tracked);
+                }
+                Some(_) => {}
             }
-        };
-        Ok(match links {
-            None => Tracking::Unknown,
-            Some(links) if links.contains(&(link.dev(), link.ino())) => Tracking::Tracked,
-            Some(_) => Tracking::Untracked,
-        })
+            // The next repository out encloses this one's top folder.
+            folder = top.parent().unwrap_or(&top).to_path_buf();
+            asked = Some(top);
+        }
+        Ok(Tracking::Untracked)
     }
 }
 

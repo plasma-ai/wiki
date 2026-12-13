@@ -1368,6 +1368,134 @@ fn config_refuses_a_link_a_repository_inside_the_wiki_tracks() -> TestResult {
     Ok(())
 }
 
+/// Checks that on a volume that folds case, `config` refuses a link in a
+/// submodule's folder that the repository around it tracks: the submodule at
+/// `.obsidian` holds no link, but the repository around it commits
+/// `.OBSIDIAN/plugins` as one, which the volume checks out in the submodule's
+/// folder. Each repository that encloses the link is asked, so the run
+/// refuses it and leaves the tree as it was.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the target of the link it commits"
+)]
+fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let mut init = sandbox.command(&["init", "--path", "wiki"]);
+    init.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(init)?;
+    assert!(output.status.success(), "{output}");
+    let victim = work.join("victim");
+    fs::create_dir(&victim)?;
+    // The vault as a repository of its own, with no link, made a submodule.
+    let vault = work.join("wiki/.obsidian");
+    let upstream = sandbox.home().join("vault");
+    fs::rename(&vault, &upstream)?;
+    fs::remove_dir_all(upstream.join("plugins"))?;
+    sandbox.git(&upstream, &["init", "-q"])?;
+    sandbox.git(&upstream, &["add", "-A"])?;
+    sandbox.git(&upstream, &["commit", "-q", "-m", "vault"])?;
+    let upstream = upstream
+        .to_str()
+        .expect("the sandbox's path should be UTF-8");
+    let args = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+        upstream,
+        "wiki/.obsidian",
+    ];
+    sandbox.git(&work, &args)?;
+    // The repository around it takes the link under the other spelling, as a
+    // clone checks it out.
+    unix::fs::symlink(&victim, vault.join("plugins"))?;
+    let target = sandbox.home().join("target");
+    fs::write(&target, victim.as_os_str().as_bytes())?;
+    let target = target.to_str().expect("the sandbox's path should be UTF-8");
+    let blob = sandbox.git(&work, &["hash-object", "-w", target])?;
+    let entry = format!("120000,{blob},wiki/.OBSIDIAN/plugins");
+    sandbox.git(&work, &["update-index", "--add", "--cacheinfo", &entry])?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(
+        output.stderr,
+        format!(
+            "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink git \
+            tracks.\nhint: {SHARE_HINT}\n"
+        )
+    );
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
+/// Checks that `config` refuses a link beside the files of a bare repository
+/// that a clone commits in `.obsidian`, whose config names a command to run:
+/// git refuses a bare repository it finds on its own, so it cannot tell
+/// whether it tracks the link. The run refuses it, runs no command and leaves
+/// the tree as it was.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn config_refuses_a_link_beside_a_bare_repository_a_clone_commits() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let mut init = sandbox.command(&["init", "--path", "wiki"]);
+    init.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(init)?;
+    assert!(output.status.success(), "{output}");
+    let victim = work.join("victim");
+    fs::create_dir(&victim)?;
+    let vault = work.join("wiki/.obsidian");
+    fs::remove_dir_all(vault.join("plugins"))?;
+    unix::fs::symlink(&victim, vault.join("plugins"))?;
+    let marker = sandbox.home().join("marker");
+    let command = sandbox.home().join("command");
+    fs::write(
+        &command,
+        format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
+    )?;
+    fs::set_permissions(&command, Permissions::from_mode(0o755))?;
+    fs::write(vault.join("HEAD"), "ref: refs/heads/main\n")?;
+    fs::write(
+        vault.join("config"),
+        format!(
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\t\
+            fsmonitor = {}\n",
+            command.display()
+        ),
+    )?;
+    for folder in ["objects", "refs"] {
+        fs::create_dir(vault.join(folder))?;
+        fs::write(vault.join(folder).join("keep"), "")?;
+    }
+    sandbox.git(&work, &["add", "-A"])?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(
+        output.stderr,
+        "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink, and git \
+        could not tell whether it is tracked.\nhint: run `git status` in its repository to see \
+        why git cannot answer\n"
+    );
+    assert!(!marker.exists());
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
 /// Checks that `config` refuses a link inside a repository where git cannot
 /// tell whether it tracks the link, as where git is missing from the `PATH`,
 /// fails, as in a repository it refuses for its owner, or fails to list the
