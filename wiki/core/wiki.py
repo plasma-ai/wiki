@@ -16,6 +16,7 @@ import os
 import pathlib
 import re
 import stat
+import subprocess
 import typing
 import unicodedata
 import urllib.request
@@ -128,9 +129,9 @@ _Listing = tuple[list[pathlib.Path], list[pathlib.Path]]
 # one step of a walk: a non-excluded folder with the non-excluded files it holds
 _WalkStep = tuple[pathlib.Path, list[pathlib.Path]]
 
-# the symlinks each repository's index holds, by the repository's top folder,
-# each link by its device and inode; None where git gave no answer
-_IndexLinks = dict[pathlib.Path, Optional[frozenset[tuple[int, int]]]]
+# the symlinks each repository's index holds below a folder that holds a .git,
+# by the folder, each link by its device and inode; or the line git failed with
+_IndexLinks = dict[pathlib.Path, Union[frozenset[tuple[int, int]], str]]
 
 # the malformed-frontmatter reasons the planners keep a page as written for:
 # a body that is valid YAML but not a key: value mapping (a bare sentence, a
@@ -8443,7 +8444,7 @@ def _refuse_link(
     A clone's committed link would have the install write or read where it
     leads, which may be outside the wiki or a file git does not track,
     such as one in ``.git``, so a symlink git tracks is refused, and so is
-    one in a repository where git cannot tell (:func:`_link_tracking`). A
+    one below a ``.git`` where git cannot tell (:func:`_link_tracking`). A
     link git does not track is the user's own, such as a folder shared
     between vaults, and the install follows it. ``listed`` keeps each
     repository's links for the run; it is ``None`` for the install, which
@@ -8460,11 +8461,10 @@ def _refuse_link(
     if not stat.S_ISLNK(found.st_mode):
         return
     tracked = _link_tracking(path, found, listed)
-    if tracked is None:
+    if isinstance(tracked, str):
         raise _vault_install_error(
             str(path.relative_to(root)),
-            'is a symlink, and git could not tell whether it is tracked. Run'
-            ' `git status` in its repository to see why git cannot answer',
+            f'is a symlink, and git could not tell whether it is tracked ({tracked})',
         )
     if tracked:
         raise _vault_install_error(
@@ -8478,60 +8478,76 @@ def _link_tracking(
     path: pathlib.Path,
     found: os.stat_result,
     listed: _IndexLinks,
-) -> Optional[bool]:
-    """Return whether git tracks ``path``, the symlink ``found`` describes.
+) -> Union[bool, str]:
+    """Return whether git tracks ``path``, the symlink ``found`` describes, or why git cannot tell.
 
-    Each repository that encloses the link is asked, as git finds it from
-    the link's folder and then from above each one's top folder: the
-    wiki's own, a submodule, or one cloned inside the wiki, and the
-    repository around a submodule, whose index can hold a link in the
-    submodule's folder under another spelling. Every symlink an index
-    holds is compared with the link by device and inode
-    (:func:`_index_links`), so a link committed under a name that a volume
-    that folds case finds at ``path``, such as ``.OBSIDIAN`` or
+    git runs only in a folder that holds a ``.git``, each such folder from
+    the link's folder up, the innermost first (:func:`_git_folders`): the
+    wiki's own repository, a submodule, a repository cloned inside the
+    wiki, and the repository around a submodule. A clone can commit no
+    ``.git``, so git there finds that one first and never a bare
+    repository a clone commits, whatever git's version. Every symlink an
+    index holds below the folder is compared with the link by device and
+    inode (:func:`_index_links`), so a link committed under a name that a
+    volume that folds case finds at ``path``, such as ``.OBSIDIAN`` or
     ``Wiki/.obsidian`` for ``wiki/.obsidian``, is the same link.
-    ``listed`` keeps each repository's links for the run. A folder no
-    repository holds tracks nothing. Where one does, and git is missing
-    or fails, as in a repository it refuses for its owner or a bare
-    repository it finds on its own, git cannot tell, and the answer is
-    ``None``.
+    ``listed`` keeps each folder's links for the run. Where git is missing
+    or fails in such a folder, as in a repository it refuses for its owner
+    or below a ``.git`` that holds no repository, git cannot tell, and the
+    answer is the line git failed with.
     """
-    # git finds a repository from the folder's real path, so the search for
-    # one starts there too
-    folder = pathlib.Path(os.path.realpath(path.parent))
-    # the top folder last asked, so the walk ends at the root of the file
-    # system, which is its own parent
-    top = None
-    while (folder != top) and _encloses_repository(folder):
-        cmd = ['--no-optional-locks', 'rev-parse', '--show-toplevel']
-        result = wiki.util.git._git(cmd, cwd=folder, raw=True)
-        if (result is None) or (result.returncode != 0):
-            return None
-        # only the line end goes, as a top folder's name may end in white
-        # space
-        top = pathlib.Path(os.fsdecode(result.stdout.removesuffix(b'\n')))
-        if top not in listed:
-            listed[top] = _index_links(top)
-        links = listed[top]
-        if links is None:
-            return None
+    # git finds a repository from the folder's real path, so the walk
+    # starts there too
+    for folder in _git_folders(pathlib.Path(os.path.realpath(path.parent))):
+        if folder not in listed:
+            listed[folder] = _index_links(folder)
+        links = listed[folder]
+        if isinstance(links, str):
+            return links
         if (found.st_dev, found.st_ino) in links:
             return True
-        # the next repository out encloses this one's top folder
-        folder = top.parent
     return False
 
 
-def _index_links(top: pathlib.Path) -> Optional[frozenset[tuple[int, int]]]:
-    """Return each symlink the index of the repository at ``top`` holds, by device and inode.
+def _git_folders(path: pathlib.Path) -> Iterator[pathlib.Path]:
+    """Yield each folder from ``path`` up that holds a ``.git``, the innermost first.
 
-    An entry git lists with a symlink's mode counts where the working tree
-    holds a link at its path. ``None`` where git gives no answer.
+    The walk stops at the nearest ``GIT_CEILING_DIRECTORIES`` entry above
+    ``path``, as git's own search does, but not where the file system
+    changes: git run in a folder that holds a ``.git`` finds that one
+    first, so it never crosses a mount point to find it.
     """
-    cmd = ['--no-optional-locks', 'ls-files', '-z', '--stage']
-    result = wiki.util.git._git(cmd, cwd=top, raw=True)
+    # git checks the folder itself whatever the ceiling
+    if (path / '.git').exists():
+        yield path
+    ceilings = _ceilings()
+    for ancestor in path.parents:
+        if ancestor in ceilings:
+            return
+        if (ancestor / '.git').exists():
+            yield ancestor
+
+
+def _index_links(folder: pathlib.Path) -> Union[frozenset[tuple[int, int]], str]:
+    """Return each symlink an index holds below ``folder``, by device and inode, or why git cannot tell.
+
+    git runs in ``folder``, which holds a ``.git``. A repository with no
+    working tree there, such as a bare one a ``.git`` file names, holds no
+    link. An entry git lists with a symlink's mode counts where the
+    working tree holds a link at its path, which git names from
+    ``folder``. Where git is missing or fails, the answer is the line it
+    failed with (:func:`_git_failure`).
+    """
+    cmd = ['--no-optional-locks', 'rev-parse', '--is-inside-work-tree']
+    result = wiki.util.git._git(cmd, cwd=folder, raw=True)
     if (result is None) or (result.returncode != 0):
-        return None
+        return _git_failure(result)
+    if result.stdout.strip() == b'false':
+        return frozenset()
+    cmd = ['--no-optional-locks', 'ls-files', '-z', '--stage']
+    result = wiki.util.git._git(cmd, cwd=folder, raw=True)
+    if (result is None) or (result.returncode != 0):
+        return _git_failure(result)
     links = set()
     # each entry is '<mode> <object> <stage>\t<path>', and a symlink's
     # mode is 120000
@@ -8540,12 +8556,21 @@ def _index_links(top: pathlib.Path) -> Optional[frozenset[tuple[int, int]]]:
         if not fields.startswith(b'120000 '):
             continue
         try:
-            found = os.lstat(top / os.fsdecode(name))
+            found = os.lstat(folder / os.fsdecode(name))
         except OSError:
             continue
         if stat.S_ISLNK(found.st_mode):
             links.add((found.st_dev, found.st_ino))
     return frozenset(links)
+
+
+def _git_failure(result: Optional[subprocess.CompletedProcess[bytes]]) -> str:
+    """Return the line git failed with, or what stopped it, for a refusal to show."""
+    if result is None:
+        return 'git was not found'
+    lines = result.stderr.decode('utf-8', 'replace').splitlines()
+    first = next((line.strip() for line in lines if line.strip()), None)
+    return first or f'git exited with {result.returncode}'
 
 
 def _encloses_repository(path: pathlib.Path) -> bool:
@@ -8564,8 +8589,23 @@ def _encloses_repository(path: pathlib.Path) -> bool:
     # the file system of the folder, or of the nearest one above it that
     # stands, as the folder may not be made yet
     device = next(filter(None, map(_device, (path, *path.parents))), None)
-    # the ceilings git honors: absolute entries, each resolved unless an
-    # empty entry precedes it
+    ceilings = _ceilings()
+    # walk up to the nearest ceiling or the edge of the file system, which
+    # git never passes
+    for ancestor in path.parents:
+        if (ancestor in ceilings) or (_device(ancestor) not in (device, None)):
+            return False
+        if (ancestor / '.git').exists():
+            return True
+    return False
+
+
+def _ceilings() -> set[pathlib.Path]:
+    """Return the ceilings of ``GIT_CEILING_DIRECTORIES`` git honors.
+
+    Each absolute entry counts, resolved unless an empty entry comes
+    before it.
+    """
     ceilings = set()
     resolve = True
     for entry in os.environ.get('GIT_CEILING_DIRECTORIES', '').split(os.pathsep):
@@ -8578,14 +8618,7 @@ def _encloses_repository(path: pathlib.Path) -> bool:
         if resolve:
             ceiling = ceiling.resolve()
         ceilings.add(ceiling)
-    # walk up to the nearest ceiling or the edge of the file system, which
-    # git never passes
-    for ancestor in path.parents:
-        if (ancestor in ceilings) or (_device(ancestor) not in (device, None)):
-            return False
-        if (ancestor / '.git').exists():
-            return True
-    return False
+    return ceilings
 
 
 def _device(path: pathlib.Path) -> Optional[int]:

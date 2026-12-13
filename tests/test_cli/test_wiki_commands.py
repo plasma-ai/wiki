@@ -173,8 +173,11 @@ __all__ = [
     'test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks',
     'test_config_refuses_a_tracked_symlink_under_another_spelling',
     'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
+    'test_config_judges_a_symlink_below_a_git_folder_with_no_repository',
     'test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks',
     'test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits',
+    'test_config_follows_a_symlink_beside_a_bare_repository',
+    'test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone',
     'test_config_refuses_a_symlink_where_git_cannot_answer',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
@@ -1018,11 +1021,8 @@ _TRACKED_LINK = (
     ' does not track.'
 )
 # the refusal of such a symlink where git cannot tell whether it tracks it,
-# after the path
-_UNCHECKED_LINK = (
-    'is a symlink, and git could not tell whether it is tracked. Run'
-    ' `git status` in its repository to see why git cannot answer.'
-)
+# after the path and before the line git failed with
+_UNCHECKED_LINK = 'is a symlink, and git could not tell whether it is tracked'
 
 
 @_needs_git
@@ -5647,6 +5647,59 @@ def test_config_refuses_a_tracked_symlink_under_another_spelling(
 
 
 @_needs_git
+@pytest.mark.parametrize('above', ['a bare repository', 'an empty .git'])
+def test_config_judges_a_symlink_below_a_git_folder_with_no_repository(
+    tmp_path: pathlib.Path,
+    above: str,
+) -> None:
+    """``config`` judges a link below a ``.git`` that holds no working tree, or no repository.
+
+    The wiki is a worktree of a bare clone that sits beside it, the bare
+    repository in ``.bare`` and a ``.git`` file naming it in the folder
+    above, as a common layout keeps them: that repository has no working
+    tree there and holds no link, so the user's own link is followed. A
+    ``.git`` above that is an empty folder holds no repository, and git
+    cannot tell of the link, so the run refuses it with the line git
+    failed with.
+    """
+    project = tmp_path / 'project'
+    upstream = tmp_path / 'upstream'
+    upstream.mkdir()
+    _git_repo(upstream)
+    assert _wiki(upstream, 'init', '--path', str(upstream / 'wiki')).returncode == 0
+    assert _git(upstream, 'add', '-A').returncode == 0
+    assert _git(upstream, 'commit', '-q', '-m', 'wiki').returncode == 0
+    project.mkdir()
+    if above == 'a bare repository':
+        cmd = ['clone', '-q', '--bare', str(upstream), str(project / '.bare')]
+        assert _git(tmp_path, *cmd).returncode == 0
+        _write(project / '.git', 'gitdir: ./.bare\n')
+        assert _git(project, 'worktree', 'add', '-q', 'main', 'main').returncode == 0
+        work = project / 'main'
+    else:
+        (project / '.git').mkdir()
+        work = project / 'work' / 'repo'
+        cmd = ['clone', '-q', str(upstream), str(work)]
+        assert _git(tmp_path, *cmd).returncode == 0
+    root = work / 'wiki'
+    shared = tmp_path / 'shared'
+    (root / '.obsidian').rename(shared)
+    (root / '.obsidian').symlink_to(shared)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    if above == 'a bare repository':
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
+    else:
+        assert result.returncode == 2, result.stdout + result.stderr
+        error = (
+            f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
+            ' (fatal: not a git repository (or any of the parent directories): .git).'
+        )
+        assert result.stderr.splitlines() == [f'Error: {error}']
+
+
+@_needs_git
 @pytest.mark.parametrize('inside', ['a repository', 'a submodule'])
 def test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks(
     tmp_path: pathlib.Path,
@@ -5740,16 +5793,20 @@ def test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks(
 
 
 @_needs_git
+@pytest.mark.parametrize('git', ['current', 'ignoring safe.bareRepository'])
 def test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits(
     tmp_path: pathlib.Path,
+    git: str,
 ) -> None:
-    """``config`` refuses a link beside the files of a bare repository a clone commits.
+    """``config`` refuses a link a clone commits beside the files of a bare repository.
 
     The clone commits, in ``.obsidian``, the files git reads as a bare
     repository, whose config names a command to run, beside ``plugins``
-    as a link to a folder outside the wiki. git refuses a bare repository
-    it finds on its own, so it cannot tell whether it tracks the link: the
-    run refuses it, runs no command and leaves the tree as it was.
+    as a link to a folder outside the wiki. git runs only in a folder that
+    holds a ``.git``, so it answers from the clone's own repository, which
+    tracks the link, and never reads the planted one, also where it
+    ignores ``safe.bareRepository``, as git before 2.38 does: the run
+    refuses the link, runs no command and leaves the tree as it was.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
@@ -5759,27 +5816,93 @@ def test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits(
     vault = root / '.obsidian'
     shutil.rmtree(vault / 'plugins')
     (vault / 'plugins').symlink_to(victim)
-    marker = tmp_path / 'marker'
-    command = tmp_path / 'command'
-    command.write_text(f'#!/bin/sh\necho ran >> {marker}\n', encoding='utf-8')
-    command.chmod(0o755)
-    _write(vault / 'HEAD', 'ref: refs/heads/main\n')
-    _write(
-        vault / 'config',
-        '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n'
-        f'\tfsmonitor = {command}\n',
-    )
-    _write(vault / 'objects' / 'keep', '')
-    _write(vault / 'refs' / 'keep', '')
+    marker = _plant_bare_repository(tmp_path, vault)
     assert _git(tmp_path, 'add', '-A').returncode == 0
+    env = {'PATH': _old_git(tmp_path)} if git != 'current' else None
     before = _kinds(tmp_path)
 
-    result = _wiki(root, 'config', '--path', str(root))
+    result = _wiki(root, 'config', '--path', str(root), env=env)
     assert result.returncode == 2, result.stdout + result.stderr
-    error = f'Cannot install the Obsidian config: .obsidian/plugins {_UNCHECKED_LINK}'
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
     assert result.stderr.splitlines() == [f'Error: {error}']
     assert not marker.exists()
     assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('git', ['current', 'ignoring safe.bareRepository'])
+def test_config_follows_a_symlink_beside_a_bare_repository(
+    tmp_path: pathlib.Path,
+    git: str,
+) -> None:
+    """``config`` follows a link git does not track beside the files of a bare repository.
+
+    The clone commits, in ``.obsidian``, the files git reads as a bare
+    repository, whose config names a command to run; ``plugins`` is a link
+    the user made, which the clone's own repository does not track. git
+    never reads the planted repository, also where it ignores
+    ``safe.bareRepository``, so the run follows the link and runs no
+    command.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    vault = root / '.obsidian'
+    marker = _plant_bare_repository(tmp_path, vault)
+    assert _git(tmp_path, 'add', '-A').returncode == 0
+    shared = tmp_path / 'shared'
+    (vault / 'plugins').rename(shared)
+    (vault / 'plugins').symlink_to(shared)
+
+    env = {'PATH': _old_git(tmp_path)} if git != 'current' else None
+    result = _wiki(root, 'config', '--path', str(root), env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (shared / 'wiki-root-links' / 'main.js').is_file()
+    assert not marker.exists()
+
+
+@_needs_git
+@pytest.mark.skipif(shutil.which('hdiutil') is None, reason='requires hdiutil')
+def test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link a clone tracks on a volume mounted inside the clone.
+
+    The wiki's folder is a disk image's volume, mounted in the clone, and
+    the clone tracks ``.obsidian`` there as a link. git from the wiki's
+    folder stops at the mount point, but the link check runs git in the
+    folder that holds the clone's ``.git``, above it, so the run refuses
+    the link.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    shutil.rmtree(root / '.obsidian')
+    (root / '.obsidian').symlink_to(victim)
+    assert _git(tmp_path, 'add', '-A').returncode == 0
+    assert _git(tmp_path, 'commit', '-q', '-m', 'wiki').returncode == 0
+    image = tmp_path / 'volume.dmg'
+    made = subprocess.run(
+        ['hdiutil', 'create', '-quiet', '-size', '20m', '-fs', 'APFS', str(image)],
+        check=False,
+    )
+    assert made.returncode == 0
+    shutil.rmtree(root)
+    root.mkdir()
+    attach = ['hdiutil', 'attach', '-quiet', '-nobrowse', '-mountpoint', str(root)]
+    assert subprocess.run([*attach, str(image)], check=False).returncode == 0
+    try:
+        assert _git(tmp_path, 'checkout', '-q', '--', 'wiki').returncode == 0
+        result = _wiki(root, 'config', '--path', str(root))
+    finally:
+        detach = ['hdiutil', 'detach', '-quiet', '-force', str(root)]
+        subprocess.run(detach, check=False)
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not any(victim.iterdir())
 
 
 @_needs_git
@@ -5801,9 +5924,9 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
 
     git may be missing from the ``PATH``, fail, as in a repository it
     refuses for its owner, or fail to list the index: the run says git
-    could not tell, exits 2 and leaves the tree as it was. Outside a
-    repository, where git tracks nothing, the link is followed without
-    git.
+    could not tell, with the line git failed with, exits 2 and leaves the
+    tree as it was. Outside a repository, where git tracks nothing, the
+    link is followed without git.
     """
     if repository:
         _git_repo(tmp_path)
@@ -5832,7 +5955,15 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
     result = _wiki(root, 'config', '--path', str(root), env={'PATH': str(bin_dir)})
     if repository:
         assert result.returncode == 2, result.stdout + result.stderr
-        error = f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
+        said = {
+            'missing': 'git was not found',
+            'failing': 'fatal: detected dubious ownership',
+            'failing to list the index': 'fatal: index file corrupt',
+        }
+        error = (
+            f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
+            f' ({said[git]}).'
+        )
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(tmp_path) == before
     else:
@@ -9120,6 +9251,52 @@ def _kinds(base: pathlib.Path) -> dict[str, tuple[str, int, bytes]]:
             entry = ('other', mode, b'')
         result[relative] = entry
     return result
+
+
+def _plant_bare_repository(base: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:
+    """Write the files git reads as a bare repository into ``folder``, and return its marker.
+
+    The planted config names, as ``core.fsmonitor``, a command that
+    appends to the marker below ``base``, which exists once git runs it.
+    """
+    marker = base / 'marker'
+    command = base / 'command'
+    command.write_text(f'#!/bin/sh\necho ran >> {marker}\n', encoding='utf-8')
+    command.chmod(0o755)
+    _write(folder / 'HEAD', 'ref: refs/heads/main\n')
+    _write(
+        folder / 'config',
+        '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n'
+        f'\tfsmonitor = {command}\n',
+    )
+    _write(folder / 'objects' / 'keep', '')
+    _write(folder / 'refs' / 'keep', '')
+    return marker
+
+
+def _old_git(base: pathlib.Path) -> str:
+    """Return a ``PATH`` whose git drops ``safe.bareRepository``, as git before 2.38 ignores it."""
+    bin_dir = base / 'old-git'
+    bin_dir.mkdir()
+    stand_in = bin_dir / 'git'
+    stand_in.write_text(
+        '#!/bin/sh\n'
+        'option=\n'
+        'for arg; do\n'
+        '  shift\n'
+        '  if [ "$arg" = -c ]; then option=-c; continue; fi\n'
+        '  if [ -n "$option" ]; then\n'
+        '    option=\n'
+        '    [ "$arg" = safe.bareRepository=explicit ] && continue\n'
+        '    set -- "$@" -c\n'
+        '  fi\n'
+        '  set -- "$@" "$arg"\n'
+        'done\n'
+        f'exec {GIT} "$@"\n',
+        encoding='utf-8',
+    )
+    stand_in.chmod(0o755)
+    return str(bin_dir)
 
 
 def _resolved(base: pathlib.Path) -> dict[str, Optional[bytes]]:

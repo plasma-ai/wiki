@@ -115,25 +115,26 @@ The install is safe on a vault you already use:
   otherwise lead the install out of the wiki, to merge the staged settings
   into another tool's config or copy a private file into the vault, or to a
   file git does not track, such as one in ``.git``. git tracks a link that
-  the index of any repository enclosing the link's folder holds, committed
-  or added: the wiki's own repository, a submodule, a repository cloned
-  inside the wiki, and the repository around a submodule. The link counts
-  under any name the volume finds at the path, such as ``.OBSIDIAN`` or
-  ``Wiki/.obsidian`` for ``wiki/.obsidian`` where it folds case. A symbolic
-  link in a repository where git cannot tell whether it tracks the link, as
-  where git is missing from the ``PATH`` or refuses the repository for its
-  owner, is refused too, with ``Cannot install the Obsidian config: <path>
-  is a symlink, and git could not tell whether it is tracked.`` Every git
-  call the wiki makes passes ``safe.bareRepository=explicit``, so git
-  refuses a bare repository it finds on its own, such as the files of one a
-  clone commits beside a link, whose config can name commands git would
-  run, and the link is refused as one git cannot tell of; git before 2.38
-  ignores that setting. The search for a repository stops at a ceiling of
-  ``GIT_CEILING_DIRECTORIES`` and where the file system changes, as git's
-  does. A link git does not track is followed,
-  so an ``.obsidian`` folder shared between vaults through a link that is
-  not committed, such as one ``.gitignore`` lists, takes the install where
-  it leads. Outside a repository every link is followed.
+  the index of a repository enclosing the link's folder holds, committed or
+  added: the wiki's own repository, a submodule, a repository cloned inside
+  the wiki, and the repository around a submodule. The check runs git only
+  in each folder that holds a ``.git``, from the link's folder up to a
+  ceiling of ``GIT_CEILING_DIRECTORIES``, the innermost first, so git finds
+  that ``.git`` first and never a bare repository whose files a clone
+  commits elsewhere, whatever git's version. A folder whose ``.git`` names a
+  repository with no working tree there, such as a bare clone's, holds no
+  link. The link counts under any name the volume finds at the path, such as
+  ``.OBSIDIAN`` or ``Wiki/.obsidian`` for ``wiki/.obsidian`` where it folds
+  case. A symbolic link below a ``.git`` where git cannot tell whether it
+  tracks the link, as where git is missing from the ``PATH``, refuses the
+  repository for its owner, or finds no repository in a stray ``.git``
+  above the wiki, such as an empty folder, is refused too, with ``Cannot
+  install the Obsidian config: <path> is a symlink, and git could not tell
+  whether it is tracked (<the line git failed with>).`` A link git does not
+  track is followed, so an ``.obsidian`` folder shared between vaults
+  through a link that is not committed, such as one ``.gitignore`` lists,
+  takes the install where it leads. Outside a repository every link is
+  followed.
 - The install checks every folder it makes and every file it writes, and
   reads and merges every top-level ``.json`` file, before its first write. A
   path of the wrong kind is refused with ``Cannot install the Obsidian
