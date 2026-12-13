@@ -170,6 +170,7 @@ __all__ = [
     'test_config_refuses_before_its_first_write',
     'test_config_follows_a_symlink_git_does_not_track',
     'test_config_installs_where_a_tracked_symlink_no_longer_stands',
+    'test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks',
     'test_config_refuses_a_tracked_symlink_under_another_spelling',
     'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
     'test_config_refuses_a_symlink_where_git_cannot_answer',
@@ -5557,6 +5558,43 @@ def test_config_installs_where_a_tracked_symlink_no_longer_stands(
 
 
 @_needs_git
+def test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` follows each link git does not track beside links the index holds.
+
+    The index holds three other links: one the working tree lost, one it
+    replaced with a file, and one that stands outside the wiki. The two
+    links, the staged plugins folder and the vault's, are judged on one
+    listing of the index, an entry the tree holds no link for is passed
+    over, and the install writes through the vault's link.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    for name in ('gone', 'replaced', 'kept'):
+        (tmp_path / name).symlink_to('wiki')
+    assert _git(tmp_path, 'add', '--', 'gone', 'replaced', 'kept').returncode == 0
+    (tmp_path / 'gone').unlink()
+    (tmp_path / 'replaced').unlink()
+    _write(tmp_path / 'replaced', 'a file\n')
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    planted = {
+        root / '.wiki' / 'obsidian' / 'plugins': shared / 'staged',
+        root / '.obsidian' / 'plugins': shared / 'vault',
+    }
+    for link, target in planted.items():
+        link.rename(target)
+        link.symlink_to(target)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert all(link.is_symlink() for link in planted)
+    assert (shared / 'vault' / 'wiki-root-links' / 'main.js').is_file()
+
+
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('made', 'committed', 'probe'),
     argvalues=[
@@ -5661,6 +5699,7 @@ def test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks(
     argvalues=[
         pytest.param('missing', True, id='git-missing'),
         pytest.param('failing', True, id='git-failing'),
+        pytest.param('failing to list the index', True, id='git-failing-to-list'),
         pytest.param('missing', False, id='outside-a-repository'),
     ],
 )
@@ -5671,10 +5710,11 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
 ) -> None:
     """``config`` refuses a link in a repository where git cannot tell of it.
 
-    git may be missing from the ``PATH``, or fail, as in a repository it
-    refuses for its owner: the run says git could not tell, exits 2 and
-    leaves the tree as it was. Outside a repository, where git tracks
-    nothing, the link is followed without git.
+    git may be missing from the ``PATH``, fail, as in a repository it
+    refuses for its owner, or fail to list the index: the run says git
+    could not tell, exits 2 and leaves the tree as it was. Outside a
+    repository, where git tracks nothing, the link is followed without
+    git.
     """
     if repository:
         _git_repo(tmp_path)
@@ -5684,15 +5724,19 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
     (root / '.obsidian').rename(shared)
     (root / '.obsidian').symlink_to(shared)
     # a PATH with no git, or with a git that fails as git fails in a
-    # repository it refuses
+    # repository it refuses, or that fails only to list the index
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
-    if git == 'failing':
+    scripts = {
+        'failing': "echo 'fatal: detected dubious ownership' >&2\nexit 128\n",
+        'failing to list the index': (
+            "case \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' >&2;"
+            f' exit 128;; esac\nexec {GIT} "$@"\n'
+        ),
+    }
+    if git in scripts:
         stand_in = bin_dir / 'git'
-        stand_in.write_text(
-            "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
-            encoding='utf-8',
-        )
+        stand_in.write_text(f'#!/bin/sh\n{scripts[git]}', encoding='utf-8')
         stand_in.chmod(0o755)
     before = _kinds(tmp_path)
 
