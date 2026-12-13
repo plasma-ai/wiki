@@ -1078,15 +1078,15 @@ full-text table, so a binary whose C code does not work leaves none.
   to `Cargo.lock` writes the file again in the same commit
   (`cargo fetch --locked`, then the `cargo about generate` line of Build &
   Development); the `build` job writes it again and fails where it differs, and
-  fails a wheel or an sdist that lacks a file of `license-files`, so a tag
-  cannot publish without it. The file stays as the tool writes it: the top-level
-  `exclude` of `.pre-commit-config.yaml` keeps the hooks off it, and
-  `.gitattributes` marks it generated. A crate that ships no license file gets
-  the SPDX template, whose copyright line is a placeholder, so `about.hbs`
-  prints the copyright line of the crate's repository under its name, as it does
-  for `include_dir`. A crate that brings a license outside `accepted` fails the
-  generation, as it fails `cargo deny`'s check, and is added to both lists
-  together.
+  fails an sdist that lacks a file of `license-files`, as the `wheels` job fails
+  such a wheel, so a tag cannot publish without it. The file stays as the tool
+  writes it: the top-level `exclude` of `.pre-commit-config.yaml` keeps the
+  hooks off it, and `.gitattributes` marks it generated. A crate that ships no
+  license file gets the SPDX template, whose copyright line is a placeholder, so
+  `about.hbs` prints the copyright line of the crate's repository under its
+  name, as it does for `include_dir`. A crate that brings a license outside
+  `accepted` fails the generation, as it fails `cargo deny`'s check, and is
+  added to both lists together.
 - **The toolchain code the binary links ships its notices.** Every binary links
   some routines of the toolchain's compiler-builtins statically, and which ones
   changes with the code and the toolchain: with Rust 1.100.0, integer division
