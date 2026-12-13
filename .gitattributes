@@ -34,8 +34,9 @@ crates/wiki-pytext/src/unicode/tables.rs linguist-generated
 crates/wiki-pytext/tests/fixtures/unicode.txt linguist-generated
 THIRD-PARTY-NOTICES.txt linguist-generated
 
-# Code kept as its authors released it, and the fuzz targets' seeds, which are
-# bytes and not lines
+# Code and text kept as their authors released them, and the fuzz targets'
+# seeds, which are bytes and not lines
 crates/wiki-yaml/unsafe-libyaml-norway/** linguist-vendored
+licenses/** linguist-vendored
 crates/wiki-yaml/fuzz/seeds/** binary
 crates/wiki-format/fuzz/seeds/** binary

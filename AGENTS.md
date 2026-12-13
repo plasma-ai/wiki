@@ -1070,22 +1070,47 @@ full-text table, so a binary whose C code does not work leaves none.
   `THIRD-PARTY-NOTICES.txt` holds the license text of every crate the binary
   links, for each target a wheel or the sdist builds, as `cargo-about` writes it
   from `about.toml` and the template `about.hbs`, offline, so no lookup on the
-  network changes it. The file is in `license-files`, so every wheel and the
-  sdist carry it, and the `license` expression,
-  `Apache-2.0 AND MIT AND Unicode-3.0`, names the licenses it holds, a dual
-  license taken as Apache-2.0 first and MIT second, the order of `accepted`. A
-  change to `Cargo.lock` writes the file again in the same commit
+  network changes it. It takes a dual license as Apache-2.0 first and MIT
+  second, the order of `accepted`. The file is in `license-files`, so every
+  wheel and the sdist carry it. The `license` expression is `Apache-2.0`, the
+  license of wiki's own code; the license texts of the code the binary links
+  ship as files of `license-files`, which the expression does not name. A change
+  to `Cargo.lock` writes the file again in the same commit
   (`cargo fetch --locked`, then the `cargo about generate` line of Build &
   Development); the `build` job writes it again and fails where it differs, and
-  fails a wheel or an sdist that lacks a file of `license-files`, so a tag
-  cannot publish without it. The file stays as the tool writes it: the top-level
-  `exclude` of `.pre-commit-config.yaml` keeps the hooks off it, and
-  `.gitattributes` marks it generated. A crate that ships no license file gets
-  the SPDX template, whose copyright line is a placeholder, so `about.hbs`
-  prints the copyright line of the crate's repository under its name, as it does
-  for `include_dir`. A crate that brings a license outside `accepted` fails the
-  generation, as it fails `cargo deny`'s check, and is added to both lists and
-  to the expression together.
+  fails an sdist that lacks a file of `license-files`, as the `wheels` job fails
+  such a wheel, so a tag cannot publish without it. The file stays as the tool
+  writes it: the top-level `exclude` of `.pre-commit-config.yaml` keeps the
+  hooks off it, and `.gitattributes` marks it generated. A crate that ships no
+  license file gets the SPDX template, whose copyright line is a placeholder, so
+  `about.hbs` prints the copyright line of the crate's repository under its
+  name, as it does for `include_dir`. A crate that brings a license outside
+  `accepted` fails the generation, as it fails `cargo deny`'s check, and is
+  added to both lists together.
+- **The toolchain code the binary links ships its notices.** Every binary links
+  some routines of the toolchain's compiler-builtins statically, and which ones
+  changes with the code and the toolchain: with Rust 1.100.0, integer division
+  on every target, the `rint` and `trunc` of its `libm` on x86-64 glibc, and
+  128-bit float arithmetic on arm64 musl. Its `libm` and its code ported from
+  compiler-rt before 2019 are MIT, so the crate's two license files ship
+  whichever routines link: `licenses/compiler-builtins/LICENSE.txt` and
+  `licenses/compiler-builtins/libm/LICENSE.txt` are the `LICENSE.txt` and
+  `libm/LICENSE.txt` of `library/compiler-builtins/` in the pinned toolchain's
+  `rust-src` component, byte for byte, as `lib/rustlib/src/rust/` under
+  `rustc --print sysroot` holds them. The `*-unknown-linux-musl` targets also
+  link the musl libc the toolchain ships, statically, under its MIT license:
+  `licenses/musl/COPYRIGHT` is musl's `COPYRIGHT` file, byte for byte, from the
+  release the pinned toolchain ships, 1.2.5 for Rust 1.100.0, the version
+  `strings` finds in `lib/rustlib/<target>/lib/self-contained/libc.a` under
+  `rustc --print sysroot`. A toolchain change replaces the compiler-builtins
+  files in the same commit, and musl's file where musl moves to another release.
+  Each file is in `license-files`, so every wheel and the sdist carry it, and
+  the license-file check of the `wheels` job fails a wheel without it. The
+  top-level `exclude` of `.pre-commit-config.yaml` keeps the hooks off
+  `licenses/`, and `.gitattributes` marks it vendored. LLVM's exception waives
+  attribution for the compiler-rt routines, libunwind and `crtbegin` objects the
+  toolchain links in, musl's `COPYRIGHT` waives it for musl's startup files, and
+  the SQLite that `libsqlite3-sys` builds is in the public domain.
 - **Each fuzz crate is a workspace of its own.** `crates/wiki-yaml/fuzz/` and
   `crates/wiki-format/fuzz/` are `cargo fuzz` crates, each with its own
   `[workspace]` table and `Cargo.lock`, built on the nightly `RUST_NIGHTLY`
