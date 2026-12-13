@@ -37,6 +37,6 @@ THIRD-PARTY-NOTICES.txt linguist-generated
 # Code and text kept as their authors released them, and the fuzz targets'
 # seeds, which are bytes and not lines
 crates/wiki-yaml/unsafe-libyaml-norway/** linguist-vendored
-licenses/musl/COPYRIGHT linguist-vendored
+licenses/** linguist-vendored
 crates/wiki-yaml/fuzz/seeds/** binary
 crates/wiki-format/fuzz/seeds/** binary

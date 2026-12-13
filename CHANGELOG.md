@@ -267,6 +267,11 @@ releases.
   `` cannot find the home directory, because `HOME` is not set ``, and a `HOME`
   of `~` had it write the skills under a folder named `~` in the working folder.
   1.x does the same.
+- The wheels and the source distribution carry the license notices of two parts
+  of the Rust toolchain the binary links statically: compiler-builtins, a
+  library of the routines the compiler calls, which every binary links some of,
+  and musl libc, which the binary of each musl wheel links. Before, no package
+  carried them.
 
 ## [2.0.0rc1] - 2026-12-10
 

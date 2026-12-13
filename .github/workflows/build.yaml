@@ -190,8 +190,14 @@ jobs:
           import pathlib, tomllib, zipfile
 
           files = tomllib.load(open('pyproject.toml', 'rb'))['project']['license-files']
-          # the musl wheels' binary links musl libc statically, under musl's license
-          for name in ('THIRD-PARTY-NOTICES.txt', 'licenses/musl/COPYRIGHT'):
+          # every binary links routines of compiler-builtins statically, and a musl binary links musl libc too
+          required = (
+              'THIRD-PARTY-NOTICES.txt',
+              'licenses/compiler-builtins/LICENSE.txt',
+              'licenses/compiler-builtins/libm/LICENSE.txt',
+              'licenses/musl/COPYRIGHT',
+          )
+          for name in required:
               if name not in files:
                   raise SystemExit(f'::error::license-files lacks {name}')
           wheel = next(pathlib.Path('dist').glob('*.whl'))
