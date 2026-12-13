@@ -80,7 +80,7 @@ pub(crate) fn run(
     // What the install of the staged config writes is checked first, so a
     // vault it would refuse is left as it was.
     let offline = init::offline_mode(config);
-    obsidian::check_vault(&resolved.root, offline)?;
+    obsidian::check_vault(&config.git, &resolved.root, offline, context)?;
     let Run { result, notices } =
         obsidian::update_config(&config.git, &resolved.root, offline, &config.env, context);
     for notice in &notices {

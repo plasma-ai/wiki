@@ -147,7 +147,7 @@ pub(crate) fn run(
     let pinned = clock::pinned_now(config)?;
     // What the install of the staged config writes is checked before init
     // writes anything, so a vault it would refuse leaves the tree as it was.
-    obsidian::check_vault(&resolved, offline)?;
+    obsidian::check_vault(&config.git, &resolved, offline, context)?;
     let Run { result, notices } = init::init(
         &config.git,
         &resolved,

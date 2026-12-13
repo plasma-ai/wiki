@@ -223,6 +223,9 @@ impl CommandError {
             Self::LinkSkills(LinkSkillsError::ReadSource(_)) => &[
                 "`--link` works only for a binary built in a development clone; run `install` without it to copy the skill",
             ],
+            Self::Config(ConfigError::TrackedLink { .. }) => {
+                &["share a folder or file through a symlink git does not track"]
+            }
             Self::Usage(_)
             | Self::Write(_)
             | Self::Stdin(_)
