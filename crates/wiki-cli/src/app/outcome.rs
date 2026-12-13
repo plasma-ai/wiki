@@ -226,6 +226,9 @@ impl CommandError {
             Self::Config(ConfigError::TrackedLink { .. }) => {
                 &["share a folder or file through a symlink git does not track"]
             }
+            Self::Config(ConfigError::UncheckedLink { .. }) => {
+                &["run `git status` in its repository to see why git cannot answer"]
+            }
             Self::Usage(_)
             | Self::Write(_)
             | Self::Stdin(_)

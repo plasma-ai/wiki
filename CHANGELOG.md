@@ -51,19 +51,26 @@ releases.
   does not track, before their first write: `.wiki`, `.wiki/obsidian`,
   `.obsidian`, `.obsidian/plugins`, a plugin's folder, a file or folder of a
   staged plugin, and a top-level `.json` file of `.wiki/obsidian/` or
-  `.obsidian/` that the install reads. git tracks a link its index holds, one a
-  clone checked out or one the user added, also under a name in another case
-  that a volume that folds case finds at the path. A tracked link that stays
-  inside the wiki is refused too, as it can lead to a file git does not track,
-  such as one in `.git`. A link git does not track is the user's own, such as an
-  `.obsidian` folder shared between vaults, and they follow it, as they follow
-  every link in a wiki outside a repository. Before, they followed each link: a
-  clone's committed `.obsidian` link to a folder outside the wiki had
-  `wiki config` merge the staged JSON into the files there, such as a tool's
-  settings, and a committed link to a private file had its text copied into the
-  vault, where the next commit takes it. A file the install copies that stands
-  in the vault as a symlink is still replaced with a regular file. 1.x does the
-  same.
+  `.obsidian/` that the install reads. git tracks a link that the index of the
+  repository holding the link's folder holds, one a clone checked out or one the
+  user added: the wiki's own repository, a submodule, or a repository cloned
+  inside the wiki. The link counts under any name the volume finds at the path,
+  such as `.OBSIDIAN` or `Wiki/.obsidian` for `wiki/.obsidian` where it folds
+  case. A tracked link that stays inside the wiki is refused too, as it can lead
+  to a file git does not track, such as one in `.git`. A link in a repository
+  where git cannot tell whether it tracks the link, as where git is missing from
+  the `PATH` or refuses the repository for its owner, is refused the same way,
+  with
+  `Cannot install the Obsidian config: <path> is a symlink, and git could not tell whether it is tracked.`
+  and a `hint:` line that says to run `git status` there to see why. A link git
+  does not track is the user's own, such as an `.obsidian` folder shared between
+  vaults, and they follow it, as they follow every link in a wiki outside a
+  repository. Before, they followed each link: a clone's committed `.obsidian`
+  link to a folder outside the wiki had `wiki config` merge the staged JSON into
+  the files there, such as a tool's settings, and a committed link to a private
+  file had its text copied into the vault, where the next commit takes it. A
+  file the install copies that stands in the vault as a symlink is still
+  replaced with a regular file. 1.x does the same.
 - `wiki init` and `wiki config` take a `NaN` in a staged JSON array as equal to
   a `NaN` in the vault's array, as 1.x does, so the merge adds no second `NaN`.
   Before, a staged `[NaN]` merged into `[NaN, 1]` wrote `[NaN, 1, NaN]`.
