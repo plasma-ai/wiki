@@ -724,11 +724,15 @@ fn updated(
 
 /// Returns each symlink an index holds below `folder`, which holds a `.git`,
 /// by the device and inode of the link, as v1's `_index_links` does: git runs
-/// in `folder`, and a repository with no working tree there, such as a bare
-/// one a `.git` file names, holds no link. An entry git lists with a
-/// symlink's mode counts where the working tree holds a link at its path,
-/// which git names from `folder`. Where git is missing or fails, the answer
-/// is the line it failed with ([`git_failure`]).
+/// in `folder` with `folder` as its working tree whatever the repository's
+/// own settings name, as another submodule's settings can point the module
+/// folder of a submodule at another path while its index still holds the
+/// submodule's links. git still finds the repository from `folder`, so its
+/// check of the repository's owner holds. A bare repository a `.git` file
+/// names lists only what an index of its own holds, mostly nothing. An entry
+/// git lists with a symlink's mode counts where the working tree holds a link
+/// at its path, which git names from `folder`. Where git is missing or fails,
+/// the answer is the line it failed with ([`git_failure`]).
 ///
 /// # Errors
 ///
@@ -736,15 +740,15 @@ fn updated(
 /// other than a missing file (see [`Git::run`]) or where a pipe fails, and
 /// [`ConfigError::Interrupted`] where `context` asks the run to stop.
 fn index_links(git: &Git, folder: &Path, context: Context<'_>) -> Result<IndexLinks, ConfigError> {
-    let args = ["--no-optional-locks", "rev-parse", "--is-inside-work-tree"];
-    let inside = git.run(folder, &args, None, context)?;
-    let Some(inside) = inside.as_ref().filter(|finished| finished.status.success()) else {
-        return Ok(Err(git_failure(inside.as_ref())));
-    };
-    if inside.stdout.strip_suffix(b"\n") == Some(b"false") {
-        return Ok(Ok(HashSet::new()));
-    }
-    let args = ["--no-optional-locks", "ls-files", "-z", "--stage"];
+    let mut work_tree = OsString::from("--work-tree=");
+    work_tree.push(folder);
+    let args = [
+        OsStr::new("--no-optional-locks"),
+        &work_tree,
+        OsStr::new("ls-files"),
+        OsStr::new("-z"),
+        OsStr::new("--stage"),
+    ];
     let listed = git.run(folder, &args, None, context)?;
     let Some(listed) = listed.as_ref().filter(|finished| finished.status.success()) else {
         return Ok(Err(git_failure(listed.as_ref())));

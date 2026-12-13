@@ -1446,6 +1446,86 @@ fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResul
     Ok(())
 }
 
+/// Checks that on a volume that folds case, `config` refuses a link a
+/// submodule tracks where a sibling submodule, whose name differs only in
+/// case, takes its module folder: `vault` at `.obsidian` and `VAULT` at
+/// `zz-other` share one module folder, whose settings name `zz-other` as its
+/// working tree. git reads that folder's index with `.obsidian` as the
+/// working tree, so the run refuses the link and leaves the tree as it was.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the repositories it builds"
+)]
+fn config_refuses_a_link_a_submodule_tracks_beside_a_sibling_in_another_case() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    // The vault's repository, which commits plugins as a link out of the wiki.
+    let vault = sandbox.home().join("vault");
+    fs::create_dir(&vault)?;
+    sandbox.git(&vault, &["init", "-q", "-b", "main"])?;
+    fs::write(vault.join("app.json"), "{}\n")?;
+    unix::fs::symlink("../../../victim", vault.join("plugins"))?;
+    sandbox.git(&vault, &["add", "-A"])?;
+    sandbox.git(&vault, &["commit", "-q", "-m", "vault"])?;
+    let head = sandbox.git(&vault, &["rev-parse", "HEAD"])?;
+    // The wiki's repository, with two submodules of the vault whose names
+    // differ only in case.
+    let upstream = sandbox.home().join("upstream");
+    fs::create_dir(&upstream)?;
+    sandbox.git(&upstream, &["init", "-q", "-b", "main"])?;
+    let mut init = sandbox.command(&["init", "--path", "../home/upstream/wiki"]);
+    init.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(init)?;
+    assert!(output.status.success(), "{output}");
+    fs::remove_dir_all(upstream.join("wiki/.obsidian"))?;
+    let url = vault.to_str().expect("the sandbox's path should be UTF-8");
+    fs::write(
+        upstream.join(".gitmodules"),
+        format!(
+            "[submodule \"vault\"]\n\tpath = wiki/.obsidian\n\turl = {url}\n\
+            [submodule \"VAULT\"]\n\tpath = zz-other\n\turl = {url}\n"
+        ),
+    )?;
+    sandbox.git(&upstream, &["add", "-A"])?;
+    for path in ["wiki/.obsidian", "zz-other"] {
+        let entry = format!("160000,{head},{path}");
+        sandbox.git(&upstream, &["update-index", "--add", "--cacheinfo", &entry])?;
+    }
+    sandbox.git(&upstream, &["commit", "-q", "-m", "wiki"])?;
+    let work = sandbox.work();
+    let victim = work.join("victim");
+    fs::create_dir(&victim)?;
+    let upstream = upstream
+        .to_str()
+        .expect("the sandbox's path should be UTF-8");
+    let args = [
+        "-c",
+        "protocol.file.allow=always",
+        "clone",
+        "-q",
+        "--recurse-submodules",
+        upstream,
+        "clone",
+    ];
+    sandbox.git(&work, &args)?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["config", "--path", "clone/wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(
+        output.stderr,
+        format!(
+            "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink git \
+            tracks.\nhint: {SHARE_HINT}\n"
+        )
+    );
+    assert_eq!(fs::read_dir(&victim)?.count(), 0);
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
 /// Checks that `config` refuses a link a clone commits beside the files of a
 /// bare repository in `.obsidian`, whose config names a command to run: git
 /// runs only in a folder that holds a `.git`, so it answers from the clone's
@@ -1523,14 +1603,13 @@ fn config_follows_a_link_beside_a_bare_repository(old_git: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that `config` judges a link below a `.git` that holds no working
-/// tree, or no repository. The wiki is a worktree of a bare clone that sits
+/// Checks that `config` judges a link below a `.git` that names a bare
+/// repository, or none. The wiki is a worktree of a bare clone that sits
 /// beside it, the bare repository in `.bare` and a `.git` file naming it in
-/// the folder above, as a common layout keeps them: that repository has no
-/// working tree there and holds no link, so the user's own link is
-/// followed. A `.git` above that is an empty folder holds no repository,
-/// and git cannot tell of the link, so the run refuses it with the line git
-/// failed with.
+/// the folder above, as a common layout keeps them: that repository holds no
+/// index and so no link, so the user's own link is followed. A `.git` above
+/// that is an empty folder holds no repository, and git cannot tell of the
+/// link, so the run refuses it with the line git failed with.
 #[test]
 #[expect(
     clippy::disallowed_methods,

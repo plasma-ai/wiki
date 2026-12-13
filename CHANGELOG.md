@@ -57,15 +57,18 @@ releases.
   inside the wiki, and the repository around a submodule. They run git only in
   each folder that holds a `.git`, from the link's folder up, the innermost
   first, so git finds that `.git` first and never a bare repository whose files
-  a clone commits elsewhere, whatever git's version; a folder whose `.git` names
-  a repository with no working tree there, such as a bare clone's, holds no
-  link. The link counts under any name the volume finds at the path, such as
-  `.OBSIDIAN` or `Wiki/.obsidian` for `wiki/.obsidian` where it folds case. A
-  tracked link that stays inside the wiki is refused too, as it can lead to a
-  file git does not track, such as one in `.git`. A link below a `.git` where
-  git cannot tell whether it tracks the link, as where git is missing from the
-  `PATH`, refuses the repository for its owner, or finds no repository in a
-  stray `.git` above the wiki, is refused the same way, with
+  a clone commits elsewhere, whatever git's version. git reads each folder's
+  index with that folder as its working tree, whatever the repository's own
+  settings name, so a submodule whose module folder another submodule's settings
+  point elsewhere is still read; a bare clone's `.git` file names a repository
+  that holds no index of its own, and so lists no link. The link counts under
+  any name the volume finds at the path, such as `.OBSIDIAN` or `Wiki/.obsidian`
+  for `wiki/.obsidian` where it folds case. A tracked link that stays inside the
+  wiki is refused too, as it can lead to a file git does not track, such as one
+  in `.git`. A link below a `.git` where git cannot tell whether it tracks the
+  link, as where git is missing from the `PATH`, refuses the repository for its
+  owner, or finds no repository in a stray `.git` above the wiki, is refused the
+  same way, with
   `Cannot install the Obsidian config: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
   A link git does not track is the user's own, such as an `.obsidian` folder
   shared between vaults, and they follow it, as they follow every link in a wiki
