@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use insta::assert_snapshot;
+use test_case::test_case;
 
 use crate::support::RunOutput;
 use crate::support::Sandbox;
@@ -1078,7 +1079,8 @@ fn config_refuses_before_its_first_write() -> TestResult {
 /// file. Such a link is the user's own, such as an `.obsidian` folder shared
 /// between vaults: in a repository that tracks nothing, in place of a file
 /// or folder git's index holds, and outside a repository, where git tracks
-/// none. The run exits 0 and the wiki, read through the link, ends as a wiki
+/// none. A repository the user's `GIT_CEILING_DIRECTORIES` hides tracks
+/// nothing either, as git finds none there. The run exits 0 and the wiki, read through the link, ends as a wiki
 /// made the same way with no link there ends: what the install writes in a
 /// linked folder lands where the link leads, and a linked file it reads is
 /// read through. A vault file it writes whole replaces its link, as a
@@ -1111,6 +1113,7 @@ fn config_follows_a_link_git_does_not_track() -> TestResult {
         (&staged_file, "in place of a tracked path"),
         (".obsidian", "outside git"),
         (&staged_file, "outside git"),
+        (".obsidian", "tracked behind a ceiling"),
     ];
     for (planted, link_kind) in rows {
         // Two wikis made alike on a pinned clock, the second with the planted
@@ -1137,6 +1140,10 @@ fn config_follows_a_link_git_does_not_track() -> TestResult {
             .join(link.file_name().expect("a planted path should have a name"));
         fs::rename(&link, &shared)?;
         unix::fs::symlink(&shared, &link)?;
+        if link_kind == "tracked behind a ceiling" {
+            let path = format!("wiki/{planted}");
+            wikis[1].git(&wikis[1].work(), &["add", "--", &path])?;
+        }
         let held = if shared.is_file() {
             Some(fs::read(&shared)?)
         } else {
@@ -1145,6 +1152,9 @@ fn config_follows_a_link_git_does_not_track() -> TestResult {
         for sandbox in &wikis {
             let mut run = sandbox.command(&["config", "--path", "wiki"]);
             run.env("OFFLINE_MODE", "true");
+            if link_kind == "tracked behind a ceiling" {
+                run.env("GIT_CEILING_DIRECTORIES", sandbox.work());
+            }
             let output = sandbox.observe(run)?;
             assert!(output.status.success(), "{planted} {link_kind}: {output}");
         }
@@ -1436,17 +1446,15 @@ fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResul
     Ok(())
 }
 
-/// Checks that `config` refuses a link beside the files of a bare repository
-/// that a clone commits in `.obsidian`, whose config names a command to run:
-/// git refuses a bare repository it finds on its own, so it cannot tell
-/// whether it tracks the link. The run refuses it, runs no command and leaves
-/// the tree as it was.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
-fn config_refuses_a_link_beside_a_bare_repository_a_clone_commits() -> TestResult {
+/// Checks that `config` refuses a link a clone commits beside the files of a
+/// bare repository in `.obsidian`, whose config names a command to run: git
+/// runs only in a folder that holds a `.git`, so it answers from the clone's
+/// own repository, which tracks the link, and never reads the planted one,
+/// also where it ignores `safe.bareRepository`, as git before 2.38 does. The
+/// run refuses the link, runs no command and leaves the tree as it was.
+#[test_case(false ; "current git")]
+#[test_case(true ; "git ignoring safe.bareRepository")]
+fn config_refuses_a_link_beside_a_bare_repository_a_clone_commits(old_git: bool) -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
     sandbox.git(&work, &["init", "-q"])?;
@@ -1459,48 +1467,196 @@ fn config_refuses_a_link_beside_a_bare_repository_a_clone_commits() -> TestResul
     let vault = work.join("wiki/.obsidian");
     fs::remove_dir_all(vault.join("plugins"))?;
     unix::fs::symlink(&victim, vault.join("plugins"))?;
-    let marker = sandbox.home().join("marker");
-    let command = sandbox.home().join("command");
-    fs::write(
-        &command,
-        format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
-    )?;
-    fs::set_permissions(&command, Permissions::from_mode(0o755))?;
-    fs::write(vault.join("HEAD"), "ref: refs/heads/main\n")?;
-    fs::write(
-        vault.join("config"),
-        format!(
-            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\t\
-            fsmonitor = {}\n",
-            command.display()
-        ),
-    )?;
-    for folder in ["objects", "refs"] {
-        fs::create_dir(vault.join(folder))?;
-        fs::write(vault.join(folder).join("keep"), "")?;
-    }
+    let marker = plant_bare_repository(&sandbox, &vault)?;
     sandbox.git(&work, &["add", "-A"])?;
-    let before = tree(&work)?;
     let mut run = sandbox.command(&["config", "--path", "wiki"]);
     run.env("OFFLINE_MODE", "true");
+    if old_git {
+        run.env("PATH", old_git_path(&sandbox)?);
+    }
+    let before = tree(&work)?;
     let output = sandbox.observe(run)?;
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert_eq!(
         output.stderr,
-        "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink, and git \
-        could not tell whether it is tracked.\nhint: run `git status` in its repository to see \
-        why git cannot answer\n"
+        format!(
+            "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink git \
+            tracks.\nhint: {SHARE_HINT}\n"
+        )
     );
     assert!(!marker.exists());
     assert_eq!(tree(&work)?, before);
     Ok(())
 }
 
+/// Checks that `config` follows a link git does not track beside the files
+/// of a bare repository a clone commits in `.obsidian`, whose config names a
+/// command to run: `plugins` is a link the user made, which the clone's own
+/// repository does not track. git never reads the planted repository, also
+/// where it ignores `safe.bareRepository`, so the run follows the link and
+/// runs no command.
+#[test_case(false ; "current git")]
+#[test_case(true ; "git ignoring safe.bareRepository")]
+fn config_follows_a_link_beside_a_bare_repository(old_git: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let mut init = sandbox.command(&["init", "--path", "wiki"]);
+    init.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(init)?;
+    assert!(output.status.success(), "{output}");
+    let vault = work.join("wiki/.obsidian");
+    let marker = plant_bare_repository(&sandbox, &vault)?;
+    sandbox.git(&work, &["add", "-A"])?;
+    let shared = sandbox.home().join("shared");
+    fs::rename(vault.join("plugins"), &shared)?;
+    unix::fs::symlink(&shared, vault.join("plugins"))?;
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    if old_git {
+        run.env("PATH", old_git_path(&sandbox)?);
+    }
+    let output = sandbox.observe(run)?;
+    assert!(output.status.success(), "{output}");
+    assert!(shared.join("wiki-root-links/main.js").is_file());
+    assert!(!marker.exists());
+    Ok(())
+}
+
+/// Checks that `config` judges a link below a `.git` that holds no working
+/// tree, or no repository. The wiki is a worktree of a bare clone that sits
+/// beside it, the bare repository in `.bare` and a `.git` file naming it in
+/// the folder above, as a common layout keeps them: that repository has no
+/// working tree there and holds no link, so the user's own link is
+/// followed. A `.git` above that is an empty folder holds no repository,
+/// and git cannot tell of the link, so the run refuses it with the line git
+/// failed with.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the `.git` file of the layout it builds"
+)]
+fn config_judges_a_link_below_a_git_folder_with_no_repository() -> TestResult {
+    for bare in [true, false] {
+        let sandbox = Sandbox::new()?;
+        let upstream = sandbox.home().join("upstream");
+        fs::create_dir(&upstream)?;
+        sandbox.git(&upstream, &["init", "-q", "-b", "main"])?;
+        let mut init = sandbox.command(&["init", "--path", "../home/upstream/wiki"]);
+        init.env("OFFLINE_MODE", "true");
+        let output = sandbox.observe(init)?;
+        assert!(output.status.success(), "{output}");
+        sandbox.git(&upstream, &["add", "-A"])?;
+        sandbox.git(&upstream, &["commit", "-q", "-m", "wiki"])?;
+        let project = sandbox.work().join("project");
+        fs::create_dir(&project)?;
+        let upstream = upstream
+            .to_str()
+            .expect("the sandbox's path should be UTF-8");
+        let wiki = if bare {
+            sandbox.git(&project, &["clone", "-q", "--bare", upstream, ".bare"])?;
+            fs::write(project.join(".git"), "gitdir: ./.bare\n")?;
+            sandbox.git(&project, &["worktree", "add", "-q", "main", "main"])?;
+            "project/main/wiki"
+        } else {
+            fs::create_dir(project.join(".git"))?;
+            sandbox.git(&project, &["clone", "-q", upstream, "work/repo"])?;
+            "project/work/repo/wiki"
+        };
+        let shared = sandbox.home().join("shared");
+        let vault = sandbox.work().join(wiki).join(".obsidian");
+        fs::rename(&vault, &shared)?;
+        unix::fs::symlink(&shared, &vault)?;
+        let mut run = sandbox.command(&["config", "--path", wiki]);
+        run.env("OFFLINE_MODE", "true");
+        let output = sandbox.observe(run)?;
+        if bare {
+            assert!(output.status.success(), "{output}");
+            assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
+        } else {
+            assert_eq!(output.status.code(), Some(2), "{output}");
+            assert_eq!(
+                output.stderr,
+                "error: Cannot install the Obsidian config: .obsidian is a symlink, and git could \
+                not tell whether it is tracked (fatal: not a git repository (or any of the parent \
+                directories): .git).\n"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Checks that on macOS `config` refuses a link a clone tracks on a volume
+/// mounted inside the clone: the wiki's folder is a disk image's volume, and
+/// the clone tracks `.obsidian` there as a link. git from the wiki's folder
+/// stops at the mount point, but the link check runs git in the folder that
+/// holds the clone's `.git`, above it, so the run refuses the link.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test runs `hdiutil` from its own `PATH`"
+)]
+fn config_refuses_a_tracked_link_on_a_volume_inside_its_clone() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let mut init = sandbox.command(&["init", "--path", "wiki"]);
+    init.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(init)?;
+    assert!(output.status.success(), "{output}");
+    let victim = sandbox.home().join("victim");
+    fs::create_dir(&victim)?;
+    let wiki = work.join("wiki");
+    fs::remove_dir_all(wiki.join(".obsidian"))?;
+    unix::fs::symlink(&victim, wiki.join(".obsidian"))?;
+    sandbox.git(&work, &["add", "-A"])?;
+    sandbox.git(&work, &["commit", "-q", "-m", "wiki"])?;
+    let image = sandbox.home().join("volume.dmg");
+    let made = Command::new("hdiutil")
+        .args(["create", "-quiet", "-size", "20m", "-fs", "APFS"])
+        .arg(&image)
+        .status()?;
+    anyhow::ensure!(made.success(), "hdiutil should make a disk image");
+    fs::remove_dir_all(&wiki)?;
+    fs::create_dir(&wiki)?;
+    let attached = Command::new("hdiutil")
+        .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+        .arg(&wiki)
+        .arg(&image)
+        .status()?;
+    anyhow::ensure!(attached.success(), "hdiutil should attach the image");
+    let output = sandbox
+        .git(&work, &["checkout", "-q", "--", "wiki"])
+        .and_then(|_| {
+            let mut run = sandbox.command(&["config", "--path", "wiki"]);
+            run.env("OFFLINE_MODE", "true");
+            sandbox.observe(run)
+        });
+    let detached = Command::new("hdiutil")
+        .args(["detach", "-quiet", "-force"])
+        .arg(&wiki)
+        .status()?;
+    let output = output?;
+    anyhow::ensure!(detached.success(), "hdiutil should detach the image");
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(
+        output.stderr,
+        format!(
+            "error: Cannot install the Obsidian config: .obsidian is a symlink git tracks.\n\
+            hint: {SHARE_HINT}\n"
+        )
+    );
+    assert_eq!(fs::read_dir(&victim)?.count(), 0);
+    Ok(())
+}
+
 /// Checks that `config` refuses a link inside a repository where git cannot
 /// tell whether it tracks the link, as where git is missing from the `PATH`,
 /// fails, as in a repository it refuses for its owner, or fails to list the
-/// index: the run says so, exits 2 and leaves the tree as it was. Outside a
-/// repository, where git tracks nothing, the link is followed without git.
+/// index: the run says so, with the line git failed with, exits 2 and leaves
+/// the tree as it was. Outside a repository, where git tracks nothing, the
+/// link is followed without git.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -1511,6 +1667,7 @@ fn config_refuses_a_link_where_git_cannot_answer() -> TestResult {
         ("git missing", true),
         ("git failing", true),
         ("git failing to list the index", true),
+        ("git failing silently", true),
         ("git missing", false),
     ];
     for (git, repository) in rows {
@@ -1534,6 +1691,7 @@ fn config_refuses_a_link_where_git_cannot_answer() -> TestResult {
             "git failing" => Some(
                 "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n".to_owned(),
             ),
+            "git failing silently" => Some("#!/bin/sh\nexit 128\n".to_owned()),
             "git failing to list the index" => {
                 let search = env::var_os("PATH").unwrap_or_default();
                 let search = search
@@ -1556,12 +1714,19 @@ fn config_refuses_a_link_where_git_cannot_answer() -> TestResult {
         run.env("OFFLINE_MODE", "true").env("PATH", &bin);
         let output = sandbox.observe(run)?;
         if repository {
+            let said = match git {
+                "git missing" => "git was not found",
+                "git failing" => "fatal: detected dubious ownership",
+                "git failing silently" => "git ended with exit status: 128",
+                _ => "fatal: index file corrupt",
+            };
             assert_eq!(output.status.code(), Some(2), "{git}: {output}");
             assert_eq!(
                 output.stderr,
-                "error: Cannot install the Obsidian config: .obsidian is a symlink, and git could \
-                not tell whether it is tracked.\nhint: run `git status` in its repository to see \
-                why git cannot answer\n",
+                format!(
+                    "error: Cannot install the Obsidian config: .obsidian is a symlink, and git \
+                    could not tell whether it is tracked ({said}).\n"
+                ),
                 "{git}"
             );
             assert_eq!(tree(&work)?, before, "{git}");
@@ -1696,6 +1861,65 @@ fn tree(root: &Path) -> TestResult<Vec<(PathBuf, String)>> {
     }
     entries.sort();
     Ok(entries)
+}
+
+/// Writes into `folder` the files git reads as a bare repository, whose
+/// config names, as `core.fsmonitor`, a command that appends to a marker in
+/// the sandbox's home, and returns the marker, which exists once git runs
+/// the command.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the helper writes the files of the tree a test builds"
+)]
+fn plant_bare_repository(sandbox: &Sandbox, folder: &Path) -> TestResult<PathBuf> {
+    let marker = sandbox.home().join("marker");
+    let command = sandbox.home().join("command");
+    fs::write(
+        &command,
+        format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
+    )?;
+    fs::set_permissions(&command, Permissions::from_mode(0o755))?;
+    fs::write(folder.join("HEAD"), "ref: refs/heads/main\n")?;
+    fs::write(
+        folder.join("config"),
+        format!(
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\t\
+            fsmonitor = {}\n",
+            command.display()
+        ),
+    )?;
+    for name in ["objects", "refs"] {
+        fs::create_dir(folder.join(name))?;
+        fs::write(folder.join(name).join("keep"), "")?;
+    }
+    Ok(marker)
+}
+
+/// Returns a `PATH` whose git drops `safe.bareRepository`, as git before 2.38
+/// ignores the setting, and hands every call to the harness's own git.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the helper writes a stand-in git, which runs git from the harness's own `PATH`"
+)]
+fn old_git_path(sandbox: &Sandbox) -> TestResult<PathBuf> {
+    let bin = sandbox.home().join("old-git");
+    fs::create_dir(&bin)?;
+    let search = env::var_os("PATH").unwrap_or_default();
+    let search = search
+        .to_str()
+        .expect("the harness's `PATH` should be UTF-8");
+    let stand_in = bin.join("git");
+    fs::write(
+        &stand_in,
+        format!(
+            "#!/bin/sh\noption=\nfor arg; do\n  shift\n  if [ \"$arg\" = -c ]; then option=-c; \
+            continue; fi\n  if [ -n \"$option\" ]; then\n    option=\n    [ \"$arg\" = \
+            safe.bareRepository=explicit ] && continue\n    set -- \"$@\" -c\n  fi\n  set -- \
+            \"$@\" \"$arg\"\ndone\nPATH='{search}' exec git \"$@\"\n"
+        ),
+    )?;
+    fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
+    Ok(bin)
 }
 
 /// Returns every entry below `root` read through its links, a file with its

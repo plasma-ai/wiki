@@ -37,6 +37,7 @@ use wiki_pytext::text;
 
 use crate::asset;
 use crate::child;
+use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
@@ -210,32 +211,32 @@ impl StagedConfig<'_> {
     }
 }
 
-/// The symlinks a repository's index holds, each by the device and inode of
-/// the link ([`index_links`]).
-type IndexLinks = HashSet<(u64, u64)>;
+/// The symlinks a repository's index holds below a folder that holds a
+/// `.git`, each by the device and inode of the link, or the line git failed
+/// with ([`index_links`]).
+type IndexLinks = Result<HashSet<(u64, u64)>, String>;
 
-/// The symlinks git tracks, listed for each repository that holds a link the
-/// install's check meets ([`TrackedLinks::tracking`]) and kept for the run.
+/// The symlinks git tracks, listed for each folder holding a `.git` above a
+/// link the install's check meets ([`TrackedLinks::tracking`]) and kept for
+/// the run.
 struct TrackedLinks<'a> {
     /// The run's git.
     git: &'a Git,
     /// The run's context.
     context: Context<'a>,
-    /// The links each repository's index holds, by the repository's top
-    /// folder, or `None` where git gave no answer.
-    listed: RefCell<HashMap<PathBuf, Option<IndexLinks>>>,
+    /// The links each folder's index holds, by the folder.
+    listed: RefCell<HashMap<PathBuf, IndexLinks>>,
 }
 
 /// Whether git tracks a symlink.
 enum Tracking {
-    /// No repository holds the link's folder, or its repository's index
-    /// holds no link at its path.
+    /// No index of a folder holding a `.git` above the link holds it.
     Untracked,
-    /// The index of the repository that holds the link's folder holds it.
+    /// The index of a folder holding a `.git` above the link holds it.
     Tracked,
-    /// A repository holds the link's folder, but git is missing or fails
-    /// there.
-    Unknown,
+    /// git is missing or fails in a folder holding a `.git` above the link:
+    /// the line it failed with.
+    Unknown(String),
 }
 
 impl<'a> TrackedLinks<'a> {
@@ -250,18 +251,19 @@ impl<'a> TrackedLinks<'a> {
     }
 
     /// Returns whether git tracks the symlink `path`, whose own metadata is
-    /// `link`, as v1's `_link_tracking` does. Each repository that encloses
-    /// the link is asked, as git finds it from the link's folder and then
-    /// from above each one's top folder: the wiki's own, a submodule, or one
-    /// cloned inside the wiki, and the repository around a submodule, whose
-    /// index can hold a link in the submodule's folder under another
-    /// spelling. Every symlink an index holds is compared with the link by
-    /// device and inode ([`index_links`]), so a link committed under a name
-    /// that a volume that folds case finds at `path`, such as `.OBSIDIAN` or
-    /// `Wiki/.obsidian` for `wiki/.obsidian`, is the same link. A folder no
-    /// repository holds tracks nothing. Where one does, and git is missing or
-    /// fails, as in a repository it refuses for its owner or a bare
-    /// repository it finds on its own, git cannot tell.
+    /// `link`, as v1's `_link_tracking` does. git runs only in a folder that
+    /// holds a `.git`, each such folder from the link's folder up, the
+    /// innermost first ([`git::repository_folders`]): the wiki's own
+    /// repository, a submodule, a repository cloned inside the wiki, and the
+    /// repository around a submodule. A clone can commit no `.git`, so git
+    /// there finds that one first and never a bare repository a clone
+    /// commits, whatever git's version. Every symlink an index holds below
+    /// the folder is compared with the link by device and inode
+    /// ([`index_links`]), so a link committed under a name that a volume that
+    /// folds case finds at `path`, such as `.OBSIDIAN` or `Wiki/.obsidian`
+    /// for `wiki/.obsidian`, is the same link. Where git is missing or fails
+    /// in such a folder, as in a repository it refuses for its owner or below
+    /// a `.git` that holds no repository, git cannot tell.
     ///
     /// # Errors
     ///
@@ -272,47 +274,26 @@ impl<'a> TrackedLinks<'a> {
         let parent = path
             .parent()
             .expect("a checked path should lie in a folder");
-        // git finds a repository from the folder's real path, so the search
-        // for one starts there too.
-        let mut folder = path::realpath(parent, Path::new("/"))
+        // git finds a repository from the folder's real path, so the walk
+        // starts there too.
+        let folder = path::realpath(parent, Path::new("/"))
             .expect("a path read from the file system should hold no NUL");
-        // The top folder last asked, so the walk ends at the root of the file
-        // system, which is its own parent.
-        let mut asked: Option<PathBuf> = None;
-        while (asked.as_ref() != Some(&folder)) && git::in_repository(self.git, &folder) {
-            let args = ["--no-optional-locks", "rev-parse", "--show-toplevel"];
-            let finished = self
-                .git
-                .run(&folder, &args, None, self.context)?
-                .filter(|finished| finished.status.success());
-            let Some(finished) = finished else {
-                return Ok(Tracking::Unknown);
-            };
-            // Only the line end goes, as a top folder's name may end in white
-            // space.
-            let top = finished
-                .stdout
-                .strip_suffix(b"\n")
-                .unwrap_or(&finished.stdout);
-            let top = PathBuf::from(OsStr::from_bytes(top));
+        for holder in git::repository_folders(self.git, &folder) {
             let mut listed = self.listed.borrow_mut();
-            let links = match listed.get(&top) {
+            let links = match listed.get(&holder) {
                 Some(links) => links,
                 None => {
-                    let links = index_links(self.git, &top, self.context)?;
-                    listed.entry(top.clone()).or_insert(links)
+                    let links = index_links(self.git, &holder, self.context)?;
+                    listed.entry(holder).or_insert(links)
                 }
             };
             match links {
-                None => return Ok(Tracking::Unknown),
-                Some(links) if links.contains(&(link.dev(), link.ino())) => {
+                Err(failure) => return Ok(Tracking::Unknown(failure.clone())),
+                Ok(links) if links.contains(&(link.dev(), link.ino())) => {
                     return Ok(Tracking::Tracked);
                 }
-                Some(_) => {}
+                Ok(_) => {}
             }
-            // The next repository out encloses this one's top folder.
-            folder = top.parent().unwrap_or(&top).to_path_buf();
-            asked = Some(top);
         }
         Ok(Tracking::Untracked)
     }
@@ -407,16 +388,18 @@ pub enum ConfigError {
         path: PathBuf,
     },
     /// A folder the install writes in, or a file or folder it reads, is a
-    /// symlink in a repository where git is missing or fails, so git cannot
+    /// symlink below a `.git` where git is missing or fails, so git cannot
     /// tell whether it tracks the link.
     #[error(
         "Cannot install the Obsidian config: {} is a symlink, and git could not tell whether it \
-        is tracked.",
+        is tracked ({failure}).",
         path::py_display(.path)
     )]
     UncheckedLink {
         /// The link, below the root.
         path: PathBuf,
+        /// The line git failed with, or what stopped it.
+        failure: String,
     },
     /// git cannot be run for a reason other than a missing file (see
     /// [`Git::run`]), or a pipe to it fails.
@@ -739,29 +722,34 @@ fn updated(
     Ok(warnings)
 }
 
-/// Returns each symlink the index of the repository at `top` holds, by the
-/// device and inode of the link, as v1's `_index_links` does: an entry git
-/// lists with a symlink's mode counts where the working tree holds a link at
-/// its path. `None` where git gives no answer.
+/// Returns each symlink an index holds below `folder`, which holds a `.git`,
+/// by the device and inode of the link, as v1's `_index_links` does: git runs
+/// in `folder`, and a repository with no working tree there, such as a bare
+/// one a `.git` file names, holds no link. An entry git lists with a
+/// symlink's mode counts where the working tree holds a link at its path,
+/// which git names from `folder`. Where git is missing or fails, the answer
+/// is the line it failed with ([`git_failure`]).
 ///
 /// # Errors
 ///
 /// Returns [`ConfigError::Git`] where git cannot be started for a reason
 /// other than a missing file (see [`Git::run`]) or where a pipe fails, and
 /// [`ConfigError::Interrupted`] where `context` asks the run to stop.
-fn index_links(
-    git: &Git,
-    top: &Path,
-    context: Context<'_>,
-) -> Result<Option<IndexLinks>, ConfigError> {
-    let args = ["--no-optional-locks", "ls-files", "-z", "--stage"];
-    let listed = git
-        .run(top, &args, None, context)?
-        .filter(|finished| finished.status.success());
-    let Some(listed) = listed else {
-        return Ok(None);
+fn index_links(git: &Git, folder: &Path, context: Context<'_>) -> Result<IndexLinks, ConfigError> {
+    let args = ["--no-optional-locks", "rev-parse", "--is-inside-work-tree"];
+    let inside = git.run(folder, &args, None, context)?;
+    let Some(inside) = inside.as_ref().filter(|finished| finished.status.success()) else {
+        return Ok(Err(git_failure(inside.as_ref())));
     };
-    let mut links = IndexLinks::new();
+    if inside.stdout.strip_suffix(b"\n") == Some(b"false") {
+        return Ok(Ok(HashSet::new()));
+    }
+    let args = ["--no-optional-locks", "ls-files", "-z", "--stage"];
+    let listed = git.run(folder, &args, None, context)?;
+    let Some(listed) = listed.as_ref().filter(|finished| finished.status.success()) else {
+        return Ok(Err(git_failure(listed.as_ref())));
+    };
+    let mut links = HashSet::new();
     // Each entry is `<mode> <object> <stage>\t<path>`, and a symlink's mode
     // is 120000.
     for entry in listed.stdout.split(|&byte| byte == 0) {
@@ -771,7 +759,7 @@ fn index_links(
         if !entry.starts_with(b"120000 ") {
             continue;
         }
-        let Ok(metadata) = fs::symlink_metadata(top.join(OsStr::from_bytes(&entry[tab + 1..])))
+        let Ok(metadata) = fs::symlink_metadata(folder.join(OsStr::from_bytes(&entry[tab + 1..])))
         else {
             continue;
         };
@@ -779,7 +767,24 @@ fn index_links(
             links.insert((metadata.dev(), metadata.ino()));
         }
     }
-    Ok(Some(links))
+    Ok(Ok(links))
+}
+
+/// Returns the line git failed with, or what stopped it, for a refusal to
+/// show, as v1's `_git_failure` does: `finished` is `None` where git is
+/// missing.
+fn git_failure(finished: Option<&Finished>) -> String {
+    let Some(finished) = finished else {
+        return "git was not found".to_owned();
+    };
+    let stderr = String::from_utf8_lossy(&finished.stderr);
+    text::splitlines(&stderr)
+        .map(text::strip)
+        .find(|line| !line.is_empty())
+        .map_or_else(
+            || format!("git ended with {}", finished.status),
+            ToOwned::to_owned,
+        )
 }
 
 /// Returns the text of each top-level file of the vault of the wiki at
@@ -1191,8 +1196,9 @@ fn refuse_link(root: &Path, path: &Path, links: &TrackedLinks<'_>) -> Result<(),
         Tracking::Tracked => Err(ConfigError::TrackedLink {
             path: below(root, path),
         }),
-        Tracking::Unknown => Err(ConfigError::UncheckedLink {
+        Tracking::Unknown(failure) => Err(ConfigError::UncheckedLink {
             path: below(root, path),
+            failure,
         }),
     }
 }

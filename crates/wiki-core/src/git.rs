@@ -752,6 +752,30 @@ pub fn in_repository(git: &Git, root: &Path) -> bool {
     false
 }
 
+/// Returns each folder from `path` up that holds a `.git`, file or folder,
+/// the innermost first, as v1's `_git_folders` does. The walk stops at the
+/// nearest folder of `GIT_CEILING_DIRECTORIES` above `path`, as git's own
+/// search does, but not where the file system changes: git run in a folder
+/// that holds a `.git` finds that one first, so it never crosses a mount
+/// point to find it. `path` is resolved.
+pub(crate) fn repository_folders(git: &Git, path: &Path) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    // git checks the folder itself whatever the ceiling.
+    if path.join(".git").exists() {
+        folders.push(path.to_path_buf());
+    }
+    let ceilings = ceilings(git.ceiling_directories().unwrap_or_default());
+    for ancestor in path.ancestors().skip(1) {
+        if ceilings.iter().any(|ceiling| ceiling.as_path() == ancestor) {
+            break;
+        }
+        if ancestor.join(".git").exists() {
+            folders.push(ancestor.to_path_buf());
+        }
+    }
+    folders
+}
+
 /// Returns the device of the file system `path` is on, or `None` where
 /// nothing stands at `path`.
 fn device(path: &Path) -> Option<u64> {

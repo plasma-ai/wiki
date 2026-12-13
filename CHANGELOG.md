@@ -51,31 +51,37 @@ releases.
   does not track, before their first write: `.wiki`, `.wiki/obsidian`,
   `.obsidian`, `.obsidian/plugins`, a plugin's folder, a file or folder of a
   staged plugin, and a top-level `.json` file of `.wiki/obsidian/` or
-  `.obsidian/` that the install reads. git tracks a link that the index of any
+  `.obsidian/` that the install reads. git tracks a link that the index of a
   repository enclosing the link's folder holds, one a clone checked out or one
   the user added: the wiki's own repository, a submodule, a repository cloned
-  inside the wiki, and the repository around a submodule. The link counts under
-  any name the volume finds at the path, such as `.OBSIDIAN` or `Wiki/.obsidian`
-  for `wiki/.obsidian` where it folds case. A tracked link that stays inside the
-  wiki is refused too, as it can lead to a file git does not track, such as one
-  in `.git`. A link in a repository where git cannot tell whether it tracks the
-  link, as where git is missing from the `PATH` or refuses the repository for
-  its owner, is refused the same way, with
-  `Cannot install the Obsidian config: <path> is a symlink, and git could not tell whether it is tracked.`
-  and a `hint:` line that says to run `git status` there to see why. Every git
-  call the binary makes passes `safe.bareRepository=explicit`, so git refuses a
-  bare repository it finds on its own, such as the files of one a clone commits
-  beside a link, whose config can name commands git would run; git before 2.38
-  ignores that setting. The search for a repository stops where the file system
-  changes, as git's does. A link git does not track is the user's own, such as
-  an `.obsidian` folder shared between vaults, and they follow it, as they
-  follow every link in a wiki outside a repository. Before, they followed each
-  link: a clone's committed `.obsidian` link to a folder outside the wiki had
-  `wiki config` merge the staged JSON into the files there, such as a tool's
-  settings, and a committed link to a private file had its text copied into the
-  vault, where the next commit takes it. A file the install copies that stands
-  in the vault as a symlink is still replaced with a regular file. 1.x does the
-  same.
+  inside the wiki, and the repository around a submodule. They run git only in
+  each folder that holds a `.git`, from the link's folder up, the innermost
+  first, so git finds that `.git` first and never a bare repository whose files
+  a clone commits elsewhere, whatever git's version; a folder whose `.git` names
+  a repository with no working tree there, such as a bare clone's, holds no
+  link. The link counts under any name the volume finds at the path, such as
+  `.OBSIDIAN` or `Wiki/.obsidian` for `wiki/.obsidian` where it folds case. A
+  tracked link that stays inside the wiki is refused too, as it can lead to a
+  file git does not track, such as one in `.git`. A link below a `.git` where
+  git cannot tell whether it tracks the link, as where git is missing from the
+  `PATH`, refuses the repository for its owner, or finds no repository in a
+  stray `.git` above the wiki, is refused the same way, with
+  `Cannot install the Obsidian config: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, such as an `.obsidian` folder
+  shared between vaults, and they follow it, as they follow every link in a wiki
+  outside a repository. Before, they followed each link: a clone's committed
+  `.obsidian` link to a folder outside the wiki had `wiki config` merge the
+  staged JSON into the files there, such as a tool's settings, and a committed
+  link to a private file had its text copied into the vault, where the next
+  commit takes it. A file the install copies that stands in the vault as a
+  symlink is still replaced with a regular file. 1.x does the same.
+- Every command that runs git passes it `safe.bareRepository=explicit`, so where
+  a clone commits the files git reads as a bare repository at the wiki root,
+  whose config names a command, such as `core.fsmonitor`, git 2.38 or later
+  refuses that repository and runs no command, and `wiki update`, `wiki lint`
+  and the other commands go on as where git gives no answer. Before, git read
+  that repository and ran the command. git before 2.38 ignores the setting and
+  still runs it. 1.x does the same.
 - `wiki init` and `wiki config` take a `NaN` in a staged JSON array as equal to
   a `NaN` in the vault's array, as 1.x does, so the merge adds no second `NaN`.
   Before, a staged `[NaN]` merged into `[NaN, 1]` wrote `[NaN, 1, NaN]`.
