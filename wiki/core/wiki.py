@@ -8499,7 +8499,10 @@ def _link_tracking(
     # git finds a repository from the folder's real path, so the search for
     # one starts there too
     folder = pathlib.Path(os.path.realpath(path.parent))
-    while _encloses_repository(folder):
+    # the top folder last asked, so the walk ends at the root of the file
+    # system, which is its own parent
+    top = None
+    while (folder != top) and _encloses_repository(folder):
         cmd = ['--no-optional-locks', 'rev-parse', '--show-toplevel']
         result = wiki.util.git._git(cmd, cwd=folder, raw=True)
         if (result is None) or (result.returncode != 0):
@@ -8515,8 +8518,6 @@ def _link_tracking(
         if (found.st_dev, found.st_ino) in links:
             return True
         # the next repository out encloses this one's top folder
-        if top.parent == top:
-            break
         folder = top.parent
     return False
 
