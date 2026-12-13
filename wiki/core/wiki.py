@@ -8570,7 +8570,7 @@ def _git_failure(result: Optional[subprocess.CompletedProcess[bytes]]) -> str:
         return 'git was not found'
     lines = result.stderr.decode('utf-8', 'replace').splitlines()
     first = next((line.strip() for line in lines if line.strip()), None)
-    return first or f'git exited with {result.returncode}'
+    return first or f'git ended with exit status: {result.returncode}'
 
 
 def _encloses_repository(path: pathlib.Path) -> bool:

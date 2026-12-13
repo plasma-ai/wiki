@@ -5476,6 +5476,9 @@ def test_config_refuses_before_its_first_write(
         ),
         pytest.param('.obsidian', 'outside git', id='vault-outside-git'),
         pytest.param(
+            '.obsidian', 'tracked behind a ceiling', id='vault-behind-a-ceiling'
+        ),
+        pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
             'outside git',
             id='staged-plugin-file-outside-git',
@@ -5492,7 +5495,8 @@ def test_config_follows_a_symlink_git_does_not_track(
     Such a link is the user's own, such as an ``.obsidian`` folder shared
     between vaults: in a repository that tracks nothing, in place of a
     file or folder git's index holds, and outside a repository, where git
-    tracks none. The run exits 0 and the wiki, read through the link,
+    tracks none. A repository the user's ``GIT_CEILING_DIRECTORIES`` hides
+    tracks nothing either, as git finds none there. The run exits 0 and the wiki, read through the link,
     ends as it does with no link there: what the install writes in a
     linked folder lands where the link leads, and a linked file it reads
     is read through. A vault file it writes whole replaces its link, as a
@@ -5517,9 +5521,14 @@ def test_config_follows_a_symlink_git_does_not_track(
     shared.parent.mkdir()
     link.rename(shared)
     link.symlink_to(shared)
+    if kind == 'tracked behind a ceiling':
+        assert _git(linked, 'add', '--', f'wiki/{planted}').returncode == 0
 
     for tree in (plain, linked):
-        result = _wiki(tree, 'config', '--path', str(tree / 'wiki'))
+        env = None
+        if kind == 'tracked behind a ceiling':
+            env = {'GIT_CEILING_DIRECTORIES': str(tree)}
+        result = _wiki(tree, 'config', '--path', str(tree / 'wiki'), env=env)
         assert result.returncode == 0, result.stdout + result.stderr
     assert _resolved(linked / 'wiki') == _resolved(plain / 'wiki')
     if planted == '.obsidian/community-plugins.json':
@@ -5912,6 +5921,7 @@ def test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone(
         pytest.param('missing', True, id='git-missing'),
         pytest.param('failing', True, id='git-failing'),
         pytest.param('failing to list the index', True, id='git-failing-to-list'),
+        pytest.param('failing silently', True, id='git-failing-silently'),
         pytest.param('missing', False, id='outside-a-repository'),
     ],
 )
@@ -5941,6 +5951,7 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
     bin_dir.mkdir()
     scripts = {
         'failing': "echo 'fatal: detected dubious ownership' >&2\nexit 128\n",
+        'failing silently': 'exit 128\n',
         'failing to list the index': (
             "case \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' >&2;"
             f' exit 128;; esac\nexec {GIT} "$@"\n'
@@ -5959,6 +5970,7 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
             'missing': 'git was not found',
             'failing': 'fatal: detected dubious ownership',
             'failing to list the index': 'fatal: index file corrupt',
+            'failing silently': 'git ended with exit status: 128',
         }
         error = (
             f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
