@@ -64,6 +64,7 @@ from wiki.core.wiki import (
     Wiki,
     WriteSkipEvent,
 )
+from wiki.util.git import _GIT_OPTIONS
 
 __all__ = [
     'version',
@@ -1295,7 +1296,16 @@ def merge(app: typer.Typer) -> typer.Typer:
             )
             size = f'--marker-size={marker_size}'
             labels = ['-L', 'ours', '-L', 'base', '-L', 'theirs']
-            cmd = ['git', 'merge-file', size, *labels, ours, base, theirs]
+            cmd = [
+                'git',
+                *_GIT_OPTIONS,
+                'merge-file',
+                size,
+                *labels,
+                ours,
+                base,
+                theirs,
+            ]
             wiki = None
         # any other file class: a three-way text merge, labeled the same way
         # -- an _index.md outside every declared wiki (a site generator's
@@ -1304,7 +1314,16 @@ def merge(app: typer.Typer) -> typer.Typer:
         else:
             size = f'--marker-size={marker_size}'
             labels = ['-L', 'ours', '-L', 'base', '-L', 'theirs']
-            cmd = ['git', 'merge-file', size, *labels, ours, base, theirs]
+            cmd = [
+                'git',
+                *_GIT_OPTIONS,
+                'merge-file',
+                size,
+                *labels,
+                ours,
+                base,
+                theirs,
+            ]
             wiki = None
         # pass the exit code through (nonzero tells git the merge left
         # conflicts); the best-effort rewrite below never changes it

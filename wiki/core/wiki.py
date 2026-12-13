@@ -8449,7 +8449,9 @@ def _refuse_link(
     repository's links for the run; it is ``None`` for the install, which
     follows every link, as its check has refused the ones git tracks.
     """
-    if listed is None:
+    # the stock template the package ships is trusted, and an installer may
+    # link its files in from a cache below a repository
+    if (listed is None) or not path.is_relative_to(root):
         return
     try:
         found = os.lstat(path)
@@ -8479,34 +8481,44 @@ def _link_tracking(
 ) -> Optional[bool]:
     """Return whether git tracks ``path``, the symlink ``found`` describes.
 
-    The repository is the one git finds from the link's folder: the wiki's
-    own, a submodule, or one cloned inside the wiki. Every symlink its
-    index holds is compared with the link by device and inode
+    Each repository that encloses the link is asked, as git finds it from
+    the link's folder and then from above each one's top folder: the
+    wiki's own, a submodule, or one cloned inside the wiki, and the
+    repository around a submodule, whose index can hold a link in the
+    submodule's folder under another spelling. Every symlink an index
+    holds is compared with the link by device and inode
     (:func:`_index_links`), so a link committed under a name that a volume
     that folds case finds at ``path``, such as ``.OBSIDIAN`` or
     ``Wiki/.obsidian`` for ``wiki/.obsidian``, is the same link.
     ``listed`` keeps each repository's links for the run. A folder no
     repository holds tracks nothing. Where one does, and git is missing
-    or fails, as in a repository it refuses for its owner, git cannot
-    tell, and the answer is ``None``.
+    or fails, as in a repository it refuses for its owner or a bare
+    repository it finds on its own, git cannot tell, and the answer is
+    ``None``.
     """
-    # git finds the repository from the folder's real path, so the search
-    # for one starts there too
+    # git finds a repository from the folder's real path, so the search for
+    # one starts there too
     folder = pathlib.Path(os.path.realpath(path.parent))
-    if not _encloses_repository(folder):
-        return False
-    cmd = ['--no-optional-locks', 'rev-parse', '--show-toplevel']
-    result = wiki.util.git._git(cmd, cwd=folder, raw=True)
-    if (result is None) or (result.returncode != 0):
-        return None
-    # only the line end goes, as a top folder's name may end in white space
-    top = pathlib.Path(os.fsdecode(result.stdout.removesuffix(b'\n')))
-    if top not in listed:
-        listed[top] = _index_links(top)
-    links = listed[top]
-    if links is None:
-        return None
-    return (found.st_dev, found.st_ino) in links
+    while _encloses_repository(folder):
+        cmd = ['--no-optional-locks', 'rev-parse', '--show-toplevel']
+        result = wiki.util.git._git(cmd, cwd=folder, raw=True)
+        if (result is None) or (result.returncode != 0):
+            return None
+        # only the line end goes, as a top folder's name may end in white
+        # space
+        top = pathlib.Path(os.fsdecode(result.stdout.removesuffix(b'\n')))
+        if top not in listed:
+            listed[top] = _index_links(top)
+        links = listed[top]
+        if links is None:
+            return None
+        if (found.st_dev, found.st_ino) in links:
+            return True
+        # the next repository out encloses this one's top folder
+        if top.parent == top:
+            break
+        folder = top.parent
+    return False
 
 
 def _index_links(top: pathlib.Path) -> Optional[frozenset[tuple[int, int]]]:
@@ -8539,13 +8551,18 @@ def _encloses_repository(path: pathlib.Path) -> bool:
     """Return ``True`` if a git repository encloses ``path``, from the file system alone.
 
     The search stops where git's own discovery stops, below the nearest
-    ``GIT_CEILING_DIRECTORIES`` entry above ``path``, so a repository a
-    caller's ceiling hides from the wiki's git calls reads as none here
-    too.
+    ``GIT_CEILING_DIRECTORIES`` entry above ``path`` and where the file
+    system changes, so a repository a caller's ceiling or a mount point
+    hides from the wiki's git calls reads as none here too. Those calls
+    never see ``GIT_DISCOVERY_ACROSS_FILESYSTEM`` (:func:`wiki.util.git._git`),
+    so the search does not take it either.
     """
     # git checks the folder itself whatever the ceiling
     if (path / '.git').exists():
         return True
+    # the file system of the folder, or of the nearest one above it that
+    # stands, as the folder may not be made yet
+    device = next(filter(None, map(_device, (path, *path.parents))), None)
     # the ceilings git honors: absolute entries, each resolved unless an
     # empty entry precedes it
     ceilings = set()
@@ -8560,13 +8577,22 @@ def _encloses_repository(path: pathlib.Path) -> bool:
         if resolve:
             ceiling = ceiling.resolve()
         ceilings.add(ceiling)
-    # walk up to the nearest ceiling, which git never checks
+    # walk up to the nearest ceiling or the edge of the file system, which
+    # git never passes
     for ancestor in path.parents:
-        if ancestor in ceilings:
+        if (ancestor in ceilings) or (_device(ancestor) not in (device, None)):
             return False
         if (ancestor / '.git').exists():
             return True
     return False
+
+
+def _device(path: pathlib.Path) -> Optional[int]:
+    """Return the device of the file system ``path`` is on, or ``None`` where it stands nowhere."""
+    try:
+        return os.stat(path).st_dev
+    except OSError:
+        return None
 
 
 def _refuse_wrong_kinds(

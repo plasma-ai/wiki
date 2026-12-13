@@ -18,6 +18,7 @@ from typing import Any, Optional, Union
 
 import pytest
 
+from tests._helpers import _git, _needs_git
 from wiki.constants import OFFLINE_MODE
 from wiki.core import _obsidian
 from wiki.core.wiki import Wiki
@@ -497,18 +498,27 @@ def test_update_config_seeds_missing_config_dir(tmp_path: pathlib.Path) -> None:
     assert plugin_id in json.loads(cp_file.read_text(encoding='utf-8'))
 
 
+@_needs_git
+@pytest.mark.parametrize('git', ['on the PATH', 'missing'])
 def test_setup_follows_the_links_of_a_template_an_installer_linked_in(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    git: str,
 ) -> None:
     """A stock template whose files are links into an installer's cache seeds the wiki.
 
     An installer may link a package's files in from its cache, as uv's
-    symlink link mode does. git tracks none of those links, so the check
-    and the install follow them, and the staged config takes regular
-    copies.
+    symlink link mode does, here into a project that is a repository. The
+    package's own files are trusted, so the check and the install follow
+    those links without asking git, which may be missing from the
+    ``PATH``, and the staged config takes regular copies.
     """
-    linked = tmp_path / 'package' / 'obsidian'
+    project = tmp_path / 'project'
+    project.mkdir()
+    assert _git(project, 'init', '-q').returncode == 0
+    if git == 'missing':
+        monkeypatch.setenv('PATH', str(tmp_path / 'no-git'))
+    linked = project / 'site' / 'obsidian'
     for path in sorted(_obsidian._TEMPLATE_DIR.rglob('*')):
         if path.is_file():
             link = linked / path.relative_to(_obsidian._TEMPLATE_DIR)

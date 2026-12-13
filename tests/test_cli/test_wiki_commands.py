@@ -173,6 +173,8 @@ __all__ = [
     'test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks',
     'test_config_refuses_a_tracked_symlink_under_another_spelling',
     'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
+    'test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks',
+    'test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits',
     'test_config_refuses_a_symlink_where_git_cannot_answer',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
@@ -5690,6 +5692,93 @@ def test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks(
     assert result.returncode == 2, result.stdout + result.stderr
     error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
     assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link in a submodule's folder that the repository around it tracks.
+
+    The submodule at ``.obsidian`` holds no link, but the repository around
+    it commits ``.OBSIDIAN/plugins`` as one, which a volume that folds case
+    checks out in the submodule's folder. Each repository that encloses the
+    link is asked, so the run refuses it and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _require_folding(root, 'CaseProbe', 'caseprobe')
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    # the vault as a repository of its own, with no link, made a submodule
+    upstream = tmp_path / 'vault'
+    (root / '.obsidian').rename(upstream)
+    shutil.rmtree(upstream / 'plugins')
+    _git_repo(upstream)
+    assert _git(upstream, 'add', '-A').returncode == 0
+    assert _git(upstream, 'commit', '-q', '-m', 'vault').returncode == 0
+    cmd = ['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add']
+    assert _git(tmp_path, *cmd, str(upstream), 'wiki/.obsidian').returncode == 0
+    # the repository around it takes the link under the other spelling, as
+    # a clone checks it out
+    (root / '.obsidian' / 'plugins').symlink_to(victim)
+    target = tmp_path / 'target'
+    target.write_text(str(victim), encoding='utf-8')
+    blob = _git(tmp_path, 'hash-object', '-w', str(target)).stdout.strip()
+    target.unlink()
+    entry = f'120000,{blob},wiki/.OBSIDIAN/plugins'
+    assert _git(tmp_path, 'update-index', '--add', '--cacheinfo', entry).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link beside the files of a bare repository a clone commits.
+
+    The clone commits, in ``.obsidian``, the files git reads as a bare
+    repository, whose config names a command to run, beside ``plugins``
+    as a link to a folder outside the wiki. git refuses a bare repository
+    it finds on its own, so it cannot tell whether it tracks the link: the
+    run refuses it, runs no command and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    vault = root / '.obsidian'
+    shutil.rmtree(vault / 'plugins')
+    (vault / 'plugins').symlink_to(victim)
+    marker = tmp_path / 'marker'
+    command = tmp_path / 'command'
+    command.write_text(f'#!/bin/sh\necho ran >> {marker}\n', encoding='utf-8')
+    command.chmod(0o755)
+    _write(vault / 'HEAD', 'ref: refs/heads/main\n')
+    _write(
+        vault / 'config',
+        '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n'
+        f'\tfsmonitor = {command}\n',
+    )
+    _write(vault / 'objects' / 'keep', '')
+    _write(vault / 'refs' / 'keep', '')
+    assert _git(tmp_path, 'add', '-A').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_UNCHECKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not marker.exists()
     assert _kinds(tmp_path) == before
 
 
