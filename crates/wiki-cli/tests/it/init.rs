@@ -1201,6 +1201,55 @@ fn config_installs_where_a_tracked_link_no_longer_stands() -> TestResult {
     Ok(())
 }
 
+/// Checks that `config` follows each link git does not track in a
+/// repository whose index holds other links: one the working tree lost, one
+/// it replaced with a file, and one that stands outside the wiki. The two
+/// links, the staged plugins folder and the vault's, are judged on one
+/// listing of the index, an entry the tree holds no link for is passed over,
+/// and the install writes through the vault's link.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes the files of the tree it builds"
+)]
+fn config_follows_links_git_does_not_track_beside_links_it_tracks() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let mut init = sandbox.command(&["init", "--path", "wiki"]);
+    init.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(init)?;
+    assert!(output.status.success(), "{output}");
+    for name in ["gone", "replaced", "kept"] {
+        unix::fs::symlink("wiki", work.join(name))?;
+    }
+    sandbox.git(&work, &["add", "--", "gone", "replaced", "kept"])?;
+    fs::remove_file(work.join("gone"))?;
+    fs::remove_file(work.join("replaced"))?;
+    fs::write(work.join("replaced"), "a file\n")?;
+    let shared = sandbox.home().join("shared");
+    fs::create_dir(&shared)?;
+    for (planted, name) in [
+        ("wiki/.wiki/obsidian/plugins", "staged"),
+        ("wiki/.obsidian/plugins", "vault"),
+    ] {
+        fs::rename(work.join(planted), shared.join(name))?;
+        unix::fs::symlink(shared.join(name), work.join(planted))?;
+    }
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert!(output.status.success(), "{output}");
+    for planted in ["wiki/.wiki/obsidian/plugins", "wiki/.obsidian/plugins"] {
+        assert!(
+            fs::symlink_metadata(work.join(planted))?.is_symlink(),
+            "{planted}"
+        );
+    }
+    assert!(shared.join("vault/wiki-root-links/main.js").is_file());
+    Ok(())
+}
+
 /// Checks that on a volume that folds case, `config` refuses a link git
 /// tracks under another spelling that the volume finds at `.obsidian`: a
 /// name in another case, `.OBSIDIAN`; one whose long s folds to an `s`,
@@ -1320,16 +1369,20 @@ fn config_refuses_a_link_a_repository_inside_the_wiki_tracks() -> TestResult {
 }
 
 /// Checks that `config` refuses a link inside a repository where git cannot
-/// tell whether it tracks the link, as where git is missing from the `PATH`
-/// or fails, as in a repository it refuses for its owner: the run says so,
-/// exits 2 and leaves the tree as it was. Outside a repository, where git
-/// tracks nothing, the link is followed without git.
+/// tell whether it tracks the link, as where git is missing from the `PATH`,
+/// fails, as in a repository it refuses for its owner, or fails to list the
+/// index: the run says so, exits 2 and leaves the tree as it was. Outside a
+/// repository, where git tracks nothing, the link is followed without git.
 #[test]
-#[expect(clippy::disallowed_methods, reason = "the test writes a stand-in git")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes a stand-in git, which runs git from the harness's own `PATH`"
+)]
 fn config_refuses_a_link_where_git_cannot_answer() -> TestResult {
     let rows = [
         ("git missing", true),
         ("git failing", true),
+        ("git failing to list the index", true),
         ("git missing", false),
     ];
     for (git, repository) in rows {
@@ -1346,15 +1399,28 @@ fn config_refuses_a_link_where_git_cannot_answer() -> TestResult {
         fs::rename(work.join("wiki/.obsidian"), &shared)?;
         unix::fs::symlink(&shared, work.join("wiki/.obsidian"))?;
         // A `PATH` with no git, or with a git that fails as git fails in a
-        // repository it refuses.
+        // repository it refuses, or that fails only to list the index.
         let bin = sandbox.home().join("bin");
         fs::create_dir(&bin)?;
-        if git == "git failing" {
+        let script = match git {
+            "git failing" => Some(
+                "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n".to_owned(),
+            ),
+            "git failing to list the index" => {
+                let search = env::var_os("PATH").unwrap_or_default();
+                let search = search
+                    .to_str()
+                    .expect("the harness's `PATH` should be UTF-8");
+                Some(format!(
+                    "#!/bin/sh\ncase \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' \
+                    >&2; exit 128;; esac\nPATH='{search}' exec git \"$@\"\n"
+                ))
+            }
+            _ => None,
+        };
+        if let Some(script) = script {
             let stand_in = bin.join("git");
-            fs::write(
-                &stand_in,
-                "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
-            )?;
+            fs::write(&stand_in, script)?;
             fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
         }
         let before = tree(&work)?;

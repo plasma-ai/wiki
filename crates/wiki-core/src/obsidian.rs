@@ -17,7 +17,6 @@ use std::fs::OpenOptions;
 use std::io;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
@@ -287,11 +286,11 @@ impl<'a> TrackedLinks<'a> {
         };
         // Only the line end goes, as a top folder's name may end in white
         // space.
-        let mut top = finished.stdout;
-        if top.last() == Some(&b'\n') {
-            top.pop();
-        }
-        let top = PathBuf::from(OsString::from_vec(top));
+        let top = finished
+            .stdout
+            .strip_suffix(b"\n")
+            .unwrap_or(&finished.stdout);
+        let top = PathBuf::from(OsStr::from_bytes(top));
         let mut listed = self.listed.borrow_mut();
         let links = match listed.get(&top) {
             Some(links) => links,
