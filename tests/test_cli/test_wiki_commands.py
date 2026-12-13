@@ -175,6 +175,7 @@ __all__ = [
     'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
     'test_config_judges_a_symlink_below_a_git_folder_with_no_repository',
     'test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks',
+    'test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another_case',
     'test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits',
     'test_config_follows_a_symlink_beside_a_bare_repository',
     'test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone',
@@ -5661,15 +5662,14 @@ def test_config_judges_a_symlink_below_a_git_folder_with_no_repository(
     tmp_path: pathlib.Path,
     above: str,
 ) -> None:
-    """``config`` judges a link below a ``.git`` that holds no working tree, or no repository.
+    """``config`` judges a link below a ``.git`` that names a bare repository, or none.
 
     The wiki is a worktree of a bare clone that sits beside it, the bare
     repository in ``.bare`` and a ``.git`` file naming it in the folder
-    above, as a common layout keeps them: that repository has no working
-    tree there and holds no link, so the user's own link is followed. A
-    ``.git`` above that is an empty folder holds no repository, and git
-    cannot tell of the link, so the run refuses it with the line git
-    failed with.
+    above, as a common layout keeps them: that repository holds no index
+    and so no link, so the user's own link is followed. A ``.git`` above
+    that is an empty folder holds no repository, and git cannot tell of
+    the link, so the run refuses it with the line git failed with.
     """
     project = tmp_path / 'project'
     upstream = tmp_path / 'upstream'
@@ -5799,6 +5799,65 @@ def test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks(
     error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
     assert result.stderr.splitlines() == [f'Error: {error}']
     assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another_case(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link a submodule tracks whose module folder a sibling takes.
+
+    On a volume that folds case, two submodules whose names differ only in
+    case, ``vault`` at ``.obsidian`` and ``VAULT`` at ``zz-other``, share
+    one module folder, whose settings name ``zz-other`` as its working
+    tree. git reads that folder's index with ``.obsidian`` as the working
+    tree, so the run refuses the link and leaves the tree as it was.
+    """
+    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
+    # the vault's repository, which commits plugins as a link out of the wiki
+    vault = tmp_path / 'vault'
+    vault.mkdir()
+    _git_repo(vault)
+    _write(vault / 'app.json', '{}\n')
+    (vault / 'plugins').symlink_to('../../../victim')
+    assert _git(vault, 'add', '-A').returncode == 0
+    assert _git(vault, 'commit', '-q', '-m', 'vault').returncode == 0
+    head = _git(vault, 'rev-parse', 'HEAD').stdout.strip()
+    # the wiki's repository, with two submodules of the vault whose names
+    # differ only in case
+    upstream = tmp_path / 'upstream'
+    upstream.mkdir()
+    _git_repo(upstream)
+    assert _wiki(upstream, 'init', '--path', str(upstream / 'wiki')).returncode == 0
+    shutil.rmtree(upstream / 'wiki' / '.obsidian')
+    _write(
+        upstream / '.gitmodules',
+        f'[submodule "vault"]\n\tpath = wiki/.obsidian\n\turl = {vault}\n'
+        f'[submodule "VAULT"]\n\tpath = zz-other\n\turl = {vault}\n',
+    )
+    assert _git(upstream, 'add', '-A').returncode == 0
+    for path in ('wiki/.obsidian', 'zz-other'):
+        entry = f'160000,{head},{path}'
+        assert (
+            _git(upstream, 'update-index', '--add', '--cacheinfo', entry).returncode
+            == 0
+        )
+    assert _git(upstream, 'commit', '-q', '-m', 'wiki').returncode == 0
+    work = tmp_path / 'work'
+    work.mkdir()
+    victim = work / 'victim'
+    victim.mkdir()
+    cmd = ['-c', 'protocol.file.allow=always', 'clone', '-q', '--recurse-submodules']
+    assert _git(work, *cmd, str(upstream), 'clone').returncode == 0
+    root = work / 'clone' / 'wiki'
+    before = _kinds(work)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not any(victim.iterdir())
+    assert _kinds(work) == before
 
 
 @_needs_git

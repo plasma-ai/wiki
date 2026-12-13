@@ -8531,20 +8531,19 @@ def _git_folders(path: pathlib.Path) -> Iterator[pathlib.Path]:
 def _index_links(folder: pathlib.Path) -> Union[frozenset[tuple[int, int]], str]:
     """Return each symlink an index holds below ``folder``, by device and inode, or why git cannot tell.
 
-    git runs in ``folder``, which holds a ``.git``. A repository with no
-    working tree there, such as a bare one a ``.git`` file names, holds no
-    link. An entry git lists with a symlink's mode counts where the
-    working tree holds a link at its path, which git names from
-    ``folder``. Where git is missing or fails, the answer is the line it
-    failed with (:func:`_git_failure`).
+    git runs in ``folder``, which holds a ``.git``, with ``folder`` as its
+    working tree whatever the repository's own settings name: another
+    submodule's settings can point the module folder of a submodule at
+    another path, and its index still holds the submodule's links. git
+    still finds the repository from ``folder``, so its check of the
+    repository's owner holds. A bare repository a ``.git`` file names
+    lists only what an index of its own holds, mostly nothing. An entry
+    git lists with a symlink's mode counts where the working tree holds a
+    link at its path, which git names from ``folder``. Where git is
+    missing or fails, the answer is the line it failed with
+    (:func:`_git_failure`).
     """
-    cmd = ['--no-optional-locks', 'rev-parse', '--is-inside-work-tree']
-    result = wiki.util.git._git(cmd, cwd=folder, raw=True)
-    if (result is None) or (result.returncode != 0):
-        return _git_failure(result)
-    if result.stdout.strip() == b'false':
-        return frozenset()
-    cmd = ['--no-optional-locks', 'ls-files', '-z', '--stage']
+    cmd = ['--no-optional-locks', f'--work-tree={folder}', 'ls-files', '-z', '--stage']
     result = wiki.util.git._git(cmd, cwd=folder, raw=True)
     if (result is None) or (result.returncode != 0):
         return _git_failure(result)

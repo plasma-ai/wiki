@@ -121,9 +121,12 @@ The install is safe on a vault you already use:
   in each folder that holds a ``.git``, from the link's folder up to a
   ceiling of ``GIT_CEILING_DIRECTORIES``, the innermost first, so git finds
   that ``.git`` first and never a bare repository whose files a clone
-  commits elsewhere, whatever git's version. A folder whose ``.git`` names a
-  repository with no working tree there, such as a bare clone's, holds no
-  link. The link counts under any name the volume finds at the path, such as
+  commits elsewhere, whatever git's version. git reads each folder's index
+  with that folder as its working tree, whatever the repository's own
+  settings name, so a submodule whose module folder another submodule's
+  settings point elsewhere is still read; a bare clone's ``.git`` file names
+  a repository that holds no index of its own, and so lists no link. The
+  link counts under any name the volume finds at the path, such as
   ``.OBSIDIAN`` or ``Wiki/.obsidian`` for ``wiki/.obsidian`` where it folds
   case. A symbolic link below a ``.git`` where git cannot tell whether it
   tracks the link, as where git is missing from the ``PATH``, refuses the
