@@ -114,12 +114,19 @@ The install is safe on a vault you already use:
   ``.wiki/obsidian/`` or ``.obsidian/``. A clone's committed link could
   otherwise lead the install out of the wiki, to merge the staged settings
   into another tool's config or copy a private file into the vault, or to a
-  file git does not track, such as one in ``.git``. git tracks a link its
-  index holds, committed or added, also under a name in another case that a
-  volume that folds case finds at the path. A link git does not track is
-  followed, so an ``.obsidian`` folder shared between vaults through a link
-  that is not committed, such as one ``.gitignore`` lists, takes the install
-  where it leads. Outside a repository every link is followed.
+  file git does not track, such as one in ``.git``. git tracks a link that
+  the index of the repository holding the link's folder holds, committed or
+  added: the wiki's own repository, a submodule, or a repository cloned
+  inside the wiki. The link counts under any name the volume finds at the
+  path, such as ``.OBSIDIAN`` or ``Wiki/.obsidian`` for ``wiki/.obsidian``
+  where it folds case. A symbolic link in a repository where git cannot
+  tell whether it tracks the link, as where git is missing from the
+  ``PATH`` or refuses the repository for its owner, is refused too, with
+  ``Cannot install the Obsidian config: <path> is a symlink, and git could
+  not tell whether it is tracked.`` A link git does not track is followed,
+  so an ``.obsidian`` folder shared between vaults through a link that is
+  not committed, such as one ``.gitignore`` lists, takes the install where
+  it leads. Outside a repository every link is followed.
 - The install checks every folder it makes and every file it writes, and
   reads and merges every top-level ``.json`` file, before its first write. A
   path of the wrong kind is refused with ``Cannot install the Obsidian

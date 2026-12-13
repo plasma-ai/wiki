@@ -169,7 +169,10 @@ __all__ = [
     'test_config_downloads_plugin',
     'test_config_refuses_before_its_first_write',
     'test_config_follows_a_symlink_git_does_not_track',
-    'test_config_refuses_a_tracked_symlink_committed_in_another_case',
+    'test_config_installs_where_a_tracked_symlink_no_longer_stands',
+    'test_config_refuses_a_tracked_symlink_under_another_spelling',
+    'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
+    'test_config_refuses_a_symlink_where_git_cannot_answer',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
     'test_config_adopts_undeclared_tree',
@@ -1010,6 +1013,12 @@ _DENIED = os.strerror(errno.EACCES)
 _TRACKED_LINK = (
     'is a symlink git tracks. Share a folder or file through a symlink git'
     ' does not track.'
+)
+# the refusal of such a symlink where git cannot tell whether it tracks it,
+# after the path
+_UNCHECKED_LINK = (
+    'is a symlink, and git could not tell whether it is tracked. Run'
+    ' `git status` in its repository to see why git cannot answer.'
 )
 
 
@@ -5418,35 +5427,54 @@ def test_config_refuses_before_its_first_write(
 
 @_needs_git
 @pytest.mark.parametrize(
-    argnames=('planted', 'repository'),
+    argnames=('planted', 'kind'),
     argvalues=[
-        pytest.param('.wiki', True, id='wiki-folder'),
-        pytest.param('.wiki/obsidian', True, id='staged-config'),
-        pytest.param('.wiki/obsidian/community-plugins.json', True, id='staged-json'),
-        pytest.param('.wiki/obsidian/plugins', True, id='staged-plugins'),
+        pytest.param('.wiki', 'untracked', id='wiki-folder'),
+        pytest.param('.wiki/obsidian', 'untracked', id='staged-config'),
+        pytest.param(
+            '.wiki/obsidian/community-plugins.json',
+            'untracked',
+            id='staged-json',
+        ),
+        pytest.param('.wiki/obsidian/plugins', 'untracked', id='staged-plugins'),
         pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
-            True,
+            'untracked',
             id='staged-plugin',
         ),
         pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
-            True,
+            'untracked',
             id='staged-plugin-file',
         ),
-        pytest.param('.obsidian', True, id='vault'),
-        pytest.param('.obsidian/community-plugins.json', True, id='vault-json'),
-        pytest.param('.obsidian/plugins', True, id='vault-plugins'),
+        pytest.param('.obsidian', 'untracked', id='vault'),
+        pytest.param('.obsidian/community-plugins.json', 'untracked', id='vault-json'),
+        pytest.param('.obsidian/plugins', 'untracked', id='vault-plugins'),
         pytest.param(
             '.obsidian/plugins/obsidian-front-matter-title-plugin',
-            True,
+            'untracked',
             id='vault-plugin',
         ),
-        pytest.param('.obsidian/plugins/wiki-root-links', True, id='bundled-plugin'),
-        pytest.param('.obsidian', False, id='vault-outside-git'),
+        pytest.param(
+            '.obsidian/plugins/wiki-root-links',
+            'untracked',
+            id='bundled-plugin',
+        ),
+        pytest.param('.obsidian', 'in place of a tracked path', id='vault-in-place'),
+        pytest.param(
+            '.obsidian/community-plugins.json',
+            'in place of a tracked path',
+            id='vault-json-in-place',
+        ),
         pytest.param(
             '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
-            False,
+            'in place of a tracked path',
+            id='staged-plugin-file-in-place',
+        ),
+        pytest.param('.obsidian', 'outside git', id='vault-outside-git'),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'outside git',
             id='staged-plugin-file-outside-git',
         ),
     ],
@@ -5454,23 +5482,27 @@ def test_config_refuses_before_its_first_write(
 def test_config_follows_a_symlink_git_does_not_track(
     tmp_path: pathlib.Path,
     planted: str,
-    repository: bool,
+    kind: str,
 ) -> None:
     """``config`` writes and reads through a symlink git does not track.
 
     Such a link is the user's own, such as an ``.obsidian`` folder shared
-    between vaults, and outside a repository git tracks none. The run
-    exits 0 and the wiki, read through the link, ends as it does with no
-    link there: what the install writes in a linked folder lands where
-    the link leads, and a linked file it reads is read through. A vault
-    file it writes whole replaces its link, as a written file replaces
-    any link, and leaves the file the link led to as it was.
+    between vaults: in a repository that tracks nothing, in place of a
+    file or folder git's index holds, and outside a repository, where git
+    tracks none. The run exits 0 and the wiki, read through the link,
+    ends as it does with no link there: what the install writes in a
+    linked folder lands where the link leads, and a linked file it reads
+    is read through. A vault file it writes whole replaces its link, as a
+    written file replaces any link, and leaves the file the link led to as
+    it was.
     """
     base = tmp_path / 'base'
     base.mkdir()
-    if repository:
+    if kind != 'outside git':
         _git_repo(base)
     assert _wiki(base, 'init', '--path', str(base / 'wiki')).returncode == 0
+    if kind == 'in place of a tracked path':
+        assert _git(base, 'add', '--', 'wiki').returncode == 0
     # one copy as init left it, and one with the planted path moved out of
     # the wiki and a link to it in its place
     plain = tmp_path / 'plain'
@@ -5495,24 +5527,76 @@ def test_config_follows_a_symlink_git_does_not_track(
 
 
 @_needs_git
-def test_config_refuses_a_tracked_symlink_committed_in_another_case(
+@pytest.mark.parametrize('left', ['a folder', 'nothing'])
+def test_config_installs_where_a_tracked_symlink_no_longer_stands(
     tmp_path: pathlib.Path,
+    left: str,
 ) -> None:
-    """``config`` refuses a link git tracks where a volume finds it in another case.
+    """``config`` installs as on any wiki where the index holds a link the tree lost.
 
-    A volume that folds case finds a link committed as ``.OBSIDIAN`` at
-    ``.obsidian``, so the install would write where the link leads: the
-    run refuses it as the vault folder and leaves the tree as it was.
+    git's index holds ``.obsidian`` as a link that the working tree
+    replaced with a folder, or removed. Only a link that stands at its
+    path is refused.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
-    _require_folding(root, 'CaseProbe', 'caseprobe')
+    vault = root / '.obsidian'
+    shutil.rmtree(vault)
+    vault.symlink_to(tmp_path / 'victim')
+    assert _git(tmp_path, 'add', '--', 'wiki/.obsidian').returncode == 0
+    vault.unlink()
+    if left == 'a folder':
+        vault.mkdir()
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert vault.is_dir()
+    assert not vault.is_symlink()
+    assert (vault / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('made', 'committed', 'probe'),
+    argvalues=[
+        pytest.param('.OBSIDIAN', 'wiki/.OBSIDIAN', 'CASEPROBE', id='case'),
+        pytest.param(
+            '.ob\u017fidian', 'wiki/.ob\u017fidian', '\u017fprobe', id='long-s'
+        ),
+        pytest.param('.obsidian', 'Wiki/.obsidian', 'CASEPROBE', id='folder-case'),
+    ],
+)
+def test_config_refuses_a_tracked_symlink_under_another_spelling(
+    tmp_path: pathlib.Path,
+    made: str,
+    committed: str,
+    probe: str,
+) -> None:
+    """``config`` refuses a link git tracks under a spelling the volume finds at ``.obsidian``.
+
+    A volume that folds case finds ``.obsidian`` as a link committed in
+    another case, ``.OBSIDIAN``, as one whose long s (U+017F) folds to an
+    ``s``, and as one committed below the wiki's folder spelled another
+    way, ``Wiki/.obsidian`` for ``wiki/.obsidian``. The install would
+    write where the link leads, so the run refuses it as the vault folder
+    and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _require_folding(root, probe, probe.lower().replace('\u017f', 's'))
     victim = tmp_path / 'victim'
     victim.mkdir()
     shutil.rmtree(root / '.obsidian')
-    (root / '.OBSIDIAN').symlink_to(victim)
-    assert _git(root, 'add', '--', '.OBSIDIAN').returncode == 0
+    (root / made).symlink_to(victim)
+    # the index takes the link under the spelling a clone checks it out by
+    target = tmp_path / 'target'
+    target.write_text(str(victim), encoding='utf-8')
+    blob = _git(tmp_path, 'hash-object', '-w', str(target)).stdout.strip()
+    target.unlink()
+    entry = f'120000,{blob},{committed}'
+    assert _git(tmp_path, 'update-index', '--add', '--cacheinfo', entry).returncode == 0
     before = _kinds(tmp_path)
 
     result = _wiki(root, 'config', '--path', str(root))
@@ -5520,6 +5604,107 @@ def test_config_refuses_a_tracked_symlink_committed_in_another_case(
     error = f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}'
     assert result.stderr.splitlines() == [f'Error: {error}']
     assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('inside', ['a repository', 'a submodule'])
+def test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks(
+    tmp_path: pathlib.Path,
+    inside: str,
+) -> None:
+    """``config`` refuses a link a repository inside the wiki tracks.
+
+    git finds the repository from the link's folder: one cloned into
+    ``.obsidian`` by hand, and a submodule there, each committing
+    ``plugins`` as a link to a folder outside the wiki. The run refuses
+    the link and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    # a vault whose repository commits its plugins folder as a link to a
+    # folder outside the wiki
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    upstream = tmp_path / 'vault'
+    (root / '.obsidian').rename(upstream)
+    shutil.rmtree(upstream / 'plugins')
+    (upstream / 'plugins').symlink_to(victim)
+    _git_repo(upstream)
+    assert _git(upstream, 'add', '-A').returncode == 0
+    assert _git(upstream, 'commit', '-q', '-m', 'vault').returncode == 0
+    if inside == 'a repository':
+        cmd = ['clone', '-q', str(upstream), 'wiki/.obsidian']
+    else:
+        cmd = [
+            '-c',
+            'protocol.file.allow=always',
+            'submodule',
+            '--quiet',
+            'add',
+            str(upstream),
+            'wiki/.obsidian',
+        ]
+    assert _git(tmp_path, *cmd).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('git', 'repository'),
+    argvalues=[
+        pytest.param('missing', True, id='git-missing'),
+        pytest.param('failing', True, id='git-failing'),
+        pytest.param('missing', False, id='outside-a-repository'),
+    ],
+)
+def test_config_refuses_a_symlink_where_git_cannot_answer(
+    tmp_path: pathlib.Path,
+    git: str,
+    repository: bool,
+) -> None:
+    """``config`` refuses a link in a repository where git cannot tell of it.
+
+    git may be missing from the ``PATH``, or fail, as in a repository it
+    refuses for its owner: the run says git could not tell, exits 2 and
+    leaves the tree as it was. Outside a repository, where git tracks
+    nothing, the link is followed without git.
+    """
+    if repository:
+        _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    shared = tmp_path / 'shared'
+    (root / '.obsidian').rename(shared)
+    (root / '.obsidian').symlink_to(shared)
+    # a PATH with no git, or with a git that fails as git fails in a
+    # repository it refuses
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    if git == 'failing':
+        stand_in = bin_dir / 'git'
+        stand_in.write_text(
+            "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
+            encoding='utf-8',
+        )
+        stand_in.chmod(0o755)
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root), env={'PATH': str(bin_dir)})
+    if repository:
+        assert result.returncode == 2, result.stdout + result.stderr
+        error = f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
 
 
 @_needs_git
