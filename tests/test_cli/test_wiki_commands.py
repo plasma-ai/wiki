@@ -1035,10 +1035,11 @@ _UNCHECKED_LINK = 'is a symlink, and git could not tell whether it is tracked'
 _TRACKED_WIKI_LINK = (
     'is a symlink git tracks. Share a folder through a symlink git does not track.'
 )
-# the refusal of such a link on a path that names the wiki, after the path
+# the refusal of such a link on a path that names the wiki, after the path,
+# with {target} where the link leads
 _TRACKED_PATH_LINK = (
-    'is a symlink git tracks. Name the wiki by its real path, or enter its folder'
-    ' with `cd -P`.'
+    'is a symlink git tracks. This link leads to {target}; if you made it, name'
+    ' the wiki by its real path, or enter its folder with `cd -P`.'
 )
 
 
@@ -6126,7 +6127,8 @@ def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
     assert result.returncode == 2, result.stdout + result.stderr
     if planted == 'wiki':
         shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
-        error = f'Cannot write to the wiki: {shown} {_TRACKED_PATH_LINK}'
+        refusal = _TRACKED_PATH_LINK.format(target=os.path.realpath(shown))
+        error = f'Cannot write to the wiki: {shown} {refusal}'
     else:
         shown = planted.removeprefix('wiki/')
         error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
@@ -6286,7 +6288,8 @@ def test_writing_commands_read_the_working_folder_as_the_shell_reached_it(
     if refused:
         assert result.returncode == 2, result.stdout + result.stderr
         shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
-        error = f'Cannot write to the wiki: {shown} {_TRACKED_PATH_LINK}'
+        refusal = _TRACKED_PATH_LINK.format(target=os.path.realpath(victim))
+        error = f'Cannot write to the wiki: {shown} {refusal}'
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(tmp_path) == before
     else:
@@ -6332,7 +6335,9 @@ def test_writing_commands_refuse_a_symlink_a_repository_above_the_wiki_tracks(
     if refused:
         assert result.returncode == 2, result.stdout + result.stderr
         shown = os.path.join(os.path.realpath(tmp_path), 'home', 'work')
-        error = f'Cannot write to the wiki: {shown} {_TRACKED_PATH_LINK}'
+        target = os.path.join(os.path.realpath(tmp_path), 'ext', 'work')
+        refusal = _TRACKED_PATH_LINK.format(target=target)
+        error = f'Cannot write to the wiki: {shown} {refusal}'
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(root) == before
     else:

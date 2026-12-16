@@ -133,9 +133,14 @@ _WalkStep = tuple[pathlib.Path, list[pathlib.Path]]
 # by the folder, each link by its device and inode; or the line git failed with
 _IndexLinks = dict[pathlib.Path, Union[frozenset[tuple[int, int]], str]]
 
-# the remedy a refused link on a path that names the wiki ends with: the
-# wiki's real path, or a working folder entered by it, holds no link
-_REAL_PATH_REMEDY = 'Name the wiki by its real path, or enter its folder with `cd -P`'
+# the remedy a refused link on a path that names the wiki ends with, {target}
+# where the link leads: a clone's committed link leads where the clone chose,
+# and the user's own is passed by the wiki's real path, or by a working folder
+# entered by it, which holds no link
+_REAL_PATH_REMEDY = (
+    'This link leads to {target}; if you made it, name the wiki by its real'
+    ' path, or enter its folder with `cd -P`'
+)
 # the remedy a refused link below the wiki's root ends with
 _SHARE_REMEDY = 'Share a folder through a symlink git does not track'
 
@@ -1878,10 +1883,12 @@ class Wiki:
         not checked. A symlink git tracks is refused, and so is one below
         a ``.git`` where git cannot tell (:func:`_link_tracking`); one git
         does not track is the user's own, and the command follows it. The
-        refusal of a link on a path that names the wiki says to name the
-        wiki by its real path, which holds no link: a repository above the
-        wiki, such as a home folder kept as one, may track a link the user
-        made. ``listed`` keeps each repository's links for the run.
+        refusal of a link on a path that names the wiki says where the link
+        leads and, for a link the user made, to name the wiki by its real
+        path, which holds no link: a repository above the wiki, such as a
+        home folder kept as one, may track a link the user made, while a
+        clone's committed link leads where the clone chose. ``listed`` keeps
+        each repository's links for the run.
 
         Raises:
             ValueError: If such a path is a symlink git tracks, or cannot
@@ -8548,7 +8555,8 @@ def _refuse_wiki_link(
     A symlink git tracks is refused, and so is one below a ``.git`` where
     git cannot tell (:func:`_link_tracking`), each named as ``shown``; a
     link git does not track is the user's own, and the command follows it.
-    The refusal of a tracked link ends with ``remedy``.
+    The refusal of a tracked link ends with ``remedy``, in which
+    ``{target}`` is where the link leads.
     """
     try:
         found = os.lstat(path)
@@ -8563,7 +8571,10 @@ def _refuse_wiki_link(
             f'is a symlink, and git could not tell whether it is tracked ({tracked})',
         )
     if tracked:
-        raise _wiki_write_error(shown, f'is a symlink git tracks. {remedy}')
+        target = os.path.realpath(path)
+        raise _wiki_write_error(
+            shown, f'is a symlink git tracks. {remedy.format(target=target)}'
+        )
 
 
 def _link_tracking(
