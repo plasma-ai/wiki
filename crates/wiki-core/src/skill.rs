@@ -13,8 +13,12 @@ use include_dir::DirEntry;
 use include_dir::include_dir;
 use wiki_pytext::path;
 
+use crate::child::RunChildError;
+use crate::context::Interrupted;
 use crate::path_error::IoResultExt as _;
 use crate::path_error::PathError;
+use crate::tracked::TrackedLinks;
+use crate::tracked::Tracking;
 
 /// The skills folder of the repository, embedded at build time.
 static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../wiki/skills");
@@ -88,6 +92,108 @@ pub enum LinkSkillsError {
         /// The filesystem call that failed.
         source: PathError,
     },
+}
+
+/// A link on a project's skill paths that git tracks, or cannot tell of
+/// ([`refuse_project_links`]).
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectLinkError {
+    /// The path is a symlink git tracks: a clone's committed link would have
+    /// the install write, and replace, the skill where it leads, outside the
+    /// repository.
+    #[error(
+        "Cannot install the skill: {} is a symlink git tracks.",
+        path::py_display(.path)
+    )]
+    TrackedLink {
+        /// The link, below the project's root.
+        path: PathBuf,
+        /// Where the link leads, resolved: the clone's text, which a hint
+        /// shows as Python's `repr` does.
+        target: PathBuf,
+    },
+    /// The path is a symlink below a `.git` where git is missing or fails,
+    /// so git cannot tell whether it tracks the link.
+    #[error(
+        "Cannot install the skill: {} is a symlink, and git could not tell whether it is \
+        tracked ({failure}).",
+        path::py_display(.path)
+    )]
+    UncheckedLink {
+        /// The link, below the project's root.
+        path: PathBuf,
+        /// The line git failed with, or what stopped it.
+        failure: String,
+    },
+    /// git cannot be run for a reason other than a missing file, or a pipe
+    /// to it fails.
+    #[error(transparent)]
+    Git(RunChildError),
+    /// The run was asked to stop while git ran.
+    #[error(transparent)]
+    Interrupted(Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<RunChildError> for ProjectLinkError {
+    fn from(error: RunChildError) -> Self {
+        match error {
+            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Git(error),
+        }
+    }
+}
+
+/// Refuses, before the first write of an install into the project at
+/// `root`, an absolute path, a symlink git tracks, or one git cannot tell
+/// of, where the install writes the skill through one, as v1's
+/// `refuse_tracked_skill_links` does: each agent's folder and its skills
+/// folder, `.claude`, `.claude/skills`, `.agents` and `.agents/skills`. A
+/// clone's committed link there would have the install write, and replace,
+/// the skill wherever it leads. A link git does not track is the user's
+/// own, and the install follows it. The skill's own folder, which the
+/// install removes and writes anew, replaces a link where one stands, and
+/// is not checked. `links` keeps each repository's links for the run.
+///
+/// # Errors
+///
+/// Returns [`ProjectLinkError::TrackedLink`] for a symlink git tracks,
+/// [`ProjectLinkError::UncheckedLink`] for one git cannot tell of,
+/// [`ProjectLinkError::Git`] where git cannot be run, and
+/// [`ProjectLinkError::Interrupted`] where the run is asked to stop.
+pub fn refuse_project_links(links: &TrackedLinks<'_>, root: &Path) -> Result<(), ProjectLinkError> {
+    for dir in AGENT_DIRS {
+        let mut relative = PathBuf::new();
+        for component in Path::new(dir).components() {
+            relative.push(component);
+            let path = root.join(&relative);
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !metadata.is_symlink() {
+                continue;
+            }
+            match links.tracking(&path, &metadata)? {
+                Tracking::Untracked => {}
+                Tracking::Tracked => {
+                    let target = path::realpath(&path, Path::new("/"))
+                        .expect("a path read from the file system should hold no NUL");
+                    return Err(ProjectLinkError::TrackedLink {
+                        path: relative,
+                        target,
+                    });
+                }
+                Tracking::Unknown(failure) => {
+                    return Err(ProjectLinkError::UncheckedLink {
+                        path: relative,
+                        failure,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Installs every bundled skill for Claude Code and Codex under `root`, an
@@ -260,4 +366,24 @@ fn write_tree(dir: &Dir<'_>, root: &Path) -> Result<(), PathError> {
         }
     }
     fs::set_permissions(&path, Permissions::from_mode(DIR_MODE)).with_path(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that an interrupt from git becomes the check's own, and that
+    /// any other failure of the run of git keeps its own variant.
+    #[test]
+    fn an_interrupt_from_git_is_the_project_checks_own() {
+        assert!(matches!(
+            ProjectLinkError::from(RunChildError::Interrupted(Interrupted)),
+            ProjectLinkError::Interrupted(_)
+        ));
+        let broken = RunChildError::Io(io::Error::other("broken pipe"));
+        assert!(matches!(
+            ProjectLinkError::from(broken),
+            ProjectLinkError::Git(_)
+        ));
+    }
 }

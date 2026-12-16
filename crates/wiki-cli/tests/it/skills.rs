@@ -1,6 +1,7 @@
 //! Tests for the `install` command, which places the bundled skills.
 
 use std::fs;
+use std::fs::Permissions;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -8,6 +9,14 @@ use insta::assert_snapshot;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::tree::tree;
+
+/// The hint of the refusal of a symlink git tracks on a project's skill
+/// paths, after where the link leads.
+const SHARE_HINT: &str = "if you made it, share the folder through a symlink git does not track";
+
+/// The paths of a project the install writes the skill through.
+const PROJECT_PATHS: [&str; 4] = [".claude", ".claude/skills", ".agents", ".agents/skills"];
 
 /// Checks that the skill lands in both agent directories of the home
 /// directory, and that each place is named on stderr, in v1's words.
@@ -152,5 +161,198 @@ fn install_into_a_working_folder_that_is_gone_fails() -> TestResult {
     [exit status: 2]
     ");
     assert_eq!(fs::read_dir(sandbox.work())?.count(), 0);
+    Ok(())
+}
+
+/// Checks that `install --project` refuses a symlink git tracks where it
+/// writes the skill through one, at an agent's folder or its skills folder,
+/// copied or with `--link`: a clone's committed link there would have the
+/// install write, and replace, the skill wherever it leads, outside the
+/// repository. The run says the refusal and where the link leads, exits 2
+/// and leaves the tree as it was, the folder the link leads to and the
+/// other agent's folders among it, as each refusal comes before the first
+/// write.
+#[test]
+fn install_into_a_project_refuses_a_link_git_tracks() -> TestResult {
+    for planted in PROJECT_PATHS {
+        for link in [false, true] {
+            let sandbox = Sandbox::new()?;
+            let work = sandbox.work();
+            let project = work.join("project");
+            let victim = work.join("victim");
+            fs::create_dir_all(&project)?;
+            fs::create_dir(&victim)?;
+            sandbox.git(&project, &["init", "-q"])?;
+            let path = project.join(planted);
+            let parent = path
+                .parent()
+                .expect("a planted path should lie in a folder");
+            fs::create_dir_all(parent)?;
+            unix::fs::symlink(&victim, &path)?;
+            sandbox.git(&project, &["add", "--", planted])?;
+            let before = tree(&work)?;
+            let mut args = vec!["install", "--project"];
+            if link {
+                args.push("--link");
+            }
+            let mut run = sandbox.command(&args);
+            run.current_dir(&project);
+            let output = sandbox.observe(run)?;
+            assert_eq!(output.status.code(), Some(2), "{planted} {link}: {output}");
+            assert_eq!(
+                output.stderr,
+                format!(
+                    "error: Cannot install the skill: {planted} is a symlink git tracks.\nhint: \
+                    this link leads to '[ROOT]/work/victim'; {SHARE_HINT}\n"
+                ),
+                "{planted} {link}"
+            );
+            assert_eq!(tree(&work)?, before, "{planted} {link}");
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `install --project` writes the skill through a symlink git
+/// does not track, the user's own, such as a skills folder shared between
+/// projects: in a repository that does not track it and outside a
+/// repository, copied or, with `--link`, linked, the run exits 0, the skill
+/// lands where the link leads and the link stands.
+#[test]
+fn install_into_a_project_follows_a_link_git_does_not_track() -> TestResult {
+    let rows = [
+        (".claude", "untracked", false),
+        (".claude/skills", "untracked", false),
+        (".agents", "untracked", false),
+        (".agents/skills", "untracked", false),
+        (".claude/skills", "untracked", true),
+        (".claude", "outside git", false),
+        (".agents/skills", "outside git", true),
+    ];
+    for (planted, kind, link) in rows {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        let project = work.join("project");
+        let shared = work.join("shared");
+        fs::create_dir_all(&project)?;
+        fs::create_dir(&shared)?;
+        if kind != "outside git" {
+            sandbox.git(&project, &["init", "-q"])?;
+        }
+        let path = project.join(planted);
+        let parent = path
+            .parent()
+            .expect("a planted path should lie in a folder");
+        fs::create_dir_all(parent)?;
+        unix::fs::symlink(&shared, &path)?;
+        let mut args = vec!["install", "--project"];
+        if link {
+            args.push("--link");
+        }
+        let mut run = sandbox.command(&args);
+        run.current_dir(&project);
+        let output = sandbox.observe(run)?;
+        assert!(output.status.success(), "{planted} {kind} {link}: {output}");
+        let skills = if planted.ends_with("skills") {
+            shared.clone()
+        } else {
+            shared.join("skills")
+        };
+        let skill = skills.join("wiki");
+        assert!(skill.join("SKILL.md").is_file(), "{planted} {kind} {link}");
+        assert_eq!(skill.is_symlink(), link, "{planted} {kind} {link}");
+        assert!(
+            fs::symlink_metadata(&path)?.is_symlink(),
+            "{planted} {kind}"
+        );
+        assert!(!sandbox.home().join(".claude").exists(), "{planted} {kind}");
+    }
+    Ok(())
+}
+
+/// Checks that `install --project` refuses a link in a repository where git
+/// cannot tell of it: git missing from the `PATH`, or failing, as in a
+/// repository it refuses for its owner. The run says git could not tell,
+/// with the line git failed with, exits 2 and leaves the tree as it was.
+/// Outside a repository, where git tracks nothing, the link is followed
+/// without git.
+#[test]
+#[expect(clippy::disallowed_methods, reason = "the test writes a stand-in git")]
+fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult {
+    for (git, repository) in [
+        ("git missing", true),
+        ("git failing", true),
+        ("git missing", false),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        let project = work.join("project");
+        let shared = work.join("shared");
+        fs::create_dir_all(&project)?;
+        fs::create_dir(&shared)?;
+        if repository {
+            sandbox.git(&project, &["init", "-q"])?;
+        }
+        unix::fs::symlink("../shared", project.join(".claude"))?;
+        // A `PATH` with no git, or with a git that fails as git fails in a
+        // repository it refuses.
+        let bin = sandbox.home().join("bin");
+        fs::create_dir(&bin)?;
+        if git == "git failing" {
+            let stand_in = bin.join("git");
+            fs::write(
+                &stand_in,
+                "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
+            )?;
+            fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
+        }
+        let before = tree(&work)?;
+        let mut run = sandbox.command(&["install", "--project"]);
+        run.current_dir(&project).env("PATH", &bin);
+        let output = sandbox.observe(run)?;
+        if repository {
+            let said = if git == "git missing" {
+                "git was not found"
+            } else {
+                "fatal: detected dubious ownership"
+            };
+            assert_eq!(output.status.code(), Some(2), "{git}: {output}");
+            assert_eq!(
+                output.stderr,
+                format!(
+                    "error: Cannot install the skill: .claude is a symlink, and git could not \
+                    tell whether it is tracked ({said}).\n"
+                ),
+                "{git}"
+            );
+            assert_eq!(tree(&work)?, before, "{git}");
+        } else {
+            assert!(output.status.success(), "{git}: {output}");
+            assert!(shared.join("skills/wiki/SKILL.md").is_file());
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `install` into the home follows a link the home's own
+/// repository tracks: a home kept as a dotfiles repository may track
+/// `.claude/skills -> ../.agents/skills`, so both agents share one skills
+/// folder. Those are the user's own links, and the skill lands once in the
+/// shared folder.
+#[test]
+fn install_into_the_home_follows_the_links_a_dotfiles_repository_tracks() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let home = sandbox.home();
+    fs::create_dir(home.join(".claude"))?;
+    fs::create_dir_all(home.join(".agents/skills"))?;
+    sandbox.git(&home, &["init", "-q"])?;
+    unix::fs::symlink("../.agents/skills", home.join(".claude/skills"))?;
+    sandbox.git(&home, &["add", "--", ".claude/skills"])?;
+    assert_snapshot!(sandbox.run(&["install"])?, @"
+    ------- stderr -------
+    Installed wiki -> [ROOT]/home/.agents/skills/wiki.
+    ");
+    assert!(fs::symlink_metadata(home.join(".claude/skills"))?.is_symlink());
+    assert!(home.join(".agents/skills/wiki/SKILL.md").is_file());
     Ok(())
 }
