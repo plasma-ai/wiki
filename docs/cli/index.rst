@@ -51,6 +51,17 @@ exit 2) in every command that takes the option, ``wiki init`` included. It is
 never read as no ``--path``, so a script that passes an unset variable does not
 run on the wiki the current directory resolves to.
 
+A command that writes in the wiki — ``init``, ``config``, ``update``, ``new``,
+``search`` and ``map`` — refuses, before its first write and with exit 2, a
+symbolic link git tracks, or one git cannot tell of inside a repository, on
+the path it names the wiki by (its ``--path``, or the current directory as the
+shell reached it, from ``PWD``) or at ``.wiki`` and the cache folder and files
+it writes there: ``Cannot write to the wiki: <path> is a symlink git
+tracks.`` A link git does not track, and every link outside a repository, is
+followed, and so is every link a command that writes nothing reads through:
+``update --check``, ``map --no-words``, ``lint``, ``read`` and ``match``. See
+:doc:`/guide/structure`.
+
 If the resolved wiki carries a ``.wiki/wiki.py`` hook, every command that
 resolves the wiki — reads included — refuses to run with exit 2, naming the
 hook: ``the wiki has a hook, "<path>", and this version of wiki runs no hook``.
@@ -251,9 +262,11 @@ the bundled plugin needs no network; see :doc:`/configuration`). Each of its
 refusals comes before its first write, so a refused run leaves the tree as it
 was: an ``_index.md`` that is not a file of its own (see
 :doc:`/guide/structure`) or that is a folder, a file of the tree it cannot
-read, a ``.gitattributes`` it cannot read or that is a symlink, and an
-Obsidian install that would stop part way or go through a symlink git tracks
-or cannot tell of (see :doc:`/guide/obsidian`) among them.
+read, a ``.gitattributes`` it cannot read or that is a symlink, a symlink git
+tracks or cannot tell of on the path to the wiki, at ``.wiki`` or at
+``.wiki/cache`` (see :doc:`/guide/structure`), and an Obsidian install that
+would stop part way or go through such a symlink (see :doc:`/guide/obsidian`)
+among them.
 
 .. list-table::
    :header-rows: 1
@@ -318,10 +331,11 @@ digest mismatch) are stderr warnings, never the exit code; re-run online to
 finish setup, while the bundled plugin installs either way. It fails (exit
 2) on an unresolvable wiki, malformed ``.obsidian/*.json`` or
 ``.wiki/obsidian/*.json``, a ``.wiki/wiki.py`` hook, a ``.gitattributes`` it
-cannot read or that is a symlink, or an install that would stop part way or
-go through a symlink git tracks or cannot tell of: a path it makes or writes
-that stands as the wrong kind, a staged plugin file it cannot read, or such a
-symlink where it writes in a folder or reads a file, refused with
+cannot read or that is a symlink, a symlink git tracks or cannot tell of on the
+path to the wiki or at ``.wiki`` (see :doc:`/guide/structure`), or an install
+that would stop part way or go through such a symlink: a path it makes or
+writes that stands as the wrong kind, a staged plugin file it cannot read, or
+such a symlink where it writes in a folder or reads a file, refused with
 ``Cannot install the Obsidian config: <path> ...`` (see
 :doc:`/guide/obsidian`). Each refusal comes before its first write.
 Obsidian's Restricted Mode step is manual; the reminder prints on stderr only

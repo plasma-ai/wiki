@@ -507,12 +507,14 @@ line of one is drift:
   `src/output.rs`, and `tests/it/help.rs` and `install.rs` are deleted, and
   `tests/it/completion.rs` is wiki's own.
 - `crates/wiki-cli/src/config.rs`: the fields `user_home`, `trace`, `tzpath`,
-  `temp`, `cwd`, `freeze_time`, whose judge is `src/app/clock.rs`, `git`,
-  `threads`, whose judge is `src/app/threads.rs`, `timings`, and `env`, the
-  environment `init` and `config` read `OFFLINE_MODE` from and run `curl` in and
-  the merge driver runs its merge in, with the imports they need; no field
-  `home`, since `install` reads `user_home`; and the doc and the `#[expect]`
-  reason of `from_env`, which also reads the working folder.
+  `temp`, `cwd`, `pwd`, the working folder as the shell reached it, which
+  `logical_cwd` reads from `PWD` with its test, `freeze_time`, whose judge is
+  `src/app/clock.rs`, `git`, `threads`, whose judge is `src/app/threads.rs`,
+  `timings`, and `env`, the environment `init` and `config` read `OFFLINE_MODE`
+  from and run `curl` in and the merge driver runs its merge in, with the
+  imports they need; no field `home`, since `install` reads `user_home`; and the
+  doc and the `#[expect]` reason of `from_env`, which also reads the working
+  folder.
 - `crates/wiki-cli/src/main.rs`: `#![forbid(unsafe_code)]` (One crate holds
   `unsafe`). `crates/wiki-cli/tests/it/main.rs`: that line and the module list.
 - `crates/wiki-cli/tests/it/support.rs`: its `mod` lines, whose helpers of

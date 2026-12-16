@@ -11,6 +11,8 @@ use wiki_core::Run;
 use wiki_core::merge_driver;
 use wiki_core::obsidian;
 use wiki_core::root::Inside;
+use wiki_core::tracked::TrackedLinks;
+use wiki_core::tracked::Writes;
 
 use crate::app::init;
 use crate::app::outcome::CommandError;
@@ -77,10 +79,19 @@ pub(crate) fn run(
     merge_driver::refuse_irregular_attributes(&config.git, &resolved.root, context)?;
     merge_driver::refuse_irregular_ignores(&config.git, &resolved.root, context)?;
     let wiring = merge_driver::read_wiring(&config.git, &resolved.root, context)?;
-    // What the install of the staged config writes is checked first, so a
-    // vault it would refuse is left as it was.
+    // The symlinks the run writes through and what the install of the staged
+    // config writes are checked first, on one listing of each repository's
+    // links, so a vault they would refuse is left as it was.
     let offline = init::offline_mode(config);
-    obsidian::check_vault(&config.git, &resolved.root, offline, context)?;
+    let links = TrackedLinks::new(&config.git, context);
+    root::refuse_linked(
+        config,
+        args.path.as_deref(),
+        &resolved.root,
+        Writes::Settings,
+        &links,
+    )?;
+    obsidian::check_vault(&resolved.root, offline, &links)?;
     let Run { result, notices } =
         obsidian::update_config(&config.git, &resolved.root, offline, &config.env, context);
     for notice in &notices {

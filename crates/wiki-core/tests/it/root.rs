@@ -769,6 +769,42 @@ fn a_path_that_is_not_utf8_is_written_as_python_writes_it() -> TestResult {
     Ok(())
 }
 
+/// Checks that a command names its wiki by its `--path`, whole where it is
+/// absolute, read from the working folder where it is relative and from the
+/// home directory where it opens with a `~`; with none, by the working
+/// folder's `wiki` folder where that leads to the root, and by no other
+/// path where the root lies elsewhere. The working folder as the shell
+/// reached it opens the list wherever the working folder is read.
+#[test]
+fn a_command_names_its_wiki_by_its_path_or_its_working_folder() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let cwd = sandbox.top.join("project");
+    let elsewhere = sandbox.top.join("elsewhere");
+    fs::create_dir_all(&cwd)?;
+    fs::create_dir_all(&elsewhere)?;
+    unix::fs::symlink(&elsewhere, cwd.join("wiki"))?;
+    let places = sandbox.places(&cwd);
+    let logical = sandbox.top.join("logical");
+    let named = |path: Option<&str>, root: &Path, logical: Option<&Path>| {
+        root::named_paths(path.map(Path::new), root, &places, logical)
+    };
+    assert_eq!(
+        named(Some("/a/wiki"), &elsewhere, Some(&logical))?,
+        [PathBuf::from("/a/wiki")]
+    );
+    assert_eq!(
+        named(Some("../w"), &elsewhere, Some(&logical))?,
+        [logical.clone(), cwd.join("../w")]
+    );
+    assert_eq!(
+        named(Some("~/w"), &elsewhere, None)?,
+        [sandbox.home.join("w")]
+    );
+    assert_eq!(named(None, &elsewhere, None)?, [cwd.join("wiki")]);
+    assert_eq!(named(None, &sandbox.top, Some(&logical))?, [logical]);
+    Ok(())
+}
+
 /// Returns the notice that the undeclared root at `root` is missing its
 /// settings file.
 fn missing_settings(root: &Path) -> String {

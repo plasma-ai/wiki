@@ -12,6 +12,8 @@ use wiki_core::Run;
 use wiki_core::notice::Notice;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
+use wiki_core::tracked::TrackedLinks;
+use wiki_core::tracked::Writes;
 use wiki_core::update;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
@@ -105,6 +107,17 @@ pub(crate) fn run(
         Inside::Resolve,
         context,
     )?;
+    // A write goes through no symlink git tracks; a check writes nothing.
+    if !args.check {
+        let links = TrackedLinks::new(&config.git, context);
+        root::refuse_linked(
+            config,
+            args.path.as_deref(),
+            &resolved.root,
+            Writes::Cache,
+            &links,
+        )?;
+    }
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
         resolved.root,

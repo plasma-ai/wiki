@@ -68,7 +68,7 @@ use crate::walk::WalkError;
 pub const DEFAULT_LIMIT: NonZeroU64 = NonZeroU64::new(10).expect("ten should not be zero");
 
 /// The file of the index, in the cache folder.
-const DATABASE: &str = "search.v2.db";
+pub(crate) const DATABASE: &str = "search.v2.db";
 
 /// The version of the index's tables and of what fills them. A change to the
 /// columns, the tokenizer or the fields of a page changes it, so an index of

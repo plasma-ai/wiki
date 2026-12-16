@@ -106,16 +106,19 @@ The install is safe on a vault you already use:
   regular file; the link's target is left as it was. A symbolic link git
   tracks where the install writes in a folder or reads a file is refused
   with ``Cannot install the Obsidian config: <path> is a symlink git
-  tracks.``, before its first write: ``.wiki``, ``.wiki/obsidian``,
-  ``.obsidian``, ``.obsidian/plugins`` and each plugin folder, each file and
-  folder of a staged plugin, and each top-level ``.json`` file it reads in
-  ``.wiki/obsidian/`` or ``.obsidian/``. A clone's committed link could
-  otherwise lead the install out of the wiki, to merge the staged settings
-  into another tool's config or copy a private file into the vault, or to a
-  file git does not track, such as one in ``.git``. git tracks a link that
-  the index of a repository enclosing the link's folder holds, committed or
-  added: the wiki's own repository, a submodule, a repository cloned inside
-  the wiki, and the repository around a submodule. The check runs git only
+  tracks.``, before its first write: ``.wiki/obsidian``, ``.obsidian``,
+  ``.obsidian/plugins`` and each plugin folder, each file and folder of a
+  staged plugin, and each top-level ``.json`` file it reads in
+  ``.wiki/obsidian/`` or ``.obsidian/``. The wiki's folder and ``.wiki``
+  itself fall under the rule of every command that writes in the wiki, which
+  ``init`` and ``config`` apply first (see :doc:`/guide/structure`). A
+  clone's committed link could otherwise lead the install out of the wiki,
+  to merge the staged settings into another tool's config or copy a private
+  file into the vault, or to a file git does not track, such as one in
+  ``.git``. git tracks a link that the index of a repository enclosing the
+  link's folder holds, committed or added: the wiki's own repository, a
+  submodule, a repository cloned inside the wiki, and the repository around
+  a submodule. The check runs git only
   in each folder that holds a ``.git``, from the link's folder up to a
   ceiling of ``GIT_CEILING_DIRECTORIES``, the innermost first, so git finds
   that ``.git`` first and never a bare repository whose files a clone

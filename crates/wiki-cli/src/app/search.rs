@@ -15,6 +15,8 @@ use wiki_core::search;
 use wiki_core::search::Found;
 use wiki_core::search::Query;
 use wiki_core::settings::Settings;
+use wiki_core::tracked::TrackedLinks;
+use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_pytext::json;
@@ -107,6 +109,14 @@ pub(crate) fn run(
         args.path.as_deref(),
         Inside::Resolve,
         context,
+    )?;
+    let links = TrackedLinks::new(&config.git, context);
+    root::refuse_linked(
+        config,
+        args.path.as_deref(),
+        &resolved.root,
+        Writes::Index,
+        &links,
     )?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
