@@ -21,8 +21,9 @@ use crate::support::tree::tree;
 const SHARE_HINT: &str = "share a folder through a symlink git does not track";
 
 /// The hint of the refusal of a symlink git tracks on a path that names the
-/// wiki.
-const REAL_PATH_HINT: &str = "name the wiki by its real path, or enter its folder with `cd -P`";
+/// wiki, after where the link leads.
+const REAL_PATH_HINT: &str = "if you made it, name the wiki by its real path, or enter its folder \
+    with `cd -P`";
 
 /// Each command that writes in the wiki, as it runs on the wiki at `wiki` in
 /// the working folder.
@@ -86,8 +87,11 @@ fn writing_commands_refuse_a_link_git_tracks_where_they_write() -> TestResult {
             "{planted} {command}: {output}"
         );
         let (shown, hint) = planted.strip_prefix("wiki/").map_or_else(
-            || ("[ROOT]/work/wiki".to_owned(), REAL_PATH_HINT),
-            |below| (below.to_owned(), SHARE_HINT),
+            || {
+                let hint = format!("this link leads to [ROOT]/work/victim/wiki; {REAL_PATH_HINT}");
+                ("[ROOT]/work/wiki".to_owned(), hint)
+            },
+            |below| (below.to_owned(), SHARE_HINT.to_owned()),
         );
         assert_eq!(
             output.stderr,
@@ -299,7 +303,7 @@ fn writing_commands_read_the_working_folder_as_the_shell_reached_it() -> TestRes
                 output.stderr,
                 format!(
                     "error: Cannot write to the wiki: [ROOT]/work/wiki is a symlink git \
-                    tracks.\nhint: {REAL_PATH_HINT}\n"
+                    tracks.\nhint: this link leads to [ROOT]/work/victim/wiki; {REAL_PATH_HINT}\n"
                 ),
                 "{folder} {pwd:?}"
             );
@@ -363,7 +367,7 @@ fn writing_commands_refuse_a_link_a_repository_above_the_wiki_tracks() -> TestRe
                 output.stderr,
                 format!(
                     "error: Cannot write to the wiki: [ROOT]/work/home/work is a symlink git \
-                    tracks.\nhint: {REAL_PATH_HINT}\n"
+                    tracks.\nhint: this link leads to [ROOT]/work/ext/work; {REAL_PATH_HINT}\n"
                 ),
                 "{named}"
             );

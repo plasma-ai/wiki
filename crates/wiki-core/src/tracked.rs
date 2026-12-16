@@ -57,9 +57,9 @@ pub enum Writes {
 pub enum LinkedWikiError {
     /// A part of a path the command names the wiki by is a symlink git
     /// tracks: a clone's committed link would have the command write where
-    /// it leads, outside the repository. The wiki's real path holds no link,
-    /// and a repository above the wiki, such as a home folder kept as one,
-    /// may track a link the user made.
+    /// it leads, outside the repository. A repository above the wiki, such
+    /// as a home folder kept as one, may track a link the user made, which
+    /// the wiki's real path passes by.
     #[error(
         "Cannot write to the wiki: {} is a symlink git tracks.",
         path::py_display(.path)
@@ -67,6 +67,8 @@ pub enum LinkedWikiError {
     TrackedPathLink {
         /// The link, whole.
         path: PathBuf,
+        /// Where the link leads, resolved.
+        target: PathBuf,
     },
     /// A path below the root the command writes in or through is a symlink
     /// git tracks, as [`LinkedWikiError::TrackedPathLink`] is.
@@ -236,7 +238,9 @@ pub fn refuse_linked_wiki(
         for component in path.components() {
             part.push(component);
             refuse_link(links, &part, &part, |path| {
-                LinkedWikiError::TrackedPathLink { path }
+                let target = path::realpath(&path, Path::new("/"))
+                    .expect("a path read from the file system should hold no NUL");
+                LinkedWikiError::TrackedPathLink { path, target }
             })?;
         }
     }

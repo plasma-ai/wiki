@@ -269,19 +269,21 @@ a link. A clone's committed link there, such as a wiki folder committed as
 indexes, settings or caches wherever the link leads, outside the repository.
 The refusal is ``Cannot write to the wiki: <path> is a symlink git
 tracks.``, with exit 2 and a ``hint:`` line. For a link on the path that
-names the wiki, the hint says to name the wiki by its real path or enter its
-folder with ``cd -P``: either way the path holds no link. That helps where a
-repository above the wiki, such as a home folder kept as one, tracks a link
-the user made, such as ``work -> ../ext/work``. For a link below the wiki's
-root, it says that a folder can be shared through a symlink git does not
-track. git is asked as the Obsidian install asks it (see :doc:`/guide/obsidian`), so a link
-below a ``.git`` where git cannot tell whether it tracks the link is refused
-too, with ``Cannot write to the wiki: <path> is a symlink, and git could not
-tell whether it is tracked (<the line git failed with>).`` A link git does
-not track is the user's own, such as a wiki folder kept elsewhere and linked
-into a checkout, and is followed, as is every link outside a repository. A
-file a command writes whole, such as ``.wiki/settings.json`` or the
-word-counts cache, replaces a link where one stands, and is not checked.
+names the wiki, the hint says where the link leads and, if the user made the
+link, to name the wiki by its real path or enter its folder with ``cd -P``,
+either of which holds no link. That is for a link the user made that a
+repository above the wiki tracks, such as a home folder kept as one that
+tracks ``work -> ../ext/work``; a clone's committed link leads where the
+clone chose, so check where it leads first. For a link below the wiki's root,
+it says that a folder can be shared through a symlink git does not track. git
+is asked as the Obsidian install asks it (see :doc:`/guide/obsidian`), so a
+link below a ``.git`` where git cannot tell whether it tracks the link is
+refused too, with ``Cannot write to the wiki: <path> is a symlink, and git
+could not tell whether it is tracked (<the line git failed with>).`` A link
+git does not track is the user's own, such as a wiki folder kept elsewhere and
+linked into a checkout, and is followed, as is every link outside a
+repository. A file a command writes whole, such as ``.wiki/settings.json`` or
+the word-counts cache, replaces a link where one stands, and is not checked.
 
 The path a command names the wiki by is its ``--path``, read from the current
 directory where it is relative, or, with no ``--path``, the current directory

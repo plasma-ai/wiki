@@ -23,6 +23,7 @@ use wiki_core::skill::LinkSkillsError;
 use wiki_core::tracked::LinkedWikiError;
 use wiki_core::update::UpdateError;
 use wiki_pytext::codec;
+use wiki_pytext::path;
 use wiki_pytext::repr;
 
 use crate::app::clock::PinnedClockError;
@@ -221,10 +222,11 @@ impl CommandError {
     }
 
     /// Returns the remedies the command line knows for this failure, which
-    /// print after it: only a failure of `install` whose message names no
-    /// remedy of its own has one.
-    pub(crate) fn hints(&self) -> &'static [&'static str] {
-        match self {
+    /// print after it, each on a `hint:` line. The remedy for a link git
+    /// tracks on the path that names the wiki names where the link leads, as
+    /// a clone's committed link leads where the clone chose.
+    pub(crate) fn hints(&self) -> Vec<String> {
+        let fixed: &[&str] = match self {
             Self::NoHomeDirectory => &["pass `--project` to install into the current directory"],
             Self::LinkSkills(LinkSkillsError::ReadSource(_)) => &[
                 "`--link` works only for a binary built in a development clone; run `install` without it to copy the skill",
@@ -232,8 +234,12 @@ impl CommandError {
             Self::Config(ConfigError::TrackedLink { .. }) => {
                 &["share a folder or file through a symlink git does not track"]
             }
-            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { .. }) => {
-                &["name the wiki by its real path, or enter its folder with `cd -P`"]
+            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => {
+                return vec![format!(
+                    "this link leads to {}; if you made it, name the wiki by its real path, or \
+                    enter its folder with `cd -P`",
+                    path::py_display(target)
+                )];
             }
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
                 &["share a folder through a symlink git does not track"]
@@ -270,7 +276,8 @@ impl CommandError {
             | Self::Threads(_)
             | Self::WatchSignals(_)
             | Self::Interrupted => &[],
-        }
+        };
+        fixed.iter().map(|&hint| hint.to_owned()).collect()
     }
 }
 
@@ -446,8 +453,9 @@ mod tests {
             (
                 CommandError::LinkedWiki(LinkedWikiError::TrackedPathLink {
                     path: PathBuf::from("/home/work"),
+                    target: PathBuf::from("/ext/work"),
                 }),
-                "real path",
+                "leads to /ext/work; if you made it, name the wiki by its real path",
             ),
             (
                 CommandError::LinkedWiki(LinkedWikiError::TrackedLink {
