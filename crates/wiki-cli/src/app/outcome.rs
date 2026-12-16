@@ -232,6 +232,9 @@ impl CommandError {
             Self::Config(ConfigError::TrackedLink { .. }) => {
                 &["share a folder or file through a symlink git does not track"]
             }
+            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { .. }) => {
+                &["name the wiki by its real path, or enter its folder with `cd -P`"]
+            }
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
                 &["share a folder through a symlink git does not track"]
             }
@@ -439,6 +442,12 @@ mod tests {
             (
                 CommandError::LinkSkills(LinkSkillsError::ReadSource(unread())),
                 "without it",
+            ),
+            (
+                CommandError::LinkedWiki(LinkedWikiError::TrackedPathLink {
+                    path: PathBuf::from("/home/work"),
+                }),
+                "real path",
             ),
             (
                 CommandError::LinkedWiki(LinkedWikiError::TrackedLink {

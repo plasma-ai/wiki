@@ -16,9 +16,13 @@ use crate::support::TestResult;
 use crate::support::tree::resolved;
 use crate::support::tree::tree;
 
-/// The hint of the refusal of a symlink git tracks on a command's way to the
-/// wiki.
+/// The hint of the refusal of a symlink git tracks below the wiki's root on a
+/// command's way to the wiki.
 const SHARE_HINT: &str = "share a folder through a symlink git does not track";
+
+/// The hint of the refusal of a symlink git tracks on a path that names the
+/// wiki.
+const REAL_PATH_HINT: &str = "name the wiki by its real path, or enter its folder with `cd -P`";
 
 /// Each command that writes in the wiki, as it runs on the wiki at `wiki` in
 /// the working folder.
@@ -61,6 +65,11 @@ fn writing_commands_refuse_a_link_git_tracks_where_they_write() -> TestResult {
         }
     }
     rows.push(("wiki/.wiki/cache/search.v2.db", "search", WRITING[4].1));
+    rows.push((
+        "wiki/.wiki/cache/search.v2.db-journal",
+        "search",
+        WRITING[4].1,
+    ));
     for (planted, command, args) in rows {
         let sandbox = Sandbox::new()?;
         let work = sandbox.work();
@@ -76,14 +85,15 @@ fn writing_commands_refuse_a_link_git_tracks_where_they_write() -> TestResult {
             Some(2),
             "{planted} {command}: {output}"
         );
-        let shown = planted
-            .strip_prefix("wiki/")
-            .map_or_else(|| "[ROOT]/work/wiki".to_owned(), ToOwned::to_owned);
+        let (shown, hint) = planted.strip_prefix("wiki/").map_or_else(
+            || ("[ROOT]/work/wiki".to_owned(), REAL_PATH_HINT),
+            |below| (below.to_owned(), SHARE_HINT),
+        );
         assert_eq!(
             output.stderr,
             format!(
                 "error: Cannot write to the wiki: {shown} is a symlink git tracks.\nhint: \
-                {SHARE_HINT}\n"
+                {hint}\n"
             ),
             "{planted} {command}"
         );
@@ -289,7 +299,7 @@ fn writing_commands_read_the_working_folder_as_the_shell_reached_it() -> TestRes
                 output.stderr,
                 format!(
                     "error: Cannot write to the wiki: [ROOT]/work/wiki is a symlink git \
-                    tracks.\nhint: {SHARE_HINT}\n"
+                    tracks.\nhint: {REAL_PATH_HINT}\n"
                 ),
                 "{folder} {pwd:?}"
             );
@@ -301,6 +311,70 @@ fn writing_commands_read_the_working_folder_as_the_shell_reached_it() -> TestRes
             assert!(
                 index.windows(row.len()).any(|window| window == row),
                 "{pwd:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a link a repository above the wiki's own tracks is refused on
+/// the path through it, and followed by the wiki's real path: a home folder
+/// kept as a git repository may track a link the user made, such as
+/// `work -> ../ext/work`, to the folder that holds the wiki's own
+/// repository. `update` with the wiki named through that link refuses it
+/// and says to name the wiki by its real path, and with the wiki named by
+/// its real path writes there.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes a page of the tree it builds"
+)]
+fn writing_commands_refuse_a_link_a_repository_above_the_wiki_tracks() -> TestResult {
+    for (named, refused) in [
+        ("home/work/project/wiki", true),
+        ("ext/work/project/wiki", false),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        let project = work.join("ext/work/project");
+        fs::create_dir_all(&project)?;
+        sandbox.git(&project, &["init", "-q"])?;
+        let mut init = sandbox.command(&["init", "--path", "wiki"]);
+        init.env("OFFLINE_MODE", "true").current_dir(&project);
+        let made = sandbox.observe(init)?;
+        anyhow::ensure!(made.status.success(), "{made}");
+        let home = work.join("home");
+        fs::create_dir(&home)?;
+        sandbox.git(&home, &["init", "-q"])?;
+        unix::fs::symlink("../ext/work", home.join("work"))?;
+        sandbox.git(&home, &["add", "--", "work"])?;
+        let root = project.join("wiki");
+        fs::create_dir_all(root.join("core"))?;
+        fs::write(root.join("core/notes.md"), "# Notes\n\nText.\n")?;
+        let before = tree(&root)?;
+        let path = work.join(named);
+        let path = path.to_str().expect("the sandbox's path should be UTF-8");
+        let mut run = sandbox.command(&["update", "--path", path]);
+        run.current_dir(&project);
+        let output = sandbox.observe(run)?;
+        if refused {
+            assert_eq!(output.status.code(), Some(2), "{named}: {output}");
+            assert_eq!(
+                output.stderr,
+                format!(
+                    "error: Cannot write to the wiki: [ROOT]/work/home/work is a symlink git \
+                    tracks.\nhint: {REAL_PATH_HINT}\n"
+                ),
+                "{named}"
+            );
+            assert_eq!(tree(&root)?, before, "{named}");
+        } else {
+            assert!(output.status.success(), "{named}: {output}");
+            let index = fs::read(root.join("core/_index.md"))?;
+            let row: &[u8] = b"[[core/notes|notes]]";
+            assert!(
+                index.windows(row.len()).any(|window| window == row),
+                "{named}"
             );
         }
     }

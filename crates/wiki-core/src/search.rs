@@ -98,7 +98,7 @@ const SNIPPET_TOKENS: u32 = 12;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The suffixes of the index's own file and of its write-ahead log's.
-pub(crate) const DATABASE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
+const DATABASE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 
 /// SQLite's generic error code, which FTS5 gives a query it cannot parse
 /// and a column the table does not have.
