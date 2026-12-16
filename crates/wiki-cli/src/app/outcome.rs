@@ -224,7 +224,8 @@ impl CommandError {
     /// Returns the remedies the command line knows for this failure, which
     /// print after it, each on a `hint:` line. The remedy for a link git
     /// tracks on the path that names the wiki names where the link leads, as
-    /// a clone's committed link leads where the clone chose.
+    /// a clone's committed link leads where the clone chose, and shows it as
+    /// Python's `repr` does, as the clone chose its text too.
     pub(crate) fn hints(&self) -> Vec<String> {
         let fixed: &[&str] = match self {
             Self::NoHomeDirectory => &["pass `--project` to install into the current directory"],
@@ -238,7 +239,7 @@ impl CommandError {
                 return vec![format!(
                     "this link leads to {}; if you made it, name the wiki by its real path, or \
                     enter its folder with `cd -P`",
-                    path::py_display(target)
+                    path::py_repr(target)
                 )];
             }
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
@@ -455,7 +456,7 @@ mod tests {
                     path: PathBuf::from("/home/work"),
                     target: PathBuf::from("/ext/work"),
                 }),
-                "leads to /ext/work; if you made it, name the wiki by its real path",
+                "leads to '/ext/work'; if you made it, name the wiki by its real path",
             ),
             (
                 CommandError::LinkedWiki(LinkedWikiError::TrackedLink {

@@ -88,8 +88,9 @@ fn writing_commands_refuse_a_link_git_tracks_where_they_write() -> TestResult {
         );
         let (shown, hint) = planted.strip_prefix("wiki/").map_or_else(
             || {
-                let hint = format!("this link leads to [ROOT]/work/victim/wiki; {REAL_PATH_HINT}");
-                ("[ROOT]/work/wiki".to_owned(), hint)
+                let hint =
+                    format!("this link leads to '[ROOT]/work/victim/wiki'; {REAL_PATH_HINT}");
+                ("'[ROOT]/work/wiki'".to_owned(), hint)
             },
             |below| (below.to_owned(), SHARE_HINT.to_owned()),
         );
@@ -239,7 +240,7 @@ fn writing_commands_refuse_a_link_where_git_cannot_answer() -> TestResult {
             assert_eq!(
                 output.stderr,
                 format!(
-                    "error: Cannot write to the wiki: [ROOT]/work/wiki is a symlink, and git \
+                    "error: Cannot write to the wiki: '[ROOT]/work/wiki' is a symlink, and git \
                     could not tell whether it is tracked ({said}).\n"
                 ),
                 "{git}"
@@ -302,8 +303,8 @@ fn writing_commands_read_the_working_folder_as_the_shell_reached_it() -> TestRes
             assert_eq!(
                 output.stderr,
                 format!(
-                    "error: Cannot write to the wiki: [ROOT]/work/wiki is a symlink git \
-                    tracks.\nhint: this link leads to [ROOT]/work/victim/wiki; {REAL_PATH_HINT}\n"
+                    "error: Cannot write to the wiki: '[ROOT]/work/wiki' is a symlink git \
+                    tracks.\nhint: this link leads to '[ROOT]/work/victim/wiki'; {REAL_PATH_HINT}\n"
                 ),
                 "{folder} {pwd:?}"
             );
@@ -366,8 +367,8 @@ fn writing_commands_refuse_a_link_a_repository_above_the_wiki_tracks() -> TestRe
             assert_eq!(
                 output.stderr,
                 format!(
-                    "error: Cannot write to the wiki: [ROOT]/work/home/work is a symlink git \
-                    tracks.\nhint: this link leads to [ROOT]/work/ext/work; {REAL_PATH_HINT}\n"
+                    "error: Cannot write to the wiki: '[ROOT]/work/home/work' is a symlink git \
+                    tracks.\nhint: this link leads to '[ROOT]/work/ext/work'; {REAL_PATH_HINT}\n"
                 ),
                 "{named}"
             );
@@ -382,6 +383,43 @@ fn writing_commands_refuse_a_link_a_repository_above_the_wiki_tracks() -> TestRe
             );
         }
     }
+    Ok(())
+}
+
+/// Checks that a refused link whose text holds a line end, a carriage return,
+/// an escape sequence and a right-to-left override shows them as text: a
+/// clone chooses its committed link's text, so where the link leads shows as
+/// Python's `repr` shows it, byte for byte as v1 shows it. The refusal stays
+/// one line and its hint another, and no control character or override
+/// reaches the terminal, where it could add a fake line or overwrite or hide
+/// the real target.
+#[test]
+fn writing_commands_show_a_link_that_names_its_target_oddly_as_text() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let name = "decoy\nhint: SECOND LINE\rOVERWRITE\x1b[2KERASED\u{202e}RTL";
+    fs::create_dir(work.join(name))?;
+    unix::fs::symlink(name, work.join("wiki"))?;
+    sandbox.git(&work, &["add", "--", "wiki"])?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["init"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    let target = r"'[ROOT]/work/decoy\nhint: SECOND LINE\rOVERWRITE\x1b[2KERASED\u202eRTL'";
+    assert_eq!(
+        output.stderr,
+        format!(
+            "error: Cannot write to the wiki: '[ROOT]/work/wiki' is a symlink git tracks.\nhint: \
+            this link leads to {target}; {REAL_PATH_HINT}\n"
+        )
+    );
+    assert!(
+        !output.stderr.contains(['\r', '\u{1b}', '\u{202e}']),
+        "{output}"
+    );
+    assert_eq!(tree(&work)?, before);
     Ok(())
 }
 

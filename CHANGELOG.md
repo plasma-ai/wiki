@@ -89,17 +89,19 @@ releases.
   among them, which SQLite writes through a link. For a link on the path that
   names the wiki, the hint says where the link leads and, if the user made it,
   to name the wiki by its real path or enter its folder with `cd -P`, as where a
-  home folder kept as a repository tracks the user's own `work -> ../ext/work`;
-  for one below the wiki's root, it says a folder can be shared through a
-  symlink git does not track. The path a command names the wiki by is its
-  `--path`, read from the current directory where it is relative, or the current
-  directory and, where the wiki is the `wiki/` folder under it, that folder. The
-  current directory is read as the shell reached it, from `PWD` where `PWD`
-  names it, so a shell that changes into a wiki through a committed link has the
-  link refused; a command started in a folder with no such `PWD` sees only the
-  folder the link leads to. git is asked as for the Obsidian install, and a link
-  below a `.git` where git cannot tell whether it tracks the link is refused the
-  same way, with
+  home folder kept as a repository tracks the user's own `work -> ../ext/work`,
+  with the path and where its link leads quoted as Python's `repr` shows them,
+  so a line end or an escape sequence a clone puts in either prints as text; for
+  one below the wiki's root, it says a folder can be shared through a symlink
+  git does not track. The path a command names the wiki by is its `--path`, read
+  from the current directory where it is relative, or the current directory and,
+  where the wiki is the `wiki/` folder under it, that folder. The current
+  directory is read as the shell reached it, from `PWD` where `PWD` names it, so
+  a shell that changes into a wiki through a committed link has the link
+  refused; a command started in a folder with no such `PWD` sees only the folder
+  the link leads to. git is asked as for the Obsidian install, and a link below
+  a `.git` where git cannot tell whether it tracks the link is refused the same
+  way, with
   `Cannot write to the wiki: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
   A link git does not track is the user's own, such as a wiki folder kept
   elsewhere and linked into a checkout, and they follow it, as they follow every

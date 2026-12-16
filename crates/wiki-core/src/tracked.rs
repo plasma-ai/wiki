@@ -59,10 +59,12 @@ pub enum LinkedWikiError {
     /// tracks: a clone's committed link would have the command write where
     /// it leads, outside the repository. A repository above the wiki, such
     /// as a home folder kept as one, may track a link the user made, which
-    /// the wiki's real path passes by.
+    /// the wiki's real path passes by. A clone may choose the path's names
+    /// and the link's text, so each shows as Python's `repr` shows it, a
+    /// line end or an escape sequence in it as text.
     #[error(
         "Cannot write to the wiki: {} is a symlink git tracks.",
-        path::py_display(.path)
+        path::py_repr(.path)
     )]
     TrackedPathLink {
         /// The link, whole.
@@ -80,16 +82,30 @@ pub enum LinkedWikiError {
         /// The link, below the root.
         path: PathBuf,
     },
-    /// The path is a symlink below a `.git` where git is missing or fails,
-    /// so git cannot tell whether it tracks the link.
+    /// A part of a path the command names the wiki by is a symlink below a
+    /// `.git` where git is missing or fails, so git cannot tell whether it
+    /// tracks the link. The path shows as
+    /// [`LinkedWikiError::TrackedPathLink`]'s does.
+    #[error(
+        "Cannot write to the wiki: {} is a symlink, and git could not tell whether it is \
+        tracked ({failure}).",
+        path::py_repr(.path)
+    )]
+    UncheckedPathLink {
+        /// The link, whole.
+        path: PathBuf,
+        /// The line git failed with, or what stopped it.
+        failure: String,
+    },
+    /// A path below the root the command writes in or through is a symlink
+    /// git cannot tell of, as [`LinkedWikiError::UncheckedPathLink`] is.
     #[error(
         "Cannot write to the wiki: {} is a symlink, and git could not tell whether it is \
         tracked ({failure}).",
         path::py_display(.path)
     )]
     UncheckedLink {
-        /// The link: below the root, or a part of a path the command names
-        /// the wiki by, whole.
+        /// The link, below the root.
         path: PathBuf,
         /// The line git failed with, or what stopped it.
         failure: String,
@@ -223,6 +239,7 @@ impl<'a> TrackedLinks<'a> {
 ///
 /// Returns [`LinkedWikiError::TrackedPathLink`] and
 /// [`LinkedWikiError::TrackedLink`] for a symlink git tracks,
+/// [`LinkedWikiError::UncheckedPathLink`] and
 /// [`LinkedWikiError::UncheckedLink`] for one git cannot tell of,
 /// [`LinkedWikiError::Git`] where git cannot be run, and
 /// [`LinkedWikiError::Interrupted`] where the run is asked to stop.
@@ -237,11 +254,7 @@ pub fn refuse_linked_wiki(
         let mut part = PathBuf::new();
         for component in path.components() {
             part.push(component);
-            refuse_link(links, &part, &part, |path| {
-                let target = path::realpath(&path, Path::new("/"))
-                    .expect("a path read from the file system should hold no NUL");
-                LinkedWikiError::TrackedPathLink { path, target }
-            })?;
+            refuse_link(links, &part, &part, Place::OnPath)?;
         }
     }
     // The paths below the root the command writes in or through.
@@ -257,21 +270,29 @@ pub fn refuse_linked_wiki(
         );
     }
     for relative in &written {
-        refuse_link(links, &root.join(relative), relative, |path| {
-            LinkedWikiError::TrackedLink { path }
-        })?;
+        refuse_link(links, &root.join(relative), relative, Place::BelowRoot)?;
     }
     Ok(())
 }
 
-/// Refuses `path` where it is a symlink git tracks, with the refusal
-/// `tracked` makes, or one in a repository where git cannot tell
+/// Where a link [`refuse_linked_wiki`] checks stands, which says the
+/// refusal that names it.
+#[derive(Clone, Copy)]
+enum Place {
+    /// A part of a path the command names the wiki by.
+    OnPath,
+    /// A path below the root the command writes in or through.
+    BelowRoot,
+}
+
+/// Refuses `path`, a link standing at `place`, where it is a symlink git
+/// tracks, or one in a repository where git cannot tell
 /// ([`TrackedLinks::tracking`]), naming it as `shown`.
 fn refuse_link(
     links: &TrackedLinks<'_>,
     path: &Path,
     shown: &Path,
-    tracked: impl FnOnce(PathBuf) -> LinkedWikiError,
+    place: Place,
 ) -> Result<(), LinkedWikiError> {
     let Ok(metadata) = fs::symlink_metadata(path) else {
         return Ok(());
@@ -279,11 +300,24 @@ fn refuse_link(
     if !metadata.is_symlink() {
         return Ok(());
     }
-    match links.tracking(path, &metadata)? {
-        Tracking::Untracked => Ok(()),
-        Tracking::Tracked => Err(tracked(shown.to_path_buf())),
-        Tracking::Unknown(failure) => Err(LinkedWikiError::UncheckedLink {
-            path: shown.to_path_buf(),
+    let shown = shown.to_path_buf();
+    match (links.tracking(path, &metadata)?, place) {
+        (Tracking::Untracked, _) => Ok(()),
+        (Tracking::Tracked, Place::OnPath) => {
+            let target = path::realpath(path, Path::new("/"))
+                .expect("a path read from the file system should hold no NUL");
+            Err(LinkedWikiError::TrackedPathLink {
+                path: shown,
+                target,
+            })
+        }
+        (Tracking::Tracked, Place::BelowRoot) => Err(LinkedWikiError::TrackedLink { path: shown }),
+        (Tracking::Unknown(failure), Place::OnPath) => Err(LinkedWikiError::UncheckedPathLink {
+            path: shown,
+            failure,
+        }),
+        (Tracking::Unknown(failure), Place::BelowRoot) => Err(LinkedWikiError::UncheckedLink {
+            path: shown,
             failure,
         }),
     }
