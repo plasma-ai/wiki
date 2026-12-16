@@ -133,6 +133,12 @@ _WalkStep = tuple[pathlib.Path, list[pathlib.Path]]
 # by the folder, each link by its device and inode; or the line git failed with
 _IndexLinks = dict[pathlib.Path, Union[frozenset[tuple[int, int]], str]]
 
+# the remedy a refused link on a path that names the wiki ends with: the
+# wiki's real path, or a working folder entered by it, holds no link
+_REAL_PATH_REMEDY = 'Name the wiki by its real path, or enter its folder with `cd -P`'
+# the remedy a refused link below the wiki's root ends with
+_SHARE_REMEDY = 'Share a folder through a symlink git does not track'
+
 # the malformed-frontmatter reasons the planners keep a page as written for:
 # a body that is valid YAML but not a key: value mapping (a bare sentence, a
 # list), a mapping whose keys open off column 0 (a flow or indented mapping),
@@ -1865,13 +1871,17 @@ class Wiki:
         each path below the root the command writes in or through:
         ``.wiki``, where ``writes`` is ``'settings'``; ``.wiki/cache``
         too, where it is ``'cache'``; and the search index's files there,
-        which SQLite writes through a link, too, where it is ``'index'``.
-        A file the command writes whole, such as the settings file,
-        replaces a link and is not checked. A symlink git tracks is
-        refused, and so is one below a ``.git`` where git cannot tell
-        (:func:`_link_tracking`); one git does not track is the user's
-        own, and the command follows it. ``listed`` keeps each
-        repository's links for the run.
+        which SQLite writes through a link, too, where it is ``'index'``:
+        the index, its write-ahead log's two files, and the rollback
+        journal SQLite opens as it sets the index up. A file the command
+        writes whole, such as the settings file, replaces a link and is
+        not checked. A symlink git tracks is refused, and so is one below
+        a ``.git`` where git cannot tell (:func:`_link_tracking`); one git
+        does not track is the user's own, and the command follows it. The
+        refusal of a link on a path that names the wiki says to name the
+        wiki by its real path, which holds no link: a repository above the
+        wiki, such as a home folder kept as one, may track a link the user
+        made. ``listed`` keeps each repository's links for the run.
 
         Raises:
             ValueError: If such a path is a symlink git tracks, or cannot
@@ -1881,7 +1891,7 @@ class Wiki:
         # each symlink on a path the command names the wiki by, from the top
         for path in named:
             for part in (*reversed(path.parents), path):
-                _refuse_wiki_link(part, str(part), listed)
+                _refuse_wiki_link(part, str(part), listed, remedy=_REAL_PATH_REMEDY)
         # the paths below the root the command writes in or through
         written = [WIKI_DIR]
         if writes != 'settings':
@@ -1889,10 +1899,12 @@ class Wiki:
         if writes == 'index':
             written += [
                 f'{WIKI_CACHE}/{_search._CACHE_NAME}{suffix}'
-                for suffix in ('', '-wal', '-shm')
+                for suffix in ('', '-wal', '-shm', '-journal')
             ]
         for relative in written:
-            _refuse_wiki_link(self._root / relative, relative, listed)
+            _refuse_wiki_link(
+                self._root / relative, relative, listed, remedy=_SHARE_REMEDY
+            )
 
     def _check_vault(self: Wiki, listed: _IndexLinks) -> None:
         """Check what the install of the staged config writes, writing nothing.
@@ -8524,12 +8536,19 @@ def _refuse_link(
         )
 
 
-def _refuse_wiki_link(path: pathlib.Path, shown: str, listed: _IndexLinks) -> None:
+def _refuse_wiki_link(
+    path: pathlib.Path,
+    shown: str,
+    listed: _IndexLinks,
+    *,
+    remedy: str,
+) -> None:
     """Refuse ``path``, through which a command writes in the wiki, if a tracked link.
 
     A symlink git tracks is refused, and so is one below a ``.git`` where
     git cannot tell (:func:`_link_tracking`), each named as ``shown``; a
     link git does not track is the user's own, and the command follows it.
+    The refusal of a tracked link ends with ``remedy``.
     """
     try:
         found = os.lstat(path)
@@ -8544,11 +8563,7 @@ def _refuse_wiki_link(path: pathlib.Path, shown: str, listed: _IndexLinks) -> No
             f'is a symlink, and git could not tell whether it is tracked ({tracked})',
         )
     if tracked:
-        raise _wiki_write_error(
-            shown,
-            'is a symlink git tracks. Share a folder through a symlink git does'
-            ' not track',
-        )
+        raise _wiki_write_error(shown, f'is a symlink git tracks. {remedy}')
 
 
 def _link_tracking(

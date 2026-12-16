@@ -264,12 +264,17 @@ A command that writes in the wiki — ``init``, ``config``, ``update``,
 would write through one, before its first write: each link on the path it
 names the wiki by, ``.wiki``, ``.wiki/cache`` for each of them but
 ``config``, which writes no cache, and the files of the search index there
-for ``search``, which SQLite writes through a link. A clone's committed link
-there, such as a wiki folder committed as ``wiki -> ../elsewhere``, would
-otherwise have the command write pages, indexes, settings or caches wherever
-the link leads, outside the repository. The refusal is ``Cannot write to the
-wiki: <path> is a symlink git tracks.``, which goes on to say that a folder
-can be shared through a symlink git does not track, with exit 2. git is
+for ``search``, its rollback journal among them, which SQLite writes through
+a link. A clone's committed link there, such as a wiki folder committed as
+``wiki -> ../elsewhere``, would otherwise have the command write pages,
+indexes, settings or caches wherever the link leads, outside the repository.
+The refusal is ``Cannot write to the wiki: <path> is a symlink git
+tracks.``, with exit 2. For a link on the path that names the wiki, it goes
+on to say to name the wiki by its real path or enter its folder with
+``cd -P``: either way the path holds no link. That helps where a repository
+above the wiki, such as a home folder kept as one, tracks a link the user
+made, such as ``work -> ../ext/work``. For a link below the wiki's root, it
+says that a folder can be shared through a symlink git does not track. git is
 asked as the Obsidian install asks it (see :doc:`/guide/obsidian`), so a link
 below a ``.git`` where git cannot tell whether it tracks the link is refused
 too, with ``Cannot write to the wiki: <path> is a symlink, and git could not

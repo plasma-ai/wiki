@@ -184,6 +184,7 @@ __all__ = [
     'test_writing_commands_follow_a_symlink_git_does_not_track',
     'test_writing_commands_refuse_a_symlink_where_git_cannot_answer',
     'test_writing_commands_read_the_working_folder_as_the_shell_reached_it',
+    'test_writing_commands_refuse_a_symlink_a_repository_above_the_wiki_tracks',
     'test_reading_commands_follow_a_symlink_git_tracks',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
@@ -1029,10 +1030,15 @@ _TRACKED_LINK = (
 # the refusal of such a symlink where git cannot tell whether it tracks it,
 # after the path and before the line git failed with
 _UNCHECKED_LINK = 'is a symlink, and git could not tell whether it is tracked'
-# the refusal of a symlink git tracks that a command would write in the wiki
-# through, after the path
+# the refusal of a symlink git tracks below the wiki's root that a command
+# would write in the wiki through, after the path
 _TRACKED_WIKI_LINK = (
     'is a symlink git tracks. Share a folder through a symlink git does not track.'
+)
+# the refusal of such a link on a path that names the wiki, after the path
+_TRACKED_PATH_LINK = (
+    'is a symlink git tracks. Name the wiki by its real path, or enter its folder'
+    ' with `cd -P`.'
 )
 
 
@@ -6090,6 +6096,9 @@ _WRITING_COMMANDS = {
             if command != 'config'
         ),
         pytest.param('wiki/.wiki/cache/search.db', 'search', id='search-index'),
+        pytest.param(
+            'wiki/.wiki/cache/search.db-journal', 'search', id='search-journal'
+        ),
     ],
 )
 def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
@@ -6105,7 +6114,8 @@ def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
     the repository: ``init``, ``config``, ``update``, ``new``, ``search``
     and ``map`` each refuse such a link where they write, with the one
     line and exit 2, before their first write, so the tree is left as it
-    was, the folder the link leads to among it.
+    was, the folder the link leads to among it. The search index's files
+    include the rollback journal SQLite opens as it sets the index up.
     """
     _git_repo(tmp_path)
     _linked_wiki(tmp_path, planted, made=(command != 'init'))
@@ -6116,9 +6126,10 @@ def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
     assert result.returncode == 2, result.stdout + result.stderr
     if planted == 'wiki':
         shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
+        error = f'Cannot write to the wiki: {shown} {_TRACKED_PATH_LINK}'
     else:
         shown = planted.removeprefix('wiki/')
-    error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
+        error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
     assert result.stderr.splitlines() == [f'Error: {error}']
     assert _kinds(tmp_path) == before
 
@@ -6275,12 +6286,58 @@ def test_writing_commands_read_the_working_folder_as_the_shell_reached_it(
     if refused:
         assert result.returncode == 2, result.stdout + result.stderr
         shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
-        error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
+        error = f'Cannot write to the wiki: {shown} {_TRACKED_PATH_LINK}'
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(tmp_path) == before
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert '[[core/notes|notes]]' in (victim / 'core' / '_index.md').read_text()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('named', 'refused'),
+    argvalues=[
+        pytest.param('home/work/project/wiki', True, id='through-the-link'),
+        pytest.param('ext/work/project/wiki', False, id='by-the-real-path'),
+    ],
+)
+def test_writing_commands_refuse_a_symlink_a_repository_above_the_wiki_tracks(
+    tmp_path: pathlib.Path,
+    named: str,
+    refused: bool,
+) -> None:
+    """A link a repository above the wiki's own tracks is refused on the path through it.
+
+    A home folder kept as a git repository may track a link the user made,
+    such as ``work -> ../ext/work``, to the folder that holds the wiki's
+    own repository. ``update`` with the wiki named through that link
+    refuses it, saying to name the wiki by its real path, and with the wiki
+    named by its real path writes there.
+    """
+    home = tmp_path / 'home'
+    project = tmp_path / 'ext' / 'work' / 'project'
+    project.mkdir(parents=True)
+    _git_repo(project)
+    root = project / 'wiki'
+    assert _wiki(project, 'init', '--path', str(root), home=tmp_path).returncode == 0
+    home.mkdir()
+    _git_repo(home)
+    (home / 'work').symlink_to(os.path.join('..', 'ext', 'work'))
+    assert _git(home, 'add', '--', 'work').returncode == 0
+    _write(root / 'core' / 'notes.md', _page('Notes', 'Some notes.', 'Text.'))
+    before = _kinds(root)
+
+    result = _wiki(project, 'update', '--path', str(tmp_path / named), home=tmp_path)
+    if refused:
+        assert result.returncode == 2, result.stdout + result.stderr
+        shown = os.path.join(os.path.realpath(tmp_path), 'home', 'work')
+        error = f'Cannot write to the wiki: {shown} {_TRACKED_PATH_LINK}'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(root) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '[[core/notes|notes]]' in (root / 'core' / '_index.md').read_text()
 
 
 @_needs_git
