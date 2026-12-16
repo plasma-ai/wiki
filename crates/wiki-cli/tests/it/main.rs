@@ -7,6 +7,7 @@ mod clock;
 mod completion;
 mod init;
 mod interrupt;
+mod links;
 mod lint;
 mod map;
 mod matching;

@@ -517,7 +517,9 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
 /// git does not track is the user's own, such as an `.obsidian` folder
 /// shared between vaults, and the install follows it. A link in a repository
 /// where git cannot tell is refused too. A file the install writes that is a
-/// link is replaced, never followed.
+/// link is replaced, never followed. `links` keeps each repository's links
+/// for the run, which the check of the links on the run's way to the wiki
+/// shares ([`refuse_linked_wiki`](crate::tracked::refuse_linked_wiki)).
 ///
 /// # Errors
 ///
@@ -529,38 +531,36 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
 /// [`ConfigError::NotRegular`] and [`ConfigError::Unreadable`] for a staged
 /// plugin's file the copy cannot read, the failure [`update_config`] returns
 /// for a file it reads or merges, or a folder of the staged config it lists,
-/// and [`ConfigError::Interrupted`] where `context` asks the run to stop.
+/// and [`ConfigError::Interrupted`] where the run is asked to stop.
 pub fn check_vault(
-    git: &Git,
     root: &Path,
     offline: Option<&OsStr>,
-    context: Context<'_>,
+    links: &TrackedLinks<'_>,
 ) -> Result<(), ConfigError> {
     let online = !is_offline(offline)?;
     let staged = root.join(STAGED);
     let plugins = root.join(VAULT).join("plugins");
-    let links = TrackedLinks::new(git, context);
     // The folders the install makes, then the files it writes in each
     // plugin's folder, in the order it makes them.
-    refuse_link(root, &root.join(WIKI_DIR), &links)?;
-    refuse_not_folder(root, &staged, &links)?;
+    refuse_link(root, &root.join(WIKI_DIR), links)?;
+    refuse_not_folder(root, &staged, links)?;
     let source = if fs::metadata(&staged).is_ok() {
         StagedConfig::Folder(&staged)
     } else {
         StagedConfig::Template
     };
-    refuse_not_folder(root, &root.join(VAULT), &links)?;
-    refuse_not_folder(root, &plugins, &links)?;
-    source.refuse_plugin_kinds(root, &plugins, online, &links)?;
+    refuse_not_folder(root, &root.join(VAULT), links)?;
+    refuse_not_folder(root, &plugins, links)?;
+    source.refuse_plugin_kinds(root, &plugins, online, links)?;
     for id in BUNDLED {
         let target = plugins.join(id);
-        refuse_not_folder(root, &target, &links)?;
+        refuse_not_folder(root, &target, links)?;
         for name in BUNDLED_ASSETS {
             refuse_folder(root, &target.join(name))?;
         }
     }
     // The top-level JSON files the install reads and merges.
-    vault_texts(root, &source, Some(&links))?;
+    vault_texts(root, &source, Some(links))?;
     Ok(())
 }
 
@@ -1402,7 +1402,8 @@ mod tests {
         }
         let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
         let running = AtomicBool::new(false);
-        let check = || check_vault(&git, root, None, Context::new(&running));
+        let links = TrackedLinks::new(&git, Context::new(&running));
+        let check = || check_vault(root, None, &links);
         check()?;
         fs::create_dir_all(vault.join("p/sub/x.json"))?;
         let refused = check().map_err(|error| error.to_string());

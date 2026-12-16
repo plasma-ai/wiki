@@ -302,6 +302,46 @@ pub fn enclosing_wiki_root(
     places.wiki_roots(path.ancestors().skip(1), &exempt)
 }
 
+/// Returns each path a command names the wiki at `root` by, absolute, as
+/// v1's `named_paths` does: a command that writes in the wiki checks each
+/// symlink on them before its first write
+/// ([`tracked::refuse_linked_wiki`](crate::tracked::refuse_linked_wiki)). A
+/// `path` that is given names the wiki, read from the working folder where it
+/// is relative; with none, the working folder names it, and so does its
+/// `wiki` folder where that leads to `root`. Wherever the working folder is
+/// read, `logical`, the path the shell reached it by, counts too, since the
+/// process sees only the folder a link on that path leads to.
+///
+/// # Errors
+///
+/// Returns [`ResolveRootError::NoHome`] where `path` opens with a `~` and no
+/// home is found, [`ResolveRootError::Cwd`] where the working folder cannot
+/// be read, and [`ResolveRootError::Realpath`] where a path holds a NUL.
+pub fn named_paths(
+    path: Option<&Path>,
+    root: &Path,
+    places: &Places<'_>,
+    logical: Option<&Path>,
+) -> Result<Vec<PathBuf>, ResolveRootError> {
+    let mut named = Vec::new();
+    if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
+        let given = places.expanduser(path)?;
+        if given.is_absolute() {
+            return Ok(vec![given]);
+        }
+        named.push(places.cwd()?.join(given));
+    } else {
+        let fallback = places.cwd()?.join(DEFAULT_WIKI_NAME);
+        if places.realpath(&fallback)? == root {
+            named.push(fallback);
+        }
+    }
+    if let Some(logical) = logical {
+        named.insert(0, logical.to_path_buf());
+    }
+    Ok(named)
+}
+
 /// The refusal of [`refuse_nested_init`], in v1's words.
 #[derive(Debug, thiserror::Error)]
 pub enum RefuseInitError {

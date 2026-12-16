@@ -10,6 +10,9 @@ use wiki_core::notice::Notice;
 use wiki_core::root;
 use wiki_core::root::Inside;
 use wiki_core::root::Places;
+use wiki_core::tracked;
+use wiki_core::tracked::TrackedLinks;
+use wiki_core::tracked::Writes;
 
 use crate::app::outcome::CommandError;
 use crate::app::output::Output;
@@ -62,6 +65,28 @@ pub(crate) fn resolve(
     }
     let root = result?;
     Ok(Resolved { root, notices })
+}
+
+/// Refuses, before a command's first write, a symlink git tracks, or one git
+/// cannot tell of, on a path the command names its wiki at `root` by, `path`
+/// being its `--path`, or where it writes in `.wiki`, as `writes` says
+/// ([`tracked::refuse_linked_wiki`]), as v1's command does. The working
+/// folder counts as the shell reached it, where `PWD` names it.
+/// `links` keeps each repository's links for the run.
+pub(crate) fn refuse_linked(
+    config: &Config,
+    path: Option<&Path>,
+    root: &Path,
+    writes: Writes,
+    links: &TrackedLinks<'_>,
+) -> Result<(), CommandError> {
+    let places = Places {
+        cwd: config.cwd.as_deref(),
+        home: config.user_home.as_deref(),
+    };
+    let named = root::named_paths(path, root, &places, config.pwd.as_deref())?;
+    tracked::refuse_linked_wiki(links, &named, root, writes)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -164,6 +189,7 @@ mod tests {
             tzpath: Vec::new(),
             temp: top.to_path_buf(),
             cwd: Ok(top.to_path_buf()),
+            pwd: None,
             freeze_time: None,
             git: Git::new([]),
             threads: None,

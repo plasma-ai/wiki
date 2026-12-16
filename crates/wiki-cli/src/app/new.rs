@@ -14,6 +14,8 @@ use wiki_core::new;
 use wiki_core::notice::Notice;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
+use wiki_core::tracked::TrackedLinks;
+use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
@@ -108,6 +110,14 @@ pub(crate) fn run(
         args.path.as_deref(),
         Inside::Refuse,
         context,
+    )?;
+    let links = TrackedLinks::new(&config.git, context);
+    root::refuse_linked(
+        config,
+        args.path.as_deref(),
+        &resolved.root,
+        Writes::Cache,
+        &links,
     )?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(

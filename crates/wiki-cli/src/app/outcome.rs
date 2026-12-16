@@ -20,6 +20,7 @@ use wiki_core::root::ResolveWikiError;
 use wiki_core::search::SearchError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
+use wiki_core::tracked::LinkedWikiError;
 use wiki_core::update::UpdateError;
 use wiki_pytext::codec;
 use wiki_pytext::repr;
@@ -122,6 +123,10 @@ pub(crate) enum CommandError {
     /// The Obsidian config cannot be installed.
     #[error(transparent)]
     Config(ConfigError),
+    /// A command that writes in the wiki would write through a symlink git
+    /// tracks, or one git cannot tell of.
+    #[error(transparent)]
+    LinkedWiki(LinkedWikiError),
     /// git's merge driver cannot be wired.
     #[error(transparent)]
     MergeDriver(MergeDriverError),
@@ -198,6 +203,7 @@ impl CommandError {
             | Self::SettingsNotObject
             | Self::Init(_)
             | Self::Config(_)
+            | Self::LinkedWiki(_)
             | Self::MergeDriver(_)
             | Self::ReadEntry(_)
             | Self::Match(_)
@@ -226,6 +232,9 @@ impl CommandError {
             Self::Config(ConfigError::TrackedLink { .. }) => {
                 &["share a folder or file through a symlink git does not track"]
             }
+            Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
+                &["share a folder through a symlink git does not track"]
+            }
             Self::Usage(_)
             | Self::Write(_)
             | Self::Stdin(_)
@@ -243,6 +252,7 @@ impl CommandError {
             | Self::SettingsNotObject
             | Self::Init(_)
             | Self::Config(_)
+            | Self::LinkedWiki(_)
             | Self::MergeDriver(_)
             | Self::ReadEntry(_)
             | Self::Match(_)
@@ -293,6 +303,16 @@ impl From<ConfigError> for CommandError {
         match error {
             ConfigError::Interrupted(_) => Self::Interrupted,
             error => Self::Config(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<LinkedWikiError> for CommandError {
+    fn from(error: LinkedWikiError) -> Self {
+        match error {
+            LinkedWikiError::Interrupted(_) => Self::Interrupted,
+            error => Self::LinkedWiki(error),
         }
     }
 }
@@ -420,6 +440,12 @@ mod tests {
                 CommandError::LinkSkills(LinkSkillsError::ReadSource(unread())),
                 "without it",
             ),
+            (
+                CommandError::LinkedWiki(LinkedWikiError::TrackedLink {
+                    path: PathBuf::from(".wiki"),
+                }),
+                "symlink git does not track",
+            ),
         ];
         for (error, remedy) in cases {
             let hints = error.hints();
@@ -442,6 +468,7 @@ mod tests {
             CommandError::from(ResolveRootError::Interrupted(Interrupted)),
             CommandError::from(InitError::Interrupted(Interrupted)),
             CommandError::from(ConfigError::Interrupted(Interrupted)),
+            CommandError::from(LinkedWikiError::Interrupted(Interrupted)),
             CommandError::from(MergeDriverError::Interrupted(Interrupted)),
         ];
         for error in stopped {
@@ -458,6 +485,14 @@ mod tests {
         assert!(matches!(
             CommandError::from(ConfigError::Settings(SweepError::LegacyLayout)),
             CommandError::Config(_)
+        ));
+        let unchecked = LinkedWikiError::UncheckedLink {
+            path: PathBuf::from(".wiki"),
+            failure: "git was not found".to_owned(),
+        };
+        assert!(matches!(
+            CommandError::from(unchecked),
+            CommandError::LinkedWiki(_)
         ));
         let failed = RunChildError::Io(io::Error::other("no git"));
         assert!(matches!(

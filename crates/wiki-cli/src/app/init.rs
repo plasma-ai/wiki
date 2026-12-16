@@ -20,6 +20,8 @@ use wiki_core::root::Places;
 use wiki_core::root::ResolveRootError;
 use wiki_core::settings::SETTINGS;
 use wiki_core::settings::Settings;
+use wiki_core::tracked::TrackedLinks;
+use wiki_core::tracked::Writes;
 use wiki_core::walk::INDEX;
 use wiki_pytext::codec;
 use wiki_pytext::json;
@@ -145,9 +147,19 @@ pub(crate) fn run(
     let resolved = root::resolve_wiki_root(Some(&path), &[], &places, context)?;
     let offline = offline_mode(config);
     let pinned = clock::pinned_now(config)?;
-    // What the install of the staged config writes is checked before init
-    // writes anything, so a vault it would refuse leaves the tree as it was.
-    obsidian::check_vault(&config.git, &resolved, offline, context)?;
+    // The symlinks the run writes through and what the install of the staged
+    // config writes are checked before init writes anything, on one listing
+    // of each repository's links, so a run they would refuse leaves the tree
+    // as it was.
+    let links = TrackedLinks::new(&config.git, context);
+    app_root::refuse_linked(
+        config,
+        args.path.as_deref(),
+        &resolved,
+        Writes::Cache,
+        &links,
+    )?;
+    obsidian::check_vault(&resolved, offline, &links)?;
     let Run { result, notices } = init::init(
         &config.git,
         &resolved,

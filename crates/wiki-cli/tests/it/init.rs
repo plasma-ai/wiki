@@ -27,6 +27,10 @@ use crate::support::tree::tree;
 /// The hint of the refusal of a symlink git tracks.
 const SHARE_HINT: &str = "share a folder or file through a symlink git does not track";
 
+/// The hint of the refusal of a symlink git tracks on a command's way to the
+/// wiki.
+const WIKI_SHARE_HINT: &str = "share a folder through a symlink git does not track";
+
 /// Checks that `init` makes the wiki at `wiki` in the working folder, names
 /// it, and warns that it downloaded no plugin, all on stderr; that a
 /// second run leaves the wiki as it stands and says so; that `--settings`
@@ -735,7 +739,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
             "wiki/.wiki",
             "tracked link",
             b"../victim",
-            format!("Cannot install the Obsidian config: .wiki {tracked}"),
+            format!("Cannot write to the wiki: .wiki is a symlink git tracks.\nhint: {WIKI_SHARE_HINT}"),
         ),
         (
             "wiki/.gitattributes",

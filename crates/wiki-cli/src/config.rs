@@ -2,7 +2,10 @@
 
 use std::env;
 use std::ffi::OsString;
+use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 
 use wiki_core::git::Git;
@@ -29,6 +32,10 @@ pub(crate) struct Config {
     /// command that resolves none runs in a folder that is gone, and one
     /// that resolves one prints the error's own text.
     pub(crate) cwd: Result<PathBuf, io::Error>,
+    /// The working folder as the shell reached it, from `PWD`, where `PWD`
+    /// names it ([`logical_cwd`]): a command that writes in the wiki checks
+    /// the symlinks on it, since the working folder's own path shows none.
+    pub(crate) pwd: Option<PathBuf>,
     /// The value of `WIKI_FREEZE_TIME`, which `app::clock::pinned_now` judges
     /// as each command starts, as v1 does.
     pub(crate) freeze_time: Option<OsString>,
@@ -71,6 +78,7 @@ impl Config {
             tzpath: time::tzpath(env::var_os("TZDIR").as_deref()),
             temp: env::temp_dir(),
             cwd: env::current_dir(),
+            pwd: logical_cwd(env::var_os("PWD")),
             freeze_time: env::var_os("WIKI_FREEZE_TIME"),
             git: Git::new(env.iter().cloned()),
             threads: env::var_os("WIKI_THREADS").filter(|threads| !threads.is_empty()),
@@ -79,5 +87,46 @@ impl Config {
                 .map(PathBuf::from),
             env,
         }
+    }
+}
+
+/// Returns `pwd`, the value of `PWD`, where it names the working folder, as
+/// v1's `_logical_cwd` reads it and `pwd -L` does: an absolute path with no
+/// `.` or `..` part, of the working folder's device and inode.
+fn logical_cwd(pwd: Option<OsString>) -> Option<PathBuf> {
+    let pwd = PathBuf::from(pwd?);
+    let dotted = pwd
+        .as_os_str()
+        .as_bytes()
+        .split(|&byte| byte == b'/')
+        .any(|part| part == b"." || part == b"..");
+    if !pwd.is_absolute() || dotted {
+        return None;
+    }
+    let named = fs::metadata(&pwd).ok()?;
+    let here = fs::metadata(".").ok()?;
+    ((named.dev(), named.ino()) == (here.dev(), here.ino())).then_some(pwd)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Checks that `PWD` counts only where it is absolute, holds no `.` or
+    /// `..` part, and names the working folder, which a test runs in at its
+    /// package's root.
+    #[test]
+    fn pwd_counts_only_where_it_names_the_working_folder() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let pwd = |path: &Path| logical_cwd(Some(path.as_os_str().to_owned()));
+        assert_eq!(pwd(here), Some(here.to_path_buf()));
+        assert_eq!(pwd(&here.join(".")), None);
+        assert_eq!(pwd(&here.join("src/..")), None);
+        assert_eq!(pwd(&here.join("src")), None);
+        assert_eq!(pwd(&here.join("gone")), None);
+        assert_eq!(pwd(Path::new("src/..")), None);
+        assert_eq!(logical_cwd(None), None);
     }
 }

@@ -68,7 +68,7 @@ use crate::walk::WalkError;
 pub const DEFAULT_LIMIT: NonZeroU64 = NonZeroU64::new(10).expect("ten should not be zero");
 
 /// The file of the index, in the cache folder.
-const DATABASE: &str = "search.v2.db";
+pub(crate) const DATABASE: &str = "search.v2.db";
 
 /// The version of the index's tables and of what fills them. A change to the
 /// columns, the tokenizer or the fields of a page changes it, so an index of
@@ -98,7 +98,7 @@ const SNIPPET_TOKENS: u32 = 12;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The suffixes of the index's own file and of its write-ahead log's.
-const DATABASE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
+pub(crate) const DATABASE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
 
 /// SQLite's generic error code, which FTS5 gives a query it cannot parse
 /// and a column the table does not have.

@@ -16,6 +16,8 @@ use wiki_core::map::DescLimit;
 use wiki_core::map::MapOptions;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
+use wiki_core::tracked::TrackedLinks;
+use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_pytext::text;
@@ -178,6 +180,18 @@ pub(crate) fn run(
         Inside::Resolve,
         context,
     )?;
+    // A run that counts words writes the counts cache through no symlink git
+    // tracks; one that counts none writes nothing.
+    if options.words {
+        let links = TrackedLinks::new(&config.git, context);
+        root::refuse_linked(
+            config,
+            args.path.as_deref(),
+            &resolved.root,
+            Writes::Cache,
+            &links,
+        )?;
+    }
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
         resolved.root,

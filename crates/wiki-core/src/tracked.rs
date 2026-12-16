@@ -1,7 +1,10 @@
 //! The symlinks git tracks, which a run refuses where it would write or read
 //! through one, as v1's `_link_tracking` and the functions it calls judge
 //! them: a clone's committed link would lead the run out of the repository.
-//! A link git does not track is the user's own, and a run follows it.
+//! A link git does not track is the user's own, and a run follows it. A
+//! command that writes in the wiki checks the links on its way there first
+//! ([`refuse_linked_wiki`]), and the Obsidian install checks those it writes
+//! through or reads.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,8 +23,77 @@ use wiki_pytext::text;
 use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
+use crate::context::Interrupted;
+use crate::counts::CACHE;
 use crate::git;
 use crate::git::Git;
+use crate::search::DATABASE;
+use crate::search::DATABASE_SUFFIXES;
+use crate::settings::WIKI_DIR;
+
+/// What a command writes below the wiki's root, which says the paths there
+/// that [`refuse_linked_wiki`] checks, as the `writes` of v1's
+/// `Wiki._check_links` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Writes {
+    /// The settings file and the staged Obsidian config, in `.wiki`, as
+    /// `config` writes them.
+    Settings,
+    /// Those and the counts cache, in `.wiki/cache`, as `init`, `update`,
+    /// `new` and `map` write it.
+    Cache,
+    /// `.wiki` and the search index's files in `.wiki/cache`, which SQLite
+    /// writes through a link, as `search` writes them.
+    Index,
+}
+
+/// A path a command writes in the wiki through is a symlink git tracks or
+/// cannot tell of ([`refuse_linked_wiki`]).
+#[derive(Debug, thiserror::Error)]
+pub enum LinkedWikiError {
+    /// The path is a symlink git tracks: a clone's committed link would have
+    /// the command write where it leads, outside the repository.
+    #[error(
+        "Cannot write to the wiki: {} is a symlink git tracks.",
+        path::py_display(.path)
+    )]
+    TrackedLink {
+        /// The link: below the root, or a part of a path the command names
+        /// the wiki by, whole.
+        path: PathBuf,
+    },
+    /// The path is a symlink below a `.git` where git is missing or fails,
+    /// so git cannot tell whether it tracks the link.
+    #[error(
+        "Cannot write to the wiki: {} is a symlink, and git could not tell whether it is \
+        tracked ({failure}).",
+        path::py_display(.path)
+    )]
+    UncheckedLink {
+        /// The link, as [`LinkedWikiError::TrackedLink`] names it.
+        path: PathBuf,
+        /// The line git failed with, or what stopped it.
+        failure: String,
+    },
+    /// git cannot be run for a reason other than a missing file (see
+    /// [`Git::run`]), or a pipe to it fails.
+    #[error(transparent)]
+    Git(RunChildError),
+    /// The run was asked to stop while git ran.
+    #[error(transparent)]
+    Interrupted(Interrupted),
+}
+
+/// An interrupt becomes this error's own variant, so a caller finds it one
+/// level down.
+impl From<RunChildError> for LinkedWikiError {
+    fn from(error: RunChildError) -> Self {
+        match error {
+            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Git(error),
+        }
+    }
+}
 
 /// The symlinks a repository's index holds below a folder that holds a
 /// `.git`, each by the device and inode of the link, or the line git failed
@@ -116,6 +188,77 @@ impl<'a> TrackedLinks<'a> {
     }
 }
 
+/// Refuses, before a command's first write, a symlink git tracks, or one
+/// git cannot tell of, that the command would write in the wiki at `root`
+/// through, as v1's `Wiki._check_links` does: a clone's committed link at
+/// the wiki's folder, at `.wiki` or at `.wiki/cache` would have it write
+/// pages, indexes, settings or caches wherever the link leads, outside the
+/// repository. Each part of each path in `named`, the paths the command
+/// names the wiki by, absolute, is checked where it is a symlink, and so is
+/// each path below the root the command writes in or through, as `writes`
+/// says. A file the command writes whole, such as the settings file,
+/// replaces a link and is not checked. A link git does not track is the
+/// user's own, and the command follows it.
+///
+/// # Errors
+///
+/// Returns [`LinkedWikiError::TrackedLink`] for a symlink git tracks,
+/// [`LinkedWikiError::UncheckedLink`] for one git cannot tell of,
+/// [`LinkedWikiError::Git`] where git cannot be run, and
+/// [`LinkedWikiError::Interrupted`] where the run is asked to stop.
+pub fn refuse_linked_wiki(
+    links: &TrackedLinks<'_>,
+    named: &[PathBuf],
+    root: &Path,
+    writes: Writes,
+) -> Result<(), LinkedWikiError> {
+    // Each symlink on a path the command names the wiki by, from the top.
+    for path in named {
+        let mut part = PathBuf::new();
+        for component in path.components() {
+            part.push(component);
+            refuse_link(links, &part, &part)?;
+        }
+    }
+    // The paths below the root the command writes in or through.
+    let mut written = vec![PathBuf::from(WIKI_DIR)];
+    if writes != Writes::Settings {
+        written.push(PathBuf::from(CACHE));
+    }
+    if writes == Writes::Index {
+        written.extend(
+            DATABASE_SUFFIXES
+                .iter()
+                .map(|suffix| Path::new(CACHE).join(format!("{DATABASE}{suffix}"))),
+        );
+    }
+    for relative in &written {
+        refuse_link(links, &root.join(relative), relative)?;
+    }
+    Ok(())
+}
+
+/// Refuses `path` where it is a symlink git tracks, or one in a repository
+/// where git cannot tell ([`TrackedLinks::tracking`]), naming it as `shown`.
+fn refuse_link(links: &TrackedLinks<'_>, path: &Path, shown: &Path) -> Result<(), LinkedWikiError> {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if !metadata.is_symlink() {
+        return Ok(());
+    }
+    match links.tracking(path, &metadata)? {
+        Tracking::Untracked => Ok(()),
+        Tracking::Tracked => Err(LinkedWikiError::TrackedLink {
+            path: shown.to_path_buf(),
+        }),
+        Tracking::Unknown(failure) => Err(LinkedWikiError::UncheckedLink {
+            path: shown.to_path_buf(),
+            failure,
+        }),
+    }
+}
+
 /// Returns each symlink an index holds below `folder`, which holds a `.git`,
 /// by the device and inode of the link, as v1's `_index_links` does: git runs
 /// in `folder` with `folder` as its working tree whatever the repository's
@@ -187,4 +330,26 @@ fn git_failure(finished: Option<&Finished>) -> String {
             || format!("git ended with {}", finished.status),
             ToOwned::to_owned,
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    /// Checks that an interrupt from git becomes the check's own, and that
+    /// any other failure of the run of git keeps its own variant.
+    #[test]
+    fn an_interrupt_from_git_is_the_checks_own() {
+        assert!(matches!(
+            LinkedWikiError::from(RunChildError::Interrupted(Interrupted)),
+            LinkedWikiError::Interrupted(_)
+        ));
+        let broken = RunChildError::Io(io::Error::other("broken pipe"));
+        assert!(matches!(
+            LinkedWikiError::from(broken),
+            LinkedWikiError::Git(_)
+        ));
+    }
 }
