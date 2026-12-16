@@ -21,6 +21,8 @@ use test_case::test_case;
 use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::tree::resolved;
+use crate::support::tree::tree;
 
 /// The hint of the refusal of a symlink git tracks.
 const SHARE_HINT: &str = "share a folder or file through a symlink git does not track";
@@ -1903,45 +1905,6 @@ fn init_says_its_settings_warnings_before_an_unavailable_fence() -> TestResult {
     Ok(())
 }
 
-/// Returns every entry below `root` with what it is and its mode, a link
-/// with its target and a file with its bytes, in the order of their paths.
-/// git's own folder is left out but for its config, which the wiring of the
-/// merge driver writes.
-fn tree(root: &Path) -> TestResult<Vec<(PathBuf, String)>> {
-    let mut entries = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(folder) = pending.pop() {
-        for entry in fs::read_dir(&folder)? {
-            let path = entry?.path();
-            let relative = path.strip_prefix(root)?.to_path_buf();
-            if relative.starts_with(".git") && relative != Path::new(".git/config") {
-                if relative == Path::new(".git") {
-                    pending.push(path);
-                }
-                continue;
-            }
-            let metadata = fs::symlink_metadata(&path)?;
-            let mode = metadata.permissions().mode();
-            let kind = if metadata.is_symlink() {
-                format!("link to {}", fs::read_link(&path)?.display())
-            } else if metadata.is_dir() {
-                pending.push(path.clone());
-                "folder".to_owned()
-            } else if metadata.is_file() {
-                match fs::read(&path) {
-                    Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                    Err(_) => "unreadable".to_owned(),
-                }
-            } else {
-                "other".to_owned()
-            };
-            entries.push((relative, format!("{mode:o} {kind}")));
-        }
-    }
-    entries.sort();
-    Ok(entries)
-}
-
 /// Writes into `folder` the files git reads as a bare repository, whose
 /// config names, as `core.fsmonitor`, a command that appends to a marker in
 /// the sandbox's home, and returns the marker, which exists once git runs
@@ -1999,27 +1962,4 @@ fn old_git_path(sandbox: &Sandbox) -> TestResult<PathBuf> {
     )?;
     fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
     Ok(bin)
-}
-
-/// Returns every entry below `root` read through its links, a file with its
-/// bytes and a folder with none, in the order of their paths: a linked
-/// folder is walked and a linked file read, so a tree reads as it would
-/// with each link's target in its place.
-fn resolved(root: &Path) -> TestResult<Vec<(PathBuf, Option<Vec<u8>>)>> {
-    let mut entries = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(folder) = pending.pop() {
-        for entry in fs::read_dir(&folder)? {
-            let path = entry?.path();
-            let relative = path.strip_prefix(root)?.to_path_buf();
-            if fs::metadata(&path)?.is_dir() {
-                pending.push(path);
-                entries.push((relative, None));
-            } else {
-                entries.push((relative, Some(fs::read(&path)?)));
-            }
-        }
-    }
-    entries.sort();
-    Ok(entries)
 }

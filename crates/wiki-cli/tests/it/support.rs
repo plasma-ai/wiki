@@ -15,6 +15,7 @@ pub(crate) mod git;
 mod shell;
 pub(crate) mod signal;
 pub(crate) mod spawned;
+pub(crate) mod tree;
 
 /// The result a fallible test returns.
 pub(crate) type TestResult<T = ()> = anyhow::Result<T>;
