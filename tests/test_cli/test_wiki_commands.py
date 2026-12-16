@@ -185,6 +185,7 @@ __all__ = [
     'test_writing_commands_refuse_a_symlink_where_git_cannot_answer',
     'test_writing_commands_read_the_working_folder_as_the_shell_reached_it',
     'test_writing_commands_refuse_a_symlink_a_repository_above_the_wiki_tracks',
+    'test_writing_commands_show_a_link_that_names_its_target_oddly_as_text',
     'test_reading_commands_follow_a_symlink_git_tracks',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
@@ -1036,7 +1037,7 @@ _TRACKED_WIKI_LINK = (
     'is a symlink git tracks. Share a folder through a symlink git does not track.'
 )
 # the refusal of such a link on a path that names the wiki, after the path,
-# with {target} where the link leads
+# with {target} the repr of where the link leads
 _TRACKED_PATH_LINK = (
     'is a symlink git tracks. This link leads to {target}; if you made it, name'
     ' the wiki by its real path, or enter its folder with `cd -P`.'
@@ -6127,8 +6128,8 @@ def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
     assert result.returncode == 2, result.stdout + result.stderr
     if planted == 'wiki':
         shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
-        refusal = _TRACKED_PATH_LINK.format(target=os.path.realpath(shown))
-        error = f'Cannot write to the wiki: {shown} {refusal}'
+        refusal = _TRACKED_PATH_LINK.format(target=repr(os.path.realpath(shown)))
+        error = f'Cannot write to the wiki: {shown!r} {refusal}'
     else:
         shown = planted.removeprefix('wiki/')
         error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
@@ -6239,7 +6240,7 @@ def test_writing_commands_refuse_a_symlink_where_git_cannot_answer(
             'failing to list the index': 'fatal: index file corrupt',
         }
         shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
-        error = f'Cannot write to the wiki: {shown} {_UNCHECKED_LINK} ({said[git]}).'
+        error = f'Cannot write to the wiki: {shown!r} {_UNCHECKED_LINK} ({said[git]}).'
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(tmp_path) == before
     else:
@@ -6288,8 +6289,8 @@ def test_writing_commands_read_the_working_folder_as_the_shell_reached_it(
     if refused:
         assert result.returncode == 2, result.stdout + result.stderr
         shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
-        refusal = _TRACKED_PATH_LINK.format(target=os.path.realpath(victim))
-        error = f'Cannot write to the wiki: {shown} {refusal}'
+        refusal = _TRACKED_PATH_LINK.format(target=repr(os.path.realpath(victim)))
+        error = f'Cannot write to the wiki: {shown!r} {refusal}'
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(tmp_path) == before
     else:
@@ -6336,13 +6337,45 @@ def test_writing_commands_refuse_a_symlink_a_repository_above_the_wiki_tracks(
         assert result.returncode == 2, result.stdout + result.stderr
         shown = os.path.join(os.path.realpath(tmp_path), 'home', 'work')
         target = os.path.join(os.path.realpath(tmp_path), 'ext', 'work')
-        refusal = _TRACKED_PATH_LINK.format(target=target)
-        error = f'Cannot write to the wiki: {shown} {refusal}'
+        refusal = _TRACKED_PATH_LINK.format(target=repr(target))
+        error = f'Cannot write to the wiki: {shown!r} {refusal}'
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(root) == before
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert '[[core/notes|notes]]' in (root / 'core' / '_index.md').read_text()
+
+
+@_needs_git
+def test_writing_commands_show_a_link_that_names_its_target_oddly_as_text(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A refused link whose text holds a line end, a carriage return or an escape shows them as text.
+
+    A clone chooses its committed link's text, so where the link leads is
+    shown as its ``repr``: the refusal stays one line, and no control
+    character or right-to-left override reaches the terminal, where it
+    could add a fake line or overwrite or hide the real target.
+    """
+    _git_repo(tmp_path)
+    name = 'decoy\nhint: SECOND LINE\rOVERWRITE\x1b[2KERASED\u202eRTL'
+    (tmp_path / name).mkdir()
+    (tmp_path / 'wiki').symlink_to(name)
+    assert _git(tmp_path, 'add', '--', 'wiki').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'init')
+    assert result.returncode == 2, result.stdout + result.stderr
+    real = os.path.realpath(tmp_path)
+    target = f"'{real}/decoy\\nhint: SECOND LINE\\rOVERWRITE\\x1b[2KERASED\\u202eRTL'"
+    error = (
+        f"Cannot write to the wiki: '{real}/wiki' is a symlink git tracks. This"
+        f' link leads to {target}; if you made it, name the wiki by its real'
+        ' path, or enter its folder with `cd -P`.'
+    )
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not any(char in result.stderr for char in '\r\x1b\u202e')
+    assert _kinds(tmp_path) == before
 
 
 @_needs_git

@@ -136,9 +136,10 @@ _IndexLinks = dict[pathlib.Path, Union[frozenset[tuple[int, int]], str]]
 # the remedy a refused link on a path that names the wiki ends with, {target}
 # where the link leads: a clone's committed link leads where the clone chose,
 # and the user's own is passed by the wiki's real path, or by a working folder
-# entered by it, which holds no link
+# entered by it, which holds no link; the target is the clone's text, so its
+# repr shows a line end or an escape sequence in it as text
 _REAL_PATH_REMEDY = (
-    'This link leads to {target}; if you made it, name the wiki by its real'
+    'This link leads to {target!r}; if you made it, name the wiki by its real'
     ' path, or enter its folder with `cd -P`'
 )
 # the remedy a refused link below the wiki's root ends with
@@ -1887,8 +1888,11 @@ class Wiki:
         leads and, for a link the user made, to name the wiki by its real
         path, which holds no link: a repository above the wiki, such as a
         home folder kept as one, may track a link the user made, while a
-        clone's committed link leads where the clone chose. ``listed`` keeps
-        each repository's links for the run.
+        clone's committed link leads where the clone chose. A path on the
+        way to the wiki, and where its link leads, are names a clone may
+        choose, so the refusal shows each as its ``repr``: a line end or an
+        escape sequence in one prints as text. ``listed`` keeps each
+        repository's links for the run.
 
         Raises:
             ValueError: If such a path is a symlink git tracks, or cannot
@@ -1898,7 +1902,9 @@ class Wiki:
         # each symlink on a path the command names the wiki by, from the top
         for path in named:
             for part in (*reversed(path.parents), path):
-                _refuse_wiki_link(part, str(part), listed, remedy=_REAL_PATH_REMEDY)
+                _refuse_wiki_link(
+                    part, repr(str(part)), listed, remedy=_REAL_PATH_REMEDY
+                )
         # the paths below the root the command writes in or through
         written = [WIKI_DIR]
         if writes != 'settings':

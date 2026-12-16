@@ -661,7 +661,9 @@ may include breaking changes, each listed under a Breaking heading.
   through a link. For a link on the path that names the wiki, the refusal goes
   on to say where the link leads and, if the user made it, to name the wiki by
   its real path or enter its folder with `cd -P`, as where a home folder kept as
-  a repository tracks the user's own `work -> ../ext/work`; for one below the
+  a repository tracks the user's own `work -> ../ext/work`, with the path and
+  where its link leads quoted as Python's `repr` shows them, so a line end or an
+  escape sequence a clone puts in either prints as text; for one below the
   wiki's root, it says a folder can be shared through a symlink git does not
   track. The path a command names the wiki by is its `--path`, read from the
   current directory where it is relative, or the current directory and, where
