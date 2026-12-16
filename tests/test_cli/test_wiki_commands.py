@@ -180,6 +180,11 @@ __all__ = [
     'test_config_follows_a_symlink_beside_a_bare_repository',
     'test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone',
     'test_config_refuses_a_symlink_where_git_cannot_answer',
+    'test_writing_commands_refuse_a_symlink_git_tracks_where_they_write',
+    'test_writing_commands_follow_a_symlink_git_does_not_track',
+    'test_writing_commands_refuse_a_symlink_where_git_cannot_answer',
+    'test_writing_commands_read_the_working_folder_as_the_shell_reached_it',
+    'test_reading_commands_follow_a_symlink_git_tracks',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
     'test_config_adopts_undeclared_tree',
@@ -1024,6 +1029,11 @@ _TRACKED_LINK = (
 # the refusal of such a symlink where git cannot tell whether it tracks it,
 # after the path and before the line git failed with
 _UNCHECKED_LINK = 'is a symlink, and git could not tell whether it is tracked'
+# the refusal of a symlink git tracks that a command would write in the wiki
+# through, after the path
+_TRACKED_WIKI_LINK = (
+    'is a symlink git tracks. Share a folder through a symlink git does not track.'
+)
 
 
 @_needs_git
@@ -1405,7 +1415,7 @@ _UNCHECKED_LINK = 'is a symlink, and git could not tell whether it is tracked'
             'wiki/.wiki',
             'tracked-symlink',
             '../victim',
-            f'Cannot install the Obsidian config: .wiki {_TRACKED_LINK}',
+            f'Cannot write to the wiki: .wiki {_TRACKED_WIKI_LINK}',
             id='wiki-folder-tracked-symlink',
         ),
         pytest.param(
@@ -6042,6 +6052,269 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
         assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
 
 
+# each command that writes in the wiki, as it runs on the wiki at wiki/
+_WRITING_COMMANDS = {
+    'init': ('init', '--path', 'wiki'),
+    'config': ('config', '--path', 'wiki'),
+    'update': ('update', '--path', 'wiki'),
+    'new': (
+        'new',
+        'topic',
+        '--desc',
+        'A topic.',
+        '--content',
+        'Text.',
+        '--path',
+        'wiki',
+    ),
+    'search': ('search', 'widgets', '--path', 'wiki'),
+    'map': ('map', '--path', 'wiki'),
+}
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'command'),
+    argvalues=[
+        *(
+            pytest.param('wiki', command, id=f'wiki-folder-{command}')
+            for command in _WRITING_COMMANDS
+        ),
+        *(
+            pytest.param('wiki/.wiki', command, id=f'dot-wiki-{command}')
+            for command in _WRITING_COMMANDS
+        ),
+        *(
+            pytest.param('wiki/.wiki/cache', command, id=f'cache-{command}')
+            for command in _WRITING_COMMANDS
+            if command != 'config'
+        ),
+        pytest.param('wiki/.wiki/cache/search.db', 'search', id='search-index'),
+    ],
+)
+def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
+    tmp_path: pathlib.Path,
+    planted: str,
+    command: str,
+) -> None:
+    """A command that writes in the wiki refuses a symlink git tracks that it writes through.
+
+    A clone's committed link at the wiki's folder, at ``.wiki``, at
+    ``.wiki/cache`` or at the search index would have the command write
+    pages, indexes, settings or caches wherever the link leads, outside
+    the repository: ``init``, ``config``, ``update``, ``new``, ``search``
+    and ``map`` each refuse such a link where they write, with the one
+    line and exit 2, before their first write, so the tree is left as it
+    was, the folder the link leads to among it.
+    """
+    _git_repo(tmp_path)
+    _linked_wiki(tmp_path, planted, made=(command != 'init'))
+    assert _git(tmp_path, 'add', '-f', '--', planted).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, *_WRITING_COMMANDS[command])
+    assert result.returncode == 2, result.stdout + result.stderr
+    if planted == 'wiki':
+        shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
+    else:
+        shown = planted.removeprefix('wiki/')
+    error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'kind'),
+    argvalues=[
+        pytest.param('wiki', 'untracked', id='wiki-folder'),
+        pytest.param('wiki', 'in place of a tracked path', id='wiki-folder-in-place'),
+        pytest.param('wiki', 'outside git', id='wiki-folder-outside-git'),
+        pytest.param('wiki/.wiki', 'untracked', id='dot-wiki'),
+        pytest.param('wiki/.wiki', 'outside git', id='dot-wiki-outside-git'),
+        pytest.param('wiki/.wiki/cache', 'untracked', id='cache'),
+        pytest.param('wiki/.wiki/cache', 'outside git', id='cache-outside-git'),
+    ],
+)
+def test_writing_commands_follow_a_symlink_git_does_not_track(
+    tmp_path: pathlib.Path,
+    planted: str,
+    kind: str,
+) -> None:
+    """A command that writes in the wiki follows a symlink git does not track.
+
+    Such a link is the user's own, such as a wiki folder kept elsewhere and
+    linked into a checkout: in a repository that does not track it, in
+    place of a folder git's index holds, and outside a repository. Each
+    writing command, from ``init`` on, exits 0 and writes where the link
+    leads, so the wiki, read through the link, ends as one made the same
+    way with no link there ends, but for the bytes of its caches.
+    """
+    trees = {}
+    for tree in ('plain', 'linked'):
+        base = tmp_path / tree
+        base.mkdir()
+        if kind != 'outside git':
+            _git_repo(base)
+        # the index holds the wiki's page, which the link takes the place of
+        if kind == 'in place of a tracked path':
+            _write(base / 'wiki' / 'core' / 'design.md', 'Draft.\n')
+            assert _git(base, 'add', '--', 'wiki').returncode == 0
+        _linked_wiki(base, planted, made=False, linked=(tree == 'linked'))
+        env = {WIKI_FREEZE_TIME: '2026-01-01T00:00:00Z'}
+        for command, args in _WRITING_COMMANDS.items():
+            result = _wiki(base, *args, home=tmp_path, env=env)
+            assert result.returncode == 0, (command, result.stdout + result.stderr)
+        trees[tree] = {
+            path: (None if path.startswith('.wiki/cache/') else data)
+            for path, data in _resolved(base / 'wiki').items()
+        }
+    assert trees['linked'] == trees['plain']
+    assert (tmp_path / 'linked' / planted).is_symlink()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('git', 'repository'),
+    argvalues=[
+        pytest.param('missing', True, id='git-missing'),
+        pytest.param('failing', True, id='git-failing'),
+        pytest.param('failing to list the index', True, id='git-failing-to-list'),
+        pytest.param('missing', False, id='outside-a-repository'),
+    ],
+)
+def test_writing_commands_refuse_a_symlink_where_git_cannot_answer(
+    tmp_path: pathlib.Path,
+    git: str,
+    repository: bool,
+) -> None:
+    """``update`` refuses a link at its wiki's folder where git cannot tell of it.
+
+    git may be missing from the ``PATH``, fail, as in a repository it
+    refuses for its owner, or fail to list the index: the run says git
+    could not tell, with the line git failed with, exits 2 and leaves the
+    tree as it was. Outside a repository, where git tracks nothing, the
+    link is followed without git.
+    """
+    if repository:
+        _git_repo(tmp_path)
+    victim = _linked_wiki(tmp_path, 'wiki', made=True)
+    # a PATH with no git, or with a git that fails as git fails in a
+    # repository it refuses, or that fails only to list the index
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    scripts = {
+        'failing': "echo 'fatal: detected dubious ownership' >&2\nexit 128\n",
+        'failing to list the index': (
+            "case \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' >&2;"
+            f' exit 128;; esac\nexec {GIT} "$@"\n'
+        ),
+    }
+    if git in scripts:
+        stand_in = bin_dir / 'git'
+        stand_in.write_text(f'#!/bin/sh\n{scripts[git]}', encoding='utf-8')
+        stand_in.chmod(0o755)
+    _write(victim / 'core' / 'notes.md', _page('Notes', 'Some notes.', 'Text.'))
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'update', '--path', 'wiki', env={'PATH': str(bin_dir)})
+    if repository:
+        assert result.returncode == 2, result.stdout + result.stderr
+        said = {
+            'missing': 'git was not found',
+            'failing': 'fatal: detected dubious ownership',
+            'failing to list the index': 'fatal: index file corrupt',
+        }
+        shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
+        error = f'Cannot write to the wiki: {shown} {_UNCHECKED_LINK} ({said[git]}).'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '[[core/notes|notes]]' in (victim / 'core' / '_index.md').read_text()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('folder', 'pwd', 'args', 'refused'),
+    argvalues=[
+        pytest.param('', 'wiki', (), True, id='through-the-link'),
+        pytest.param('core', 'wiki/core', (), True, id='below-the-link'),
+        pytest.param('', 'wiki', ('--path', '.'), True, id='relative-path'),
+        pytest.param('', None, (), False, id='pwd-unset'),
+        pytest.param('', '.', (), False, id='pwd-another-folder'),
+    ],
+)
+def test_writing_commands_read_the_working_folder_as_the_shell_reached_it(
+    tmp_path: pathlib.Path,
+    folder: str,
+    pwd: Optional[str],
+    args: tuple[str, ...],
+    refused: bool,
+) -> None:
+    """A run in a wiki reached through a symlink git tracks refuses it where ``PWD`` names that path.
+
+    A shell that changes into ``wiki`` through a clone's committed link
+    keeps the path it took in ``PWD``, while the process sees only the
+    folder the link leads to: ``update`` run there, or in a folder below,
+    with no ``--path`` or a relative one, refuses the link. Where ``PWD``
+    is unset, or names another folder than the working one, as a program
+    that starts the command in a folder of its own may leave it, the run
+    has no path but the folder's own, and so writes there.
+    """
+    _git_repo(tmp_path)
+    victim = _linked_wiki(tmp_path, 'wiki', made=True)
+    assert _git(tmp_path, 'add', '--', 'wiki').returncode == 0
+    _write(victim / 'core' / 'notes.md', _page('Notes', 'Some notes.', 'Text.'))
+    before = _kinds(tmp_path)
+    logical = None if pwd is None else os.path.join(os.path.realpath(tmp_path), pwd)
+
+    result = _wiki(
+        victim / folder, 'update', *args, home=tmp_path, env={'PWD': logical}
+    )
+    if refused:
+        assert result.returncode == 2, result.stdout + result.stderr
+        shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
+        error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '[[core/notes|notes]]' in (victim / 'core' / '_index.md').read_text()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    'args',
+    [
+        pytest.param(('update', '--check'), id='update-check'),
+        pytest.param(('map', '--no-words'), id='map-without-counts'),
+        pytest.param(('lint',), id='lint'),
+        pytest.param(('read', 'core/design'), id='read'),
+        pytest.param(('match', 'Widgets'), id='match'),
+    ],
+)
+def test_reading_commands_follow_a_symlink_git_tracks(
+    tmp_path: pathlib.Path,
+    args: tuple[str, ...],
+) -> None:
+    """A command that writes nothing reads through a symlink git tracks.
+
+    ``update --check``, ``map --no-words``, ``lint``, ``read`` and
+    ``match`` write nothing where a link could lead them, so they read the
+    wiki a clone's committed link leads to, exit 0 and leave the tree as
+    it was.
+    """
+    _git_repo(tmp_path)
+    _linked_wiki(tmp_path, 'wiki', made=True)
+    assert _git(tmp_path, 'add', '--', 'wiki').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, *args, '--path', 'wiki')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _kinds(tmp_path) == before
+
+
 @_needs_git
 @_needs_unprivileged
 @pytest.mark.parametrize(
@@ -9368,6 +9641,43 @@ def _old_git(base: pathlib.Path) -> str:
     )
     stand_in.chmod(0o755)
     return str(bin_dir)
+
+
+def _linked_wiki(
+    base: pathlib.Path,
+    planted: str,
+    *,
+    made: bool,
+    linked: bool = True,
+) -> pathlib.Path:
+    """Make a wiki at ``base/wiki`` whose ``planted`` is a symlink to a victim, and return the victim.
+
+    The wiki holds one page; where ``made``, ``init`` has made it and a
+    search has built its index, and otherwise it has no index yet. The
+    victim, of the planted path's name in ``base/victim``, takes the
+    planted path's own content, moved out of the wiki, and is an empty
+    folder where nothing stood there. Unless ``linked``, an empty folder
+    stands at the planted path where nothing did, and the planted path is
+    returned.
+    """
+    root = base / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Widgets matter.'))
+    if made:
+        assert _wiki(base, 'init', '--path', str(root)).returncode == 0
+        assert _wiki(base, 'search', 'widgets', '--path', str(root)).returncode == 0
+    link = base / planted
+    if not linked:
+        link.mkdir(parents=True, exist_ok=True)
+        return link
+    victim = base / 'victim' / link.name
+    victim.parent.mkdir()
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(link):
+        link.rename(victim)
+    else:
+        victim.mkdir()
+    link.symlink_to(os.path.relpath(victim, link.parent))
+    return victim
 
 
 def _resolved(base: pathlib.Path) -> dict[str, Optional[bytes]]:

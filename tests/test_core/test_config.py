@@ -531,7 +531,7 @@ def test_setup_follows_the_links_of_a_template_an_installer_linked_in(
     monkeypatch.setenv(OFFLINE_MODE, 'true')
 
     wiki = Wiki(root)
-    wiki._check_vault()
+    wiki._check_vault({})
     wiki.init()
     assert len(wiki.update_config()) == 1
     staged = root / '.wiki' / 'obsidian'

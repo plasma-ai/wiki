@@ -24,7 +24,7 @@ import zoneinfo
 import zoneinfo._common
 import zoneinfo._tzpath
 from collections.abc import Iterable, Iterator
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 import wiki.exceptions
 import wiki.util
@@ -1847,7 +1847,54 @@ class Wiki:
             wiki.util.fs.write_atomic(target, text)
         return warnings
 
-    def _check_vault(self: Wiki) -> None:
+    def _check_links(
+        self: Wiki,
+        named: Iterable[pathlib.Path],
+        *,
+        writes: Literal['settings', 'cache', 'index'],
+        listed: _IndexLinks,
+    ) -> None:
+        """Check the symlinks a writing command reaches its writes through, writing nothing.
+
+        A command that writes in the wiki runs this check before its first
+        write: a clone's committed link at the wiki's folder, at ``.wiki``
+        or at ``.wiki/cache`` would have it write pages, indexes, settings
+        or caches wherever the link leads, outside the repository. Each
+        part of each path in ``named``, the paths the command names the
+        wiki by, absolute, is checked where it is a symlink, and so is
+        each path below the root the command writes in or through:
+        ``.wiki``, where ``writes`` is ``'settings'``; ``.wiki/cache``
+        too, where it is ``'cache'``; and the search index's files there,
+        which SQLite writes through a link, too, where it is ``'index'``.
+        A file the command writes whole, such as the settings file,
+        replaces a link and is not checked. A symlink git tracks is
+        refused, and so is one below a ``.git`` where git cannot tell
+        (:func:`_link_tracking`); one git does not track is the user's
+        own, and the command follows it. ``listed`` keeps each
+        repository's links for the run.
+
+        Raises:
+            ValueError: If such a path is a symlink git tracks, or cannot
+                tell of.
+
+        """
+        # each symlink on a path the command names the wiki by, from the top
+        for path in named:
+            for part in (*reversed(path.parents), path):
+                _refuse_wiki_link(part, str(part), listed)
+        # the paths below the root the command writes in or through
+        written = [WIKI_DIR]
+        if writes != 'settings':
+            written.append(WIKI_CACHE)
+        if writes == 'index':
+            written += [
+                f'{WIKI_CACHE}/{_search._CACHE_NAME}{suffix}'
+                for suffix in ('', '-wal', '-shm')
+            ]
+        for relative in written:
+            _refuse_wiki_link(self._root / relative, relative, listed)
+
+    def _check_vault(self: Wiki, listed: _IndexLinks) -> None:
         """Check what the install of the staged config writes, writing nothing.
 
         ``wiki init`` and ``wiki config`` check before their first write,
@@ -1871,7 +1918,8 @@ class Wiki:
         ``.obsidian`` folder shared between vaults, and the install
         follows it. A link in a repository where git cannot tell is
         refused too. A file the install writes that is a symlink is
-        replaced, never followed.
+        replaced, never followed. ``listed`` keeps each repository's
+        links for the run, which :meth:`_check_links` shares.
 
         Raises:
             ValueError: If ``OFFLINE_MODE`` holds an invalid value, a path
@@ -1885,9 +1933,6 @@ class Wiki:
         offline = _is_offline()
         config_dir = self._root / WIKI_DIR / 'obsidian'
         plugins_dir = self._root / '.obsidian' / 'plugins'
-        # the links of each repository's index, listed as the check meets a
-        # link in it
-        listed: _IndexLinks = {}
         # the folders the install makes, then the files it writes in each
         # plugin's folder, in the order it makes them
         _refuse_link(self._root, self._root / WIKI_DIR, listed)
@@ -8397,6 +8442,11 @@ def _vault_install_error(shown: str, reason: str) -> ValueError:
     return ValueError(f'Cannot install the Obsidian config: {shown} {reason}.')
 
 
+def _wiki_write_error(shown: str, reason: str) -> ValueError:
+    """Build the refusal of a path a command writes in the wiki through, naming it and the cause."""
+    return ValueError(f'Cannot write to the wiki: {shown} {reason}.')
+
+
 def _as_json(value: Any) -> str:
     """Return a wrong settings value as the JSON a settings error prints.
 
@@ -8471,6 +8521,33 @@ def _refuse_link(
             str(path.relative_to(root)),
             'is a symlink git tracks. Share a folder or file through a symlink'
             ' git does not track',
+        )
+
+
+def _refuse_wiki_link(path: pathlib.Path, shown: str, listed: _IndexLinks) -> None:
+    """Refuse ``path``, through which a command writes in the wiki, if a tracked link.
+
+    A symlink git tracks is refused, and so is one below a ``.git`` where
+    git cannot tell (:func:`_link_tracking`), each named as ``shown``; a
+    link git does not track is the user's own, and the command follows it.
+    """
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return
+    if not stat.S_ISLNK(found.st_mode):
+        return
+    tracked = _link_tracking(path, found, listed)
+    if isinstance(tracked, str):
+        raise _wiki_write_error(
+            shown,
+            f'is a symlink, and git could not tell whether it is tracked ({tracked})',
+        )
+    if tracked:
+        raise _wiki_write_error(
+            shown,
+            'is a symlink git tracks. Share a folder through a symlink git does'
+            ' not track',
         )
 
 

@@ -620,22 +620,23 @@ may include breaking changes, each listed under a Breaking heading.
   install writes in a folder or reads a file, with exit 2 and
   `Cannot install the Obsidian config: <path> is a symlink git tracks.`, which
   goes on to say a folder or file can be shared through a symlink git does not
-  track, before their first write: `.wiki`, `.wiki/obsidian`, `.obsidian`,
+  track, before their first write: `.wiki/obsidian`, `.obsidian`,
   `.obsidian/plugins`, a plugin's folder, a file or folder of a staged plugin,
   and a top-level `.json` file of `.wiki/obsidian/` or `.obsidian/` that the
-  install reads. git tracks a link that the index of a repository enclosing the
-  link's folder holds, one a clone checked out or one the user added: the wiki's
-  own repository, a submodule, a repository cloned inside the wiki, and the
-  repository around a submodule. They run git only in each folder that holds a
-  `.git`, from the link's folder up, the innermost first, so git finds that
-  `.git` first and never a bare repository whose files a clone commits
-  elsewhere, whatever git's version. git reads each folder's index with that
-  folder as its working tree, whatever the repository's own settings name, so a
-  submodule whose module folder another submodule's settings point elsewhere is
-  still read; a bare clone's `.git` file names a repository that holds no index
-  of its own, and so lists no link. The link counts under any name the volume
-  finds at the path, such as `.OBSIDIAN` or `Wiki/.obsidian` for
-  `wiki/.obsidian` where it folds case. A tracked link that stays inside the
+  install reads, as the wiki's folder and `.wiki` fall under the rule of every
+  command that writes in the wiki (below). git tracks a link that the index of a
+  repository enclosing the link's folder holds, one a clone checked out or one
+  the user added: the wiki's own repository, a submodule, a repository cloned
+  inside the wiki, and the repository around a submodule. They run git only in
+  each folder that holds a `.git`, from the link's folder up, the innermost
+  first, so git finds that `.git` first and never a bare repository whose files
+  a clone commits elsewhere, whatever git's version. git reads each folder's
+  index with that folder as its working tree, whatever the repository's own
+  settings name, so a submodule whose module folder another submodule's settings
+  point elsewhere is still read; a bare clone's `.git` file names a repository
+  that holds no index of its own, and so lists no link. The link counts under
+  any name the volume finds at the path, such as `.OBSIDIAN` or `Wiki/.obsidian`
+  for `wiki/.obsidian` where it folds case. A tracked link that stays inside the
   wiki is refused too, as it can lead to a file git does not track, such as one
   in `.git`. A link below a `.git` where git cannot tell whether it tracks the
   link, as where git is missing from the `PATH`, refuses the repository for its
@@ -650,6 +651,31 @@ may include breaking changes, each listed under a Breaking heading.
   link to a private file had its text copied into the vault, where the next
   commit takes it. A file the install copies that stands in the vault as a
   symlink is still replaced with a regular file.
+- `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki search` and
+  `wiki map` refuse a symlink git tracks where they would write through one,
+  before their first write, with exit 2 and
+  `Cannot write to the wiki: <path> is a symlink git tracks.`, which goes on to
+  say a folder can be shared through a symlink git does not track: each link on
+  the path the command names the wiki by, `.wiki`, `.wiki/cache` for each of
+  them but `wiki config`, which writes no cache, and the files of the search
+  index there for `wiki search`, which SQLite writes through a link. The path a
+  command names the wiki by is its `--path`, read from the current directory
+  where it is relative, or the current directory and, where the wiki is the
+  `wiki/` folder under it, that folder. The current directory is read as the
+  shell reached it, from `PWD` where `PWD` names it, so a shell that changes
+  into a wiki through a committed link has the link refused; a command started
+  in a folder with no such `PWD` sees only the folder the link leads to. git is
+  asked as for the Obsidian install, and a link below a `.git` where git cannot
+  tell whether it tracks the link is refused the same way, with
+  `Cannot write to the wiki: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, such as a wiki folder kept
+  elsewhere and linked into a checkout, and they follow it, as they follow every
+  link outside a repository; `wiki update --check`, `wiki map --no-words`,
+  `wiki lint`, `wiki read` and `wiki match` write nothing and follow every link.
+  A file a command writes whole, such as `.wiki/settings.json`, still replaces a
+  link. Before, a clone that committed its wiki folder, `.wiki` or `.wiki/cache`
+  as a link to a folder outside the repository had each of these commands write
+  pages, indexes, settings or caches there.
 - Every command that runs git passes it `safe.bareRepository=explicit`, so where
   a clone commits the files git reads as a bare repository at the wiki root,
   whose config names a command, such as `core.fsmonitor`, git 2.38 or later

@@ -569,6 +569,18 @@ during the run is kept. `_check_vault` checks every folder `update_config` makes
 and every file it writes, so a step added to `update_config` gets its check in
 `_check_vault` in the same change.
 
+### Link Check
+
+A command that writes in the wiki (`init`, `config`, `update`, `new`, `search`,
+`map`) calls `Wiki._check_links` (`core/wiki.py`) before its first write, with
+the paths `named_paths` (`cli/utils.py`) gives for its `--path` and the level of
+what it writes under `.wiki`; `init` and `config` pass the same listing to
+`_check_vault`. A run that writes nothing (`lint`, `read`, `match`,
+`update --check`, `map --no-words`) skips it and reads through every link. A
+folder or file a command writes in or through under `.wiki` gets its path in
+`_check_links` in the same change; a file written whole replaces a link and
+needs none.
+
 ### Shell Scripts
 
 The only shell script in the `wiki/` package is `_assets/git/merge_index.sh`,

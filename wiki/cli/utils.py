@@ -58,6 +58,7 @@ __all__ = [
     'resolve_wiki_root',
     'enclosing_wiki_root',
     'refuse_nested_init',
+    'named_paths',
     'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
     'read_merge_wiring',
@@ -758,6 +759,34 @@ def refuse_nested_init(path: pathlib.Path) -> None:
         )
 
 
+def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
+    """Return each path a command names the wiki at ``root`` by, absolute.
+
+    A writing command checks each symlink on these paths before its first
+    write (:meth:`Wiki._check_links`). An explicit ``path`` names the
+    wiki, read from the working folder where it is relative; with none,
+    the working folder names it, and so does its ``wiki`` folder where
+    that leads to ``root`` (:func:`resolve_wiki_root`). Wherever the
+    working folder is read, the path the shell reached it by counts too
+    (:func:`_logical_cwd`), since the process sees only the folder a link
+    on that path leads to.
+    """
+    named = []
+    if path:
+        given = pathlib.Path(path).expanduser()
+        if given.is_absolute():
+            return [given]
+        named.append(pathlib.Path.cwd() / given)
+    else:
+        fallback = pathlib.Path.cwd() / DEFAULT_WIKI_NAME
+        if pathlib.Path(os.path.realpath(fallback)) == root:
+            named.append(fallback)
+    logical = _logical_cwd()
+    if logical is not None:
+        named.insert(0, logical)
+    return named
+
+
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
     """Refuse a git attributes or ignore file of ``path`` that is a FIFO.
 
@@ -1375,6 +1404,29 @@ def _read_global_settings(*, strict: bool = False) -> dict:
             f'Trust store is corrupt: {path} (trusted is not an object);{stakes}'
         )
     return result
+
+
+def _logical_cwd() -> Optional[pathlib.Path]:
+    """Return the working folder as the shell reached it, from ``PWD``, or ``None``.
+
+    A shell keeps in ``PWD`` the path it reached the working folder by,
+    which may pass through a symlink the folder's own path does not show.
+    ``PWD`` counts only where it is absolute, holds no ``.`` or ``..``
+    part and names the working folder, as ``pwd -L`` reads it; a process
+    started in a folder with no such ``PWD`` has no path but the folder's
+    own.
+    """
+    pwd = os.environ.get('PWD', '')
+    if not os.path.isabs(pwd) or ({'.', '..'} & set(pwd.split('/'))):
+        return None
+    try:
+        named = os.stat(pwd)
+        here = os.stat('.')
+    except OSError:
+        return None
+    if (named.st_dev, named.st_ino) != (here.st_dev, here.st_ino):
+        return None
+    return pathlib.Path(pwd)
 
 
 def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:
