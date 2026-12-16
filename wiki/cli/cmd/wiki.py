@@ -29,6 +29,7 @@ from wiki.cli.utils import (
     refuse_empty_path,
     refuse_irregular_git_inputs,
     refuse_nested_init,
+    refuse_tracked_skill_links,
     require_utf8,
     resolve_wiki,
     resolve_wiki_root,
@@ -261,9 +262,12 @@ def install(app: typer.Typer) -> typer.Typer:
         skill instead of copying it, for an editable install, where source
         edits apply without re-installing.
         """
-        # resolve install directory
+        # resolve install directory; a project's agent folders came with its
+        # repository, so a link git tracks there is refused before any write,
+        # where a home's, which a dotfiles repository may track, is the user's
         if project:
             root = pathlib.Path.cwd()
+            refuse_tracked_skill_links(root)
         else:
             root = pathlib.Path.home()
         # resolve agent skill directories through any links, so a folder

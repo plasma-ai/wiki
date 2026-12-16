@@ -97,6 +97,11 @@ A ``--link`` install tracks the package automatically and needs no refresh.
 ``wiki install`` touches only the skill directories — it never reads or
 modifies a wiki.
 
+A project's agent folders come with its repository, so ``--project`` refuses
+a symbolic link git tracks at ``.claude``, ``.claude/skills``, ``.agents`` or
+``.agents/skills``, before its first write, and follows one you made; see
+:doc:`/cli/index`.
+
 When the skill triggers
 -----------------------
 

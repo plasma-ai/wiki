@@ -84,6 +84,10 @@ __all__ = [
     'test_install_copies_skill_into_home',
     'test_install_project_targets_cwd',
     'test_install_link_swaps_copy_and_symlink',
+    'test_install_project_refuses_a_symlink_git_tracks',
+    'test_install_project_follows_a_symlink_git_does_not_track',
+    'test_install_project_refuses_a_symlink_where_git_cannot_answer',
+    'test_install_home_follows_the_links_a_dotfiles_repository_tracks',
     'test_update_generates_child_links',
     'test_update_prunes_broken_link',
     'test_update_check_reports_changes_without_writing',
@@ -2550,6 +2554,191 @@ def test_install_link_swaps_copy_and_symlink(tmp_path: pathlib.Path) -> None:
     skill = home / '.claude' / 'skills' / 'wiki'
     assert not skill.is_symlink()
     assert (skill / 'SKILL.md').is_file()
+
+
+# the refusal of a symlink git tracks on a project's skill paths, after the
+# path, with {target} the repr of where the link leads
+_TRACKED_SKILL_LINK = (
+    'is a symlink git tracks. This link leads to {target}; if you made it, share'
+    ' the folder through a symlink git does not track.'
+)
+
+
+@_needs_git
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+@pytest.mark.parametrize(
+    'planted', ['.claude', '.claude/skills', '.agents', '.agents/skills']
+)
+def test_install_project_refuses_a_symlink_git_tracks(
+    tmp_path: pathlib.Path,
+    planted: str,
+    link: bool,
+) -> None:
+    """``install --project`` refuses a symlink git tracks where it writes the skill through one.
+
+    A clone's committed link at an agent's folder or its skills folder
+    would have the install write, and replace, the skill wherever it
+    leads, outside the repository: the run says the one line, exits 2 and
+    leaves the tree as it was, the folder the link leads to and the other
+    agent's folders among it, as each refusal comes before the first
+    write. ``--link`` is refused the same way.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    _git_repo(project)
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    path = project / planted
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(os.path.relpath(victim, path.parent))
+    assert _git(project, 'add', '--', planted).returncode == 0
+    before = _kinds(tmp_path)
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    result = _wiki(project, *args, home=home)
+    assert result.returncode == 2, result.stdout + result.stderr
+    refusal = _TRACKED_SKILL_LINK.format(target=repr(os.path.realpath(victim)))
+    error = f'Cannot install the skill: {planted} {refusal}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'kind', 'link'),
+    argvalues=[
+        pytest.param('.claude', 'untracked', False, id='agent-folder'),
+        pytest.param('.claude/skills', 'untracked', False, id='skills-folder'),
+        pytest.param('.agents', 'untracked', False, id='other-agent-folder'),
+        pytest.param('.agents/skills', 'untracked', False, id='other-skills-folder'),
+        pytest.param('.claude/skills', 'untracked', True, id='skills-folder-link'),
+        pytest.param('.claude', 'outside git', False, id='agent-folder-outside-git'),
+        pytest.param(
+            '.agents/skills', 'outside git', True, id='other-skills-folder-outside-git'
+        ),
+    ],
+)
+def test_install_project_follows_a_symlink_git_does_not_track(
+    tmp_path: pathlib.Path,
+    planted: str,
+    kind: str,
+    link: bool,
+) -> None:
+    """``install --project`` writes the skill through a symlink git does not track.
+
+    Such a link is the user's own, such as a skills folder shared between
+    projects: in a repository that does not track it and outside a
+    repository, the run exits 0 and the skill lands where the link leads,
+    copied or, with ``--link``, linked, and the link stands.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    if kind != 'outside git':
+        _git_repo(project)
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    path = project / planted
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(os.path.relpath(shared, path.parent))
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    result = _wiki(project, *args, home=home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    skills = shared if planted.endswith('skills') else shared / 'skills'
+    assert (skills / 'wiki' / 'SKILL.md').is_file()
+    assert (skills / 'wiki').is_symlink() == link
+    assert path.is_symlink()
+    assert not (home / '.claude').exists()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('git', 'repository'),
+    argvalues=[
+        pytest.param('missing', True, id='git-missing'),
+        pytest.param('failing', True, id='git-failing'),
+        pytest.param('missing', False, id='outside-a-repository'),
+    ],
+)
+def test_install_project_refuses_a_symlink_where_git_cannot_answer(
+    tmp_path: pathlib.Path,
+    git: str,
+    repository: bool,
+) -> None:
+    """``install --project`` refuses a link in a repository where git cannot tell of it.
+
+    git may be missing from the ``PATH`` or fail, as in a repository it
+    refuses for its owner: the run says git could not tell, with the line
+    git failed with, exits 2 and leaves the tree as it was. Outside a
+    repository, where git tracks nothing, the link is followed without
+    git.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    if repository:
+        _git_repo(project)
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (project / '.claude').symlink_to(os.path.join('..', 'shared'))
+    # a PATH with no git, or with a git that fails as git fails in a
+    # repository it refuses
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    if git == 'failing':
+        stand_in = bin_dir / 'git'
+        stand_in.write_text(
+            "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
+            encoding='utf-8',
+        )
+        stand_in.chmod(0o755)
+    before = _kinds(tmp_path)
+
+    result = _wiki(
+        project, 'install', '--project', home=home, env={'PATH': str(bin_dir)}
+    )
+    if repository:
+        assert result.returncode == 2, result.stdout + result.stderr
+        said = {
+            'missing': 'git was not found',
+            'failing': 'fatal: detected dubious ownership',
+        }
+        error = f'Cannot install the skill: .claude {_UNCHECKED_LINK} ({said[git]}).'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (shared / 'skills' / 'wiki' / 'SKILL.md').is_file()
+
+
+@_needs_git
+def test_install_home_follows_the_links_a_dotfiles_repository_tracks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``install`` into the home follows a link the home's own repository tracks.
+
+    A home kept as a dotfiles repository may track ``.claude/skills ->
+    ../.agents/skills``, so both agents share one skills folder: those are
+    the user's own links, and the home install writes through them as
+    before, the skill landing once in the shared folder.
+    """
+    home = tmp_path / 'home'
+    (home / '.claude').mkdir(parents=True)
+    (home / '.agents' / 'skills').mkdir(parents=True)
+    _git_repo(home)
+    (home / '.claude' / 'skills').symlink_to(os.path.join('..', '.agents', 'skills'))
+    assert _git(home, 'add', '--', '.claude/skills').returncode == 0
+
+    result = _wiki(tmp_path, 'install', home=home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home / '.claude' / 'skills').is_symlink()
+    assert (home / '.agents' / 'skills' / 'wiki' / 'SKILL.md').is_file()
+    assert result.stdout.count('Installed wiki') == 1
 
 
 # ------ update

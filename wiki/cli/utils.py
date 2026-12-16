@@ -59,6 +59,7 @@ __all__ = [
     'enclosing_wiki_root',
     'refuse_nested_init',
     'named_paths',
+    'refuse_tracked_skill_links',
     'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
     'read_merge_wiring',
@@ -785,6 +786,50 @@ def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
     if logical is not None:
         named.insert(0, logical)
     return named
+
+
+def refuse_tracked_skill_links(root: pathlib.Path) -> None:
+    """Refuse a symlink git tracks where ``install --project`` writes the skill through one.
+
+    A clone's committed ``.claude``, ``.claude/skills``, ``.agents`` or
+    ``.agents/skills`` link would have the install write, and replace, the
+    skill wherever the link leads, outside the repository, so each of
+    those paths under ``root`` that is a symlink git tracks is refused
+    before the first write, and so is one below a ``.git`` where git
+    cannot tell (:func:`wiki.core.wiki._link_tracking`). A link git does
+    not track is the user's own, and the install follows it. The skill's
+    own folder, which the install removes and writes anew, replaces a
+    link where one stands, and is not checked. Where the link leads is a
+    clone's text, so the refusal shows it as its ``repr``.
+
+    Raises:
+        ValueError: If such a path is a symlink git tracks, or cannot
+            tell of.
+
+    """
+    listed: wiki.core.wiki._IndexLinks = {}
+    for agent in ('.claude', '.agents'):
+        for relative in (agent, f'{agent}/skills'):
+            path = root / relative
+            try:
+                found = os.lstat(path)
+            except OSError:
+                continue
+            if not stat.S_ISLNK(found.st_mode):
+                continue
+            tracked = wiki.core.wiki._link_tracking(path, found, listed)
+            if isinstance(tracked, str):
+                raise ValueError(
+                    f'Cannot install the skill: {relative} is a symlink, and git'
+                    f' could not tell whether it is tracked ({tracked}).'
+                )
+            if tracked:
+                target = os.path.realpath(path)
+                raise ValueError(
+                    f'Cannot install the skill: {relative} is a symlink git tracks.'
+                    f' This link leads to {target!r}; if you made it, share the'
+                    ' folder through a symlink git does not track.'
+                )
 
 
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:

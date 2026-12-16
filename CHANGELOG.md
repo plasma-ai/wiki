@@ -682,6 +682,23 @@ may include breaking changes, each listed under a Breaking heading.
   link. Before, a clone that committed its wiki folder, `.wiki` or `.wiki/cache`
   as a link to a folder outside the repository had each of these commands write
   pages, indexes, settings or caches there.
+- `wiki install --project` refuses a symlink git tracks at `.claude`,
+  `.claude/skills`, `.agents` or `.agents/skills`, with or without `--link`,
+  before its first write, with exit 2 and
+  `Cannot install the skill: <path> is a symlink git tracks.`, which goes on to
+  say where the link leads, quoted as Python's `repr` shows it, and, if the user
+  made the link, that a folder can be shared through a symlink git does not
+  track. A link below a `.git` where git cannot tell whether it tracks the link
+  is refused the same way, with
+  `Cannot install the skill: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, and the install follows it, as it
+  follows every link outside a repository. The skill's own `wiki` folder is
+  removed and written anew, so a link there is still replaced. The home install,
+  without `--project`, checks no link, as a home kept as a dotfiles repository
+  may track its own, such as `~/.claude/skills -> ../.agents/skills`. Before, a
+  clone that committed `.claude` or `.agents`, or a skills folder in either, as
+  a link had `wiki install --project` remove and write `skills/wiki` wherever
+  the link led.
 - Every command that runs git passes it `safe.bareRepository=explicit`, so where
   a clone commits the files git reads as a bare repository at the wiki root,
   whose config names a command, such as `core.fsmonitor`, git 2.38 or later
