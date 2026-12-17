@@ -449,19 +449,24 @@ fn install_into_a_project_follows_a_skills_folder_shared_between_the_agents() ->
 /// Checks that a committed skills folder that leads to the other agent's is
 /// followed where that folder is the user's own link, one git does not
 /// track: its own check follows it, so the skill lands once where the user's
-/// link leads. Where git cannot tell of the counterpart link, it is no
-/// folder of the project's own, and the committed link is refused as git
-/// cannot tell of it either.
+/// link leads, also where the folder it leads to is not made yet. Where git
+/// cannot tell of the counterpart link, it is no folder of the project's
+/// own, and the committed link is refused as git cannot tell of it either.
 #[test]
 fn install_into_a_project_follows_a_shared_folder_the_user_linked() -> TestResult {
-    for git_missing in [false, true] {
+    // Whether git is missing, and whether the folder the user's link leads to
+    // is made.
+    let rows = [(false, true), (false, false), (true, true), (true, false)];
+    for (git_missing, made) in rows {
         let sandbox = Sandbox::new()?;
         let work = sandbox.work();
         let project = work.join("project");
         let mine = work.join("mine");
         fs::create_dir_all(project.join(".claude"))?;
         fs::create_dir_all(project.join(".agents"))?;
-        fs::create_dir(&mine)?;
+        if made {
+            fs::create_dir(&mine)?;
+        }
         sandbox.git(&project, &["init", "-q"])?;
         unix::fs::symlink("../.agents/skills", project.join(".claude/skills"))?;
         sandbox.git(&project, &["add", "--", ".claude/skills"])?;
@@ -480,10 +485,10 @@ fn install_into_a_project_follows_a_shared_folder_the_user_linked() -> TestResul
                 "error: Cannot install the skill: .claude/skills is a symlink, and git could not \
                 tell whether it is tracked (git was not found).\n"
             );
-            assert_eq!(tree(&work)?, before);
+            assert_eq!(tree(&work)?, before, "{made}");
         } else {
-            assert!(output.status.success(), "{output}");
-            assert!(mine.join("wiki/SKILL.md").is_file());
+            assert!(output.status.success(), "{made}: {output}");
+            assert!(mine.join("wiki/SKILL.md").is_file(), "{made}");
             assert_eq!(output.stderr.matches('\n').count(), 1, "{output}");
         }
     }
@@ -499,13 +504,13 @@ type Links = &'static [(&'static str, &'static str)];
 /// out of the project, so the first is refused as any committed link is,
 /// and one whose counterpart's agent folder leads out of the project is
 /// refused at that folder; a skills folder that leads to a look-alike in
-/// another project, or to the other agent's own folder, and an agent folder
-/// linked to the other's are refused as every committed link is. The run
-/// exits 2 and leaves the tree as it was.
+/// another project, to the other agent's own folder or to nothing, and an
+/// agent folder linked to the other's are refused as every committed link
+/// is. The run exits 2 and leaves the tree as it was.
 #[test]
 fn install_into_a_project_refuses_every_other_committed_link_between_agents() -> TestResult {
     // The committed links of each case, the one refused and where it leads.
-    let rows: [(Links, &str, &str); 5] = [
+    let rows: [(Links, &str, &str); 6] = [
         (
             &[
                 (".claude/skills", "../.agents/skills"),
@@ -533,6 +538,11 @@ fn install_into_a_project_refuses_every_other_committed_link_between_agents() ->
             "project/.agents",
         ),
         (&[(".claude", ".agents")], ".claude", "project/.agents"),
+        (
+            &[(".claude/skills", "../.agents/skill")],
+            ".claude/skills",
+            "project/.agents/skill",
+        ),
     ];
     for (links, refused, target) in rows {
         let sandbox = Sandbox::new()?;
