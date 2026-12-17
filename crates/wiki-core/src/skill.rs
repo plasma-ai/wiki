@@ -98,6 +98,35 @@ pub enum LinkSkillsError {
 /// ([`refuse_project_links`]).
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectLinkError {
+    /// A part of the working folder as the shell reached it is a symlink git
+    /// tracks: a clone's committed link the shell entered the project
+    /// through would have the install write the skill where it leads. A
+    /// clone may choose the path's names and the link's text, so each shows
+    /// as Python's `repr` shows it.
+    #[error(
+        "Cannot install the skill: {} is a symlink git tracks.",
+        path::py_repr(.path)
+    )]
+    TrackedPathLink {
+        /// The link, whole.
+        path: PathBuf,
+        /// Where the link leads, resolved.
+        target: PathBuf,
+    },
+    /// A part of the working folder as the shell reached it is a symlink
+    /// below a `.git` where git is missing or fails, which shows as
+    /// [`ProjectLinkError::TrackedPathLink`]'s does.
+    #[error(
+        "Cannot install the skill: {} is a symlink, and git could not tell whether it is \
+        tracked ({failure}).",
+        path::py_repr(.path)
+    )]
+    UncheckedPathLink {
+        /// The link, whole.
+        path: PathBuf,
+        /// The line git failed with, or what stopped it.
+        failure: String,
+    },
     /// The path is a symlink git tracks: a clone's committed link would have
     /// the install write, and replace, the skill where it leads, outside the
     /// repository.
@@ -148,21 +177,57 @@ impl From<RunChildError> for ProjectLinkError {
 /// Refuses, before the first write of an install into the project at
 /// `root`, an absolute path, a symlink git tracks, or one git cannot tell
 /// of, where the install writes the skill through one, as v1's
-/// `refuse_tracked_skill_links` does: each agent's folder and its skills
-/// folder, `.claude`, `.claude/skills`, `.agents` and `.agents/skills`. A
-/// clone's committed link there would have the install write, and replace,
-/// the skill wherever it leads. A link git does not track is the user's
-/// own, and the install follows it. The skill's own folder, which the
-/// install removes and writes anew, replaces a link where one stands, and
-/// is not checked. `links` keeps each repository's links for the run.
+/// `refuse_tracked_skill_links` does: each part of `logical`, the working
+/// folder as the shell reached it, from the top, and each agent's folder
+/// and its skills folder, `.claude`, `.claude/skills`, `.agents` and
+/// `.agents/skills`. A clone's committed link there would have the install
+/// write, and replace, the skill wherever it leads. A link git does not
+/// track is the user's own, and the install follows it. The skill's own
+/// folder, which the install removes and writes anew, replaces a link where
+/// one stands, and is not checked. `links` keeps each repository's links
+/// for the run.
 ///
 /// # Errors
 ///
-/// Returns [`ProjectLinkError::TrackedLink`] for a symlink git tracks,
+/// Returns [`ProjectLinkError::TrackedPathLink`] and
+/// [`ProjectLinkError::TrackedLink`] for a symlink git tracks,
+/// [`ProjectLinkError::UncheckedPathLink`] and
 /// [`ProjectLinkError::UncheckedLink`] for one git cannot tell of,
 /// [`ProjectLinkError::Git`] where git cannot be run, and
 /// [`ProjectLinkError::Interrupted`] where the run is asked to stop.
-pub fn refuse_project_links(links: &TrackedLinks<'_>, root: &Path) -> Result<(), ProjectLinkError> {
+pub fn refuse_project_links(
+    links: &TrackedLinks<'_>,
+    root: &Path,
+    logical: Option<&Path>,
+) -> Result<(), ProjectLinkError> {
+    // Each part of the working folder as the shell reached it, from the top.
+    if let Some(logical) = logical {
+        let mut part = PathBuf::new();
+        for component in logical.components() {
+            part.push(component);
+            let Ok(metadata) = fs::symlink_metadata(&part) else {
+                continue;
+            };
+            if !metadata.is_symlink() {
+                continue;
+            }
+            match links.tracking(&part, &metadata)? {
+                Tracking::Untracked => {}
+                Tracking::Tracked => {
+                    let target = path::realpath(&part, Path::new("/"))
+                        .expect("a path read from the file system should hold no NUL");
+                    return Err(ProjectLinkError::TrackedPathLink { path: part, target });
+                }
+                Tracking::Unknown(failure) => {
+                    return Err(ProjectLinkError::UncheckedPathLink {
+                        path: part,
+                        failure,
+                    });
+                }
+            }
+        }
+    }
+    // Each agent's folder and its skills folder.
     for dir in AGENT_DIRS {
         let mut relative = PathBuf::new();
         for component in Path::new(dir).components() {

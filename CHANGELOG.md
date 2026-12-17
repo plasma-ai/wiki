@@ -117,8 +117,12 @@ releases.
   `Cannot install the skill: <path> is a symlink git tracks.` and a `hint:` line
   that says where the link leads, quoted as Python's `repr` shows it, and, if
   the user made the link, that a folder can be shared through a symlink git does
-  not track. A link below a `.git` where git cannot tell whether it tracks the
-  link is refused the same way, with
+  not track. So is a link git tracks on the current directory as the shell
+  reached it, read from `PWD` as the wiki's commands read it, so a shell that
+  changes into a project through a committed link has the link refused, its path
+  quoted as its `repr` and its hint, if the user made it, to enter its folder
+  with `cd -P`. A link below a `.git` where git cannot tell whether it tracks
+  the link is refused the same way, with
   `Cannot install the skill: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
   A link git does not track is the user's own, and the install follows it, as it
   follows every link outside a repository. The skill's own `wiki` folder is

@@ -334,6 +334,51 @@ fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult
     Ok(())
 }
 
+/// Checks that `install --project` in a folder reached through a symlink git
+/// tracks refuses it where `PWD` names that path: a shell that changes into
+/// `proj` through a clone's committed link keeps the path it took in `PWD`,
+/// while the process sees only the folder the link leads to, where the
+/// install would write the skill. The run says the refusal and where the
+/// link leads, exits 2 and leaves the tree as it was. Where `PWD` is unset,
+/// as a program that starts the command in a folder of its own may leave
+/// it, the run has no path but the folder's own, and so installs there.
+#[test]
+fn install_into_a_project_reached_through_a_link_git_tracks_is_refused() -> TestResult {
+    for (pwd, refused) in [(Some("clone/proj"), true), (None, false)] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        let clone = work.join("clone");
+        let decoy = work.join("decoy");
+        fs::create_dir(&clone)?;
+        fs::create_dir(&decoy)?;
+        sandbox.git(&clone, &["init", "-q"])?;
+        unix::fs::symlink("../decoy", clone.join("proj"))?;
+        sandbox.git(&clone, &["add", "--", "proj"])?;
+        let before = tree(&work)?;
+        let mut run = sandbox.command(&["install", "--project"]);
+        run.current_dir(&decoy);
+        if let Some(pwd) = pwd {
+            run.env("PWD", work.join(pwd));
+        }
+        let output = sandbox.observe(run)?;
+        if refused {
+            assert_eq!(output.status.code(), Some(2), "{pwd:?}: {output}");
+            assert_eq!(
+                output.stderr,
+                "error: Cannot install the skill: '[ROOT]/work/clone/proj' is a symlink git \
+                tracks.\nhint: this link leads to '[ROOT]/work/decoy'; if you made it, enter its \
+                folder with `cd -P`\n",
+                "{pwd:?}"
+            );
+            assert_eq!(tree(&work)?, before, "{pwd:?}");
+        } else {
+            assert!(output.status.success(), "{pwd:?}: {output}");
+            assert!(decoy.join(".claude/skills/wiki/SKILL.md").is_file());
+        }
+    }
+    Ok(())
+}
+
 /// Checks that `install` into the home follows a link the home's own
 /// repository tracks: a home kept as a dotfiles repository may track
 /// `.claude/skills -> ../.agents/skills`, so both agents share one skills

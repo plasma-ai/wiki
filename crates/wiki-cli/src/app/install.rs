@@ -47,9 +47,10 @@ pub(crate) struct InstallArgs {
 /// one.
 ///
 /// A project's agent folders came with its repository, so with `--project`
-/// a symlink git tracks there is refused before any write
-/// ([`skill::refuse_project_links`]); a home's, which a dotfiles repository
-/// may track, are the user's own, and no link there is checked.
+/// a symlink git tracks there, or on the working folder as the shell reached
+/// it, is refused before any write ([`skill::refuse_project_links`]); a
+/// home's, which a dotfiles repository may track, are the user's own, and no
+/// link there is checked.
 pub(crate) fn run(
     output: &mut Output,
     args: &InstallArgs,
@@ -68,7 +69,7 @@ pub(crate) fn run(
     let root: PathBuf = if args.project {
         let root = cwd()?.to_path_buf();
         let links = TrackedLinks::new(&config.git, context);
-        skill::refuse_project_links(&links, &root)?;
+        skill::refuse_project_links(&links, &root, config.pwd.as_deref())?;
         root
     } else {
         let home = home(config.user_home.as_deref())?;

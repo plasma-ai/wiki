@@ -241,6 +241,12 @@ impl CommandError {
             Self::Config(ConfigError::TrackedLink { .. }) => {
                 &["share a folder or file through a symlink git does not track"]
             }
+            Self::ProjectLink(ProjectLinkError::TrackedPathLink { target, .. }) => {
+                return vec![format!(
+                    "this link leads to {}; if you made it, enter its folder with `cd -P`",
+                    path::py_repr(target)
+                )];
+            }
             Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => {
                 return vec![format!(
                     "this link leads to {}; if you made it, share the folder through a symlink \
@@ -474,6 +480,13 @@ mod tests {
             (
                 CommandError::LinkSkills(LinkSkillsError::ReadSource(unread())),
                 "without it",
+            ),
+            (
+                CommandError::ProjectLink(ProjectLinkError::TrackedPathLink {
+                    path: PathBuf::from("/clone/proj"),
+                    target: PathBuf::from("/decoy"),
+                }),
+                "leads to '/decoy'; if you made it, enter its folder with `cd -P`",
             ),
             (
                 CommandError::ProjectLink(ProjectLinkError::TrackedLink {
