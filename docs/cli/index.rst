@@ -139,7 +139,15 @@ commands read it (see :doc:`/guide/structure`): its path is quoted as its
 ``repr``, and its refusal says, if the user made the link, to enter its folder
 with ``cd -P``. A clone's committed link there would otherwise have the
 install write, and replace, the skill wherever it leads, outside the
-repository. git is asked as for a wiki's own links (see
+repository. One committed link is followed: a skills folder that leads to the
+other agent's skills folder in the same project,
+``.claude/skills -> ../.agents/skills`` or the reverse, the layout that shares
+one folder between both agents. The link must lead to that folder itself, compared by device and
+inode, or, where the folder is not made yet, by its resolved path; a
+counterpart that is itself a link is no shared folder, and the other agent's
+folder and skills folder are checked as any are. Every other committed link
+is refused, ``.claude -> .agents`` and a link to another project's skills
+folder among them. git is asked as for a wiki's own links (see
 :doc:`/guide/structure`), so a link where git cannot tell inside a
 repository is refused too, with ``Cannot install the skill: <path> is a
 symlink, and git could not tell whether it is tracked (<the line git failed

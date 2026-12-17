@@ -696,13 +696,20 @@ may include breaking changes, each listed under a Breaking heading.
   link is refused the same way, with
   `Cannot install the skill: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
   A link git does not track is the user's own, and the install follows it, as it
-  follows every link outside a repository. The skill's own `wiki` folder is
-  removed and written anew, so a link there is still replaced. The home install,
-  without `--project`, checks no link, as a home kept as a dotfiles repository
-  may track its own, such as `~/.claude/skills -> ../.agents/skills`. Before, a
-  clone that committed `.claude` or `.agents`, or a skills folder in either, as
-  a link had `wiki install --project` remove and write `skills/wiki` wherever
-  the link led.
+  follows every link outside a repository. One committed link is followed too: a
+  skills folder that leads to the other agent's skills folder in the same
+  project, `.claude/skills -> ../.agents/skills` or the reverse, so both agents
+  share one folder. Its target must be that folder itself, compared by device
+  and inode, or, where the folder is not made yet, by its resolved path; a
+  counterpart that is itself a link is no shared folder, and the other agent's
+  folders are checked as any are. Every other committed link is refused,
+  `.claude -> .agents` and a link to another project's skills folder among them.
+  The skill's own `wiki` folder is removed and written anew, so a link there is
+  still replaced. The home install, without `--project`, checks no link, as a
+  home kept as a dotfiles repository may track its own, such as
+  `~/.claude/skills -> ../.agents/skills`. Before, a clone that committed
+  `.claude` or `.agents`, or a skills folder in either, as a link had
+  `wiki install --project` remove and write `skills/wiki` wherever the link led.
 - Every command that runs git passes it `safe.bareRepository=explicit`, so where
   a clone commits the files git reads as a bare repository at the wiki root,
   whose config names a command, such as `core.fsmonitor`, git 2.38 or later

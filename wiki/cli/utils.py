@@ -800,8 +800,13 @@ def refuse_tracked_skill_links(root: pathlib.Path) -> None:
     tracks is refused before the first write, and so is one below a
     ``.git`` where git cannot tell (:func:`wiki.core.wiki._link_tracking`).
     A link git does not track is the user's own, and the install follows
-    it. The skill's own folder, which the install removes and writes anew,
-    replaces a link where one stands, and is not checked. A part of the
+    it. One committed link is followed too, whatever git says: a skills
+    folder that leads to the other agent's skills folder of the project
+    (:func:`_shares_skills`), the layout that shares one skills folder
+    between both agents, since the install writes there anyway and checks
+    that folder's own path. The skill's own folder, which the install
+    removes and writes anew, replaces a link where one stands, and is not
+    checked. A part of the
     working folder's path and where a link leads are names a clone may
     choose, so the refusal shows each as its ``repr``.
 
@@ -817,24 +822,29 @@ def refuse_tracked_skill_links(root: pathlib.Path) -> None:
     logical = _logical_cwd()
     if logical is not None:
         checked += [
-            (part, repr(str(part)), 'enter its folder with `cd -P`')
+            (part, repr(str(part)), 'enter its folder with `cd -P`', None)
             for part in (*reversed(logical.parents), logical)
         ]
-    checked += [
-        (
-            root / relative,
-            relative,
-            'share the folder through a symlink git does not track',
-        )
-        for agent in ('.claude', '.agents')
-        for relative in (agent, f'{agent}/skills')
-    ]
-    for path, shown, remedy in checked:
+    # each agent's skills folder pairs with the other's
+    for agent, other in (('.claude', '.agents'), ('.agents', '.claude')):
+        remedy = 'share the folder through a symlink git does not track'
+        checked += [
+            (root / agent, agent, remedy, None),
+            (
+                root / agent / 'skills',
+                f'{agent}/skills',
+                remedy,
+                root / other / 'skills',
+            ),
+        ]
+    for path, shown, remedy, counterpart in checked:
         try:
             found = os.lstat(path)
         except OSError:
             continue
         if not stat.S_ISLNK(found.st_mode):
+            continue
+        if (counterpart is not None) and _shares_skills(path, counterpart):
             continue
         tracked = wiki.core.wiki._link_tracking(path, found, listed)
         if isinstance(tracked, str):
@@ -1490,6 +1500,33 @@ def _logical_cwd() -> Optional[pathlib.Path]:
     if (named.st_dev, named.st_ino) != (here.st_dev, here.st_ino):
         return None
     return pathlib.Path(pwd)
+
+
+def _shares_skills(link: pathlib.Path, counterpart: pathlib.Path) -> bool:
+    """Return ``True`` if the skills folder ``link`` leads to ``counterpart``, the other agent's.
+
+    Where the counterpart stands as a folder of its own, the two are
+    compared by device and inode, so a link that leads there by any route
+    counts, and one that leads to another folder, such as the other
+    agent's own folder or a look-alike in another project, does not. A
+    counterpart that is itself a link is no folder of the project's own,
+    as two skills folders linked to one folder outside it show, so the
+    pair is judged as any links are. Where nothing stands there yet, as
+    the install makes it, the link's resolved path must be the
+    counterpart's, whose parent is then the project's real folder of the
+    other agent.
+    """
+    try:
+        there = os.lstat(counterpart)
+    except OSError:
+        return os.path.realpath(link) == os.path.realpath(counterpart)
+    if stat.S_ISLNK(there.st_mode):
+        return False
+    try:
+        here = os.stat(link)
+    except OSError:
+        return False
+    return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
 
 
 def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:

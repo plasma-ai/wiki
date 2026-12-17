@@ -88,6 +88,8 @@ __all__ = [
     'test_install_project_follows_a_symlink_git_does_not_track',
     'test_install_project_refuses_a_symlink_where_git_cannot_answer',
     'test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks',
+    'test_install_project_follows_a_skills_folder_shared_between_the_agents',
+    'test_install_project_refuses_every_other_committed_link_between_agents',
     'test_install_home_follows_the_links_a_dotfiles_repository_tracks',
     'test_update_generates_child_links',
     'test_update_prunes_broken_link',
@@ -2778,6 +2780,128 @@ def test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks(
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert (decoy / '.claude' / 'skills' / 'wiki' / 'SKILL.md').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'shared', 'made', 'link'),
+    argvalues=[
+        pytest.param(
+            '.claude/skills', '.agents/skills', True, False, id='claude-to-agents'
+        ),
+        pytest.param(
+            '.claude/skills', '.agents/skills', True, True, id='claude-to-agents-link'
+        ),
+        pytest.param(
+            '.agents/skills', '.claude/skills', True, False, id='agents-to-claude'
+        ),
+        pytest.param(
+            '.claude/skills', '.agents/skills', False, False, id='not-made-yet'
+        ),
+    ],
+)
+def test_install_project_follows_a_skills_folder_shared_between_the_agents(
+    tmp_path: pathlib.Path,
+    planted: str,
+    shared: str,
+    made: bool,
+    link: bool,
+) -> None:
+    """``install --project`` follows a committed skills folder that leads to the other agent's.
+
+    A project may commit ``.claude/skills -> ../.agents/skills``, or the
+    reverse, so both agents share one skills folder: the install writes
+    there anyway, and checks that folder's own path, so the link is
+    followed and the skill lands once in the shared folder, copied or,
+    with ``--link``, linked, also where the shared folder is not made yet.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    _git_repo(project)
+    if made:
+        (project / shared).mkdir(parents=True)
+    (project / planted).parent.mkdir(parents=True, exist_ok=True)
+    (project / planted).symlink_to(os.path.join('..', shared))
+    assert _git(project, 'add', '--', planted).returncode == 0
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    result = _wiki(project, *args, home=home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    skill = project / shared / 'wiki'
+    assert (skill / 'SKILL.md').is_file()
+    assert skill.is_symlink() == link
+    assert (project / planted).is_symlink()
+    assert len(result.stdout.splitlines()) == 1
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('links', 'refused'),
+    argvalues=[
+        pytest.param(
+            {'.claude/skills': '../.agents/skills', '.agents/skills': '../../victim'},
+            '.claude/skills',
+            id='shared-folder-a-link-out',
+        ),
+        pytest.param(
+            {'.claude/skills': '../.agents/skills', '.agents': '../victim'},
+            '.agents',
+            id='shared-folder-in-an-agent-folder-out',
+        ),
+        pytest.param(
+            {'.claude/skills': '../../other/.agents/skills'},
+            '.claude/skills',
+            id='look-alike-in-another-project',
+        ),
+        pytest.param(
+            {'.claude/skills': '../.agents'}, '.claude/skills', id='other-agent-folder'
+        ),
+        pytest.param({'.claude': '.agents'}, '.claude', id='agent-folders-linked'),
+    ],
+)
+def test_install_project_refuses_every_other_committed_link_between_agents(
+    tmp_path: pathlib.Path,
+    links: dict[str, str],
+    refused: str,
+) -> None:
+    """``install --project`` follows no committed link but a skills folder shared in the project.
+
+    A skills folder that leads to the other agent's is no shared folder
+    where that folder is itself a committed link out of the project, so
+    the first is refused as any committed link is, and one whose
+    counterpart's agent folder leads out of the project is refused at that
+    folder; a skills folder that leads to a look-alike in another
+    project, or to the other agent's own folder, and an agent folder linked
+    to the other's are refused as every committed link is. The run exits 2
+    and leaves the tree as it was.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    _git_repo(project)
+    (tmp_path / 'victim' / 'skills').mkdir(parents=True)
+    (tmp_path / 'other' / '.agents' / 'skills').mkdir(parents=True)
+    (project / '.agents' / 'skills').mkdir(parents=True)
+    for planted, target in links.items():
+        path = project / planted
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+        assert _git(project, 'add', '--', planted).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(project, 'install', '--project', home=home)
+    assert result.returncode == 2, result.stdout + result.stderr
+    target = repr(os.path.realpath(project / refused))
+    refusal = _TRACKED_SKILL_LINK.format(target=target)
+    assert result.stderr.splitlines() == [
+        f'Error: Cannot install the skill: {refused} {refusal}'
+    ]
+    assert _kinds(tmp_path) == before
 
 
 @_needs_git
