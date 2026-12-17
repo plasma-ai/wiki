@@ -133,9 +133,13 @@ With ``--project``, a symbolic link git tracks at ``.claude``,
 first write, with exit 2 and ``Cannot install the skill: <path> is a symlink
 git tracks.``, which goes on to say where the link leads, quoted as Python's
 ``repr`` shows it, and, if the user made the link, that a folder can be
-shared through a symlink git does not track. A clone's committed link there
-would otherwise have the install write, and replace, the skill wherever it
-leads, outside the repository. git is asked as for a wiki's own links (see
+shared through a symlink git does not track. So is a link git tracks on the
+current directory as the shell reached it, read from ``PWD`` as the wiki's
+commands read it (see :doc:`/guide/structure`): its path is quoted as its
+``repr``, and its refusal says, if the user made the link, to enter its folder
+with ``cd -P``. A clone's committed link there would otherwise have the
+install write, and replace, the skill wherever it leads, outside the
+repository. git is asked as for a wiki's own links (see
 :doc:`/guide/structure`), so a link where git cannot tell inside a
 repository is refused too, with ``Cannot install the skill: <path> is a
 symlink, and git could not tell whether it is tracked (<the line git failed

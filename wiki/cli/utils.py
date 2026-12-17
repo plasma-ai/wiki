@@ -793,14 +793,17 @@ def refuse_tracked_skill_links(root: pathlib.Path) -> None:
 
     A clone's committed ``.claude``, ``.claude/skills``, ``.agents`` or
     ``.agents/skills`` link would have the install write, and replace, the
-    skill wherever the link leads, outside the repository, so each of
-    those paths under ``root`` that is a symlink git tracks is refused
-    before the first write, and so is one below a ``.git`` where git
-    cannot tell (:func:`wiki.core.wiki._link_tracking`). A link git does
-    not track is the user's own, and the install follows it. The skill's
-    own folder, which the install removes and writes anew, replaces a
-    link where one stands, and is not checked. Where the link leads is a
-    clone's text, so the refusal shows it as its ``repr``.
+    skill wherever the link leads, outside the repository, and so would a
+    committed link the shell reached the project ``root`` through, which
+    the working folder as the shell reached it shows
+    (:func:`_logical_cwd`). Each of those paths that is a symlink git
+    tracks is refused before the first write, and so is one below a
+    ``.git`` where git cannot tell (:func:`wiki.core.wiki._link_tracking`).
+    A link git does not track is the user's own, and the install follows
+    it. The skill's own folder, which the install removes and writes anew,
+    replaces a link where one stands, and is not checked. A part of the
+    working folder's path and where a link leads are names a clone may
+    choose, so the refusal shows each as its ``repr``.
 
     Raises:
         ValueError: If such a path is a symlink git tracks, or cannot
@@ -808,28 +811,43 @@ def refuse_tracked_skill_links(root: pathlib.Path) -> None:
 
     """
     listed: wiki.core.wiki._IndexLinks = {}
-    for agent in ('.claude', '.agents'):
-        for relative in (agent, f'{agent}/skills'):
-            path = root / relative
-            try:
-                found = os.lstat(path)
-            except OSError:
-                continue
-            if not stat.S_ISLNK(found.st_mode):
-                continue
-            tracked = wiki.core.wiki._link_tracking(path, found, listed)
-            if isinstance(tracked, str):
-                raise ValueError(
-                    f'Cannot install the skill: {relative} is a symlink, and git'
-                    f' could not tell whether it is tracked ({tracked}).'
-                )
-            if tracked:
-                target = os.path.realpath(path)
-                raise ValueError(
-                    f'Cannot install the skill: {relative} is a symlink git tracks.'
-                    f' This link leads to {target!r}; if you made it, share the'
-                    ' folder through a symlink git does not track.'
-                )
+    # each part of the working folder as the shell reached it, from the top,
+    # then each agent's folder and its skills folder
+    checked = []
+    logical = _logical_cwd()
+    if logical is not None:
+        checked += [
+            (part, repr(str(part)), 'enter its folder with `cd -P`')
+            for part in (*reversed(logical.parents), logical)
+        ]
+    checked += [
+        (
+            root / relative,
+            relative,
+            'share the folder through a symlink git does not track',
+        )
+        for agent in ('.claude', '.agents')
+        for relative in (agent, f'{agent}/skills')
+    ]
+    for path, shown, remedy in checked:
+        try:
+            found = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISLNK(found.st_mode):
+            continue
+        tracked = wiki.core.wiki._link_tracking(path, found, listed)
+        if isinstance(tracked, str):
+            raise ValueError(
+                f'Cannot install the skill: {shown} is a symlink, and git could not'
+                f' tell whether it is tracked ({tracked}).'
+            )
+        if tracked:
+            target = os.path.realpath(path)
+            raise ValueError(
+                f'Cannot install the skill: {shown} is a symlink git tracks. This'
+                f' link leads to {target!r}; if you made it, {remedy}.'
+            )
 
 
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:

@@ -87,6 +87,7 @@ __all__ = [
     'test_install_project_refuses_a_symlink_git_tracks',
     'test_install_project_follows_a_symlink_git_does_not_track',
     'test_install_project_refuses_a_symlink_where_git_cannot_answer',
+    'test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks',
     'test_install_home_follows_the_links_a_dotfiles_repository_tracks',
     'test_update_generates_child_links',
     'test_update_prunes_broken_link',
@@ -2714,6 +2715,58 @@ def test_install_project_refuses_a_symlink_where_git_cannot_answer(
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         assert (shared / 'skills' / 'wiki' / 'SKILL.md').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('pwd', 'refused'),
+    argvalues=[
+        pytest.param('clone/proj', True, id='through-the-link'),
+        pytest.param(None, False, id='pwd-unset'),
+    ],
+)
+def test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks(
+    tmp_path: pathlib.Path,
+    pwd: Optional[str],
+    refused: bool,
+) -> None:
+    """``install --project`` in a folder reached through a symlink git tracks refuses it.
+
+    A shell that changes into ``proj`` through a clone's committed link
+    keeps the path it took in ``PWD``, while the process sees only the
+    folder the link leads to, where the install would write the skill: the
+    run says the one line, exits 2 and leaves the tree as it was. Where
+    ``PWD`` is unset, as a program that starts the command in a folder of
+    its own may leave it, the run has no path but the folder's own, and so
+    installs there.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    clone = tmp_path / 'clone'
+    clone.mkdir()
+    _git_repo(clone)
+    decoy = tmp_path / 'decoy'
+    decoy.mkdir()
+    (clone / 'proj').symlink_to(os.path.join('..', 'decoy'))
+    assert _git(clone, 'add', '--', 'proj').returncode == 0
+    before = _kinds(tmp_path)
+    real = os.path.realpath(tmp_path)
+    logical = None if pwd is None else os.path.join(real, pwd)
+
+    result = _wiki(decoy, 'install', '--project', home=home, env={'PWD': logical})
+    if refused:
+        assert result.returncode == 2, result.stdout + result.stderr
+        target = os.path.join(real, 'decoy')
+        error = (
+            f'Cannot install the skill: {logical!r} is a symlink git tracks. This'
+            f' link leads to {target!r}; if you made it, enter its folder with'
+            ' `cd -P`.'
+        )
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (decoy / '.claude' / 'skills' / 'wiki' / 'SKILL.md').is_file()
 
 
 @_needs_git
