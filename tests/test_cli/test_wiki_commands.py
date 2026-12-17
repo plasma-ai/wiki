@@ -90,6 +90,8 @@ __all__ = [
     'test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks',
     'test_install_project_follows_a_skills_folder_shared_between_the_agents',
     'test_install_project_refuses_every_other_committed_link_between_agents',
+    'test_install_project_resolves_both_skills_folders_before_the_first_write',
+    'test_install_project_follows_a_shared_folder_the_user_linked',
     'test_install_home_follows_the_links_a_dotfiles_repository_tracks',
     'test_update_generates_child_links',
     'test_update_prunes_broken_link',
@@ -2902,6 +2904,100 @@ def test_install_project_refuses_every_other_committed_link_between_agents(
         f'Error: Cannot install the skill: {refused} {refusal}'
     ]
     assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+@pytest.mark.parametrize(
+    'standing',
+    [False, True],
+    ids=['nothing-at-the-first-folder', 'skill-folder-standing'],
+)
+def test_install_project_resolves_both_skills_folders_before_the_first_write(
+    tmp_path: pathlib.Path,
+    standing: bool,
+    link: bool,
+) -> None:
+    """``install --project`` resolves each agent's skills folder before it writes anything.
+
+    A committed ``.agents/skills -> ../.claude/skills/wiki/..``, with
+    nothing at ``.claude/skills`` or with ``.claude/skills/wiki`` a folder,
+    leads to ``.claude/skills``, so the skill lands there once, copied or
+    linked, and the link ``--link`` places there never turns the other
+    agent's folder into the package's own skills folder, whose skill is
+    left as it was. The run links a copy of the package, so a run that went
+    wrong would leave this checkout's skill alone.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    package = tmp_path / 'package'
+    source_package = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source_package, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    project = tmp_path / 'project'
+    (project / '.agents').mkdir(parents=True)
+    _git_repo(project)
+    (project / '.agents' / 'skills').symlink_to(
+        os.path.join('..', '.claude', 'skills', 'wiki', '..')
+    )
+    if standing:
+        _write(project / '.claude' / 'skills' / 'wiki' / 'SKILL.md', 'committed\n')
+    assert _git(project, 'add', '-A').returncode == 0
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    result = _wiki(project, *args, home=home, env={'PYTHONPATH': str(package)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(result.stdout.splitlines()) == 1
+    skill = project / '.claude' / 'skills' / 'wiki'
+    source = package / 'wiki' / 'skills' / 'wiki'
+    assert skill.is_symlink() == link
+    if link:
+        assert pathlib.Path(os.readlink(skill)).resolve() == source.resolve()
+    assert not source.is_symlink()
+    assert (source / 'SKILL.md').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize('git', ['found', 'missing'])
+def test_install_project_follows_a_shared_folder_the_user_linked(
+    tmp_path: pathlib.Path,
+    git: str,
+) -> None:
+    """A committed skills folder that leads to the other agent's is followed where that folder is the user's own link.
+
+    The user's ``.agents/skills`` link, one git does not track, is followed
+    by its own check, so the skill lands once where it leads. Where git
+    cannot tell of the counterpart link, it is no folder of the project's
+    own, and the committed link is refused as git cannot tell of it either.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    (project / '.claude').mkdir(parents=True)
+    (project / '.agents').mkdir()
+    mine = tmp_path / 'mine'
+    mine.mkdir()
+    _git_repo(project)
+    (project / '.claude' / 'skills').symlink_to(os.path.join('..', '.agents', 'skills'))
+    assert _git(project, 'add', '--', '.claude/skills').returncode == 0
+    (project / '.agents' / 'skills').symlink_to(os.path.join('..', '..', 'mine'))
+    before = _kinds(tmp_path)
+
+    env = {'PATH': str(home)} if git == 'missing' else None
+    result = _wiki(project, 'install', '--project', home=home, env=env)
+    if git == 'missing':
+        assert result.returncode == 2, result.stdout + result.stderr
+        error = (
+            f'Cannot install the skill: .claude/skills {_UNCHECKED_LINK}'
+            ' (git was not found).'
+        )
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (mine / 'wiki' / 'SKILL.md').is_file()
+        assert len(result.stdout.splitlines()) == 1
 
 
 @_needs_git

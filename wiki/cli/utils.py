@@ -844,7 +844,7 @@ def refuse_tracked_skill_links(root: pathlib.Path) -> None:
             continue
         if not stat.S_ISLNK(found.st_mode):
             continue
-        if (counterpart is not None) and _shares_skills(path, counterpart):
+        if (counterpart is not None) and _shares_skills(path, counterpart, listed):
             continue
         tracked = wiki.core.wiki._link_tracking(path, found, listed)
         if isinstance(tracked, str):
@@ -1502,26 +1502,36 @@ def _logical_cwd() -> Optional[pathlib.Path]:
     return pathlib.Path(pwd)
 
 
-def _shares_skills(link: pathlib.Path, counterpart: pathlib.Path) -> bool:
+def _shares_skills(
+    link: pathlib.Path,
+    counterpart: pathlib.Path,
+    listed: wiki.core.wiki._IndexLinks,
+) -> bool:
     """Return ``True`` if the skills folder ``link`` leads to ``counterpart``, the other agent's.
 
-    Where the counterpart stands as a folder of its own, the two are
-    compared by device and inode, so a link that leads there by any route
-    counts, and one that leads to another folder, such as the other
-    agent's own folder or a look-alike in another project, does not. A
-    counterpart that is itself a link is no folder of the project's own,
-    as two skills folders linked to one folder outside it show, so the
-    pair is judged as any links are. Where nothing stands there yet, as
-    the install makes it, the link's resolved path must be the
-    counterpart's, whose parent is then the project's real folder of the
-    other agent.
+    Where the counterpart stands, the two are compared by device and inode,
+    so a link that leads there by any route counts, and one that leads to
+    another folder, such as the other agent's own folder or a look-alike
+    in another project, does not. A counterpart that is itself a link
+    counts as the project's own only where git does not track it, as its
+    own check then follows it as the user's; one git tracks, or cannot
+    tell of, is no folder of the project's own, as two skills folders
+    committed as links to one folder outside it show, so the pair is
+    judged as any links are. Where nothing stands there yet, as the
+    install makes it, the link's resolved path must be the counterpart's,
+    whose parent is then the project's real folder of the other agent.
     """
     try:
         there = os.lstat(counterpart)
     except OSError:
         return os.path.realpath(link) == os.path.realpath(counterpart)
     if stat.S_ISLNK(there.st_mode):
-        return False
+        if wiki.core.wiki._link_tracking(counterpart, there, listed) is not False:
+            return False
+        try:
+            there = os.stat(counterpart)
+        except OSError:
+            return os.path.realpath(link) == os.path.realpath(counterpart)
     try:
         here = os.stat(link)
     except OSError:
