@@ -2719,15 +2719,18 @@ def test_install_project_refuses_a_symlink_where_git_cannot_answer(
 
 @_needs_git
 @pytest.mark.parametrize(
-    argnames=('pwd', 'refused'),
+    argnames=('pwd', 'kind', 'refused'),
     argvalues=[
-        pytest.param('clone/proj', True, id='through-the-link'),
-        pytest.param(None, False, id='pwd-unset'),
+        pytest.param('clone/proj', 'tracked', True, id='through-the-link'),
+        pytest.param('clone/proj', 'git missing', True, id='git-missing'),
+        pytest.param('clone/proj', 'untracked', False, id='through-an-untracked-link'),
+        pytest.param(None, 'tracked', False, id='pwd-unset'),
     ],
 )
 def test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks(
     tmp_path: pathlib.Path,
     pwd: Optional[str],
+    kind: str,
     refused: bool,
 ) -> None:
     """``install --project`` in a folder reached through a symlink git tracks refuses it.
@@ -2735,10 +2738,11 @@ def test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks(
     A shell that changes into ``proj`` through a clone's committed link
     keeps the path it took in ``PWD``, while the process sees only the
     folder the link leads to, where the install would write the skill: the
-    run says the one line, exits 2 and leaves the tree as it was. Where
-    ``PWD`` is unset, as a program that starts the command in a folder of
-    its own may leave it, the run has no path but the folder's own, and so
-    installs there.
+    run says the one line, exits 2 and leaves the tree as it was, and where
+    git is missing it says git could not tell. A link git does not track
+    on that path is followed, and where ``PWD`` is unset, as a program that
+    starts the command in a folder of its own may leave it, the run has no
+    path but the folder's own, and so installs there.
     """
     home = tmp_path / 'home'
     home.mkdir()
@@ -2748,20 +2752,27 @@ def test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks(
     decoy = tmp_path / 'decoy'
     decoy.mkdir()
     (clone / 'proj').symlink_to(os.path.join('..', 'decoy'))
-    assert _git(clone, 'add', '--', 'proj').returncode == 0
+    if kind != 'untracked':
+        assert _git(clone, 'add', '--', 'proj').returncode == 0
     before = _kinds(tmp_path)
     real = os.path.realpath(tmp_path)
     logical = None if pwd is None else os.path.join(real, pwd)
+    env = {'PWD': logical}
+    if kind == 'git missing':
+        env['PATH'] = str(home)
 
-    result = _wiki(decoy, 'install', '--project', home=home, env={'PWD': logical})
+    result = _wiki(decoy, 'install', '--project', home=home, env=env)
     if refused:
         assert result.returncode == 2, result.stdout + result.stderr
-        target = os.path.join(real, 'decoy')
-        error = (
-            f'Cannot install the skill: {logical!r} is a symlink git tracks. This'
-            f' link leads to {target!r}; if you made it, enter its folder with'
-            ' `cd -P`.'
-        )
+        if kind == 'git missing':
+            said = f'{_UNCHECKED_LINK} (git was not found).'
+        else:
+            target = os.path.join(real, 'decoy')
+            said = (
+                f'is a symlink git tracks. This link leads to {target!r}; if you'
+                ' made it, enter its folder with `cd -P`.'
+            )
+        error = f'Cannot install the skill: {logical!r} {said}'
         assert result.stderr.splitlines() == [f'Error: {error}']
         assert _kinds(tmp_path) == before
     else:
