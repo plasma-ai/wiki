@@ -4,6 +4,7 @@ use std::fs;
 use std::fs::Permissions;
 use std::io;
 use std::os::unix;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -182,10 +183,14 @@ impl From<RunChildError> for ProjectLinkError {
 /// and its skills folder, `.claude`, `.claude/skills`, `.agents` and
 /// `.agents/skills`. A clone's committed link there would have the install
 /// write, and replace, the skill wherever it leads. A link git does not
-/// track is the user's own, and the install follows it. The skill's own
-/// folder, which the install removes and writes anew, replaces a link where
-/// one stands, and is not checked. `links` keeps each repository's links
-/// for the run.
+/// track is the user's own, and the install follows it. One committed link
+/// is followed too, whatever git says: a skills folder that leads to the
+/// other agent's skills folder of the project (`shares_skills`), the
+/// layout that shares one skills folder between both agents, since the
+/// install writes there anyway and checks that folder's own path. The
+/// skill's own folder, which the install removes and writes anew, replaces a
+/// link where one stands, and is not checked. `links` keeps each
+/// repository's links for the run.
 ///
 /// # Errors
 ///
@@ -207,23 +212,29 @@ pub fn refuse_project_links(
         let mut part = PathBuf::new();
         for component in logical.components() {
             part.push(component);
-            checked.push((part.clone(), None));
+            checked.push((part.clone(), None, None));
         }
     }
-    for dir in AGENT_DIRS {
+    // Each agent's skills folder pairs with the other's.
+    for (index, dir) in AGENT_DIRS.iter().enumerate() {
+        let counterpart = root.join(AGENT_DIRS[1 - index]);
         let mut relative = PathBuf::new();
         for component in Path::new(dir).components() {
             relative.push(component);
-            checked.push((root.join(&relative), Some(relative.clone())));
+            let pair = (relative.as_path() == Path::new(dir)).then(|| counterpart.clone());
+            checked.push((root.join(&relative), Some(relative.clone()), pair));
         }
     }
     // A path below the root shows as its name there, and a part of the
     // working folder's path whole.
-    for (path, below) in checked {
+    for (path, below, counterpart) in checked {
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             continue;
         };
         if !metadata.is_symlink() {
+            continue;
+        }
+        if counterpart.is_some_and(|counterpart| shares_skills(&path, &counterpart)) {
             continue;
         }
         match (links.tracking(&path, &metadata)?, below) {
@@ -251,6 +262,29 @@ pub fn refuse_project_links(
         }
     }
     Ok(())
+}
+
+/// Returns whether the skills folder `link` leads to `counterpart`, the other
+/// agent's, as v1's `_shares_skills` judges it.
+///
+/// Where the counterpart stands as a folder of its own, the two are
+/// compared by device and inode, so a link that leads there by any route
+/// counts, and one that leads to another folder, such as the other agent's
+/// own folder or a look-alike in another project, does not. A counterpart
+/// that is itself a link is no folder of the project's own, as two skills
+/// folders linked to one folder outside it show, so the pair is judged as
+/// any links are. Where nothing stands there yet, as the install makes it,
+/// the link's resolved path must be the counterpart's, whose parent is then
+/// the project's real folder of the other agent.
+fn shares_skills(link: &Path, counterpart: &Path) -> bool {
+    let Ok(there) = fs::symlink_metadata(counterpart) else {
+        return path::realpath(link, Path::new("/")).ok()
+            == path::realpath(counterpart, Path::new("/")).ok();
+    };
+    if there.is_symlink() {
+        return false;
+    }
+    fs::metadata(link).is_ok_and(|here| (here.dev(), here.ino()) == (there.dev(), there.ino()))
 }
 
 /// Installs every bundled skill for Claude Code and Codex under `root`, an

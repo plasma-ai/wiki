@@ -103,8 +103,9 @@ modifies a wiki.
 
 A project's agent folders come with its repository, so ``--project`` refuses
 a symbolic link git tracks at ``.claude``, ``.claude/skills``, ``.agents`` or
-``.agents/skills``, before its first write, and follows one you made; see
-:doc:`/cli/index`.
+``.agents/skills``, before its first write, and follows one you made, and a
+committed skills folder that leads to the other agent's in the same project,
+so both agents share one folder; see :doc:`/cli/index`.
 
 When the skill triggers
 -----------------------

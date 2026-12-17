@@ -4,6 +4,7 @@ use std::fs;
 use std::fs::Permissions;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 
 use insta::assert_snapshot;
 
@@ -394,6 +395,135 @@ fn install_into_a_project_reached_through_a_link_git_tracks_is_refused() -> Test
             assert!(output.status.success(), "{pwd:?} {kind}: {output}");
             assert!(decoy.join(".claude/skills/wiki/SKILL.md").is_file());
         }
+    }
+    Ok(())
+}
+
+/// Checks that `install --project` follows a committed skills folder that
+/// leads to the other agent's: a project may commit
+/// `.claude/skills -> ../.agents/skills`, or the reverse, so both agents share
+/// one skills folder. The install writes there anyway, and checks that
+/// folder's own path, so the link is followed and the skill lands once in
+/// the shared folder, copied or, with `--link`, linked, also where the
+/// shared folder is not made yet.
+#[test]
+fn install_into_a_project_follows_a_skills_folder_shared_between_the_agents() -> TestResult {
+    let rows = [
+        (".claude/skills", ".agents/skills", true, false),
+        (".claude/skills", ".agents/skills", true, true),
+        (".agents/skills", ".claude/skills", true, false),
+        (".claude/skills", ".agents/skills", false, false),
+    ];
+    for (planted, shared, made, link) in rows {
+        let sandbox = Sandbox::new()?;
+        let project = sandbox.work().join("project");
+        fs::create_dir(&project)?;
+        sandbox.git(&project, &["init", "-q"])?;
+        if made {
+            fs::create_dir_all(project.join(shared))?;
+        }
+        let path = project.join(planted);
+        let parent = path
+            .parent()
+            .expect("a planted path should lie in a folder");
+        fs::create_dir_all(parent)?;
+        unix::fs::symlink(Path::new("..").join(shared), &path)?;
+        sandbox.git(&project, &["add", "--", planted])?;
+        let mut args = vec!["install", "--project"];
+        if link {
+            args.push("--link");
+        }
+        let mut run = sandbox.command(&args);
+        run.current_dir(&project);
+        let output = sandbox.observe(run)?;
+        assert!(output.status.success(), "{planted} {made} {link}: {output}");
+        let skill = project.join(shared).join("wiki");
+        assert!(skill.join("SKILL.md").is_file(), "{planted} {made} {link}");
+        assert_eq!(skill.is_symlink(), link, "{planted} {made} {link}");
+        assert!(fs::symlink_metadata(&path)?.is_symlink(), "{planted}");
+        assert_eq!(output.stderr.matches('\n').count(), 1, "{output}");
+    }
+    Ok(())
+}
+
+/// The links a case commits in its project, each a path and its target.
+type Links = &'static [(&'static str, &'static str)];
+
+/// Checks that `install --project` follows no committed link but a skills
+/// folder shared in the project: a skills folder that leads to the other
+/// agent's is no shared folder where that folder is itself a committed link
+/// out of the project, so the first is refused as any committed link is,
+/// and one whose counterpart's agent folder leads out of the project is
+/// refused at that folder; a skills folder that leads to a look-alike in
+/// another project, or to the other agent's own folder, and an agent folder
+/// linked to the other's are refused as every committed link is. The run
+/// exits 2 and leaves the tree as it was.
+#[test]
+fn install_into_a_project_refuses_every_other_committed_link_between_agents() -> TestResult {
+    // The committed links of each case, the one refused and where it leads.
+    let rows: [(Links, &str, &str); 5] = [
+        (
+            &[
+                (".claude/skills", "../.agents/skills"),
+                (".agents/skills", "../../victim"),
+            ],
+            ".claude/skills",
+            "victim",
+        ),
+        (
+            &[
+                (".claude/skills", "../.agents/skills"),
+                (".agents", "../victim"),
+            ],
+            ".agents",
+            "victim",
+        ),
+        (
+            &[(".claude/skills", "../../other/.agents/skills")],
+            ".claude/skills",
+            "other/.agents/skills",
+        ),
+        (
+            &[(".claude/skills", "../.agents")],
+            ".claude/skills",
+            "project/.agents",
+        ),
+        (&[(".claude", ".agents")], ".claude", "project/.agents"),
+    ];
+    for (links, refused, target) in rows {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        let project = work.join("project");
+        fs::create_dir_all(work.join("victim/skills"))?;
+        fs::create_dir_all(work.join("other/.agents/skills"))?;
+        fs::create_dir_all(project.join(".agents/skills"))?;
+        sandbox.git(&project, &["init", "-q"])?;
+        for (planted, to) in links {
+            let path = project.join(planted);
+            if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+                fs::remove_dir_all(&path)?;
+            }
+            let parent = path
+                .parent()
+                .expect("a planted path should lie in a folder");
+            fs::create_dir_all(parent)?;
+            unix::fs::symlink(to, &path)?;
+            sandbox.git(&project, &["add", "--", planted])?;
+        }
+        let before = tree(&work)?;
+        let mut run = sandbox.command(&["install", "--project"]);
+        run.current_dir(&project);
+        let output = sandbox.observe(run)?;
+        assert_eq!(output.status.code(), Some(2), "{refused}: {output}");
+        assert_eq!(
+            output.stderr,
+            format!(
+                "error: Cannot install the skill: {refused} is a symlink git tracks.\nhint: this \
+                link leads to '[ROOT]/work/{target}'; {SHARE_HINT}\n"
+            ),
+            "{refused}"
+        );
+        assert_eq!(tree(&work)?, before, "{refused}");
     }
     Ok(())
 }
