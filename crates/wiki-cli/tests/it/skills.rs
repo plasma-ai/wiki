@@ -339,12 +339,20 @@ fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult
 /// `proj` through a clone's committed link keeps the path it took in `PWD`,
 /// while the process sees only the folder the link leads to, where the
 /// install would write the skill. The run says the refusal and where the
-/// link leads, exits 2 and leaves the tree as it was. Where `PWD` is unset,
-/// as a program that starts the command in a folder of its own may leave
-/// it, the run has no path but the folder's own, and so installs there.
+/// link leads, exits 2 and leaves the tree as it was, and where git is
+/// missing it says git could not tell. A link git does not track on that
+/// path is followed, and where `PWD` is unset, as a program that starts the
+/// command in a folder of its own may leave it, the run has no path but the
+/// folder's own, and so installs there.
 #[test]
 fn install_into_a_project_reached_through_a_link_git_tracks_is_refused() -> TestResult {
-    for (pwd, refused) in [(Some("clone/proj"), true), (None, false)] {
+    let rows = [
+        (Some("clone/proj"), "tracked", true),
+        (Some("clone/proj"), "git missing", true),
+        (Some("clone/proj"), "untracked", false),
+        (None, "tracked", false),
+    ];
+    for (pwd, kind, refused) in rows {
         let sandbox = Sandbox::new()?;
         let work = sandbox.work();
         let clone = work.join("clone");
@@ -353,26 +361,37 @@ fn install_into_a_project_reached_through_a_link_git_tracks_is_refused() -> Test
         fs::create_dir(&decoy)?;
         sandbox.git(&clone, &["init", "-q"])?;
         unix::fs::symlink("../decoy", clone.join("proj"))?;
-        sandbox.git(&clone, &["add", "--", "proj"])?;
+        if kind != "untracked" {
+            sandbox.git(&clone, &["add", "--", "proj"])?;
+        }
         let before = tree(&work)?;
         let mut run = sandbox.command(&["install", "--project"]);
         run.current_dir(&decoy);
         if let Some(pwd) = pwd {
             run.env("PWD", work.join(pwd));
         }
+        if kind == "git missing" {
+            run.env("PATH", sandbox.home());
+        }
         let output = sandbox.observe(run)?;
         if refused {
-            assert_eq!(output.status.code(), Some(2), "{pwd:?}: {output}");
+            let said = if kind == "git missing" {
+                "is a symlink, and git could not tell whether it is tracked (git was not found).\n"
+                    .to_owned()
+            } else {
+                "is a symlink git tracks.\nhint: this link leads to '[ROOT]/work/decoy'; if you \
+                made it, enter its folder with `cd -P`\n"
+                    .to_owned()
+            };
+            assert_eq!(output.status.code(), Some(2), "{pwd:?} {kind}: {output}");
             assert_eq!(
                 output.stderr,
-                "error: Cannot install the skill: '[ROOT]/work/clone/proj' is a symlink git \
-                tracks.\nhint: this link leads to '[ROOT]/work/decoy'; if you made it, enter its \
-                folder with `cd -P`\n",
-                "{pwd:?}"
+                format!("error: Cannot install the skill: '[ROOT]/work/clone/proj' {said}"),
+                "{pwd:?} {kind}"
             );
-            assert_eq!(tree(&work)?, before, "{pwd:?}");
+            assert_eq!(tree(&work)?, before, "{pwd:?} {kind}");
         } else {
-            assert!(output.status.success(), "{pwd:?}: {output}");
+            assert!(output.status.success(), "{pwd:?} {kind}: {output}");
             assert!(decoy.join(".claude/skills/wiki/SKILL.md").is_file());
         }
     }

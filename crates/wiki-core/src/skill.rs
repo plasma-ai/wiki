@@ -200,61 +200,53 @@ pub fn refuse_project_links(
     root: &Path,
     logical: Option<&Path>,
 ) -> Result<(), ProjectLinkError> {
-    // Each part of the working folder as the shell reached it, from the top.
+    // Each part of the working folder as the shell reached it, from the top,
+    // then each agent's folder and its skills folder.
+    let mut checked = Vec::new();
     if let Some(logical) = logical {
         let mut part = PathBuf::new();
         for component in logical.components() {
             part.push(component);
-            let Ok(metadata) = fs::symlink_metadata(&part) else {
-                continue;
-            };
-            if !metadata.is_symlink() {
-                continue;
-            }
-            match links.tracking(&part, &metadata)? {
-                Tracking::Untracked => {}
-                Tracking::Tracked => {
-                    let target = path::realpath(&part, Path::new("/"))
-                        .expect("a path read from the file system should hold no NUL");
-                    return Err(ProjectLinkError::TrackedPathLink { path: part, target });
-                }
-                Tracking::Unknown(failure) => {
-                    return Err(ProjectLinkError::UncheckedPathLink {
-                        path: part,
-                        failure,
-                    });
-                }
-            }
+            checked.push((part.clone(), None));
         }
     }
-    // Each agent's folder and its skills folder.
     for dir in AGENT_DIRS {
         let mut relative = PathBuf::new();
         for component in Path::new(dir).components() {
             relative.push(component);
-            let path = root.join(&relative);
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !metadata.is_symlink() {
-                continue;
-            }
-            match links.tracking(&path, &metadata)? {
-                Tracking::Untracked => {}
-                Tracking::Tracked => {
-                    let target = path::realpath(&path, Path::new("/"))
-                        .expect("a path read from the file system should hold no NUL");
-                    return Err(ProjectLinkError::TrackedLink {
+            checked.push((root.join(&relative), Some(relative.clone())));
+        }
+    }
+    // A path below the root shows as its name there, and a part of the
+    // working folder's path whole.
+    for (path, below) in checked {
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_symlink() {
+            continue;
+        }
+        match (links.tracking(&path, &metadata)?, below) {
+            (Tracking::Untracked, _) => {}
+            (Tracking::Tracked, below) => {
+                let target = path::realpath(&path, Path::new("/"))
+                    .expect("a path read from the file system should hold no NUL");
+                return Err(match below {
+                    Some(relative) => ProjectLinkError::TrackedLink {
                         path: relative,
                         target,
-                    });
-                }
-                Tracking::Unknown(failure) => {
-                    return Err(ProjectLinkError::UncheckedLink {
-                        path: relative,
-                        failure,
-                    });
-                }
+                    },
+                    None => ProjectLinkError::TrackedPathLink { path, target },
+                });
+            }
+            (Tracking::Unknown(failure), Some(relative)) => {
+                return Err(ProjectLinkError::UncheckedLink {
+                    path: relative,
+                    failure,
+                });
+            }
+            (Tracking::Unknown(failure), None) => {
+                return Err(ProjectLinkError::UncheckedPathLink { path, failure });
             }
         }
     }
