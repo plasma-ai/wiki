@@ -2861,6 +2861,9 @@ def test_install_project_follows_a_skills_folder_shared_between_the_agents(
             {'.claude/skills': '../.agents'}, '.claude/skills', id='other-agent-folder'
         ),
         pytest.param({'.claude': '.agents'}, '.claude', id='agent-folders-linked'),
+        pytest.param(
+            {'.claude/skills': '../.agents/skill'}, '.claude/skills', id='leads-nowhere'
+        ),
     ],
 )
 def test_install_project_refuses_every_other_committed_link_between_agents(
@@ -2875,8 +2878,8 @@ def test_install_project_refuses_every_other_committed_link_between_agents(
     the first is refused as any committed link is, and one whose
     counterpart's agent folder leads out of the project is refused at that
     folder; a skills folder that leads to a look-alike in another
-    project, or to the other agent's own folder, and an agent folder linked
-    to the other's are refused as every committed link is. The run exits 2
+    project, to the other agent's own folder or to nothing, and an agent
+    folder linked to the other's are refused as every committed link is. The run exits 2
     and leaves the tree as it was.
     """
     home = tmp_path / 'home'
@@ -2946,7 +2949,9 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
     assert _git(project, 'add', '-A').returncode == 0
 
     args = ('install', '--project', *(('--link',) if link else ()))
-    result = _wiki(project, *args, home=home, env={'PYTHONPATH': str(package)})
+    # the copy runs unmeasured: coverage would record its files as the package's
+    env = {'PYTHONPATH': str(package), 'COVERAGE_PROCESS_START': None}
+    result = _wiki(project, *args, home=home, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert len(result.stdout.splitlines()) == 1
     skill = project / '.claude' / 'skills' / 'wiki'
@@ -2959,17 +2964,20 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
 
 
 @_needs_git
+@pytest.mark.parametrize('made', [True, False], ids=['made', 'not-made-yet'])
 @pytest.mark.parametrize('git', ['found', 'missing'])
 def test_install_project_follows_a_shared_folder_the_user_linked(
     tmp_path: pathlib.Path,
     git: str,
+    made: bool,
 ) -> None:
     """A committed skills folder that leads to the other agent's is followed where that folder is the user's own link.
 
     The user's ``.agents/skills`` link, one git does not track, is followed
-    by its own check, so the skill lands once where it leads. Where git
-    cannot tell of the counterpart link, it is no folder of the project's
-    own, and the committed link is refused as git cannot tell of it either.
+    by its own check, so the skill lands once where it leads, also where
+    the folder it leads to is not made yet. Where git cannot tell of the
+    counterpart link, it is no folder of the project's own, and the
+    committed link is refused as git cannot tell of it either.
     """
     home = tmp_path / 'home'
     home.mkdir()
@@ -2977,7 +2985,8 @@ def test_install_project_follows_a_shared_folder_the_user_linked(
     (project / '.claude').mkdir(parents=True)
     (project / '.agents').mkdir()
     mine = tmp_path / 'mine'
-    mine.mkdir()
+    if made:
+        mine.mkdir()
     _git_repo(project)
     (project / '.claude' / 'skills').symlink_to(os.path.join('..', '.agents', 'skills'))
     assert _git(project, 'add', '--', '.claude/skills').returncode == 0
