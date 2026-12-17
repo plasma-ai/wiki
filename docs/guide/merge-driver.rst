@@ -65,7 +65,9 @@ when the environment is rebuilt or moved), so the CLI must be on ``PATH``
 when git runs the merge — an isolated install via ``pipx`` or ``uv tool``
 takes care of that. When it is not, the driver runs git's own text merge
 instead, its conflicts marked as the wiki's are, so a merge without the CLI
-still shows both sides. An external driver never sees ``git merge -X``
+still shows both sides. That text merge refuses a binary file with an exit git
+reads as a failed driver, so there a file that holds a NUL byte stops the whole
+merge. An external driver never sees ``git merge -X``
 options, so ``-X ours`` and ``-X theirs`` do not apply to the files it
 merges.
 
@@ -274,8 +276,11 @@ above, a page the wiki manages gets its stamps settled and a three-way text
 merge, and every other file — including an ``_index.md`` outside any wiki,
 such as a static-site generator's content page — gets a plain three-way text
 merge, its conflicts labeled ``ours``/``theirs``. The exit code passes
-through to git: nonzero means conflicts were left in the file. After a clean
-index merge the command sets the H1 and the row order with the wiki's class,
+through to git: nonzero means conflicts were left in the file. A binary file,
+one that holds a NUL byte, is a conflict too: the command exits 1 and leaves
+the current branch's copy in place, as git's own merge does, for a file git's
+text merge refuses and for an ``_index.md`` any side of which holds the byte.
+After a clean index merge the command sets the H1 and the row order with the wiki's class,
 loaded as every command loads it — except that a hook it cannot load or run,
 or an index that class did not write, skips that step rather than failing
 the merge. The rewrite replaces the file whole: a write that fails leaves it

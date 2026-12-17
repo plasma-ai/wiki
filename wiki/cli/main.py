@@ -8,7 +8,7 @@ from typing import Any
 import typer
 
 from . import cmd
-from .utils import _point_at_null_device, guard_sigterm, guard_stderr
+from .utils import _point_at_null_device, guard_stderr, guard_stop_signals
 
 __all__ = ['cli']
 
@@ -45,7 +45,7 @@ def cli(**kwargs: Any) -> None:
     # run app
     stdout = sys.stdout
     guard_stderr()
-    with guard_sigterm():
+    with guard_stop_signals():
         try:
             app()
         except SystemExit:

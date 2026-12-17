@@ -12,6 +12,7 @@ from typing import Optional
 
 import wiki.util
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CACHE
+from wiki.exceptions import _NotRegularFileError
 
 from . import format
 
@@ -311,15 +312,19 @@ def _refresh(
             # serving its stale row, to be retried on the next refresh
             try:
                 text = wiki.util.fs.read_regular(path, encoding='utf-8')
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as e:
                 # narrate the attempted-and-failed read through the caller's
                 # seam; a standing tombstone never reaches this branch, so
                 # the narration fires per attempt, not per query
                 if on_unreadable is not None:
                     on_unreadable(relpath)
                 # only a never-indexed page earns a tombstone signature, so
-                # the unreadable file is not re-read on every query
-                if relpath not in indexed:
+                # the unreadable file is not re-read on every query; a read
+                # that fails for any other reason, such as a mode it may not
+                # be read under, can pass with no change to the page's time
+                # or size, so the next query reads it again
+                fails_until_changed = (UnicodeDecodeError, _NotRegularFileError)
+                if isinstance(e, fails_until_changed) and (relpath not in indexed):
                     connection.execute(
                         'INSERT INTO files(path, mtime_ns, size) VALUES (?, ?, ?)',
                         (relpath, mtime_ns, size),

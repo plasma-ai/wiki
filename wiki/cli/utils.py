@@ -38,13 +38,13 @@ from wiki.constants import (
 )
 from wiki.core.event import Event
 from wiki.core.wiki import Wiki
-from wiki.exceptions import _NotRegularFileError, _Terminated
+from wiki.exceptions import _NotRegularFileError, _SymlinkError, _Terminated
 from wiki.util.git import GitInputs
 
 __all__ = [
     'command',
     'guard_stderr',
-    'guard_sigterm',
+    'guard_stop_signals',
     'parse_int',
     'parse_slice',
     'parse_settings',
@@ -58,6 +58,8 @@ __all__ = [
     'resolve_wiki_root',
     'enclosing_wiki_root',
     'refuse_nested_init',
+    'named_paths',
+    'refuse_tracked_skill_links',
     'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
     'read_merge_wiring',
@@ -92,6 +94,10 @@ _PINNED_CLOCK_NOTICE = (
 # is a breaking change)
 _INDEX_ATTRIBUTES = ('# Wiki index merge driver', '**/_index.md merge=wiki')
 _PAGE_ATTRIBUTES = ('# Wiki page merge driver', '*.md merge=wiki')
+
+# the signals that end a run as SIGTERM does: a terminal that closes (SIGHUP)
+# and Ctrl-\ (SIGQUIT) beside it, each unwound as SIGINT unwinds a run
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 # the one form a number argument takes: an optional sign, then ASCII digits,
 # with the leading zeros grouped apart from the digits that carry the value
@@ -208,32 +214,48 @@ def guard_stderr() -> None:
 
 
 @contextlib.contextmanager
-def guard_sigterm() -> Iterator[None]:
-    """Unwind the run on SIGTERM, as Python unwinds it on SIGINT.
+def guard_stop_signals() -> Iterator[None]:
+    """Unwind the run on SIGTERM, SIGHUP or SIGQUIT, as Python unwinds it on SIGINT.
 
-    Inside the block, SIGTERM raises an exception the command does not
-    catch, so a write in progress removes its temp file on the way out;
-    once the run has unwound, the process ends by the signal, as an
-    unhandled SIGTERM ends it. A second SIGTERM ends the process at once,
-    and so does one after the block. A SIGTERM the process inherited as
-    ignored stays ignored, and off the main thread, where Python sets no
-    signal handler, the block runs unguarded.
+    Inside the block, each of these signals raises an exception the
+    command does not catch, so a write in progress removes its temp file
+    on the way out; once the run has unwound, the process ends by the
+    signal, as an unhandled one ends it, whatever the unwind raised in
+    the exception's place. A second such signal of one kind ends the
+    process at once, and so does one after the block. A signal the
+    process inherited as ignored, as ``nohup`` starts a command with
+    SIGHUP, or with a handler stays as it was, and off the main thread,
+    where Python sets no signal handler, the block runs unguarded.
     """
     # Python sets no signal handler off the main thread
-    off_main = threading.current_thread() is not threading.main_thread()
-    # a handler or an ignore the process inherited stays in force
-    inherited = signal.getsignal(signal.SIGTERM) != signal.SIG_DFL
-    if off_main or inherited:
+    if threading.current_thread() is not threading.main_thread():
         yield
         return
-    signal.signal(signal.SIGTERM, _terminate)
+    # a handler or an ignore the process inherited stays in force
+    guarded = [
+        signum for signum in _STOP_SIGNALS if signal.getsignal(signum) == signal.SIG_DFL
+    ]
+    received: list[int] = []
+
+    def terminate(signum: int, frame: Optional[FrameType]) -> None:
+        """Unwind the run on the first stop signal, and leave the next to end it."""
+        received.append(signum)
+        signal.signal(signum, signal.SIG_DFL)
+        raise _Terminated
+
+    for signum in guarded:
+        signal.signal(signum, terminate)
     try:
         yield
-    except _Terminated:
-        # the handler restored the default action, so this ends the process
-        signal.raise_signal(signal.SIGTERM)
     finally:
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # NOTE: the unwind can raise in the exception's place (a held note
+        #   printed to a terminal that hung up fails with EIO), so the record,
+        #   not the exception, ends the process; the handler restored the
+        #   default action, so this ends it
+        if received:
+            signal.raise_signal(received[-1])
+        for signum in guarded:
+            signal.signal(signum, signal.SIG_DFL)
 
 
 def parse_int(value: str) -> int:
@@ -738,6 +760,106 @@ def refuse_nested_init(path: pathlib.Path) -> None:
         )
 
 
+def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
+    """Return each path a command names the wiki at ``root`` by, absolute.
+
+    A writing command checks each symlink on these paths before its first
+    write (:meth:`Wiki._check_links`). An explicit ``path`` names the
+    wiki, read from the working folder where it is relative; with none,
+    the working folder names it, and so does its ``wiki`` folder where
+    that leads to ``root`` (:func:`resolve_wiki_root`). Wherever the
+    working folder is read, the path the shell reached it by counts too
+    (:func:`_logical_cwd`), since the process sees only the folder a link
+    on that path leads to.
+    """
+    named = []
+    if path:
+        given = pathlib.Path(path).expanduser()
+        if given.is_absolute():
+            return [given]
+        named.append(pathlib.Path.cwd() / given)
+    else:
+        fallback = pathlib.Path.cwd() / DEFAULT_WIKI_NAME
+        if pathlib.Path(os.path.realpath(fallback)) == root:
+            named.append(fallback)
+    logical = _logical_cwd()
+    if logical is not None:
+        named.insert(0, logical)
+    return named
+
+
+def refuse_tracked_skill_links(root: pathlib.Path) -> None:
+    """Refuse a symlink git tracks where ``install --project`` writes the skill through one.
+
+    A clone's committed ``.claude``, ``.claude/skills``, ``.agents`` or
+    ``.agents/skills`` link would have the install write, and replace, the
+    skill wherever the link leads, outside the repository, and so would a
+    committed link the shell reached the project ``root`` through, which
+    the working folder as the shell reached it shows
+    (:func:`_logical_cwd`). Each of those paths that is a symlink git
+    tracks is refused before the first write, and so is one below a
+    ``.git`` where git cannot tell (:func:`wiki.core.wiki._link_tracking`).
+    A link git does not track is the user's own, and the install follows
+    it. One committed link is followed too, whatever git says: a skills
+    folder that leads to the other agent's skills folder of the project
+    (:func:`_shares_skills`), the layout that shares one skills folder
+    between both agents, since the install writes there anyway and checks
+    that folder's own path. The skill's own folder, which the install
+    removes and writes anew, replaces a link where one stands, and is not
+    checked. A part of the
+    working folder's path and where a link leads are names a clone may
+    choose, so the refusal shows each as its ``repr``.
+
+    Raises:
+        ValueError: If such a path is a symlink git tracks, or cannot
+            tell of.
+
+    """
+    listed: wiki.core.wiki._IndexLinks = {}
+    # each part of the working folder as the shell reached it, from the top,
+    # then each agent's folder and its skills folder
+    checked = []
+    logical = _logical_cwd()
+    if logical is not None:
+        checked += [
+            (part, repr(str(part)), 'enter its folder with `cd -P`', None)
+            for part in (*reversed(logical.parents), logical)
+        ]
+    # each agent's skills folder pairs with the other's
+    for agent, other in (('.claude', '.agents'), ('.agents', '.claude')):
+        remedy = 'share the folder through a symlink git does not track'
+        checked += [
+            (root / agent, agent, remedy, None),
+            (
+                root / agent / 'skills',
+                f'{agent}/skills',
+                remedy,
+                root / other / 'skills',
+            ),
+        ]
+    for path, shown, remedy, counterpart in checked:
+        try:
+            found = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISLNK(found.st_mode):
+            continue
+        if (counterpart is not None) and _shares_skills(path, counterpart, listed):
+            continue
+        tracked = wiki.core.wiki._link_tracking(path, found, listed)
+        if isinstance(tracked, str):
+            raise ValueError(
+                f'Cannot install the skill: {shown} is a symlink, and git could not'
+                f' tell whether it is tracked ({tracked}).'
+            )
+        if tracked:
+            target = os.path.realpath(path)
+            raise ValueError(
+                f'Cannot install the skill: {shown} is a symlink git tracks. This'
+                f' link leads to {target!r}; if you made it, {remedy}.'
+            )
+
+
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
     """Refuse a git attributes or ignore file of ``path`` that is a FIFO.
 
@@ -798,19 +920,21 @@ def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
 
     Raises:
         ValueError: If a ``.gitattributes`` it maps is not a regular
-            file, such as a FIFO, naming it relative to ``path``.
+            file, such as a FIFO, or is a symlink, naming it relative to
+            ``path``.
 
     """
     # git answers for a root not made yet from the nearest folder that is
     start = path
     while not start.is_dir():
         start = start.parent
-    # resolve enclosing git repo (no-op outside one)
+    # resolve enclosing git repo (no-op outside one); only git's line break
+    # is dropped, since a top folder's name may end in white space
     cmd = ['rev-parse', '--show-toplevel']
-    toplevel = wiki.util.git._git(cmd, cwd=start, check=False)
-    if toplevel is None:
+    result = wiki.util.git._git(cmd, cwd=start, raw=True)
+    if (result is None) or (result.returncode != 0):
         return None
-    repo = pathlib.Path(toplevel)
+    repo = pathlib.Path(os.fsdecode(result.stdout.removesuffix(b'\n')))
     # map index files at the root and pages in the wiki's own file; git names
     # the wiki's place in the repo (an empty prefix at the top level), so no
     # path comparison can misjudge a case-folded or symlinked spelling
@@ -971,9 +1095,9 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
     The body's lines to such a stderr are dropped. A public command's
     run then exits 0 however the body ended, as after a closed stdout,
     save an interrupt, whose line meets the closed pipe and exits 1, as
-    typer exits on one, and a SIGTERM, which ends the process by the
-    signal (:func:`guard_sigterm`). A private command keeps the body's
-    outcome, the exit code its caller reads.
+    typer exits on one, and a SIGTERM, SIGHUP or SIGQUIT, which ends the
+    process by the signal (:func:`guard_stop_signals`). A private command
+    keeps the body's outcome, the exit code its caller reads.
     """
     stderr = sys.stderr
     if not isinstance(stderr, _Stderr):
@@ -1000,12 +1124,6 @@ def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
             except OSError:
                 _point_at_null_device(sys.stdout)
         raise SystemExit(0)
-
-
-def _terminate(signum: int, frame: Optional[FrameType]) -> None:
-    """Unwind the run on the first SIGTERM, and leave the next to end it."""
-    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-    raise _Terminated
 
 
 def _point_at_null_device(stream: TextIO) -> None:
@@ -1057,8 +1175,16 @@ def _append_attributes(
     if not missing:
         return None
     # read without the optional index lock a plain status takes, which would
-    # fail a concurrent git add or commit in the same repository
-    cmd = ['--no-optional-locks', 'status', '--porcelain', '--', f'./{path.name}']
+    # fail a concurrent git add or commit in the same repository; an untracked
+    # file counts as pending work also where status.showUntrackedFiles hides it
+    cmd = [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=normal',
+        '--',
+        f'./{path.name}',
+    ]
     if wiki.util.git._git(cmd, cwd=path.parent, check=False):
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
         return (
@@ -1085,14 +1211,19 @@ def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
     """Return the bytes of the ``.gitattributes`` ``path``, empty for a missing file.
 
     git reads the file as bytes, in any encoding. A file that is not
-    regular, such as a FIFO, is refused before the read, named ``shown``.
+    regular, such as a FIFO, is refused before the read, named ``shown``,
+    and so is a symlink: git reads no ``.gitattributes`` through a link,
+    and the wiring would copy the link's target into the file it writes
+    in the link's place.
     """
     if not path.exists():
         return b''
     try:
-        return wiki.util.fs.read_regular(path)
+        return wiki.util.fs.read_regular(path, follow=False)
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(shown) from None
+    except _SymlinkError:
+        raise ValueError(f'Cannot read {shown} (a symlink).') from None
 
 
 def _config_home() -> pathlib.Path:
@@ -1346,6 +1477,66 @@ def _read_global_settings(*, strict: bool = False) -> dict:
             f'Trust store is corrupt: {path} (trusted is not an object);{stakes}'
         )
     return result
+
+
+def _logical_cwd() -> Optional[pathlib.Path]:
+    """Return the working folder as the shell reached it, from ``PWD``, or ``None``.
+
+    A shell keeps in ``PWD`` the path it reached the working folder by,
+    which may pass through a symlink the folder's own path does not show.
+    ``PWD`` counts only where it is absolute, holds no ``.`` or ``..``
+    part and names the working folder, as ``pwd -L`` reads it; a process
+    started in a folder with no such ``PWD`` has no path but the folder's
+    own.
+    """
+    pwd = os.environ.get('PWD', '')
+    if not os.path.isabs(pwd) or ({'.', '..'} & set(pwd.split('/'))):
+        return None
+    try:
+        named = os.stat(pwd)
+        here = os.stat('.')
+    except OSError:
+        return None
+    if (named.st_dev, named.st_ino) != (here.st_dev, here.st_ino):
+        return None
+    return pathlib.Path(pwd)
+
+
+def _shares_skills(
+    link: pathlib.Path,
+    counterpart: pathlib.Path,
+    listed: wiki.core.wiki._IndexLinks,
+) -> bool:
+    """Return ``True`` if the skills folder ``link`` leads to ``counterpart``, the other agent's.
+
+    Where the counterpart stands, the two are compared by device and inode,
+    so a link that leads there by any route counts, and one that leads to
+    another folder, such as the other agent's own folder or a look-alike
+    in another project, does not. A counterpart that is itself a link
+    counts as the project's own only where git does not track it, as its
+    own check then follows it as the user's; one git tracks, or cannot
+    tell of, is no folder of the project's own, as two skills folders
+    committed as links to one folder outside it show, so the pair is
+    judged as any links are. Where nothing stands there yet, as the
+    install makes it, the link's resolved path must be the counterpart's,
+    whose parent is then the project's real folder of the other agent.
+    """
+    try:
+        there = os.lstat(counterpart)
+    except OSError:
+        return os.path.realpath(link) == os.path.realpath(counterpart)
+    if stat.S_ISLNK(there.st_mode):
+        if wiki.core.wiki._link_tracking(counterpart, there, listed) is not False:
+            return False
+        try:
+            there = os.stat(counterpart)
+        except OSError:
+            return os.path.realpath(link) == os.path.realpath(counterpart)
+    try:
+        here = os.stat(link)
+    except OSError:
+        return False
+    return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
 
 
 def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:

@@ -20,6 +20,7 @@ from wiki.cli.utils import (
     _no_wiki_error,
     command,
     load_wiki_class,
+    named_paths,
     parse_int,
     parse_settings,
     parse_slice,
@@ -28,6 +29,7 @@ from wiki.cli.utils import (
     refuse_empty_path,
     refuse_irregular_git_inputs,
     refuse_nested_init,
+    refuse_tracked_skill_links,
     require_utf8,
     resolve_wiki,
     resolve_wiki_root,
@@ -63,7 +65,9 @@ from wiki.core.wiki import (
     RestampEvent,
     Wiki,
     WriteSkipEvent,
+    _IndexLinks,
 )
+from wiki.util.git import _GIT_OPTIONS
 
 __all__ = [
     'version',
@@ -258,9 +262,12 @@ def install(app: typer.Typer) -> typer.Typer:
         skill instead of copying it, for an editable install, where source
         edits apply without re-installing.
         """
-        # resolve install directory
+        # resolve install directory; a project's agent folders came with its
+        # repository, so a link git tracks there is refused before any write,
+        # where a home's, which a dotfiles repository may track, is the user's
         if project:
             root = pathlib.Path.cwd()
+            refuse_tracked_skill_links(root)
         else:
             root = pathlib.Path.home()
         # resolve agent skill directories through any links, so a folder
@@ -343,7 +350,9 @@ def init(app: typer.Typer) -> typer.Typer:
         """
         # an empty --path is a usage error, never the default root
         refuse_empty_path(path)
-        # resolve wiki root and display name
+        # resolve wiki root and display name, keeping the path as given for
+        # the check of the symlinks on it
+        given = path
         if path:
             path = resolve_wiki_root(path)
             name = name or path.name
@@ -367,12 +376,15 @@ def init(app: typer.Typer) -> typer.Typer:
         # read the merge driver's wiring before anything is written, so an
         # attributes file it cannot read leaves the tree as it was
         wiring = read_merge_wiring(path)
-        # initialize wiki, streaming its notices to stderr; what the install
-        # of the staged config writes is checked first, so a vault it would
-        # refuse leaves the tree as it was
+        # initialize wiki, streaming its notices to stderr; the symlinks the
+        # run writes through and what the install of the staged config writes
+        # are checked first, on one listing of each repository's links, so a
+        # run they would refuse leaves the tree as it was
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
-        wiki._check_vault()
+        listed: _IndexLinks = {}
+        wiki._check_links(named_paths(given, wiki._root), writes='cache', listed=listed)
+        wiki._check_vault(listed)
         wiki.init(name, settings=settings)
         # materialize Obsidian config (plugins, new-link format seed)
         warnings = wiki.update_config()
@@ -442,10 +454,16 @@ def config(
         # attributes file it cannot read leaves the tree as it was
         wiring = read_merge_wiring(wiki._root)
         # merge Obsidian config, streaming notices (the restored-marker
-        # line the help text documents) to stderr; what the install writes
-        # is checked first, so a vault it would refuse is left as it was
+        # line the help text documents) to stderr; the symlinks the run
+        # writes through and what the install writes are checked first, on
+        # one listing of each repository's links, so a vault they would
+        # refuse is left as it was
         wiki.on_notice = _echo_notice
-        wiki._check_vault()
+        listed: _IndexLinks = {}
+        wiki._check_links(
+            named_paths(path, wiki._root), writes='settings', listed=listed
+        )
+        wiki._check_vault(listed)
         warnings = wiki.update_config()
         if warnings:
             for warning in warnings:
@@ -652,6 +670,8 @@ def search(
         # subtree, a refused or broken hook -- is the triple's error leg,
         # which the command wrapper renders and exits 2 on
         wiki = resolve(path)
+        # the index refresh writes through no symlink git tracks
+        wiki._check_links(named_paths(path, wiki._root), writes='index', listed={})
         matches = wiki.search(
             query,
             name=name,
@@ -830,6 +850,10 @@ def update(
         if full and count:
             raise typer.BadParameter('--full and --count are mutually exclusive.')
         wiki = resolve(path)
+        # a writing run writes through no symlink git tracks; a dry run
+        # writes nothing
+        if not check:
+            wiki._check_links(named_paths(path, wiki._root), writes='cache', listed={})
         # update narrations are a side report (the diff is the record), so
         # they default to condensed; --full restores the per-line narration
         notices: list[Event] = []
@@ -928,6 +952,8 @@ def new(
         for option, value in (('NAME', name), ('--desc', desc), ('--content', content)):
             require_utf8(option, value)
         wiki = resolve(path)
+        # the run writes through no symlink git tracks
+        wiki._check_links(named_paths(path, wiki._root), writes='cache', listed={})
         # the scoped sweep narrates like update's condensed default
         notices: list[Event] = []
 
@@ -1169,6 +1195,10 @@ def map(
             category_filter = [c for c in category.split(',') if c]
         # stream map's notices (the markerless-index warning) to stderr
         wiki = resolve(path)
+        # a run that counts words writes the counts cache through no symlink
+        # git tracks; one that counts none writes nothing
+        if words:
+            wiki._check_links(named_paths(path, wiki._root), writes='cache', listed={})
         wiki.on_notice = _echo_notice
         result = wiki.map(
             name=name,
@@ -1262,7 +1292,9 @@ def merge(app: typer.Typer) -> typer.Typer:
         root = None
         for ancestor in (folder, *folder.parents):
             if (ancestor / WIKI_SETTINGS).is_file():
-                root = ancestor
+                # joined to the cwd, a root in a folder named ~ is never read
+                # as the home folder
+                root = ancestor.absolute()
                 break
         index = pathlib.PurePosixPath(pathname).name == WIKI_INDEX
         if index and (root is not None):
@@ -1281,7 +1313,10 @@ def merge(app: typer.Typer) -> typer.Typer:
         # a page the wiki manages: settle both sides' stamps first, so a
         # merge whose sides differ in them alone comes out clean, then the
         # text merge, labeled as the index merge labels its conflicts
-        elif (root is not None) and _is_managed_page(root, pathlib.Path(pathname)):
+        elif (root is not None) and _is_managed_page(
+            root,
+            pathlib.Path(pathname).absolute(),
+        ):
             _merge_stamps(
                 root=root,
                 base=pathlib.Path(base),
@@ -1290,7 +1325,16 @@ def merge(app: typer.Typer) -> typer.Typer:
             )
             size = f'--marker-size={marker_size}'
             labels = ['-L', 'ours', '-L', 'base', '-L', 'theirs']
-            cmd = ['git', 'merge-file', size, *labels, ours, base, theirs]
+            cmd = [
+                'git',
+                *_GIT_OPTIONS,
+                'merge-file',
+                size,
+                *labels,
+                ours,
+                base,
+                theirs,
+            ]
             wiki = None
         # any other file class: a three-way text merge, labeled the same way
         # -- an _index.md outside every declared wiki (a site generator's
@@ -1299,7 +1343,16 @@ def merge(app: typer.Typer) -> typer.Typer:
         else:
             size = f'--marker-size={marker_size}'
             labels = ['-L', 'ours', '-L', 'base', '-L', 'theirs']
-            cmd = ['git', 'merge-file', size, *labels, ours, base, theirs]
+            cmd = [
+                'git',
+                *_GIT_OPTIONS,
+                'merge-file',
+                size,
+                *labels,
+                ours,
+                base,
+                theirs,
+            ]
             wiki = None
         # pass the exit code through (nonzero tells git the merge left
         # conflicts); the best-effort rewrite below never changes it
@@ -1309,7 +1362,13 @@ def merge(app: typer.Typer) -> typer.Typer:
         # below ours' (a conflicted merge is resolved by hand, then updated)
         if (wiki is not None) and (result.returncode == 0):
             _canonicalize_index(wiki, pathlib.Path(ours))
-        raise SystemExit(result.returncode)
+        # git's text merge refuses a binary file with a code above 128, which
+        # git reads as a failed driver and stops the whole merge on; git's own
+        # merge takes such a file as a conflict, so the driver reports one
+        code = result.returncode
+        if (cmd[0] == 'git') and (code > 128):
+            code = 1
+        raise SystemExit(code)
 
     return app
 
@@ -1656,7 +1715,7 @@ def _is_managed_page(root: pathlib.Path, path: pathlib.Path) -> bool:
 
     Args:
         root: Wiki root the page sits under.
-        path: The page's repo-relative pathname (%P).
+        path: The page's pathname (%P), joined to the cwd as ``root`` is.
 
     Returns:
         Whether the page takes the merge over settled stamps.

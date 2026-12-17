@@ -36,6 +36,7 @@ from wiki.cli.utils import (
     write_merge_wiring,
 )
 from wiki.core.wiki import Wiki
+from wiki.exceptions import _Terminated
 
 from .conftest import _git_repo
 
@@ -67,10 +68,11 @@ __all__ = [
     'test_reused_command_honors_resolve_override',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
-    'test_sigterm_during_a_write_unwinds_and_ends_by_the_signal',
-    'test_guard_sigterm_restores_the_action_it_found',
-    'test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread',
-    'test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again',
+    'test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal',
+    'test_a_terminal_that_hangs_up_mid_write_ends_the_run_by_sighup',
+    'test_guard_stop_signals_restores_the_action_it_found',
+    'test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread',
+    'test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again',
     'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
     'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
@@ -990,9 +992,9 @@ def test_interrupt_reports_and_exits_130() -> None:
     assert result.stderr == 'Interrupted.\n'
 
 
-# the CLI's update, with a SIGTERM landing as its first write is about to
-# take its file's place; a run started with SIGTERM ignored would drop it, so
-# the script sets the default action, as a shell sets for its commands
+# the CLI's update, with a stop signal landing as its first write is about to
+# take its file's place; a run started with the signal ignored would drop it,
+# so the script sets the default action, as a shell sets for its commands
 _TERMINATED = """
 import os
 import signal
@@ -1000,12 +1002,13 @@ import sys
 
 from wiki.cli import cli
 
-signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signum = signal.Signals[sys.argv[2]]
+signal.signal(signum, signal.SIG_DFL)
 real = os.replace
 
 
 def replace(src, dst):
-    os.kill(os.getpid(), signal.SIGTERM)
+    os.kill(os.getpid(), signum)
     real(src, dst)
 
 
@@ -1015,27 +1018,34 @@ cli()
 """
 
 
-def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+def test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal(
     tmp_path: pathlib.Path,
+    signum: signal.Signals,
 ) -> None:
-    """A SIGTERM mid-write removes the temp file and ends the run by the signal.
+    """A stop signal mid-write removes the temp file and ends the run by the signal.
 
-    The run unwinds as an interrupt does, so the write in progress
+    SIGTERM, SIGHUP from a terminal that closes and SIGQUIT from the quit
+    key each unwind the run as an interrupt does, so the write in progress
     discards its temp file and leaves its target as it was, and the
-    command's narration prints, and then the process ends by SIGTERM,
+    command's narration prints, and then the process ends by the signal,
     with no ``Interrupted.`` line, as one with no handler ends.
     """
     Wiki(tmp_path).init()
     page = tmp_path / 'page.md'
     page.write_text('# page\n\nBody.\n', encoding='utf-8')
     result = subprocess.run(
-        [sys.executable, '-c', _TERMINATED, str(tmp_path)],
+        [sys.executable, '-c', _TERMINATED, str(tmp_path), signum.name],
         capture_output=True,
         text=True,
         env=_env(),
         timeout=60,
     )
-    assert result.returncode == -signal.SIGTERM, result.stderr
+    assert result.returncode == -signum, result.stderr
     assert 'Adopted 1 bare page' in result.stderr
     assert 'Traceback' not in result.stderr
     assert 'Interrupted.' not in result.stderr
@@ -1046,33 +1056,112 @@ def test_sigterm_during_a_write_unwinds_and_ends_by_the_signal(
     assert staged == []
 
 
+# the CLI's update on a terminal it takes as its own, waiting as its first
+# write is about to take its file's place until the test closes the terminal;
+# the script sets the default action of SIGHUP, as a shell sets it
+_HUNG_UP = """
+import fcntl
+import os
+import signal
+import sys
+import termios
+import time
+
+from wiki.cli import cli
+
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+ready = int(sys.argv[2])
+
+
+def replace(src, dst):
+    os.write(ready, b'.')
+    time.sleep(60)
+
+
+os.replace = replace
+sys.argv = ['wiki', 'update', '--path', sys.argv[1]]
+cli()
+"""
+
+
+def test_a_terminal_that_hangs_up_mid_write_ends_the_run_by_sighup(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A run whose terminal closes mid-write ends by SIGHUP, leaving no temp file.
+
+    The unwind prints the note the run holds to the terminal that hung
+    up, which fails, and the run still ends by the signal rather than on
+    that error.
+    """
+    Wiki(tmp_path).init()
+    page = tmp_path / 'page.md'
+    page.write_text('# page\n\nBody.\n', encoding='utf-8')
+    master, terminal = os.openpty()
+    reader, writer = os.pipe()
+    try:
+        process = subprocess.Popen(
+            [sys.executable, '-c', _HUNG_UP, str(tmp_path), str(writer)],
+            stdin=terminal,
+            stdout=terminal,
+            stderr=terminal,
+            pass_fds=(writer,),
+            start_new_session=True,
+            env=_env(),
+        )
+    finally:
+        os.close(terminal)
+        os.close(writer)
+    try:
+        # the run reports its first write, or closes the pipe as it exits
+        ready = os.read(reader, 1)
+    finally:
+        os.close(reader)
+        # the terminal hangs up
+        os.close(master)
+    code = process.wait(timeout=60)
+    assert ready == b'.'
+    assert code == -signal.SIGHUP
+    assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'
+    staged = [
+        path for path in tmp_path.rglob('.*') if path.name.startswith('.page.md.')
+    ]
+    assert staged == []
+
+
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
 @pytest.mark.parametrize(
     argnames=('inherited', 'guarded'),
     argvalues=[(signal.SIG_DFL, True), (signal.SIG_IGN, False)],
     ids=['default', 'ignored'],
 )
-def test_guard_sigterm_restores_the_action_it_found(
+def test_guard_stop_signals_restores_the_action_it_found(
     inherited: signal.Handlers,
     guarded: bool,
+    signum: signal.Signals,
 ) -> None:
-    """The guard handles SIGTERM inside its block only, and an ignored one never.
+    """The guard handles a stop signal inside its block only, and an ignored one never.
 
     Over the default action, the block runs under the guard's handler and
-    the default action is back after it; a SIGTERM inherited as ignored
-    stays ignored throughout.
+    the default action is back after it; a signal inherited as ignored,
+    as ``nohup`` starts a command with SIGHUP, stays ignored throughout.
     """
-    previous = signal.signal(signal.SIGTERM, inherited)
+    previous = signal.signal(signum, inherited)
     try:
-        with utils.guard_sigterm():
-            inside = signal.getsignal(signal.SIGTERM)
-        after = signal.getsignal(signal.SIGTERM)
+        with utils.guard_stop_signals():
+            inside = signal.getsignal(signum)
+        after = signal.getsignal(signum)
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        signal.signal(signum, previous)
     assert (inside != inherited) is guarded
     assert after == inherited
 
 
-def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
+def test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread() -> None:
     """Off the main thread, the guard runs its block and sets no handler.
 
     Python sets a signal handler only on the main thread, so a host that
@@ -1082,7 +1171,7 @@ def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
 
     def run() -> None:
         try:
-            with utils.guard_sigterm():
+            with utils.guard_stop_signals():
                 outcome.append(signal.getsignal(signal.SIGTERM))
         except Exception as error:
             outcome.append(error)
@@ -1097,34 +1186,57 @@ def test_guard_sigterm_runs_the_block_unguarded_off_the_main_thread() -> None:
     assert outcome == [signal.SIG_DFL]
 
 
-def test_guard_sigterm_unwinds_the_block_and_raises_the_signal_again(
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+@pytest.mark.parametrize(
+    argnames='fails',
+    argvalues=[False, True],
+    ids=['unwinds', 'unwind-fails'],
+)
+def test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again(
     monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+    signum: signal.Signals,
 ) -> None:
-    """A SIGTERM in the block unwinds it, and the guard then raises SIGTERM again.
+    """A stop signal in the block unwinds it, and the guard then raises it again.
 
     The rest of the block never runs, the signal is raised again once the
     block has unwound (here recorded rather than delivered), and the
-    default action is in place for it.
+    default action is in place for it. The signal is raised again too
+    where the unwind raises another error in its exception's place, as a
+    note printed to a terminal that hung up fails.
     """
     raised: list[int] = []
     reached = []
-    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+    def run() -> None:
+        with utils.guard_stop_signals():
+            try:
+                os.kill(os.getpid(), signum)
+                reached.append(True)
+            finally:
+                if fails:
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    previous = signal.signal(signum, signal.SIG_DFL)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(signal, 'raise_signal', raised.append)
-            with utils.guard_sigterm():
-                os.kill(os.getpid(), signal.SIGTERM)
-                reached.append(True)
-        action = signal.getsignal(signal.SIGTERM)
+            with pytest.raises(OSError if fails else _Terminated):
+                run()
+        action = signal.getsignal(signum)
     finally:
-        signal.signal(signal.SIGTERM, previous)
-    assert raised == [signal.SIGTERM]
+        signal.signal(signum, previous)
+    assert raised == [signum]
     assert reached == []
     assert action == signal.SIG_DFL
 
 
 # a wrapped command that may say a line on stderr and then ends one way,
-# run as the CLI runs one: under the stderr and SIGTERM guards, through typer;
+# run as the CLI runs one: under the stderr and stop-signal guards, through typer;
 # the script sets the signal actions it drives, since a run started as a
 # background job inherits SIGINT ignored
 _ENDING = """
@@ -1135,7 +1247,7 @@ import sys
 
 import typer
 
-from wiki.cli.utils import command, guard_sigterm, guard_stderr
+from wiki.cli.utils import command, guard_stderr, guard_stop_signals
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
@@ -1176,7 +1288,7 @@ def body() -> None:
 
 
 guard_stderr()
-with guard_sigterm():
+with guard_stop_signals():
     app([name])
 """
 
@@ -1342,6 +1454,36 @@ def test_merge_driver_wiring_ignores_ambient_git_dir(
     assert not (foreign / '.gitattributes').exists()
     own = (repo / 'wiki' / '.gitattributes').read_text(encoding='utf-8')
     assert own.splitlines() == ['# Wiki page merge driver', '*.md merge=wiki']
+
+
+@_needs_git
+@pytest.mark.parametrize('white', [' ', '\n'], ids=['space', 'line-break'])
+def test_merge_driver_wires_a_top_whose_name_ends_in_white_space(
+    tmp_path: pathlib.Path,
+    white: str,
+) -> None:
+    """A top folder whose name ends in white space is wired, not the one beside it.
+
+    git ends the top folder's name with a line break of its own, and only
+    that one is dropped: a repository beside it, named without the white
+    space, gets neither the merge config nor the index mapping.
+    """
+    top = tmp_path / f'repo{white}'
+    beside = tmp_path / 'repo'
+    for repository in (top, beside):
+        repository.mkdir()
+        _git(repository, 'init', '-q', '-b', 'main')
+    (top / 'wiki').mkdir()
+
+    assert configure_git_merge_driver(top / 'wiki') == []
+    assert (top / '.gitattributes').read_text(encoding='utf-8') == _INDEX_BLOCK
+    own = (top / 'wiki' / '.gitattributes').read_text(encoding='utf-8')
+    assert own == _PAGE_BLOCK
+    driver = _git(top, 'config', '--get', 'merge.wiki.driver')
+    assert 'wiki _merge %O %A %B %L %P' in driver.stdout
+    # the repository beside it is left as it was
+    assert not (beside / '.gitattributes').exists()
+    assert _git(beside, 'config', '--get', 'merge.wiki.driver').returncode == 1
 
 
 @_needs_git
@@ -1604,6 +1746,30 @@ def test_merge_driver_names_each_gitattributes_it_skips(
     ]
     written = {name: (tmp_path / name).read_bytes().decode('utf-8') for name in pending}
     assert written == pending
+
+
+@_needs_git
+def test_merge_driver_skips_an_untracked_gitattributes_git_status_hides(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An untracked ``.gitattributes`` is pending work whatever git's status shows.
+
+    With ``status.showUntrackedFiles`` set to ``no``, a plain status lists
+    no untracked file, yet the file is still the user's uncommitted work:
+    it keeps its bytes and draws its skip line.
+    """
+    _git_repo(tmp_path)
+    _git(tmp_path, 'config', 'status.showUntrackedFiles', 'no')
+    (tmp_path / 'wiki').mkdir()
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_bytes(b'*.png binary\n')
+
+    skipped = configure_git_merge_driver(tmp_path / 'wiki')
+    assert skipped == [
+        f'Skipping {attributes}: it has uncommitted changes, so wiki did not add'
+        " '**/_index.md merge=wiki'; commit the file, then run `wiki config`"
+    ]
+    assert attributes.read_bytes() == b'*.png binary\n'
 
 
 @_needs_git

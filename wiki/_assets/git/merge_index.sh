@@ -131,6 +131,19 @@ split_frontmatter() {
     cp "$FILE" "$LINKS"
 }
 
+# ------ leave a binary side to git
+# a side that holds a NUL byte is binary to the tools below, which read lines:
+# grep answers "Binary file ... matches" where a line number belongs, and awk
+# cuts a line at the byte -- keep ours as it is and report a conflict in git's
+# words, as git's own merge does for a binary file
+for FILE in "$OURS" "$BASE" "$THEIRS"; do
+    NULS=$(tr -cd '\000' <"$FILE" | wc -c)
+    if [[ "$NULS" -ne 0 ]]; then
+        echo "error: Cannot merge binary files: $FILE" >&2
+        exit 1
+    fi
+done
+
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -148,7 +161,7 @@ split_at_separator "$THEIRS" "$WORK/theirs_above" "$WORK/theirs_below"
 for SIDE in ours theirs; do
     if [[ -s "$WORK/base_above" && ! -s "$WORK/${SIDE}_above" ]] \
         && [[ -s "$WORK/${SIDE}_below" ]]; then
-        git merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
+        git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
             "$OURS" /dev/null "$THEIRS" >"$WORK/result_conflict" || true
         HINT='<!-- index *** separator missing on one side: likely'
         HINT+=' formatter damage; restore the *** line (wiki update'
@@ -297,7 +310,7 @@ done
 # ------ merge the three regions
 # frontmatter: three-way merge of the authored keys (may produce conflicts)
 MERGE_EXIT=0
-git merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
+git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
     "$WORK/ours_fm" "$WORK/base_fm" "$WORK/theirs_fm" \
     >"$WORK/result_fm" || MERGE_EXIT=$?
 
@@ -443,7 +456,7 @@ fi
 
 # below ***: three-way merge (may produce conflict markers)
 BELOW_EXIT=0
-git merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
+git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
     "$WORK/ours_below" "$WORK/base_below" "$WORK/theirs_below" \
     >"$WORK/result_below" || BELOW_EXIT=$?
 [[ "$BELOW_EXIT" -ne 0 ]] && MERGE_EXIT=$BELOW_EXIT

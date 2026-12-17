@@ -20,7 +20,6 @@ import shutil
 import socket
 import stat
 import subprocess
-import sys
 from collections.abc import Callable
 from typing import Optional, Union
 
@@ -28,6 +27,7 @@ import pytest
 
 from tests._helpers import (
     GIT,
+    VENV_BIN,
     _env,
     _git,
     _needs_git,
@@ -59,6 +59,7 @@ __all__ = [
     'test_init_says_when_settings_are_not_applied',
     'test_init_refuses_nested_wiki',
     'test_init_refuses_before_its_first_write',
+    'test_init_follows_an_obsidian_folder_git_does_not_track',
     'test_init_refuses_a_folder_index_ahead_of_its_plan',
     'test_init_names_a_repository_gitattributes_it_cannot_read_from_the_root',
     'test_init_offline_takes_a_folder_at_a_downloaded_asset',
@@ -83,6 +84,15 @@ __all__ = [
     'test_install_copies_skill_into_home',
     'test_install_project_targets_cwd',
     'test_install_link_swaps_copy_and_symlink',
+    'test_install_project_refuses_a_symlink_git_tracks',
+    'test_install_project_follows_a_symlink_git_does_not_track',
+    'test_install_project_refuses_a_symlink_where_git_cannot_answer',
+    'test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks',
+    'test_install_project_follows_a_skills_folder_shared_between_the_agents',
+    'test_install_project_refuses_every_other_committed_link_between_agents',
+    'test_install_project_resolves_both_skills_folders_before_the_first_write',
+    'test_install_project_follows_a_shared_folder_the_user_linked',
+    'test_install_home_follows_the_links_a_dotfiles_repository_tracks',
     'test_update_generates_child_links',
     'test_update_prunes_broken_link',
     'test_update_check_reports_changes_without_writing',
@@ -167,6 +177,25 @@ __all__ = [
     'test_config_applies_obsidian',
     'test_config_downloads_plugin',
     'test_config_refuses_before_its_first_write',
+    'test_config_follows_a_symlink_git_does_not_track',
+    'test_config_installs_where_a_tracked_symlink_no_longer_stands',
+    'test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks',
+    'test_config_refuses_a_tracked_symlink_under_another_spelling',
+    'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
+    'test_config_judges_a_symlink_below_a_git_folder_with_no_repository',
+    'test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks',
+    'test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another_case',
+    'test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits',
+    'test_config_follows_a_symlink_beside_a_bare_repository',
+    'test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone',
+    'test_config_refuses_a_symlink_where_git_cannot_answer',
+    'test_writing_commands_refuse_a_symlink_git_tracks_where_they_write',
+    'test_writing_commands_follow_a_symlink_git_does_not_track',
+    'test_writing_commands_refuse_a_symlink_where_git_cannot_answer',
+    'test_writing_commands_read_the_working_folder_as_the_shell_reached_it',
+    'test_writing_commands_refuse_a_symlink_a_repository_above_the_wiki_tracks',
+    'test_writing_commands_show_a_link_that_names_its_target_oddly_as_text',
+    'test_reading_commands_follow_a_symlink_git_tracks',
     'test_config_lists_the_staged_config_last',
     'test_config_passes_over_dot_named_staged_entries',
     'test_config_adopts_undeclared_tree',
@@ -392,6 +421,9 @@ _PLANTED = 7
 # arrays that, inside a counts cache's top-level object, nest to the bound the
 # cache is read to, one level short of passing it
 _NESTED_TO_THE_BOUND = '[' * 511 + ']' * 511
+# arrays that, inside a JSON file's top-level object, nest one level past the
+# bound a merged Obsidian file is read to
+_NESTED_PAST_THE_BOUND = '[' * 512 + ']' * 512
 # arrays nested past where the interpreter's stack runs out
 _NESTED_PAST_THE_STACK = '[' * 100_000 + ']' * 100_000
 # an integer of more digits than Python's int reads from a text by default
@@ -999,6 +1031,26 @@ _CONFLICT = (
 )
 # the strerror text of a read refused for permission
 _DENIED = os.strerror(errno.EACCES)
+# the refusal of a symlink git tracks where the Obsidian install writes in a
+# folder or reads a file, after the path
+_TRACKED_LINK = (
+    'is a symlink git tracks. Share a folder or file through a symlink git'
+    ' does not track.'
+)
+# the refusal of such a symlink where git cannot tell whether it tracks it,
+# after the path and before the line git failed with
+_UNCHECKED_LINK = 'is a symlink, and git could not tell whether it is tracked'
+# the refusal of a symlink git tracks below the wiki's root that a command
+# would write in the wiki through, after the path
+_TRACKED_WIKI_LINK = (
+    'is a symlink git tracks. Share a folder through a symlink git does not track.'
+)
+# the refusal of such a link on a path that names the wiki, after the path,
+# with {target} the repr of where the link leads
+_TRACKED_PATH_LINK = (
+    'is a symlink git tracks. This link leads to {target}; if you made it, name'
+    ' the wiki by its real path, or enter its folder with `cd -P`.'
+)
 
 
 @_needs_git
@@ -1140,6 +1192,29 @@ _DENIED = os.strerror(errno.EACCES)
             marks=_needs_unprivileged,
         ),
         pytest.param(
+            'wiki/.obsidian/app.json',
+            'tracked-symlink',
+            '../../victim/settings.json',
+            f'Cannot install the Obsidian config: .obsidian/app.json {_TRACKED_LINK}',
+            id='vault-json-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            ('{"x": ' + _NESTED_PAST_THE_BOUND + '}').encode(),
+            'Malformed JSON in .obsidian/app.json: nested more than 512 levels deep:'
+            ' line 1 column 518 (char 517)',
+            id='vault-nested-past-the-bound',
+        ),
+        pytest.param(
+            'wiki/.obsidian/app.json',
+            'write',
+            b'{"a": "\\ud800"}',
+            "Malformed JSON in .obsidian/app.json: lone surrogate '\\ud800' in a"
+            ' string: line 1 column 16 (char 15)',
+            id='vault-lone-surrogate',
+        ),
+        pytest.param(
             'wiki/.wiki/obsidian/app.json',
             'write',
             b'{bad',
@@ -1170,15 +1245,20 @@ _DENIED = os.strerror(errno.EACCES)
             'Cannot merge list into dict: .obsidian/app.json',
             id='staged-app-list',
         ),
-        # counts cache
         pytest.param(
-            'wiki/.wiki/cache/word_counts.json',
+            'wiki/.wiki/obsidian/app.json',
+            'tracked-symlink',
+            '../../../victim/settings.json',
+            f'Cannot install the Obsidian config: .wiki/obsidian/app.json {_TRACKED_LINK}',
+            id='staged-json-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/app.json',
             'write',
-            ('{"core/design.md": {"words": ' + _MANY_DIGITS + '}}').encode(),
-            f'Exceeds the limit ({sys.get_int_max_str_digits()} digits) for integer'
-            f' string conversion: value has {len(_MANY_DIGITS)} digits; use'
-            ' sys.set_int_max_str_digits() to increase the limit',
-            id='counts-cache-past-the-digit-limit',
+            ('{"x": ' + _NESTED_PAST_THE_BOUND + '}').encode(),
+            'Malformed JSON in .wiki/obsidian/app.json: nested more than 512 levels'
+            ' deep: line 1 column 518 (char 517)',
+            id='staged-nested-past-the-bound',
         ),
         # Obsidian install paths
         pytest.param(
@@ -1194,6 +1274,35 @@ _DENIED = os.strerror(errno.EACCES)
             'gone',
             'Cannot install the Obsidian config: .obsidian is not a folder.',
             id='vault-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/.obsidian',
+            'tracked-symlink',
+            '../victim',
+            f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}',
+            id='vault-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins',
+            'tracked-symlink',
+            '../core',
+            f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}',
+            id='vault-plugins-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/obsidian-front-matter-title-plugin',
+            'tracked-symlink',
+            '../../../victim',
+            f'Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin'
+            f' {_TRACKED_LINK}',
+            id='vault-plugin-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.obsidian/plugins/wiki-root-links',
+            'tracked-symlink',
+            '../../../victim',
+            f'Cannot install the Obsidian config: .obsidian/plugins/wiki-root-links {_TRACKED_LINK}',
+            id='bundled-plugin-tracked-symlink',
         ),
         pytest.param(
             'wiki/.obsidian/plugins',
@@ -1276,6 +1385,22 @@ _DENIED = os.strerror(errno.EACCES)
             marks=_needs_unprivileged,
         ),
         pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'tracked-symlink',
+            '../../../../../victim/settings.json',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin/data.json {_TRACKED_LINK}',
+            id='staged-plugin-file-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
+            'tracked-symlink',
+            '../../../../victim',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin {_TRACKED_LINK}',
+            id='staged-plugin-tracked-symlink',
+        ),
+        pytest.param(
             'wiki/.wiki/obsidian',
             'write',
             b'x\n',
@@ -1288,6 +1413,27 @@ _DENIED = os.strerror(errno.EACCES)
             'gone',
             'Cannot install the Obsidian config: .wiki/obsidian is not a folder.',
             id='staged-config-symlink-to-nothing',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian',
+            'tracked-symlink',
+            '../../victim',
+            f'Cannot install the Obsidian config: .wiki/obsidian {_TRACKED_LINK}',
+            id='staged-config-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins',
+            'tracked-symlink',
+            '../../../victim',
+            f'Cannot install the Obsidian config: .wiki/obsidian/plugins {_TRACKED_LINK}',
+            id='staged-plugins-tracked-symlink',
+        ),
+        pytest.param(
+            'wiki/.wiki',
+            'tracked-symlink',
+            '../victim',
+            f'Cannot write to the wiki: .wiki {_TRACKED_WIKI_LINK}',
+            id='wiki-folder-tracked-symlink',
         ),
         pytest.param(
             'wiki/.wiki/obsidian',
@@ -1314,6 +1460,13 @@ _DENIED = os.strerror(errno.EACCES)
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
+        pytest.param(
+            '.gitattributes',
+            'symlink',
+            'victim/settings.json',
+            'Cannot read ../.gitattributes (a symlink).',
+            id='repository-attributes-symlink',
+        ),
     ],
 )
 def test_init_refuses_before_its_first_write(
@@ -1331,24 +1484,33 @@ def test_init_refuses_before_its_first_write(
     merges, and the attributes files the merge driver's wiring reads. A
     refused run says the one line, exits 2 and leaves the tree as it was:
     no settings file, root index, staged config, vault file, attributes
-    line or git config. Each run is online, so the paths a plugin's
-    download writes are checked, and its proxy is a local port nothing
-    listens on, so no download leaves the machine.
+    line or git config, and nothing in the folder outside the wiki that a
+    symlink git tracks leads to. Each run is online, so the paths a
+    plugin's download writes are checked, and its proxy is a local port
+    nothing listens on, so no download leaves the machine.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
     _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
     _write(root / '.obsidian' / 'app.json', '{"theme": "dark"}\n')
     _write(tmp_path / '.gitattributes', '*.png binary\n')
+    # a folder outside the wiki, where a planted link may lead
+    _write(tmp_path / 'victim' / 'settings.json', '{"model": "opus"}\n')
     path = tmp_path / planted
     path.parent.mkdir(parents=True, exist_ok=True)
-    # a planted file or symlink takes the place of a folder the tree holds
+    # a planted file or symlink takes the place of a folder the tree holds,
+    # and a planted symlink that of a file
     if path.is_dir() and (fault != 'folder'):
         shutil.rmtree(path)
+    if path.is_file() and fault.endswith('symlink'):
+        path.unlink()
     if fault == 'fifo':
         os.mkfifo(path)
-    elif fault == 'symlink':
+    elif fault.endswith('symlink'):
         path.symlink_to(data)
+        # git tracks a link a clone checks out, as it does one added
+        if fault == 'tracked-symlink':
+            assert _git(tmp_path, 'add', '--', planted).returncode == 0
     elif fault == 'folder':
         path.mkdir()
     elif fault == 'unreadable-folder':
@@ -1378,6 +1540,33 @@ def test_init_refuses_before_its_first_write(
     shown = error.format(root=f'{repo}/wiki', repo=repo)
     assert result.stderr.splitlines() == [f'Error: {shown}']
     assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_init_follows_an_obsidian_folder_git_does_not_track(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``init`` installs the vault through an ``.obsidian`` link git does not track.
+
+    Such a link is the user's own, such as a vault folder shared between
+    wikis: the run exits 0, the link stands, and the vault files land in
+    the folder it leads to, with its own settings kept.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Body.'))
+    shared = tmp_path / 'shared'
+    _write(shared / 'app.json', '{"theme": "dark"}\n')
+    (root / '.obsidian').symlink_to(shared)
+
+    result = _wiki(tmp_path, 'init', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (root / '.obsidian').is_symlink()
+    app = json.loads((shared / 'app.json').read_text(encoding='utf-8'))
+    assert app == {'theme': 'dark', 'newLinkFormat': 'absolute'}
+    enabled = (shared / 'community-plugins.json').read_text(encoding='utf-8')
+    assert 'wiki-root-links' in json.loads(enabled)
+    assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
 
 
 def test_init_refuses_a_folder_index_ahead_of_its_plan(tmp_path: pathlib.Path) -> None:
@@ -2370,6 +2559,479 @@ def test_install_link_swaps_copy_and_symlink(tmp_path: pathlib.Path) -> None:
     skill = home / '.claude' / 'skills' / 'wiki'
     assert not skill.is_symlink()
     assert (skill / 'SKILL.md').is_file()
+
+
+# the refusal of a symlink git tracks on a project's skill paths, after the
+# path, with {target} the repr of where the link leads
+_TRACKED_SKILL_LINK = (
+    'is a symlink git tracks. This link leads to {target}; if you made it, share'
+    ' the folder through a symlink git does not track.'
+)
+
+
+@_needs_git
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+@pytest.mark.parametrize(
+    'planted', ['.claude', '.claude/skills', '.agents', '.agents/skills']
+)
+def test_install_project_refuses_a_symlink_git_tracks(
+    tmp_path: pathlib.Path,
+    planted: str,
+    link: bool,
+) -> None:
+    """``install --project`` refuses a symlink git tracks where it writes the skill through one.
+
+    A clone's committed link at an agent's folder or its skills folder
+    would have the install write, and replace, the skill wherever it
+    leads, outside the repository: the run says the one line, exits 2 and
+    leaves the tree as it was, the folder the link leads to and the other
+    agent's folders among it, as each refusal comes before the first
+    write. ``--link`` is refused the same way.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    _git_repo(project)
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    path = project / planted
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(os.path.relpath(victim, path.parent))
+    assert _git(project, 'add', '--', planted).returncode == 0
+    before = _kinds(tmp_path)
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    result = _wiki(project, *args, home=home)
+    assert result.returncode == 2, result.stdout + result.stderr
+    refusal = _TRACKED_SKILL_LINK.format(target=repr(os.path.realpath(victim)))
+    error = f'Cannot install the skill: {planted} {refusal}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'kind', 'link'),
+    argvalues=[
+        pytest.param('.claude', 'untracked', False, id='agent-folder'),
+        pytest.param('.claude/skills', 'untracked', False, id='skills-folder'),
+        pytest.param('.agents', 'untracked', False, id='other-agent-folder'),
+        pytest.param('.agents/skills', 'untracked', False, id='other-skills-folder'),
+        pytest.param('.claude/skills', 'untracked', True, id='skills-folder-link'),
+        pytest.param('.claude', 'outside git', False, id='agent-folder-outside-git'),
+        pytest.param(
+            '.agents/skills', 'outside git', True, id='other-skills-folder-outside-git'
+        ),
+    ],
+)
+def test_install_project_follows_a_symlink_git_does_not_track(
+    tmp_path: pathlib.Path,
+    planted: str,
+    kind: str,
+    link: bool,
+) -> None:
+    """``install --project`` writes the skill through a symlink git does not track.
+
+    Such a link is the user's own, such as a skills folder shared between
+    projects: in a repository that does not track it and outside a
+    repository, the run exits 0 and the skill lands where the link leads,
+    copied or, with ``--link``, linked, and the link stands.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    if kind != 'outside git':
+        _git_repo(project)
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    path = project / planted
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.symlink_to(os.path.relpath(shared, path.parent))
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    result = _wiki(project, *args, home=home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    skills = shared if planted.endswith('skills') else shared / 'skills'
+    assert (skills / 'wiki' / 'SKILL.md').is_file()
+    assert (skills / 'wiki').is_symlink() == link
+    assert path.is_symlink()
+    assert not (home / '.claude').exists()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('git', 'repository'),
+    argvalues=[
+        pytest.param('missing', True, id='git-missing'),
+        pytest.param('failing', True, id='git-failing'),
+        pytest.param('missing', False, id='outside-a-repository'),
+    ],
+)
+def test_install_project_refuses_a_symlink_where_git_cannot_answer(
+    tmp_path: pathlib.Path,
+    git: str,
+    repository: bool,
+) -> None:
+    """``install --project`` refuses a link in a repository where git cannot tell of it.
+
+    git may be missing from the ``PATH`` or fail, as in a repository it
+    refuses for its owner: the run says git could not tell, with the line
+    git failed with, exits 2 and leaves the tree as it was. Outside a
+    repository, where git tracks nothing, the link is followed without
+    git.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    if repository:
+        _git_repo(project)
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    (project / '.claude').symlink_to(os.path.join('..', 'shared'))
+    # a PATH with no git, or with a git that fails as git fails in a
+    # repository it refuses
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    if git == 'failing':
+        stand_in = bin_dir / 'git'
+        stand_in.write_text(
+            "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
+            encoding='utf-8',
+        )
+        stand_in.chmod(0o755)
+    before = _kinds(tmp_path)
+
+    result = _wiki(
+        project, 'install', '--project', home=home, env={'PATH': str(bin_dir)}
+    )
+    if repository:
+        assert result.returncode == 2, result.stdout + result.stderr
+        said = {
+            'missing': 'git was not found',
+            'failing': 'fatal: detected dubious ownership',
+        }
+        error = f'Cannot install the skill: .claude {_UNCHECKED_LINK} ({said[git]}).'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (shared / 'skills' / 'wiki' / 'SKILL.md').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('pwd', 'kind', 'refused'),
+    argvalues=[
+        pytest.param('clone/proj', 'tracked', True, id='through-the-link'),
+        pytest.param('clone/proj', 'git missing', True, id='git-missing'),
+        pytest.param('clone/proj', 'untracked', False, id='through-an-untracked-link'),
+        pytest.param(None, 'tracked', False, id='pwd-unset'),
+    ],
+)
+def test_install_project_refuses_a_project_reached_through_a_symlink_git_tracks(
+    tmp_path: pathlib.Path,
+    pwd: Optional[str],
+    kind: str,
+    refused: bool,
+) -> None:
+    """``install --project`` in a folder reached through a symlink git tracks refuses it.
+
+    A shell that changes into ``proj`` through a clone's committed link
+    keeps the path it took in ``PWD``, while the process sees only the
+    folder the link leads to, where the install would write the skill: the
+    run says the one line, exits 2 and leaves the tree as it was, and where
+    git is missing it says git could not tell. A link git does not track
+    on that path is followed, and where ``PWD`` is unset, as a program that
+    starts the command in a folder of its own may leave it, the run has no
+    path but the folder's own, and so installs there.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    clone = tmp_path / 'clone'
+    clone.mkdir()
+    _git_repo(clone)
+    decoy = tmp_path / 'decoy'
+    decoy.mkdir()
+    (clone / 'proj').symlink_to(os.path.join('..', 'decoy'))
+    if kind != 'untracked':
+        assert _git(clone, 'add', '--', 'proj').returncode == 0
+    before = _kinds(tmp_path)
+    real = os.path.realpath(tmp_path)
+    logical = None if pwd is None else os.path.join(real, pwd)
+    env = {'PWD': logical}
+    if kind == 'git missing':
+        env['PATH'] = str(home)
+
+    result = _wiki(decoy, 'install', '--project', home=home, env=env)
+    if refused:
+        assert result.returncode == 2, result.stdout + result.stderr
+        if kind == 'git missing':
+            said = f'{_UNCHECKED_LINK} (git was not found).'
+        else:
+            target = os.path.join(real, 'decoy')
+            said = (
+                f'is a symlink git tracks. This link leads to {target!r}; if you'
+                ' made it, enter its folder with `cd -P`.'
+            )
+        error = f'Cannot install the skill: {logical!r} {said}'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (decoy / '.claude' / 'skills' / 'wiki' / 'SKILL.md').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'shared', 'made', 'link'),
+    argvalues=[
+        pytest.param(
+            '.claude/skills', '.agents/skills', True, False, id='claude-to-agents'
+        ),
+        pytest.param(
+            '.claude/skills', '.agents/skills', True, True, id='claude-to-agents-link'
+        ),
+        pytest.param(
+            '.agents/skills', '.claude/skills', True, False, id='agents-to-claude'
+        ),
+        pytest.param(
+            '.claude/skills', '.agents/skills', False, False, id='not-made-yet'
+        ),
+    ],
+)
+def test_install_project_follows_a_skills_folder_shared_between_the_agents(
+    tmp_path: pathlib.Path,
+    planted: str,
+    shared: str,
+    made: bool,
+    link: bool,
+) -> None:
+    """``install --project`` follows a committed skills folder that leads to the other agent's.
+
+    A project may commit ``.claude/skills -> ../.agents/skills``, or the
+    reverse, so both agents share one skills folder: the install writes
+    there anyway, and checks that folder's own path, so the link is
+    followed and the skill lands once in the shared folder, copied or,
+    with ``--link``, linked, also where the shared folder is not made yet.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    _git_repo(project)
+    if made:
+        (project / shared).mkdir(parents=True)
+    (project / planted).parent.mkdir(parents=True, exist_ok=True)
+    (project / planted).symlink_to(os.path.join('..', shared))
+    assert _git(project, 'add', '--', planted).returncode == 0
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    result = _wiki(project, *args, home=home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    skill = project / shared / 'wiki'
+    assert (skill / 'SKILL.md').is_file()
+    assert skill.is_symlink() == link
+    assert (project / planted).is_symlink()
+    assert len(result.stdout.splitlines()) == 1
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('links', 'refused'),
+    argvalues=[
+        pytest.param(
+            {'.claude/skills': '../.agents/skills', '.agents/skills': '../../victim'},
+            '.claude/skills',
+            id='shared-folder-a-link-out',
+        ),
+        pytest.param(
+            {'.claude/skills': '../.agents/skills', '.agents': '../victim'},
+            '.agents',
+            id='shared-folder-in-an-agent-folder-out',
+        ),
+        pytest.param(
+            {'.claude/skills': '../../other/.agents/skills'},
+            '.claude/skills',
+            id='look-alike-in-another-project',
+        ),
+        pytest.param(
+            {'.claude/skills': '../.agents'}, '.claude/skills', id='other-agent-folder'
+        ),
+        pytest.param({'.claude': '.agents'}, '.claude', id='agent-folders-linked'),
+        pytest.param(
+            {'.claude/skills': '../.agents/skill'}, '.claude/skills', id='leads-nowhere'
+        ),
+    ],
+)
+def test_install_project_refuses_every_other_committed_link_between_agents(
+    tmp_path: pathlib.Path,
+    links: dict[str, str],
+    refused: str,
+) -> None:
+    """``install --project`` follows no committed link but a skills folder shared in the project.
+
+    A skills folder that leads to the other agent's is no shared folder
+    where that folder is itself a committed link out of the project, so
+    the first is refused as any committed link is, and one whose
+    counterpart's agent folder leads out of the project is refused at that
+    folder; a skills folder that leads to a look-alike in another
+    project, to the other agent's own folder or to nothing, and an agent
+    folder linked to the other's are refused as every committed link is. The run exits 2
+    and leaves the tree as it was.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    project.mkdir()
+    _git_repo(project)
+    (tmp_path / 'victim' / 'skills').mkdir(parents=True)
+    (tmp_path / 'other' / '.agents' / 'skills').mkdir(parents=True)
+    (project / '.agents' / 'skills').mkdir(parents=True)
+    for planted, target in links.items():
+        path = project / planted
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+        assert _git(project, 'add', '--', planted).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(project, 'install', '--project', home=home)
+    assert result.returncode == 2, result.stdout + result.stderr
+    target = repr(os.path.realpath(project / refused))
+    refusal = _TRACKED_SKILL_LINK.format(target=target)
+    assert result.stderr.splitlines() == [
+        f'Error: Cannot install the skill: {refused} {refusal}'
+    ]
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+@pytest.mark.parametrize(
+    'standing',
+    [False, True],
+    ids=['nothing-at-the-first-folder', 'skill-folder-standing'],
+)
+def test_install_project_resolves_both_skills_folders_before_the_first_write(
+    tmp_path: pathlib.Path,
+    standing: bool,
+    link: bool,
+) -> None:
+    """``install --project`` resolves each agent's skills folder before it writes anything.
+
+    A committed ``.agents/skills -> ../.claude/skills/wiki/..``, with
+    nothing at ``.claude/skills`` or with ``.claude/skills/wiki`` a folder,
+    leads to ``.claude/skills``, so the skill lands there once, copied or
+    linked, and the link ``--link`` places there never turns the other
+    agent's folder into the package's own skills folder, whose skill is
+    left as it was. The run links a copy of the package, so a run that went
+    wrong would leave this checkout's skill alone.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    package = tmp_path / 'package'
+    source_package = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source_package, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    project = tmp_path / 'project'
+    (project / '.agents').mkdir(parents=True)
+    _git_repo(project)
+    (project / '.agents' / 'skills').symlink_to(
+        os.path.join('..', '.claude', 'skills', 'wiki', '..')
+    )
+    if standing:
+        _write(project / '.claude' / 'skills' / 'wiki' / 'SKILL.md', 'committed\n')
+    assert _git(project, 'add', '-A').returncode == 0
+
+    args = ('install', '--project', *(('--link',) if link else ()))
+    # the copy runs unmeasured: coverage would record its files as the package's
+    env = {'PYTHONPATH': str(package), 'COVERAGE_PROCESS_START': None}
+    result = _wiki(project, *args, home=home, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(result.stdout.splitlines()) == 1
+    skill = project / '.claude' / 'skills' / 'wiki'
+    source = package / 'wiki' / 'skills' / 'wiki'
+    assert skill.is_symlink() == link
+    if link:
+        assert pathlib.Path(os.readlink(skill)).resolve() == source.resolve()
+    assert not source.is_symlink()
+    assert (source / 'SKILL.md').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize('made', [True, False], ids=['made', 'not-made-yet'])
+@pytest.mark.parametrize('git', ['found', 'missing'])
+def test_install_project_follows_a_shared_folder_the_user_linked(
+    tmp_path: pathlib.Path,
+    git: str,
+    made: bool,
+) -> None:
+    """A committed skills folder that leads to the other agent's is followed where that folder is the user's own link.
+
+    The user's ``.agents/skills`` link, one git does not track, is followed
+    by its own check, so the skill lands once where it leads, also where
+    the folder it leads to is not made yet. Where git cannot tell of the
+    counterpart link, it is no folder of the project's own, and the
+    committed link is refused as git cannot tell of it either.
+    """
+    home = tmp_path / 'home'
+    home.mkdir()
+    project = tmp_path / 'project'
+    (project / '.claude').mkdir(parents=True)
+    (project / '.agents').mkdir()
+    mine = tmp_path / 'mine'
+    if made:
+        mine.mkdir()
+    _git_repo(project)
+    (project / '.claude' / 'skills').symlink_to(os.path.join('..', '.agents', 'skills'))
+    assert _git(project, 'add', '--', '.claude/skills').returncode == 0
+    (project / '.agents' / 'skills').symlink_to(os.path.join('..', '..', 'mine'))
+    before = _kinds(tmp_path)
+
+    env = {'PATH': str(home)} if git == 'missing' else None
+    result = _wiki(project, 'install', '--project', home=home, env=env)
+    if git == 'missing':
+        assert result.returncode == 2, result.stdout + result.stderr
+        error = (
+            f'Cannot install the skill: .claude/skills {_UNCHECKED_LINK}'
+            ' (git was not found).'
+        )
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (mine / 'wiki' / 'SKILL.md').is_file()
+        assert len(result.stdout.splitlines()) == 1
+
+
+@_needs_git
+def test_install_home_follows_the_links_a_dotfiles_repository_tracks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``install`` into the home follows a link the home's own repository tracks.
+
+    A home kept as a dotfiles repository may track ``.claude/skills ->
+    ../.agents/skills``, so both agents share one skills folder: those are
+    the user's own links, and the home install writes through them as
+    before, the skill landing once in the shared folder.
+    """
+    home = tmp_path / 'home'
+    (home / '.claude').mkdir(parents=True)
+    (home / '.agents' / 'skills').mkdir(parents=True)
+    _git_repo(home)
+    (home / '.claude' / 'skills').symlink_to(os.path.join('..', '.agents', 'skills'))
+    assert _git(home, 'add', '--', '.claude/skills').returncode == 0
+
+    result = _wiki(tmp_path, 'install', home=home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (home / '.claude' / 'skills').is_symlink()
+    assert (home / '.agents' / 'skills' / 'wiki' / 'SKILL.md').is_file()
+    assert result.stdout.count('Installed wiki') == 1
 
 
 # ------ update
@@ -4138,6 +4800,8 @@ def test_map_stat_and_desc_limit_bounds(wiki: pathlib.Path) -> None:
             lambda size: _PLANTED,
             False,
         ),
+        # an integer past the interpreter's digit limit
+        ('"big": ' + _MANY_DIGITS + ', ', lambda size: _PLANTED, False),
         # a key named twice keeps its later value, though the earlier one's
         # nesting counts
         (
@@ -4160,6 +4824,7 @@ def test_map_stat_and_desc_limit_bounds(wiki: pathlib.Path) -> None:
         'nested-past-the-bound',
         'nested-past-the-stack',
         'nested-past-the-bound-before-many-digits',
+        'past-the-digit-limit',
         'nested-past-the-bound-in-a-dropped-value',
         'lone-surrogate-in-a-dropped-value',
         'lone-surrogate-in-a-kept-value',
@@ -4176,7 +4841,8 @@ def test_map_shows_a_cached_count_only_where_its_entry_is_fresh(
     A fresh entry's count stands unless no file of its size holds it: a
     word takes a byte at least. A cache holding a lone surrogate, or
     nested past the bound the reader holds on every interpreter, holds no
-    entry at all, and the page is counted again. A key named twice keeps
+    entry at all, and the page is counted again, as does one holding an
+    integer past the interpreter's digit limit. A key named twice keeps
     its later value, but the nesting of the earlier one counts.
     """
     root = tmp_path / 'wiki'
@@ -5113,6 +5779,54 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
             marks=_needs_unprivileged,
         ),
         pytest.param(
+            '.obsidian',
+            'tracked-symlink',
+            f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}',
+            id='vault-tracked-symlink',
+        ),
+        pytest.param(
+            '.obsidian/community-plugins.json',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .obsidian/community-plugins.json'
+            f' {_TRACKED_LINK}',
+            id='vault-json-tracked-symlink',
+        ),
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin {_TRACKED_LINK}',
+            id='vault-plugin-tracked-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/community-plugins.json',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/community-plugins.json'
+            f' {_TRACKED_LINK}',
+            id='staged-json-tracked-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins'
+            f' {_TRACKED_LINK}',
+            id='staged-plugins-tracked-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin {_TRACKED_LINK}',
+            id='staged-plugin-tracked-symlink',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'tracked-symlink',
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            f'obsidian-front-matter-title-plugin/data.json {_TRACKED_LINK}',
+            id='staged-plugin-file-tracked-symlink',
+        ),
+        pytest.param(
             '.gitattributes',
             'folder',
             'Cannot read .gitattributes (not a regular file).',
@@ -5138,6 +5852,12 @@ def test_config_downloads_plugin(tmp_path: pathlib.Path) -> None:
             id='repository-attributes-unreadable',
             marks=_needs_unprivileged,
         ),
+        pytest.param(
+            '.gitattributes',
+            'symlink',
+            'Cannot read .gitattributes (a symlink).',
+            id='wiki-attributes-symlink',
+        ),
     ],
 )
 def test_config_refuses_before_its_first_write(
@@ -5151,16 +5871,33 @@ def test_config_refuses_before_its_first_write(
     The checks are ``init``'s: the paths the install of the staged config
     makes, the files it reads, and the attributes files the merge driver's
     wiring reads. A refused run says the one line, exits 2 and leaves the
-    tree as it was. Each run is online, so the paths a plugin's download
-    writes are checked, and its proxy is a local port nothing listens on,
-    so no download leaves the machine.
+    tree as it was, the folder outside the wiki that a planted symlink git
+    tracks leads to among it, as a clone's committed link would have the
+    install merge its staged JSON into a tool's settings there. Each run
+    is online, so the paths a plugin's download writes are checked, and
+    its proxy is a local port nothing listens on, so no download leaves
+    the machine.
     """
     _git_repo(tmp_path)
     root = tmp_path / 'wiki'
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    # a folder outside the wiki, where a planted link leads
+    victim = tmp_path / 'victim'
+    _write(victim / 'settings.json', '{"model": "opus"}\n')
     path = root / planted
-    # init has wired the attributes files, so a planted folder replaces one
-    if fault == 'folder':
+    # init has wired the attributes files, so a planted folder replaces one,
+    # and a planted symlink takes a file's place or a folder's
+    if fault.endswith('symlink'):
+        if path.is_dir():
+            shutil.rmtree(path)
+            path.symlink_to(victim)
+        else:
+            path.unlink()
+            path.symlink_to(victim / 'settings.json')
+        # git tracks a link a clone checks out, as it does one added
+        if fault == 'tracked-symlink':
+            assert _git(root, 'add', '--', planted).returncode == 0
+    elif fault == 'folder':
         if path.is_file():
             path.unlink()
         path.mkdir()
@@ -5189,6 +5926,969 @@ def test_config_refuses_before_its_first_write(
     repo = os.path.realpath(tmp_path)
     shown = error.format(root=f'{repo}/wiki', repo=repo)
     assert result.stderr.splitlines() == [f'Error: {shown}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'kind'),
+    argvalues=[
+        pytest.param('.wiki', 'untracked', id='wiki-folder'),
+        pytest.param('.wiki/obsidian', 'untracked', id='staged-config'),
+        pytest.param(
+            '.wiki/obsidian/community-plugins.json',
+            'untracked',
+            id='staged-json',
+        ),
+        pytest.param('.wiki/obsidian/plugins', 'untracked', id='staged-plugins'),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin',
+            'untracked',
+            id='staged-plugin',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'untracked',
+            id='staged-plugin-file',
+        ),
+        pytest.param('.obsidian', 'untracked', id='vault'),
+        pytest.param('.obsidian/community-plugins.json', 'untracked', id='vault-json'),
+        pytest.param('.obsidian/plugins', 'untracked', id='vault-plugins'),
+        pytest.param(
+            '.obsidian/plugins/obsidian-front-matter-title-plugin',
+            'untracked',
+            id='vault-plugin',
+        ),
+        pytest.param(
+            '.obsidian/plugins/wiki-root-links',
+            'untracked',
+            id='bundled-plugin',
+        ),
+        pytest.param('.obsidian', 'in place of a tracked path', id='vault-in-place'),
+        pytest.param(
+            '.obsidian/community-plugins.json',
+            'in place of a tracked path',
+            id='vault-json-in-place',
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'in place of a tracked path',
+            id='staged-plugin-file-in-place',
+        ),
+        pytest.param('.obsidian', 'outside git', id='vault-outside-git'),
+        pytest.param(
+            '.obsidian', 'tracked behind a ceiling', id='vault-behind-a-ceiling'
+        ),
+        pytest.param(
+            '.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json',
+            'outside git',
+            id='staged-plugin-file-outside-git',
+        ),
+    ],
+)
+def test_config_follows_a_symlink_git_does_not_track(
+    tmp_path: pathlib.Path,
+    planted: str,
+    kind: str,
+) -> None:
+    """``config`` writes and reads through a symlink git does not track.
+
+    Such a link is the user's own, such as an ``.obsidian`` folder shared
+    between vaults: in a repository that tracks nothing, in place of a
+    file or folder git's index holds, and outside a repository, where git
+    tracks none. A repository the user's ``GIT_CEILING_DIRECTORIES`` hides
+    tracks nothing either, as git finds none there. The run exits 0 and the wiki, read through the link,
+    ends as it does with no link there: what the install writes in a
+    linked folder lands where the link leads, and a linked file it reads
+    is read through. A vault file it writes whole replaces its link, as a
+    written file replaces any link, and leaves the file the link led to as
+    it was.
+    """
+    base = tmp_path / 'base'
+    base.mkdir()
+    if kind != 'outside git':
+        _git_repo(base)
+    assert _wiki(base, 'init', '--path', str(base / 'wiki')).returncode == 0
+    if kind == 'in place of a tracked path':
+        assert _git(base, 'add', '--', 'wiki').returncode == 0
+    # one copy as init left it, and one with the planted path moved out of
+    # the wiki and a link to it in its place
+    plain = tmp_path / 'plain'
+    linked = tmp_path / 'linked'
+    shutil.copytree(base, plain, symlinks=True)
+    shutil.copytree(base, linked, symlinks=True)
+    link = linked / 'wiki' / planted
+    shared = tmp_path / 'shared' / link.name
+    shared.parent.mkdir()
+    link.rename(shared)
+    link.symlink_to(shared)
+    if kind == 'tracked behind a ceiling':
+        assert _git(linked, 'add', '--', f'wiki/{planted}').returncode == 0
+
+    for tree in (plain, linked):
+        env = None
+        if kind == 'tracked behind a ceiling':
+            env = {'GIT_CEILING_DIRECTORIES': str(tree)}
+        result = _wiki(tree, 'config', '--path', str(tree / 'wiki'), env=env)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert _resolved(linked / 'wiki') == _resolved(plain / 'wiki')
+    if planted == '.obsidian/community-plugins.json':
+        assert not link.is_symlink()
+        assert shared.read_bytes() == (base / 'wiki' / planted).read_bytes()
+    else:
+        assert link.is_symlink()
+
+
+@_needs_git
+@pytest.mark.parametrize('left', ['a folder', 'nothing'])
+def test_config_installs_where_a_tracked_symlink_no_longer_stands(
+    tmp_path: pathlib.Path,
+    left: str,
+) -> None:
+    """``config`` installs as on any wiki where the index holds a link the tree lost.
+
+    git's index holds ``.obsidian`` as a link that the working tree
+    replaced with a folder, or removed. Only a link that stands at its
+    path is refused.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    vault = root / '.obsidian'
+    shutil.rmtree(vault)
+    vault.symlink_to(tmp_path / 'victim')
+    assert _git(tmp_path, 'add', '--', 'wiki/.obsidian').returncode == 0
+    vault.unlink()
+    if left == 'a folder':
+        vault.mkdir()
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert vault.is_dir()
+    assert not vault.is_symlink()
+    assert (vault / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
+
+
+@_needs_git
+def test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` follows each link git does not track beside links the index holds.
+
+    The index holds three other links: one the working tree lost, one it
+    replaced with a file, and one that stands outside the wiki. The two
+    links, the staged plugins folder and the vault's, are judged on one
+    listing of the index, an entry the tree holds no link for is passed
+    over, and the install writes through the vault's link.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    for name in ('gone', 'replaced', 'kept'):
+        (tmp_path / name).symlink_to('wiki')
+    assert _git(tmp_path, 'add', '--', 'gone', 'replaced', 'kept').returncode == 0
+    (tmp_path / 'gone').unlink()
+    (tmp_path / 'replaced').unlink()
+    _write(tmp_path / 'replaced', 'a file\n')
+    shared = tmp_path / 'shared'
+    shared.mkdir()
+    planted = {
+        root / '.wiki' / 'obsidian' / 'plugins': shared / 'staged',
+        root / '.obsidian' / 'plugins': shared / 'vault',
+    }
+    for link, target in planted.items():
+        link.rename(target)
+        link.symlink_to(target)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert all(link.is_symlink() for link in planted)
+    assert (shared / 'vault' / 'wiki-root-links' / 'main.js').is_file()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('made', 'committed', 'probe'),
+    argvalues=[
+        pytest.param('.OBSIDIAN', 'wiki/.OBSIDIAN', 'CASEPROBE', id='case'),
+        pytest.param(
+            '.ob\u017fidian', 'wiki/.ob\u017fidian', '\u017fprobe', id='long-s'
+        ),
+        pytest.param('.obsidian', 'Wiki/.obsidian', 'CASEPROBE', id='folder-case'),
+    ],
+)
+def test_config_refuses_a_tracked_symlink_under_another_spelling(
+    tmp_path: pathlib.Path,
+    made: str,
+    committed: str,
+    probe: str,
+) -> None:
+    """``config`` refuses a link git tracks under a spelling the volume finds at ``.obsidian``.
+
+    A volume that folds case finds ``.obsidian`` as a link committed in
+    another case, ``.OBSIDIAN``, as one whose long s (U+017F) folds to an
+    ``s``, and as one committed below the wiki's folder spelled another
+    way, ``Wiki/.obsidian`` for ``wiki/.obsidian``. The install would
+    write where the link leads, so the run refuses it as the vault folder
+    and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _require_folding(root, probe, probe.lower().replace('\u017f', 's'))
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    shutil.rmtree(root / '.obsidian')
+    (root / made).symlink_to(victim)
+    # the index takes the link under the spelling a clone checks it out by
+    target = tmp_path / 'target'
+    target.write_text(str(victim), encoding='utf-8')
+    blob = _git(tmp_path, 'hash-object', '-w', str(target)).stdout.strip()
+    target.unlink()
+    entry = f'120000,{blob},{committed}'
+    assert _git(tmp_path, 'update-index', '--add', '--cacheinfo', entry).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('above', ['a bare repository', 'an empty .git'])
+def test_config_judges_a_symlink_below_a_git_folder_with_no_repository(
+    tmp_path: pathlib.Path,
+    above: str,
+) -> None:
+    """``config`` judges a link below a ``.git`` that names a bare repository, or none.
+
+    The wiki is a worktree of a bare clone that sits beside it, the bare
+    repository in ``.bare`` and a ``.git`` file naming it in the folder
+    above, as a common layout keeps them: that repository holds no index
+    and so no link, so the user's own link is followed. A ``.git`` above
+    that is an empty folder holds no repository, and git cannot tell of
+    the link, so the run refuses it with the line git failed with.
+    """
+    project = tmp_path / 'project'
+    upstream = tmp_path / 'upstream'
+    upstream.mkdir()
+    _git_repo(upstream)
+    assert _wiki(upstream, 'init', '--path', str(upstream / 'wiki')).returncode == 0
+    assert _git(upstream, 'add', '-A').returncode == 0
+    assert _git(upstream, 'commit', '-q', '-m', 'wiki').returncode == 0
+    project.mkdir()
+    if above == 'a bare repository':
+        cmd = ['clone', '-q', '--bare', str(upstream), str(project / '.bare')]
+        assert _git(tmp_path, *cmd).returncode == 0
+        _write(project / '.git', 'gitdir: ./.bare\n')
+        assert _git(project, 'worktree', 'add', '-q', 'main', 'main').returncode == 0
+        work = project / 'main'
+    else:
+        (project / '.git').mkdir()
+        work = project / 'work' / 'repo'
+        cmd = ['clone', '-q', str(upstream), str(work)]
+        assert _git(tmp_path, *cmd).returncode == 0
+    root = work / 'wiki'
+    shared = tmp_path / 'shared'
+    (root / '.obsidian').rename(shared)
+    (root / '.obsidian').symlink_to(shared)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    if above == 'a bare repository':
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
+    else:
+        assert result.returncode == 2, result.stdout + result.stderr
+        error = (
+            f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
+            ' (fatal: not a git repository (or any of the parent directories): .git).'
+        )
+        assert result.stderr.splitlines() == [f'Error: {error}']
+
+
+@_needs_git
+@pytest.mark.parametrize('inside', ['a repository', 'a submodule'])
+def test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks(
+    tmp_path: pathlib.Path,
+    inside: str,
+) -> None:
+    """``config`` refuses a link a repository inside the wiki tracks.
+
+    git finds the repository from the link's folder: one cloned into
+    ``.obsidian`` by hand, and a submodule there, each committing
+    ``plugins`` as a link to a folder outside the wiki. The run refuses
+    the link and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    # a vault whose repository commits its plugins folder as a link to a
+    # folder outside the wiki
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    upstream = tmp_path / 'vault'
+    (root / '.obsidian').rename(upstream)
+    shutil.rmtree(upstream / 'plugins')
+    (upstream / 'plugins').symlink_to(victim)
+    _git_repo(upstream)
+    assert _git(upstream, 'add', '-A').returncode == 0
+    assert _git(upstream, 'commit', '-q', '-m', 'vault').returncode == 0
+    if inside == 'a repository':
+        cmd = ['clone', '-q', str(upstream), 'wiki/.obsidian']
+    else:
+        cmd = [
+            '-c',
+            'protocol.file.allow=always',
+            'submodule',
+            '--quiet',
+            'add',
+            str(upstream),
+            'wiki/.obsidian',
+        ]
+    assert _git(tmp_path, *cmd).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link in a submodule's folder that the repository around it tracks.
+
+    The submodule at ``.obsidian`` holds no link, but the repository around
+    it commits ``.OBSIDIAN/plugins`` as one, which a volume that folds case
+    checks out in the submodule's folder. Each repository that encloses the
+    link is asked, so the run refuses it and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    _require_folding(root, 'CaseProbe', 'caseprobe')
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    # the vault as a repository of its own, with no link, made a submodule
+    upstream = tmp_path / 'vault'
+    (root / '.obsidian').rename(upstream)
+    shutil.rmtree(upstream / 'plugins')
+    _git_repo(upstream)
+    assert _git(upstream, 'add', '-A').returncode == 0
+    assert _git(upstream, 'commit', '-q', '-m', 'vault').returncode == 0
+    cmd = ['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add']
+    assert _git(tmp_path, *cmd, str(upstream), 'wiki/.obsidian').returncode == 0
+    # the repository around it takes the link under the other spelling, as
+    # a clone checks it out
+    (root / '.obsidian' / 'plugins').symlink_to(victim)
+    target = tmp_path / 'target'
+    target.write_text(str(victim), encoding='utf-8')
+    blob = _git(tmp_path, 'hash-object', '-w', str(target)).stdout.strip()
+    target.unlink()
+    entry = f'120000,{blob},wiki/.OBSIDIAN/plugins'
+    assert _git(tmp_path, 'update-index', '--add', '--cacheinfo', entry).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another_case(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link a submodule tracks whose module folder a sibling takes.
+
+    On a volume that folds case, two submodules whose names differ only in
+    case, ``vault`` at ``.obsidian`` and ``VAULT`` at ``zz-other``, share
+    one module folder, whose settings name ``zz-other`` as its working
+    tree. git reads that folder's index with ``.obsidian`` as the working
+    tree, so the run refuses the link and leaves the tree as it was.
+    """
+    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
+    # the vault's repository, which commits plugins as a link out of the wiki
+    vault = tmp_path / 'vault'
+    vault.mkdir()
+    _git_repo(vault)
+    _write(vault / 'app.json', '{}\n')
+    (vault / 'plugins').symlink_to('../../../victim')
+    assert _git(vault, 'add', '-A').returncode == 0
+    assert _git(vault, 'commit', '-q', '-m', 'vault').returncode == 0
+    head = _git(vault, 'rev-parse', 'HEAD').stdout.strip()
+    # the wiki's repository, with two submodules of the vault whose names
+    # differ only in case
+    upstream = tmp_path / 'upstream'
+    upstream.mkdir()
+    _git_repo(upstream)
+    assert _wiki(upstream, 'init', '--path', str(upstream / 'wiki')).returncode == 0
+    shutil.rmtree(upstream / 'wiki' / '.obsidian')
+    _write(
+        upstream / '.gitmodules',
+        f'[submodule "vault"]\n\tpath = wiki/.obsidian\n\turl = {vault}\n'
+        f'[submodule "VAULT"]\n\tpath = zz-other\n\turl = {vault}\n',
+    )
+    assert _git(upstream, 'add', '-A').returncode == 0
+    for path in ('wiki/.obsidian', 'zz-other'):
+        entry = f'160000,{head},{path}'
+        assert (
+            _git(upstream, 'update-index', '--add', '--cacheinfo', entry).returncode
+            == 0
+        )
+    assert _git(upstream, 'commit', '-q', '-m', 'wiki').returncode == 0
+    work = tmp_path / 'work'
+    work.mkdir()
+    victim = work / 'victim'
+    victim.mkdir()
+    cmd = ['-c', 'protocol.file.allow=always', 'clone', '-q', '--recurse-submodules']
+    assert _git(work, *cmd, str(upstream), 'clone').returncode == 0
+    root = work / 'clone' / 'wiki'
+    before = _kinds(work)
+
+    result = _wiki(root, 'config', '--path', str(root))
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not any(victim.iterdir())
+    assert _kinds(work) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('git', ['current', 'ignoring safe.bareRepository'])
+def test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits(
+    tmp_path: pathlib.Path,
+    git: str,
+) -> None:
+    """``config`` refuses a link a clone commits beside the files of a bare repository.
+
+    The clone commits, in ``.obsidian``, the files git reads as a bare
+    repository, whose config names a command to run, beside ``plugins``
+    as a link to a folder outside the wiki. git runs only in a folder that
+    holds a ``.git``, so it answers from the clone's own repository, which
+    tracks the link, and never reads the planted one, also where it
+    ignores ``safe.bareRepository``, as git before 2.38 does: the run
+    refuses the link, runs no command and leaves the tree as it was.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    vault = root / '.obsidian'
+    shutil.rmtree(vault / 'plugins')
+    (vault / 'plugins').symlink_to(victim)
+    marker = _plant_bare_repository(tmp_path, vault)
+    assert _git(tmp_path, 'add', '-A').returncode == 0
+    env = {'PATH': _old_git(tmp_path)} if git != 'current' else None
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root), env=env)
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not marker.exists()
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('git', ['current', 'ignoring safe.bareRepository'])
+def test_config_follows_a_symlink_beside_a_bare_repository(
+    tmp_path: pathlib.Path,
+    git: str,
+) -> None:
+    """``config`` follows a link git does not track beside the files of a bare repository.
+
+    The clone commits, in ``.obsidian``, the files git reads as a bare
+    repository, whose config names a command to run; ``plugins`` is a link
+    the user made, which the clone's own repository does not track. git
+    never reads the planted repository, also where it ignores
+    ``safe.bareRepository``, so the run follows the link and runs no
+    command.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    vault = root / '.obsidian'
+    marker = _plant_bare_repository(tmp_path, vault)
+    assert _git(tmp_path, 'add', '-A').returncode == 0
+    shared = tmp_path / 'shared'
+    (vault / 'plugins').rename(shared)
+    (vault / 'plugins').symlink_to(shared)
+
+    env = {'PATH': _old_git(tmp_path)} if git != 'current' else None
+    result = _wiki(root, 'config', '--path', str(root), env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (shared / 'wiki-root-links' / 'main.js').is_file()
+    assert not marker.exists()
+
+
+@_needs_git
+@pytest.mark.skipif(shutil.which('hdiutil') is None, reason='requires hdiutil')
+def test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone(
+    tmp_path: pathlib.Path,
+) -> None:
+    """``config`` refuses a link a clone tracks on a volume mounted inside the clone.
+
+    The wiki's folder is a disk image's volume, mounted in the clone, and
+    the clone tracks ``.obsidian`` there as a link. git from the wiki's
+    folder stops at the mount point, but the link check runs git in the
+    folder that holds the clone's ``.git``, above it, so the run refuses
+    the link.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    victim = tmp_path / 'victim'
+    victim.mkdir()
+    shutil.rmtree(root / '.obsidian')
+    (root / '.obsidian').symlink_to(victim)
+    assert _git(tmp_path, 'add', '-A').returncode == 0
+    assert _git(tmp_path, 'commit', '-q', '-m', 'wiki').returncode == 0
+    image = tmp_path / 'volume.dmg'
+    made = subprocess.run(
+        ['hdiutil', 'create', '-quiet', '-size', '20m', '-fs', 'APFS', str(image)],
+        check=False,
+    )
+    assert made.returncode == 0
+    shutil.rmtree(root)
+    root.mkdir()
+    attach = ['hdiutil', 'attach', '-quiet', '-nobrowse', '-mountpoint', str(root)]
+    assert subprocess.run([*attach, str(image)], check=False).returncode == 0
+    try:
+        assert _git(tmp_path, 'checkout', '-q', '--', 'wiki').returncode == 0
+        result = _wiki(root, 'config', '--path', str(root))
+    finally:
+        detach = ['hdiutil', 'detach', '-quiet', '-force', str(root)]
+        subprocess.run(detach, check=False)
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not any(victim.iterdir())
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('git', 'repository'),
+    argvalues=[
+        pytest.param('missing', True, id='git-missing'),
+        pytest.param('failing', True, id='git-failing'),
+        pytest.param('failing to list the index', True, id='git-failing-to-list'),
+        pytest.param('failing silently', True, id='git-failing-silently'),
+        pytest.param('missing', False, id='outside-a-repository'),
+    ],
+)
+def test_config_refuses_a_symlink_where_git_cannot_answer(
+    tmp_path: pathlib.Path,
+    git: str,
+    repository: bool,
+) -> None:
+    """``config`` refuses a link in a repository where git cannot tell of it.
+
+    git may be missing from the ``PATH``, fail, as in a repository it
+    refuses for its owner, or fail to list the index: the run says git
+    could not tell, with the line git failed with, exits 2 and leaves the
+    tree as it was. Outside a repository, where git tracks nothing, the
+    link is followed without git.
+    """
+    if repository:
+        _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
+    shared = tmp_path / 'shared'
+    (root / '.obsidian').rename(shared)
+    (root / '.obsidian').symlink_to(shared)
+    # a PATH with no git, or with a git that fails as git fails in a
+    # repository it refuses, or that fails only to list the index
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    scripts = {
+        'failing': "echo 'fatal: detected dubious ownership' >&2\nexit 128\n",
+        'failing silently': 'exit 128\n',
+        'failing to list the index': (
+            "case \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' >&2;"
+            f' exit 128;; esac\nexec {GIT} "$@"\n'
+        ),
+    }
+    if git in scripts:
+        stand_in = bin_dir / 'git'
+        stand_in.write_text(f'#!/bin/sh\n{scripts[git]}', encoding='utf-8')
+        stand_in.chmod(0o755)
+    before = _kinds(tmp_path)
+
+    result = _wiki(root, 'config', '--path', str(root), env={'PATH': str(bin_dir)})
+    if repository:
+        assert result.returncode == 2, result.stdout + result.stderr
+        said = {
+            'missing': 'git was not found',
+            'failing': 'fatal: detected dubious ownership',
+            'failing to list the index': 'fatal: index file corrupt',
+            'failing silently': 'git ended with exit status: 128',
+        }
+        error = (
+            f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
+            f' ({said[git]}).'
+        )
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
+
+
+# each command that writes in the wiki, as it runs on the wiki at wiki/
+_WRITING_COMMANDS = {
+    'init': ('init', '--path', 'wiki'),
+    'config': ('config', '--path', 'wiki'),
+    'update': ('update', '--path', 'wiki'),
+    'new': (
+        'new',
+        'topic',
+        '--desc',
+        'A topic.',
+        '--content',
+        'Text.',
+        '--path',
+        'wiki',
+    ),
+    'search': ('search', 'widgets', '--path', 'wiki'),
+    'map': ('map', '--path', 'wiki'),
+}
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'command'),
+    argvalues=[
+        *(
+            pytest.param('wiki', command, id=f'wiki-folder-{command}')
+            for command in _WRITING_COMMANDS
+        ),
+        *(
+            pytest.param('wiki/.wiki', command, id=f'dot-wiki-{command}')
+            for command in _WRITING_COMMANDS
+        ),
+        *(
+            pytest.param('wiki/.wiki/cache', command, id=f'cache-{command}')
+            for command in _WRITING_COMMANDS
+            if command != 'config'
+        ),
+        pytest.param('wiki/.wiki/cache/search.db', 'search', id='search-index'),
+        pytest.param(
+            'wiki/.wiki/cache/search.db-journal', 'search', id='search-journal'
+        ),
+    ],
+)
+def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
+    tmp_path: pathlib.Path,
+    planted: str,
+    command: str,
+) -> None:
+    """A command that writes in the wiki refuses a symlink git tracks that it writes through.
+
+    A clone's committed link at the wiki's folder, at ``.wiki``, at
+    ``.wiki/cache`` or at the search index would have the command write
+    pages, indexes, settings or caches wherever the link leads, outside
+    the repository: ``init``, ``config``, ``update``, ``new``, ``search``
+    and ``map`` each refuse such a link where they write, with the one
+    line and exit 2, before their first write, so the tree is left as it
+    was, the folder the link leads to among it. The search index's files
+    include the rollback journal SQLite opens as it sets the index up.
+    """
+    _git_repo(tmp_path)
+    _linked_wiki(tmp_path, planted, made=(command != 'init'))
+    assert _git(tmp_path, 'add', '-f', '--', planted).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, *_WRITING_COMMANDS[command])
+    assert result.returncode == 2, result.stdout + result.stderr
+    if planted == 'wiki':
+        shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
+        refusal = _TRACKED_PATH_LINK.format(target=repr(os.path.realpath(shown)))
+        error = f'Cannot write to the wiki: {shown!r} {refusal}'
+    else:
+        shown = planted.removeprefix('wiki/')
+        error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'kind'),
+    argvalues=[
+        pytest.param('wiki', 'untracked', id='wiki-folder'),
+        pytest.param('wiki', 'in place of a tracked path', id='wiki-folder-in-place'),
+        pytest.param('wiki', 'outside git', id='wiki-folder-outside-git'),
+        pytest.param('wiki/.wiki', 'untracked', id='dot-wiki'),
+        pytest.param('wiki/.wiki', 'outside git', id='dot-wiki-outside-git'),
+        pytest.param('wiki/.wiki/cache', 'untracked', id='cache'),
+        pytest.param('wiki/.wiki/cache', 'outside git', id='cache-outside-git'),
+    ],
+)
+def test_writing_commands_follow_a_symlink_git_does_not_track(
+    tmp_path: pathlib.Path,
+    planted: str,
+    kind: str,
+) -> None:
+    """A command that writes in the wiki follows a symlink git does not track.
+
+    Such a link is the user's own, such as a wiki folder kept elsewhere and
+    linked into a checkout: in a repository that does not track it, in
+    place of a folder git's index holds, and outside a repository. Each
+    writing command, from ``init`` on, exits 0 and writes where the link
+    leads, so the wiki, read through the link, ends as one made the same
+    way with no link there ends, but for the bytes of its caches.
+    """
+    trees = {}
+    for tree in ('plain', 'linked'):
+        base = tmp_path / tree
+        base.mkdir()
+        if kind != 'outside git':
+            _git_repo(base)
+        # the index holds the wiki's page, which the link takes the place of
+        if kind == 'in place of a tracked path':
+            _write(base / 'wiki' / 'core' / 'design.md', 'Draft.\n')
+            assert _git(base, 'add', '--', 'wiki').returncode == 0
+        _linked_wiki(base, planted, made=False, linked=(tree == 'linked'))
+        env = {WIKI_FREEZE_TIME: '2026-01-01T00:00:00Z'}
+        for command, args in _WRITING_COMMANDS.items():
+            result = _wiki(base, *args, home=tmp_path, env=env)
+            assert result.returncode == 0, (command, result.stdout + result.stderr)
+        trees[tree] = {
+            path: (None if path.startswith('.wiki/cache/') else data)
+            for path, data in _resolved(base / 'wiki').items()
+        }
+    assert trees['linked'] == trees['plain']
+    assert (tmp_path / 'linked' / planted).is_symlink()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('git', 'repository'),
+    argvalues=[
+        pytest.param('missing', True, id='git-missing'),
+        pytest.param('failing', True, id='git-failing'),
+        pytest.param('failing to list the index', True, id='git-failing-to-list'),
+        pytest.param('missing', False, id='outside-a-repository'),
+    ],
+)
+def test_writing_commands_refuse_a_symlink_where_git_cannot_answer(
+    tmp_path: pathlib.Path,
+    git: str,
+    repository: bool,
+) -> None:
+    """``update`` refuses a link at its wiki's folder where git cannot tell of it.
+
+    git may be missing from the ``PATH``, fail, as in a repository it
+    refuses for its owner, or fail to list the index: the run says git
+    could not tell, with the line git failed with, exits 2 and leaves the
+    tree as it was. Outside a repository, where git tracks nothing, the
+    link is followed without git.
+    """
+    if repository:
+        _git_repo(tmp_path)
+    victim = _linked_wiki(tmp_path, 'wiki', made=True)
+    # a PATH with no git, or with a git that fails as git fails in a
+    # repository it refuses, or that fails only to list the index
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    scripts = {
+        'failing': "echo 'fatal: detected dubious ownership' >&2\nexit 128\n",
+        'failing to list the index': (
+            "case \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' >&2;"
+            f' exit 128;; esac\nexec {GIT} "$@"\n'
+        ),
+    }
+    if git in scripts:
+        stand_in = bin_dir / 'git'
+        stand_in.write_text(f'#!/bin/sh\n{scripts[git]}', encoding='utf-8')
+        stand_in.chmod(0o755)
+    _write(victim / 'core' / 'notes.md', _page('Notes', 'Some notes.', 'Text.'))
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'update', '--path', 'wiki', env={'PATH': str(bin_dir)})
+    if repository:
+        assert result.returncode == 2, result.stdout + result.stderr
+        said = {
+            'missing': 'git was not found',
+            'failing': 'fatal: detected dubious ownership',
+            'failing to list the index': 'fatal: index file corrupt',
+        }
+        shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
+        error = f'Cannot write to the wiki: {shown!r} {_UNCHECKED_LINK} ({said[git]}).'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '[[core/notes|notes]]' in (victim / 'core' / '_index.md').read_text()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('folder', 'pwd', 'args', 'refused'),
+    argvalues=[
+        pytest.param('', 'wiki', (), True, id='through-the-link'),
+        pytest.param('core', 'wiki/core', (), True, id='below-the-link'),
+        pytest.param('', 'wiki', ('--path', '.'), True, id='relative-path'),
+        pytest.param('', None, (), False, id='pwd-unset'),
+        pytest.param('', '.', (), False, id='pwd-another-folder'),
+    ],
+)
+def test_writing_commands_read_the_working_folder_as_the_shell_reached_it(
+    tmp_path: pathlib.Path,
+    folder: str,
+    pwd: Optional[str],
+    args: tuple[str, ...],
+    refused: bool,
+) -> None:
+    """A run in a wiki reached through a symlink git tracks refuses it where ``PWD`` names that path.
+
+    A shell that changes into ``wiki`` through a clone's committed link
+    keeps the path it took in ``PWD``, while the process sees only the
+    folder the link leads to: ``update`` run there, or in a folder below,
+    with no ``--path`` or a relative one, refuses the link. Where ``PWD``
+    is unset, or names another folder than the working one, as a program
+    that starts the command in a folder of its own may leave it, the run
+    has no path but the folder's own, and so writes there.
+    """
+    _git_repo(tmp_path)
+    victim = _linked_wiki(tmp_path, 'wiki', made=True)
+    assert _git(tmp_path, 'add', '--', 'wiki').returncode == 0
+    _write(victim / 'core' / 'notes.md', _page('Notes', 'Some notes.', 'Text.'))
+    before = _kinds(tmp_path)
+    logical = None if pwd is None else os.path.join(os.path.realpath(tmp_path), pwd)
+
+    result = _wiki(
+        victim / folder, 'update', *args, home=tmp_path, env={'PWD': logical}
+    )
+    if refused:
+        assert result.returncode == 2, result.stdout + result.stderr
+        shown = os.path.join(os.path.realpath(tmp_path), 'wiki')
+        refusal = _TRACKED_PATH_LINK.format(target=repr(os.path.realpath(victim)))
+        error = f'Cannot write to the wiki: {shown!r} {refusal}'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '[[core/notes|notes]]' in (victim / 'core' / '_index.md').read_text()
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('named', 'refused'),
+    argvalues=[
+        pytest.param('home/work/project/wiki', True, id='through-the-link'),
+        pytest.param('ext/work/project/wiki', False, id='by-the-real-path'),
+    ],
+)
+def test_writing_commands_refuse_a_symlink_a_repository_above_the_wiki_tracks(
+    tmp_path: pathlib.Path,
+    named: str,
+    refused: bool,
+) -> None:
+    """A link a repository above the wiki's own tracks is refused on the path through it.
+
+    A home folder kept as a git repository may track a link the user made,
+    such as ``work -> ../ext/work``, to the folder that holds the wiki's
+    own repository. ``update`` with the wiki named through that link
+    refuses it, saying to name the wiki by its real path, and with the wiki
+    named by its real path writes there.
+    """
+    home = tmp_path / 'home'
+    project = tmp_path / 'ext' / 'work' / 'project'
+    project.mkdir(parents=True)
+    _git_repo(project)
+    root = project / 'wiki'
+    assert _wiki(project, 'init', '--path', str(root), home=tmp_path).returncode == 0
+    home.mkdir()
+    _git_repo(home)
+    (home / 'work').symlink_to(os.path.join('..', 'ext', 'work'))
+    assert _git(home, 'add', '--', 'work').returncode == 0
+    _write(root / 'core' / 'notes.md', _page('Notes', 'Some notes.', 'Text.'))
+    before = _kinds(root)
+
+    result = _wiki(project, 'update', '--path', str(tmp_path / named), home=tmp_path)
+    if refused:
+        assert result.returncode == 2, result.stdout + result.stderr
+        shown = os.path.join(os.path.realpath(tmp_path), 'home', 'work')
+        target = os.path.join(os.path.realpath(tmp_path), 'ext', 'work')
+        refusal = _TRACKED_PATH_LINK.format(target=repr(target))
+        error = f'Cannot write to the wiki: {shown!r} {refusal}'
+        assert result.stderr.splitlines() == [f'Error: {error}']
+        assert _kinds(root) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert '[[core/notes|notes]]' in (root / 'core' / '_index.md').read_text()
+
+
+@_needs_git
+def test_writing_commands_show_a_link_that_names_its_target_oddly_as_text(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A refused link whose text holds a line end, a carriage return or an escape shows them as text.
+
+    A clone chooses its committed link's text, so where the link leads is
+    shown as its ``repr``: the refusal stays one line, and no control
+    character or right-to-left override reaches the terminal, where it
+    could add a fake line or overwrite or hide the real target.
+    """
+    _git_repo(tmp_path)
+    name = 'decoy\nhint: SECOND LINE\rOVERWRITE\x1b[2KERASED\u202eRTL'
+    (tmp_path / name).mkdir()
+    (tmp_path / 'wiki').symlink_to(name)
+    assert _git(tmp_path, 'add', '--', 'wiki').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'init')
+    assert result.returncode == 2, result.stdout + result.stderr
+    real = os.path.realpath(tmp_path)
+    target = f"'{real}/decoy\\nhint: SECOND LINE\\rOVERWRITE\\x1b[2KERASED\\u202eRTL'"
+    error = (
+        f"Cannot write to the wiki: '{real}/wiki' is a symlink git tracks. This"
+        f' link leads to {target}; if you made it, name the wiki by its real'
+        ' path, or enter its folder with `cd -P`.'
+    )
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert not any(char in result.stderr for char in '\r\x1b\u202e')
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    'args',
+    [
+        pytest.param(('update', '--check'), id='update-check'),
+        pytest.param(('map', '--no-words'), id='map-without-counts'),
+        pytest.param(('lint',), id='lint'),
+        pytest.param(('read', 'core/design'), id='read'),
+        pytest.param(('match', 'Widgets'), id='match'),
+    ],
+)
+def test_reading_commands_follow_a_symlink_git_tracks(
+    tmp_path: pathlib.Path,
+    args: tuple[str, ...],
+) -> None:
+    """A command that writes nothing reads through a symlink git tracks.
+
+    ``update --check``, ``map --no-words``, ``lint``, ``read`` and
+    ``match`` write nothing where a link could lead them, so they read the
+    wiki a clone's committed link leads to, exit 0 and leave the tree as
+    it was.
+    """
+    _git_repo(tmp_path)
+    _linked_wiki(tmp_path, 'wiki', made=True)
+    assert _git(tmp_path, 'add', '--', 'wiki').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, *args, '--path', 'wiki')
+    assert result.returncode == 0, result.stdout + result.stderr
     assert _kinds(tmp_path) == before
 
 
@@ -6252,6 +7952,63 @@ def test_merge_driver_keeps_the_later_updated_stamp(
     assert re.findall(r'^updated:.*$', merged, re.M) == [f'updated: {kept}']
     assert 'desc: Edited by theirs.' in merged
     assert ('<<<<<<< ours' in merged) == conflict
+
+
+@_needs_git
+@pytest.mark.parametrize('name', ['a.md', '_index.md'], ids=['page', 'index'])
+def test_merge_driver_reads_a_wiki_in_a_folder_named_tilde(
+    tmp_path: pathlib.Path,
+    name: str,
+) -> None:
+    """A wiki in a folder named ``~`` merges under its own settings, not the home's.
+
+    git hands the driver a pathname relative to the repository's top, so
+    a wiki in a folder named ``~`` is named ``~/...``, which is never the
+    home folder. Its zoned stamps settle under its own timezone, so two
+    sides that differ in the stamp and in lines apart merge clean.
+    """
+    root = tmp_path / '~'
+    settings = json.dumps({'timestamp': {'timezone': 'Asia/Tokyo'}})
+    _git_repo(tmp_path)
+    init = _wiki(tmp_path, 'init', '--path', str(root), '--settings', settings)
+    assert init.returncode == 0, init.stdout + init.stderr
+    path = root / name
+    base = (
+        '---\n'
+        'name: a\n'
+        'updated: 2026-01-01T09:00:00+0900\n'
+        '---\n'
+        '\n'
+        '# a\n'
+        '\n'
+        '***\n'
+        '\n'
+        'x1\nx2\nx3\nx4\nx5\n'
+    )
+    _write(path, base)
+    _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'commit', '-q', '-m', 'base')
+    # each side edits a line apart from the other's under a later stamp
+    _git(tmp_path, 'checkout', '-q', '-b', 'theirs')
+    theirs = base.replace('x5', 'X5').replace('2026-01-01T09', '2026-03-01T09')
+    _write(path, theirs)
+    _git(tmp_path, 'commit', '-q', '-am', 'theirs')
+    _git(tmp_path, 'checkout', '-q', 'main')
+    ours = base.replace('x1', 'X1').replace('2026-01-01T09', '2026-02-01T09')
+    _write(path, ours)
+    _git(tmp_path, 'commit', '-q', '-am', 'ours')
+
+    # the home holds no wiki, so its defaults would read no zoned stamp
+    home = tmp_path / 'home'
+    home.mkdir()
+    merge = _git(tmp_path, 'merge', 'theirs', env={'HOME': str(home)})
+    assert merge.returncode == 0, merge.stdout + merge.stderr
+    merged = path.read_text(encoding='utf-8')
+    assert re.findall(r'^updated:.*$', merged, re.M) == [
+        'updated: 2026-03-01T09:00:00+0900'
+    ]
+    assert 'X1' in merged
+    assert 'X5' in merged
 
 
 @_needs_git
@@ -7485,6 +9242,70 @@ def test_merge_settles_the_stamps_of_a_managed_page(
 
 
 @_needs_git
+@pytest.mark.parametrize(
+    argnames=('pathname', 'binary'),
+    argvalues=[
+        ('wiki/notes.md', 'base'),
+        ('wiki/notes.md', 'ours'),
+        ('notes.md', 'theirs'),
+        ('wiki/_index.md', 'base'),
+        ('wiki/_index.md', 'ours'),
+        ('wiki/_index.md', 'theirs'),
+    ],
+    ids=[
+        'page-base',
+        'page-ours',
+        'outside-every-wiki-theirs',
+        'index-base',
+        'index-ours',
+        'index-theirs',
+    ],
+)
+def test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict(
+    tmp_path: pathlib.Path,
+    pathname: str,
+    binary: str,
+) -> None:
+    """A side that holds a NUL byte is a conflict that keeps ours as it is.
+
+    git's own merge takes such a file as binary: it exits 1, keeps the
+    current branch's copy and names the file in its error line. The
+    driver does the same: git's text merge refuses a page or another
+    file with a code above 128, which git would read as a failed driver,
+    and the index merge's line tools cannot read such a side. The merge
+    runs the system's ``/bin/bash``, which on macOS is bash 3.2, where a
+    failed expansion exits 0.
+    """
+    _git_repo(tmp_path)
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    base_text = (
+        '---\nname: wiki\nupdated: 2026-01-01T00:00:00Z\n---\n'
+        '\n# wiki\n\n***\n\nFirst line.\n\nMiddle line.\n\nLast line.\n'
+    )
+    texts = {
+        'base': base_text,
+        'ours': base_text.replace('First line.', 'Our first line.'),
+        'theirs': base_text.replace('Last line.', 'Their last line.'),
+    }
+    texts[binary] += '\0\n'
+    sides = {name: tmp_path / name for name in texts}
+    for name, text in texts.items():
+        _write(sides[name], text)
+    # put the system's bash ahead of any other on the PATH
+    shim = tmp_path.parent / f'{tmp_path.name}_bin'
+    shim.mkdir()
+    (shim / 'bash').symlink_to('/bin/bash')
+    path = os.pathsep.join([str(shim), str(VENV_BIN), os.environ['PATH']])
+
+    args = [str(sides[name]) for name in ('base', 'ours', 'theirs')]
+    result = _wiki(tmp_path, '_merge', *args, '7', pathname, env={'PATH': path})
+    assert result.returncode == 1, result.stdout + result.stderr
+    error = f'error: Cannot merge binary files: {sides[binary]}'
+    assert error in result.stderr.splitlines()
+    assert sides['ours'].read_text(encoding='utf-8') == texts['ours']
+
+
+@_needs_git
 def test_merge_of_a_restamped_page_is_clean(tmp_path: pathlib.Path) -> None:
     """Two branches that each edit and restamp a page merge without a conflict.
 
@@ -8350,6 +10171,107 @@ def _kinds(base: pathlib.Path) -> dict[str, tuple[str, int, bytes]]:
         else:
             entry = ('other', mode, b'')
         result[relative] = entry
+    return result
+
+
+def _plant_bare_repository(base: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:
+    """Write the files git reads as a bare repository into ``folder``, and return its marker.
+
+    The planted config names, as ``core.fsmonitor``, a command that
+    appends to the marker below ``base``, which exists once git runs it.
+    """
+    marker = base / 'marker'
+    command = base / 'command'
+    command.write_text(f'#!/bin/sh\necho ran >> {marker}\n', encoding='utf-8')
+    command.chmod(0o755)
+    _write(folder / 'HEAD', 'ref: refs/heads/main\n')
+    _write(
+        folder / 'config',
+        '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n'
+        f'\tfsmonitor = {command}\n',
+    )
+    _write(folder / 'objects' / 'keep', '')
+    _write(folder / 'refs' / 'keep', '')
+    return marker
+
+
+def _old_git(base: pathlib.Path) -> str:
+    """Return a ``PATH`` whose git drops ``safe.bareRepository``, as git before 2.38 ignores it."""
+    bin_dir = base / 'old-git'
+    bin_dir.mkdir()
+    stand_in = bin_dir / 'git'
+    stand_in.write_text(
+        '#!/bin/sh\n'
+        'option=\n'
+        'for arg; do\n'
+        '  shift\n'
+        '  if [ "$arg" = -c ]; then option=-c; continue; fi\n'
+        '  if [ -n "$option" ]; then\n'
+        '    option=\n'
+        '    [ "$arg" = safe.bareRepository=explicit ] && continue\n'
+        '    set -- "$@" -c\n'
+        '  fi\n'
+        '  set -- "$@" "$arg"\n'
+        'done\n'
+        f'exec {GIT} "$@"\n',
+        encoding='utf-8',
+    )
+    stand_in.chmod(0o755)
+    return str(bin_dir)
+
+
+def _linked_wiki(
+    base: pathlib.Path,
+    planted: str,
+    *,
+    made: bool,
+    linked: bool = True,
+) -> pathlib.Path:
+    """Make a wiki at ``base/wiki`` whose ``planted`` is a symlink to a victim, and return the victim.
+
+    The wiki holds one page; where ``made``, ``init`` has made it and a
+    search has built its index, and otherwise it has no index yet. The
+    victim, of the planted path's name in ``base/victim``, takes the
+    planted path's own content, moved out of the wiki, and is an empty
+    folder where nothing stood there. Unless ``linked``, an empty folder
+    stands at the planted path where nothing did, and the planted path is
+    returned.
+    """
+    root = base / 'wiki'
+    _write(root / 'core' / 'design.md', _page('Design', 'A design.', 'Widgets matter.'))
+    if made:
+        assert _wiki(base, 'init', '--path', str(root)).returncode == 0
+        assert _wiki(base, 'search', 'widgets', '--path', str(root)).returncode == 0
+    link = base / planted
+    if not linked:
+        link.mkdir(parents=True, exist_ok=True)
+        return link
+    victim = base / 'victim' / link.name
+    victim.parent.mkdir()
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(link):
+        link.rename(victim)
+    else:
+        victim.mkdir()
+    link.symlink_to(os.path.relpath(victim, link.parent))
+    return victim
+
+
+def _resolved(base: pathlib.Path) -> dict[str, Optional[bytes]]:
+    """Return the bytes of every file under ``base``, read through its links.
+
+    A folder maps to ``None``. A linked folder is walked and a linked file
+    read, so a tree reads as it would with each link's target in its
+    place.
+    """
+    result: dict[str, Optional[bytes]] = {}
+    for folder, names, files in os.walk(base, followlinks=True):
+        relative = pathlib.Path(folder).relative_to(base)
+        for name in names:
+            result[(relative / name).as_posix()] = None
+        for name in files:
+            data = (pathlib.Path(folder) / name).read_bytes()
+            result[(relative / name).as_posix()] = data
     return result
 
 

@@ -26,7 +26,7 @@ import pytest
 from tests._helpers import _needs_git
 from wiki.core.wiki import Wiki
 from wiki.util import git
-from wiki.util.glob import translate
+from wiki.util.glob import Glob, translate
 
 from ._helpers import (
     _capture_notices,
@@ -673,7 +673,7 @@ def test_exclusion_names_the_pattern_a_full_scan_names(
     for patterns, paths in cases:
         _set_exclude_patterns(root, patterns)
         wiki = Wiki(root)
-        policy = [(pattern, re.compile(translate(pattern))) for pattern in patterns]
+        policy = [(pattern, translate(pattern)) for pattern in patterns]
         for relative in paths:
             named = wiki._excluded_by(root / relative)
             assert named == _scan(policy, relative), (patterns, relative)
@@ -1699,7 +1699,7 @@ def test_gitignored_link_target_names_the_cause(tmp_path: pathlib.Path) -> None:
 # ------ helpers
 
 
-def _scan(policy: list[tuple[str, re.Pattern[str]]], relative: str) -> Optional[str]:
+def _scan(policy: list[tuple[str, Glob]], relative: str) -> Optional[str]:
     """Return the first pattern, in list order, matching a path or an ancestor."""
     candidates = [relative]
     while '/' in candidates[-1]:
