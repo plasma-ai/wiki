@@ -175,6 +175,63 @@ fn link_takes_the_skills_of_a_checkout_alone(skills: bool, git: bool) -> TestRes
     Ok(())
 }
 
+/// Checks that every agent's skills directory is resolved before anything is
+/// written: `.agents/skills -> ../.claude/skills/wiki/..`, with nothing at
+/// `.claude/skills` or with `.claude/skills/wiki` a folder, leads to
+/// `.claude/skills`, so the skill is placed there once, copied or linked,
+/// and the link placed there never turns the other agent's directory into
+/// the checkout's own skills folder, whose skill is left as it was.
+#[test_case(false, false ; "copied with nothing at the first folder")]
+#[test_case(true, false ; "copied with the skill's folder standing")]
+#[test_case(false, true ; "linked with nothing at the first folder")]
+#[test_case(true, true ; "linked with the skill's folder standing")]
+fn every_agent_directory_is_resolved_before_the_first_write(
+    standing: bool,
+    linked: bool,
+) -> TestResult {
+    let (_guard, top) = temp_root()?;
+    let root = top.join("project");
+    fs::create_dir_all(root.join(".agents"))?;
+    unix::fs::symlink("../.claude/skills/wiki/..", root.join(".agents/skills"))?;
+    let tree = top.join("tree");
+    let source = tree.join("wiki/skills/wiki");
+    fs::create_dir_all(&source)?;
+    fs::create_dir(tree.join(".git"))?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the files of the tree it builds"
+    )]
+    {
+        if standing {
+            fs::create_dir_all(root.join(".claude/skills/wiki"))?;
+            fs::write(root.join(".claude/skills/wiki/SKILL.md"), "committed\n")?;
+        }
+        fs::write(source.join("SKILL.md"), "the checkout's skill\n")?;
+    }
+
+    let placed: Vec<PathBuf> = if linked {
+        link(&tree, &root)?
+    } else {
+        install(&root)?
+    }
+    .into_iter()
+    .filter(|skill| skill.name == "wiki")
+    .map(|skill| skill.path)
+    .collect();
+    assert_eq!(placed, [root.join(".claude/skills/wiki")]);
+    let skill = root.join(".claude/skills/wiki");
+    assert_eq!(fs::symlink_metadata(&skill)?.is_symlink(), linked);
+    if linked {
+        assert_eq!(fs::read_link(&skill)?, source);
+    }
+    assert!(!fs::symlink_metadata(&source)?.is_symlink());
+    assert_eq!(
+        fs::read(source.join("SKILL.md"))?,
+        b"the checkout's skill\n"
+    );
+    Ok(())
+}
+
 /// Checks that each skill is handed over as it is placed, before the next
 /// agent's directory is made, so a failure there leaves the next one as it
 /// was.

@@ -446,6 +446,50 @@ fn install_into_a_project_follows_a_skills_folder_shared_between_the_agents() ->
     Ok(())
 }
 
+/// Checks that a committed skills folder that leads to the other agent's is
+/// followed where that folder is the user's own link, one git does not
+/// track: its own check follows it, so the skill lands once where the user's
+/// link leads. Where git cannot tell of the counterpart link, it is no
+/// folder of the project's own, and the committed link is refused as git
+/// cannot tell of it either.
+#[test]
+fn install_into_a_project_follows_a_shared_folder_the_user_linked() -> TestResult {
+    for git_missing in [false, true] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        let project = work.join("project");
+        let mine = work.join("mine");
+        fs::create_dir_all(project.join(".claude"))?;
+        fs::create_dir_all(project.join(".agents"))?;
+        fs::create_dir(&mine)?;
+        sandbox.git(&project, &["init", "-q"])?;
+        unix::fs::symlink("../.agents/skills", project.join(".claude/skills"))?;
+        sandbox.git(&project, &["add", "--", ".claude/skills"])?;
+        unix::fs::symlink("../../mine", project.join(".agents/skills"))?;
+        let before = tree(&work)?;
+        let mut run = sandbox.command(&["install", "--project"]);
+        run.current_dir(&project);
+        if git_missing {
+            run.env("PATH", sandbox.home());
+        }
+        let output = sandbox.observe(run)?;
+        if git_missing {
+            assert_eq!(output.status.code(), Some(2), "{output}");
+            assert_eq!(
+                output.stderr,
+                "error: Cannot install the skill: .claude/skills is a symlink, and git could not \
+                tell whether it is tracked (git was not found).\n"
+            );
+            assert_eq!(tree(&work)?, before);
+        } else {
+            assert!(output.status.success(), "{output}");
+            assert!(mine.join("wiki/SKILL.md").is_file());
+            assert_eq!(output.stderr.matches('\n').count(), 1, "{output}");
+        }
+    }
+    Ok(())
+}
+
 /// The links a case commits in its project, each a path and its target.
 type Links = &'static [(&'static str, &'static str)];
 

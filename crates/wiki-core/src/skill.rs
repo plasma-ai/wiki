@@ -234,7 +234,9 @@ pub fn refuse_project_links(
         if !metadata.is_symlink() {
             continue;
         }
-        if counterpart.is_some_and(|counterpart| shares_skills(&path, &counterpart)) {
+        if let Some(counterpart) = counterpart
+            && shares_skills(links, &path, &counterpart)?
+        {
             continue;
         }
         match (links.tracking(&path, &metadata)?, below) {
@@ -267,24 +269,44 @@ pub fn refuse_project_links(
 /// Returns whether the skills folder `link` leads to `counterpart`, the other
 /// agent's, as v1's `_shares_skills` judges it.
 ///
-/// Where the counterpart stands as a folder of its own, the two are
-/// compared by device and inode, so a link that leads there by any route
-/// counts, and one that leads to another folder, such as the other agent's
-/// own folder or a look-alike in another project, does not. A counterpart
-/// that is itself a link is no folder of the project's own, as two skills
-/// folders linked to one folder outside it show, so the pair is judged as
-/// any links are. Where nothing stands there yet, as the install makes it,
-/// the link's resolved path must be the counterpart's, whose parent is then
-/// the project's real folder of the other agent.
-fn shares_skills(link: &Path, counterpart: &Path) -> bool {
-    let Ok(there) = fs::symlink_metadata(counterpart) else {
-        return path::realpath(link, Path::new("/")).ok()
-            == path::realpath(counterpart, Path::new("/")).ok();
+/// Where the counterpart stands, the two are compared by device and inode,
+/// so a link that leads there by any route counts, and one that leads to
+/// another folder, such as the other agent's own folder or a look-alike in
+/// another project, does not. A counterpart that is itself a link counts as
+/// the project's own only where git does not track it, as its own check
+/// then follows it as the user's; one git tracks, or cannot tell of, is no
+/// folder of the project's own, as two skills folders committed as links to
+/// one folder outside it show, so the pair is judged as any links are.
+/// Where nothing stands there yet, as the install makes it, the link's
+/// resolved path must be the counterpart's, whose parent is then the
+/// project's real folder of the other agent.
+///
+/// # Errors
+///
+/// Returns [`ProjectLinkError::Git`] where git cannot be run, and
+/// [`ProjectLinkError::Interrupted`] where the run is asked to stop.
+fn shares_skills(
+    links: &TrackedLinks<'_>,
+    link: &Path,
+    counterpart: &Path,
+) -> Result<bool, ProjectLinkError> {
+    let same_path = || {
+        path::realpath(link, Path::new("/")).ok()
+            == path::realpath(counterpart, Path::new("/")).ok()
+    };
+    let Ok(mut there) = fs::symlink_metadata(counterpart) else {
+        return Ok(same_path());
     };
     if there.is_symlink() {
-        return false;
+        if !matches!(links.tracking(counterpart, &there)?, Tracking::Untracked) {
+            return Ok(false);
+        }
+        let Ok(followed) = fs::metadata(counterpart) else {
+            return Ok(same_path());
+        };
+        there = followed;
     }
-    fs::metadata(link).is_ok_and(|here| (here.dev(), here.ino()) == (there.dev(), there.ino()))
+    Ok(fs::metadata(link).is_ok_and(|here| (here.dev(), here.ino()) == (there.dev(), there.ino())))
 }
 
 /// Installs every bundled skill for Claude Code and Codex under `root`, an
@@ -292,11 +314,12 @@ fn shares_skills(link: &Path, counterpart: &Path) -> bool {
 /// as v1 reports each: one skill after another, into each agent's directory
 /// in turn.
 ///
-/// Each skill replaces whatever its directory held before. An agent's skills
-/// directory is resolved through its links and then created, as the first
-/// skill is written into it, so a link to a folder not made yet makes that
-/// folder; agent directories that resolve to one place are written once. A
-/// failure of `placed` stops the install there.
+/// Each skill replaces whatever its directory held before. Every agent's
+/// skills directory is resolved through its links before anything is
+/// written, and then created, as the first skill is written into it, so a
+/// link to a folder not made yet makes that folder; agent directories that
+/// resolve to one place are written once. A failure of `placed` stops the
+/// install there.
 ///
 /// # Errors
 ///
@@ -310,13 +333,14 @@ pub fn install<E>(
 where
     E: From<InstallSkillsError>,
 {
+    let resolved = resolve_targets(root).map_err(InstallSkillsError::PrepareDirectory)?;
     let mut skills: Vec<&Dir<'_>> = SKILLS.dirs().collect();
     skills.sort_by_key(|skill| skill.path());
     for skill in &skills {
         let name = skill.path().display().to_string();
         let mut targets = Vec::new();
-        for dir in AGENT_DIRS {
-            let target = prepare_target(root, dir).map_err(InstallSkillsError::PrepareDirectory)?;
+        for resolved in &resolved {
+            let target = prepare_target(resolved).map_err(InstallSkillsError::PrepareDirectory)?;
             if targets.contains(&target) {
                 continue;
             }
@@ -339,7 +363,9 @@ where
 /// as soon as it is made, as [`install`] hands each skill.
 ///
 /// Each link replaces whatever its place held before, so an edit to a skill
-/// in the checkout applies with no further install. Agent directories that
+/// in the checkout applies with no further install. Every agent's skills
+/// directory is resolved before the first link is made, so a link made into
+/// one never changes where the other leads, and agent directories that
 /// resolve to one place are linked once.
 ///
 /// # Errors
@@ -358,10 +384,11 @@ where
     E: From<LinkSkillsError>,
 {
     let skills = checkout_skills(checkout).map_err(LinkSkillsError::ReadSource)?;
+    let resolved = resolve_targets(root).map_err(LinkSkillsError::PrepareDirectory)?;
     for (name, skill) in &skills {
         let mut targets = Vec::new();
-        for dir in AGENT_DIRS {
-            let target = prepare_target(root, dir).map_err(LinkSkillsError::PrepareDirectory)?;
+        for resolved in &resolved {
+            let target = prepare_target(resolved).map_err(LinkSkillsError::PrepareDirectory)?;
             if targets.contains(&target) {
                 continue;
             }
@@ -407,22 +434,36 @@ fn checkout_skills(checkout: &Path) -> Result<Vec<(String, PathBuf)>, PathError>
     Ok(skills)
 }
 
-/// Creates the skills directory `dir` of an agent under the absolute path
-/// `root`, and returns its canonical path.
+/// Returns the skills directory of each agent under the absolute path
+/// `root`, resolved through its links, as v1's `Path.resolve` resolves it,
+/// each once.
 ///
-/// The path is resolved through its links before anything is made, as v1's
-/// `Path.resolve` does, so a link to a folder that does not exist yet makes
+/// Every directory is resolved before the install writes anything, as v1
+/// resolves both, so what the install places in one agent's directory, such
+/// as `--link`'s link, never changes where the other's leads.
+fn resolve_targets(root: &Path) -> Result<Vec<PathBuf>, PathError> {
+    let mut targets = Vec::new();
+    for dir in AGENT_DIRS {
+        let path = root.join(dir);
+        let resolved = path::realpath(&path, Path::new("/"));
+        let resolved = resolved.map_err(io::Error::other).with_path(&path)?;
+        if !targets.contains(&resolved) {
+            targets.push(resolved);
+        }
+    }
+    Ok(targets)
+}
+
+/// Creates the resolved skills directory `resolved` of an agent, and returns
+/// its canonical path, so a link to a folder that does not exist yet makes
 /// that folder.
 #[expect(
     clippy::disallowed_methods,
     reason = "the installer resolves a folder of its own, which is no wiki path"
 )]
-fn prepare_target(root: &Path, dir: &str) -> Result<PathBuf, PathError> {
-    let path = root.join(dir);
-    let resolved = path::realpath(&path, Path::new("/"));
-    let resolved = resolved.map_err(io::Error::other).with_path(&path)?;
-    fs::create_dir_all(&resolved).with_path(&resolved)?;
-    fs::canonicalize(&resolved).with_path(&resolved)
+fn prepare_target(resolved: &Path) -> Result<PathBuf, PathError> {
+    fs::create_dir_all(resolved).with_path(resolved)?;
+    fs::canonicalize(resolved).with_path(resolved)
 }
 
 /// Removes what `path` holds: a directory tree, a file or a link.
