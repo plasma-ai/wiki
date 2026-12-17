@@ -20,6 +20,7 @@ use wiki_core::root::ResolveWikiError;
 use wiki_core::search::SearchError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
+use wiki_core::skill::ProjectLinkError;
 use wiki_core::tracked::LinkedWikiError;
 use wiki_core::update::UpdateError;
 use wiki_pytext::codec;
@@ -62,6 +63,10 @@ pub(crate) enum CommandError {
     /// The skills of the development clone could not be linked.
     #[error(transparent)]
     LinkSkills(#[from] LinkSkillsError),
+    /// A project install would write the skill through a symlink git tracks,
+    /// or one git cannot tell of.
+    #[error(transparent)]
+    ProjectLink(ProjectLinkError),
     /// `--path` is given an empty value, which v1 refuses as a value its
     /// parser takes and its command does not, in its parser's words.
     #[error("Invalid value: --path must not be empty.")]
@@ -192,6 +197,7 @@ impl CommandError {
             | Self::Write(_)
             | Self::InstallSkills(_)
             | Self::LinkSkills(_)
+            | Self::ProjectLink(_)
             | Self::EmptyPath
             | Self::ExclusiveOptions { .. }
             | Self::JsonWithOutputMode
@@ -235,6 +241,19 @@ impl CommandError {
             Self::Config(ConfigError::TrackedLink { .. }) => {
                 &["share a folder or file through a symlink git does not track"]
             }
+            Self::ProjectLink(ProjectLinkError::TrackedPathLink { target, .. }) => {
+                return vec![format!(
+                    "this link leads to {}; if you made it, enter its folder with `cd -P`",
+                    path::py_repr(target)
+                )];
+            }
+            Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => {
+                return vec![format!(
+                    "this link leads to {}; if you made it, share the folder through a symlink \
+                    git does not track",
+                    path::py_repr(target)
+                )];
+            }
             Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => {
                 return vec![format!(
                     "this link leads to {}; if you made it, name the wiki by its real path, or \
@@ -250,6 +269,7 @@ impl CommandError {
             | Self::Stdin(_)
             | Self::InstallSkills(_)
             | Self::LinkSkills(_)
+            | Self::ProjectLink(_)
             | Self::EmptyPath
             | Self::ExclusiveOptions { .. }
             | Self::JsonWithOutputMode
@@ -314,6 +334,16 @@ impl From<ConfigError> for CommandError {
         match error {
             ConfigError::Interrupted(_) => Self::Interrupted,
             error => Self::Config(error),
+        }
+    }
+}
+
+/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
+impl From<ProjectLinkError> for CommandError {
+    fn from(error: ProjectLinkError) -> Self {
+        match error {
+            ProjectLinkError::Interrupted(_) => Self::Interrupted,
+            error => Self::ProjectLink(error),
         }
     }
 }
@@ -452,6 +482,20 @@ mod tests {
                 "without it",
             ),
             (
+                CommandError::ProjectLink(ProjectLinkError::TrackedPathLink {
+                    path: PathBuf::from("/clone/proj"),
+                    target: PathBuf::from("/decoy"),
+                }),
+                "leads to '/decoy'; if you made it, enter its folder with `cd -P`",
+            ),
+            (
+                CommandError::ProjectLink(ProjectLinkError::TrackedLink {
+                    path: PathBuf::from(".claude"),
+                    target: PathBuf::from("/shared"),
+                }),
+                "leads to '/shared'; if you made it, share the folder",
+            ),
+            (
                 CommandError::LinkedWiki(LinkedWikiError::TrackedPathLink {
                     path: PathBuf::from("/home/work"),
                     target: PathBuf::from("/ext/work"),
@@ -487,6 +531,7 @@ mod tests {
             CommandError::from(InitError::Interrupted(Interrupted)),
             CommandError::from(ConfigError::Interrupted(Interrupted)),
             CommandError::from(LinkedWikiError::Interrupted(Interrupted)),
+            CommandError::from(ProjectLinkError::Interrupted(Interrupted)),
             CommandError::from(MergeDriverError::Interrupted(Interrupted)),
         ];
         for error in stopped {
@@ -511,6 +556,14 @@ mod tests {
         assert!(matches!(
             CommandError::from(unchecked),
             CommandError::LinkedWiki(_)
+        ));
+        let unchecked = ProjectLinkError::UncheckedLink {
+            path: PathBuf::from(".claude"),
+            failure: "git was not found".to_owned(),
+        };
+        assert!(matches!(
+            CommandError::from(unchecked),
+            CommandError::ProjectLink(_)
         ));
         let failed = RunChildError::Io(io::Error::other("no git"));
         assert!(matches!(

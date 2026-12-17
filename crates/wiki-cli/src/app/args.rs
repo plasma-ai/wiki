@@ -185,7 +185,7 @@ impl Command {
         context: Context<'_>,
     ) -> Result<CommandOutcome, CommandError> {
         match self {
-            Self::Install(args) => install::run(output, args, config),
+            Self::Install(args) => install::run(output, args, config, context),
             Self::Init(args) => init::run(output, args, config, context),
             Self::Config(args) => config::run(output, args, config, context),
             Self::Read(args) => read::run(output, args, config, context),

@@ -6,9 +6,11 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use clap::Args;
+use wiki_core::Context;
 use wiki_core::root::ResolveRootError;
 use wiki_core::skill;
 use wiki_core::skill::InstalledSkill;
+use wiki_core::tracked::TrackedLinks;
 use wiki_pytext::codec;
 
 use crate::app::outcome::CommandError;
@@ -43,10 +45,17 @@ pub(crate) struct InstallArgs {
 /// skills directory of each agent, and names each one on stderr as it is
 /// placed, as v1 does, so a failed line stops the command before the next
 /// one.
+///
+/// A project's agent folders came with its repository, so with `--project`
+/// a symlink git tracks there, or on the working folder as the shell reached
+/// it, is refused before any write ([`skill::refuse_project_links`]); a
+/// home's, which a dotfiles repository may track, are the user's own, and no
+/// link there is checked.
 pub(crate) fn run(
     output: &mut Output,
     args: &InstallArgs,
     config: &Config,
+    context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
     // The root is absolute, as v1's `Path.cwd()` gives it and its
     // `Path.resolve` reads a relative home from the working folder.
@@ -58,7 +67,10 @@ pub(crate) fn run(
         })
     };
     let root: PathBuf = if args.project {
-        cwd()?.to_path_buf()
+        let root = cwd()?.to_path_buf();
+        let links = TrackedLinks::new(&config.git, context);
+        skill::refuse_project_links(&links, &root, config.pwd.as_deref())?;
+        root
     } else {
         let home = home(config.user_home.as_deref())?;
         if home.is_absolute() {
