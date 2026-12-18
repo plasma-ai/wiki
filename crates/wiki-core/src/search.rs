@@ -1418,6 +1418,8 @@ fn build_metadata_passage(
                 event_at: page_dates.event_at,
                 text: plain,
                 match_field: Some(field_name.to_owned()),
+                role: None,
+                resolved_dates: Vec::new(),
             });
         }
     }

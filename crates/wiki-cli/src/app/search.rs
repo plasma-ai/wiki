@@ -18,6 +18,7 @@ use wiki_core::notice::Level;
 use wiki_core::retrieval;
 use wiki_core::retrieval::ExpansionOptions;
 use wiki_core::retrieval::PassageSearchOptions;
+use wiki_core::retrieval::ResultOrder;
 use wiki_core::retrieval::RetrievalUnit;
 use wiki_core::retrieval::VersionFilter;
 use wiki_core::root::Inside;
@@ -55,6 +56,15 @@ enum UnitArg {
     Page,
     /// Sub-document passage retrieval against `.wiki/cache/retrieval.v5.db`.
     Passage,
+}
+
+/// Output ordering flag values for `wiki search --order`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OrderArg {
+    /// Highest fused relevance score first (default).
+    Relevance,
+    /// Select top-K by relevance, then sort chronologically (`earliest -> latest`).
+    Chronological,
 }
 
 /// The arguments of `search`.
@@ -214,6 +224,44 @@ pub(crate) struct SearchArgs {
     snapshot: Option<String>,
     #[arg(
         long,
+        help = "Run single-process strict AND + disjunctive OR passage union (uses retrieval v5)"
+    )]
+    blend: bool,
+    #[arg(
+        long,
+        help = "Decompose compound queries into lexical facets with submodular coverage (uses retrieval v5)"
+    )]
+    facets: bool,
+    #[arg(
+        long,
+        help = "Reconstruct complete, speaker-balanced conversational turns around matched spans (uses retrieval v5)"
+    )]
+    conversation: bool,
+    #[arg(
+        long,
+        allow_negative_numbers = true,
+        value_name = "INTEGER",
+        help = "Maximum character budget per page in --conversation mode (default 4000)"
+    )]
+    turn_budget: Option<i64>,
+    #[arg(
+        long,
+        value_enum,
+        help = "Presentation ordering of selected top-K hits: relevance (default) or chronological (uses retrieval v5)"
+    )]
+    order: Option<OrderArg>,
+    #[arg(
+        long,
+        help = "Attach deterministic relative-date anchors resolved against passage timestamps (uses retrieval v5)"
+    )]
+    resolve_dates: bool,
+    #[arg(
+        long,
+        help = "Automatically apply explicit historical cutoffs (as of / by / until <date>) from the query (uses retrieval v5)"
+    )]
+    auto_as_of: bool,
+    #[arg(
+        long,
         allow_negative_numbers = true,
         value_name = "INTEGER",
         help = "Maximum serialized output size in bytes (at least 1)"
@@ -265,6 +313,7 @@ pub(crate) fn run(
     let limit = parse_positive_u64(args.limit, "--limit")?;
     let candidates = parse_positive_u64(args.candidates, "--candidates")?;
     let passages = parse_positive_usize(args.passages, "--passages")?;
+    let turn_budget = parse_positive_usize(args.turn_budget, "--turn-budget")?;
     let max_bytes = parse_positive_usize(args.max_bytes, "--max-bytes")?;
     let snippet_tokens = match args.snippet_tokens {
         None => DEFAULT_SNIPPET_TOKENS,
@@ -371,6 +420,10 @@ pub(crate) fn run(
     };
     let name = args.name.as_deref().unwrap_or_default();
 
+    let order = match args.order.unwrap_or(OrderArg::Relevance) {
+        OrderArg::Relevance => ResultOrder::Relevance,
+        OrderArg::Chronological => ResultOrder::Chronological,
+    };
     let use_retrieval_v5 = unit == RetrievalUnit::Passage
         || args.stem
         || args.neighbors.is_some()
@@ -379,7 +432,14 @@ pub(crate) fn run(
         || as_of.is_some()
         || changed_since.is_some()
         || args.current_only
-        || args.snapshot.is_some();
+        || args.snapshot.is_some()
+        || args.blend
+        || args.facets
+        || args.conversation
+        || turn_budget.is_some()
+        || order == ResultOrder::Chronological
+        || args.resolve_dates
+        || args.auto_as_of;
 
     let evidence_mode = use_retrieval_v5
         || args.passages.is_some()
@@ -409,6 +469,20 @@ pub(crate) fn run(
                     ..ExpansionOptions::default()
                 },
                 snapshot: args.snapshot.clone(),
+                blend: args.blend,
+                facets: args.facets,
+                conversation: args.conversation,
+                turn_budget,
+                // When `--max-bytes` is also active, defer chronological sorting
+                // until after relevance-ordered byte budgeting so budget cuts
+                // drop lowest-relevance hits rather than the newest dates.
+                order: if max_bytes.is_some() {
+                    ResultOrder::Relevance
+                } else {
+                    order
+                },
+                resolve_dates: args.resolve_dates,
+                auto_as_of: args.auto_as_of,
             };
             retrieval::search_passages(
                 &mut listing,
@@ -441,7 +515,7 @@ pub(crate) fn run(
             ensure_ascii: false,
             ..DumpOptions::default()
         };
-        let (hits, truncated) = match max_bytes {
+        let (mut hits, truncated) = match max_bytes {
             Some(budget) => enforce_byte_budget(report.hits, budget.get(), |slice, is_trunc| {
                 if args.json {
                     let payload = json::dumps(
@@ -462,6 +536,9 @@ pub(crate) fn run(
             }),
             None => (report.hits, false),
         };
+        if max_bytes.is_some() && order == ResultOrder::Chronological {
+            retrieval::sort_hits_chronologically(&mut hits);
+        }
         if args.json {
             let doc = evidence_document(
                 &hits,
@@ -657,6 +734,22 @@ fn evidence_document(
                     }
                     if let Some(field) = &passage.match_field {
                         p_fields.push(("match_field".to_owned(), Value::Str(field.clone())));
+                    }
+                    if let Some(role) = &passage.role {
+                        p_fields.push(("role".to_owned(), Value::Str(role.clone())));
+                    }
+                    if !passage.resolved_dates.is_empty() {
+                        let anchors = passage
+                            .resolved_dates
+                            .iter()
+                            .map(|anchor| {
+                                Value::Dict(vec![
+                                    ("phrase".to_owned(), Value::Str(anchor.phrase.clone())),
+                                    ("date".to_owned(), Value::Str(anchor.date.clone())),
+                                ])
+                            })
+                            .collect();
+                        p_fields.push(("resolved_dates".to_owned(), Value::List(anchors)));
                     }
                     p_fields.push(("text".to_owned(), Value::Str(passage.text.clone())));
                     Value::Dict(p_fields)

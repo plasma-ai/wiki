@@ -339,6 +339,31 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
           --snapshot <ID>
               Query an immutable retrieval v5 snapshot directly without walking disk
 
+          --blend
+              Run single-process strict AND + disjunctive OR passage union (uses retrieval v5)
+
+          --facets
+              Decompose compound queries into lexical facets with submodular coverage (uses retrieval v5)
+
+          --conversation
+              Reconstruct complete, speaker-balanced conversational turns around matched spans (uses retrieval v5)
+
+          --turn-budget <INTEGER>
+              Maximum character budget per page in --conversation mode (default 4000)
+
+          --order <ORDER>
+              Presentation ordering of selected top-K hits: relevance (default) or chronological (uses retrieval v5)
+
+              Possible values:
+              - relevance:     Highest fused relevance score first (default)
+              - chronological: Select top-K by relevance, then sort chronologically (`earliest -> latest`)
+
+          --resolve-dates
+              Attach deterministic relative-date anchors resolved against passage timestamps (uses retrieval v5)
+
+          --auto-as-of
+              Automatically apply explicit historical cutoffs (as of / by / until <date>) from the query (uses retrieval v5)
+
           --max-bytes <INTEGER>
               Maximum serialized output size in bytes (at least 1)
 

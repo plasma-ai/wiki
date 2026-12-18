@@ -1081,3 +1081,187 @@ fn text_modes_validation_bounds_and_incremental_v5_lifecycle_work() -> TestResul
     assert_eq!(read_bad.status.code(), Some(2), "{read_bad}");
     Ok(())
 }
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration test creates temporary fixture pages in sandbox"
+)]
+fn commit3_conversation_facets_blend_chronological_resolve_dates_and_auto_as_of() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = sandbox.work().join("wiki");
+    let path = root.display().to_string();
+
+    let init = sandbox.run(&["init", "--path", &path])?;
+    assert!(init.status.success(), "{init}");
+    fs::create_dir_all(root.join("sessions"))?;
+
+    let noisy_commute = "commute ".repeat(90);
+    fs::write(
+        root.join("sessions/s01.md"),
+        format!(
+            "---\nname: sessions/s01\ntitle: '2023-05-01 — Session 1'\nevent_date: '2023-05-01'\nevent_at: '2023-05-01T10:00:00Z'\n---\n\n\
+             # 2023-05-01 — Session 1\n\n\
+             Session timestamp: 2023-05-01T10:00:00Z\n\n\
+             user: My daily commute takes 45 minutes by train. I also bought a Breville coffee maker three weeks ago.\n\
+             assistant: Great! Here is a very long guide about {noisy_commute} routines.\n"
+        ),
+    )?;
+    fs::write(
+        root.join("sessions/s02.md"),
+        "---\nname: sessions/s02\ntitle: '2023-05-20 — Session 2'\nevent_date: '2023-05-20'\nevent_at: '2023-05-20T14:00:00Z'\n---\n\n\
+         # 2023-05-20 — Session 2\n\n\
+         Session timestamp: 2023-05-20T14:00:00Z\n\n\
+         user: Yesterday my KitchenAid stand mixer suffered a motor malfunction.\n\
+         assistant: Sorry to hear about the KitchenAid stand mixer.\n",
+    )?;
+    fs::write(
+        root.join("sessions/s03.md"),
+        "---\nname: sessions/s03\ntitle: '2024-03-10 — Job Early'\nevent_date: '2024-03-10'\nevent_at: '2024-03-10T09:00:00Z'\n---\n\n\
+         # 2024-03-10 — Job Early\n\n\
+         user: My employment status is Staff Engineer at Horizon Labs.\n\
+         assistant: Congrats on Horizon Labs!\n",
+    )?;
+    fs::write(
+        root.join("sessions/s04.md"),
+        "---\nname: sessions/s04\ntitle: '2025-11-01 — Job Later'\nevent_date: '2025-11-01'\nevent_at: '2025-11-01T09:00:00Z'\n---\n\n\
+         # 2025-11-01 — Job Later\n\n\
+         user: I updated my employment status to Principal Architect at Orion Systems.\n\
+         assistant: Exciting move to Orion Systems!\n",
+    )?;
+
+    let upd = sandbox.run(&["update", "--path", &path])?;
+    assert!(upd.status.success(), "{upd}");
+
+    // 1. --conversation + --turn-budget + --resolve-dates preserves concise user fact & date anchors.
+    let conv = sandbox.run(&[
+        "search",
+        "daily commute minutes",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--turn-budget",
+        "360",
+        "--resolve-dates",
+        "--show-meta",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(conv.status.success(), "{conv}");
+    let conv_json: Value = serde_json::from_str(&conv.stdout)?;
+    let results = conv_json["results"].as_array().expect("results array");
+    assert!(!results.is_empty());
+    let first_text = results[0]["passages"][0]["text"].as_str().expect("text");
+    assert!(
+        first_text.contains("45 minutes"),
+        "conversation mode must preserve concise user turn over verbose assistant reply: {first_text}"
+    );
+    assert_eq!(
+        results[0]["meta"]["event_date"].as_str(),
+        Some("2023-05-01")
+    );
+    let resolved = results[0]["passages"][0]["resolved_dates"]
+        .as_array()
+        .expect("resolved_dates array");
+    assert!(
+        resolved
+            .iter()
+            .any(|r| r["phrase"] == "three weeks ago" && r["date"] == "2023-04-10"),
+        "expected three weeks ago -> 2023-04-10 in {resolved:?}"
+    );
+
+    // 2. --facets + --order chronological pulls both sides of a comparison query in earliest->latest order.
+    let facets = sandbox.run(&[
+        "search",
+        "Which happened first, buying the coffee maker or the stand mixer malfunction?",
+        "--unit",
+        "passage",
+        "--blend",
+        "--facets",
+        "--conversation",
+        "--order",
+        "chronological",
+        "--resolve-dates",
+        "--show-meta",
+        "--limit",
+        "2",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(facets.status.success(), "{facets}");
+    let f_json: Value = serde_json::from_str(&facets.stdout)?;
+    let f_res = f_json["results"].as_array().expect("results array");
+    assert_eq!(
+        f_res.len(),
+        2,
+        "must retrieve both distinct event sessions: {f_json}"
+    );
+    assert_eq!(f_res[0]["path"].as_str(), Some("sessions/s01.md"));
+    assert_eq!(f_res[1]["path"].as_str(), Some("sessions/s02.md"));
+    let s2_resolved = f_res[1]["passages"][0]["resolved_dates"]
+        .as_array()
+        .expect("s02 resolved_dates");
+    assert!(
+        s2_resolved
+            .iter()
+            .any(|r| r["phrase"] == "yesterday" && r["date"] == "2023-05-19"),
+        "expected yesterday -> 2023-05-19 in {s2_resolved:?}"
+    );
+
+    // 3. --auto-as-of strictly filters out post-cutoff sessions (2025-11-01) for historical state query.
+    let hist = sandbox.run(&[
+        "search",
+        "What was my employment status as of June 1, 2024?",
+        "--unit",
+        "passage",
+        "--blend",
+        "--stem",
+        "--facets",
+        "--auto-as-of",
+        "--order",
+        "chronological",
+        "--show-meta",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(hist.status.success(), "{hist}");
+    let h_json: Value = serde_json::from_str(&hist.stdout)?;
+    let h_paths: Vec<&str> = h_json["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter_map(|r| r["path"].as_str())
+        .collect();
+    assert!(
+        h_paths.contains(&"sessions/s03.md"),
+        "must include pre-cutoff s03: {h_paths:?}"
+    );
+    assert!(
+        !h_paths.contains(&"sessions/s04.md"),
+        "must exclude post-cutoff s04: {h_paths:?}"
+    );
+
+    // 4. --turn-budget 0 rejected with exit code 2.
+    let bad_budget = sandbox.run(&[
+        "search",
+        "commute",
+        "--conversation",
+        "--turn-budget",
+        "0",
+        "--path",
+        &path,
+    ])?;
+    assert_eq!(bad_budget.status.code(), Some(2), "{bad_budget}");
+
+    // 5. Default plain search JSON omits all Commit 3 opt-in fields (100% parity).
+    let plain = sandbox.run(&["search", "Horizon", "--json", "--path", &path])?;
+    assert!(plain.status.success(), "{plain}");
+    assert!(!plain.stdout.contains("resolved_dates"));
+    assert!(!plain.stdout.contains("\"role\""));
+
+    Ok(())
+}

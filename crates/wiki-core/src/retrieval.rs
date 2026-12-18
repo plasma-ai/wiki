@@ -20,6 +20,7 @@ use crate::evidence::EvidenceHit;
 use crate::evidence::PageMeta;
 use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
+use crate::evidence::build_conversation_passages;
 use crate::name;
 use crate::notice::Notice;
 use crate::relative::RelativePath;
@@ -34,6 +35,8 @@ use crate::search::SearchError;
 use crate::search::build_match_expressions;
 use crate::settings::Settings;
 use crate::temporal::TimeFilter;
+use crate::temporal::extract_explicit_as_of;
+use crate::temporal::resolve_relative_dates;
 use crate::timing::Stage;
 use crate::walk::Listing;
 
@@ -109,8 +112,23 @@ pub struct VersionFilter {
     pub current_only: bool,
 }
 
+/// Output ordering of top-K hits selected by relevance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResultOrder {
+    /// Highest fused relevance score first (default).
+    #[default]
+    Relevance,
+    /// Select top-K by relevance, then sort delivered hits ascending by event
+    /// timestamp (`earliest -> latest`, undated hits last).
+    Chronological,
+}
+
 /// Options controlling Schema v5 passage retrieval in [`search_passages`].
 #[derive(Debug, Clone, Default, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "opt-in retrieval option flags mirror CLI search flags directly"
+)]
 pub struct PassageSearchOptions {
     /// Multi-term query combination mode (`All`, `Relaxed`, `Any`).
     pub mode: QueryMode,
@@ -130,6 +148,25 @@ pub struct PassageSearchOptions {
     pub expansion: ExpansionOptions,
     /// Optional immutable snapshot ID (`--snapshot <ID>`) bypassing filesystem walks.
     pub snapshot: Option<String>,
+    /// Single-process strict AND + disjunctive OR passage union (boosts strict
+    /// hits while filling remaining slots from disjunctive passage hits).
+    pub blend: bool,
+    /// Deterministic multi-facet query decomposition with submodular facet
+    /// coverage and pre-grouping per-page candidate diversity.
+    pub facets: bool,
+    /// Reconstruct complete, speaker-balanced conversational turns around
+    /// matched spans when pages contain speaker-labeled dialogue.
+    pub conversation: bool,
+    /// Maximum character budget per page in `--conversation` mode (default 4000).
+    pub turn_budget: Option<NonZeroUsize>,
+    /// Presentation ordering of top-K hits (`Relevance` or `Chronological`).
+    pub order: ResultOrder,
+    /// Attach deterministic relative-date anchors (`yesterday`, `3 weeks ago`,
+    /// `last Tuesday`, etc.) resolved against each passage's timestamp.
+    pub resolve_dates: bool,
+    /// Automatically extract unambiguous explicit historical state cutoffs
+    /// (`as of <date>`, `by <date>`, `until <date>`) from the query text.
+    pub auto_as_of: bool,
 }
 
 /// One evidence-backed mention of an entity in `wiki map --entities` / `--entity`.
@@ -349,7 +386,24 @@ fn search_passages_inner(
     notices: &mut Vec<Notice>,
 ) -> Result<EvidenceReport, SearchError> {
     settings.validate().map_err(SearchError::Settings)?;
-    let (primary_expr, primary_mode, fallback_expr) = build_match_expressions(query, options.mode)?;
+    let effective_mode = if options.blend && options.mode == QueryMode::All && !query.raw {
+        QueryMode::Relaxed
+    } else {
+        options.mode
+    };
+    let (primary_expr, primary_mode, fallback_expr) =
+        build_match_expressions(query, effective_mode)?;
+
+    let mut effective_version = options.version;
+    let inferred_as_of = if options.auto_as_of
+        && effective_version.as_of.is_none()
+        && let Some((_, cutoff_us)) = extract_explicit_as_of(query.text)
+    {
+        effective_version.as_of = Some(cutoff_us);
+        true
+    } else {
+        false
+    };
 
     let (connection, scope) = if let Some(snapshot_id) = options.snapshot.as_deref() {
         let scope = if name.is_empty() {
@@ -396,13 +450,29 @@ fn search_passages_inner(
     };
 
     let limit_u64 = limit.unwrap_or(DEFAULT_LIMIT);
+    let default_mult = if options.facets || options.blend {
+        10
+    } else {
+        6
+    };
+    let default_floor = if options.facets || options.blend {
+        200
+    } else {
+        50
+    };
     let candidate_limit = options.candidates.map_or_else(
-        || limit_u64.get().saturating_mul(6).max(50),
+        || {
+            limit_u64
+                .get()
+                .saturating_mul(default_mult)
+                .max(default_floor)
+        },
         NonZeroU64::get,
     );
     let candidate_cap = i64::try_from(candidate_limit).unwrap_or(i64::MAX);
 
-    // 1. Primary lexical channel (strict or disjunctive) with strict->OR fallback.
+    // 1. Primary lexical channel (strict or disjunctive) with strict->OR fallback
+    //    and optional single-process `--blend` strict+OR union.
     let mut mode_used = primary_mode;
     let mut active_expr = primary_expr.as_str();
     let mut lex_hits = query_fts_chunks(
@@ -410,9 +480,14 @@ fn search_passages_inner(
         "notes_chunks_fts",
         active_expr,
         &scope,
-        options.version,
+        effective_version,
         candidate_cap,
     )?;
+    let strict_hit_ids: BTreeSet<i64> = if options.blend && primary_mode == QueryMode::All {
+        lex_hits.iter().map(|&(cid, _)| cid).collect()
+    } else {
+        BTreeSet::new()
+    };
     if lex_hits.is_empty()
         && let Some(fallback) = fallback_expr.as_deref()
     {
@@ -423,9 +498,31 @@ fn search_passages_inner(
             "notes_chunks_fts",
             active_expr,
             &scope,
-            options.version,
+            effective_version,
             candidate_cap,
         )?;
+    } else if options.blend
+        && let Some(fallback) = fallback_expr.as_deref()
+    {
+        // Always union disjunctive passage hits in `--blend` mode (strict hits
+        // retain their boost) so one long page with many strict chunks never
+        // starves other relevant pages out of top-K.
+        let or_hits = query_fts_chunks(
+            &connection,
+            "notes_chunks_fts",
+            fallback,
+            &scope,
+            effective_version,
+            candidate_cap,
+        )?;
+        let mut seen: BTreeSet<i64> = lex_hits.iter().map(|&(cid, _)| cid).collect();
+        for (cid, bm25) in or_hits {
+            if seen.insert(cid) {
+                lex_hits.push((cid, bm25));
+            }
+        }
+        active_expr = fallback;
+        mode_used = QueryMode::Any;
     }
 
     // 2. Optional Porter-stemmed channel.
@@ -437,7 +534,7 @@ fn search_passages_inner(
             "notes_porter_fts",
             active_expr,
             &scope,
-            options.version,
+            effective_version,
             candidate_cap,
         )?;
         if stem_hits.is_empty()
@@ -450,30 +547,78 @@ fn search_passages_inner(
                 "notes_porter_fts",
                 fallback,
                 &scope,
-                options.version,
+                effective_version,
                 candidate_cap,
             )?;
         }
     }
 
-    // 3. Optional bounded 2-hop structural graph traversal from top eligible seeds.
-    let graph_active = options.expansion.hops > 0 || options.expansion.entities;
-    let graph_ranks: HashMap<i64, usize> = if graph_active {
-        let mut seed_ids: Vec<i64> = Vec::with_capacity(options.expansion.seeds);
-        let mut seen_seeds = BTreeSet::new();
-        for &(cid, _) in lex_hits.iter().chain(stem_hits.iter()) {
-            if seen_seeds.insert(cid) {
-                seed_ids.push(cid);
-                if seed_ids.len() >= options.expansion.seeds {
-                    break;
+    // 2b. Optional deterministic multi-facet sub-clause channels inside the
+    //     same SQLite connection (enforcing identical scope + temporal filters).
+    let facet_exprs: Vec<String> = if options.facets && !query.raw {
+        extract_query_facets(query.text, query.tag)
+    } else {
+        Vec::new()
+    };
+    let mut chunk_facet_mask: HashMap<i64, u32> = HashMap::new();
+    let mut facet_rrf_bonus: HashMap<i64, f64> = HashMap::new();
+    let mut facet_chunk_ids: Vec<i64> = Vec::new();
+    if facet_exprs.len() >= 2 {
+        let per_facet_cap = (candidate_cap / 2).max(40);
+        for (f_idx, f_expr) in facet_exprs.iter().enumerate() {
+            let bit = 1_u32 << f_idx;
+            let mut f_hits = query_fts_chunks(
+                &connection,
+                "notes_chunks_fts",
+                f_expr,
+                &scope,
+                effective_version,
+                per_facet_cap,
+            )?;
+            if use_porter {
+                let p_hits = query_fts_chunks(
+                    &connection,
+                    "notes_porter_fts",
+                    f_expr,
+                    &scope,
+                    effective_version,
+                    per_facet_cap,
+                )?;
+                let mut f_seen: BTreeSet<i64> = f_hits.iter().map(|&(cid, _)| cid).collect();
+                for (cid, bm25) in p_hits {
+                    if f_seen.insert(cid) {
+                        f_hits.push((cid, bm25));
+                    }
                 }
             }
+            for (rank0, &(cid, _)) in f_hits.iter().enumerate() {
+                *chunk_facet_mask.entry(cid).or_insert(0) |= bit;
+                let contrib =
+                    0.35 / (RRF_K + f64::from(u32::try_from(rank0 + 1).unwrap_or(u32::MAX)));
+                *facet_rrf_bonus.entry(cid).or_insert(0.0) += contrib;
+                facet_chunk_ids.push(cid);
+            }
         }
+    }
+
+    // 3. Optional bounded 2-hop structural graph traversal from page-diverse seeds
+    //    (interleaving lexical + stemmed channels so one channel never starves the other).
+    let graph_active = options.expansion.hops > 0 || options.expansion.entities;
+    let graph_ranks: HashMap<i64, usize> = if graph_active {
+        let half_cap = options.expansion.seeds.saturating_mul(3).max(16);
+        let prelim_ids: Vec<i64> = lex_hits
+            .iter()
+            .take(half_cap)
+            .chain(stem_hits.iter().take(half_cap))
+            .map(|&(cid, _)| cid)
+            .collect();
+        let seed_ids =
+            select_page_diverse_seeds(&connection, &prelim_ids, options.expansion.seeds)?;
         expand_graph_neighbors(
             &connection,
             &seed_ids,
             &scope,
-            options.version,
+            effective_version,
             options.expansion,
             context,
         )?
@@ -497,6 +642,7 @@ fn search_passages_inner(
         .iter()
         .map(|&(id, _)| id)
         .chain(stem_hits.iter().map(|&(id, _)| id))
+        .chain(facet_chunk_ids)
         .chain(graph_ranks.keys().copied())
     {
         if seen_all.insert(cid) {
@@ -506,6 +652,22 @@ fn search_passages_inner(
 
     let evaluated_candidates = all_ids.len();
     if all_ids.is_empty() {
+        // If an inferred `--auto-as-of` cutoff eliminated every hit, retry once
+        // without the inferred cutoff (explicit `--as-of` is always respected).
+        if inferred_as_of {
+            let mut retry_opts = options.clone();
+            retry_opts.auto_as_of = false;
+            return search_passages_inner(
+                listing,
+                settings,
+                query,
+                name,
+                limit,
+                &retry_opts,
+                context,
+                notices,
+            );
+        }
         return Ok(EvidenceReport {
             hits: Vec::new(),
             candidates: 0,
@@ -517,9 +679,9 @@ fn search_passages_inner(
 
     // Temporal recency rank is applied only when a temporal flag is active so
     // non-temporal queries do not boost recent distractors over older facts.
-    let temporal_active = !options.version.time.is_empty()
-        || options.version.as_of.is_some()
-        || options.version.changed_since.is_some();
+    let temporal_active = !effective_version.time.is_empty()
+        || effective_version.as_of.is_some()
+        || effective_version.changed_since.is_some();
     let mut temp_rank_map: HashMap<i64, usize> = HashMap::new();
     let has_temporal = if temporal_active {
         let mut dated: Vec<(i64, i64)> = chunk_rows
@@ -559,6 +721,13 @@ fn search_passages_inner(
     if has_temporal {
         max_rrf += WEIGHT_TEMPORAL / (RRF_K + 1.0);
     }
+    if !strict_hit_ids.is_empty() {
+        max_rrf += 0.35 / (RRF_K + 1.0);
+    }
+    if facet_exprs.len() >= 2 {
+        let fc = f64::from(u32::try_from(facet_exprs.len()).unwrap_or(2));
+        max_rrf += (0.35 * fc) / (RRF_K + 1.0);
+    }
 
     // Score every candidate chunk via BM25-aware RRF.
     let mut scored_chunks: Vec<(f64, f64, &ChunkRow)> = Vec::with_capacity(chunk_rows.len());
@@ -584,6 +753,12 @@ fn search_passages_inner(
         }
         if best_rel > 0.0 {
             rrf += (WEIGHT_BM25_REL * best_rel) / (RRF_K + 1.0);
+        }
+        if strict_hit_ids.contains(&row.chunk_id) {
+            rrf += 0.35 / (RRF_K + 1.0);
+        }
+        if let Some(&f_bonus) = facet_rrf_bonus.get(&row.chunk_id) {
+            rrf += f_bonus;
         }
         if let Some(&rank) = graph_ranks.get(&row.chunk_id) {
             rrf += WEIGHT_GRAPH / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
@@ -623,22 +798,84 @@ fn search_passages_inner(
     // suppressing duplicate/overlapping neighbor spans within a page.
     let page_limit = usize::try_from(limit_u64.get()).unwrap_or(usize::MAX);
     let max_passages = options.passages.map_or(2, NonZeroUsize::get);
+    let per_page_chunk_cap = if options.conversation {
+        max_passages.max(4)
+    } else {
+        max_passages
+    };
     let mut page_order: Vec<i64> = Vec::new();
     let mut page_buckets: HashMap<i64, Vec<(f64, f64, &ChunkRow)>> = HashMap::new();
+    let mut page_facet_masks: HashMap<i64, u32> = HashMap::new();
 
-    for entry in scored_chunks {
-        let page_id = entry.2.page_id;
-        if !page_buckets.contains_key(&page_id) {
-            if page_order.len() >= page_limit {
-                continue;
+    if facet_exprs.len() >= 2 {
+        // Collect all eligible pages (with per-page chunk diversity cap of 4)
+        // before running submodular facet-coverage selection.
+        for entry in scored_chunks {
+            let page_id = entry.2.page_id;
+            if let Some(&mask) = chunk_facet_mask.get(&entry.2.chunk_id) {
+                *page_facet_masks.entry(page_id).or_insert(0) |= mask;
             }
-            page_order.push(page_id);
+            let bucket = page_buckets.entry(page_id).or_default();
+            if bucket.len() < per_page_chunk_cap.max(4) {
+                bucket.push(entry);
+            }
         }
-        let bucket = page_buckets.entry(page_id).or_default();
-        if bucket.len() < max_passages {
-            bucket.push(entry);
+        // Greedy submodular selection: reward pages covering previously
+        // uncovered facets so multi-entity / comparison questions keep all sides.
+        let mut remaining_pages: Vec<i64> = page_buckets.keys().copied().collect();
+        remaining_pages.sort_unstable();
+        let mut covered_facets = 0_u32;
+        while page_order.len() < page_limit && !remaining_pages.is_empty() {
+            let mut best_pos = 0_usize;
+            let mut best_val = f64::NEG_INFINITY;
+            let mut best_raw = f64::NEG_INFINITY;
+            let mut best_path = "";
+            for (pos, &pid) in remaining_pages.iter().enumerate() {
+                let first = page_buckets[&pid][0];
+                let mask = page_facet_masks.get(&pid).copied().unwrap_or(0);
+                let new_facets = (mask & !covered_facets).count_ones();
+                let total_facets = mask.count_ones();
+                let val = first.0
+                    + f64::from(new_facets) * 0.25
+                    + f64::from(total_facets.saturating_sub(1)) * 0.08;
+                let better = val > best_val + 1e-12
+                    || ((val - best_val).abs() <= 1e-12
+                        && (first.1 > best_raw + 1e-12
+                            || ((first.1 - best_raw).abs() <= 1e-12
+                                && first.2.path.as_str() < best_path)));
+                if better {
+                    best_pos = pos;
+                    best_val = val;
+                    best_raw = first.1;
+                    best_path = first.2.path.as_str();
+                }
+            }
+            let picked = remaining_pages.swap_remove(best_pos);
+            covered_facets |= page_facet_masks.get(&picked).copied().unwrap_or(0);
+            page_order.push(picked);
+        }
+    } else {
+        for entry in scored_chunks {
+            let page_id = entry.2.page_id;
+            if !page_buckets.contains_key(&page_id) {
+                if page_order.len() >= page_limit {
+                    continue;
+                }
+                page_order.push(page_id);
+            }
+            let bucket = page_buckets.entry(page_id).or_default();
+            if bucket.len() < per_page_chunk_cap {
+                bucket.push(entry);
+            }
         }
     }
+
+    let conv_query_terms: Vec<String> = if options.conversation {
+        extract_conversation_query_terms(query.text)
+    } else {
+        Vec::new()
+    };
+    let turn_budget = options.turn_budget.map_or(4000, NonZeroUsize::get);
 
     let mut hits = Vec::with_capacity(page_order.len());
     for page_id in page_order {
@@ -652,34 +889,68 @@ fn search_passages_inner(
         let page_event_date = first_row.page_event_us.map(format_date_utc);
         let meta = PageMeta {
             title: first_row.title.clone(),
-            event_date: page_event_date,
+            event_date: page_event_date.clone(),
             event_at: first_row.page_event_us,
             created_at: first_row.created_us,
             updated_at: first_row.updated_us,
         };
 
-        let mut passages = Vec::with_capacity(bucket.len());
-        let mut covered_ordinals: BTreeSet<i64> = BTreeSet::new();
-        for (_, _, row) in bucket {
-            if covered_ordinals.contains(&row.ordinal) {
-                continue;
-            }
-            if options.neighbors == 0 {
-                covered_ordinals.insert(row.ordinal);
-                passages.push(chunk_to_passage(row));
-            } else {
-                let radius = i64::try_from(options.neighbors).unwrap_or(i64::MAX);
-                let lo = row.ordinal.saturating_sub(radius);
-                let hi = row.ordinal.saturating_add(radius);
-                let neighbors = load_chunk_neighbors(&connection, row.page_id, lo, hi)?;
-                if neighbors.is_empty() {
+        // Never read live disk when querying an immutable `--snapshot` (preserves
+        // strict snapshot immutability and byte-offset alignment).
+        let mut passages = if options.conversation && options.snapshot.is_none() {
+            let matched_spans: Vec<(u64, u64)> = bucket
+                .iter()
+                .map(|(_, _, r)| (r.byte_start, r.byte_end))
+                .collect();
+            let disk_path = listing.root().join(&first_row.path);
+            std::fs::read(&disk_path)
+                .ok()
+                .map(|raw| {
+                    build_conversation_passages(
+                        &raw,
+                        &conv_query_terms,
+                        &matched_spans,
+                        page_event_date.as_deref(),
+                        first_row.page_event_us,
+                        turn_budget,
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        if passages.is_empty() {
+            let mut covered_ordinals: BTreeSet<i64> = BTreeSet::new();
+            for (_, _, row) in bucket.into_iter().take(max_passages) {
+                if covered_ordinals.contains(&row.ordinal) {
+                    continue;
+                }
+                if options.neighbors == 0 {
                     covered_ordinals.insert(row.ordinal);
                     passages.push(chunk_to_passage(row));
                 } else {
-                    for n in &neighbors {
-                        covered_ordinals.insert(n.ordinal);
+                    let radius = i64::try_from(options.neighbors).unwrap_or(i64::MAX);
+                    let lo = row.ordinal.saturating_sub(radius);
+                    let hi = row.ordinal.saturating_add(radius);
+                    let neighbors = load_chunk_neighbors(&connection, row.page_id, lo, hi)?;
+                    if neighbors.is_empty() {
+                        covered_ordinals.insert(row.ordinal);
+                        passages.push(chunk_to_passage(row));
+                    } else {
+                        for n in &neighbors {
+                            covered_ordinals.insert(n.ordinal);
+                        }
+                        passages.push(merge_neighbor_chunks(&neighbors, row));
                     }
-                    passages.push(merge_neighbor_chunks(&neighbors, row));
+                }
+            }
+        }
+
+        if options.resolve_dates {
+            for passage in &mut passages {
+                if let Some(anchor) = passage.event_at.or(meta.event_at).or(meta.created_at) {
+                    passage.resolved_dates = resolve_relative_dates(&passage.text, anchor);
                 }
             }
         }
@@ -693,11 +964,39 @@ fn search_passages_inner(
         });
     }
 
+    if options.order == ResultOrder::Chronological {
+        sort_hits_chronologically(&mut hits);
+    }
+
     Ok(EvidenceReport {
         hits,
         candidates: evaluated_candidates,
         mode_used,
     })
+}
+
+/// Stably sorts delivered evidence hits ascending by event timestamp
+/// (`earliest -> latest`, falling back to passage heading date then `created_at`,
+/// with undated hits last).
+pub fn sort_hits_chronologically(hits: &mut [EvidenceHit]) {
+    hits.sort_by(|left, right| {
+        let l_ts = left
+            .meta
+            .event_at
+            .or_else(|| left.passages.first().and_then(|p| p.event_at))
+            .or(left.meta.created_at);
+        let r_ts = right
+            .meta
+            .event_at
+            .or_else(|| right.passages.first().and_then(|p| p.event_at))
+            .or(right.meta.created_at);
+        match (l_ts, r_ts) {
+            (Some(a), Some(b)) => a.cmp(&b).then_with(|| left.path.cmp(&right.path)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => left.path.cmp(&right.path),
+        }
+    });
 }
 
 /// Runs a scope-, temporal-, and revision-filtered FTS5 query against
@@ -920,7 +1219,7 @@ fn fetch_eligible_neighbors(
              JOIN chunks c ON c.id = m2.chunk_id \
              JOIN pages p ON p.id = c.page_id \
              WHERE m1.chunk_id = ? \
-               AND (SELECT COUNT(DISTINCT m3.chunk_id) FROM mentions m3 WHERE m3.entity_id = m1.entity_id) <= ?",
+               AND (SELECT COUNT(DISTINCT c3.page_id) FROM mentions m3 JOIN chunks c3 ON c3.id = m3.chunk_id WHERE m3.entity_id = m1.entity_id) <= ?",
         );
         let mut ent_params = vec![Value::Integer(src_chunk), Value::Integer(max_entity_df)];
         append_eligibility_filters(&mut ent_sql, &mut ent_params, scope, version);
@@ -1037,6 +1336,8 @@ fn chunk_to_passage(row: &ChunkRow) -> Passage {
         event_at,
         text: row.text.clone(),
         match_field: None,
+        role: None,
+        resolved_dates: Vec::new(),
     }
 }
 
@@ -1064,7 +1365,248 @@ fn merge_neighbor_chunks(neighbors: &[ChunkRow], anchor: &ChunkRow) -> Passage {
         event_at,
         text: merged_text,
         match_field: None,
+        role: None,
+        resolved_dates: Vec::new(),
     }
+}
+
+/// Selects up to `max_seeds` graph-expansion seed chunk IDs prioritizing one
+/// top-ranked chunk per distinct page before taking a second chunk from any
+/// page.
+fn select_page_diverse_seeds(
+    connection: &Connection,
+    candidates: &[i64],
+    max_seeds: usize,
+) -> Result<Vec<i64>, SearchError> {
+    if candidates.is_empty() || max_seeds == 0 {
+        return Ok(Vec::new());
+    }
+    let mut unique: Vec<i64> = Vec::with_capacity(candidates.len());
+    let mut seen = BTreeSet::new();
+    for &cid in candidates {
+        if seen.insert(cid) {
+            unique.push(cid);
+        }
+    }
+    let placeholders = std::iter::repeat_n("?", unique.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("SELECT id, page_id FROM chunks WHERE id IN ({placeholders})");
+    let params: Vec<Value> = unique.iter().map(|&id| Value::Integer(id)).collect();
+    let mut chunk_to_page: HashMap<i64, i64> = HashMap::with_capacity(unique.len());
+    {
+        let mut stmt = connection.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (cid, pid) = row?;
+            chunk_to_page.insert(cid, pid);
+        }
+    }
+
+    let mut chosen = Vec::with_capacity(max_seeds);
+    let mut seen_pages = BTreeSet::new();
+    // Pass 1: one best chunk per distinct page.
+    for &cid in &unique {
+        if let Some(&pid) = chunk_to_page.get(&cid)
+            && seen_pages.insert(pid)
+        {
+            chosen.push(cid);
+            if chosen.len() >= max_seeds {
+                return Ok(chosen);
+            }
+        }
+    }
+    // Pass 2: fill any remaining seed slots with next-best chunks.
+    let chosen_set: BTreeSet<i64> = chosen.iter().copied().collect();
+    for &cid in &unique {
+        if !chosen_set.contains(&cid) {
+            chosen.push(cid);
+            if chosen.len() >= max_seeds {
+                break;
+            }
+        }
+    }
+    Ok(chosen)
+}
+
+/// Splits compound natural-language queries on structural coordination and
+/// comparison boundaries (`or`, `vs`, `versus`, `and`, `,`, `before`, `after`,
+/// `between`) into `2..=4` independent FTS5 disjunctive facet expressions.
+///
+/// Protects calendar date commas (`September 15, 2035`) from splitting and
+/// skips pure comparison-framing clauses (`"Which happened first"`).
+fn extract_query_facets(query_text: &str, tag: Option<&str>) -> Vec<String> {
+    const FRAMING_ONLY: &[&str] = &[
+        "happened",
+        "occurred",
+        "first",
+        "earlier",
+        "later",
+        "came",
+        "event",
+        "events",
+        "came",
+        "between",
+        "compare",
+        "comparison",
+        "difference",
+        "different",
+        "many",
+        "much",
+        "total",
+        "count",
+        "number",
+        "times",
+        "order",
+        "sequence",
+        "timeline",
+        "before",
+        "after",
+        "first",
+    ];
+    let mut clauses: Vec<String> = vec![query_text.to_owned()];
+    for delim in [
+        " versus ",
+        " vs. ",
+        " vs ",
+        " compared to ",
+        " compared with ",
+        " or ",
+        " and ",
+        " before ",
+        " after ",
+        " between ",
+        ", ",
+        "; ",
+    ] {
+        let mut next = Vec::new();
+        for clause in clauses {
+            let low = clause.to_ascii_lowercase();
+            let mut cursor = 0_usize;
+            let mut seg_start = 0_usize;
+            while let Some(pos) = low[cursor..].find(delim) {
+                let split_at = cursor + pos;
+                let after = split_at + delim.len();
+                // Do not split inside calendar dates like `September 15, 2035`.
+                let is_date_comma = delim == ", "
+                    && clause[..split_at]
+                        .bytes()
+                        .last()
+                        .is_some_and(|b| b.is_ascii_digit())
+                    && clause[after..]
+                        .get(..4)
+                        .is_some_and(|y| y.bytes().all(|b| b.is_ascii_digit()));
+                if is_date_comma {
+                    cursor = after;
+                    continue;
+                }
+                let left = text::strip(&clause[seg_start..split_at]);
+                if !left.is_empty() {
+                    next.push(left.to_owned());
+                }
+                seg_start = after;
+                cursor = after;
+            }
+            let tail = text::strip(&clause[seg_start..]);
+            if !tail.is_empty() {
+                next.push(tail.to_owned());
+            }
+        }
+        clauses = next;
+    }
+
+    let mut facets: Vec<String> = Vec::new();
+    let mut seen_facets = BTreeSet::new();
+    for clause in clauses {
+        let terms = extract_conversation_query_terms(&clause);
+        if terms.is_empty() {
+            continue;
+        }
+        // Skip pure comparison-framing clauses like "Which happened first".
+        if terms
+            .iter()
+            .all(|t| FRAMING_ONLY.contains(&t.to_ascii_lowercase().as_str()))
+        {
+            continue;
+        }
+        let key = terms
+            .iter()
+            .map(|t| t.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !seen_facets.insert(key) {
+            continue;
+        }
+        let quoted: Vec<String> = terms
+            .iter()
+            .take(6)
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect();
+        let mut expr = quoted.join(" OR ");
+        if let Some(t) = tag
+            && !text::strip(t).is_empty()
+        {
+            expr = format!(
+                "({expr}) AND tags:\"{}\"",
+                text::strip(t).replace('"', "\"\"")
+            );
+        }
+        facets.push(expr);
+        if facets.len() >= 4 {
+            break;
+        }
+    }
+    facets
+}
+
+/// Extracts clean content terms for conversational turn scoring and facet
+/// building, intentionally preserving negations and temporal operators
+/// (`not`, `before`, `after`, `between`, `never`).
+fn extract_conversation_query_terms(query_text: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "a", "about", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been",
+        "being", "both", "but", "by", "can", "could", "did", "do", "does", "doing", "done", "each",
+        "for", "from", "get", "got", "had", "has", "have", "having", "he", "her", "here", "hers",
+        "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "know", "like",
+        "many", "may", "me", "might", "more", "most", "much", "my", "of", "on", "one", "only",
+        "or", "other", "our", "out", "over", "own", "please", "remember", "said", "say", "she",
+        "should", "so", "some", "such", "tell", "than", "that", "the", "their", "them", "then",
+        "there", "these", "they", "this", "those", "through", "to", "too", "under", "up", "us",
+        "very", "was", "we", "were", "what", "when", "where", "which", "while", "who", "whom",
+        "why", "will", "with", "would", "you", "your", "yours",
+    ];
+    let mut terms = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, terms: &mut Vec<String>, seen: &mut BTreeSet<String>| {
+        let tok = cur
+            .trim_matches(|c| matches!(c, '\'' | '-' | '_'))
+            .to_owned();
+        cur.clear();
+        if tok.len() < 2 {
+            return;
+        }
+        let low = tok.to_ascii_lowercase();
+        if STOP.contains(&low.as_str()) {
+            return;
+        }
+        if seen.insert(low) {
+            terms.push(tok);
+        }
+    };
+    for ch in query_text.chars() {
+        if unicode::ALNUM.contains(ch) || matches!(ch, '\'' | '-' | '_') {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            flush(&mut cur, &mut terms, &mut seen);
+        }
+    }
+    if !cur.is_empty() {
+        flush(&mut cur, &mut terms, &mut seen);
+    }
+    terms
 }
 
 /// Internal implementation of [`map_entities`].
@@ -1293,17 +1835,8 @@ fn map_topics_inner(
 /// inverse proleptic Gregorian `civil_from_days`).
 fn format_date_utc(micros: i64) -> String {
     let days = micros.div_euclid(86_400 * 1_000_000);
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = mp + if mp < 10 { 3 } else { -9 };
-    let year = y + i64::from(m <= 2);
-    format!("{year:04}-{m:02}-{d:02}")
+    let (year, month, day) = crate::temporal::civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 #[cfg(test)]

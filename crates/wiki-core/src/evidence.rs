@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 use std::str;
 
 use wiki_pytext::text;
+use wiki_pytext::unicode;
 
 use crate::temporal::PageDates;
+use crate::temporal::ResolvedDate;
 use crate::temporal::extract_inline_date;
 
 /// Original-file byte and physical-line coordinates of an evidence passage.
@@ -60,6 +62,12 @@ pub struct Passage {
     /// Metadata field name (`"title"`, `"desc"`, `"headings"`, `"tags"`) when
     /// the query matched metadata rather than body text.
     pub match_field: Option<String>,
+    /// Speaker attribution (`"user"`, `"assistant"`, `"mixed"`, etc.) when
+    /// opt-in `--conversation` turn reconstruction is enabled.
+    pub role: Option<String>,
+    /// Deterministic relative temporal anchors resolved against this passage's
+    /// timestamp when `--resolve-dates` is enabled.
+    pub resolved_dates: Vec<ResolvedDate>,
 }
 
 /// A ranked page hit carrying metadata and one or more evidence passages.
@@ -522,6 +530,8 @@ pub(crate) fn extract_body_passages(
                 event_at,
                 text: passage_text,
                 match_field: None,
+                role: None,
+                resolved_dates: Vec::new(),
             }
         })
         .collect()
@@ -712,6 +722,526 @@ where
     (selected, true)
 }
 
+/// One parsed speaker turn inside a conversational Markdown document.
+#[derive(Debug, Clone)]
+struct ConversationTurn {
+    /// Normalized speaker role (`"user"`, `"assistant"`, or lowercase speaker).
+    role: String,
+    /// Inclusive starting index into `LineMap::lines`.
+    start_line: usize,
+    /// Inclusive ending index into `LineMap::lines`.
+    end_line: usize,
+    /// Exact original-file span.
+    span: SourceSpan,
+    /// Full verbatim turn text.
+    text: String,
+    /// Lowercase copy for lexical scoring.
+    lower: String,
+}
+
+/// Reconstructs complete, speaker-balanced conversational passages from
+/// `raw_bytes` using Rust's matched chunk spans (`matched_spans`) and distinct
+/// query terms (`query_terms`).
+///
+/// Returns `Vec::new()` when the document does not contain at least two
+/// speaker-labeled turns so non-conversational Markdown pages retain their
+/// standard chunk passages.
+#[must_use]
+pub fn build_conversation_passages(
+    raw_bytes: &[u8],
+    query_terms: &[String],
+    matched_spans: &[(u64, u64)],
+    event_date: Option<&str>,
+    event_at: Option<i64>,
+    max_chars: usize,
+) -> Vec<Passage> {
+    let Ok(line_map) = LineMap::from_raw_bytes(raw_bytes) else {
+        return Vec::new();
+    };
+    let turns = parse_conversation_turns(&line_map);
+    if turns.len() < 2 {
+        return Vec::new();
+    }
+
+    let budget = max_chars.max(256);
+
+    // Precompute weighted distinct query terms (longer / capitalized / numeric terms weigh more).
+    let weighted_terms: Vec<(String, f64)> = query_terms
+        .iter()
+        .filter(|t| t.len() >= 2)
+        .map(|t| {
+            let mut w = 1.0_f64;
+            if t.len() >= 6 {
+                w += 0.5;
+            }
+            if t.chars()
+                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+            {
+                w += 0.5;
+            }
+            (t.to_ascii_lowercase(), w)
+        })
+        .collect();
+
+    // Score each turn via direct FTS5 span intersection + distinct term coverage.
+    let mut base_scores: Vec<f64> = Vec::with_capacity(turns.len());
+    let mut span_matched: Vec<bool> = vec![false; turns.len()];
+    for (idx, turn) in turns.iter().enumerate() {
+        let mut score = 0.0_f64;
+        let overlaps_span = matched_spans
+            .iter()
+            .any(|&(s, e)| turn.span.byte_start < e && turn.span.byte_end > s);
+        if overlaps_span {
+            score += 6.0;
+            span_matched[idx] = true;
+        }
+        for (term, weight) in &weighted_terms {
+            if turn.lower.contains(term.as_str()) {
+                score += *weight;
+            }
+        }
+        base_scores.push(score);
+    }
+
+    // Paired-turn context cohesion: give an immediate neighbor of a span-matched
+    // turn a modest boost so User->Assistant exchanges stay intact.
+    let mut scores = base_scores;
+    for (idx, matched) in span_matched.iter().enumerate() {
+        if *matched {
+            if idx > 0 {
+                scores[idx - 1] += 2.0;
+            }
+            if idx + 1 < scores.len() {
+                scores[idx + 1] += 2.5;
+            }
+        }
+    }
+
+    let mut chosen_text: std::collections::BTreeMap<usize, String> =
+        std::collections::BTreeMap::new();
+    let mut used_chars = 0_usize;
+
+    let any_positive = scores.iter().any(|&s| s > 0.0);
+
+    // Reserve the single highest-scoring turn first (user OR assistant) so
+    // neither verbose assistant turns nor lower-scoring user turns can evict
+    // the primary evidence turn.
+    let top_overall = (0..turns.len())
+        .max_by(|&a, &b| scores[a].total_cmp(&scores[b]).then_with(|| b.cmp(&a)))
+        .unwrap_or(0);
+    if any_positive {
+        let top_len = turns[top_overall].text.chars().count() + 1;
+        if top_len <= budget {
+            used_chars += top_len;
+            chosen_text.insert(top_overall, turns[top_overall].text.clone());
+        } else {
+            let reserve = ((budget * 65) / 100).max(256).min(budget);
+            let clipped =
+                clip_turn_by_sentences(&turns[top_overall].text, &weighted_terms, reserve);
+            used_chars += clipped.chars().count() + 1;
+            chosen_text.insert(top_overall, clipped);
+        }
+    }
+
+    // Pass 1: Prioritize complete user turns up to 70% of budget (prevents verbose
+    // assistant turns from crowding out short factual user statements).
+    let user_budget = (budget * 70) / 100;
+    let mut user_order: Vec<usize> = (0..turns.len())
+        .filter(|&i| turns[i].role == "user" && !chosen_text.contains_key(&i))
+        .collect();
+    user_order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]).then_with(|| a.cmp(&b)));
+    for idx in user_order {
+        if scores[idx] <= 0.0 && (any_positive || !chosen_text.is_empty()) {
+            break;
+        }
+        let cost = turns[idx].text.chars().count() + 1;
+        if used_chars + cost <= user_budget || (chosen_text.is_empty() && cost <= budget) {
+            chosen_text.insert(idx, turns[idx].text.clone());
+            used_chars += cost;
+        }
+    }
+
+    // Pass 2: Fill remaining budget across all turns (user + assistant) with an
+    // adjacency cohesion bonus for turns directly paired with already-selected turns.
+    let mut remaining: Vec<usize> = (0..turns.len())
+        .filter(|i| !chosen_text.contains_key(i))
+        .collect();
+    remaining.sort_by(|&a, &b| {
+        let adj_a = f64::from(u8::from(
+            (a > 0 && chosen_text.contains_key(&(a - 1))) || chosen_text.contains_key(&(a + 1)),
+        )) * 1.5;
+        let adj_b = f64::from(u8::from(
+            (b > 0 && chosen_text.contains_key(&(b - 1))) || chosen_text.contains_key(&(b + 1)),
+        )) * 1.5;
+        (scores[b] + adj_b)
+            .total_cmp(&(scores[a] + adj_a))
+            .then_with(|| a.cmp(&b))
+    });
+    for idx in remaining {
+        if scores[idx] <= 0.0 && (any_positive || !chosen_text.is_empty()) {
+            break;
+        }
+        let cost = turns[idx].text.chars().count() + 1;
+        if used_chars + cost <= budget {
+            chosen_text.insert(idx, turns[idx].text.clone());
+            used_chars += cost;
+        }
+    }
+
+    // Pass 2b: Rescue the highest-scoring unchosen turn (e.g. a long assistant
+    // reply paired with a chosen user question) via sentence-bounded clipping
+    // whenever meaningful budget remains (or if nothing fit yet).
+    let best_unchosen = (0..turns.len())
+        .filter(|i| !chosen_text.contains_key(i))
+        .max_by(|&a, &b| {
+            let adj_a = f64::from(u8::from(
+                (a > 0 && chosen_text.contains_key(&(a - 1))) || chosen_text.contains_key(&(a + 1)),
+            )) * 1.5;
+            let adj_b = f64::from(u8::from(
+                (b > 0 && chosen_text.contains_key(&(b - 1))) || chosen_text.contains_key(&(b + 1)),
+            )) * 1.5;
+            (scores[a] + adj_a)
+                .total_cmp(&(scores[b] + adj_b))
+                .then_with(|| b.cmp(&a))
+        });
+    if let Some(idx) = best_unchosen {
+        let rem_budget = budget.saturating_sub(used_chars);
+        let is_relevant = scores[idx] > 0.0
+            || (idx > 0 && chosen_text.contains_key(&(idx - 1)))
+            || chosen_text.contains_key(&(idx + 1));
+        if chosen_text.is_empty() || (is_relevant && rem_budget >= 256) {
+            let clip_limit = if chosen_text.is_empty() {
+                budget
+            } else {
+                rem_budget
+            };
+            let clipped = clip_turn_by_sentences(&turns[idx].text, &weighted_terms, clip_limit);
+            chosen_text.insert(idx, clipped);
+        }
+    }
+
+    // Pass 3: Restore exact source chronological order and merge contiguous turns.
+    let ordered: Vec<usize> = chosen_text.keys().copied().collect();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for idx in ordered {
+        match groups.last_mut() {
+            Some(group) if group.last().is_some_and(|&prev| prev + 1 == idx) => {
+                group.push(idx);
+            }
+            _ => groups.push(vec![idx]),
+        }
+    }
+
+    groups
+        .into_iter()
+        .map(|group| {
+            let first = &turns[group[0]];
+            let last = &turns[*group.last().expect("non-empty turn group")];
+            let heading = line_map.lines[first.start_line]
+                .enclosing_heading
+                .map(|h| &line_map.headings[h]);
+            let (p_date, p_at) = heading.and_then(|h| h.date.clone()).map_or_else(
+                || (event_date.map(str::to_owned), event_at),
+                |(d, ts)| (Some(d), Some(ts)),
+            );
+            let mut roles = BTreeSet::new();
+            let mut combined = String::new();
+            for (pos, &idx) in group.iter().enumerate() {
+                if pos > 0 {
+                    combined.push('\n');
+                }
+                if let Some(txt) = chosen_text.get(&idx) {
+                    combined.push_str(txt);
+                }
+                roles.insert(turns[idx].role.as_str());
+            }
+            let role = if roles.len() == 1 {
+                roles.into_iter().next().map(str::to_owned)
+            } else {
+                Some("mixed".to_owned())
+            };
+            Passage {
+                span: line_map.span_for_lines(first.start_line, last.end_line),
+                heading: heading.map(|h| h.text.clone()),
+                heading_line: heading.map(|h| h.line_number),
+                event_date: p_date,
+                event_at: p_at,
+                text: combined,
+                match_field: None,
+                role,
+                resolved_dates: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+/// Parses speaker-labeled turns (`user:`, `assistant:`, or repeated named
+/// speakers) from `line_map`, skipping YAML frontmatter and fenced code blocks.
+///
+/// Uses a two-pass policy: when at least two explicit standard role markers
+/// (`user`/`human`/`assistant`/`ai`/`bot`/`system`) exist at column 0, only
+/// standard role markers start turns so structured prose labels inside
+/// assistant replies (`Pros:`, `Example:`, `Step 1:`) never split turns.
+fn parse_conversation_turns(line_map: &LineMap) -> Vec<ConversationTurn> {
+    if line_map.lines.is_empty() {
+        return Vec::new();
+    }
+    let (_, body) = wiki_format::parse_page(&line_map.text);
+    let body_offset = line_map.text.len().saturating_sub(body.len());
+    let first_body_line = line_map
+        .line_index_for_decoded_offset(body_offset)
+        .unwrap_or(0);
+
+    let mut std_starts: Vec<(usize, String)> = Vec::new();
+    let mut named_starts: Vec<(usize, String)> = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+
+    for line_idx in first_body_line..line_map.lines.len() {
+        let rec = line_map.lines[line_idx];
+        let raw_line = &line_map.text[rec.decoded_start..rec.decoded_end];
+        if let Some((f_char, f_len)) = fence {
+            if is_closing_fence(raw_line, f_char, f_len) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(raw_line) {
+            fence = Some(opened);
+            continue;
+        }
+        if let Some(role) = detect_standard_turn_role(raw_line) {
+            std_starts.push((line_idx, role));
+        } else if let Some(speaker) = detect_named_speaker(raw_line) {
+            named_starts.push((line_idx, speaker));
+        }
+    }
+
+    let starts: Vec<(usize, String)> = if std_starts.len() >= 2 {
+        std_starts
+    } else if named_starts.len() >= 2 {
+        let mut counts = std::collections::HashMap::<&str, usize>::new();
+        for (_, sp) in &named_starts {
+            *counts.entry(sp.as_str()).or_insert(0) += 1;
+        }
+        if counts.values().any(|&c| c >= 2) {
+            named_starts
+                .into_iter()
+                .map(|(line_idx, _)| (line_idx, "user".to_owned()))
+                .collect()
+        } else {
+            return Vec::new();
+        }
+    } else {
+        return Vec::new();
+    };
+
+    let mut turns = Vec::with_capacity(starts.len());
+    for (ord, (start_line, role)) in starts.iter().enumerate() {
+        let mut end_line = if ord + 1 < starts.len() {
+            starts[ord + 1].0.saturating_sub(1)
+        } else {
+            line_map.lines.len().saturating_sub(1)
+        };
+        while end_line > *start_line {
+            let rec = line_map.lines[end_line];
+            if text::strip(&line_map.text[rec.decoded_start..rec.decoded_end]).is_empty() {
+                end_line -= 1;
+            } else {
+                break;
+            }
+        }
+        let text = line_map.slice_lines(*start_line, end_line).to_owned();
+        let lower = text.to_ascii_lowercase();
+        turns.push(ConversationTurn {
+            role: role.clone(),
+            start_line: *start_line,
+            end_line,
+            span: line_map.span_for_lines(*start_line, end_line),
+            text,
+            lower,
+        });
+    }
+    turns
+}
+
+/// Detects an explicit column-0 standard role marker (`user:`, `human:`,
+/// `assistant:`, `ai:`, `bot:`, `system:`) followed by end-of-line or space.
+fn detect_standard_turn_role(line: &str) -> Option<String> {
+    if line.is_empty() || line.starts_with([' ', '\t', '#', '-']) {
+        return None;
+    }
+    let colon = line.find(':')?;
+    if colon == 0 || colon > 16 {
+        return None;
+    }
+    let after = &line[colon + 1..];
+    if !after.is_empty() && !after.starts_with(' ') {
+        return None;
+    }
+    let label = text::strip(&line[..colon]).to_ascii_lowercase();
+    match label.as_str() {
+        "user" | "human" => Some("user".to_owned()),
+        "assistant" | "ai" | "bot" => Some("assistant".to_owned()),
+        "system" => Some("system".to_owned()),
+        _ => None,
+    }
+}
+
+/// Detects a column-0 capitalized named speaker (`Alice: ...`, `Sarah Garcia: ...`)
+/// while excluding common prose/metadata labels.
+fn detect_named_speaker(line: &str) -> Option<String> {
+    const EXCLUDED: &[&str] = &[
+        "session timestamp",
+        "timestamp",
+        "date",
+        "time",
+        "note",
+        "summary",
+        "warning",
+        "tip",
+        "example",
+        "pros",
+        "cons",
+        "step",
+        "title",
+        "desc",
+        "author",
+        "source",
+        "status",
+        "result",
+        "answer",
+        "question",
+        "context",
+        "http",
+        "https",
+    ];
+    if line.is_empty() || line.starts_with([' ', '\t', '#', '-']) {
+        return None;
+    }
+    let colon = line.find(':')?;
+    if colon == 0 || colon > 32 {
+        return None;
+    }
+    if !line[colon + 1..].starts_with(' ') {
+        return None;
+    }
+    let label = text::strip(&line[..colon]);
+    let words: Vec<&str> = text::split(label).collect();
+    if words.is_empty() || words.len() > 3 {
+        return None;
+    }
+    let low = label.to_ascii_lowercase();
+    if EXCLUDED.contains(&low.as_str()) {
+        return None;
+    }
+    if words.iter().all(|w| {
+        let mut chars = w.chars();
+        chars.next().is_some_and(|c| c.is_ascii_uppercase())
+            && chars.all(|c| unicode::ALPHA.contains(c) || c == '-')
+    }) {
+        return Some(low);
+    }
+    None
+}
+
+/// Clips an oversized single turn on sentence boundaries centered around its
+/// highest-scoring sentence so no excerpt is ever empty or truncated mid-word.
+fn clip_turn_by_sentences(
+    turn_text: &str,
+    weighted_terms: &[(String, f64)],
+    max_chars: usize,
+) -> String {
+    if turn_text.chars().count() <= max_chars {
+        return turn_text.to_owned();
+    }
+    // Preserve the speaker prefix (e.g., "User: ") at the front.
+    let (prefix, rest) = match turn_text.find(": ") {
+        Some(pos) if pos <= 32 => (&turn_text[..pos + 2], &turn_text[pos + 2..]),
+        _ => ("", turn_text),
+    };
+    let mut sentences: Vec<&str> = Vec::new();
+    let mut start = 0_usize;
+    for (idx, ch) in rest.char_indices() {
+        if matches!(ch, '.' | '!' | '?' | '\n') {
+            let end = idx + ch.len_utf8();
+            let seg = text::strip(&rest[start..end]);
+            if !seg.is_empty() {
+                sentences.push(seg);
+            }
+            start = end;
+        }
+    }
+    if start < rest.len() {
+        let seg = text::strip(&rest[start..]);
+        if !seg.is_empty() {
+            sentences.push(seg);
+        }
+    }
+    if sentences.is_empty() {
+        return trim_around_hit(turn_text, max_chars);
+    }
+
+    let best_idx = sentences
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let low = s.to_ascii_lowercase();
+            let score: f64 = weighted_terms
+                .iter()
+                .filter(|(t, _)| low.contains(t.as_str()))
+                .map(|(_, w)| *w)
+                .sum();
+            (i, score)
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map_or(0, |(i, _)| i);
+
+    let budget = max_chars
+        .saturating_sub(prefix.chars().count() + 10)
+        .max(64);
+    let mut lo = best_idx;
+    let mut hi = best_idx;
+    let mut used = sentences[best_idx].chars().count();
+    loop {
+        let mut grew = false;
+        if lo > 0 {
+            let add = sentences[lo - 1].chars().count() + 1;
+            if used + add <= budget {
+                lo -= 1;
+                used += add;
+                grew = true;
+            }
+        }
+        if hi + 1 < sentences.len() {
+            let add = sentences[hi + 1].chars().count() + 1;
+            if used + add <= budget {
+                hi += 1;
+                used += add;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let joined = sentences[lo..=hi].join(" ");
+    let body = if joined.chars().count() > budget {
+        trim_around_hit(&joined, budget)
+    } else {
+        joined
+    };
+    let mut out = String::from(prefix);
+    if lo > 0 {
+        out.push_str("... ");
+    }
+    out.push_str(&body);
+    if hi + 1 < sentences.len() {
+        out.push_str(" ...");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,6 +1300,8 @@ mod tests {
                     event_at: None,
                     text: "first passage".to_owned(),
                     match_field: None,
+                    role: None,
+                    resolved_dates: Vec::new(),
                 },
                 Passage {
                     span: SourceSpan {
@@ -784,6 +1316,8 @@ mod tests {
                     event_at: None,
                     text: "second passage".to_owned(),
                     match_field: None,
+                    role: None,
+                    resolved_dates: Vec::new(),
                 },
             ],
         };
@@ -888,5 +1422,69 @@ mod tests {
         assert!(!is_closing_fence("    ```", b'`', 3));
         let long = "word ".repeat(200);
         assert!(trim_around_hit(&long, 40).ends_with("..."));
+    }
+
+    #[test]
+    fn conversation_passages_preserve_user_turns_and_clip_oversized_turns() {
+        let filler = "commute ".repeat(120);
+        let doc = format!(
+            "---\ntitle: Session 1\nevent_date: '2023-05-02'\n---\n\
+             # Session 1\n\n\
+             Session timestamp: 2023-05-02T14:30:00Z\n\n\
+             user: My daily commute takes 45 minutes by train.\n\
+             assistant: That sounds manageable! Here is a long essay about {filler} tips.\n\
+             user: Also I bought a new Nike running shoe yesterday.\n\
+             assistant: Nice choice on the Nike shoes.\n"
+        );
+        let queries = vec![
+            "daily".to_owned(),
+            "commute".to_owned(),
+            "minutes".to_owned(),
+        ];
+        let passages = build_conversation_passages(
+            doc.as_bytes(),
+            &queries,
+            &[],
+            Some("2023-05-02"),
+            None,
+            400,
+        );
+        assert!(!passages.is_empty());
+        let combined: String = passages
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            combined.contains("45 minutes"),
+            "must keep concise user fact despite verbose assistant reply"
+        );
+        assert_eq!(passages[0].event_date.as_deref(), Some("2023-05-02"));
+
+        // Oversized single turn clips on sentence boundary around matching sentence.
+        let huge_turn = format!(
+            "---\ntitle: Huge\n---\n\
+             user: {} My spare screwdriver is a Torx T5. {}\n\
+             assistant: Noted.\n",
+            "Unrelated background sentence. ".repeat(40),
+            "More unrelated tail text. ".repeat(40),
+        );
+        let clipped = build_conversation_passages(
+            huge_turn.as_bytes(),
+            &["screwdriver".to_owned(), "Torx".to_owned()],
+            &[],
+            None,
+            None,
+            300,
+        );
+        assert!(!clipped.is_empty());
+        assert!(clipped[0].text.contains("Torx T5"));
+
+        // Plain non-conversational Markdown returns empty (defers to standard passages).
+        let plain = b"---\ntitle: Doc\n---\n# Heading\nJust regular prose without speaker turns.\n";
+        assert!(
+            build_conversation_passages(plain, &["prose".to_owned()], &[], None, None, 400)
+                .is_empty()
+        );
     }
 }
