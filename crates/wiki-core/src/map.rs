@@ -14,9 +14,11 @@
 //! filter's and the render's, then read what it holds, and meet a failure
 //! of a folder where v1 meets it, so a run reports the failure v1 reports.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::fs;
 use std::mem;
 use std::os::unix::ffi::OsStrExt as _;
@@ -116,6 +118,20 @@ pub struct Map {
     pub markerless: bool,
 }
 
+/// Summary metrics of a rendered map (`map --stat`) computed without joining
+/// all lines into a single string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapStat {
+    /// Line count matching Python `splitlines()`.
+    pub lines: usize,
+    /// Unicode code-point count matching Python `len()`.
+    pub chars: usize,
+    /// Whitespace-separated word count matching Python `split()`.
+    pub words: usize,
+    /// Whether the scope's index lacks its delimiter.
+    pub markerless: bool,
+}
+
 /// The failure of [`map`].
 #[derive(Debug, thiserror::Error)]
 pub enum MapError {
@@ -207,20 +223,224 @@ pub fn map(
     context: Context<'_>,
 ) -> Run<Map, MapError> {
     let mut notices = Vec::new();
-    let result = mapped(listing, settings, name, options, context, &mut notices);
+    let result = mapped_text(listing, settings, name, options, context, &mut notices);
     Run { result, notices }
 }
 
-/// Draws the tree as [`map`] does, and pushes each notice onto `notices`
-/// as it is emitted.
-fn mapped(
+/// Computes the summary metrics of [`map`] (`map --stat`) without keeping all
+/// rendered lines in memory simultaneously.
+///
+/// # Errors
+///
+/// Returns the same errors and notices as [`map`].
+pub fn map_stat(
     listing: &mut Listing<'_>,
     settings: &Settings,
     name: &str,
     options: &MapOptions,
     context: Context<'_>,
+) -> Run<MapStat, MapError> {
+    let mut notices = Vec::new();
+    let result = mapped_stat(listing, settings, name, options, context, &mut notices);
+    Run { result, notices }
+}
+
+/// Computes Python-equivalent `(lines, chars, words)` metrics for a single
+/// contiguous rendered map string `text`.
+fn summarize_text(text: &str, markerless: bool) -> MapStat {
+    if text.is_empty() {
+        return MapStat {
+            lines: 0,
+            chars: 0,
+            words: 0,
+            markerless,
+        };
+    }
+    let lines = text::splitlines(text).count();
+    let chars = text::len(text);
+    let words = text::split(text).count();
+    MapStat {
+        lines,
+        chars,
+        words,
+        markerless,
+    }
+}
+
+/// Streaming accumulator for `map --stat` when no category-filter rollback is
+/// needed, avoiding retaining the full rendered text in memory while matching
+/// Python's `splitlines()` / `split()` semantics on every Unicode line break.
+#[derive(Default)]
+struct StatSink {
+    /// Count of rendered rows pushed so far.
+    rows: usize,
+    /// Total Unicode scalar count including `\n` separators between rows.
+    chars: usize,
+    /// Total whitespace-separated word count across all rows.
+    words: usize,
+    /// Reusable single-line scratch buffer.
+    line_buf: String,
+    /// Count of Python line breaks seen across the joined output so far.
+    breaks: usize,
+    /// Whether the most recently seen character was a lone `\r` that could
+    /// pair with the next `\n` join separator into a single `\r\n` break.
+    prev_ended_cr: bool,
+    /// Whether the joined output so far ends with a Python line break.
+    ended_with_break: bool,
+}
+
+impl StatSink {
+    /// Records one rendered row already formatted into `self.line_buf`.
+    fn commit_row(&mut self) {
+        if self.rows > 0 {
+            self.chars += 1;
+            if !self.prev_ended_cr {
+                self.breaks += 1;
+            }
+            self.ended_with_break = true;
+            self.prev_ended_cr = false;
+        }
+        self.rows += 1;
+        self.chars += text::len(&self.line_buf);
+        self.words += text::split(&self.line_buf).count();
+        if !self.line_buf.is_empty() {
+            if !self
+                .line_buf
+                .contains(|c: char| unicode::LINE_BREAK.contains(c))
+            {
+                self.ended_with_break = false;
+                self.prev_ended_cr = false;
+            } else {
+                let mut chars = self.line_buf.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if c == '\r' && chars.peek() == Some(&'\n') {
+                        let _ = chars.next();
+                        self.breaks += 1;
+                        self.ended_with_break = true;
+                        self.prev_ended_cr = false;
+                    } else if unicode::LINE_BREAK.contains(c) {
+                        self.breaks += 1;
+                        self.ended_with_break = true;
+                        self.prev_ended_cr = c == '\r';
+                    } else {
+                        self.ended_with_break = false;
+                        self.prev_ended_cr = false;
+                    }
+                }
+            }
+        }
+        self.line_buf.clear();
+    }
+
+    /// Finalizes accumulated metrics into a [`MapStat`].
+    fn finish(self, markerless: bool) -> MapStat {
+        let lines = if self.chars == 0 {
+            0
+        } else if self.ended_with_break {
+            self.breaks
+        } else {
+            self.breaks + 1
+        };
+        MapStat {
+            lines,
+            chars: self.chars,
+            words: self.words,
+            markerless,
+        }
+    }
+}
+
+/// Output destination for recursive map rendering: either a single contiguous
+/// text buffer (supporting O(1) truncation rollback for category filters) or a
+/// zero-retention stat accumulator.
+enum RenderSink {
+    /// Single contiguous output buffer for `map`.
+    Text {
+        /// Rendered lines separated by `\n`.
+        buf: String,
+        /// Number of lines currently in `buf`.
+        rows: usize,
+    },
+    /// Streaming accumulator for `map --stat` (when `category` is `None`).
+    Stat(StatSink),
+}
+
+impl RenderSink {
+    /// Creates a new text sink.
+    fn text() -> Self {
+        Self::Text {
+            buf: String::new(),
+            rows: 0,
+        }
+    }
+
+    /// Creates a new streaming stat sink.
+    fn stat() -> Self {
+        Self::Stat(StatSink::default())
+    }
+
+    /// Returns a rollback checkpoint `(byte_len, row_count)` for text sinks.
+    fn checkpoint(&self) -> (usize, usize) {
+        match self {
+            Self::Text { buf, rows } => (buf.len(), *rows),
+            Self::Stat(stat) => (0, stat.rows),
+        }
+    }
+
+    /// Restores a text sink back to `checkpoint`.
+    fn rollback(&mut self, checkpoint: (usize, usize)) {
+        match self {
+            Self::Text { buf, rows } => {
+                buf.truncate(checkpoint.0);
+                *rows = checkpoint.1;
+            }
+            Self::Stat(_) => unreachable!("stat sink does not support rollback"),
+        }
+    }
+
+    /// Returns the number of rows currently committed.
+    fn row_count(&self) -> usize {
+        match self {
+            Self::Text { rows, .. } => *rows,
+            Self::Stat(stat) => stat.rows,
+        }
+    }
+
+    /// Opens a new row and returns a mutable buffer to format the row into.
+    fn begin_row(&mut self) -> &mut String {
+        match self {
+            Self::Text { buf, rows } => {
+                if *rows > 0 {
+                    buf.push('\n');
+                }
+                *rows += 1;
+                buf
+            }
+            Self::Stat(stat) => {
+                stat.line_buf.clear();
+                &mut stat.line_buf
+            }
+        }
+    }
+
+    /// Commits the row opened by [`Self::begin_row`].
+    fn end_row(&mut self) {
+        if let Self::Stat(stat) = self {
+            stat.commit_row();
+        }
+    }
+}
+
+/// Prepares validated settings, scope, counts, and gathered indexes for [`map`]
+/// and [`map_stat`].
+fn prepare_map<'s>(
+    listing: &mut Listing<'_>,
+    settings: &'s Settings,
+    name: &str,
+    options: &MapOptions,
+    context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Map, MapError> {
+) -> Result<(&'s MapPolicy, RelativePath, Counts, Indexes), MapError> {
     settings.validate().map_err(MapError::Settings)?;
     let policy = settings.map().map_err(MapError::Settings)?;
     let scope = if name.is_empty() {
@@ -255,10 +475,25 @@ fn mapped(
     );
     notices.extend(gathered.notices);
     gathered.result?;
+    Ok((policy, scope, counts, indexes))
+}
+
+/// Draws the tree's contiguous text as [`map`] does, pushing each notice onto
+/// `notices` as it is emitted.
+fn mapped_text(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    options: &MapOptions,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Map, MapError> {
+    let (policy, scope, counts, mut indexes) =
+        prepare_map(listing, settings, name, options, context, notices)?;
     let rendered = context.time(
         || Stage::Rules,
         || {
-            render(
+            render_to_sink(
                 listing,
                 &mut indexes,
                 scope.as_str(),
@@ -266,11 +501,57 @@ fn mapped(
                 policy,
                 &counts,
                 context,
+                RenderSink::text(),
             )
         },
     );
     notices.extend(rendered.notices);
-    rendered.result
+    rendered.result.map(|(sink, markerless)| match sink {
+        RenderSink::Text { buf, .. } => Map {
+            text: buf,
+            markerless,
+        },
+        RenderSink::Stat(_) => unreachable!("text render uses a text sink"),
+    })
+}
+
+/// Computes `map --stat` directly through a streaming sink when unfiltered, or
+/// via the single contiguous buffer when category filtering requires rollback.
+fn mapped_stat(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    options: &MapOptions,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<MapStat, MapError> {
+    let (policy, scope, counts, mut indexes) =
+        prepare_map(listing, settings, name, options, context, notices)?;
+    let sink = if options.category.is_some() {
+        RenderSink::text()
+    } else {
+        RenderSink::stat()
+    };
+    let rendered = context.time(
+        || Stage::Rules,
+        || {
+            render_to_sink(
+                listing,
+                &mut indexes,
+                scope.as_str(),
+                options,
+                policy,
+                &counts,
+                context,
+                sink,
+            )
+        },
+    );
+    notices.extend(rendered.notices);
+    rendered.result.map(|(sink, markerless)| match sink {
+        RenderSink::Stat(stat) => stat.finish(markerless),
+        RenderSink::Text { buf, .. } => summarize_text(&buf, markerless),
+    })
 }
 
 /// The indexes of the folders the rows reach, each read once.
@@ -315,30 +596,88 @@ struct Parsed {
     rows: Vec<Row>,
 }
 
-/// One row of an index, with what the file system answers for it.
+/// Mutually exclusive page or folder payload of one index [`Row`].
+#[derive(Debug)]
+enum RowKind {
+    /// A non-folder row, holding the resolved Markdown page path below the
+    /// root when its target names one.
+    Page {
+        /// The Markdown page its target names, below the root, where it names
+        /// one.
+        path: Option<Box<str>>,
+    },
+    /// A folder row, holding the child folder path below the root and whether
+    /// that folder holds its index as a file.
+    Folder {
+        /// The folder it links, below the root as the row spells it (empty
+        /// when broken or linking the root).
+        child: Box<str>,
+        /// Whether the child folder holds its index as a file.
+        has_index: bool,
+    },
+}
+
+/// One row of an index, stored compactly to minimize heap headers at 100k+
+/// pages while preserving exact rendering fields.
 #[derive(Debug)]
 struct Row {
-    /// The category of its label, empty for none.
-    category: String,
-    /// Its label, less the category.
-    base: String,
+    /// Full link label; slice `[1..1 + category_len]` (when `category_len > 0`)
+    /// recovers `category` without an extra heap allocation.
+    label: Box<str>,
+    /// Byte length of the category inside `label` (`0` when uncategorized).
+    category_len: usize,
     /// Its description.
-    desc: String,
-    /// Whether it links a folder: whether its label ends with `/`.
-    is_folder: bool,
-    /// The Markdown page its target names, below the root, where it names
-    /// one.
-    page: Option<String>,
+    desc: Box<str>,
     /// Its target, which keys a file that is no page.
-    target: String,
+    target: Box<str>,
     /// Whether no entry of the folder answers to its target: the row leads
     /// nowhere.
     broken: bool,
-    /// The folder its target is in, below the root as the row spells it,
-    /// for a row that is not broken: the folder it links, for a folder's.
-    child: String,
-    /// Whether the folder a folder's row links holds its index as a file.
-    child_index: bool,
+    /// Page-specific or folder-specific metadata.
+    kind: RowKind,
+}
+
+impl Row {
+    /// Returns the category of this row's label, or `""` when uncategorized.
+    fn category(&self) -> &str {
+        if self.category_len == 0 {
+            ""
+        } else {
+            &self.label[1..1 + self.category_len]
+        }
+    }
+
+    /// Returns whether this row links a folder.
+    fn is_folder(&self) -> bool {
+        matches!(self.kind, RowKind::Folder { .. })
+    }
+
+    /// Returns the Markdown page path below the root for a page row.
+    fn page(&self) -> Option<&str> {
+        match &self.kind {
+            RowKind::Page { path } => path.as_deref(),
+            RowKind::Folder { .. } => None,
+        }
+    }
+
+    /// Returns the child folder path below the root for a folder row.
+    fn child(&self) -> &str {
+        match &self.kind {
+            RowKind::Folder { child, .. } => child,
+            RowKind::Page { .. } => "",
+        }
+    }
+
+    /// Returns whether a folder row's target folder holds an `_index.md` file.
+    fn child_index(&self) -> bool {
+        matches!(
+            self.kind,
+            RowKind::Folder {
+                has_index: true,
+                ..
+            }
+        )
+    }
 }
 
 impl Indexes {
@@ -410,8 +749,8 @@ impl Indexes {
                             parsed
                                 .rows
                                 .iter()
-                                .filter(|row| row.is_folder && !row.broken)
-                                .map(|row| row.child.clone()),
+                                .filter(|row| row.is_folder() && !row.broken)
+                                .map(|row| row.child().to_owned()),
                         );
                     }
                 }
@@ -599,6 +938,44 @@ pub fn render(
     counts: &Counts,
     context: Context<'_>,
 ) -> Run<Map, MapError> {
+    let Run { result, notices } = render_to_sink(
+        listing,
+        indexes,
+        scope,
+        options,
+        policy,
+        counts,
+        context,
+        RenderSink::text(),
+    );
+    Run {
+        result: result.map(|(sink, markerless)| match sink {
+            RenderSink::Text { buf, .. } => Map {
+                text: buf,
+                markerless,
+            },
+            RenderSink::Stat(_) => unreachable!("render uses a text sink"),
+        }),
+        notices,
+    }
+}
+
+/// Renders the map directly into `sink`, shared by [`render`], [`map`], and
+/// [`map_stat`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper mirrors render()'s inputs plus the output sink"
+)]
+fn render_to_sink(
+    listing: &mut Listing<'_>,
+    indexes: &mut Indexes,
+    scope: &str,
+    options: &MapOptions,
+    policy: &MapPolicy,
+    counts: &Counts,
+    context: Context<'_>,
+    mut sink: RenderSink,
+) -> Run<(RenderSink, bool), MapError> {
     let mut notices = Vec::new();
     let folder_words = counts::folder_words(counts);
     let view = View {
@@ -619,13 +996,10 @@ pub fn render(
         if let Some(category) = &options.category {
             pass.category_matches(scope, category, options.markdown, &mut matches, 0)?;
         }
-        let mut lines = Vec::new();
-        pass.map_folder(scope, "", 0, &view, &matches, &mut lines)?;
+        let mut indent = String::new();
+        pass.map_folder(scope, &mut indent, 0, &view, &matches, &mut sink)?;
         let markerless = pass.warn_markerless(scope)?;
-        Ok(Map {
-            text: lines.join("\n"),
-            markerless,
-        })
+        Ok((sink, markerless))
     })();
     Run { result, notices }
 }
@@ -668,10 +1042,10 @@ impl Pass<'_, '_> {
         };
         let mut found = false;
         for row in &parsed.rows {
-            let matches_category = in_category(&row.category, Some(category));
-            if !row.is_folder {
+            let matches_category = in_category(row.category(), Some(category));
+            if !row.is_folder() {
                 if matches_category
-                    && markdown.is_none_or(|markdown| markdown == row.page.is_some())
+                    && markdown.is_none_or(|markdown| markdown == row.page().is_some())
                 {
                     found = true;
                 }
@@ -681,7 +1055,7 @@ impl Pass<'_, '_> {
                 found = true;
             }
             if !row.broken
-                && self.category_matches(&row.child, category, markdown, matches, nesting + 1)?
+                && self.category_matches(row.child(), category, markdown, matches, nesting + 1)?
             {
                 found = true;
             }
@@ -693,16 +1067,16 @@ impl Pass<'_, '_> {
     }
 
     /// Appends the lines of the folder `folder`, at the level `depth` below
-    /// the scope and indented by `indent`, to `lines`, as v1's
+    /// the scope and indented by `indent`, directly into `sink`, as v1's
     /// `_map_folder` draws them.
     fn map_folder(
         &mut self,
         folder: &str,
-        indent: &str,
+        indent: &mut String,
         depth: u64,
         view: &View<'_>,
         matches: &HashSet<String>,
-        lines: &mut Vec<String>,
+        sink: &mut RenderSink,
     ) -> Result<(), MapError> {
         if usize::try_from(depth).is_ok_and(|depth| depth >= RECURSION_LIMIT) {
             return Err(MapError::Recursion);
@@ -716,19 +1090,22 @@ impl Pass<'_, '_> {
                     .expect("a folder a row reaches should be a path below the root");
                 let name =
                     name::path_to_name(self.listing.root(), &path).map_err(MapError::RootName)?;
-                lines.push(format!("{indent}{name}/ (unindexed)"));
+                let out = sink.begin_row();
+                let _ = write!(out, "{indent}{name}/ (unindexed)");
+                sink.end_row();
             }
             return Ok(());
         };
         let category = view.options.category.as_deref();
         let unit = &view.policy.indent;
         for row in &parsed.rows {
-            let matches_category = in_category(&row.category, category);
-            if !row.is_folder && !matches_category {
+            let is_folder = row.is_folder();
+            let matches_category = in_category(row.category(), category);
+            if !is_folder && !matches_category {
                 continue;
             }
-            let is_markdown = !row.is_folder && row.page.is_some();
-            if !row.is_folder
+            let is_markdown = !is_folder && row.page().is_some();
+            if !is_folder
                 && view
                     .options
                     .markdown
@@ -736,57 +1113,49 @@ impl Pass<'_, '_> {
             {
                 continue;
             }
-            let unindexed = row.is_folder && !row.broken && !row.child_index;
-            // A child folder is drawn first, so the filter can drop a folder
-            // that shows no line.
-            let mut child_lines = Vec::new();
-            if row.is_folder
+            let unindexed = is_folder && !row.broken && !row.child_index();
+            let checkpoint = sink.checkpoint();
+            {
+                let out = sink.begin_row();
+                out.push_str(indent);
+                out.push_str(&row.label);
+                if unindexed {
+                    out.push_str(" (unindexed)");
+                } else if row.broken {
+                    out.push_str(" (broken)");
+                } else if view.options.words {
+                    out.push_str(" (");
+                    write_word_label(out, row, view);
+                    out.push(')');
+                }
+                if view.options.desc {
+                    write_described(out, &row.desc, view.desc_limit, &view.policy.ellipsis);
+                }
+            }
+            sink.end_row();
+            let rows_after_parent = sink.row_count();
+            if is_folder
                 && !unindexed
                 && !row.broken
                 && view.options.depth.is_none_or(|limit| depth < limit)
             {
-                self.warn_markerless(&row.child)?;
-                self.map_folder(
-                    &row.child,
-                    &format!("{indent}{unit}"),
-                    depth + 1,
-                    view,
-                    matches,
-                    &mut child_lines,
-                )?;
+                self.warn_markerless(row.child())?;
+                let prev_indent = indent.len();
+                indent.push_str(unit);
+                let result = self.map_folder(row.child(), indent, depth + 1, view, matches, sink);
+                indent.truncate(prev_indent);
+                result?;
             }
             // A folder past the depth still shows where a folder below it
-            // matches.
-            if row.is_folder
+            // matches; if neither it nor any rendered/matching descendant
+            // matched the filter, roll back the parent line cleanly.
+            if is_folder
                 && !matches_category
-                && child_lines.is_empty()
-                && (unindexed || row.broken || !matches.contains(&row.child))
+                && sink.row_count() == rows_after_parent
+                && (unindexed || row.broken || !matches.contains(row.child()))
             {
-                continue;
+                sink.rollback(checkpoint);
             }
-            let mut prefix = if row.category.is_empty() {
-                row.base.clone()
-            } else {
-                format!("[{}] {}", row.category, row.base)
-            };
-            if unindexed {
-                prefix.push_str(" (unindexed)");
-            } else if row.broken {
-                prefix.push_str(" (broken)");
-            } else if view.options.words {
-                prefix.push_str(&format!(" ({})", word_label(row, view)));
-            }
-            let desc = if view.options.desc {
-                described(&row.desc, view.desc_limit, &view.policy.ellipsis)
-            } else {
-                String::new()
-            };
-            if desc.is_empty() {
-                lines.push(format!("{indent}{prefix}"));
-            } else {
-                lines.push(format!("{indent}{prefix}: {desc}"));
-            }
-            lines.append(&mut child_lines);
         }
         Ok(())
     }
@@ -901,78 +1270,107 @@ fn read_index(root: &Path, folder: &str) -> Result<Option<String>, ReadError> {
 fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -> Parsed {
     let markerless = entries.is_some_and(|entries| marker::index_missing_marker(text, entries));
     let parsed = wiki_format::parse_index(text, marker::DELIMITER);
-    let expected = expected_targets(root, folder, entries);
+    let (expected, non_files) = expected_targets(root, folder, entries);
     let rows = parsed
         .links
         .into_iter()
         .filter(|link| link.label != PARENT)
-        .map(|link| row(root, link, &expected))
+        .map(|link| row(root, link, &expected, &non_files))
         .collect();
     Parsed { markerless, rows }
 }
 
 /// Returns the targets the rows of the folder `folder` below `root` are to
 /// link, in NFC, as v1's `_build_expected_links` gives them from the
-/// folder's listing `entries`: its parent's index, each folder in it and
-/// each file in it, a Markdown file by its stem where it links so. A folder
-/// that is gone links its parent alone.
-fn expected_targets(root: &Path, folder: &str, entries: Option<&Folder>) -> HashSet<String> {
-    let mut targets = HashSet::new();
+/// folder's listing `entries`, plus the set of literal stem paths already
+/// proven not to exist as files so [`row`] can skip redundant stem probes.
+fn expected_targets<'e>(
+    root: &Path,
+    folder: &str,
+    entries: Option<&'e Folder>,
+) -> (HashSet<Cow<'e, str>>, HashSet<&'e str>) {
+    let cap = entries.map_or(1, |e| 1 + e.folders.len() + e.files.len());
+    let mut targets = HashSet::with_capacity(cap);
+    let mut non_files = HashSet::new();
     if !folder.is_empty() {
-        let parent = PurePath::new(folder).parent();
-        let parent = if parent.as_str() == "." {
-            String::new()
-        } else {
-            parent.as_str().to_owned()
-        };
-        targets.insert(unicode::nfc(&link_of(&parent)).into_owned());
+        let parent = PurePath::parent_of(folder);
+        let parent = if parent == "." { "" } else { parent };
+        targets.insert(Cow::Owned(unicode::nfc(&link_of(parent)).into_owned()));
     }
     let Some(entries) = entries else {
-        return targets;
+        return (targets, non_files);
     };
     for child in &entries.folders {
-        targets.insert(unicode::nfc(&link_of(child.as_str())).into_owned());
+        targets.insert(Cow::Owned(
+            unicode::nfc(&link_of(child.as_str())).into_owned(),
+        ));
     }
     for page in &entries.files {
-        let target = if name::links_by_stem(root, page) {
-            name::link_target(page).unwrap_or_else(|| page.as_str().to_owned())
+        let path = page.as_str();
+        let target = if PurePath::suffix_of(path) == ".md" {
+            let stem = &path[..path.len() - 3];
+            if !is_file(&root.join(stem)) {
+                non_files.insert(stem);
+                stem
+            } else {
+                path
+            }
         } else {
-            page.as_str().to_owned()
+            path
         };
-        targets.insert(unicode::nfc(&target).into_owned());
+        targets.insert(unicode::nfc(target));
     }
-    targets
+    (targets, non_files)
 }
 
 /// Returns `link`, a row of an index, with what the file system answers for
 /// it, against the targets `expected` the index is to link.
-fn row(root: &Path, link: Link, expected: &HashSet<String>) -> Row {
+fn row(
+    root: &Path,
+    link: Link,
+    expected: &HashSet<Cow<'_, str>>,
+    non_files: &HashSet<&str>,
+) -> Row {
     let (category, base) = parse_category(&link.label);
-    let (category, base) = (category.to_owned(), base.to_owned());
+    let category_len = category.len();
     let is_folder = base.ends_with('/');
-    let page = name::target_page(root, &link.target)
-        .map(|page| String::from_utf8_lossy(name::relpath(root, &page).as_bytes()).into_owned());
     let broken = !expected.contains(unicode::nfc(&link.target).as_ref());
-    // A row that is not broken links an entry the listing holds, so its
-    // target is a plain path below the root.
-    let child = if broken {
-        String::new()
+    let kind = if is_folder {
+        // A row that is not broken links an entry the listing holds, so its
+        // target is a plain path below the root; only folder rows read `child`.
+        let child = if !broken {
+            link.target
+                .rfind('/')
+                .map_or_else(String::new, |at| link.target[..at].to_owned())
+        } else {
+            String::new()
+        };
+        let has_index = !broken && is_file(&root.join(index_of(&child)));
+        RowKind::Folder {
+            child: child.into_boxed_str(),
+            has_index,
+        }
     } else {
-        link.target
-            .rfind('/')
-            .map_or_else(String::new, |at| link.target[..at].to_owned())
+        let resolved_page = if non_files.contains(link.target.as_str()) {
+            let candidate = root.join(format!("{}.md", link.target));
+            is_file(&candidate).then_some(candidate)
+        } else {
+            name::target_page(root, &link.target)
+        };
+        let path = resolved_page.map(|page| {
+            String::from_utf8_lossy(name::relpath(root, &page).as_bytes())
+                .into_owned()
+                .into_boxed_str()
+        });
+        RowKind::Page { path }
     };
-    let child_index = is_folder && !broken && is_file(&root.join(index_of(&child)));
     Row {
-        category,
-        base,
-        desc: link.desc,
-        is_folder,
-        page,
-        target: link.target,
+        label: link.label.into_boxed_str(),
+        category_len,
+        desc: link.desc.into_boxed_str(),
+        target: link.target.into_boxed_str(),
         broken,
-        child,
-        child_index,
+        kind,
     }
 }
 
@@ -989,63 +1387,78 @@ fn in_category(category: &str, filter: Option<&[OsString]>) -> bool {
     }
 }
 
-/// Returns the word label of a row that is neither broken nor unindexed,
-/// as v1 writes it: a page's count, or a folder's index's count and the
-/// words below the folder, parted by `/`.
-fn word_label(row: &Row, view: &View<'_>) -> String {
+/// Appends the word label of a row that is neither broken nor unindexed
+/// directly to `out`, matching v1's `(page)` or `(page/tree)` formatting.
+fn write_word_label(out: &mut String, row: &Row, view: &View<'_>) {
     let count = |key: &str| {
         view.counts
             .get(unicode::nfc(key).as_ref())
             .copied()
             .unwrap_or_default()
     };
-    if row.is_folder {
-        let index = count(&index_of(&row.child));
+    if row.is_folder() {
+        let child = row.child();
+        let index = count(&index_of(child));
         // NOTE: v1 keys the folder by `str` of its path below the root,
         // which is `.` for the root itself, and its sums key the root as the
         // empty path: a row that links the root shows no words below it.
-        let tree_key = if row.child.is_empty() {
-            "."
-        } else {
-            row.child.as_str()
-        };
+        let tree_key = if child.is_empty() { "." } else { child };
         let tree = view
             .folder_words
             .get(unicode::nfc(tree_key).as_ref())
             .copied()
             .unwrap_or_default();
-        return format!(
-            "{}/{}",
-            wiki_pytext::float::format_words(index),
-            wiki_pytext::float::format_words(tree)
-        );
+        out.push_str(&wiki_pytext::float::format_words(index));
+        out.push('/');
+        out.push_str(&wiki_pytext::float::format_words(tree));
+        return;
     }
-    let key = row.page.as_deref().unwrap_or(&row.target);
-    wiki_pytext::float::format_words(count(key))
+    let key = row.page().unwrap_or(&row.target);
+    out.push_str(&wiki_pytext::float::format_words(count(key)));
 }
 
-/// Returns the description `desc` as a line shows it: on one line, its
-/// white space runs as one space; nothing for the placeholder; and cut to
-/// `limit` characters, the last of them `ellipsis`, where the limit leaves
-/// room for more than the mark.
-fn described(desc: &str, limit: Option<usize>, ellipsis: &str) -> String {
-    let folded = text::split(desc).collect::<Vec<&str>>().join(" ");
-    if folded == PLACEHOLDER {
-        return String::new();
+/// Appends `: <desc>` directly to `out` when `desc` is non-empty and not the
+/// placeholder, folding whitespace runs to a single space and truncating to
+/// `limit` characters with `ellipsis` when needed.
+fn write_described(out: &mut String, desc: &str, limit: Option<usize>, ellipsis: &str) {
+    if limit == Some(0) {
+        return;
+    }
+    let mut parts = text::split(desc);
+    let Some(first) = parts.next() else {
+        return;
+    };
+    let second = parts.next();
+    if second.is_none() && first == PLACEHOLDER {
+        return;
+    }
+    out.push_str(": ");
+    let start = out.len();
+    out.push_str(first);
+    if let Some(word) = second {
+        out.push(' ');
+        out.push_str(word);
+        for word in parts {
+            out.push(' ');
+            out.push_str(word);
+        }
     }
     let Some(limit) = limit else {
-        return folded;
+        return;
     };
-    let length = text::len(&folded);
-    if folded.is_empty() || (length <= limit) {
-        return folded;
+    let length = text::len(&out[start..]);
+    if length <= limit {
+        return;
     }
     let mark = text::len(ellipsis);
     if limit > mark {
-        let cut = text::offset(&folded, limit - mark);
-        return format!("{}{ellipsis}", &folded[..cut]);
+        let cut = text::offset(&out[start..], limit - mark);
+        out.truncate(start + cut);
+        out.push_str(ellipsis);
+    } else {
+        let cut = text::offset(&out[start..], limit);
+        out.truncate(start + cut);
     }
-    folded[..text::offset(&folded, limit)].to_owned()
 }
 
 /// Returns the most characters of a description shown, from the option
@@ -1081,4 +1494,40 @@ fn link_of(folder: &str) -> String {
 /// Returns whether `path` is a file, through a link.
 fn is_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that streaming [`StatSink`] matches [`summarize_text`] across
+    /// empty inputs, trailing empty lines, and embedded line separators.
+    #[test]
+    fn stat_sink_matches_summarize_text_metrics() {
+        let check = |rows: &[&str], markerless: bool| {
+            let mut sink = StatSink::default();
+            for row in rows {
+                sink.line_buf.push_str(row);
+                sink.commit_row();
+            }
+            let streamed = sink.finish(markerless);
+            let joined = rows.join("\n");
+            let exact = summarize_text(&joined, markerless);
+            assert_eq!(streamed, exact, "rows={rows:?}");
+        };
+
+        check(&[], true);
+        check(&[""], false);
+        check(&["", ""], false);
+        check(&["alpha beta", "gamma"], false);
+        check(&["alpha", ""], false);
+        check(&["a\r", "b"], false);
+        check(&["a\r", ""], false);
+        check(&["a\u{2028}"], false);
+        check(&["a\u{2028}b", "c"], false);
+        check(&["a", "\n"], false);
+        check(&["\r"], false);
+        check(&["\r", "\n"], false);
+        check(&["a\r\nb", "c\u{0085}d", "e"], false);
+    }
 }

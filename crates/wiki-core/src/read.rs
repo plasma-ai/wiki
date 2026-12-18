@@ -153,12 +153,10 @@ pub enum ReadError {
 /// among them.
 pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
     let bytes = read_regular(root, Path::new(relative.as_str()))?;
-    codec::read_text(&bytes)
-        .map(|text| text.into_owned())
-        .map_err(|error| ReadError::Decode {
-            path: relative.clone(),
-            start: error.start(),
-        })
+    codec::read_text_owned(bytes).map_err(|error| ReadError::Decode {
+        path: relative.clone(),
+        start: error.start(),
+    })
 }
 
 /// Returns whether the file `relative` below the wiki's root `root` holds a
@@ -225,13 +223,13 @@ pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source
         }
         Err(error) => return Err(error),
     };
-    let text = codec::read_text(&bytes).map_err(|error| ReadError::Decode {
+    let (text, crlf) = codec::read_text_with_crlf(bytes).map_err(|error| ReadError::Decode {
         path: relative.clone(),
         start: error.start(),
     })?;
     Ok(Source {
-        text: Some(text.into_owned()),
-        crlf: bytes.contains(&b'\r'),
+        text: Some(text),
+        crlf,
     })
 }
 
@@ -313,6 +311,71 @@ fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntry
             path: relative.to_path_buf(),
             start: error.start(),
         })
+}
+
+/// Maximum byte buffer capacity retained across repeated scratch reads so one
+/// unusually large file does not permanently bloat a worker's RSS.
+const MAX_REUSED_BYTES: usize = 256 * 1024;
+
+/// Reads the file `relative` below `root` into reusable `path_buf` and `bytes`
+/// scratch storage and decodes it as UTF-8 with universal newlines, returning
+/// a borrowed `&str` whenever the file is LF-only UTF-8.
+///
+/// # Errors
+///
+/// Returns the same errors as [`read_text`].
+pub(crate) fn read_text_into<'b>(
+    root: &Path,
+    relative: &RelativePath,
+    path_buf: &mut PathBuf,
+    bytes: &'b mut Vec<u8>,
+) -> Result<std::borrow::Cow<'b, str>, ReadError> {
+    read_regular_into(root, Path::new(relative.as_str()), path_buf, bytes)?;
+    codec::read_text(bytes).map_err(|error| ReadError::Decode {
+        path: relative.clone(),
+        start: error.start(),
+    })
+}
+
+/// Reads the bytes of `relative` below `root` into reusable `path_buf` and
+/// `bytes` buffers, keeping all `O_NONBLOCK` and regular-file checks of
+/// [`read_regular`].
+fn read_regular_into(
+    root: &Path,
+    relative: &Path,
+    path_buf: &mut PathBuf,
+    bytes: &mut Vec<u8>,
+) -> Result<(), ReadError> {
+    path_buf.clear();
+    path_buf.push(root);
+    path_buf.push(relative);
+    if bytes.capacity() > MAX_REUSED_BYTES {
+        *bytes = Vec::new();
+    } else {
+        bytes.clear();
+    }
+    let mut read = || -> io::Result<bool> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&*path_buf)?;
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_file() {
+            return Ok(false);
+        }
+        file.read_to_end(bytes)?;
+        Ok(true)
+    };
+    match read() {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ReadError::NotFile {
+            path: relative.to_path_buf(),
+        }),
+        Err(error) => Err(ReadError::Os {
+            path: path_buf.clone(),
+            error,
+        }),
+    }
 }
 
 /// Reads the bytes of the file `relative` below the wiki's root `root`, the

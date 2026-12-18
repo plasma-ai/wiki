@@ -215,47 +215,63 @@ pub(crate) fn edited_since_stamp(
     if status.names.is_empty() {
         return Ok(Vec::new());
     }
-    let spelled: HashMap<&str, Position> = plan
-        .files()
-        .map(|(position, path)| (path.as_str(), position))
-        .collect();
-    let mut composed: Option<HashMap<String, Position>> = None;
+    // Scale lookup with Git's edited candidate count rather than building
+    // whole-plan maps over every unchanged file.
+    let mut exact: HashMap<&str, Option<(Position, &RelativePath)>> =
+        HashMap::with_capacity(status.names.len());
+    for name in &status.names {
+        exact.entry(name.as_str()).or_insert(None);
+    }
+    let mut unmatched = exact.len();
+    for (position, path) in plan.files() {
+        if let Some(slot) = exact.get_mut(path.as_str()) {
+            if slot.is_none() {
+                unmatched -= 1;
+            }
+            *slot = Some((position, path));
+            if unmatched == 0 {
+                break;
+            }
+        }
+    }
+    let mut composed: Option<HashMap<String, (Position, &RelativePath)>> = None;
     // Each file once, at its first place, with the last name that found it.
-    let mut candidates: Vec<(Position, &str)> = Vec::new();
+    let mut candidates: Vec<(Position, &RelativePath, &str)> = Vec::new();
     let mut placed: HashMap<Position, usize> = HashMap::new();
     for name in &status.names {
-        let position = match spelled.get(name.as_str()) {
-            Some(&position) => Some(position),
+        let found = match exact.get(name.as_str()).copied().flatten() {
+            Some(pair) => Some(pair),
             None => composed
                 .get_or_insert_with(|| {
                     plan.files()
                         .map(|(position, path)| {
-                            (unicode::nfc(path.as_str()).into_owned(), position)
+                            (unicode::nfc(path.as_str()).into_owned(), (position, path))
                         })
                         .collect()
                 })
                 .get(unicode::nfc(name).as_ref())
                 .copied(),
         };
-        let Some(position) = position.filter(|&position| baseline(plan, position).is_some()) else {
+        let Some((position, path)) =
+            found.filter(|&(position, _)| baseline(plan, position).is_some())
+        else {
             continue;
         };
         match placed.get(&position) {
-            Some(&at) => candidates[at].1 = name,
+            Some(&at) => candidates[at].2 = name,
             None => {
                 placed.insert(position, candidates.len());
-                candidates.push((position, name));
+                candidates.push((position, path, name));
             }
         }
     }
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
-    let names: Vec<&str> = candidates.iter().map(|&(_, name)| name).collect();
+    let names: Vec<&str> = candidates.iter().map(|&(_, _, name)| name).collect();
     let heads = head_texts(git, root, &names, context)?;
-    let paths: HashMap<Position, &RelativePath> = plan.files().collect();
     let mut edited = Vec::new();
-    for (position, name) in candidates {
+    for (position, path, name) in candidates {
         let text = baseline(plan, position).expect("a candidate's text should be read");
         // git lists a change of line ends or of mode alone, which is no
         // edit: HEAD's text is read with its line ends made `\n`, as the
@@ -272,7 +288,6 @@ pub(crate) fn edited_since_stamp(
         if stamp::updated_stamp(Some(head))?.as_deref() != Some(stamp.as_str()) {
             continue;
         }
-        let path = paths[&position];
         // A file gone since the plan is the writer's to skip, as it skips
         // any file changed since.
         let Ok(modified) =

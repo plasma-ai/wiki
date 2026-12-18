@@ -160,6 +160,9 @@ impl<V: Copy> CharMap<V> {
 /// Returns `text` in Normalization Form C, as `unicodedata.normalize` returns
 /// it for `'NFC'`.
 pub fn nfc(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
     match unicode_normalization::is_nfc_quick(text.chars()) {
         IsNormalized::Yes => Cow::Borrowed(text),
         IsNormalized::No | IsNormalized::Maybe => Cow::Owned(text.nfc().collect()),
@@ -169,6 +172,9 @@ pub fn nfc(text: &str) -> Cow<'_, str> {
 /// Returns `text` in Normalization Form D, as `unicodedata.normalize` returns
 /// it for `'NFD'`.
 pub fn nfd(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
     match unicode_normalization::is_nfd_quick(text.chars()) {
         IsNormalized::Yes => Cow::Borrowed(text),
         IsNormalized::No | IsNormalized::Maybe => Cow::Owned(text.nfd().collect()),

@@ -88,11 +88,55 @@ impl Tree {
                 folder
                     .files
                     .iter()
-                    .filter(|file| all_files || (PurePath::new(file.as_str()).suffix() == ".md"))
+                    .filter(|file| all_files || (PurePath::suffix_of(file.as_str()) == ".md"))
                     .cloned(),
             );
         }
         files
+    }
+
+    /// Consumes the tree and returns its searchable files without cloning
+    /// every `RelativePath`.
+    pub(crate) fn into_search_files(self, all_files: bool) -> Vec<RelativePath> {
+        let capacity: usize = self
+            .folders
+            .iter()
+            .map(|folder| usize::from(folder.index) + folder.files.len())
+            .sum();
+        let mut files = Vec::with_capacity(capacity);
+        for folder in self.folders {
+            if folder.index {
+                files.push(RelativePath::walked(if folder.path.is_root() {
+                    INDEX.to_owned()
+                } else {
+                    format!("{}/{INDEX}", folder.path)
+                }));
+            }
+            files.extend(
+                folder
+                    .files
+                    .into_iter()
+                    .filter(|file| all_files || (PurePath::suffix_of(file.as_str()) == ".md")),
+            );
+        }
+        files
+    }
+
+    /// Returns borrowed references to every Markdown page (excluding
+    /// `_index.md`) in the tree, without cloning paths or constructing index
+    /// paths.
+    pub(crate) fn markdown_pages(&self) -> Vec<&RelativePath> {
+        let capacity: usize = self.folders.iter().map(|folder| folder.files.len()).sum();
+        let mut pages = Vec::with_capacity(capacity);
+        for folder in &self.folders {
+            pages.extend(
+                folder
+                    .files
+                    .iter()
+                    .filter(|file| PurePath::suffix_of(file.as_str()) == ".md"),
+            );
+        }
+        pages
     }
 }
 
@@ -280,7 +324,7 @@ pub enum PatternSource<'a> {
 #[derive(Debug)]
 enum Listed {
     /// Its entries, in the order Python sorts their names.
-    Entries(Vec<Entry>),
+    Entries(Arc<[Entry]>),
     /// Nothing: the folder is gone.
     Absent,
     /// The error of the listing.
@@ -611,25 +655,27 @@ impl<'a> Listing<'a> {
     ) -> Result<Option<Folder>, WalkError> {
         context.check_interrupt()?;
         let listed = match self.list(folder.as_str().as_bytes()) {
-            Listed::Entries(entries) => Ok(entries.clone()),
+            Listed::Entries(entries) => Ok(Arc::clone(entries)),
             Listed::Absent => return Ok(None),
             Listed::Failed(error) => Err(copied(error)),
         };
-        let mut entries = listed.map_err(|error| WalkError::ListFolder {
+        let entries_arc = listed.map_err(|error| WalkError::ListFolder {
             path: self.absolute(folder.as_str().as_bytes()),
             error,
         })?;
         // NOTE: v1 asks each entry what it is, and in a folder it can
         // read but not search every such question fails, so it passes
         // every entry by. One entry answers for all of them.
-        if let Some(entry) = entries.first() {
-            let asked = fs::symlink_metadata(
+        let entries: &[Entry] = if let Some(entry) = entries_arc.first()
+            && fs::symlink_metadata(
                 self.absolute(&joined(folder.as_str().as_bytes(), entry.name.as_bytes())),
-            );
-            if asked.is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) {
-                entries.clear();
-            }
-        }
+            )
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+        {
+            &[]
+        } else {
+            &entries_arc
+        };
         // A plain file or a folder spelled as the index needs no more
         // questions unless a kept file's name folds to the index's; a link,
         // anything else, and no such name at all do.
@@ -665,7 +711,7 @@ impl<'a> Listing<'a> {
             let verdict = if index {
                 Verdict::Exclude(Cause::Index)
             } else {
-                self.verdict(&entry, &relative, context, notices)?
+                self.verdict(entry, &relative, context, notices)?
             };
             match verdict {
                 Verdict::Exclude(cause) => excluded.push(Excluded {
@@ -684,7 +730,11 @@ impl<'a> Listing<'a> {
         // spelling the walk does not keep is not.
         let variant = kept.files.iter().any(|file| {
             let name = file.as_str().rsplit('/').next().unwrap_or_default();
-            text::casefold(name) == INDEX
+            if name.is_ascii() {
+                name.eq_ignore_ascii_case(INDEX)
+            } else {
+                text::casefold(name) == INDEX
+            }
         });
         if !plain || variant {
             let relative = joined(kept.path.as_str().as_bytes(), INDEX.as_bytes());
@@ -884,8 +934,8 @@ impl<'a> Listing<'a> {
     ) -> Result<&HashSet<Vec<u8>>, WalkError> {
         self.fence_asked = true;
         if self.fence.is_none() {
-            let candidates = self.candidates(context)?;
-            let probe = git::gitignore_matches(self.git, &self.root, &candidates, context)?;
+            let payload = self.candidates_payload(context)?;
+            let probe = git::gitignore_matches_payload(self.git, &self.root, payload, context)?;
             if probe == IgnoreProbe::Unavailable {
                 notices.push(Notice::GitFenceUnavailable);
             }
@@ -896,32 +946,33 @@ impl<'a> Listing<'a> {
         Ok(fence)
     }
 
-    /// Returns every entry below the root with no name on its path that
-    /// opens with a dot, a link to a folder included and nothing below it,
-    /// as `os.walk` lists them for v1's `_gitignore_matches`: the fence's
-    /// candidates, which git must be given whole. A folder that cannot be
-    /// listed is passed over.
-    fn candidates(&mut self, context: Context<'_>) -> Result<Vec<Vec<u8>>, Interrupted> {
-        let mut candidates = Vec::new();
+    /// Builds the NUL-delimited `./<path>\0` stdin payload for every entry
+    /// below the root with no name on its path that opens with a dot, a link
+    /// to a folder included and nothing below it, as `os.walk` lists them for
+    /// v1's `_gitignore_matches`: the fence's candidates, which git must be
+    /// given whole. A folder that cannot be listed is passed over.
+    fn candidates_payload(&mut self, context: Context<'_>) -> Result<Vec<u8>, Interrupted> {
+        let mut payload = Vec::with_capacity(64 * 1024);
+        git::push_joined_candidate(&mut payload, b"", b".");
+        git::push_joined_candidate(&mut payload, b"", INDEX.as_bytes());
         let mut stack = vec![Vec::new()];
         while let Some(folder) = stack.pop() {
             context.check_interrupt()?;
             let Listed::Entries(entries) = self.list(&folder) else {
                 continue;
             };
-            for entry in entries {
+            for entry in entries.iter() {
                 let name = entry.name.as_bytes();
                 if name.starts_with(b".") {
                     continue;
                 }
-                let relative = joined(&folder, name);
+                git::push_joined_candidate(&mut payload, &folder, name);
                 if entry.kind == Kind::Folder {
-                    stack.push(relative.clone());
+                    stack.push(joined(&folder, name));
                 }
-                candidates.push(relative);
             }
         }
-        Ok(candidates)
+        Ok(payload)
     }
 
     /// Returns the names in the folder `relative`, as `os.listdir` gives
@@ -947,14 +998,16 @@ impl<'a> Listing<'a> {
     /// Returns what the folder `relative` holds, listing it the first time
     /// it is asked for.
     fn list(&mut self, relative: &[u8]) -> &Listed {
-        let path = self.absolute(relative);
-        self.folders
-            .entry(relative.to_vec())
-            .or_insert_with(|| match read(&path) {
-                Ok(entries) => Listed::Entries(entries),
+        if !self.folders.contains_key(relative) {
+            let path = self.absolute(relative);
+            let listed = match read(&path) {
+                Ok(entries) => Listed::Entries(entries.into()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Listed::Absent,
                 Err(error) => Listed::Failed(error),
-            })
+            };
+            self.folders.insert(relative.to_vec(), listed);
+        }
+        &self.folders[relative]
     }
 
     /// Returns the wiki's exclude patterns, read from the settings the first
@@ -1017,11 +1070,20 @@ fn read(path: &Path) -> io::Result<Vec<Entry>> {
         });
     }
     // NOTE: Python sorts the paths of one folder by their names alone, so
-    // the name's code points are the key, never a path's bytes.
-    entries.sort_by(|left, right| {
-        codec::decode_surrogateescape(left.name.as_bytes())
-            .cmp(codec::decode_surrogateescape(right.name.as_bytes()))
+    // the name's code points are the key, never a path's bytes. For valid
+    // UTF-8 names, raw byte order is identical to Unicode code-point order.
+    let all_utf8 = entries.iter().all(|entry| {
+        let bytes = entry.name.as_bytes();
+        bytes.is_ascii() || str::from_utf8(bytes).is_ok()
     });
+    if all_utf8 {
+        entries.sort_unstable_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
+    } else {
+        entries.sort_by(|left, right| {
+            codec::decode_surrogateescape(left.name.as_bytes())
+                .cmp(codec::decode_surrogateescape(right.name.as_bytes()))
+        });
+    }
     Ok(entries)
 }
 

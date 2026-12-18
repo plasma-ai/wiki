@@ -318,6 +318,28 @@ fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
     Ok(())
 }
 
+/// Checks that editing and removing pages replaces or drops their indexed
+/// full-text rows cleanly without leaving stale hits or orphan rows behind.
+#[test]
+fn edits_and_removals_leave_no_stale_fts_rows() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"narwhal\n"), ("b.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("narwhal")?, ["a.md"]);
+    assert_eq!(sandbox.paths("walrus")?, ["b.md"]);
+
+    sandbox.write("a.md", b"beluga\n")?;
+    fs::remove_file(sandbox.root.join("b.md"))?;
+    assert!(sandbox.paths("narwhal")?.is_empty());
+    assert!(sandbox.paths("walrus")?.is_empty());
+    assert_eq!(sandbox.paths("beluga")?, ["a.md"]);
+
+    let db = rusqlite::Connection::open(sandbox.root.join(".wiki/cache/search.v2.db"))?;
+    let fts_count: i64 = db.query_row("SELECT COUNT(*) FROM notes_fts", (), |r| r.get(0))?;
+    let files_count: i64 = db.query_row("SELECT COUNT(*) FROM files", (), |r| r.get(0))?;
+    assert_eq!(fts_count, 1);
+    assert_eq!(files_count, 1);
+    Ok(())
+}
+
 /// Checks that a page is found by each field of its row: its name and its
 /// title where they differ from its stem, its description, a heading, its
 /// tags, and a prefix of a word under `prefix`.
