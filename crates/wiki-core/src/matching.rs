@@ -10,6 +10,7 @@
 
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 
 use wiki_format::LineKey;
 use wiki_pytext::path::PurePath;
@@ -47,6 +48,38 @@ pub struct Hit {
     /// The line as the file holds it, its key and quotes kept where the
     /// value of a field was searched.
     pub line: String,
+}
+
+/// What detail each matching file should return to the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchMode {
+    /// Only whether a file matched (no line numbers or line text retained).
+    Paths,
+    /// Matching 1-based line numbers (no line text retained).
+    LineNumbers,
+    /// Matching 1-based line numbers and line text.
+    Lines,
+}
+
+/// The matches found inside one file under [`match_mode`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileMatch {
+    /// The file matched at least once under [`MatchMode::Paths`].
+    Path(RelativePath),
+    /// The matching 1-based line numbers under [`MatchMode::LineNumbers`].
+    LineNumbers {
+        /// The file that holds the matching lines.
+        path: RelativePath,
+        /// Matching 1-based line numbers in file order.
+        lines: Vec<usize>,
+    },
+    /// The matching lines under [`MatchMode::Lines`].
+    Lines {
+        /// The file that holds the matching lines.
+        path: RelativePath,
+        /// Matching `(line_number, line)` pairs in file order.
+        lines: Vec<(usize, String)>,
+    },
 }
 
 /// The failure of [`compile`] and [`match_lines`].
@@ -192,6 +225,46 @@ pub fn match_lines(
     all_files: bool,
     context: Context<'_>,
 ) -> Run<Vec<Hit>, MatchError> {
+    let Run { result, notices } = match_mode(
+        listing,
+        search,
+        name,
+        fields,
+        all_files,
+        MatchMode::Lines,
+        context,
+    );
+    let result = result.map(|files| {
+        let mut hits = Vec::new();
+        for file in files {
+            if let FileMatch::Lines { path, lines } = file {
+                hits.extend(lines.into_iter().map(|(line_number, line)| Hit {
+                    path: path.clone(),
+                    line_number,
+                    line,
+                }));
+            }
+        }
+        hits
+    });
+    Run { result, notices }
+}
+
+/// Walks the scope `name` and searches its files as [`match_lines`] does,
+/// retaining only the detail requested by `mode`.
+///
+/// # Errors
+///
+/// Returns the same errors and notices as [`match_lines`].
+pub fn match_mode(
+    listing: &mut Listing<'_>,
+    search: &LineSearch,
+    name: &str,
+    fields: Option<&[String]>,
+    all_files: bool,
+    mode: MatchMode,
+    context: Context<'_>,
+) -> Run<Vec<FileMatch>, MatchError> {
     let mut notices = Vec::new();
     let result = matched(
         listing,
@@ -199,6 +272,7 @@ pub fn match_lines(
         name,
         fields,
         all_files,
+        mode,
         context,
         &mut notices,
     );
@@ -207,7 +281,13 @@ pub fn match_lines(
 
 /// What the search of one file found.
 enum Searched {
-    /// The lines found, by their number and their text.
+    /// No lines matched.
+    None,
+    /// At least one line matched under [`MatchMode::Paths`].
+    Matched,
+    /// Matching 1-based line numbers under [`MatchMode::LineNumbers`].
+    LineNumbers(Vec<usize>),
+    /// The lines found, by their number and their text, under [`MatchMode::Lines`].
     Lines(Vec<(usize, String)>),
     /// Nothing: the file is gone.
     Gone,
@@ -215,17 +295,22 @@ enum Searched {
     Undecoded,
 }
 
-/// Walks the scope and searches its files as [`match_lines`] does, and
+/// Walks the scope and searches its files as [`match_mode`] does, and
 /// pushes each notice onto `notices` as it is emitted.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading the public match_mode parameters and notice buffer"
+)]
 fn matched(
     listing: &mut Listing<'_>,
     search: &LineSearch,
     name: &str,
     fields: Option<&[String]>,
     all_files: bool,
+    mode: MatchMode,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Vec<Hit>, MatchError> {
+) -> Result<Vec<FileMatch>, MatchError> {
     let scope = if name.is_empty() {
         RelativePath::root()
     } else {
@@ -241,13 +326,16 @@ fn matched(
         notices: walked,
     } = context.time(|| Stage::Walk, || listing.walk(&scope, context));
     notices.extend(walked);
-    let files = result?.search_files(all_files);
-    let Run {
-        result,
-        notices: found,
-    } = find_lines(listing.root(), &files, search, fields, context);
-    notices.extend(found);
-    result
+    let files = result?.into_search_files(all_files);
+    found_mode_owned(
+        listing.root(),
+        files,
+        search,
+        fields,
+        mode,
+        context,
+        notices,
+    )
 }
 
 /// Reads each of `files`, below the wiki's root `root`, and returns the
@@ -269,44 +357,111 @@ pub fn find_lines(
     context: Context<'_>,
 ) -> Run<Vec<Hit>, MatchError> {
     let mut notices = Vec::new();
-    let result = found(root, files, search, fields, context, &mut notices);
-    Run { result, notices }
-}
-
-/// Searches the files as [`find_lines`] does, and pushes each notice onto
-/// `notices` as it is emitted.
-fn found(
-    root: &Path,
-    files: &[RelativePath],
-    search: &LineSearch,
-    fields: Option<&[String]>,
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<Vec<Hit>, MatchError> {
-    let fields: Option<Vec<&str>> =
-        fields.map(|fields| fields.iter().map(String::as_str).collect());
-    // NOTE: Each file's answer is kept, its failure among them, so the files
-    // before the first that fails give their notices, as v1 gives each
-    // before it reads the next file.
-    let searched = context.time(
-        || Stage::Read,
-        || {
-            parallel::map(files, context, |path| {
-                Ok::<_, Interrupted>(search_file(root, path, search, fields.as_deref(), context))
-            })
-        },
-    )?;
-    let mut hits = Vec::new();
-    for (path, searched) in files.iter().zip(searched) {
-        match searched? {
-            Searched::Lines(lines) => {
+    let result = found_mode(
+        root,
+        files,
+        search,
+        fields,
+        MatchMode::Lines,
+        context,
+        &mut notices,
+    )
+    .map(|matched_files| {
+        let mut hits = Vec::new();
+        for file in matched_files {
+            if let FileMatch::Lines { path, lines } = file {
                 hits.extend(lines.into_iter().map(|(line_number, line)| Hit {
                     path: path.clone(),
                     line_number,
                     line,
                 }));
             }
-            Searched::Gone => {}
+        }
+        hits
+    });
+    Run { result, notices }
+}
+
+/// Worker-local reusable buffers for reading files in [`search_file`].
+struct MatchScratch {
+    /// Reusable full filesystem path buffer.
+    path: PathBuf,
+    /// Reusable raw file byte buffer.
+    bytes: Vec<u8>,
+}
+
+/// Searches owned `files` in parallel according to `mode`, moving matching
+/// paths out of `files` instead of cloning them.
+fn found_mode_owned(
+    root: &Path,
+    files: Vec<RelativePath>,
+    search: &LineSearch,
+    fields: Option<&[String]>,
+    mode: MatchMode,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<FileMatch>, MatchError> {
+    let searched = search_all(root, &files, search, fields, mode, context)?;
+    let mut matches = Vec::new();
+    for (path, searched) in files.into_iter().zip(searched) {
+        match searched? {
+            Searched::None | Searched::Gone => {}
+            Searched::Matched => matches.push(FileMatch::Path(path)),
+            Searched::LineNumbers(lines) => {
+                if !lines.is_empty() {
+                    matches.push(FileMatch::LineNumbers { path, lines });
+                }
+            }
+            Searched::Lines(lines) => {
+                if !lines.is_empty() {
+                    matches.push(FileMatch::Lines { path, lines });
+                }
+            }
+            Searched::Undecoded => {
+                if is_page(&path) {
+                    notices.push(Notice::ReadSkip {
+                        path: path.as_str().to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(matches)
+}
+
+/// Searches the files in parallel according to `mode`, pushing each notice onto
+/// `notices` in file order.
+fn found_mode(
+    root: &Path,
+    files: &[RelativePath],
+    search: &LineSearch,
+    fields: Option<&[String]>,
+    mode: MatchMode,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<FileMatch>, MatchError> {
+    let searched = search_all(root, files, search, fields, mode, context)?;
+    let mut matches = Vec::new();
+    for (path, searched) in files.iter().zip(searched) {
+        match searched? {
+            Searched::None | Searched::Gone => {}
+            Searched::Matched => matches.push(FileMatch::Path(path.clone())),
+            Searched::LineNumbers(lines) => {
+                if !lines.is_empty() {
+                    matches.push(FileMatch::LineNumbers {
+                        path: path.clone(),
+                        lines,
+                    });
+                }
+            }
+            Searched::Lines(lines) => {
+                if !lines.is_empty() {
+                    matches.push(FileMatch::Lines {
+                        path: path.clone(),
+                        lines,
+                    });
+                }
+            }
             Searched::Undecoded => {
                 // A page may hold the pattern, so its skip is told, where a
                 // file under `--all` that is not UTF-8 is expected.
@@ -318,11 +473,52 @@ fn found(
             }
         }
     }
-    Ok(hits)
+    Ok(matches)
+}
+
+/// Runs [`search_file`] over `files` in parallel with worker-local reusable I/O
+/// buffers, keeping every file's answer in order.
+fn search_all(
+    root: &Path,
+    files: &[RelativePath],
+    search: &LineSearch,
+    fields: Option<&[String]>,
+    mode: MatchMode,
+    context: Context<'_>,
+) -> Result<Vec<Result<Searched, MatchError>>, Interrupted> {
+    let fields: Option<Vec<&str>> =
+        fields.map(|fields| fields.iter().map(String::as_str).collect());
+    // NOTE: Each file's answer is kept, its failure among them, so the files
+    // before the first that fails give their notices, as v1 gives each
+    // before it reads the next file.
+    context.time(
+        || Stage::Read,
+        || {
+            parallel::map_with_scratch(
+                files,
+                context,
+                || MatchScratch {
+                    path: PathBuf::new(),
+                    bytes: Vec::new(),
+                },
+                |scratch, path| {
+                    Ok::<_, Interrupted>(search_file(
+                        root,
+                        path,
+                        search,
+                        fields.as_deref(),
+                        mode,
+                        context,
+                        scratch,
+                    ))
+                },
+            )
+        },
+    )
 }
 
 /// Reads the file `path` below the wiki's root `root` and searches its
-/// lines as [`match_lines`] does: the body, or the lines of `fields`.
+/// lines as [`match_mode`] does: the body, or the lines of `fields`.
 ///
 /// The run's interrupt is checked before each line, so a long file stops
 /// at the line it has reached, and between the rounds of a long search of
@@ -332,9 +528,11 @@ fn search_file(
     path: &RelativePath,
     search: &LineSearch,
     fields: Option<&[&str]>,
+    mode: MatchMode,
     context: Context<'_>,
+    scratch: &mut MatchScratch,
 ) -> Result<Searched, MatchError> {
-    let text = match read::read_text(root, path) {
+    let text = match read::read_text_into(root, path, &mut scratch.path, &mut scratch.bytes) {
         Ok(text) => text,
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Searched::Gone);
@@ -342,14 +540,13 @@ fn search_file(
         Err(ReadError::Decode { .. }) => return Ok(Searched::Undecoded),
         Err(error) => return Err(MatchError::Read(error)),
     };
-    let lines: Vec<&str> = text::split_lines(&text).collect();
-    // A file that is no page is searched whole, so its leading `---` pair
-    // is body text.
-    let frontmatter = if is_page(path) {
-        wiki_format::parse_page(&text).0
-    } else {
-        None
-    };
+    let page = is_page(path);
+    // Reject negative files on the whole decoded text before splitting
+    // frontmatter or scanning for exotic line separators: every body line is a
+    // substring of `text`.
+    if fields.is_none() && !search.may_match_text(&text) {
+        return Ok(Searched::None);
+    }
     let found = |line: &str| -> Result<bool, MatchError> {
         search
             .try_is_match_checking(line, || context.check_interrupt())?
@@ -359,43 +556,271 @@ fn search_file(
                 error,
             })
     };
-    let mut hits = Vec::new();
-    match (fields, frontmatter) {
-        (Some(fields), Some(frontmatter)) => {
-            // Where the composed block names its key lines, a line it does not
-            // name opens no key, and the line grammar reads any other block.
-            let keys = frontmatter.line_keys();
-            for line_number in frontmatter.field_line_ranges(&lines, fields) {
-                context.check_interrupt()?;
-                let line = lines[line_number - 1];
-                let key = match keys.get(&line_number) {
-                    Some(key) => LineKey::Composed(key),
-                    None if keys.is_empty() => LineKey::Grammar,
-                    None => LineKey::Unkeyed,
-                };
-                let value = wiki_format::field_value(line, key);
-                if found(&value)? {
-                    hits.push((line_number, line.to_owned()));
+
+    if let Some(fields) = fields {
+        let Some((frontmatter, _)) = page
+            .then(|| wiki_format::parse_page(&text))
+            .and_then(|(frontmatter, body)| frontmatter.map(|block| (block, body)))
+        else {
+            return Ok(Searched::None);
+        };
+        let lines: Vec<&str> = text::split_lines(&text).collect();
+        // Where the composed block names its key lines, a line it does not
+        // name opens no key, and the line grammar reads any other block.
+        let keys = frontmatter.line_keys();
+        let infallible = mode == MatchMode::Paths && search.is_infallible_for_text(&text);
+        let mut matched_any = false;
+        let mut line_numbers = Vec::new();
+        let mut hit_lines = Vec::new();
+        for line_number in frontmatter.field_line_ranges(&lines, fields) {
+            context.check_interrupt()?;
+            let line = lines[line_number - 1];
+            let key = match keys.get(&line_number) {
+                Some(key) => LineKey::Composed(key),
+                None if keys.is_empty() => LineKey::Grammar,
+                None => LineKey::Unkeyed,
+            };
+            let value = wiki_format::field_value(line, key);
+            if found(&value)? {
+                match mode {
+                    MatchMode::Paths => {
+                        if infallible {
+                            return Ok(Searched::Matched);
+                        }
+                        matched_any = true;
+                    }
+                    MatchMode::LineNumbers => line_numbers.push(line_number),
+                    MatchMode::Lines => hit_lines.push((line_number, line.to_owned())),
                 }
             }
         }
-        (Some(_), None) => {}
-        (None, frontmatter) => {
-            // The body is all that follows the frontmatter, so the heading
-            // and an index's rows are searched, as `read` returns them.
-            let body_start = frontmatter.map_or(0, |block| block.as_str().split('\n').count());
-            for (index, line) in lines.iter().enumerate().skip(body_start) {
-                context.check_interrupt()?;
-                if found(line)? {
-                    hits.push((index + 1, (*line).to_owned()));
+        return Ok(match mode {
+            MatchMode::Paths => {
+                if matched_any {
+                    Searched::Matched
+                } else {
+                    Searched::None
                 }
+            }
+            MatchMode::LineNumbers => Searched::LineNumbers(line_numbers),
+            MatchMode::Lines => Searched::Lines(hit_lines),
+        });
+    }
+
+    // A file that is no page is searched whole, so its leading `---` pair
+    // is body text.
+    let (frontmatter, body) = if page {
+        wiki_format::split_page(&text)
+    } else {
+        (None, text.as_ref())
+    };
+    let exotic_fm = frontmatter.is_some_and(|(block, _)| {
+        block.contains(|c: char| {
+            matches!(
+                c,
+                '\r' | '\x0b'
+                    | '\x0c'
+                    | '\x1c'
+                    | '\x1d'
+                    | '\x1e'
+                    | '\u{0085}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+            )
+        })
+    });
+    if !exotic_fm {
+        if mode == MatchMode::Paths
+            && let Some(matched) = search.exact_text_match(body)
+        {
+            context.check_interrupt()?;
+            return Ok(if matched {
+                Searched::Matched
+            } else {
+                Searched::None
+            });
+        }
+        if frontmatter.is_some() && !search.may_match_text(body) {
+            return Ok(Searched::None);
+        }
+    }
+
+    // The body is all that follows the frontmatter, so the heading and an
+    // index's rows are searched, as `read` returns them.
+    let body_start = frontmatter.map_or(0, |(_, line_count)| line_count);
+    let infallible = mode == MatchMode::Paths
+        && search.is_infallible_for_text(if exotic_fm { &text } else { body });
+    let mut matched_any = false;
+    let mut line_numbers = Vec::new();
+    let mut hit_lines = Vec::new();
+    let mut visit = |line_number: usize, line: &str| -> Result<bool, MatchError> {
+        context.check_interrupt()?;
+        if found(line)? {
+            match mode {
+                MatchMode::Paths => {
+                    if infallible {
+                        return Ok(true);
+                    }
+                    matched_any = true;
+                }
+                MatchMode::LineNumbers => line_numbers.push(line_number),
+                MatchMode::Lines => hit_lines.push((line_number, line.to_owned())),
+            }
+        }
+        Ok(false)
+    };
+    if exotic_fm {
+        for (index, line) in text::split_lines(&text).enumerate().skip(body_start) {
+            if visit(index + 1, line)? {
+                return Ok(Searched::Matched);
+            }
+        }
+    } else {
+        for (index, line) in text::split_lines(body).enumerate() {
+            if visit(body_start + index + 1, line)? {
+                return Ok(Searched::Matched);
             }
         }
     }
-    Ok(Searched::Lines(hits))
+    Ok(match mode {
+        MatchMode::Paths => {
+            if matched_any {
+                Searched::Matched
+            } else {
+                Searched::None
+            }
+        }
+        MatchMode::LineNumbers => Searched::LineNumbers(line_numbers),
+        MatchMode::Lines => Searched::Lines(hit_lines),
+    })
 }
 
 /// Returns whether the file `path` is a page, a file whose suffix is `.md`.
 fn is_page(path: &RelativePath) -> bool {
-    PurePath::new(path.as_str()).suffix() == ".md"
+    PurePath::suffix_of(path.as_str()) == ".md"
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::AtomicBool;
+
+    use wiki_pytext::re::Flags;
+
+    use super::*;
+
+    /// Checks that `search_file` handles `Paths`, `LineNumbers`, and `Lines`
+    /// identically across body text, frontmatter `-f` fields, and exotic
+    /// Unicode line breaks in frontmatter.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes temporary pages in a fresh tempdir"
+    )]
+    fn search_file_covers_match_modes_fields_and_exotic_frontmatter() -> anyhow::Result<()> {
+        let running = AtomicBool::new(false);
+        let context = Context::new(&running);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+
+        let page_path = RelativePath::walked("note.md".to_owned());
+        fs::write(
+            root.join("note.md"),
+            "---\ntitle: Alpha\u{2028}Beta\ndesc: Needle field\n---\nBody needle line\nSecond needle\n",
+        )?;
+
+        let pattern = Pattern::new(
+            "needle",
+            Flags {
+                ignore_case: true,
+                ..Flags::default()
+            },
+        )?;
+        let search = LineSearch::new(pattern);
+
+        // Body search with exotic U+2028 inside frontmatter across all three modes.
+        let mut scratch = MatchScratch {
+            path: PathBuf::new(),
+            bytes: Vec::new(),
+        };
+        let paths = search_file(
+            root,
+            &page_path,
+            &search,
+            None,
+            MatchMode::Paths,
+            context,
+            &mut scratch,
+        )?;
+        assert!(matches!(paths, Searched::Matched));
+        let nums = search_file(
+            root,
+            &page_path,
+            &search,
+            None,
+            MatchMode::LineNumbers,
+            context,
+            &mut scratch,
+        )?;
+        let lines = search_file(
+            root,
+            &page_path,
+            &search,
+            None,
+            MatchMode::Lines,
+            context,
+            &mut scratch,
+        )?;
+        let Searched::LineNumbers(num_vec) = nums else {
+            panic!("expected line numbers");
+        };
+        let Searched::Lines(line_vec) = lines else {
+            panic!("expected lines");
+        };
+        assert_eq!(num_vec, vec![5, 6]);
+        assert_eq!(
+            line_vec,
+            vec![
+                (5, "Body needle line".to_owned()),
+                (6, "Second needle".to_owned()),
+            ]
+        );
+
+        // Field search across all three modes.
+        let fields = ["desc"];
+        let f_paths = search_file(
+            root,
+            &page_path,
+            &search,
+            Some(&fields),
+            MatchMode::Paths,
+            context,
+            &mut scratch,
+        )?;
+        assert!(matches!(f_paths, Searched::Matched));
+        let f_nums = search_file(
+            root,
+            &page_path,
+            &search,
+            Some(&fields),
+            MatchMode::LineNumbers,
+            context,
+            &mut scratch,
+        )?;
+        assert!(matches!(f_nums, Searched::LineNumbers(ref hits) if hits == &[3]));
+        let f_lines = search_file(
+            root,
+            &page_path,
+            &search,
+            Some(&fields),
+            MatchMode::Lines,
+            context,
+            &mut scratch,
+        )?;
+        assert!(matches!(
+            f_lines,
+            Searched::Lines(ref hits) if hits == &[(3, "desc: Needle field".to_owned())]
+        ));
+        Ok(())
+    }
 }

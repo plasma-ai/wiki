@@ -32,6 +32,10 @@ const FIRST_ROUND: u32 = 20;
 pub struct LineSearch {
     pattern: Pattern,
     filter: Option<Engine>,
+    text_filter: Option<Engine>,
+    /// Whether `text_filter` decides line matching on a whole body without
+    /// needing per-line splitting.
+    exact_text_filter: bool,
     /// The pattern's form for any text on the backtracking engine, by
     /// round: round `k` gives up past `2^(FIRST_ROUND + k)` backtracks. A
     /// round is compiled when a search first reaches it.
@@ -39,13 +43,17 @@ pub struct LineSearch {
 }
 
 impl LineSearch {
-    /// Builds the search of `pattern`, with its line filter where it has
-    /// one.
+    /// Builds the search of `pattern`, with its line and whole-text filters
+    /// where it has them.
     pub fn new(pattern: Pattern) -> Self {
         let filter = pattern.line_filter();
+        let text_filter = pattern.text_filter();
+        let exact_text_filter = text_filter.is_some() && pattern.is_exact_single_line_text_filter();
         Self {
             pattern,
             filter,
+            text_filter,
+            exact_text_filter,
             rounds: (FIRST_ROUND..usize::BITS - 1)
                 .map(|_| OnceLock::new())
                 .collect(),
@@ -55,6 +63,36 @@ impl LineSearch {
     /// Returns the pattern searched for.
     pub fn pattern(&self) -> &Pattern {
         &self.pattern
+    }
+
+    /// Returns whether `text` may hold a line the pattern matches.
+    ///
+    /// A `false` answer guarantees no line of `text` matches, checked by a
+    /// whole-text automaton with zero-width assertions removed. A `true`
+    /// answer asks the caller to test lines with
+    /// [`Self::try_is_match_checking`].
+    pub fn may_match_text(&self, text: &str) -> bool {
+        let Some(filter) = &self.text_filter else {
+            return true;
+        };
+        filter.is_match(text).unwrap_or(true)
+    }
+
+    /// Returns `Some(matched)` when the whole-text automaton alone proves
+    /// whether any line of `text` matches (for assertion-free patterns that
+    /// cannot match line breaks), or `None` when callers must inspect lines.
+    pub fn exact_text_match(&self, text: &str) -> Option<bool> {
+        if !self.exact_text_filter {
+            return None;
+        }
+        self.text_filter.as_ref()?.is_match(text).ok()
+    }
+
+    /// Returns whether every line of `text` runs on the infallible automaton,
+    /// so a paths-only caller can stop at the first matching line without
+    /// risking hiding a later backtracking failure.
+    pub fn is_infallible_for_text(&self, text: &str) -> bool {
+        self.pattern.is_automaton_for_lines(text)
     }
 
     /// Returns whether the pattern finds a match in `line`, as
@@ -108,5 +146,37 @@ impl LineSearch {
             }
         }
         Ok(engine.is_match(line))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LineSearch;
+    use crate::re::Flags;
+    use crate::re::Pattern;
+
+    /// Checks that `may_match_text` rejects bodies that cannot match any line
+    /// and never rejects a body that holds a matching line, across anchored,
+    /// word-boundary, lookaround, backreference, and empty-matching patterns.
+    #[test]
+    fn text_prefilter_never_rejects_a_matching_line() {
+        let body = "alpha beta\ngamma quarterly delta\nfoobar\n";
+        let absent = "one two\nthree four\n";
+
+        for (raw, expected_in_body, expected_in_absent) in [
+            ("quarterly", true, false),
+            (r"^gamma quarterly delta$", true, false),
+            (r"\bquarterly\b", true, false),
+            (r"foo(?=bar)", true, false),
+            (r"(?<=foo)bar", true, false),
+            (r"(a)\1", true, true), // backreference disables prefilter -> conservative true
+            (r"^$", true, true),    // empty-matching disables prefilter -> conservative true
+        ] {
+            let search = LineSearch::new(
+                Pattern::new(raw, Flags::default()).expect("test pattern should compile"),
+            );
+            assert_eq!(search.may_match_text(body), expected_in_body, "{raw}");
+            assert_eq!(search.may_match_text(absent), expected_in_absent, "{raw}");
+        }
     }
 }

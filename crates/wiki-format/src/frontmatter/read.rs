@@ -399,8 +399,11 @@ impl Frontmatter {
     /// Returns the byte offset of the line before which fields are added:
     /// the line [`grammar::end_line`] names.
     pub fn block_end(&self) -> usize {
-        let lines: Vec<&str> = self.as_str().split('\n').collect();
-        line_start(&lines, grammar::end_line(&lines))
+        let end = self.end_line_index();
+        self.line_starts()
+            .get(end)
+            .copied()
+            .unwrap_or(self.as_str().len())
     }
 
     /// Returns the bytes of the first field of `key`, or `None` where the
@@ -425,16 +428,17 @@ impl Frontmatter {
         let block = self.block();
         let text = self.as_str();
         if block.kind == BlockKind::Mapping && !block.keys.is_empty() {
-            let lines: Vec<&str> = text.split('\n').collect();
             let keys = &block.keys;
             let position = keys
                 .iter()
                 .position(|line| line.key.as_deref() == Some(key))?;
             let end = keys
                 .get(position + 1)
-                .map_or_else(|| grammar::end_line(&lines), |next| next.line);
-            let start = line_start(&lines, keys[position].line);
-            return Some(start..line_start(&lines, end));
+                .map_or_else(|| self.end_line_index(), |next| next.line);
+            let starts = self.line_starts();
+            let start = starts[keys[position].line];
+            let end_offset = starts.get(end).copied().unwrap_or(text.len());
+            return Some(start..end_offset);
         }
         // The extent patterns hold no lookaround, so the search of a whole
         // block runs on the automaton and cannot panic.
@@ -789,10 +793,4 @@ fn block_value(frontmatter: &str, key: &str) -> Option<String> {
 /// Returns how wide the white space that opens `line` is, in code points.
 fn indentation(line: &str) -> usize {
     text::len(line) - text::len(text::lstrip(line))
-}
-
-/// Returns the byte offset of the line `line` of a text split at its
-/// newlines into `lines`.
-fn line_start(lines: &[&str], line: usize) -> usize {
-    lines[..line].iter().map(|text| text.len() + 1).sum()
 }

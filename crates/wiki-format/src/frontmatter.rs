@@ -80,6 +80,9 @@ struct Shared {
     text: Box<str>,
     /// What a strict reader composes from the text, once it has been read.
     block: OnceLock<Block>,
+    /// Byte offset of the start of each `\n`-delimited line, computed lazily
+    /// once per immutable block.
+    line_starts: OnceLock<Box<[usize]>>,
 }
 
 impl Frontmatter {
@@ -89,6 +92,7 @@ impl Frontmatter {
             shared: Arc::new(Shared {
                 text: text.into(),
                 block: OnceLock::new(),
+                line_starts: OnceLock::new(),
             }),
         }
     }
@@ -96,6 +100,57 @@ impl Frontmatter {
     /// Returns the text of the block.
     pub fn as_str(&self) -> &str {
         &self.shared.text
+    }
+
+    /// Returns the cached byte offsets of every `\n`-separated line in this
+    /// block.
+    pub(crate) fn line_starts(&self) -> &[usize] {
+        self.shared.line_starts.get_or_init(|| {
+            let bytes = self.shared.text.as_bytes();
+            let mut starts = vec![0];
+            for (index, &byte) in bytes.iter().enumerate() {
+                if byte == b'\n' {
+                    starts.push(index + 1);
+                }
+            }
+            starts.into_boxed_slice()
+        })
+    }
+
+    /// Returns the byte slice of 0-based line `index` in this block.
+    pub(crate) fn line_at(&self, index: usize) -> &str {
+        let starts = self.line_starts();
+        let start = starts[index];
+        let end = starts
+            .get(index + 1)
+            .map_or(self.shared.text.len(), |&next| next - 1);
+        &self.shared.text[start..end]
+    }
+
+    /// Returns the line index before which new fields are appended, matching
+    /// [`grammar::end_line`] without allocating a `Vec<&str>`.
+    pub(crate) fn end_line_index(&self) -> usize {
+        let starts = self.line_starts();
+        let end = starts
+            .len()
+            .checked_sub(1)
+            .expect("a text split at its newlines should be one line at least");
+        let mut index = end.saturating_sub(1);
+        while index > 0
+            && crate::patterns::COMMENT_LINE
+                .match_start(self.line_at(index))
+                .is_some()
+        {
+            index -= 1;
+        }
+        if index > 0
+            && crate::patterns::DOCUMENT_END
+                .fullmatch(self.line_at(index))
+                .is_some()
+        {
+            return index;
+        }
+        end
     }
 
     /// Returns what a strict reader composes from the block.

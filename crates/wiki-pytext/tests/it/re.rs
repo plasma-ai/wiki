@@ -1064,6 +1064,13 @@ proptest! {
         prop_assert_eq!(pattern.is_match(&text), pattern.search(&text).is_some());
         let search = LineSearch::new(Pattern::new(pattern.as_str(), flags).map_err(|error| TestCaseError::fail(error.to_string()))?);
         prop_assert_eq!(search.try_is_match(&text).ok(), Some(pattern.is_match(&text)));
+        let any_line = wiki_pytext::text::split_lines(&text).any(|line| pattern.is_match(line));
+        if any_line {
+            prop_assert!(search.may_match_text(&text));
+        }
+        if let Some(exact) = search.exact_text_match(&text) {
+            prop_assert_eq!(exact, any_line);
+        }
         for matched in pattern.finditer(&text) {
             prop_assert_eq!(matched.range(), matched.start()..matched.end());
             for (name, group) in pattern.group_names() {

@@ -19,6 +19,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::fs::Metadata;
 use std::io;
@@ -27,6 +28,7 @@ use std::path::Path;
 use std::str;
 
 use wiki_pytext::codec;
+use wiki_pytext::float;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
@@ -87,7 +89,7 @@ pub enum CountsError {
 pub struct Cache {
     /// The entries by key, the last where the file holds a key twice, as
     /// Python's reader keeps it.
-    entries: HashMap<String, Value>,
+    entries: HashMap<String, CachedEntry>,
 }
 
 /// A Markdown file a survey reached, with what the file system answered
@@ -120,7 +122,7 @@ pub struct Survey {
 #[derive(Debug, Default)]
 pub struct Counted {
     /// Each file's entry by its key, as the cache is to hold it.
-    entries: HashMap<String, Value>,
+    entries: HashMap<String, CachedEntry>,
     /// Each file's count by its key.
     counts: Counts,
     /// Whether a file's entry was made again.
@@ -162,7 +164,7 @@ pub fn load_counts(
         if fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_symlink()) {
             return Ok(Counts::new());
         }
-        let cache = read_cache(&root);
+        let mut cache = read_cache(&root);
         let surveyed = context.time(
             || Stage::Walk,
             || match walked {
@@ -177,9 +179,21 @@ pub fn load_counts(
                 }
             },
         )?;
-        let counted = context.time(|| Stage::Read, || count(&root, surveyed, &cache, context))?;
-        context.time(|| Stage::Output, || store(&root, &cache, &counted, context))?;
-        Ok(counted.counts)
+        let (counts, changed) = context.time(
+            || Stage::Read,
+            || count_into_cache(&root, surveyed, &mut cache, context),
+        )?;
+        context.time(
+            || Stage::Output,
+            || {
+                if changed {
+                    write_entries(&root, &cache.entries, context)
+                } else {
+                    Ok(())
+                }
+            },
+        )?;
+        Ok(counts)
     })();
     Run { result, notices }
 }
@@ -198,11 +212,17 @@ pub fn read_cache(root: &Path) -> Cache {
     let Ok(text) = codec::read_text(&bytes) else {
         return Cache::default();
     };
+    if let Some(entries) = parse_fast_cache(&text) {
+        return Cache { entries };
+    }
     let Ok(Value::Dict(pairs)) = json::loads(&text) else {
         return Cache::default();
     };
     Cache {
-        entries: pairs.into_iter().collect(),
+        entries: pairs
+            .into_iter()
+            .map(|(key, value)| (key, CachedEntry::Raw(value)))
+            .collect(),
     }
 }
 
@@ -314,20 +334,33 @@ pub fn count(
     if let Some(stopped) = survey.stopped {
         return Err(CountsError::Walk(stopped));
     }
-    let mut counted = Counted::default();
+    let mut entries = HashMap::with_capacity(survey.files.len());
+    let mut counts = HashMap::with_capacity(survey.files.len());
+    let mut dirty = false;
     for (file, recount) in survey.files.into_iter().zip(recounted) {
         let (entry, words) = match recount {
             Recount::Fresh(words) => (cache.entries[&file.key].clone(), words),
             Recount::Counted(words) => {
-                counted.dirty = true;
-                (entry(&file, words), words)
+                dirty = true;
+                (
+                    CachedEntry::Typed(Entry {
+                        mtime: file.mtime,
+                        size: file.size,
+                        words,
+                    }),
+                    words,
+                )
             }
             Recount::Gone => continue,
         };
-        counted.entries.insert(file.key.clone(), entry);
-        counted.counts.insert(file.key, words);
+        entries.insert(file.key.clone(), entry);
+        counts.insert(file.key, words);
     }
-    Ok(counted)
+    Ok(Counted {
+        entries,
+        counts,
+        dirty,
+    })
 }
 
 /// Writes the cache of the wiki at `root` with the entries of `counted`,
@@ -356,6 +389,16 @@ pub fn store(
     if !counted.dirty && same_keys {
         return Ok(());
     }
+    write_entries(root, &counted.entries, context)
+}
+
+/// Writes `entries` atomically to `.wiki/cache/word_counts.v2.json` after
+/// ensuring the cache directory and its `.gitignore` exist.
+fn write_entries(
+    root: &Path,
+    entries: &HashMap<String, CachedEntry>,
+    context: Context<'_>,
+) -> Result<(), Interrupted> {
     let folder = root.join(CACHE);
     let written = (|| {
         fs::create_dir_all(&folder).map_err(|error| WriteAtomicError::Os {
@@ -366,19 +409,7 @@ pub fn store(
         if !gitignore.exists() {
             filesystem::write_atomic(&gitignore, GITIGNORE.as_bytes(), context)?;
         }
-        let entries = Value::Dict(
-            counted
-                .entries
-                .iter()
-                .map(|(key, entry)| (key.clone(), entry.clone()))
-                .collect(),
-        );
-        let options = DumpOptions {
-            indent: Some(2),
-            sort_keys: true,
-            ..DumpOptions::default()
-        };
-        let text = json::dumps(&entries, options) + "\n";
+        let text = format_cache_json(entries);
         filesystem::write_atomic(&folder.join(COUNTS), text.as_bytes(), context)
     })();
     match written {
@@ -392,6 +423,72 @@ pub fn store(
     }
 }
 
+/// Counts `survey` against `cache` and updates `cache.entries` in place,
+/// returning `(counts, changed)` without cloning unchanged cache keys/entries.
+fn count_into_cache(
+    root: &Path,
+    survey: Survey,
+    cache: &mut Cache,
+    context: Context<'_>,
+) -> Result<(Counts, bool), CountsError> {
+    let recounted = parallel::map(&survey.files, context, |file| {
+        if let Some(words) = cache.fresh(file) {
+            return Ok(Recount::Fresh(words));
+        }
+        match read::read_text(root, &file.path) {
+            Ok(text) => Ok(Recount::Counted(
+                u64::try_from(wiki_format::body_words(&text))
+                    .expect("a count of words should fit 64 bits"),
+            )),
+            Err(ReadError::Decode { .. }) => Ok(Recount::Counted(0)),
+            Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
+                Ok(Recount::Gone)
+            }
+            Err(error) => Err(CountsError::Read(error)),
+        }
+    })?;
+    if let Some(stopped) = survey.stopped {
+        return Err(CountsError::Walk(stopped));
+    }
+    let mut counts = HashMap::with_capacity(survey.files.len());
+    let mut updates: HashMap<String, Entry> = HashMap::new();
+    let mut dirty = false;
+    for (file, recount) in survey.files.into_iter().zip(recounted) {
+        match recount {
+            Recount::Fresh(words) => {
+                if !updates.is_empty() {
+                    updates.remove(&file.key);
+                }
+                counts.insert(file.key, words);
+            }
+            Recount::Counted(words) => {
+                dirty = true;
+                updates.insert(
+                    file.key.clone(),
+                    Entry {
+                        mtime: file.mtime,
+                        size: file.size,
+                        words,
+                    },
+                );
+                counts.insert(file.key, words);
+            }
+            Recount::Gone => {}
+        }
+    }
+    for (key, entry) in updates {
+        cache.entries.insert(key, CachedEntry::Typed(entry));
+    }
+    let removed = counts.len() != cache.entries.len();
+    if dirty || removed {
+        if removed {
+            cache.entries.retain(|key, _| counts.contains_key(key));
+        }
+        return Ok((counts, true));
+    }
+    Ok((counts, false))
+}
+
 /// Returns the words below each folder of a wiki, as v1's `_folder_words`
 /// sums them: each file's count added to every folder above it, the root's
 /// under the empty key.
@@ -401,13 +498,310 @@ pub(crate) fn folder_words(counts: &Counts) -> HashMap<String, u64> {
         let mut folder = path.as_str();
         loop {
             folder = folder.rfind('/').map_or("", |at| &folder[..at]);
-            *sums.entry(folder.to_owned()).or_default() += words;
+            if let Some(total) = sums.get_mut(folder) {
+                *total += words;
+            } else {
+                sums.insert(folder.to_owned(), *words);
+            }
             if folder.is_empty() {
                 break;
             }
         }
     }
     sums
+}
+
+/// A canonical cached entry for one Markdown file.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    /// Its mtime, as Python's `st_mtime` holds it.
+    mtime: f64,
+    /// Its size in bytes.
+    size: u64,
+    /// Its body word count.
+    words: u64,
+}
+
+/// One entry loaded from the cache file: either a valid canonical [`Entry`]
+/// from the fast parser or a raw JSON [`Value`] from the fallback parser.
+#[derive(Debug, Clone)]
+enum CachedEntry {
+    /// A canonical `{mtime, size, words}` entry parsed without a JSON AST.
+    Typed(Entry),
+    /// A raw JSON value loaded via [`json::loads`] for edge cases or
+    /// hand-edited entries.
+    Raw(Value),
+}
+
+impl CachedEntry {
+    /// Converts this entry into a JSON [`Value`], used only when falling back
+    /// to [`json::dumps`] for caches containing [`CachedEntry::Raw`] entries.
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Typed(entry) => Value::Dict(vec![
+                ("mtime".to_owned(), Value::Float(entry.mtime)),
+                ("size".to_owned(), Value::Int(Int::from(entry.size))),
+                ("words".to_owned(), Value::Int(Int::from(entry.words))),
+            ]),
+            Self::Raw(value) => value.clone(),
+        }
+    }
+}
+
+/// Single-pass scanner for the canonical `{ "<path>": { "mtime": <f64>,
+/// "size": <u64>, "words": <u64> } }` JSON that [`store`] writes. Returns
+/// `None` on any escape sequence, non-canonical field, bare integer `mtime`,
+/// or edge case so the caller falls back to Python's full `json::loads`.
+fn parse_fast_cache(text: &str) -> Option<HashMap<String, CachedEntry>> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut pos = skip_ws(bytes, 0);
+    if pos >= len || bytes[pos] != b'{' {
+        return None;
+    }
+    pos = skip_ws(bytes, pos + 1);
+    if pos < len && bytes[pos] == b'}' {
+        return (skip_ws(bytes, pos + 1) == len).then_some(HashMap::new());
+    }
+    let mut entries = HashMap::with_capacity(len / 88);
+    loop {
+        let (key, next) = scan_plain_str(text, bytes, pos)?;
+        pos = skip_ws(bytes, next);
+        if pos >= len || bytes[pos] != b':' {
+            return None;
+        }
+        pos = skip_ws(bytes, pos + 1);
+        if pos >= len || bytes[pos] != b'{' {
+            return None;
+        }
+        pos = skip_ws(bytes, pos + 1);
+
+        let mut mtime: Option<f64> = None;
+        let mut size: Option<u64> = None;
+        let mut words: Option<u64> = None;
+        loop {
+            let (field, after_key) = scan_plain_str(text, bytes, pos)?;
+            pos = skip_ws(bytes, after_key);
+            if pos >= len || bytes[pos] != b':' {
+                return None;
+            }
+            pos = skip_ws(bytes, pos + 1);
+            match field {
+                "mtime" if mtime.is_none() => {
+                    let (val, after_num) = scan_finite_f64(text, bytes, pos)?;
+                    mtime = Some(val);
+                    pos = after_num;
+                }
+                "size" if size.is_none() => {
+                    let (val, after_num) = scan_u64(text, bytes, pos)?;
+                    size = Some(val);
+                    pos = after_num;
+                }
+                "words" if words.is_none() => {
+                    let (val, after_num) = scan_u64(text, bytes, pos)?;
+                    words = Some(val);
+                    pos = after_num;
+                }
+                _ => return None,
+            }
+            pos = skip_ws(bytes, pos);
+            if pos >= len {
+                return None;
+            }
+            match bytes[pos] {
+                b',' => pos = skip_ws(bytes, pos + 1),
+                b'}' => {
+                    pos = skip_ws(bytes, pos + 1);
+                    break;
+                }
+                _ => return None,
+            }
+        }
+
+        let entry = Entry {
+            mtime: mtime?,
+            size: size?,
+            words: words?,
+        };
+        entries.insert(key.to_owned(), CachedEntry::Typed(entry));
+        if pos >= len {
+            return None;
+        }
+        match bytes[pos] {
+            b',' => pos = skip_ws(bytes, pos + 1),
+            b'}' => return (skip_ws(bytes, pos + 1) == len).then_some(entries),
+            _ => return None,
+        }
+    }
+}
+
+/// Advances `pos` past any RFC 8259 JSON whitespace bytes.
+fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\n' | b'\r' | b'\t') {
+        pos += 1;
+    }
+    pos
+}
+
+/// Scans an unescaped JSON string literal with no control characters.
+fn scan_plain_str<'a>(text: &'a str, bytes: &[u8], pos: usize) -> Option<(&'a str, usize)> {
+    if pos >= bytes.len() || bytes[pos] != b'"' {
+        return None;
+    }
+    let start = pos + 1;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some((&text[start..i], i + 1));
+        }
+        if b == b'\\' || b < 0x20 {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Scans a non-negative canonical JSON integer fitting in `u64`.
+fn scan_u64(text: &str, bytes: &[u8], pos: usize) -> Option<(u64, usize)> {
+    let start = pos;
+    let mut i = pos;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start || i - start > 20 {
+        return None;
+    }
+    // Reject leading zeroes like `01`, and reject float syntax like `1.0` / `1e2`.
+    if i - start > 1 && bytes[start] == b'0' {
+        return None;
+    }
+    if i < bytes.len() && matches!(bytes[i], b'.' | b'e' | b'E') {
+        return None;
+    }
+    let val = text[start..i].parse::<u64>().ok()?;
+    Some((val, i))
+}
+
+/// Scans a finite RFC 8259 JSON floating-point literal (requiring `.` or
+/// `e`/`E`) as `f64`. Bare integers return `None` so callers fall back to
+/// exact `Value::Int` comparison in [`equals_float`].
+fn scan_finite_f64(text: &str, bytes: &[u8], pos: usize) -> Option<(f64, usize)> {
+    let start = pos;
+    let mut i = pos;
+    if i < bytes.len() && bytes[i] == b'-' {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'0' {
+        i += 1;
+        if i < bytes.len() && bytes[i].is_ascii_digit() {
+            return None;
+        }
+    } else if bytes[i].is_ascii_digit() {
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    } else {
+        return None;
+    }
+    let mut has_dot_or_exp = false;
+    if i < bytes.len() && bytes[i] == b'.' {
+        has_dot_or_exp = true;
+        i += 1;
+        let frac_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == frac_start {
+            return None;
+        }
+    }
+    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        has_dot_or_exp = true;
+        i += 1;
+        if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            return None;
+        }
+    }
+    if !has_dot_or_exp || i - start > 64 {
+        return None;
+    }
+    let val = text[start..i].parse::<f64>().ok()?;
+    val.is_finite().then_some((val, i))
+}
+
+/// Formats `entries` into byte-for-byte identical indented, sorted JSON as
+/// `json::dumps(..., indent=2, sort_keys=true) + "\n"`, bypassing the
+/// intermediate `Value` AST whenever every entry is canonical.
+fn format_cache_json(entries: &HashMap<String, CachedEntry>) -> String {
+    if entries.is_empty() {
+        return "{}\n".to_owned();
+    }
+    let mut ordered: Vec<(&str, Entry)> = Vec::with_capacity(entries.len());
+    for (key, entry) in entries {
+        let CachedEntry::Typed(typed) = entry else {
+            let dict = Value::Dict(
+                entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_value()))
+                    .collect(),
+            );
+            return json::dumps(
+                &dict,
+                DumpOptions {
+                    indent: Some(2),
+                    sort_keys: true,
+                    ..DumpOptions::default()
+                },
+            ) + "\n";
+        };
+        ordered.push((key.as_str(), *typed));
+    }
+    ordered.sort_unstable_by_key(|(key, _)| *key);
+    let mut out = String::with_capacity(ordered.len() * 96 + 4);
+    out.push_str("{\n");
+    let last = ordered.len() - 1;
+    for (index, (key, entry)) in ordered.into_iter().enumerate() {
+        out.push_str("  ");
+        if key
+            .bytes()
+            .all(|b| (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\')
+        {
+            out.push('"');
+            out.push_str(key);
+            out.push('"');
+        } else {
+            out.push_str(&json::dumps(
+                &Value::Str(key.to_owned()),
+                DumpOptions::default(),
+            ));
+        }
+        let mtime = float::py_float_repr(entry.mtime);
+        let size = entry.size;
+        let words = entry.words;
+        // A write to a String cannot fail.
+        let _ = write!(
+            out,
+            ": {{\n    \"mtime\": {mtime},\n    \"size\": {size},\n    \"words\": {words}\n  }}"
+        );
+        if index < last {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("}\n");
+    out
 }
 
 impl Cache {
@@ -421,22 +815,29 @@ impl Cache {
     /// by hand holds one, and the sums of the counts stay below the size of
     /// the tree.
     fn fresh(&self, file: &Surveyed) -> Option<u64> {
-        let Some(Value::Dict(fields)) = self.entries.get(&file.key) else {
-            return None;
-        };
-        let field = |name: &str| {
-            fields
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value)
-        };
-        let same_mtime = field("mtime").is_some_and(|value| equals_float(value, file.mtime));
-        let same_size = field("size").is_some_and(|value| equals_integer(value, file.size));
-        let words = match field("words") {
-            Some(Value::Int(words)) => words.as_str().parse().ok(),
-            _ => None,
-        };
-        words.filter(|&words| same_mtime && same_size && (words <= file.size))
+        match self.entries.get(&file.key)? {
+            CachedEntry::Typed(entry) => {
+                (entry.mtime == file.mtime && entry.size == file.size && entry.words <= file.size)
+                    .then_some(entry.words)
+            }
+            CachedEntry::Raw(Value::Dict(fields)) => {
+                let field = |name: &str| {
+                    fields
+                        .iter()
+                        .find(|(key, _)| key == name)
+                        .map(|(_, value)| value)
+                };
+                let same_mtime =
+                    field("mtime").is_some_and(|value| equals_float(value, file.mtime));
+                let same_size = field("size").is_some_and(|value| equals_integer(value, file.size));
+                let words = match field("words") {
+                    Some(Value::Int(words)) => words.as_str().parse().ok(),
+                    _ => None,
+                };
+                words.filter(|&words| same_mtime && same_size && (words <= file.size))
+            }
+            CachedEntry::Raw(_) => None,
+        }
     }
 }
 
@@ -478,7 +879,7 @@ impl Candidates {
         self.files.extend(
             files
                 .into_iter()
-                .filter(|file| PurePath::new(file.as_str()).suffix() == ".md")
+                .filter(|file| PurePath::suffix_of(file.as_str()) == ".md")
                 .map(|file| (file, false)),
         );
     }
@@ -492,8 +893,8 @@ impl Candidates {
         stopped: Option<WalkError>,
         context: Context<'_>,
     ) -> Result<Survey, CountsError> {
-        let asked = parallel::map(&self.files, context, |(path, index)| {
-            Ok::<_, Interrupted>(surveyed(root, path, *index))
+        let asked = parallel::map_owned(self.files, context, |(path, index)| {
+            Ok::<_, Interrupted>(surveyed(root, path, index))
         })?;
         Ok(Survey {
             files: asked.into_iter().flatten().collect(),
@@ -515,7 +916,7 @@ enum Recount {
 /// Returns the file `path` below `root` with its mtime and size, as a
 /// survey asks for it: an index through a link, and a page only where it
 /// is no link. `None` where it is gone or is no file.
-fn surveyed(root: &Path, path: &RelativePath, index: bool) -> Option<Surveyed> {
+fn surveyed(root: &Path, path: RelativePath, index: bool) -> Option<Surveyed> {
     let absolute = root.join(path.as_str());
     let metadata = if index {
         fs::metadata(&absolute)
@@ -524,9 +925,10 @@ fn surveyed(root: &Path, path: &RelativePath, index: bool) -> Option<Surveyed> {
     }
     .ok()
     .filter(Metadata::is_file)?;
+    let key = unicode::nfc(path.as_str()).into_owned();
     Some(Surveyed {
-        path: path.clone(),
-        key: unicode::nfc(path.as_str()).into_owned(),
+        path,
+        key,
         mtime: st_mtime(&metadata),
         size: metadata.size(),
     })
@@ -536,16 +938,6 @@ fn surveyed(root: &Path, path: &RelativePath, index: bool) -> Option<Surveyed> {
 /// ([`stamp::st_mtime`]).
 fn st_mtime(metadata: &Metadata) -> f64 {
     stamp::st_mtime(metadata.mtime() as f64, metadata.mtime_nsec() as f64)
-}
-
-/// Returns the entry the cache holds for `file` once its body counts
-/// `words`, as v1 makes it.
-fn entry(file: &Surveyed, words: u64) -> Value {
-    Value::Dict(vec![
-        ("mtime".to_owned(), Value::Float(file.mtime)),
-        ("size".to_owned(), Value::Int(Int::from(file.size))),
-        ("words".to_owned(), Value::Int(Int::from(words))),
-    ])
 }
 
 /// Returns whether `value` equals the double `number` as Python compares
@@ -582,4 +974,210 @@ fn integral(number: f64) -> Option<String> {
     // never writes a fraction of one.
     let text = format!("{number:.0}");
     Some(if text == "-0" { "0".to_owned() } else { text })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that the direct JSON formatter produces byte-for-byte identical
+    /// output to `wiki_pytext::json::dumps` (indent 2, sorted keys) across
+    /// ASCII, Unicode, escaped keys, empty caches, and caches containing raw
+    /// fallback entries.
+    #[test]
+    fn fast_cache_format_matches_json_dumps_byte_for_byte() {
+        let mut entries = HashMap::new();
+        entries.insert(
+            "notes/alpha.md".to_owned(),
+            CachedEntry::Typed(Entry {
+                mtime: 1_700_000_000.5,
+                size: 128,
+                words: 19,
+            }),
+        );
+        entries.insert(
+            "café/\"quoted\"\\page.md".to_owned(),
+            CachedEntry::Typed(Entry {
+                mtime: 1_700_000_001.0,
+                size: 42,
+                words: 0,
+            }),
+        );
+
+        let expected_ast = Value::Dict(
+            entries
+                .iter()
+                .map(|(key, entry)| (key.clone(), entry.to_value()))
+                .collect(),
+        );
+        let expected = json::dumps(
+            &expected_ast,
+            DumpOptions {
+                indent: Some(2),
+                sort_keys: true,
+                ..DumpOptions::default()
+            },
+        ) + "\n";
+
+        assert_eq!(format_cache_json(&entries), expected);
+        assert_eq!(format_cache_json(&HashMap::new()), "{}\n");
+
+        // Adding a raw hand-edited entry preserves its exact fields verbatim.
+        let mut mixed = entries;
+        mixed.insert(
+            "hand/edited.md".to_owned(),
+            CachedEntry::Raw(Value::Dict(vec![
+                ("extra".to_owned(), Value::Bool(true)),
+                ("mtime".to_owned(), Value::Int(Int::from(10_u64))),
+                ("size".to_owned(), Value::Float(1.0)),
+                ("words".to_owned(), Value::Int(Int::from(1_u64))),
+            ])),
+        );
+        let mixed_expected = json::dumps(
+            &Value::Dict(
+                mixed
+                    .iter()
+                    .map(|(key, entry)| (key.clone(), entry.to_value()))
+                    .collect(),
+            ),
+            DumpOptions {
+                indent: Some(2),
+                sort_keys: true,
+                ..DumpOptions::default()
+            },
+        ) + "\n";
+        assert_eq!(format_cache_json(&mixed), mixed_expected);
+    }
+
+    /// Checks that the fast scanner round-trips canonical caches and returns
+    /// `None` on non-canonical or invalid JSON (including bare integer `mtime`
+    /// values above `2^53`) so the caller falls back to `wiki_pytext::json::loads`.
+    #[test]
+    fn fast_cache_parser_round_trips_and_falls_back_on_edge_cases() {
+        let mut entries = HashMap::new();
+        entries.insert(
+            "a/b.md".to_owned(),
+            CachedEntry::Typed(Entry {
+                mtime: 1_700_000_000.25,
+                size: 512,
+                words: 80,
+            }),
+        );
+        let text = format_cache_json(&entries);
+        let parsed = parse_fast_cache(&text).expect("canonical JSON should parse on the fast path");
+        assert_eq!(parsed.len(), 1);
+        assert!(matches!(
+            parsed.get("a/b.md"),
+            Some(CachedEntry::Typed(Entry {
+                mtime,
+                size: 512,
+                words: 80,
+            })) if (*mtime - 1_700_000_000.25).abs() < f64::EPSILON
+        ));
+        assert!(parse_fast_cache("{}\n").is_some_and(|map| map.is_empty()));
+        assert!(
+            parse_fast_cache(r#"{"a.md": {"mtime": -1.5e+2, "size": 1, "words": 0}}"#).is_some()
+        );
+        assert!(
+            parse_fast_cache(r#"{"a.md": {"mtime": 0.0e-1, "size": 1, "words": 0}}"#).is_some()
+        );
+
+        for edge in [
+            r#"{"a.md": {"mtime": 9007199254740993, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 0, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": +1.0, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 01.0, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 1., "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 1e, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 1.0e+, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": -"#,
+            r#"{"a.md": {"mtime": 1.0, "size": 1.0, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 1.0, "size": 01, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 1.0, "size": 1, "words": true}}"#,
+            r#"{"a.md": {"mtime": 1.0, "size": 1, "extra": 0}}"#,
+            r#"{"a.md": {"mtime": 1.0, "size": 1}}"#,
+            r#"{"a.md" {"mtime": 1.0, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime" 1.0, "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 1.0 "size": 1, "words": 1}}"#,
+            r#"{"a.md": {"mtime": 1.0"#,
+            r#"{"a.md": {"mtime": 1.0, "size": 1, "words": 1}"#,
+            r#"{"a.md": {"mtime": 1.0, "size": 1, "words": 1} x"#,
+            r#"{"unterminated"#,
+            r#"{"\ud800": {"mtime": 1.0, "size": 1, "words": 1}}"#,
+            "[]",
+        ] {
+            assert!(
+                parse_fast_cache(edge).is_none(),
+                "edge case should fall back: {edge}"
+            );
+        }
+
+        let mut raw_cache = Cache::default();
+        raw_cache
+            .entries
+            .insert("a.md".to_owned(), CachedEntry::Raw(Value::Null));
+        let surveyed = Surveyed {
+            path: RelativePath::walked("a.md".to_owned()),
+            key: "a.md".to_owned(),
+            mtime: 1.0,
+            size: 1,
+        };
+        assert_eq!(raw_cache.fresh(&surveyed), None);
+    }
+
+    /// Checks that `count_into_cache` preserves an existing fresh entry when
+    /// an earlier NFC-colliding path with the same key was recounted, matching
+    /// `count()`.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes temporary pages in a fresh tempdir"
+    )]
+    fn count_into_cache_preserves_fresh_entry_on_nfc_key_collision() -> anyhow::Result<()> {
+        let running = std::sync::atomic::AtomicBool::new(false);
+        let context = Context::new(&running);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::write(root.join("first.md"), "one two three\n")?;
+        fs::write(root.join("second.md"), "alpha beta\n")?;
+
+        let mut cache = Cache::default();
+        cache.entries.insert(
+            "cafe.md".to_owned(),
+            CachedEntry::Typed(Entry {
+                mtime: 200.0,
+                size: 11,
+                words: 2,
+            }),
+        );
+        let survey = Survey {
+            files: vec![
+                Surveyed {
+                    path: RelativePath::walked("first.md".to_owned()),
+                    key: "cafe.md".to_owned(),
+                    mtime: 100.0,
+                    size: 14,
+                },
+                Surveyed {
+                    path: RelativePath::walked("second.md".to_owned()),
+                    key: "cafe.md".to_owned(),
+                    mtime: 200.0,
+                    size: 11,
+                },
+            ],
+            stopped: None,
+        };
+        let (counts, changed) = count_into_cache(root, survey, &mut cache, context)?;
+        assert!(changed);
+        assert_eq!(counts.get("cafe.md"), Some(&2));
+        assert!(matches!(
+            cache.entries.get("cafe.md"),
+            Some(CachedEntry::Typed(Entry {
+                mtime,
+                size: 11,
+                words: 2,
+            })) if (*mtime - 200.0).abs() < f64::EPSILON
+        ));
+        Ok(())
+    }
 }

@@ -8,6 +8,10 @@ use std::sync::OnceLock;
 
 use crate::json::INT_MAX_STR_DIGITS;
 use crate::re::parse;
+use crate::re::parse::Category;
+use crate::re::parse::Class;
+use crate::re::parse::Member;
+use crate::re::parse::Node;
 use crate::re::parse::Piece;
 use crate::re::parse::Tree;
 use crate::re::translate;
@@ -494,6 +498,54 @@ impl Pattern {
             SIZE_LIMIT,
         )
         .ok()
+    }
+
+    /// Returns a whole-text prefilter compiled on the automaton: every
+    /// zero-width assertion (anchors, word boundaries and lookarounds) is
+    /// left out, so any text holding a matching line matches the filter.
+    /// `None` where the pattern holds a backreference, matches the empty
+    /// text after stripping assertions, or the automaton does not compile it.
+    pub(super) fn text_filter(&self) -> Option<Engine> {
+        if self.tree.uses.backreference {
+            return None;
+        }
+        let engine = compile(
+            &translate::text_filter(&self.tree),
+            Native::Automaton,
+            SIZE_LIMIT,
+        )
+        .ok()?;
+        if engine.is_match("").unwrap_or(true) {
+            return None;
+        }
+        Some(engine)
+    }
+
+    /// Returns whether [`Self::text_filter`] decides whole-body line matching
+    /// exactly: the pattern contains no zero-width assertions, no
+    /// backreferences, matches at least one character, and can never match any
+    /// Python line-break character.
+    pub(super) fn is_exact_single_line_text_filter(&self) -> bool {
+        let uses = self.tree.uses;
+        if uses.backtracking || uses.backreference || uses.boundary || uses.dollar {
+            return false;
+        }
+        self.tree.width.lo > 0 && node_is_single_line_pure(&self.tree.root)
+    }
+
+    /// Returns whether every line yielded by `split_lines(text)` runs on the
+    /// infallible automaton engine (so early exit after the first hit cannot
+    /// hide a later backtracking failure).
+    pub(super) fn is_automaton_for_lines(&self, text: &str) -> bool {
+        let uses = self.tree.uses;
+        if uses.backtracking {
+            return false;
+        }
+        if uses.boundary && !text.is_ascii() {
+            return false;
+        }
+        let sample = if text.is_ascii() { "a" } else { "\u{00e9}" };
+        matches!(self.search_engine(sample), Engine::Automaton(_))
     }
 
     /// Returns the compiled form a search of `text` runs. One on the
@@ -1083,6 +1135,49 @@ impl Replacement {
         let pieces = parse::template(text, pattern.tree.groups, &pattern.tree.names)?;
         Ok(Self { pieces })
     }
+}
+
+/// Returns whether `node` can only match non-empty strings free of Python
+/// line-break characters and free of zero-width assertions or backreferences.
+fn node_is_single_line_pure(node: &Node) -> bool {
+    match node {
+        Node::Literal {
+            code,
+            negated: false,
+            ..
+        } => char::from_u32(*code).is_some_and(|ch| !unicode::LINE_BREAK.contains(ch)),
+        Node::Group(inner) => node_is_single_line_pure(inner),
+        Node::Concat(parts) => !parts.is_empty() && parts.iter().all(node_is_single_line_pure),
+        Node::Branch(alts) => !alts.is_empty() && alts.iter().all(node_is_single_line_pure),
+        Node::Repeat { min, node, .. } if *min > 0 => node_is_single_line_pure(node),
+        Node::Class(Class {
+            negated: false,
+            members,
+            ..
+        }) => {
+            !members.is_empty()
+                && members.iter().all(|member| match *member {
+                    Member::Literal(code) => {
+                        char::from_u32(code).is_some_and(|ch| !unicode::LINE_BREAK.contains(ch))
+                    }
+                    Member::Range(start, end) => {
+                        start <= end && end <= 0x10_ffff && !line_break_in_range(start, end)
+                    }
+                    Member::Category(Category::Digit | Category::Word | Category::NotSpace) => true,
+                    Member::Category(_) => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether any Python `splitlines` separator falls inside `start..=end`.
+fn line_break_in_range(start: u32, end: u32) -> bool {
+    [
+        0x000A, 0x000B, 0x000C, 0x000D, 0x001C, 0x001D, 0x001E, 0x0085, 0x2028, 0x2029,
+    ]
+    .into_iter()
+    .any(|code| (start..=end).contains(&code))
 }
 
 /// Returns `text` with a backslash before each character a pattern reads as

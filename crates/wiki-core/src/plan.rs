@@ -457,6 +457,44 @@ impl Children {
     }
 }
 
+/// Borrowed counterpart of [`Children`] used during stage B so index workers
+/// read stage-A [`ChildFields`] directly without cloning every path and field
+/// bundle.
+#[derive(Debug, Default)]
+pub struct BorrowedChildren<'a> {
+    files: HashMap<&'a RelativePath, (Position, &'a ChildFields)>,
+}
+
+impl<'a> BorrowedChildren<'a> {
+    /// Creates an empty lookup pre-sized for `capacity` entries.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            files: HashMap::with_capacity(capacity),
+        }
+    }
+
+    /// Inserts a borrowed reference to the file at `path` and its fields.
+    pub(crate) fn insert(
+        &mut self,
+        path: &'a RelativePath,
+        position: Position,
+        fields: &'a ChildFields,
+    ) {
+        self.files.insert(path, (position, fields));
+    }
+
+    /// Returns the fields of `file` as seen by an index at `reader`.
+    pub fn seen_from(&self, reader: Position, file: &RelativePath) -> Option<&'a ChildFields> {
+        let &(position, fields) = self.files.get(file)?;
+        (position < reader).then_some(fields)
+    }
+
+    /// Returns the fields of `file` across the whole plan.
+    pub fn get(&self, file: &RelativePath) -> Option<&'a ChildFields> {
+        self.files.get(file).map(|&(_, fields)| fields)
+    }
+}
+
 /// The failure of a stage of the plan, where v1's `_plan` raises.
 #[derive(Debug, thiserror::Error)]
 pub enum PlanError {

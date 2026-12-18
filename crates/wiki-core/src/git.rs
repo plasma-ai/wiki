@@ -9,7 +9,6 @@
 //! out, so the fence is the repository's own and reads the same on every
 //! clone.
 
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -499,14 +498,15 @@ impl GitInputs {
 /// with every folder above it below the root, sorted and each once, as v1's
 /// `_enclosing_folders` does.
 pub(crate) fn enclosing_folders<'a>(names: impl IntoIterator<Item = &'a [u8]>) -> Vec<Vec<u8>> {
-    let mut folders = BTreeSet::new();
+    let mut seen: HashSet<&'a [u8]> = HashSet::new();
     for mut name in names {
-        while !name.is_empty() && !folders.contains(name) {
-            folders.insert(name.to_vec());
+        while !name.is_empty() && seen.insert(name) {
             name = walk::parent(name);
         }
     }
-    folders.into_iter().collect()
+    let mut folders: Vec<Vec<u8>> = seen.into_iter().map(<[u8]>::to_vec).collect();
+    folders.sort_unstable();
+    folders
 }
 
 /// Returns whether `path` is a FIFO, or a link to one.
@@ -643,6 +643,30 @@ pub fn gitignore_matches<C: AsRef<[u8]>>(
         push_candidate(&mut payload, path.as_ref());
     }
     probe(git, root, payload, context)
+}
+
+/// Runs [`gitignore_matches`] on a pre-built NUL-delimited `./<path>\0`
+/// payload (already opened with `./.\0./_index.md\0`), avoiding intermediate
+/// per-entry `Vec<u8>` allocations during large-wiki walks.
+pub(crate) fn gitignore_matches_payload(
+    git: &Git,
+    root: &Path,
+    payload: Vec<u8>,
+    context: Context<'_>,
+) -> Result<IgnoreProbe, InputError> {
+    probe(git, root, payload, context)
+}
+
+/// Appends `./<folder>/<name>\0` (or `./<name>\0` when `folder` is empty) to
+/// a fence-probe payload without allocating an intermediate path buffer.
+pub(crate) fn push_joined_candidate(payload: &mut Vec<u8>, folder: &[u8], name: &[u8]) {
+    payload.extend_from_slice(b"./");
+    if !folder.is_empty() {
+        payload.extend_from_slice(folder);
+        payload.push(b'/');
+    }
+    payload.extend_from_slice(name);
+    payload.push(0);
 }
 
 /// Probes whether the repository's ignore rules fence the folder `relative`
