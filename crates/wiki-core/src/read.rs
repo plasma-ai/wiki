@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io;
 use std::io::Read as _;
+use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -69,6 +70,38 @@ pub struct Slice {
     pub start: Option<i64>,
     /// The unit after the last, or the end of the body where `None`.
     pub stop: Option<i64>,
+}
+
+/// A 1-based inclusive physical line range matching the coordinates reported
+/// by `wiki match` and `wiki search` evidence passages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceLines {
+    /// First 1-based physical line (inclusive).
+    pub first: NonZeroUsize,
+    /// Last 1-based physical line (inclusive, `>= first`).
+    pub last: NonZeroUsize,
+}
+
+/// One entry in a batched [`read_many`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadRequest<'a> {
+    /// File or directory path relative to the wiki root.
+    pub name: &'a str,
+    /// Optional 1-based inclusive physical line range.
+    pub range: Option<SourceLines>,
+}
+
+/// One resolved entry returned by [`read_many`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadResult {
+    /// Resolved path relative to the wiki root.
+    pub path: String,
+    /// Full entry content or requested physical line slice.
+    pub text: String,
+    /// First 1-based physical line returned when a range was requested.
+    pub line_start: Option<usize>,
+    /// Last 1-based physical line returned when a range was requested.
+    pub line_end: Option<usize>,
 }
 
 /// The failure of [`read`].
@@ -263,6 +296,94 @@ pub fn read(
         .map_err(ReadEntryError::from)
         .and_then(|path| read_entry(listing.root(), &path, slice, context));
     Run { result, notices }
+}
+
+/// Reads multiple entries or 1-based physical line ranges in a single pass,
+/// sharing one [`Listing`], reading repeated paths from disk once, preserving
+/// request order, and validating all requests atomically before returning.
+///
+/// # Errors
+///
+/// Returns the first [`ReadEntryError`] encountered in request order, keeping
+/// notices emitted before the failure in the [`Run`].
+pub fn read_many(
+    listing: &mut Listing<'_>,
+    requests: &[ReadRequest<'_>],
+    context: Context<'_>,
+) -> Run<Vec<ReadResult>, ReadEntryError> {
+    let mut notices = Vec::new();
+    let result = read_many_inner(listing, requests, context, &mut notices);
+    Run { result, notices }
+}
+
+/// Executes [`read_many`], pushing resolution notices onto `notices`.
+fn read_many_inner(
+    listing: &mut Listing<'_>,
+    requests: &[ReadRequest<'_>],
+    context: Context<'_>,
+    notices: &mut Vec<crate::notice::Notice>,
+) -> Result<Vec<ReadResult>, ReadEntryError> {
+    let mut resolved_items: Vec<(PathBuf, String, Option<SourceLines>)> =
+        Vec::with_capacity(requests.len());
+    for request in requests {
+        context.check_interrupt()?;
+        let Run {
+            result,
+            notices: item_notices,
+        } = name::resolve_path(listing, request.name, context);
+        notices.extend(item_notices);
+        let full_path = result.map_err(ReadEntryError::from)?;
+        let rel = name::relpath(listing.root(), &full_path);
+        let shown = path::py_display(Path::new(&rel));
+        resolved_items.push((full_path, shown, request.range));
+    }
+
+    let root = listing.root();
+    let mut cache: HashMap<PathBuf, String> = HashMap::new();
+    let mut out = Vec::with_capacity(resolved_items.len());
+
+    for (full_path, shown, range) in resolved_items {
+        context.check_interrupt()?;
+        if !cache.contains_key(&full_path) {
+            let content = read_entry(root, &full_path, None, context)?;
+            cache.insert(full_path.clone(), content);
+        }
+        let content = &cache[&full_path];
+        match range {
+            None => out.push(ReadResult {
+                path: shown,
+                text: content.clone(),
+                line_start: None,
+                line_end: None,
+            }),
+            Some(lines_range) => {
+                let (sliced_text, actual_start, actual_end) =
+                    slice_physical_lines(content, lines_range);
+                out.push(ReadResult {
+                    path: shown,
+                    text: sliced_text,
+                    line_start: Some(actual_start),
+                    line_end: Some(actual_end),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Slices 1-based inclusive physical lines from `content` without stripping
+/// frontmatter.
+fn slice_physical_lines(content: &str, range: SourceLines) -> (String, usize, usize) {
+    let lines: Vec<&str> = text::split_lines(content).collect();
+    let first = range.first.get();
+    let last = range.last.get();
+    if lines.is_empty() || first > lines.len() {
+        return (String::new(), first, first.saturating_sub(1));
+    }
+    let start_idx = first - 1;
+    let end_idx = last.min(lines.len()) - 1;
+    let text_out = lines[start_idx..=end_idx].join("\n");
+    (text_out, first, end_idx + 1)
 }
 
 /// Reads the resolved file `path` below the wiki's root `root`, and slices

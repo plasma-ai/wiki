@@ -3,12 +3,15 @@
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::iter;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::str;
 use std::sync::LazyLock;
 
+use clap::ArgAction;
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use clap::builder::TypedValueParser as _;
@@ -16,12 +19,19 @@ use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::notice::Level;
 use wiki_core::read;
+use wiki_core::read::ReadRequest;
+use wiki_core::read::ReadResult;
 use wiki_core::read::Slice;
+use wiki_core::read::SourceLines;
 use wiki_core::read::Unit;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
+use wiki_pytext::json;
+use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::Int;
+use wiki_pytext::json::Value;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 
@@ -59,8 +69,12 @@ const PART: usize = 1 << 16;
 pub(crate) struct ReadArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it (D16).
-    #[arg(help = "File or directory path to read (relative to wiki root)")]
-    name: String,
+    #[arg(
+        value_name = "NAME",
+        required_unless_present = "range",
+        help = "File or directory path(s) to read (relative to wiki root)"
+    )]
+    names: Vec<String>,
     // An empty value is taken, so the command refuses it in v1's words.
     #[arg(
         long,
@@ -91,6 +105,19 @@ pub(crate) struct ReadArgs {
         help = "Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m)"
     )]
     chars: Option<OsString>,
+    #[arg(
+        long,
+        action = ArgAction::Append,
+        num_args = 2,
+        value_names = ["PATH", "FIRST:LAST"],
+        help = "Read a 1-based inclusive physical line range from PATH (repeatable)"
+    )]
+    range: Vec<String>,
+    #[arg(
+        long,
+        help = "Emit structured JSON results (for single or batched reads)"
+    )]
+    json: bool,
 }
 
 /// Runs the `read` command: prints the text of the entry a name names, or
@@ -110,6 +137,31 @@ pub(crate) fn run(
 ) -> Result<CommandOutcome, CommandError> {
     root::refuse_empty_path(args.path.as_deref())?;
     let slice = slice(args)?;
+
+    let batch_mode = args.names.len() > 1 || !args.range.is_empty() || args.json;
+    if batch_mode && slice.is_some() {
+        let slice_opt = if args.lines.is_some() {
+            "--lines"
+        } else if args.words.is_some() {
+            "--words"
+        } else {
+            "--chars"
+        };
+        let other = if !args.range.is_empty() {
+            "--range"
+        } else if args.json {
+            "--json"
+        } else {
+            "multiple paths"
+        };
+        return Err(CommandError::ExclusiveOptions {
+            first: slice_opt,
+            second: other,
+        });
+    }
+
+    let range_requests = parse_range_args(&args.range)?;
+
     let resolved = root::resolve(
         output,
         config,
@@ -123,7 +175,45 @@ pub(crate) fn run(
         PatternSource::Settings(&settings),
         &config.git,
     );
-    let Run { result, notices } = read::read(&mut listing, &args.name, slice, context);
+
+    if batch_mode {
+        let mut requests: Vec<ReadRequest<'_>> =
+            Vec::with_capacity(args.names.len() + range_requests.len());
+        for name in &args.names {
+            requests.push(ReadRequest { name, range: None });
+        }
+        for (name, lines) in &range_requests {
+            requests.push(ReadRequest {
+                name,
+                range: Some(*lines),
+            });
+        }
+        let Run { result, notices } = read::read_many(&mut listing, &requests, context);
+        for notice in notices {
+            if notice.level() == Level::Warning {
+                output.event(&notice)?;
+            }
+        }
+        let results = result?;
+        if args.json {
+            let dump_options = DumpOptions {
+                indent: Some(2),
+                ensure_ascii: false,
+                ..DumpOptions::default()
+            };
+            output.data(&json::dumps(&batch_document(&results), dump_options))?;
+        } else {
+            let rendered = render_batch_text(&results);
+            for part in parts(&rendered) {
+                context.check_interrupt()?;
+                output.data_text(part)?;
+            }
+        }
+        return Ok(CommandOutcome::Success);
+    }
+
+    let name = args.names.first().map_or("", String::as_str);
+    let Run { result, notices } = read::read(&mut listing, name, slice, context);
     for notice in notices {
         if notice.level() == Level::Warning {
             output.event(&notice)?;
@@ -134,6 +224,94 @@ pub(crate) fn run(
         output.data_text(part)?;
     }
     Ok(CommandOutcome::Success)
+}
+
+/// Parses repeated two-value `--range PATH FIRST:LAST` pairs into validated
+/// `(path, SourceLines)` entries.
+fn parse_range_args(raw: &[String]) -> Result<Vec<(&str, SourceLines)>, CommandError> {
+    let mut out = Vec::with_capacity(raw.len() / 2);
+    for pair in raw.as_chunks::<2>().0 {
+        let path = pair[0].as_str();
+        let spec = pair[1].as_str();
+        let Some((left, right)) = spec.split_once(':') else {
+            return Err(CommandError::InvalidOptionValue {
+                option: "--range",
+                reason: format!("invalid range {spec:?} (expected FIRST:LAST, 1-based inclusive)"),
+            });
+        };
+        let first = left
+            .parse::<usize>()
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or_else(|| CommandError::InvalidOptionValue {
+                option: "--range",
+                reason: format!("range start in {spec:?} must be a positive integer"),
+            })?;
+        let last = right
+            .parse::<usize>()
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or_else(|| CommandError::InvalidOptionValue {
+                option: "--range",
+                reason: format!("range end in {spec:?} must be a positive integer"),
+            })?;
+        if last < first {
+            return Err(CommandError::InvalidOptionValue {
+                option: "--range",
+                reason: format!("range end in {spec:?} must be >= range start"),
+            });
+        }
+        out.push((path, SourceLines { first, last }));
+    }
+    Ok(out)
+}
+
+/// Builds the JSON document for batched `wiki read --json`.
+fn batch_document(results: &[ReadResult]) -> Value {
+    let entries = results
+        .iter()
+        .map(|entry| {
+            let mut fields = vec![("path".to_owned(), Value::Str(entry.path.clone()))];
+            if let Some(start) = entry.line_start {
+                fields.push(("line_start".to_owned(), Value::Int(Int::from(start))));
+            }
+            if let Some(end) = entry.line_end {
+                fields.push(("line_end".to_owned(), Value::Int(Int::from(end))));
+            }
+            fields.push(("text".to_owned(), Value::Str(entry.text.clone())));
+            Value::Dict(fields)
+        })
+        .collect();
+    Value::Dict(vec![
+        ("results".to_owned(), Value::List(entries)),
+        (
+            "summary".to_owned(),
+            Value::Dict(vec![(
+                "results".to_owned(),
+                Value::Int(Int::from(results.len())),
+            )]),
+        ),
+    ])
+}
+
+/// Renders batched `wiki read` output as clearly delimited plain text.
+fn render_batch_text(results: &[ReadResult]) -> String {
+    let mut out = String::new();
+    for (index, entry) in results.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if let (Some(start), Some(end)) = (entry.line_start, entry.line_end) {
+            let _ = writeln!(out, "==> {}:{}-{} <==", entry.path, start, end);
+        } else {
+            let _ = writeln!(out, "==> {} <==", entry.path);
+        }
+        out.push_str(&entry.text);
+        if !entry.text.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Returns `text` in parts of at most [`PART`] bytes, each cut on a

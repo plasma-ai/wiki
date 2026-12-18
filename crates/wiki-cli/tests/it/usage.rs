@@ -168,6 +168,27 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
           --stat
               Print a one-line size summary of the rendered tree (lines, chars, words) instead of the tree itself
 
+          --entities
+              List extracted entities from the derived retrieval v5 cache
+
+          --topics
+              List corpus-weighted topics from the derived retrieval v5 cache
+
+          --entity <NAME>
+              Inspect mentions of one entity from the derived retrieval v5 cache
+
+          --limit <INTEGER>
+              Maximum number of entities or topics to return (at least 1)
+
+          --after <DATE>
+              Include entity/topic mentions on or after this ISO-8601 date
+
+          --before <DATE>
+              Include entity/topic mentions strictly before this ISO-8601 date
+
+          --json
+              Emit structured JSON for --entities, --entity, or --topics
+
       -h, --help
               Show this message and exit
 
@@ -186,11 +207,11 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
 
     Prints the content verbatim with no appended newline, so redirected output round-trips byte-for-byte for LF files (reads normalize CRLF); a slice keeps the frontmatter and appends a trailing newline.
 
-    Usage: wiki read [OPTIONS] <NAME>
+    Usage: wiki read [OPTIONS] [NAME]...
 
     Arguments:
-      <NAME>
-              File or directory path to read (relative to wiki root)
+      [NAME]...
+              File or directory path(s) to read (relative to wiki root)
 
     Options:
           --path <PATH>
@@ -204,6 +225,12 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
 
       -c, --chars <CHARS>
               Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m)
+
+          --range <PATH> <FIRST:LAST>
+              Read a 1-based inclusive physical line range from PATH (repeatable)
+
+          --json
+              Emit structured JSON results (for single or batched reads)
 
       -h, --help
               Show this message and exit
@@ -247,6 +274,73 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
 
           --raw
               Interpret the query as raw FTS5 syntax
+
+          --relaxed
+              Try strict AND first, falling back to stopword-filtered OR on zero hits
+
+          --any
+              Combine query terms with stopword-filtered OR immediately
+
+          --snippet-tokens <INTEGER>
+              Tokens per snippet or passage window (1-64; defaults to 12)
+
+          --candidates <INTEGER>
+              Internal BM25 candidate pool depth before filtering (at least 1)
+
+          --passages <INTEGER>
+              Extract up to N distinct evidence passages per matching page
+
+          --section
+              Return the enclosing Markdown section for each hit
+
+          --with-heading
+              Include the nearest enclosing Markdown heading and line number
+
+          --show-meta
+              Include page title and event/created/updated metadata
+
+          --min-score <FLOAT>
+              Minimum normalized relevance score in [0.0, 1.0]
+
+          --after <DATE>
+              Include entries on or after this ISO-8601 date or timestamp
+
+          --before <DATE>
+              Include entries strictly before this ISO-8601 date or timestamp
+
+          --as-of <TIME>
+              Include only versions known by this date or timestamp (uses retrieval v5)
+
+          --changed-since <TIME>
+              Include only pages modified on or after this date or timestamp (uses retrieval v5)
+
+          --current-only
+              Exclude pages explicitly superseded within the active snapshot (uses retrieval v5)
+
+          --unit <UNIT>
+              Retrieval unit: whole page (default) or sub-document passage (uses retrieval v5)
+
+              Possible values:
+              - page:    Whole-page retrieval against `.wiki/cache/search.v2.db` (default)
+              - passage: Sub-document passage retrieval against `.wiki/cache/retrieval.v5.db`
+
+          --stem
+              Enable secondary Porter-stemmed FTS5 retrieval (uses retrieval v5)
+
+          --neighbors <INTEGER>
+              Include N adjacent passages before and after each hit (uses retrieval v5)
+
+          --hops <INTEGER>
+              Bounded structural graph expansion hops (0-2; uses retrieval v5)
+
+          --entities
+              Include entity co-mention neighbors during graph expansion (uses retrieval v5)
+
+          --snapshot <ID>
+              Query an immutable retrieval v5 snapshot directly without walking disk
+
+          --max-bytes <INTEGER>
+              Maximum serialized output size in bytes (at least 1)
 
           --json
               Emit structured JSON results
@@ -297,6 +391,43 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
           --lineno
               Show file paths with line numbers (no content)
 
+      -C, --context <INTEGER>
+              Show N lines of leading and trailing context around each match (implies --lines)
+
+      -B, --before-context <INTEGER>
+              Show N lines of leading context before each match (implies --lines)
+
+      -A, --after-context <INTEGER>
+              Show N lines of trailing context after each match (implies --lines)
+
+      -m, --max-count <INTEGER>
+              Stop after N matching lines per file (at least 1)
+
+          --with-heading
+              Show the nearest enclosing Markdown heading for each match group
+
+          --show-meta
+              Show page date and title once per match group
+
+          --sort <SORT>
+              Order match groups by walk order or event recency
+
+              Possible values:
+              - walk:   Preserve walk order (default)
+              - recent: Order by event date descending, undated last
+
+          --after <DATE>
+              Include matches on or after this ISO-8601 date or timestamp
+
+          --before <DATE>
+              Include matches strictly before this ISO-8601 date or timestamp
+
+          --max-bytes <INTEGER>
+              Maximum serialized output size in bytes (at least 1)
+
+          --normalize-flags
+              Strip redundant standalone (?i) inline flags when -i/--ignore-case is set
+
       -h, --help
               Show this message and exit
 
@@ -333,6 +464,12 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
 
           --count
               Print one line per narration category: its count, or a lone skip (the default)
+
+          --rebuild-retrieval
+              Rebuild the opt-in retrieval v5 cache (chunks, Porter FTS, anchors, graph)
+
+          --snapshot
+              Publish an immutable retrieval v5 snapshot and print its ID on stdout
 
       -h, --help
               Show this message and exit

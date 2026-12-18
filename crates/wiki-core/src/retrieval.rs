@@ -1,0 +1,1321 @@
+//! Schema v5 passage retrieval, temporal/supersession filtering, Porter
+//! stemming, bounded two-hop graph traversal, RRF fusion, and derived-cache
+//! entity/topic maps.
+
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
+
+use rusqlite::Connection;
+use rusqlite::params_from_iter;
+use rusqlite::types::Value;
+use wiki_pytext::text;
+use wiki_pytext::unicode;
+
+use crate::anchors::extract_topic_terms;
+use crate::anchors::normalize_entity_name;
+use crate::context::Context;
+use crate::evidence::EvidenceHit;
+use crate::evidence::PageMeta;
+use crate::evidence::Passage;
+use crate::evidence::SourceSpan;
+use crate::name;
+use crate::notice::Notice;
+use crate::relative::RelativePath;
+use crate::retrieval_index;
+use crate::retrieval_index::RetrievalBuildStats;
+use crate::run::Run;
+use crate::search::DEFAULT_LIMIT;
+use crate::search::EvidenceReport;
+use crate::search::Query;
+use crate::search::QueryMode;
+use crate::search::SearchError;
+use crate::search::build_match_expressions;
+use crate::settings::Settings;
+use crate::temporal::TimeFilter;
+use crate::timing::Stage;
+use crate::walk::Listing;
+
+/// Chunk BM25 weights: `title = 3.0, heading = 5.0, tags = 2.0, body = 1.0`.
+const CHUNK_BM25_WEIGHTS: &str = "3.0, 5.0, 2.0, 1.0";
+
+/// RRF smoothing constant (`k = 60`).
+const RRF_K: f64 = 60.0;
+
+/// RRF channel weights.
+const WEIGHT_LEXICAL: f64 = 1.00;
+const WEIGHT_BM25_REL: f64 = 0.65;
+const WEIGHT_STEM: f64 = 0.70;
+const WEIGHT_GRAPH: f64 = 0.30;
+const WEIGHT_TEMPORAL: f64 = 0.20;
+
+/// Default graph expansion parameters when `--hops > 0` or `--entities` is enabled.
+const DEFAULT_GRAPH_SEEDS: usize = 8;
+const DEFAULT_GRAPH_FANOUT: usize = 8;
+const DEFAULT_GRAPH_MAX_NODES: usize = 64;
+const DEFAULT_GRAPH_DECAY: f64 = 0.5;
+
+/// SQLite generic error code.
+const SQLITE_ERROR: i32 = 1;
+
+/// Retrieval granularity for `wiki search --unit`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RetrievalUnit {
+    /// Whole-page retrieval against `.wiki/cache/search.v2.db` (default).
+    #[default]
+    Page,
+    /// Sub-document passage retrieval against `.wiki/cache/retrieval.v5.db`.
+    Passage,
+}
+
+/// Bounded graph traversal parameters for multi-hop evidence discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpansionOptions {
+    /// Maximum hop depth (`0..=2`).
+    pub hops: u8,
+    /// Number of top lexical/stemmed seed chunks to expand from.
+    pub seeds: usize,
+    /// Maximum outgoing/co-mentioned neighbors retained per frontier node.
+    pub fanout: usize,
+    /// Hard cap on total visited chunks across all hops.
+    pub max_nodes: usize,
+    /// Whether to include on-demand entity co-mention traversal via `mentions`.
+    pub entities: bool,
+}
+
+impl Default for ExpansionOptions {
+    fn default() -> Self {
+        Self {
+            hops: 0,
+            seeds: DEFAULT_GRAPH_SEEDS,
+            fanout: DEFAULT_GRAPH_FANOUT,
+            max_nodes: DEFAULT_GRAPH_MAX_NODES,
+            entities: false,
+        }
+    }
+}
+
+/// Extended temporal and revision-chain snapshot predicates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VersionFilter {
+    /// Event-time range (`--after` / `--before`).
+    pub time: TimeFilter,
+    /// Include only pages/versions known at or before this UTC microsecond instant.
+    pub as_of: Option<i64>,
+    /// Include only pages modified/recorded at or after this UTC microsecond instant.
+    pub changed_since: Option<i64>,
+    /// Exclude versions explicitly superseded within the active `--as-of` snapshot.
+    pub current_only: bool,
+}
+
+/// Options controlling Schema v5 passage retrieval in [`search_passages`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PassageSearchOptions {
+    /// Multi-term query combination mode (`All`, `Relaxed`, `Any`).
+    pub mode: QueryMode,
+    /// Internal candidate pool size per retrieval channel.
+    pub candidates: Option<NonZeroU64>,
+    /// Maximum distinct passages retained per page.
+    pub passages: Option<NonZeroUsize>,
+    /// Number of adjacent chunks (`ordinal ± neighbors`) to merge into each hit.
+    pub neighbors: usize,
+    /// Enable secondary Porter-stemmed FTS5 channel (`notes_porter_fts`).
+    pub stem: bool,
+    /// Minimum normalized fused score in `[0.0, 1.0]`.
+    pub min_score: Option<f64>,
+    /// Temporal and revision-chain predicates.
+    pub version: VersionFilter,
+    /// Bounded graph expansion settings.
+    pub expansion: ExpansionOptions,
+    /// Optional immutable snapshot ID (`--snapshot <ID>`) bypassing filesystem walks.
+    pub snapshot: Option<String>,
+}
+
+/// One evidence-backed mention of an entity in `wiki map --entities` / `--entity`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityMention {
+    /// Page path below wiki root.
+    pub path: String,
+    /// 1-based physical line number of the mention.
+    pub line: usize,
+    /// Normalized event date (`YYYY-MM-DD`) when available.
+    pub event_date: Option<String>,
+}
+
+/// One entity summary entry returned by `wiki map --entities` or `--entity`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntitySummary {
+    /// Entity kind (`wikilink`, `email`, `handle`, `ticket`, `identifier`, `proper`).
+    pub kind: String,
+    /// Normalized lookup key.
+    pub normalized: String,
+    /// Original display spelling.
+    pub display: String,
+    /// Total matching mentions in scope.
+    pub mentions_count: usize,
+    /// Sample evidence-backed mention locations (chronological / path ordered).
+    pub mentions: Vec<EntityMention>,
+}
+
+/// One corpus-weighted topic entry returned by `wiki map --topics`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopicSummary {
+    /// Topic keyword.
+    pub term: String,
+    /// Total occurrences across matching pages.
+    pub occurrences: usize,
+    /// Distinct pages mentioning `term`.
+    pub pages: usize,
+    /// TF-IDF weight: `ln(1 + occurrences) * ln((1 + total_pages) / (1 + pages))`.
+    pub score: f64,
+}
+
+/// Rebuilds or refreshes `.wiki/cache/retrieval.v5.db` (including Porter
+/// stemming and structural anchors/edges) and optionally publishes an
+/// immutable `--snapshot` ID.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] on settings, walk, read, or SQLite failures.
+pub fn rebuild_retrieval(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    include_porter: bool,
+    write_snapshot: bool,
+    context: Context<'_>,
+) -> Run<RetrievalBuildStats, SearchError> {
+    let mut notices = Vec::new();
+    let result = rebuild_retrieval_inner(
+        listing,
+        settings,
+        include_porter,
+        write_snapshot,
+        context,
+        &mut notices,
+    );
+    Run { result, notices }
+}
+
+/// Executes Schema v5 sub-document passage retrieval with optional Porter
+/// stemming, temporal/revision filtering, bounded two-hop graph expansion,
+/// neighbor merging, and RRF fusion.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] on settings, scope, walk, query, snapshot, or SQLite
+/// failures.
+pub fn search_passages(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &PassageSearchOptions,
+    context: Context<'_>,
+) -> Run<EvidenceReport, SearchError> {
+    let mut notices = Vec::new();
+    let result = search_passages_inner(
+        listing,
+        settings,
+        query,
+        name,
+        limit,
+        options,
+        context,
+        &mut notices,
+    );
+    Run { result, notices }
+}
+
+/// Lists top entities from the derived Schema v5 cache without modifying wiki
+/// markdown files.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] on settings, scope, walk, or SQLite failures.
+pub fn map_entities(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    entity_filter: Option<&str>,
+    limit: usize,
+    time: TimeFilter,
+    context: Context<'_>,
+) -> Run<Vec<EntitySummary>, SearchError> {
+    let mut notices = Vec::new();
+    let result = map_entities_inner(
+        listing,
+        settings,
+        name,
+        entity_filter,
+        limit,
+        time,
+        context,
+        &mut notices,
+    );
+    Run { result, notices }
+}
+
+/// Lists corpus-weighted topics (`ln(1 + occ) * ln((1 + N) / (1 + df))`) from
+/// the derived Schema v5 cache.
+///
+/// # Errors
+///
+/// Returns [`SearchError`] on settings, scope, walk, or SQLite failures.
+pub fn map_topics(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    limit: usize,
+    time: TimeFilter,
+    context: Context<'_>,
+) -> Run<Vec<TopicSummary>, SearchError> {
+    let mut notices = Vec::new();
+    let result = map_topics_inner(listing, settings, name, limit, time, context, &mut notices);
+    Run { result, notices }
+}
+
+/// Internal implementation of [`rebuild_retrieval`].
+fn rebuild_retrieval_inner(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    include_porter: bool,
+    write_snapshot: bool,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<RetrievalBuildStats, SearchError> {
+    settings.validate().map_err(SearchError::Settings)?;
+    let Run {
+        result,
+        notices: walked,
+    } = context.time(
+        || Stage::Walk,
+        || listing.walk(&RelativePath::root(), context),
+    );
+    notices.extend(walked);
+    let tree = result?;
+    let files = tree.markdown_pages();
+    let root = listing.root();
+    let connection =
+        retrieval_index::open_and_refresh(root, &files, include_porter, true, context, notices)?;
+    let snapshot_id = if write_snapshot {
+        Some(retrieval_index::create_snapshot(
+            root,
+            &connection,
+            &files,
+            context,
+        )?)
+    } else {
+        None
+    };
+    retrieval_index::read_stats(&connection, snapshot_id)
+}
+
+/// Loaded metadata for a chunk fetched from SQLite.
+#[derive(Debug, Clone)]
+struct ChunkRow {
+    chunk_id: i64,
+    page_id: i64,
+    ordinal: i64,
+    path: String,
+    title: String,
+    byte_start: u64,
+    byte_end: u64,
+    line_start: usize,
+    line_end: usize,
+    heading: String,
+    heading_line: Option<usize>,
+    event_us: Option<i64>,
+    page_event_us: Option<i64>,
+    created_us: Option<i64>,
+    updated_us: Option<i64>,
+    text: String,
+}
+
+/// Internal implementation of [`search_passages`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading search_passages parameters and notice buffer"
+)]
+fn search_passages_inner(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &PassageSearchOptions,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<EvidenceReport, SearchError> {
+    settings.validate().map_err(SearchError::Settings)?;
+    let (primary_expr, primary_mode, fallback_expr) = build_match_expressions(query, options.mode)?;
+
+    let (connection, scope) = if let Some(snapshot_id) = options.snapshot.as_deref() {
+        let scope = if name.is_empty() {
+            RelativePath::root()
+        } else {
+            let trimmed = text::rstrip_chars(name, "/");
+            RelativePath::new(trimmed).map_err(|error| SearchError::InvalidQuery {
+                expression: name.to_owned(),
+                message: format!("invalid scope path for snapshot query: {error}"),
+            })?
+        };
+        let conn = retrieval_index::open_snapshot(listing.root(), snapshot_id)?;
+        (conn, scope)
+    } else {
+        let scope = if name.is_empty() {
+            RelativePath::root()
+        } else {
+            let Run {
+                result,
+                notices: resolved,
+            } = name::resolve_folder(listing, name, context);
+            notices.extend(resolved);
+            result?
+        };
+        let Run {
+            result,
+            notices: walked,
+        } = context.time(
+            || Stage::Walk,
+            || listing.walk(&RelativePath::root(), context),
+        );
+        notices.extend(walked);
+        let tree = result?;
+        let files = tree.markdown_pages();
+        let conn = retrieval_index::open_and_refresh(
+            listing.root(),
+            &files,
+            options.stem,
+            false,
+            context,
+            notices,
+        )?;
+        (conn, scope)
+    };
+
+    let limit_u64 = limit.unwrap_or(DEFAULT_LIMIT);
+    let candidate_limit = options.candidates.map_or_else(
+        || limit_u64.get().saturating_mul(6).max(50),
+        NonZeroU64::get,
+    );
+    let candidate_cap = i64::try_from(candidate_limit).unwrap_or(i64::MAX);
+
+    // 1. Primary lexical channel (strict or disjunctive) with strict->OR fallback.
+    let mut mode_used = primary_mode;
+    let mut active_expr = primary_expr.as_str();
+    let mut lex_hits = query_fts_chunks(
+        &connection,
+        "notes_chunks_fts",
+        active_expr,
+        &scope,
+        options.version,
+        candidate_cap,
+    )?;
+    if lex_hits.is_empty()
+        && let Some(fallback) = fallback_expr.as_deref()
+    {
+        active_expr = fallback;
+        mode_used = QueryMode::Any;
+        lex_hits = query_fts_chunks(
+            &connection,
+            "notes_chunks_fts",
+            active_expr,
+            &scope,
+            options.version,
+            candidate_cap,
+        )?;
+    }
+
+    // 2. Optional Porter-stemmed channel.
+    let use_porter = options.stem && retrieval_index::is_porter_enabled(&connection)?;
+    let mut stem_hits: Vec<(i64, f64)> = Vec::new();
+    if use_porter {
+        stem_hits = query_fts_chunks(
+            &connection,
+            "notes_porter_fts",
+            active_expr,
+            &scope,
+            options.version,
+            candidate_cap,
+        )?;
+        if stem_hits.is_empty()
+            && lex_hits.is_empty()
+            && let Some(fallback) = fallback_expr.as_deref()
+        {
+            mode_used = QueryMode::Any;
+            stem_hits = query_fts_chunks(
+                &connection,
+                "notes_porter_fts",
+                fallback,
+                &scope,
+                options.version,
+                candidate_cap,
+            )?;
+        }
+    }
+
+    // 3. Optional bounded 2-hop structural graph traversal from top eligible seeds.
+    let graph_active = options.expansion.hops > 0 || options.expansion.entities;
+    let graph_ranks: HashMap<i64, usize> = if graph_active {
+        let mut seed_ids: Vec<i64> = Vec::with_capacity(options.expansion.seeds);
+        let mut seen_seeds = BTreeSet::new();
+        for &(cid, _) in lex_hits.iter().chain(stem_hits.iter()) {
+            if seen_seeds.insert(cid) {
+                seed_ids.push(cid);
+                if seed_ids.len() >= options.expansion.seeds {
+                    break;
+                }
+            }
+        }
+        expand_graph_neighbors(
+            &connection,
+            &seed_ids,
+            &scope,
+            options.version,
+            options.expansion,
+            context,
+        )?
+    } else {
+        HashMap::new()
+    };
+
+    // Collect all candidate chunk IDs across enabled channels.
+    let mut lex_rank_map: HashMap<i64, (usize, f64)> = HashMap::with_capacity(lex_hits.len());
+    for (idx, &(cid, bm25)) in lex_hits.iter().enumerate() {
+        lex_rank_map.insert(cid, (idx + 1, (-bm25).max(0.0)));
+    }
+    let mut stem_rank_map: HashMap<i64, (usize, f64)> = HashMap::with_capacity(stem_hits.len());
+    for (idx, &(cid, bm25)) in stem_hits.iter().enumerate() {
+        stem_rank_map.insert(cid, (idx + 1, (-bm25).max(0.0)));
+    }
+
+    let mut all_ids: Vec<i64> = Vec::new();
+    let mut seen_all = BTreeSet::new();
+    for cid in lex_hits
+        .iter()
+        .map(|&(id, _)| id)
+        .chain(stem_hits.iter().map(|&(id, _)| id))
+        .chain(graph_ranks.keys().copied())
+    {
+        if seen_all.insert(cid) {
+            all_ids.push(cid);
+        }
+    }
+
+    let evaluated_candidates = all_ids.len();
+    if all_ids.is_empty() {
+        return Ok(EvidenceReport {
+            hits: Vec::new(),
+            candidates: 0,
+            mode_used,
+        });
+    }
+
+    let chunk_rows = load_chunks_by_ids(&connection, &all_ids)?;
+
+    // Temporal recency rank is applied only when a temporal flag is active so
+    // non-temporal queries do not boost recent distractors over older facts.
+    let temporal_active = !options.version.time.is_empty()
+        || options.version.as_of.is_some()
+        || options.version.changed_since.is_some();
+    let mut temp_rank_map: HashMap<i64, usize> = HashMap::new();
+    let has_temporal = if temporal_active {
+        let mut dated: Vec<(i64, i64)> = chunk_rows
+            .values()
+            .filter_map(|row| {
+                row.event_us
+                    .or(row.page_event_us)
+                    .map(|ts| (row.chunk_id, ts))
+            })
+            .collect();
+        dated.sort_by(|l, r| r.1.cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
+        for (idx, &(cid, _)) in dated.iter().enumerate() {
+            temp_rank_map.insert(cid, idx + 1);
+        }
+        !dated.is_empty()
+    } else {
+        false
+    };
+
+    let max_lex_bm25 = lex_rank_map
+        .values()
+        .map(|&(_, bm25)| bm25)
+        .fold(0.0_f64, f64::max);
+    let max_stem_bm25 = stem_rank_map
+        .values()
+        .map(|&(_, bm25)| bm25)
+        .fold(0.0_f64, f64::max);
+
+    // Compute theoretical maximum RRF for enabled channels so normalized scores lie in [0, 1].
+    let mut max_rrf = (WEIGHT_LEXICAL + WEIGHT_BM25_REL) / (RRF_K + 1.0);
+    if use_porter {
+        max_rrf += WEIGHT_STEM / (RRF_K + 1.0);
+    }
+    if graph_active {
+        max_rrf += WEIGHT_GRAPH / (RRF_K + 1.0);
+    }
+    if has_temporal {
+        max_rrf += WEIGHT_TEMPORAL / (RRF_K + 1.0);
+    }
+
+    // Score every candidate chunk via BM25-aware RRF.
+    let mut scored_chunks: Vec<(f64, f64, &ChunkRow)> = Vec::with_capacity(chunk_rows.len());
+    for row in chunk_rows.values() {
+        let mut rrf = 0.0;
+        let mut raw_bm25 = 0.0;
+        let mut best_rel = 0.0_f64;
+        if let Some(&(rank, bm25)) = lex_rank_map.get(&row.chunk_id) {
+            rrf += WEIGHT_LEXICAL / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
+            raw_bm25 = bm25;
+            if max_lex_bm25 > 0.0 {
+                best_rel = best_rel.max(bm25 / max_lex_bm25);
+            }
+        }
+        if let Some(&(rank, bm25)) = stem_rank_map.get(&row.chunk_id) {
+            rrf += WEIGHT_STEM / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
+            if bm25 > raw_bm25 {
+                raw_bm25 = bm25;
+            }
+            if max_stem_bm25 > 0.0 {
+                best_rel = best_rel.max(bm25 / max_stem_bm25);
+            }
+        }
+        if best_rel > 0.0 {
+            rrf += (WEIGHT_BM25_REL * best_rel) / (RRF_K + 1.0);
+        }
+        if let Some(&rank) = graph_ranks.get(&row.chunk_id) {
+            rrf += WEIGHT_GRAPH / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
+        }
+        if let Some(&rank) = temp_rank_map.get(&row.chunk_id) {
+            rrf += WEIGHT_TEMPORAL / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
+        }
+        let normalized = if max_rrf > 0.0 {
+            (rrf / max_rrf).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if let Some(floor) = options.min_score
+            && normalized < floor
+        {
+            continue;
+        }
+        let score = if raw_bm25 > 0.0 {
+            raw_bm25
+        } else {
+            rrf * 100.0
+        };
+        scored_chunks.push((normalized, score, row));
+    }
+
+    // Deterministic tie-breaking by normalized score desc, raw score desc, path asc, ordinal asc.
+    scored_chunks.sort_by(|left, right| {
+        right
+            .0
+            .total_cmp(&left.0)
+            .then_with(|| right.1.total_cmp(&left.1))
+            .then_with(|| left.2.path.cmp(&right.2.path))
+            .then_with(|| left.2.ordinal.cmp(&right.2.ordinal))
+    });
+
+    // Group winning chunks by source page, preserving page rank order and
+    // suppressing duplicate/overlapping neighbor spans within a page.
+    let page_limit = usize::try_from(limit_u64.get()).unwrap_or(usize::MAX);
+    let max_passages = options.passages.map_or(2, NonZeroUsize::get);
+    let mut page_order: Vec<i64> = Vec::new();
+    let mut page_buckets: HashMap<i64, Vec<(f64, f64, &ChunkRow)>> = HashMap::new();
+
+    for entry in scored_chunks {
+        let page_id = entry.2.page_id;
+        if !page_buckets.contains_key(&page_id) {
+            if page_order.len() >= page_limit {
+                continue;
+            }
+            page_order.push(page_id);
+        }
+        let bucket = page_buckets.entry(page_id).or_default();
+        if bucket.len() < max_passages {
+            bucket.push(entry);
+        }
+    }
+
+    let mut hits = Vec::with_capacity(page_order.len());
+    for page_id in page_order {
+        context.check_interrupt()?;
+        let Some(bucket) = page_buckets.remove(&page_id) else {
+            continue;
+        };
+        let Some(&(best_norm, best_score, first_row)) = bucket.first() else {
+            continue;
+        };
+        let page_event_date = first_row.page_event_us.map(format_date_utc);
+        let meta = PageMeta {
+            title: first_row.title.clone(),
+            event_date: page_event_date,
+            event_at: first_row.page_event_us,
+            created_at: first_row.created_us,
+            updated_at: first_row.updated_us,
+        };
+
+        let mut passages = Vec::with_capacity(bucket.len());
+        let mut covered_ordinals: BTreeSet<i64> = BTreeSet::new();
+        for (_, _, row) in bucket {
+            if covered_ordinals.contains(&row.ordinal) {
+                continue;
+            }
+            if options.neighbors == 0 {
+                covered_ordinals.insert(row.ordinal);
+                passages.push(chunk_to_passage(row));
+            } else {
+                let radius = i64::try_from(options.neighbors).unwrap_or(i64::MAX);
+                let lo = row.ordinal.saturating_sub(radius);
+                let hi = row.ordinal.saturating_add(radius);
+                let neighbors = load_chunk_neighbors(&connection, row.page_id, lo, hi)?;
+                if neighbors.is_empty() {
+                    covered_ordinals.insert(row.ordinal);
+                    passages.push(chunk_to_passage(row));
+                } else {
+                    for n in &neighbors {
+                        covered_ordinals.insert(n.ordinal);
+                    }
+                    passages.push(merge_neighbor_chunks(&neighbors, row));
+                }
+            }
+        }
+
+        hits.push(EvidenceHit {
+            path: first_row.path.clone(),
+            score: best_score,
+            normalized_score: best_norm,
+            meta,
+            passages,
+        });
+    }
+
+    Ok(EvidenceReport {
+        hits,
+        candidates: evaluated_candidates,
+        mode_used,
+    })
+}
+
+/// Runs a scope-, temporal-, and revision-filtered FTS5 query against
+/// `table_name` (`notes_chunks_fts` or `notes_porter_fts`).
+fn query_fts_chunks(
+    connection: &Connection,
+    table_name: &str,
+    expression: &str,
+    scope: &RelativePath,
+    version: VersionFilter,
+    limit: i64,
+) -> Result<Vec<(i64, f64)>, SearchError> {
+    let mut sql = format!(
+        "SELECT c.id, bm25({table_name}, {CHUNK_BM25_WEIGHTS}) \
+         FROM {table_name} \
+         JOIN chunks c ON c.id = {table_name}.rowid \
+         JOIN pages p ON p.id = c.page_id \
+         WHERE {table_name} MATCH ?"
+    );
+    let mut params = vec![Value::Text(expression.to_owned())];
+    append_eligibility_filters(&mut sql, &mut params, scope, version);
+    sql.push_str(&format!(
+        " ORDER BY bm25({table_name}, {CHUNK_BM25_WEIGHTS}), p.path, c.ordinal LIMIT ?"
+    ));
+    params.push(Value::Integer(limit));
+
+    let rows = (|| {
+        let mut stmt = connection.prepare(&sql)?;
+        let mapped = stmt.query_map(params_from_iter(params), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        mapped.collect::<Result<Vec<_>, _>>()
+    })();
+
+    rows.map_err(|error| match &error {
+        rusqlite::Error::SqliteFailure(failure, message)
+            if failure.extended_code == SQLITE_ERROR =>
+        {
+            SearchError::InvalidQuery {
+                expression: expression.to_owned(),
+                message: message.clone().unwrap_or_else(|| failure.to_string()),
+            }
+        }
+        _ => SearchError::Index(error),
+    })
+}
+
+/// Appends scope, temporal, and `--current-only` / `--as-of` predicates onto a
+/// query joining `chunks c` and `pages p`.
+fn append_eligibility_filters(
+    sql: &mut String,
+    params: &mut Vec<Value>,
+    scope: &RelativePath,
+    version: VersionFilter,
+) {
+    if !scope.is_root() {
+        let folder = unicode::nfc(scope.as_str()).into_owned();
+        let prefix = format!("{}/", text::rstrip_chars(&folder, "/"));
+        sql.push_str(" AND (p.folder = ? OR substr(p.folder, 1, ?) = ?)");
+        let len = i64::try_from(text::len(&prefix)).expect("folder length fits i64");
+        params.extend([
+            Value::Text(folder),
+            Value::Integer(len),
+            Value::Text(prefix),
+        ]);
+    }
+    if let Some(after) = version.time.after {
+        sql.push_str(" AND COALESCE(c.event_us, p.event_us, p.created_us) >= ?");
+        params.push(Value::Integer(after));
+    }
+    if let Some(before) = version.time.before {
+        sql.push_str(" AND COALESCE(c.event_us, p.event_us, p.created_us) < ?");
+        params.push(Value::Integer(before));
+    }
+    if let Some(as_of) = version.as_of {
+        sql.push_str(" AND COALESCE(p.event_us, p.created_us, 0) <= ?");
+        params.push(Value::Integer(as_of));
+    }
+    if let Some(changed_since) = version.changed_since {
+        sql.push_str(" AND COALESCE(p.updated_us, p.event_us, p.created_us) >= ?");
+        params.push(Value::Integer(changed_since));
+    }
+    if version.current_only {
+        if let Some(as_of) = version.as_of {
+            sql.push_str(
+                " AND (p.memory_id IS NULL OR NOT EXISTS (\
+                    SELECT 1 FROM revisions r \
+                    WHERE r.older_memory_id = p.memory_id AND r.effective_us <= ?\
+                 ))",
+            );
+            params.push(Value::Integer(as_of));
+        } else {
+            sql.push_str(
+                " AND (p.memory_id IS NULL OR NOT EXISTS (\
+                    SELECT 1 FROM revisions r WHERE r.older_memory_id = p.memory_id\
+                 ))",
+            );
+        }
+    }
+}
+
+/// Performs bounded multi-hop graph traversal (`wikilink`, `supersedes`,
+/// `previous`, `next`, plus optional on-demand entity co-mentions) strictly
+/// within the active scope and temporal snapshot.
+///
+/// Returns `chunk_id -> 1-based graph rank`.
+fn expand_graph_neighbors(
+    connection: &Connection,
+    seeds: &[i64],
+    scope: &RelativePath,
+    version: VersionFilter,
+    options: ExpansionOptions,
+    context: Context<'_>,
+) -> Result<HashMap<i64, usize>, SearchError> {
+    if seeds.is_empty() || (options.hops == 0 && !options.entities) {
+        return Ok(HashMap::new());
+    }
+    let effective_hops = options.hops.max(u8::from(options.entities)).min(2);
+    let total_pages: i64 = connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
+    // Skip ubiquitous entities that appear in >25% of pages (with floor of 12 mentions).
+    let max_entity_df = (total_pages / 4).max(12);
+
+    let mut scores: HashMap<i64, f64> = HashMap::new();
+    let mut visited: BTreeSet<i64> = seeds.iter().copied().collect();
+    let mut frontier: Vec<(i64, f64)> = seeds.iter().map(|&id| (id, 1.0)).collect();
+
+    for hop in 0..effective_hops {
+        let decay = if hop == 0 { 1.0 } else { DEFAULT_GRAPH_DECAY };
+        let mut next_frontier: Vec<(i64, f64)> = Vec::new();
+        for (src, src_weight) in &frontier {
+            context.check_interrupt()?;
+            if visited.len() >= options.max_nodes {
+                break;
+            }
+            let neighbors = fetch_eligible_neighbors(
+                connection,
+                *src,
+                scope,
+                version,
+                options.entities,
+                max_entity_df,
+                options.fanout,
+            )?;
+            for (dst, edge_weight) in neighbors {
+                let contribution = src_weight * edge_weight * decay;
+                *scores.entry(dst).or_insert(0.0) += contribution;
+                if visited.len() < options.max_nodes && visited.insert(dst) {
+                    next_frontier.push((dst, contribution));
+                }
+            }
+        }
+        next_frontier.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
+        next_frontier.truncate(options.seeds);
+        frontier = next_frontier;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+
+    // Rank discovered non-seed (and reinforced) chunks deterministically.
+    let mut ranked: Vec<(i64, f64)> = scores.into_iter().collect();
+    ranked.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
+    ranked.truncate(12);
+    Ok(ranked
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (cid, _))| (cid, idx + 1))
+        .collect())
+}
+
+/// Fetches up to `fanout` eligible neighbor chunks of `src_chunk` across
+/// structural `edges` and (optionally) rare shared entity `mentions`.
+fn fetch_eligible_neighbors(
+    connection: &Connection,
+    src_chunk: i64,
+    scope: &RelativePath,
+    version: VersionFilter,
+    include_entities: bool,
+    max_entity_df: i64,
+    fanout: usize,
+) -> Result<Vec<(i64, f64)>, SearchError> {
+    let mut acc: HashMap<i64, f64> = HashMap::new();
+    let fanout_i64 = i64::try_from(fanout).unwrap_or(8);
+
+    // 1. Explicit edges (outgoing & incoming).
+    let mut edge_sql = String::from(
+        "SELECT c.id, e.weight \
+         FROM edges e \
+         JOIN chunks c ON c.id = CASE WHEN e.src = ? THEN e.dst ELSE e.src END \
+         JOIN pages p ON p.id = c.page_id \
+         WHERE (e.src = ? OR e.dst = ?) AND c.id != ?",
+    );
+    let mut edge_params = vec![
+        Value::Integer(src_chunk),
+        Value::Integer(src_chunk),
+        Value::Integer(src_chunk),
+        Value::Integer(src_chunk),
+    ];
+    append_eligibility_filters(&mut edge_sql, &mut edge_params, scope, version);
+    edge_sql.push_str(" ORDER BY e.weight DESC, c.id ASC LIMIT ?");
+    edge_params.push(Value::Integer(fanout_i64));
+
+    {
+        let mut stmt = connection.prepare(&edge_sql)?;
+        let rows = stmt.query_map(params_from_iter(edge_params), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        for item in rows {
+            let (dst, weight) = item?;
+            *acc.entry(dst).or_insert(0.0) += weight;
+        }
+    }
+
+    // 2. On-demand entity co-mention neighbors (inverted index; zero quadratic cliques).
+    if include_entities {
+        let mut ent_sql = String::from(
+            "SELECT c.id, COUNT(DISTINCT m2.entity_id) AS shared \
+             FROM mentions m1 \
+             JOIN mentions m2 ON m2.entity_id = m1.entity_id AND m2.chunk_id != m1.chunk_id \
+             JOIN chunks c ON c.id = m2.chunk_id \
+             JOIN pages p ON p.id = c.page_id \
+             WHERE m1.chunk_id = ? \
+               AND (SELECT COUNT(DISTINCT m3.chunk_id) FROM mentions m3 WHERE m3.entity_id = m1.entity_id) <= ?",
+        );
+        let mut ent_params = vec![Value::Integer(src_chunk), Value::Integer(max_entity_df)];
+        append_eligibility_filters(&mut ent_sql, &mut ent_params, scope, version);
+        ent_sql.push_str(" GROUP BY c.id ORDER BY shared DESC, c.id ASC LIMIT ?");
+        ent_params.push(Value::Integer(fanout_i64));
+
+        let mut stmt = connection.prepare(&ent_sql)?;
+        let rows = stmt.query_map(params_from_iter(ent_params), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        for item in rows {
+            let (dst, shared) = item?;
+            let shared_f = f64::from(u32::try_from(shared).unwrap_or(1));
+            *acc.entry(dst).or_insert(0.0) += (0.5 * shared_f).min(1.5);
+        }
+    }
+
+    let mut out: Vec<(i64, f64)> = acc.into_iter().collect();
+    out.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
+    out.truncate(fanout);
+    Ok(out)
+}
+
+/// Loads full [`ChunkRow`] records for `ids` in one query.
+fn load_chunks_by_ids(
+    connection: &Connection,
+    ids: &[i64],
+) -> Result<HashMap<i64, ChunkRow>, SearchError> {
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT c.id, c.page_id, c.ordinal, p.path, p.title, \
+                c.byte_start, c.byte_end, c.line_start, c.line_end, \
+                c.heading, c.heading_line, c.event_us, p.event_us, \
+                p.created_us, p.updated_us, c.text \
+         FROM chunks c \
+         JOIN pages p ON p.id = c.page_id \
+         WHERE c.id IN ({placeholders})"
+    );
+    let params: Vec<Value> = ids.iter().copied().map(Value::Integer).collect();
+    let mut stmt = connection.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params), map_chunk_row)?;
+    let mut out = HashMap::with_capacity(ids.len());
+    for item in rows {
+        let row = item?;
+        out.insert(row.chunk_id, row);
+    }
+    Ok(out)
+}
+
+/// Loads adjacent chunks `[lo..=hi]` on the same page in ordinal order.
+fn load_chunk_neighbors(
+    connection: &Connection,
+    page_id: i64,
+    lo: i64,
+    hi: i64,
+) -> Result<Vec<ChunkRow>, SearchError> {
+    let mut stmt = connection.prepare(
+        "SELECT c.id, c.page_id, c.ordinal, p.path, p.title, \
+                c.byte_start, c.byte_end, c.line_start, c.line_end, \
+                c.heading, c.heading_line, c.event_us, p.event_us, \
+                p.created_us, p.updated_us, c.text \
+         FROM chunks c \
+         JOIN pages p ON p.id = c.page_id \
+         WHERE c.page_id = ?1 AND c.ordinal BETWEEN ?2 AND ?3 \
+         ORDER BY c.ordinal ASC",
+    )?;
+    let rows = stmt.query_map((page_id, lo, hi), map_chunk_row)?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(SearchError::from)
+}
+
+/// Maps one SQLite row into [`ChunkRow`].
+fn map_chunk_row(row: &rusqlite::Row<'_>) -> Result<ChunkRow, rusqlite::Error> {
+    let byte_start: i64 = row.get(5)?;
+    let byte_end: i64 = row.get(6)?;
+    let line_start: i64 = row.get(7)?;
+    let line_end: i64 = row.get(8)?;
+    let heading_line: Option<i64> = row.get(10)?;
+    Ok(ChunkRow {
+        chunk_id: row.get(0)?,
+        page_id: row.get(1)?,
+        ordinal: row.get(2)?,
+        path: row.get(3)?,
+        title: row.get(4)?,
+        byte_start: u64::try_from(byte_start).unwrap_or(0),
+        byte_end: u64::try_from(byte_end).unwrap_or(0),
+        line_start: usize::try_from(line_start).unwrap_or(1),
+        line_end: usize::try_from(line_end).unwrap_or(1),
+        heading: row.get(9)?,
+        heading_line: heading_line.and_then(|v| usize::try_from(v).ok()),
+        event_us: row.get(11)?,
+        page_event_us: row.get(12)?,
+        created_us: row.get(13)?,
+        updated_us: row.get(14)?,
+        text: row.get(15)?,
+    })
+}
+
+/// Converts a single [`ChunkRow`] into a [`Passage`].
+fn chunk_to_passage(row: &ChunkRow) -> Passage {
+    let event_at = row.event_us.or(row.page_event_us);
+    Passage {
+        span: SourceSpan {
+            byte_start: row.byte_start,
+            byte_end: row.byte_end,
+            line_start: row.line_start,
+            line_end: row.line_end,
+        },
+        heading: (!row.heading.is_empty()).then(|| row.heading.clone()),
+        heading_line: row.heading_line,
+        event_date: event_at.map(format_date_utc),
+        event_at,
+        text: row.text.clone(),
+        match_field: None,
+    }
+}
+
+/// Merges contiguous neighbor chunks into one combined [`Passage`], preserving
+/// the anchor chunk's heading and event date.
+fn merge_neighbor_chunks(neighbors: &[ChunkRow], anchor: &ChunkRow) -> Passage {
+    let first = &neighbors[0];
+    let last = &neighbors[neighbors.len() - 1];
+    let merged_text = neighbors
+        .iter()
+        .map(|n| n.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let event_at = anchor.event_us.or(anchor.page_event_us);
+    Passage {
+        span: SourceSpan {
+            byte_start: first.byte_start,
+            byte_end: last.byte_end,
+            line_start: first.line_start,
+            line_end: last.line_end,
+        },
+        heading: (!anchor.heading.is_empty()).then(|| anchor.heading.clone()),
+        heading_line: anchor.heading_line,
+        event_date: event_at.map(format_date_utc),
+        event_at,
+        text: merged_text,
+        match_field: None,
+    }
+}
+
+/// Internal implementation of [`map_entities`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading entity map filters and notice buffer"
+)]
+fn map_entities_inner(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    entity_filter: Option<&str>,
+    limit: usize,
+    time: TimeFilter,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<EntitySummary>, SearchError> {
+    settings.validate().map_err(SearchError::Settings)?;
+    let scope = if name.is_empty() {
+        RelativePath::root()
+    } else {
+        let Run {
+            result,
+            notices: resolved,
+        } = name::resolve_folder(listing, name, context);
+        notices.extend(resolved);
+        result?
+    };
+    let Run {
+        result,
+        notices: walked,
+    } = context.time(
+        || Stage::Walk,
+        || listing.walk(&RelativePath::root(), context),
+    );
+    notices.extend(walked);
+    let tree = result?;
+    let files = tree.markdown_pages();
+    let root = listing.root();
+    let connection =
+        retrieval_index::open_and_refresh(root, &files, false, false, context, notices)?;
+
+    let version = VersionFilter {
+        time,
+        ..VersionFilter::default()
+    };
+    let mut sql = String::from(
+        "SELECT e.id, e.kind, e.normalized, e.display, COUNT(*) AS cnt \
+         FROM entities e \
+         JOIN mentions m ON m.entity_id = e.id \
+         JOIN chunks c ON c.id = m.chunk_id \
+         JOIN pages p ON p.id = c.page_id \
+         WHERE 1 = 1",
+    );
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(target) = entity_filter {
+        let norm = normalize_entity_name(target);
+        sql.push_str(" AND (e.normalized = ? OR e.normalized LIKE ?)");
+        params.push(Value::Text(norm.clone()));
+        params.push(Value::Text(format!("%{norm}%")));
+    }
+    append_eligibility_filters(&mut sql, &mut params, &scope, version);
+    sql.push_str(" GROUP BY e.id ORDER BY cnt DESC, e.normalized ASC LIMIT ?");
+    params.push(Value::Integer(i64::try_from(limit.max(1)).unwrap_or(40)));
+
+    let mut stmt = connection.prepare(&sql)?;
+    let entities: Vec<(i64, String, String, String, i64)> = stmt
+        .query_map(params_from_iter(params), |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let max_mentions_per_entity = if entity_filter.is_some() {
+        50_i64
+    } else {
+        5_i64
+    };
+    let mut out = Vec::with_capacity(entities.len());
+    for (entity_id, kind, normalized, display, cnt) in entities {
+        context.check_interrupt()?;
+        let mut m_sql = String::from(
+            "SELECT p.path, m.line, COALESCE(c.event_us, p.event_us, p.created_us) AS ev \
+             FROM mentions m \
+             JOIN chunks c ON c.id = m.chunk_id \
+             JOIN pages p ON p.id = c.page_id \
+             WHERE m.entity_id = ?",
+        );
+        let mut m_params = vec![Value::Integer(entity_id)];
+        append_eligibility_filters(&mut m_sql, &mut m_params, &scope, version);
+        m_sql.push_str(" ORDER BY ev ASC, p.path ASC, m.line ASC LIMIT ?");
+        m_params.push(Value::Integer(max_mentions_per_entity));
+
+        let mut m_stmt = connection.prepare(&m_sql)?;
+        let mentions = m_stmt
+            .query_map(params_from_iter(m_params), |row| {
+                let line: i64 = row.get(1)?;
+                let ev: Option<i64> = row.get(2)?;
+                Ok(EntityMention {
+                    path: row.get(0)?,
+                    line: usize::try_from(line).unwrap_or(1),
+                    event_date: ev.map(format_date_utc),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        out.push(EntitySummary {
+            kind,
+            normalized,
+            display,
+            mentions_count: usize::try_from(cnt).unwrap_or(0),
+            mentions,
+        });
+    }
+    Ok(out)
+}
+
+/// Internal implementation of [`map_topics`].
+fn map_topics_inner(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    limit: usize,
+    time: TimeFilter,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<TopicSummary>, SearchError> {
+    settings.validate().map_err(SearchError::Settings)?;
+    let scope = if name.is_empty() {
+        RelativePath::root()
+    } else {
+        let Run {
+            result,
+            notices: resolved,
+        } = name::resolve_folder(listing, name, context);
+        notices.extend(resolved);
+        result?
+    };
+    let Run {
+        result,
+        notices: walked,
+    } = context.time(
+        || Stage::Walk,
+        || listing.walk(&RelativePath::root(), context),
+    );
+    notices.extend(walked);
+    let tree = result?;
+    let files = tree.markdown_pages();
+    let root = listing.root();
+    let connection =
+        retrieval_index::open_and_refresh(root, &files, false, false, context, notices)?;
+
+    let version = VersionFilter {
+        time,
+        ..VersionFilter::default()
+    };
+    let mut sql = String::from(
+        "SELECT c.page_id, c.text \
+         FROM chunks c \
+         JOIN pages p ON p.id = c.page_id \
+         WHERE 1 = 1",
+    );
+    let mut params = Vec::new();
+    append_eligibility_filters(&mut sql, &mut params, &scope, version);
+
+    let mut stmt = connection.prepare(&sql)?;
+    let mut rows = stmt.query(params_from_iter(params))?;
+
+    let mut total_pages_set: BTreeSet<i64> = BTreeSet::new();
+    let mut term_occ: HashMap<String, usize> = HashMap::new();
+    let mut term_pages: HashMap<String, BTreeSet<i64>> = HashMap::new();
+
+    while let Some(row) = rows.next()? {
+        context.check_interrupt()?;
+        let page_id: i64 = row.get(0)?;
+        let chunk_text: String = row.get(1)?;
+        total_pages_set.insert(page_id);
+        for term in extract_topic_terms(&chunk_text) {
+            *term_occ.entry(term.clone()).or_insert(0) += 1;
+            term_pages.entry(term).or_default().insert(page_id);
+        }
+    }
+
+    let total_pages = total_pages_set.len();
+    if total_pages == 0 {
+        return Ok(Vec::new());
+    }
+    let total_f = f64::from(u32::try_from(total_pages).unwrap_or(u32::MAX));
+
+    let mut topics: Vec<TopicSummary> = Vec::with_capacity(term_occ.len());
+    for (term, occ) in term_occ {
+        let df = term_pages.get(&term).map_or(0, BTreeSet::len);
+        // Reject ubiquitous terms present in >80% of pages when corpus has >= 5 pages.
+        if total_pages >= 5 && df * 5 > total_pages * 4 {
+            continue;
+        }
+        let occ_f = f64::from(u32::try_from(occ).unwrap_or(u32::MAX));
+        let df_f = f64::from(u32::try_from(df).unwrap_or(u32::MAX));
+        let score = (1.0 + occ_f).ln() * ((1.0 + total_f) / (1.0 + df_f)).ln();
+        topics.push(TopicSummary {
+            term,
+            occurrences: occ,
+            pages: df,
+            score,
+        });
+    }
+
+    topics.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| right.occurrences.cmp(&left.occurrences))
+            .then_with(|| left.term.cmp(&right.term))
+    });
+    topics.truncate(limit.max(1));
+    Ok(topics)
+}
+
+/// Formats a UTC microsecond timestamp as `YYYY-MM-DD` (Howard Hinnant's
+/// inverse proleptic Gregorian `civil_from_days`).
+fn format_date_utc(micros: i64) -> String {
+    let days = micros.div_euclid(86_400 * 1_000_000);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::temporal::parse_bound;
+
+    #[test]
+    fn round_trips_utc_microseconds_to_iso_date() {
+        for date in ["1970-01-01", "2023-03-17", "2024-02-29", "2026-12-18"] {
+            let micros = parse_bound(date).expect("valid date");
+            assert_eq!(format_date_utc(micros), date);
+        }
+    }
+}

@@ -21,6 +21,7 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::io;
 use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
@@ -48,6 +49,14 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::counts::CACHE;
 use crate::counts::GITIGNORE;
+use crate::evidence::EvidenceHit;
+use crate::evidence::LineMap;
+use crate::evidence::PageMeta;
+use crate::evidence::Passage;
+use crate::evidence::SourceSpan;
+use crate::evidence::choose_sentinels;
+use crate::evidence::extract_body_passages;
+use crate::evidence::locate_highlighted_spans;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::name;
@@ -60,6 +69,8 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
+use crate::temporal::TimeFilter;
+use crate::temporal::extract_page_dates;
 use crate::timing::Stage;
 use crate::walk::Listing;
 use crate::walk::WalkError;
@@ -67,6 +78,12 @@ use crate::walk::WalkError;
 /// The most pages a search returns where no limit is given, v1's
 /// `DEFAULT_SEARCH_LIMIT`.
 pub const DEFAULT_LIMIT: NonZeroU64 = NonZeroU64::new(10).expect("ten should not be zero");
+
+/// The default number of tokens a snippet shows (v1 parity default).
+pub const DEFAULT_SNIPPET_TOKENS: u32 = 12;
+
+/// The maximum number of tokens SQLite FTS5's native `snippet()` accepts.
+pub const MAX_SNIPPET_TOKENS: u32 = 64;
 
 /// The file of the index, in the cache folder.
 pub(crate) const DATABASE: &str = "search.v2.db";
@@ -91,7 +108,19 @@ const SNIPPET_END: &str = "<<";
 const SNIPPET_ELLIPSIS: &str = "...";
 
 /// The tokens of the body a snippet shows.
-const SNIPPET_TOKENS: u32 = 12;
+const SNIPPET_TOKENS: u32 = DEFAULT_SNIPPET_TOKENS;
+
+/// Common English function words omitted from relaxed/disjunctive OR queries
+/// whenever content terms remain. Negations (`not`, `no`, `never`, `without`)
+/// and temporal prepositions (`before`, `after`, `since`, `until`, `between`)
+/// are intentionally preserved.
+const OR_STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "could", "did", "do",
+    "does", "for", "from", "had", "has", "have", "he", "her", "him", "his", "how", "i", "if", "in",
+    "into", "is", "it", "its", "me", "my", "of", "on", "or", "our", "she", "should", "so", "that",
+    "the", "their", "them", "then", "there", "these", "they", "this", "to", "us", "was", "we",
+    "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
+];
 
 /// How long a search waits for another's write lock on the index. A refill
 /// after a change of version can hold the lock long, so a second search
@@ -142,6 +171,78 @@ pub struct Found {
     /// How well the page matches: the higher, the better. It compares the
     /// pages of one search alone.
     pub score: f64,
+}
+
+/// How multi-term non-raw search queries are combined.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QueryMode {
+    /// Existing v1/v2 default: every term must match (implicit FTS5 AND).
+    #[default]
+    All,
+    /// Try strict AND first; on zero hits, retry with stopword-filtered OR on
+    /// the same already-refreshed index connection.
+    Relaxed,
+    /// Immediately run stopword-filtered OR across query terms.
+    Any,
+}
+
+impl QueryMode {
+    /// Returns the stable machine-readable mode name used in JSON summaries.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Relaxed => "relaxed",
+            Self::Any => "any",
+        }
+    }
+}
+
+/// Additional retrieval options for [`search_with_options`] and
+/// [`search_evidence`], leaving [`Query`] and [`search`] unchanged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SearchOptions {
+    /// Query term combination mode.
+    pub mode: QueryMode,
+    /// Tokens requested per FTS5 snippet / target passage window (`1..=64`).
+    pub snippet_tokens: u32,
+    /// Internal BM25 candidate pool size before filtering and final limiting.
+    pub candidates: Option<NonZeroU64>,
+    /// Maximum distinct passages extracted per page in evidence mode.
+    pub passages: Option<NonZeroUsize>,
+    /// When true, extract full enclosing sections instead of fixed-token windows.
+    pub section: bool,
+    /// Minimum normalized relevance score in `[0.0, 1.0]`.
+    pub min_score: Option<f64>,
+    /// Optional temporal filter (`--after` / `--before`).
+    pub time: TimeFilter,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            mode: QueryMode::All,
+            snippet_tokens: DEFAULT_SNIPPET_TOKENS,
+            candidates: None,
+            passages: None,
+            section: false,
+            min_score: None,
+            time: TimeFilter::default(),
+        }
+    }
+}
+
+/// The result of [`search_evidence`], carrying ranked evidence hits and
+/// execution metadata for structured JSON and text rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvidenceReport {
+    /// Ranked pages carrying metadata and extracted evidence passages.
+    pub hits: Vec<EvidenceHit>,
+    /// Number of internal BM25 candidates evaluated before final selection.
+    pub candidates: usize,
+    /// The query mode that actually produced the returned hits (`All` when
+    /// `--relaxed` succeeded strictly, `Any` when `--relaxed` fell back).
+    pub mode_used: QueryMode,
 }
 
 /// The failure of [`search`].
@@ -271,6 +372,71 @@ pub fn search(
 ) -> Run<Vec<Found>, SearchError> {
     let mut notices = Vec::new();
     let result = searched(listing, settings, query, name, limit, context, &mut notices);
+    Run { result, notices }
+}
+
+/// Runs a full-text search as [`search`] does while applying opt-in retrieval
+/// [`SearchOptions`] (`--relaxed`, `--any`, `--snippet-tokens`, `--candidates`,
+/// `--min-score`, `--after`, `--before`).
+///
+/// When `options` equals [`SearchOptions::default()`], this produces identical
+/// results to [`search`].
+///
+/// # Errors
+///
+/// Returns the same errors and notices as [`search`].
+pub fn search_with_options(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &SearchOptions,
+    context: Context<'_>,
+) -> Run<Vec<Found>, SearchError> {
+    if options == &SearchOptions::default() {
+        return search(listing, settings, query, name, limit, context);
+    }
+    let mut notices = Vec::new();
+    let result = searched_with_options(
+        listing,
+        settings,
+        query,
+        name,
+        limit,
+        options,
+        context,
+        &mut notices,
+    );
+    Run { result, notices }
+}
+
+/// Runs a full-text search and extracts rich, dated, multi-passage evidence
+/// with original-file byte and physical-line coordinates.
+///
+/// # Errors
+///
+/// Returns the same errors and notices as [`search`].
+pub fn search_evidence(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &SearchOptions,
+    context: Context<'_>,
+) -> Run<EvidenceReport, SearchError> {
+    let mut notices = Vec::new();
+    let result = searched_evidence(
+        listing,
+        settings,
+        query,
+        name,
+        limit,
+        options,
+        context,
+        &mut notices,
+    );
     Run { result, notices }
 }
 
@@ -404,6 +570,291 @@ fn searched(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Found>, SearchError> {
+    let (scope, tree) = prepare_walk(listing, settings, name, context, notices)?;
+    let files = tree.markdown_pages();
+    let expression = match_expression(query)?;
+    let limit = limit.unwrap_or(DEFAULT_LIMIT);
+    let root = listing.root();
+    let ranked = with_curable_index(root, context, || {
+        rank(
+            root,
+            &files,
+            &expression,
+            &scope,
+            limit,
+            SNIPPET_TOKENS,
+            context,
+            notices,
+        )
+    })?;
+    Ok(ranked
+        .into_iter()
+        .map(|row| Found {
+            path: row.path,
+            snippet: text::split(&row.snippet).collect::<Vec<_>>().join(" "),
+            score: -row.rank,
+        })
+        .collect())
+}
+
+/// Runs [`search_with_options`] with opt-in query mode, snippet token width,
+/// candidate pool depth, normalized score floor, and temporal bounds.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading the public search_with_options parameters and notice buffer"
+)]
+fn searched_with_options(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &SearchOptions,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Vec<Found>, SearchError> {
+    let (scope, tree) = prepare_walk(listing, settings, name, context, notices)?;
+    let files = tree.markdown_pages();
+    let plan = match_expressions(query, options.mode)?;
+    let limit = limit.unwrap_or(DEFAULT_LIMIT);
+    let snippet_tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
+    let needs_post_filter = options.min_score.is_some() || !options.time.is_empty();
+    let candidate_limit = effective_candidate_limit(limit, options.candidates, needs_post_filter);
+    let root = listing.root();
+
+    let (rows, active_expression) = with_curable_index(root, context, || {
+        let mut connection = open(root, context)?;
+        refresh(&mut connection, root, &files, context, notices)?;
+        let (rows, expr, _) =
+            execute_plan_ranked(&connection, &plan, &scope, candidate_limit, snippet_tokens)?;
+        Ok((rows, expr))
+    })?;
+
+    if !needs_post_filter {
+        let take = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+        return Ok(rows
+            .into_iter()
+            .take(take)
+            .map(|row| Found {
+                path: row.path,
+                snippet: text::split(&row.snippet).collect::<Vec<_>>().join(" "),
+                score: -row.rank,
+            })
+            .collect());
+    }
+
+    // Apply normalized score floor and/or temporal filtering against candidates.
+    let max_positive = rows.first().map_or(0.0, |row| (-row.rank).max(0.0));
+    let query_terms = normalized_query_terms(query);
+    let _ = active_expression;
+    let take = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+    let mut found = Vec::with_capacity(take.min(rows.len()));
+    for row in rows {
+        context.check_interrupt()?;
+        let positive = (-row.rank).max(0.0);
+        let snippet = text::split(&row.snippet).collect::<Vec<_>>().join(" ");
+        if let Some(floor) = options.min_score {
+            let relative = if max_positive > 0.0 {
+                positive / max_positive
+            } else {
+                0.0
+            };
+            let coverage = term_coverage(&query_terms, &snippet, &row.path);
+            let normalized = 0.75 * relative + 0.25 * coverage;
+            if normalized < floor {
+                continue;
+            }
+        }
+        if !options.time.is_empty() && !page_matches_time_filter(root, &row.path, options.time) {
+            continue;
+        }
+        found.push(Found {
+            path: row.path,
+            snippet,
+            score: -row.rank,
+        });
+        if found.len() >= take {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Runs [`search_evidence`] returning rich multi-passage evidence hits with
+/// original-file byte/line spans, enclosing headings, and metadata.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading the public search_evidence parameters and notice buffer"
+)]
+fn searched_evidence(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &SearchOptions,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<EvidenceReport, SearchError> {
+    let (scope, tree) = prepare_walk(listing, settings, name, context, notices)?;
+    let files = tree.markdown_pages();
+    let plan = match_expressions(query, options.mode)?;
+    let limit = limit.unwrap_or(DEFAULT_LIMIT);
+    let snippet_tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
+    let max_passages = options.passages.map_or(1, NonZeroUsize::get);
+    let needs_pool = options.min_score.is_some() || !options.time.is_empty();
+    let candidate_limit = effective_candidate_limit(limit, options.candidates, needs_pool);
+    let root = listing.root();
+
+    let EvidenceQueryOutput {
+        candidates,
+        highlights,
+        active_expr,
+        mode_used,
+    } = with_curable_index(root, context, || {
+        let mut connection = open(root, context)?;
+        refresh(&mut connection, root, &files, context, notices)?;
+        execute_plan_evidence(&connection, &plan, &scope, candidate_limit)
+    })?;
+
+    let evaluated_count = candidates.len();
+    if candidates.is_empty() {
+        return Ok(EvidenceReport {
+            hits: Vec::new(),
+            candidates: 0,
+            mode_used,
+        });
+    }
+
+    let max_positive = candidates.first().map_or(0.0, |row| (-row.rank).max(0.0));
+    let query_terms = normalized_query_terms(query);
+    let take = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+    let mut hits = Vec::with_capacity(take.min(candidates.len()));
+
+    // Keep an optional connection only if a candidate triggers the ultra-rare
+    // sentinel collision path.
+    let mut fallback_connection: Option<Connection> = None;
+
+    for row in candidates {
+        context.check_interrupt()?;
+        let Some(hl) = highlights.get(&row.rowid) else {
+            continue;
+        };
+        let Ok(raw_bytes) = read::read_regular(root, Path::new(&row.path)) else {
+            continue;
+        };
+        let Ok(line_map) = LineMap::from_raw_bytes(&raw_bytes) else {
+            continue;
+        };
+        let (frontmatter, body) = wiki_format::parse_page(&line_map.text);
+        let body_offset = line_map.text.len() - body.len();
+
+        let title = resolve_display_title(&row.path, frontmatter.as_ref());
+        let page_dates = extract_page_dates(frontmatter.as_ref(), &title);
+        let meta = PageMeta {
+            title,
+            event_date: page_dates.event_date.clone(),
+            event_at: page_dates.event_at,
+            created_at: page_dates.created_at,
+            updated_at: page_dates.updated_at,
+        };
+
+        // Check for ultra-rare sentinel collision with the page's text.
+        let (effective_hl, start_sentinel, end_sentinel) =
+            if line_map.text.contains(DEFAULT_HL_START) || line_map.text.contains(DEFAULT_HL_END) {
+                let (s, e) = choose_sentinels(&line_map.text);
+                let conn = match &mut fallback_connection {
+                    Some(conn) => conn,
+                    None => fallback_connection.insert(open(root, context)?),
+                };
+                let re_hl = fetch_single_highlight(conn, &active_expr, row.rowid, &s, &e)?;
+                (Cow::Owned(re_hl), Cow::Owned(s), Cow::Owned(e))
+            } else {
+                (
+                    Cow::Borrowed(hl),
+                    Cow::Borrowed(DEFAULT_HL_START),
+                    Cow::Borrowed(DEFAULT_HL_END),
+                )
+            };
+
+        let positive = (-row.rank).max(0.0);
+        let relative = if max_positive > 0.0 {
+            positive / max_positive
+        } else {
+            0.0
+        };
+        let coverage =
+            highlight_term_coverage(&query_terms, &effective_hl, &start_sentinel, &end_sentinel);
+        let normalized_score = (0.75 * relative + 0.25 * coverage).clamp(0.0, 1.0);
+        if let Some(floor) = options.min_score
+            && normalized_score < floor
+        {
+            continue;
+        }
+
+        let mut passages = extract_body_passages(
+            &line_map,
+            body_offset,
+            &effective_hl.body,
+            &start_sentinel,
+            &end_sentinel,
+            max_passages,
+            snippet_tokens,
+            options.section,
+            &page_dates,
+        );
+
+        // When the match occurred exclusively in metadata (title/desc/headings/tags),
+        // identify the matching field explicitly instead of fabricating a body match.
+        if passages.is_empty()
+            && let Some(meta_passage) = build_metadata_passage(
+                &line_map,
+                &effective_hl,
+                &start_sentinel,
+                &end_sentinel,
+                &page_dates,
+            )
+        {
+            passages.push(meta_passage);
+        }
+
+        if !options.time.is_empty() {
+            passages.retain(|passage| {
+                let effective_ts = passage.event_at.or(meta.event_at).or(meta.created_at);
+                options.time.matches(effective_ts)
+            });
+            if passages.is_empty() {
+                continue;
+            }
+        }
+
+        hits.push(EvidenceHit {
+            path: row.path,
+            score: positive,
+            normalized_score,
+            meta,
+            passages,
+        });
+        if hits.len() >= take {
+            break;
+        }
+    }
+
+    Ok(EvidenceReport {
+        hits,
+        candidates: evaluated_count,
+        mode_used,
+    })
+}
+
+/// Validates settings, resolves the optional folder scope, and walks the wiki.
+fn prepare_walk(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    name: &str,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<(RelativePath, crate::walk::Tree), SearchError> {
     settings.validate().map_err(SearchError::Settings)?;
     let scope = if name.is_empty() {
         RelativePath::root()
@@ -424,28 +875,553 @@ fn searched(
     );
     notices.extend(walked);
     let tree = result?;
-    let files = tree.markdown_pages();
-    let expression = match_expression(query)?;
-    let limit = limit.unwrap_or(DEFAULT_LIMIT);
-    let root = listing.root();
-    let ranked = match rank(root, &files, &expression, &scope, limit, context, notices) {
-        // Corruption, and a fault of an index SQLite cannot write, are
-        // cured by a new index; a second failure is the search's, so a
-        // cache folder that cannot be written fails once, and never loops.
+    Ok((scope, tree))
+}
+
+/// Runs an index operation once, curing a corrupt/read-only cache by
+/// discarding it and retrying once.
+fn with_curable_index<T, F>(
+    root: &Path,
+    context: Context<'_>,
+    mut action: F,
+) -> Result<T, SearchError>
+where
+    F: FnMut() -> Result<T, SearchError>,
+{
+    let _ = context;
+    match action() {
         Err(SearchError::Index(error)) if is_curable(&error) => {
             discard(&root.join(CACHE))?;
-            rank(root, &files, &expression, &scope, limit, context, notices)?
+            action()
         }
-        ranked => ranked?,
+        other => other,
+    }
+}
+
+/// Computes the internal candidate pool limit before post-filtering.
+fn effective_candidate_limit(
+    limit: NonZeroU64,
+    explicit_candidates: Option<NonZeroU64>,
+    needs_post_filter: bool,
+) -> NonZeroU64 {
+    let base = if needs_post_filter {
+        limit.get().saturating_mul(5).max(50)
+    } else {
+        limit.get()
     };
-    Ok(ranked
+    let desired = explicit_candidates.map_or(base, |c| c.get().max(limit.get()));
+    NonZeroU64::new(desired).unwrap_or(limit)
+}
+
+/// Primary and optional fallback FTS5 query expressions for a [`QueryMode`].
+struct MatchPlan {
+    /// Primary FTS5 expression.
+    primary: String,
+    /// Mode label for `primary`.
+    primary_mode: QueryMode,
+    /// Optional fallback OR expression (populated only for [`QueryMode::Relaxed`]).
+    fallback: Option<String>,
+}
+
+/// Builds the primary expression, its mode, and an optional fallback OR
+/// expression for `query` under `mode` (shared with [`crate::retrieval`]).
+pub(crate) fn build_match_expressions(
+    query: &Query<'_>,
+    mode: QueryMode,
+) -> Result<(String, QueryMode, Option<String>), SearchError> {
+    let plan = match_expressions(query, mode)?;
+    Ok((plan.primary, plan.primary_mode, plan.fallback))
+}
+
+/// Builds the FTS5 expression plan for `query` under `mode`.
+fn match_expressions(query: &Query<'_>, mode: QueryMode) -> Result<MatchPlan, SearchError> {
+    if query.raw || mode == QueryMode::All {
+        return Ok(MatchPlan {
+            primary: match_expression(query)?,
+            primary_mode: QueryMode::All,
+            fallback: None,
+        });
+    }
+    let disjunctive = match_or_expression(query)?;
+    match mode {
+        QueryMode::All => unreachable!("handled above"),
+        QueryMode::Any => Ok(MatchPlan {
+            primary: disjunctive,
+            primary_mode: QueryMode::Any,
+            fallback: None,
+        }),
+        QueryMode::Relaxed => {
+            let strict = match_expression(query)?;
+            let fallback = (disjunctive != strict).then_some(disjunctive);
+            Ok(MatchPlan {
+                primary: strict,
+                primary_mode: QueryMode::All,
+                fallback,
+            })
+        }
+    }
+}
+
+/// Builds a stopword-filtered disjunctive (`OR`) FTS5 expression for `query`,
+/// keeping deduplicated terms in first-occurrence order, preserving negations,
+/// numbers, identifiers, and starred prefix terms, and applying `--tag` outside
+/// the parenthesized OR group.
+fn match_or_expression(query: &Query<'_>) -> Result<String, SearchError> {
+    let quoted = |term: &str| format!("\"{}\"", term.replace('"', "\"\""));
+    let terms: Vec<&str> = text::split(query.text).collect();
+    if terms.is_empty() {
+        return Err(SearchError::EmptyQuery);
+    }
+    let last_index = terms.len() - 1;
+
+    // Collect deduplicated entries preserving first-occurrence order, marking
+    // whether each term is a stopword (the starred prefix term is always kept).
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut ordered: Vec<(String, bool, bool)> = Vec::with_capacity(terms.len());
+    for (idx, &term) in terms.iter().enumerate() {
+        let is_prefix_term = query.prefix && idx == last_index;
+        let lower = text::lower(term);
+        if !is_prefix_term && !seen.insert(lower.clone()) {
+            continue;
+        }
+        let is_stopword = !is_prefix_term && OR_STOPWORDS.binary_search(&lower.as_str()).is_ok();
+        ordered.push((term.to_owned(), is_prefix_term, is_stopword));
+    }
+
+    let has_content = ordered.iter().any(|(_, _, is_stop)| !is_stop);
+    let formatted: Vec<String> = ordered
         .into_iter()
-        .map(|row| Found {
-            path: row.path,
-            snippet: text::split(&row.snippet).collect::<Vec<_>>().join(" "),
-            score: -row.rank,
+        .filter(|(_, _, is_stop)| !has_content || !is_stop)
+        .map(|(term, is_prefix_term, _)| {
+            if is_prefix_term {
+                quoted(&term) + "*"
+            } else {
+                quoted(&term)
+            }
         })
-        .collect())
+        .collect();
+
+    let mut expression = formatted.join(" OR ");
+    if let Some(tag) = query.tag {
+        expression = format!("({expression}) AND tags:{}", quoted(tag));
+    }
+    Ok(expression)
+}
+
+/// Default Private-Use-Area highlight sentinels used for batched `highlight()`.
+const DEFAULT_HL_START: &str = "\u{E000}\u{00AB}";
+/// Closing default PUA highlight sentinel.
+const DEFAULT_HL_END: &str = "\u{00BB}\u{E001}";
+
+/// Lightweight ranked rowid entry returned by candidate selection.
+struct CandidateRow {
+    /// FTS5 `rowid`.
+    rowid: i64,
+    /// Page path in NFC.
+    path: String,
+    /// Weighted BM25 score (more negative is better).
+    rank: f64,
+}
+
+/// Highlighted columns returned by a single batched `highlight()` query.
+#[derive(Clone)]
+struct HighlightedRow {
+    /// Highlighted `title` column (column 0).
+    title: String,
+    /// Highlighted `desc` column (column 1).
+    desc: String,
+    /// Highlighted `headings` column (column 2).
+    headings: String,
+    /// Highlighted `tags` column (column 3).
+    tags: String,
+    /// Highlighted `body` column (column 4).
+    body: String,
+}
+
+/// Executes a [`MatchPlan`] against an already-refreshed SQLite connection,
+/// retrying with `plan.fallback` only when the primary query succeeds with
+/// zero hits.
+fn execute_plan_ranked(
+    connection: &Connection,
+    plan: &MatchPlan,
+    scope: &RelativePath,
+    limit: NonZeroU64,
+    snippet_tokens: u32,
+) -> Result<(Vec<Ranked>, String, QueryMode), SearchError> {
+    let rows = execute_ranked(connection, &plan.primary, scope, limit, snippet_tokens)?;
+    if !rows.is_empty() {
+        return Ok((rows, plan.primary.clone(), plan.primary_mode));
+    }
+    if let Some(fallback) = &plan.fallback {
+        let rows = execute_ranked(connection, fallback, scope, limit, snippet_tokens)?;
+        return Ok((rows, fallback.clone(), QueryMode::Any));
+    }
+    Ok((rows, plan.primary.clone(), plan.primary_mode))
+}
+
+/// Bundled output of [`execute_plan_evidence`].
+struct EvidenceQueryOutput {
+    /// Ranked candidate rows.
+    candidates: Vec<CandidateRow>,
+    /// Batched FTS5 highlighted columns keyed by `rowid`.
+    highlights: HashMap<i64, HighlightedRow>,
+    /// FTS5 expression that produced `candidates`.
+    active_expr: String,
+    /// Query mode that produced `candidates`.
+    mode_used: QueryMode,
+}
+
+/// Executes a [`MatchPlan`] for rich evidence retrieval, fetching ranked
+/// candidates and batched `highlight()` columns in two queries total.
+fn execute_plan_evidence(
+    connection: &Connection,
+    plan: &MatchPlan,
+    scope: &RelativePath,
+    limit: NonZeroU64,
+) -> Result<EvidenceQueryOutput, SearchError> {
+    let mut active_expr = plan.primary.as_str();
+    let mut mode_used = plan.primary_mode;
+    let mut candidates = execute_candidate_rows(connection, active_expr, scope, limit)?;
+    if candidates.is_empty()
+        && let Some(fallback) = &plan.fallback
+    {
+        active_expr = fallback.as_str();
+        mode_used = QueryMode::Any;
+        candidates = execute_candidate_rows(connection, active_expr, scope, limit)?;
+    }
+    if candidates.is_empty() {
+        return Ok(EvidenceQueryOutput {
+            candidates,
+            highlights: HashMap::new(),
+            active_expr: active_expr.to_owned(),
+            mode_used,
+        });
+    }
+    let rowids: Vec<i64> = candidates.iter().map(|c| c.rowid).collect();
+    let highlights = fetch_batched_highlights(
+        connection,
+        active_expr,
+        &rowids,
+        DEFAULT_HL_START,
+        DEFAULT_HL_END,
+    )?;
+    Ok(EvidenceQueryOutput {
+        candidates,
+        highlights,
+        active_expr: active_expr.to_owned(),
+        mode_used,
+    })
+}
+
+/// Selects the top `limit` `(rowid, path, bm25)` candidates for `expression`.
+fn execute_candidate_rows(
+    connection: &Connection,
+    expression: &str,
+    scope: &RelativePath,
+    limit: NonZeroU64,
+) -> Result<Vec<CandidateRow>, SearchError> {
+    let mut sql = format!(
+        "SELECT rowid, path, bm25(notes_fts, {BM25_WEIGHTS}) FROM notes_fts WHERE notes_fts MATCH ?"
+    );
+    let mut parameters = vec![Value::Text(expression.to_owned())];
+    append_scope_filter(&mut sql, &mut parameters, scope);
+    sql.push_str(&format!(
+        " ORDER BY bm25(notes_fts, {BM25_WEIGHTS}), path LIMIT ?"
+    ));
+    parameters.push(Value::Integer(
+        i64::try_from(limit.get()).unwrap_or(i64::MAX),
+    ));
+    let rows = (|| {
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(parameters), |row| {
+            Ok(CandidateRow {
+                rowid: row.get(0)?,
+                path: row.get(1)?,
+                rank: row.get(2)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+    })();
+    map_fts_query_error(rows, expression)
+}
+
+/// Fetches highlighted `title`, `desc`, `headings`, `tags`, and `body` columns
+/// for `rowids` in a single FTS5 query.
+fn fetch_batched_highlights(
+    connection: &Connection,
+    expression: &str,
+    rowids: &[i64],
+    start_sentinel: &str,
+    end_sentinel: &str,
+) -> Result<HashMap<i64, HighlightedRow>, SearchError> {
+    let placeholders = (0..rowids.len())
+        .map(|index| format!("?{}", index + 4))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT rowid, \
+         highlight(notes_fts, 0, ?1, ?2), \
+         highlight(notes_fts, 1, ?1, ?2), \
+         highlight(notes_fts, 2, ?1, ?2), \
+         highlight(notes_fts, 3, ?1, ?2), \
+         highlight(notes_fts, 4, ?1, ?2) \
+         FROM notes_fts WHERE notes_fts MATCH ?3 AND +rowid IN ({placeholders})"
+    );
+    let mut parameters: Vec<Value> = Vec::with_capacity(3 + rowids.len());
+    parameters.push(Value::Text(start_sentinel.to_owned()));
+    parameters.push(Value::Text(end_sentinel.to_owned()));
+    parameters.push(Value::Text(expression.to_owned()));
+    for &id in rowids {
+        parameters.push(Value::Integer(id));
+    }
+    let rows = (|| {
+        let mut statement = connection.prepare(&sql)?;
+        let mapped = statement.query_map(params_from_iter(parameters), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                HighlightedRow {
+                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    desc: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    headings: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    tags: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    body: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                },
+            ))
+        })?;
+        let mut out = HashMap::with_capacity(rowids.len());
+        for item in mapped {
+            let (id, hl) = item?;
+            out.insert(id, hl);
+        }
+        Ok(out)
+    })();
+    map_fts_query_error(rows, expression)
+}
+
+/// Fetches highlighted columns for a single `rowid` with custom collision-free
+/// sentinels.
+fn fetch_single_highlight(
+    connection: &Connection,
+    expression: &str,
+    rowid: i64,
+    start_sentinel: &str,
+    end_sentinel: &str,
+) -> Result<HighlightedRow, SearchError> {
+    let mut map = fetch_batched_highlights(
+        connection,
+        expression,
+        &[rowid],
+        start_sentinel,
+        end_sentinel,
+    )?;
+    Ok(map.remove(&rowid).unwrap_or(HighlightedRow {
+        title: String::new(),
+        desc: String::new(),
+        headings: String::new(),
+        tags: String::new(),
+        body: String::new(),
+    }))
+}
+
+/// Appends the optional folder-prefix scope predicate to a SQL query.
+fn append_scope_filter(sql: &mut String, parameters: &mut Vec<Value>, scope: &RelativePath) {
+    if !scope.is_root() {
+        let folder = unicode::nfc(scope.as_str()).into_owned();
+        let prefix = format!("{}/", text::rstrip_chars(&folder, "/"));
+        sql.push_str(" AND (folder = ? OR substr(folder, 1, ?) = ?)");
+        let length = i64::try_from(text::len(&prefix))
+            .expect("the length of a folder's path should fit an i64");
+        parameters.extend([
+            Value::Text(folder),
+            Value::Integer(length),
+            Value::Text(prefix),
+        ]);
+    }
+}
+
+/// Translates FTS5 syntax errors (`SQLITE_ERROR`) into [`SearchError::InvalidQuery`].
+fn map_fts_query_error<T>(
+    result: Result<T, rusqlite::Error>,
+    expression: &str,
+) -> Result<T, SearchError> {
+    result.map_err(|error| match &error {
+        rusqlite::Error::SqliteFailure(failure, message)
+            if failure.extended_code == SQLITE_ERROR =>
+        {
+            SearchError::InvalidQuery {
+                expression: expression.to_owned(),
+                message: message.clone().unwrap_or_else(|| failure.to_string()),
+            }
+        }
+        _ => SearchError::Index(error),
+    })
+}
+
+/// Extracts lowercase non-stopword query terms for normalized coverage scoring.
+fn normalized_query_terms(query: &Query<'_>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut terms = Vec::new();
+    for raw in text::split(query.text) {
+        let cleaned = text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch)));
+        if cleaned.is_empty() {
+            continue;
+        }
+        if OR_STOPWORDS.binary_search(&cleaned.as_str()).is_ok() {
+            continue;
+        }
+        if seen.insert(cleaned.clone()) {
+            terms.push(cleaned);
+        }
+    }
+    if terms.is_empty() {
+        for raw in text::split(query.text) {
+            let cleaned = text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch)));
+            if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
+                terms.push(cleaned);
+            }
+        }
+    }
+    terms
+}
+
+/// Estimates query-term coverage in `[0.0, 1.0]` from a classic snippet and path.
+fn term_coverage(query_terms: &[String], snippet: &str, path: &str) -> f64 {
+    if query_terms.is_empty() {
+        return 0.0;
+    }
+    let hay = format!("{} {}", text::lower(path), text::lower(snippet));
+    let matched = query_terms
+        .iter()
+        .filter(|term| hay.contains(term.as_str()))
+        .count();
+    let matched_f = f64::from(u32::try_from(matched).unwrap_or(u32::MAX));
+    let total_f = f64::from(u32::try_from(query_terms.len()).unwrap_or(u32::MAX));
+    matched_f / total_f
+}
+
+/// Computes exact query-term coverage in `[0.0, 1.0]` from highlighted FTS5
+/// fields.
+fn highlight_term_coverage(
+    query_terms: &[String],
+    hl: &HighlightedRow,
+    start_sentinel: &str,
+    end_sentinel: &str,
+) -> f64 {
+    if query_terms.is_empty() {
+        return 0.0;
+    }
+    let mut matched_tokens: BTreeSet<String> = BTreeSet::new();
+    for field in [&hl.title, &hl.desc, &hl.headings, &hl.tags, &hl.body] {
+        let mut cursor = 0_usize;
+        while let Some(rel_start) = field[cursor..].find(start_sentinel) {
+            let content_start = cursor + rel_start + start_sentinel.len();
+            let Some(rel_end) = field[content_start..].find(end_sentinel) else {
+                break;
+            };
+            let token = text::lower(&field[content_start..content_start + rel_end]);
+            if !token.is_empty() {
+                matched_tokens.insert(token);
+            }
+            cursor = content_start + rel_end + end_sentinel.len();
+        }
+    }
+    let matched = query_terms
+        .iter()
+        .filter(|term| {
+            matched_tokens
+                .iter()
+                .any(|tok| tok == term.as_str() || tok.starts_with(term.as_str()))
+        })
+        .count();
+    let matched_f = f64::from(u32::try_from(matched).unwrap_or(u32::MAX));
+    let total_f = f64::from(u32::try_from(query_terms.len()).unwrap_or(u32::MAX));
+    matched_f / total_f
+}
+
+/// Resolves a page's display title from frontmatter `title`/`name` or stem.
+fn resolve_display_title(path: &str, frontmatter: Option<&wiki_format::Frontmatter>) -> String {
+    if let Some(fm) = frontmatter {
+        if let Ok(title) = fm.title()
+            && !title.is_empty()
+        {
+            return title;
+        }
+        if let Ok(Some(name)) = fm.name()
+            && !name.is_empty()
+        {
+            return name;
+        }
+    }
+    PurePath::stem_of(path).to_owned()
+}
+
+/// Checks whether a page (or any of its dated headings) satisfies `time_filter`.
+fn page_matches_time_filter(root: &Path, path: &str, time_filter: TimeFilter) -> bool {
+    let Ok(raw) = read::read_regular(root, Path::new(path)) else {
+        return false;
+    };
+    let Ok(line_map) = LineMap::from_raw_bytes(&raw) else {
+        return false;
+    };
+    let (frontmatter, _) = wiki_format::parse_page(&line_map.text);
+    let title = resolve_display_title(path, frontmatter.as_ref());
+    let dates = extract_page_dates(frontmatter.as_ref(), &title);
+    if time_filter.matches(dates.event_at.or(dates.created_at)) {
+        return true;
+    }
+    line_map
+        .headings
+        .iter()
+        .filter_map(|h| h.date.as_ref().map(|(_, ts)| *ts))
+        .any(|ts| time_filter.matches(Some(ts)))
+}
+
+/// Builds an explicit metadata-only passage when an FTS5 hit matched only
+/// `title`, `desc`, `headings`, or `tags` rather than `body`.
+fn build_metadata_passage(
+    line_map: &LineMap,
+    hl: &HighlightedRow,
+    start_sentinel: &str,
+    end_sentinel: &str,
+    page_dates: &crate::temporal::PageDates,
+) -> Option<Passage> {
+    let candidates = [
+        ("title", &hl.title),
+        ("desc", &hl.desc),
+        ("headings", &hl.headings),
+        ("tags", &hl.tags),
+    ];
+    for (field_name, field_hl) in candidates {
+        if !locate_highlighted_spans(field_hl, start_sentinel, end_sentinel).is_empty() {
+            let plain = field_hl
+                .replace(start_sentinel, "")
+                .replace(end_sentinel, "");
+            let span = line_map.lines.first().map_or(
+                SourceSpan {
+                    byte_start: 0,
+                    byte_end: 0,
+                    line_start: 1,
+                    line_end: 1,
+                },
+                |first| SourceSpan {
+                    byte_start: first.raw_start,
+                    byte_end: first.raw_end,
+                    line_start: first.number,
+                    line_end: first.number,
+                },
+            );
+            return Some(Passage {
+                span,
+                heading: None,
+                heading_line: None,
+                event_date: page_dates.event_date.clone(),
+                event_at: page_dates.event_at,
+                text: plain,
+                match_field: Some(field_name.to_owned()),
+            });
+        }
+    }
+    None
 }
 
 /// Returns the FTS5 expression of `query`, as v1's `_build_match_expression`
@@ -503,17 +1479,34 @@ fn is_curable(error: &rusqlite::Error) -> bool {
 /// Brings the index of the wiki at `root` level with `files`, and returns
 /// the pages `expression` matches within `scope`, best first, at most
 /// `limit` of them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading refresh parameters and snippet token width"
+)]
 fn rank(
     root: &Path,
     files: &[&RelativePath],
     expression: &str,
     scope: &RelativePath,
     limit: NonZeroU64,
+    snippet_tokens: u32,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Ranked>, SearchError> {
     let mut connection = open(root, context)?;
     refresh(&mut connection, root, files, context, notices)?;
+    execute_ranked(&connection, expression, scope, limit, snippet_tokens)
+}
+
+/// Runs one ranked FTS5 query against an already-refreshed `connection`,
+/// building `snippet()` only for the winning `limit` rowids.
+fn execute_ranked(
+    connection: &Connection,
+    expression: &str,
+    scope: &RelativePath,
+    limit: NonZeroU64,
+    snippet_tokens: u32,
+) -> Result<Vec<Ranked>, SearchError> {
     // The ranking selects rowids alone: SQLite builds a result column for
     // each row that enters the best set as it scans, so a snippet chosen
     // there would be built for rows that drop out of it.
@@ -522,18 +1515,7 @@ fn rank(
         Value::Text(expression.to_owned()),
         Value::Text(expression.to_owned()),
     ];
-    if !scope.is_root() {
-        let folder = unicode::nfc(scope.as_str()).into_owned();
-        let prefix = format!("{}/", text::rstrip_chars(&folder, "/"));
-        ranked.push_str(" AND (folder = ? OR substr(folder, 1, ?) = ?)");
-        let length = i64::try_from(text::len(&prefix))
-            .expect("the length of a folder's path should fit an i64");
-        parameters.extend([
-            Value::Text(folder),
-            Value::Integer(length),
-            Value::Text(prefix),
-        ]);
-    }
+    append_scope_filter(&mut ranked, &mut parameters, scope);
     // Pages that score the same are ordered by path, so a limit cuts the
     // same pages whatever order the index stored them in.
     let order = format!(" ORDER BY bm25(notes_fts, {BM25_WEIGHTS}), path");
@@ -545,7 +1527,7 @@ fn rank(
     // match, where a lookup by rowid would run the match once per row.
     let sql = format!(
         "SELECT path, snippet(notes_fts, 4, '{SNIPPET_START}', '{SNIPPET_END}', \
-        '{SNIPPET_ELLIPSIS}', {SNIPPET_TOKENS}), bm25(notes_fts, {BM25_WEIGHTS}) \
+        '{SNIPPET_ELLIPSIS}', {snippet_tokens}), bm25(notes_fts, {BM25_WEIGHTS}) \
         FROM notes_fts WHERE notes_fts MATCH ? AND +rowid IN ({ranked}){order}"
     );
     let rows = (|| {
@@ -559,17 +1541,7 @@ fn rank(
         })?;
         rows.collect::<Result<Vec<_>, _>>()
     })();
-    rows.map_err(|error| match &error {
-        rusqlite::Error::SqliteFailure(failure, message)
-            if failure.extended_code == SQLITE_ERROR =>
-        {
-            SearchError::InvalidQuery {
-                expression: expression.to_owned(),
-                message: message.clone().unwrap_or_else(|| failure.to_string()),
-            }
-        }
-        _ => SearchError::Index(error),
-    })
+    map_fts_query_error(rows, expression)
 }
 
 /// Opens the index of the wiki at `root`, in its cache folder, which is
@@ -1159,6 +2131,138 @@ mod tests {
         let mut bad_connection = connect(&root.join("index-bad.db"))?;
         let err = refresh(&mut bad_connection, root, &refs, context, &mut notices);
         assert!(matches!(err, Err(SearchError::ReadField { .. })));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test creates temporary wiki files to exercise search_evidence edge cases"
+    )]
+    fn evidence_search_relaxed_filters_inline_dates_and_fallback_titles_work() -> anyhow::Result<()>
+    {
+        let running = AtomicBool::new(false);
+        let context = Context::new(&running);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+
+        fs::write(root.join("_index.md"), "---\nname: Root\n---\n\n# Root\n")?;
+        fs::write(
+            root.join("inline_dated.md"),
+            "---\nname: InlineName\ntags: [ops]\n---\n\n\
+             ## [2024-07-04] Fireworks\nTelemetry beacon signal active.\n",
+        )?;
+        fs::write(
+            root.join("stem_only.md"),
+            "---\ntags: [other]\n---\n\nTelemetry signal in second page.\n",
+        )?;
+        fs::write(
+            root.join("old_page.md"),
+            "---\ntitle: Old\nevent_date: '2020-01-01'\n---\n\nTelemetry signal old.\n",
+        )?;
+
+        assert_eq!(QueryMode::Relaxed.as_str(), "relaxed");
+
+        let settings = Settings::new(root.to_path_buf(), Vec::new());
+        let git =
+            crate::git::Git::new(std::iter::empty::<(std::ffi::OsString, std::ffi::OsString)>());
+        let mut listing = Listing::new(
+            root.to_path_buf(),
+            crate::walk::PatternSource::Settings(&settings),
+            &git,
+        );
+
+        let make_query = |text: &'static str, tag: Option<&'static str>| Query {
+            text,
+            tag,
+            prefix: false,
+            raw: false,
+        };
+
+        // Whitespace-only query under `--any` fails cleanly with EmptyQuery.
+        let empty = search_evidence(
+            &mut listing,
+            &settings,
+            &make_query("   ", None),
+            "",
+            None,
+            &SearchOptions {
+                mode: QueryMode::Any,
+                ..SearchOptions::default()
+            },
+            context,
+        );
+        assert!(matches!(empty.result, Err(SearchError::EmptyQuery)));
+
+        // Relaxed fallback when strict AND returns 0 hits, with inline-date filter + tag + limit 1.
+        let q = make_query("telemetry nonexistentword", Some("ops"));
+        let run = search_evidence(
+            &mut listing,
+            &settings,
+            &q,
+            "",
+            NonZeroU64::new(1),
+            &SearchOptions {
+                mode: QueryMode::Relaxed,
+                section: true,
+                min_score: Some(0.1),
+                time: TimeFilter {
+                    after: Some(crate::temporal::parse_bound("2024-01-01")?),
+                    before: Some(crate::temporal::parse_bound("2025-01-01")?),
+                },
+                ..SearchOptions::default()
+            },
+            context,
+        );
+        let rep = run.result?;
+        assert_eq!(rep.mode_used, QueryMode::Any);
+        assert_eq!(rep.hits.len(), 1);
+        assert_eq!(rep.hits[0].path, "inline_dated.md");
+        assert_eq!(rep.hits[0].meta.title, "InlineName");
+
+        // Stem-only page title fallback + `--min-score 0.5` + limit 1 truncation across 2+ matches.
+        let q2 = make_query("telemetry", None);
+        let rep2 = search_evidence(
+            &mut listing,
+            &settings,
+            &q2,
+            "",
+            NonZeroU64::new(1),
+            &SearchOptions {
+                min_score: Some(0.5),
+                ..SearchOptions::default()
+            },
+            context,
+        )
+        .result?;
+        assert_eq!(rep2.hits.len(), 1);
+
+        // Classic `search_with_options` with `--after`/`--before` exercises `page_matches_time_filter`
+        // including inline-heading date fallback and stem-only title resolution.
+        let classic_time = search_with_options(
+            &mut listing,
+            &settings,
+            &make_query("telemetry", None),
+            "",
+            NonZeroU64::new(1),
+            &SearchOptions {
+                min_score: Some(0.1),
+                time: TimeFilter {
+                    after: Some(crate::temporal::parse_bound("2024-01-01")?),
+                    before: Some(crate::temporal::parse_bound("2025-01-01")?),
+                },
+                ..SearchOptions::default()
+            },
+            context,
+        )
+        .result?;
+        assert_eq!(classic_time.len(), 1);
+        assert_eq!(classic_time[0].path, "inline_dated.md");
+
+        // Stopword-only query falls back to raw split terms cleanly.
+        let terms = normalized_query_terms(&make_query("the and", None));
+        assert_eq!(terms, vec!["the".to_owned(), "and".to_owned()]);
+        assert_eq!(term_coverage(&[], "snippet", "a.md"), 0.0);
         Ok(())
     }
 }
