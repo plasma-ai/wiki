@@ -436,7 +436,7 @@ pub fn resolve_relative_dates(body: &str, anchor_us: i64) -> Vec<ResolvedDate> {
     let mut seen = std::collections::BTreeSet::new();
 
     let mut push = |phrase: String, date: String| {
-        if resolved.len() >= 8 {
+        if resolved.len() >= 12 {
             return;
         }
         let key = (phrase.to_ascii_lowercase(), date.clone());
@@ -481,6 +481,28 @@ pub fn resolve_relative_dates(body: &str, anchor_us: i64) -> Vec<ResolvedDate> {
             }
         }
         match w {
+            "today" => {
+                push("today".to_owned(), format_day(anchor_days));
+                idx += 1;
+                continue;
+            }
+            "tonight" => {
+                push("tonight".to_owned(), format_day(anchor_days));
+                idx += 1;
+                continue;
+            }
+            "this"
+                if idx + 1 < tokens.len()
+                    && matches!(
+                        tokens[idx + 1].as_str(),
+                        "morning" | "afternoon" | "evening"
+                    ) =>
+            {
+                let part = tokens[idx + 1].as_str();
+                push(format!("this {part}"), format_day(anchor_days));
+                idx += 2;
+                continue;
+            }
             "yesterday" => {
                 push("yesterday".to_owned(), format_day(anchor_days - 1));
                 idx += 1;
@@ -599,6 +621,355 @@ pub fn extract_explicit_as_of(query: &str) -> Option<(String, i64)> {
             }
             search_from = after_cue;
         }
+    }
+    None
+}
+
+/// Structured temporal query intent parsed by `--temporal-intent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemporalIntent {
+    /// Point-in-time historical state (`as of <date>`, `up to <date>`, or
+    /// non-deadline state `by <date>`): hard inclusive cutoff (`<= cutoff_us`)
+    /// with recency preference among eligible chunks.
+    StateAsOf {
+        /// Normalized ISO date (`YYYY-MM-DD`).
+        date: String,
+        /// Inclusive end-of-day UTC microsecond bound.
+        cutoff_us: i64,
+    },
+    /// Historical state prior to an explicit date (`before <date>`,
+    /// `prior to <date>`, or `before <event> on <date>`).
+    Before {
+        /// Normalized ISO date (`YYYY-MM-DD`).
+        date: String,
+        /// Start-of-day UTC microsecond bound (`00:00:00`).
+        day_start_us: i64,
+        /// End-of-day UTC microsecond bound (`23:59:59.999999`).
+        day_end_us: i64,
+        /// When `true` (e.g., `"before the layoff on 2031-02-01"`), allow the
+        /// anchor day itself so statements uttered during the transition
+        /// session are preserved while blocking later sessions.
+        allow_anchor_day: bool,
+    },
+    /// Event or dialogue occurring on a specific calendar date (`on <date>`).
+    OnDate {
+        /// Normalized ISO date (`YYYY-MM-DD`).
+        date: String,
+        /// Start-of-day UTC microsecond bound (`00:00:00`).
+        day_start_us: i64,
+        /// End-of-day UTC microsecond bound (`23:59:59.999999`).
+        day_end_us: i64,
+    },
+    /// State transition or period following an explicit date (`after <date>`,
+    /// `since <date>`).
+    After {
+        /// Normalized ISO date (`YYYY-MM-DD`).
+        date: String,
+        /// Start-of-day UTC microsecond bound (`00:00:00`).
+        start_us: i64,
+    },
+    /// Dual-endpoint calendar interval (`between <date1> and <date2>`,
+    /// `from <date1> to <date2>`).
+    Between {
+        /// Normalized start ISO date (`YYYY-MM-DD`).
+        start_date: String,
+        /// Normalized end ISO date (`YYYY-MM-DD`).
+        end_date: String,
+        /// Inclusive start-of-day UTC microsecond bound.
+        start_us: i64,
+        /// Inclusive end-of-day UTC microsecond bound.
+        end_us: i64,
+    },
+    /// Relative lookback window resolved against `--reference-date`
+    /// (`in the last/past <N> days/weeks/months/year`).
+    RelativeWindow {
+        /// Padded start ISO date (`YYYY-MM-DD`).
+        start_date: String,
+        /// Inclusive padded start UTC microsecond bound.
+        start_us: i64,
+        /// Inclusive end UTC microsecond bound (end of reference day).
+        end_us: i64,
+    },
+}
+
+/// Parses an opt-in multi-mode temporal query plan (`--temporal-intent`) from
+/// `query` and optional `reference_date_us` (`--reference-date`).
+#[must_use]
+pub fn extract_temporal_intent(
+    query: &str,
+    reference_date_us: Option<i64>,
+) -> Option<TemporalIntent> {
+    let lower = query.to_ascii_lowercase();
+
+    // 1. Dual-endpoint intervals (`between <d1> and <d2>`, `from <d1> to <d2>`).
+    if let Some(intent) = extract_between_intent(query, &lower) {
+        return Some(intent);
+    }
+
+    // 2. Explicit snapshot cutoffs (`as of <date>`, `up to <date>`).
+    if let Some((date, cutoff_us)) = extract_explicit_as_of(query) {
+        return Some(TemporalIntent::StateAsOf { date, cutoff_us });
+    }
+
+    // 3. Prior-state cutoffs (`before <date>`, `prior to <date>`, or
+    //    `before <short event phrase> on <date>`).
+    if let Some(intent) = extract_before_intent(query, &lower) {
+        return Some(intent);
+    }
+
+    // 4. Historical state `by <date>`, explicitly guarding deadline questions
+    //    (`deadline`, `finish by`, `complete by`, `submit by`, `due by`, `aim for ... by`).
+    //    Checked before `on <date>` so `"promotion on Apr 25 ... by Jun 15"` enforces the cutoff.
+    if !is_deadline_query(&lower)
+        && let Some((date, _, day_end_us)) = find_cue_date(query, &lower, &["by "])
+    {
+        return Some(TemporalIntent::StateAsOf {
+            date,
+            cutoff_us: day_end_us,
+        });
+    }
+
+    // 5. Specific calendar day (`on <date>`).
+    if let Some((date, day_start_us, day_end_us)) = find_cue_date(query, &lower, &["on "]) {
+        return Some(TemporalIntent::OnDate {
+            date,
+            day_start_us,
+            day_end_us,
+        });
+    }
+
+    // 6. Post-date transitions (`after <date>`, `since <date>`).
+    if let Some((date, start_us, _)) = find_cue_date(query, &lower, &["after ", "since "]) {
+        return Some(TemporalIntent::After { date, start_us });
+    }
+
+    // 7. Relative lookback window anchored at `--reference-date`.
+    if let Some(ref_us) = reference_date_us
+        && let Some(intent) = extract_relative_window(&lower, ref_us)
+    {
+        return Some(intent);
+    }
+
+    None
+}
+
+/// Returns whether `lower` asks about a future/planned deadline rather than a
+/// historical state cutoff.
+fn is_deadline_query(lower: &str) -> bool {
+    const DEADLINE_CUES: &[&str] = &[
+        "deadline",
+        "finish ",
+        "finished ",
+        "complete ",
+        "completed ",
+        "submit ",
+        "submitted ",
+        "due ",
+        "aim for",
+        "meet my",
+    ];
+    DEADLINE_CUES.iter().any(|cue| lower.contains(cue))
+}
+
+/// Finds the first calendar date immediately following one of `cues` at a word
+/// boundary, returning `(YYYY-MM-DD, day_start_us, day_end_us)`.
+fn find_cue_date(query: &str, lower: &str, cues: &[&str]) -> Option<(String, i64, i64)> {
+    for cue in cues {
+        let mut search_from = 0_usize;
+        while let Some(pos) = lower[search_from..].find(cue) {
+            let abs = search_from + pos;
+            let boundary_ok = abs == 0 || !lower.as_bytes()[abs - 1].is_ascii_alphanumeric();
+            let after_cue = abs + cue.len();
+            if boundary_ok
+                && let Some(date_str) = parse_leading_calendar_date(&query[after_cue..])
+                && let Ok(day_start) = parse_bound(&date_str)
+                && let Ok(day_end) = parse_as_of_bound(&date_str)
+            {
+                return Some((date_str, day_start, day_end));
+            }
+            search_from = after_cue;
+        }
+    }
+    None
+}
+
+/// Extracts `before <date>`, `prior to <date>`, or `before <short phrase> on <date>`.
+fn extract_before_intent(query: &str, lower: &str) -> Option<TemporalIntent> {
+    if let Some((date, day_start_us, day_end_us)) =
+        find_cue_date(query, lower, &["before ", "prior to "])
+    {
+        return Some(TemporalIntent::Before {
+            date,
+            day_start_us,
+            day_end_us,
+            allow_anchor_day: false,
+        });
+    }
+    // Check `before <short event phrase> on <date>` (e.g., "before the layoff on 2031-02-01").
+    let mut search_from = 0_usize;
+    while let Some(pos) = lower[search_from..].find("before ") {
+        let abs = search_from + pos;
+        let boundary_ok = abs == 0 || !lower.as_bytes()[abs - 1].is_ascii_alphanumeric();
+        let after_before = abs + "before ".len();
+        if boundary_ok {
+            let window_end = lower.floor_char_boundary((after_before + 48).min(lower.len()));
+            let window = &lower[after_before..window_end];
+            let mut on_from = 0_usize;
+            while let Some(on_rel) = window[on_from..].find(" on ") {
+                let abs_on = on_from + on_rel;
+                let date_start = after_before + abs_on + " on ".len();
+                if let Some(date_str) = parse_leading_calendar_date(&query[date_start..])
+                    && let Ok(day_start_us) = parse_bound(&date_str)
+                    && let Ok(day_end_us) = parse_as_of_bound(&date_str)
+                {
+                    return Some(TemporalIntent::Before {
+                        date: date_str,
+                        day_start_us,
+                        day_end_us,
+                        allow_anchor_day: true,
+                    });
+                }
+                on_from = abs_on + " on ".len();
+            }
+        }
+        search_from = after_before;
+    }
+    None
+}
+
+/// Extracts `between <date1> and <date2>`, `between <month1> and <month2> <year>`,
+/// or `from <date1> to <date2>`.
+fn extract_between_intent(query: &str, lower: &str) -> Option<TemporalIntent> {
+    for (lead, sep) in [("between ", " and "), ("from ", " to ")] {
+        let mut search_from = 0_usize;
+        while let Some(pos) = lower[search_from..].find(lead) {
+            let abs = search_from + pos;
+            let boundary_ok = abs == 0 || !lower.as_bytes()[abs - 1].is_ascii_alphanumeric();
+            let after_lead = abs + lead.len();
+            if boundary_ok {
+                let tail_lower = &lower[after_lead..];
+                let tail_orig = &query[after_lead..];
+                if let Some(sep_pos) = tail_lower.find(sep) {
+                    let left_str = text::strip(&tail_orig[..sep_pos]);
+                    let right_str = &tail_orig[sep_pos + sep.len()..];
+                    // Case A: Both sides are full calendar dates.
+                    if let Some(d1) = parse_leading_calendar_date_start(left_str)
+                        && let Some(d2) = parse_leading_calendar_date(right_str)
+                        && let Ok(s_us) = parse_bound(&d1)
+                        && let Ok(e_us) = parse_as_of_bound(&d2)
+                        && s_us <= e_us
+                    {
+                        return Some(TemporalIntent::Between {
+                            start_date: d1,
+                            end_date: d2,
+                            start_us: s_us,
+                            end_us: e_us,
+                        });
+                    }
+                    // Case B: `between February and November 2031` (shared year on right).
+                    let left_clean = left_str.trim_matches('.').to_ascii_lowercase();
+                    if let Some(m1) = parse_month_name(&left_clean)
+                        && let Some(d2) = parse_leading_calendar_date(right_str)
+                        && let Some(year_str) = d2.get(..4)
+                        && let Ok(year) = year_str.parse::<i32>()
+                        && is_valid_date(year, m1, 1)
+                    {
+                        let d1 = format!("{year:04}-{m1:02}-01");
+                        if let Ok(s_us) = parse_bound(&d1)
+                            && let Ok(e_us) = parse_as_of_bound(&d2)
+                            && s_us <= e_us
+                        {
+                            return Some(TemporalIntent::Between {
+                                start_date: d1,
+                                end_date: d2,
+                                start_us: s_us,
+                                end_us: e_us,
+                            });
+                        }
+                    }
+                }
+            }
+            search_from = after_lead;
+        }
+    }
+    None
+}
+
+/// Like [`parse_leading_calendar_date`], except `Month YYYY` maps to the
+/// **first** day of the month (`YYYY-MM-01`) for range start bounds.
+fn parse_leading_calendar_date_start(input: &str) -> Option<String> {
+    let trimmed =
+        input.trim_start_matches(|ch: char| unicode::WHITESPACE.contains(ch) || ch == ',');
+    let words: Vec<String> = trimmed
+        .split(|ch: char| {
+            unicode::WHITESPACE.contains(ch) || matches!(ch, ',' | '?' | '!' | ';' | '(' | ')')
+        })
+        .map(|w| w.trim_matches('.').to_ascii_lowercase())
+        .filter(|w| !w.is_empty() && w != "the" && w != "of")
+        .take(5)
+        .collect();
+    if words.len() >= 2
+        && let Some(month) = parse_month_name(&words[0])
+        && let Some(year) = parse_year_number(&words[1])
+        && is_valid_date(year, month, 1)
+    {
+        return Some(format!("{year:04}-{month:02}-01"));
+    }
+    parse_leading_calendar_date(input)
+}
+
+/// Extracts relative lookback windows (`in the last two months`, `during the past month`,
+/// `over the past 14 days`) anchored at `reference_date_us`, padded by 3 days to
+/// avoid boundary truncation across month lengths and time zones.
+fn extract_relative_window(lower: &str, reference_date_us: i64) -> Option<TemporalIntent> {
+    let tokens = tokenize_ascii_words(lower);
+    let ref_days = reference_date_us.div_euclid(SECONDS_PER_DAY * MICROS_PER_SECOND);
+    let end_us = (ref_days + 1)
+        .checked_mul(SECONDS_PER_DAY)?
+        .checked_mul(MICROS_PER_SECOND)?
+        .saturating_sub(1);
+
+    for idx in 0..tokens.len() {
+        let w = tokens[idx].as_str();
+        if !matches!(w, "last" | "past") {
+            continue;
+        }
+        // Require a preposition/determiner right before `last`/`past` (`the last`, `past`, `in last`).
+        let has_lead = idx >= 1
+            && matches!(
+                tokens[idx - 1].as_str(),
+                "the" | "in" | "during" | "over" | "within" | "for"
+            );
+        if !has_lead || idx + 1 >= tokens.len() {
+            continue;
+        }
+        let (count, unit_idx) = if let Some(n) = parse_small_count(&tokens[idx + 1]) {
+            (n, idx + 2)
+        } else {
+            (1_i64, idx + 1)
+        };
+        if unit_idx >= tokens.len() {
+            continue;
+        }
+        let days_back = match tokens[unit_idx].as_str() {
+            "day" | "days" => count,
+            "week" | "weeks" => count.saturating_mul(7),
+            "month" | "months" => count.saturating_mul(31),
+            "year" | "years" => count.saturating_mul(366),
+            _ => continue,
+        };
+        // Pad 3 days earlier so month-length / UTC-offset edge sessions stay included.
+        let start_days = ref_days - days_back - 3;
+        let (sy, sm, sd) = civil_from_days(start_days);
+        let start_date = format!("{sy:04}-{sm:02}-{sd:02}");
+        let start_us = start_days
+            .checked_mul(SECONDS_PER_DAY)?
+            .checked_mul(MICROS_PER_SECOND)?;
+        return Some(TemporalIntent::RelativeWindow {
+            start_date,
+            start_us,
+            end_us,
+        });
     }
     None
 }
@@ -998,5 +1369,79 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn resolves_same_day_phrases_and_extracts_all_temporal_intents() {
+        let anchor = parse_bound("2022-01-15").expect("valid anchor");
+        let same_day = resolve_relative_dates(
+            "I finished reading today, ran this morning, cooked this afternoon, and went out tonight.",
+            anchor,
+        );
+        let pairs: Vec<(&str, &str)> = same_day
+            .iter()
+            .map(|r| (r.phrase.as_str(), r.date.as_str()))
+            .collect();
+        assert!(pairs.contains(&("today", "2022-01-15")));
+        assert!(pairs.contains(&("tonight", "2022-01-15")));
+        assert!(pairs.contains(&("this morning", "2022-01-15")));
+        assert!(pairs.contains(&("this afternoon", "2022-01-15")));
+
+        // 1. StateAsOf (`as of` and non-deadline `by`)
+        assert!(matches!(
+            extract_temporal_intent("What is Victor's team status as of Dec 05, 2029?", None),
+            Some(TemporalIntent::StateAsOf { ref date, .. }) if date == "2029-12-05"
+        ));
+        assert!(matches!(
+            extract_temporal_intent("What change in team status occurred by March 15, 2034?", None),
+            Some(TemporalIntent::StateAsOf { ref date, .. }) if date == "2034-03-15"
+        ));
+        // Deadline guard: `finish by` / `deadline ... by` must NOT trigger hard StateAsOf cutoff.
+        assert_eq!(
+            extract_temporal_intent("Did I finish training by April 15, 2024?", None),
+            None
+        );
+
+        // 2. Before (bare + `before <event> on <date>`)
+        assert!(matches!(
+            extract_temporal_intent("What was Claire's job title before September 21, 2029?", None),
+            Some(TemporalIntent::Before { ref date, allow_anchor_day: false, .. }) if date == "2029-09-21"
+        ));
+        assert!(matches!(
+            extract_temporal_intent("What was Marcus's salary before the move on 2031-02-01?", None),
+            Some(TemporalIntent::Before { ref date, allow_anchor_day: true, .. }) if date == "2031-02-01"
+        ));
+
+        // 3. OnDate
+        assert!(matches!(
+            extract_temporal_intent("Did Elena discuss documentary films on Nov 18, 2029?", None),
+            Some(TemporalIntent::OnDate { ref date, .. }) if date == "2029-11-18"
+        ));
+
+        // 4. After
+        assert!(matches!(
+            extract_temporal_intent("What genre might Owen explore after August 29, 2033?", None),
+            Some(TemporalIntent::After { ref date, .. }) if date == "2033-08-29"
+        ));
+
+        // 5. Between (both full dates and shared-year `Month and Month YYYY`)
+        assert!(matches!(
+            extract_temporal_intent(
+                "What milestones did Nora complete between February and November 2031?",
+                None
+            ),
+            Some(TemporalIntent::Between { ref start_date, ref end_date, .. })
+                if start_date == "2031-02-01" && end_date == "2031-11-30"
+        ));
+
+        // 6. RelativeWindow anchored at `--reference-date`
+        let ref_us = parse_bound("2023-05-30").expect("valid ref");
+        assert!(matches!(
+            extract_temporal_intent(
+                "How many books did I purchase in the last two months?",
+                Some(ref_us)
+            ),
+            Some(TemporalIntent::RelativeWindow { ref start_date, .. }) if start_date == "2023-03-26"
+        ));
     }
 }

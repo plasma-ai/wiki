@@ -16,11 +16,13 @@ use wiki_pytext::unicode;
 use crate::anchors::extract_topic_terms;
 use crate::anchors::normalize_entity_name;
 use crate::context::Context;
+use crate::evidence::ConversationOptions;
 use crate::evidence::EvidenceHit;
 use crate::evidence::PageMeta;
 use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
-use crate::evidence::build_conversation_passages;
+use crate::evidence::build_conversation_passages_with_options;
+use crate::evidence::contains_term_boundary;
 use crate::name;
 use crate::notice::Notice;
 use crate::relative::RelativePath;
@@ -34,8 +36,10 @@ use crate::search::QueryMode;
 use crate::search::SearchError;
 use crate::search::build_match_expressions;
 use crate::settings::Settings;
+use crate::temporal::TemporalIntent;
 use crate::temporal::TimeFilter;
 use crate::temporal::extract_explicit_as_of;
+use crate::temporal::extract_temporal_intent;
 use crate::temporal::resolve_relative_dates;
 use crate::timing::Stage;
 use crate::walk::Listing;
@@ -121,6 +125,10 @@ pub enum ResultOrder {
     /// Select top-K by relevance, then sort delivered hits ascending by event
     /// timestamp (`earliest -> latest`, undated hits last).
     Chronological,
+    /// Use relevance-first ordering for direct recall, preferences, and
+    /// assistant-lookup queries; switch to chronological ordering only when
+    /// temporal, ordering, state-update, or multi-event cues are detected.
+    Adaptive,
 }
 
 /// Options controlling Schema v5 passage retrieval in [`search_passages`].
@@ -159,14 +167,35 @@ pub struct PassageSearchOptions {
     pub conversation: bool,
     /// Maximum character budget per page in `--conversation` mode (default 4000).
     pub turn_budget: Option<NonZeroUsize>,
-    /// Presentation ordering of top-K hits (`Relevance` or `Chronological`).
+    /// Presentation ordering of top-K hits (`Relevance`, `Chronological`, or `Adaptive`).
     pub order: ResultOrder,
-    /// Attach deterministic relative-date anchors (`yesterday`, `3 weeks ago`,
+    /// Attach deterministic relative-date anchors (`today`, `yesterday`, `3 weeks ago`,
     /// `last Tuesday`, etc.) resolved against each passage's timestamp.
     pub resolve_dates: bool,
     /// Automatically extract unambiguous explicit historical state cutoffs
-    /// (`as of <date>`, `by <date>`, `until <date>`) from the query text.
+    /// (`as of <date>`, `up to <date>`) from the query text.
     pub auto_as_of: bool,
+    /// Enable Commit 4 focused turn selection (corpus IDF term weighting,
+    /// token-boundary matching, adaptive mega-session anchors, multi-window clipping).
+    pub focused: bool,
+    /// Optional query reference timestamp (`--reference-date`) in UTC microseconds.
+    pub reference_date: Option<i64>,
+    /// Enable Commit 4 multi-mode temporal query planning (`as of`, `by`,
+    /// `before`, `on <date>`, `after`, `between`, relative lookback windows).
+    pub temporal_intent: bool,
+    /// Enable Commit 4 attribute/relation support precision controls (downweight
+    /// ubiquitous identity-only or graph-only hits lacking attribute term support).
+    pub support_aware: bool,
+    /// Enable Commit 4 deterministic budgeted chronological outlines for
+    /// ordering and summarization queries.
+    pub outline: bool,
+    /// Optional rank-decayed total character budget across all delivered hits
+    /// in `--conversation` mode.
+    pub context_budget: Option<NonZeroUsize>,
+    /// Defer final chronological/adaptive presentation sorting until after
+    /// external `--max-bytes` trimming while preserving `order` semantics during
+    /// retrieval scoring (e.g. current-state recency tie-breaking).
+    pub defer_sort: bool,
 }
 
 /// One evidence-backed mention of an entity in `wiki map --entities` / `--entity`.
@@ -395,15 +424,9 @@ fn search_passages_inner(
         build_match_expressions(query, effective_mode)?;
 
     let mut effective_version = options.version;
-    let inferred_as_of = if options.auto_as_of
-        && effective_version.as_of.is_none()
-        && let Some((_, cutoff_us)) = extract_explicit_as_of(query.text)
-    {
-        effective_version.as_of = Some(cutoff_us);
-        true
-    } else {
-        false
-    };
+    let has_explicit_time = !effective_version.time.is_empty()
+        || effective_version.as_of.is_some()
+        || effective_version.changed_since.is_some();
 
     let (connection, scope) = if let Some(snapshot_id) = options.snapshot.as_deref() {
         let scope = if name.is_empty() {
@@ -448,6 +471,57 @@ fn search_passages_inner(
         )?;
         (conn, scope)
     };
+
+    let has_dated_pages: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pages WHERE event_us IS NOT NULL OR created_us IS NOT NULL)",
+            (),
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
+
+    let temporal_intent: Option<TemporalIntent> =
+        if options.temporal_intent && !has_explicit_time && !query.raw {
+            extract_temporal_intent(query.text, options.reference_date)
+        } else {
+            None
+        };
+
+    let mut inferred_as_of_legacy = false;
+    let mut strict_before_anchor_fallback: Option<i64> = None;
+    if let Some(ref intent) = temporal_intent {
+        if has_dated_pages {
+            match intent {
+                TemporalIntent::StateAsOf { cutoff_us, .. } => {
+                    effective_version.as_of = Some(*cutoff_us);
+                }
+                TemporalIntent::Before {
+                    day_start_us,
+                    day_end_us,
+                    allow_anchor_day,
+                    ..
+                } => {
+                    if *allow_anchor_day {
+                        effective_version.as_of = Some(*day_end_us);
+                    } else {
+                        effective_version.as_of = Some(day_start_us.saturating_sub(1));
+                        strict_before_anchor_fallback = Some(*day_end_us);
+                    }
+                }
+                TemporalIntent::OnDate { .. }
+                | TemporalIntent::After { .. }
+                | TemporalIntent::Between { .. }
+                | TemporalIntent::RelativeWindow { .. } => {}
+            }
+        }
+    } else if options.auto_as_of
+        && effective_version.as_of.is_none()
+        && let Some((_, cutoff_us)) = extract_explicit_as_of(query.text)
+    {
+        effective_version.as_of = Some(cutoff_us);
+        inferred_as_of_legacy = true;
+    }
 
     let limit_u64 = limit.unwrap_or(DEFAULT_LIMIT);
     let default_mult = if options.facets || options.blend {
@@ -636,6 +710,42 @@ fn search_passages_inner(
         stem_rank_map.insert(cid, (idx + 1, (-bm25).max(0.0)));
     }
 
+    // 3b. Optional `--temporal-intent` date-window candidate channel so
+    //     explicit `on <date>` and `between <d1> and <d2>` queries always
+    //     surface chunks from the exact requested calendar day(s) even when
+    //     the date format in the query ("Nov 18, 2029") differs from ISO headers.
+    let date_channel_ids: Vec<i64> = if has_dated_pages {
+        match temporal_intent.as_ref() {
+            Some(TemporalIntent::OnDate {
+                day_start_us,
+                day_end_us,
+                ..
+            }) => query_chunks_in_date_range(
+                &connection,
+                &scope,
+                effective_version,
+                query.tag,
+                *day_start_us,
+                *day_end_us,
+                32,
+            )?,
+            Some(TemporalIntent::Between {
+                start_us, end_us, ..
+            }) => query_chunks_in_date_range(
+                &connection,
+                &scope,
+                effective_version,
+                query.tag,
+                *start_us,
+                *end_us,
+                32,
+            )?,
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
     let mut all_ids: Vec<i64> = Vec::new();
     let mut seen_all = BTreeSet::new();
     for cid in lex_hits
@@ -643,6 +753,7 @@ fn search_passages_inner(
         .map(|&(id, _)| id)
         .chain(stem_hits.iter().map(|&(id, _)| id))
         .chain(facet_chunk_ids)
+        .chain(date_channel_ids.iter().copied())
         .chain(graph_ranks.keys().copied())
     {
         if seen_all.insert(cid) {
@@ -652,9 +763,26 @@ fn search_passages_inner(
 
     let evaluated_candidates = all_ids.len();
     if all_ids.is_empty() {
-        // If an inferred `--auto-as-of` cutoff eliminated every hit, retry once
-        // without the inferred cutoff (explicit `--as-of` is always respected).
-        if inferred_as_of {
+        // For bare `before <date>`, allow a single bounded retry inclusive of
+        // the anchor day itself (never leaking sessions strictly after `<date>`).
+        if let Some(anchor_end_us) = strict_before_anchor_fallback {
+            let mut retry_opts = options.clone();
+            retry_opts.temporal_intent = false;
+            retry_opts.auto_as_of = false;
+            retry_opts.version.as_of = Some(anchor_end_us);
+            return search_passages_inner(
+                listing,
+                settings,
+                query,
+                name,
+                limit,
+                &retry_opts,
+                context,
+                notices,
+            );
+        }
+        // Legacy Commit 3 `--auto-as-of` behavior (when `--temporal-intent` is off).
+        if inferred_as_of_legacy {
             let mut retry_opts = options.clone();
             retry_opts.auto_as_of = false;
             return search_passages_inner(
@@ -677,11 +805,36 @@ fn search_passages_inner(
 
     let chunk_rows = load_chunks_by_ids(&connection, &all_ids)?;
 
-    // Temporal recency rank is applied only when a temporal flag is active so
-    // non-temporal queries do not boost recent distractors over older facts.
+    // Compute corpus IDF weights for query terms when Commit 4 `--focused` or
+    // `--support-aware` is active (reuses existing FTS5 index, ~1ms).
+    let conv_query_terms: Vec<String> =
+        if options.conversation || options.focused || options.support_aware {
+            extract_conversation_query_terms(query.text)
+        } else {
+            Vec::new()
+        };
+    let (weighted_conv_terms, specific_attr_terms, total_corpus_pages) =
+        if (options.focused || options.support_aware) && !conv_query_terms.is_empty() {
+            let summary = compute_term_document_frequencies(&connection, &conv_query_terms)?;
+            (
+                summary.weighted_terms,
+                summary.specific_attrs,
+                summary.total_pages,
+            )
+        } else {
+            (Vec::new(), Vec::new(), 0_usize)
+        };
+
+    // Temporal recency rank is applied when an explicit/inferred cutoff is active,
+    // or gently as a lexical-only tie-breaker for current-state adaptive queries.
+    let current_state_recency = options.order == ResultOrder::Adaptive
+        && temporal_intent.is_none()
+        && !has_explicit_time
+        && is_current_state_query(query.text);
     let temporal_active = !effective_version.time.is_empty()
         || effective_version.as_of.is_some()
-        || effective_version.changed_since.is_some();
+        || effective_version.changed_since.is_some()
+        || current_state_recency;
     let mut temp_rank_map: HashMap<i64, usize> = HashMap::new();
     let has_temporal = if temporal_active {
         let mut dated: Vec<(i64, i64)> = chunk_rows
@@ -728,13 +881,28 @@ fn search_passages_inner(
         let fc = f64::from(u32::try_from(facet_exprs.len()).unwrap_or(2));
         max_rrf += (0.35 * fc) / (RRF_K + 1.0);
     }
+    if matches!(
+        temporal_intent,
+        Some(
+            TemporalIntent::OnDate { .. }
+                | TemporalIntent::After { .. }
+                | TemporalIntent::Between { .. }
+                | TemporalIntent::RelativeWindow { .. }
+        )
+    ) {
+        max_rrf += 0.90 / (RRF_K + 1.0);
+    }
 
-    // Score every candidate chunk via BM25-aware RRF.
+    // Score every candidate chunk via BM25-aware RRF (+ optional temporal-intent
+    // date boost and support-aware attribute precision adjustment).
+    let mut page_has_specific_support: HashMap<i64, bool> = HashMap::new();
     let mut scored_chunks: Vec<(f64, f64, &ChunkRow)> = Vec::with_capacity(chunk_rows.len());
     for row in chunk_rows.values() {
         let mut rrf = 0.0;
         let mut raw_bm25 = 0.0;
         let mut best_rel = 0.0_f64;
+        let has_lex_or_stem =
+            lex_rank_map.contains_key(&row.chunk_id) || stem_rank_map.contains_key(&row.chunk_id);
         if let Some(&(rank, bm25)) = lex_rank_map.get(&row.chunk_id) {
             rrf += WEIGHT_LEXICAL / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
             raw_bm25 = bm25;
@@ -763,9 +931,79 @@ fn search_passages_inner(
         if let Some(&rank) = graph_ranks.get(&row.chunk_id) {
             rrf += WEIGHT_GRAPH / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
         }
-        if let Some(&rank) = temp_rank_map.get(&row.chunk_id) {
-            rrf += WEIGHT_TEMPORAL / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
+        if let Some(&rank) = temp_rank_map.get(&row.chunk_id)
+            && (!current_state_recency || has_lex_or_stem)
+        {
+            let tw = if current_state_recency {
+                0.15
+            } else {
+                WEIGHT_TEMPORAL
+            };
+            rrf += tw / (RRF_K + f64::from(u32::try_from(rank).unwrap_or(u32::MAX)));
         }
+        // Apply `--temporal-intent` window boosts (same-day `on <date>`, `after`,
+        // `between`, or relative lookback from `--reference-date`).
+        if let (Some(intent), Some(ts)) = (
+            temporal_intent.as_ref(),
+            row.event_us.or(row.page_event_us).or(row.created_us),
+        ) {
+            const DAY_US: i64 = 86_400 * 1_000_000;
+            match intent {
+                TemporalIntent::OnDate {
+                    day_start_us,
+                    day_end_us,
+                    ..
+                } => {
+                    if ts >= *day_start_us && ts <= *day_end_us {
+                        let boost = if has_lex_or_stem { 0.90 } else { 0.60 };
+                        rrf += boost / (RRF_K + 1.0);
+                    } else if ts >= day_start_us.saturating_sub(DAY_US)
+                        && ts <= day_end_us.saturating_add(DAY_US)
+                    {
+                        rrf += 0.20 / (RRF_K + 1.0);
+                    }
+                }
+                TemporalIntent::After { start_us, .. } => {
+                    if ts >= *start_us {
+                        rrf += 0.35 / (RRF_K + 1.0);
+                    }
+                }
+                TemporalIntent::Between {
+                    start_us, end_us, ..
+                } => {
+                    if ts >= *start_us && ts <= *end_us {
+                        let boost = if has_lex_or_stem { 0.55 } else { 0.35 };
+                        rrf += boost / (RRF_K + 1.0);
+                    }
+                }
+                TemporalIntent::RelativeWindow {
+                    start_us, end_us, ..
+                } => {
+                    if ts >= *start_us && ts <= *end_us && has_lex_or_stem {
+                        rrf += 0.40 / (RRF_K + 1.0);
+                    }
+                }
+                TemporalIntent::StateAsOf { .. } | TemporalIntent::Before { .. } => {}
+            }
+        }
+
+        // Apply `--support-aware` precision control: when specific (non-ubiquitous)
+        // attribute/relation terms exist, gently downweight identity-only or
+        // graph-only chunks that do not mention any requested attribute term.
+        if options.support_aware && !specific_attr_terms.is_empty() {
+            let chunk_lower = row.text.to_ascii_lowercase();
+            let title_lower = row.title.to_ascii_lowercase();
+            let supported = specific_attr_terms.iter().any(|t| {
+                contains_term_boundary(&chunk_lower, t.as_str())
+                    || contains_term_boundary(&title_lower, t.as_str())
+            });
+            if supported {
+                page_has_specific_support.insert(row.page_id, true);
+            } else if !matches!(temporal_intent, Some(TemporalIntent::OnDate { .. })) {
+                rrf *= 0.62;
+            }
+        }
+
         let normalized = if max_rrf > 0.0 {
             (rrf / max_rrf).clamp(0.0, 1.0)
         } else {
@@ -795,10 +1033,12 @@ fn search_passages_inner(
     });
 
     // Group winning chunks by source page, preserving page rank order and
-    // suppressing duplicate/overlapping neighbor spans within a page.
+    // allowing adaptive mega-session anchor coverage in Commit 4 `--focused` mode.
     let page_limit = usize::try_from(limit_u64.get()).unwrap_or(usize::MAX);
     let max_passages = options.passages.map_or(2, NonZeroUsize::get);
-    let per_page_chunk_cap = if options.conversation {
+    let bucket_collect_cap = if options.conversation && options.focused {
+        max_passages.max(24)
+    } else if options.conversation {
         max_passages.max(4)
     } else {
         max_passages
@@ -808,15 +1048,14 @@ fn search_passages_inner(
     let mut page_facet_masks: HashMap<i64, u32> = HashMap::new();
 
     if facet_exprs.len() >= 2 {
-        // Collect all eligible pages (with per-page chunk diversity cap of 4)
-        // before running submodular facet-coverage selection.
+        // Collect all eligible pages before running submodular facet-coverage selection.
         for entry in scored_chunks {
             let page_id = entry.2.page_id;
             if let Some(&mask) = chunk_facet_mask.get(&entry.2.chunk_id) {
                 *page_facet_masks.entry(page_id).or_insert(0) |= mask;
             }
             let bucket = page_buckets.entry(page_id).or_default();
-            if bucket.len() < per_page_chunk_cap.max(4) {
+            if bucket.len() < bucket_collect_cap.max(4) {
                 bucket.push(entry);
             }
         }
@@ -864,25 +1103,58 @@ fn search_passages_inner(
                 page_order.push(page_id);
             }
             let bucket = page_buckets.entry(page_id).or_default();
-            if bucket.len() < per_page_chunk_cap {
+            if bucket.len() < bucket_collect_cap {
                 bucket.push(entry);
             }
         }
     }
 
-    let conv_query_terms: Vec<String> = if options.conversation {
-        extract_conversation_query_terms(query.text)
+    // In `--support-aware` mode, when a large multi-session wiki (>= 8 pages)
+    // yields ZERO pages supporting any requested specific attribute term and
+    // the query is not an `OnDate` check, tighten delivery to concise top hits
+    // so unstated-attribute queries (e.g. missing middle name / weight) avoid
+    // flooding the reader with 18 unrelated sessions of identity-only noise.
+    let zero_attribute_support = options.support_aware
+        && total_corpus_pages >= 8
+        && !specific_attr_terms.is_empty()
+        && page_has_specific_support.is_empty()
+        && !matches!(temporal_intent, Some(TemporalIntent::OnDate { .. }));
+    if zero_attribute_support && page_order.len() > 5 {
+        page_order.truncate(5);
+    }
+
+    let base_turn_budget = options.turn_budget.map_or(4000, NonZeroUsize::get);
+    let num_pages = page_order.len().max(1);
+    let adaptive_anchor_cap = if options.conversation && options.focused {
+        (64 / num_pages).clamp(4, 24).max(max_passages)
+    } else if options.conversation {
+        max_passages.max(4)
     } else {
-        Vec::new()
+        max_passages
     };
-    let turn_budget = options.turn_budget.map_or(4000, NonZeroUsize::get);
+    let page_budgets = allocate_page_budgets(
+        num_pages,
+        base_turn_budget,
+        options.context_budget.map(NonZeroUsize::get),
+        zero_attribute_support,
+    );
+    let prefer_operands = options.focused && is_operand_query(query.text);
+    let prefer_assistant = options.focused && is_assistant_recall_query(query.text);
+    let outline_active = options.outline && is_outline_query(query.text);
 
     let mut hits = Vec::with_capacity(page_order.len());
-    for page_id in page_order {
+    for (page_rank, page_id) in page_order.into_iter().enumerate() {
         context.check_interrupt()?;
-        let Some(bucket) = page_buckets.remove(&page_id) else {
+        let Some(mut bucket) = page_buckets.remove(&page_id) else {
             continue;
         };
+        if options.conversation && bucket.len() > adaptive_anchor_cap {
+            if options.focused {
+                select_diverse_ordinal_anchors(&mut bucket, adaptive_anchor_cap);
+            } else {
+                bucket.truncate(adaptive_anchor_cap);
+            }
+        }
         let Some(&(best_norm, best_score, first_row)) = bucket.first() else {
             continue;
         };
@@ -894,25 +1166,61 @@ fn search_passages_inner(
             created_at: first_row.created_us,
             updated_at: first_row.updated_us,
         };
+        let this_turn_budget = page_budgets
+            .get(page_rank)
+            .copied()
+            .unwrap_or(base_turn_budget);
 
         // Never read live disk when querying an immutable `--snapshot` (preserves
         // strict snapshot immutability and byte-offset alignment).
         let mut passages = if options.conversation && options.snapshot.is_none() {
-            let matched_spans: Vec<(u64, u64)> = bucket
+            let mut matched_spans: Vec<(u64, u64)> = bucket
                 .iter()
                 .map(|(_, _, r)| (r.byte_start, r.byte_end))
                 .collect();
+            let mut scored_spans: Vec<(u64, u64, f64)> = bucket
+                .iter()
+                .map(|&(norm, _, r)| (r.byte_start, r.byte_end, norm))
+                .collect();
             let disk_path = listing.root().join(&first_row.path);
+            let file_len = std::fs::metadata(&disk_path).map_or(0, |m| m.len());
+            // For huge files (> 2 MB, e.g. BEAM-10M), sample chronological outline
+            // anchors via SQLite chunks instead of full-file outline turn scans.
+            let outline_buckets = if outline_active {
+                if file_len > 2_000_000 {
+                    let sampled = sample_page_outline_spans(&connection, page_id, 8)?;
+                    for (s, e) in sampled {
+                        matched_spans.push((s, e));
+                        scored_spans.push((s, e, 0.35));
+                    }
+                    0
+                } else if num_pages <= 6 {
+                    10
+                } else {
+                    4
+                }
+            } else {
+                0
+            };
+            let conv_opts = ConversationOptions {
+                weighted_terms: &weighted_conv_terms,
+                scored_spans: &scored_spans,
+                focused: options.focused,
+                prefer_operands,
+                prefer_assistant,
+                outline_buckets,
+            };
             std::fs::read(&disk_path)
                 .ok()
                 .map(|raw| {
-                    build_conversation_passages(
+                    build_conversation_passages_with_options(
                         &raw,
                         &conv_query_terms,
                         &matched_spans,
                         page_event_date.as_deref(),
                         first_row.page_event_us,
-                        turn_budget,
+                        this_turn_budget,
+                        &conv_opts,
                     )
                 })
                 .unwrap_or_default()
@@ -964,7 +1272,18 @@ fn search_passages_inner(
         });
     }
 
-    if options.order == ResultOrder::Chronological {
+    let apply_chrono = if options.defer_sort {
+        false
+    } else {
+        match options.order {
+            ResultOrder::Relevance => false,
+            ResultOrder::Chronological => true,
+            ResultOrder::Adaptive => {
+                should_order_chronologically(query.text, temporal_intent.as_ref())
+            }
+        }
+    };
+    if apply_chrono {
         sort_hits_chronologically(&mut hits);
     }
 
@@ -1581,8 +1900,17 @@ fn extract_conversation_query_terms(query_text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut cur = String::new();
     let flush = |cur: &mut String, terms: &mut Vec<String>, seen: &mut BTreeSet<String>| {
-        let tok = cur
-            .trim_matches(|c| matches!(c, '\'' | '-' | '_'))
+        let trimmed = cur.trim_matches(|c| matches!(c, '\'' | '\u{2019}' | '-' | '_'));
+        // Strip English possessive suffix (`Donald's` -> `Donald`) so DF lookups
+        // and token-boundary matching align with FTS5 unicode61 tokenization.
+        let stripped = trimmed
+            .strip_suffix("'s")
+            .or_else(|| trimmed.strip_suffix("'S"))
+            .or_else(|| trimmed.strip_suffix("\u{2019}s"))
+            .or_else(|| trimmed.strip_suffix("\u{2019}S"))
+            .unwrap_or(trimmed);
+        let tok = stripped
+            .trim_matches(|c| matches!(c, '\'' | '\u{2019}' | '-' | '_'))
             .to_owned();
         cur.clear();
         if tok.len() < 2 {
@@ -1597,7 +1925,7 @@ fn extract_conversation_query_terms(query_text: &str) -> Vec<String> {
         }
     };
     for ch in query_text.chars() {
-        if unicode::ALNUM.contains(ch) || matches!(ch, '\'' | '-' | '_') {
+        if unicode::ALNUM.contains(ch) || matches!(ch, '\'' | '\u{2019}' | '-' | '_') {
             cur.push(ch);
         } else if !cur.is_empty() {
             flush(&mut cur, &mut terms, &mut seen);
@@ -1829,6 +2157,544 @@ fn map_topics_inner(
     });
     topics.truncate(limit.max(1));
     Ok(topics)
+}
+
+/// Queries up to `limit` chunk IDs whose event timestamp falls within
+/// `[start_us, end_us]` inside the active scope, optional `--tag`, and version snapshot.
+fn query_chunks_in_date_range(
+    connection: &Connection,
+    scope: &RelativePath,
+    version: VersionFilter,
+    tag: Option<&str>,
+    start_us: i64,
+    end_us: i64,
+    limit: i64,
+) -> Result<Vec<i64>, SearchError> {
+    let tag_clean = tag.map(text::strip).filter(|t| !t.is_empty());
+    let mut sql = if tag_clean.is_some() {
+        String::from(
+            "SELECT c.id \
+             FROM chunks c \
+             JOIN pages p ON p.id = c.page_id \
+             JOIN notes_chunks_fts ON notes_chunks_fts.rowid = c.id \
+             WHERE COALESCE(c.event_us, p.event_us, p.created_us) BETWEEN ? AND ? \
+               AND notes_chunks_fts MATCH ?",
+        )
+    } else {
+        String::from(
+            "SELECT c.id \
+             FROM chunks c \
+             JOIN pages p ON p.id = c.page_id \
+             WHERE COALESCE(c.event_us, p.event_us, p.created_us) BETWEEN ? AND ?",
+        )
+    };
+    let mut params = vec![Value::Integer(start_us), Value::Integer(end_us)];
+    if let Some(t) = tag_clean {
+        params.push(Value::Text(format!("tags:\"{}\"", t.replace('"', "\"\""))));
+    }
+    append_eligibility_filters(&mut sql, &mut params, scope, version);
+    sql.push_str(" ORDER BY COALESCE(c.event_us, p.event_us, p.created_us) ASC, p.path ASC, c.ordinal ASC LIMIT ?");
+    params.push(Value::Integer(limit));
+    let mut stmt = connection.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, i64>(0))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(SearchError::from)
+}
+
+/// Samples up to `buckets` evenly spaced chunk byte spans from `page_id` via
+/// SQLite `chunks` (used by `--outline` on huge >2MB files like BEAM-10M so
+/// search latency stays fast without scanning all turns on disk).
+fn sample_page_outline_spans(
+    connection: &Connection,
+    page_id: i64,
+    buckets: usize,
+) -> Result<Vec<(u64, u64)>, SearchError> {
+    if buckets == 0 {
+        return Ok(Vec::new());
+    }
+    let total: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM chunks WHERE page_id = ?1",
+        (page_id,),
+        |r| r.get(0),
+    )?;
+    if total <= 0 {
+        return Ok(Vec::new());
+    }
+    let total_usize = usize::try_from(total).unwrap_or(0);
+    let step = (total_usize / buckets).max(1);
+    let mut stmt = connection.prepare(
+        "SELECT byte_start, byte_end FROM chunks \
+         WHERE page_id = ?1 AND ordinal = ?2 LIMIT 1",
+    )?;
+    let mut out = Vec::with_capacity(buckets);
+    for b in 0..buckets {
+        let ord = i64::try_from((b * step).min(total_usize.saturating_sub(1))).unwrap_or(0);
+        if let Ok((s, e)) = stmt.query_row((page_id, ord), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            out.push((u64::try_from(s).unwrap_or(0), u64::try_from(e).unwrap_or(0)));
+        }
+    }
+    Ok(out)
+}
+
+/// Corpus-level term DF summary computed from the existing SQLite FTS5 index.
+struct TermIdfSummary {
+    weighted_terms: Vec<(String, f64)>,
+    specific_attrs: Vec<String>,
+    total_pages: usize,
+}
+
+/// Computes exact corpus-IDF weights for `terms` using the existing SQLite
+/// FTS5 chunk index, and partitions out specific (non-ubiquitous, non-calendar)
+/// attribute/relation terms for `--support-aware`.
+fn compute_term_document_frequencies(
+    connection: &Connection,
+    terms: &[String],
+) -> Result<TermIdfSummary, SearchError> {
+    const NON_ATTRIBUTE_FRAMING: &[&str] = &[
+        "january",
+        "jan",
+        "february",
+        "feb",
+        "march",
+        "mar",
+        "april",
+        "apr",
+        "may",
+        "june",
+        "jun",
+        "july",
+        "jul",
+        "august",
+        "aug",
+        "september",
+        "sep",
+        "sept",
+        "october",
+        "oct",
+        "november",
+        "nov",
+        "december",
+        "dec",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "today",
+        "yesterday",
+        "tomorrow",
+        "day",
+        "days",
+        "week",
+        "weeks",
+        "month",
+        "months",
+        "year",
+        "years",
+        "date",
+        "time",
+        "before",
+        "after",
+        "between",
+        "during",
+        "until",
+        "since",
+        "latest",
+        "current",
+        "currently",
+        "recent",
+        "recently",
+        "previous",
+        "previously",
+        "earlier",
+        "first",
+        "last",
+        "next",
+        "new",
+        "based",
+        "provided",
+        "mentioned",
+        "conversation",
+        "conversations",
+        "dialogue",
+        "session",
+        "sessions",
+        "memory",
+        "memories",
+        "history",
+        "change",
+        "changed",
+        "update",
+        "updated",
+        "status",
+        "detail",
+        "details",
+        "information",
+        "specific",
+        "type",
+        "kind",
+        "might",
+        "could",
+        "would",
+        "should",
+        "not",
+        "never",
+        "ever",
+        "any",
+        "other",
+    ];
+    let total_pages_i64: i64 =
+        connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
+    let total_pages = usize::try_from(total_pages_i64.max(1)).unwrap_or(1);
+    let total_chunks_i64: i64 =
+        connection.query_row("SELECT COUNT(*) FROM chunks", (), |r| r.get(0))?;
+    let total_chunks = usize::try_from(total_chunks_i64.max(0)).unwrap_or(0);
+
+    // On tiny-page-count or huge-chunk mega-session wikis (<= 12 pages or
+    // > 4000 chunks, e.g. BEAM-100K/10M), page-level DF is uninformative and
+    // scanning tens of thousands of FTS5 chunk postings per query term adds
+    // unnecessary latency; use fast deterministic heuristic weights instead.
+    if total_pages <= 12 || total_chunks > 4000 {
+        let mut weighted = Vec::with_capacity(terms.len());
+        let mut specific_attrs = Vec::new();
+        for term in terms {
+            let low = term.to_ascii_lowercase();
+            if low.len() < 2 {
+                continue;
+            }
+            let mut w = 1.0_f64;
+            if term.len() >= 6 {
+                w += 0.5;
+            }
+            if term
+                .chars()
+                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+            {
+                w += 0.5;
+            }
+            weighted.push((low.clone(), w));
+            let is_pure_digits = low.bytes().all(|b| b.is_ascii_digit());
+            if !is_pure_digits && low.len() >= 3 && !NON_ATTRIBUTE_FRAMING.contains(&low.as_str()) {
+                specific_attrs.push(low);
+            }
+        }
+        return Ok(TermIdfSummary {
+            weighted_terms: weighted,
+            specific_attrs,
+            total_pages,
+        });
+    }
+
+    let total_f = f64::from(u32::try_from(total_pages).unwrap_or(u32::MAX));
+
+    let mut stmt = connection.prepare(
+        "SELECT COUNT(DISTINCT c.page_id) \
+         FROM notes_chunks_fts \
+         JOIN chunks c ON c.id = notes_chunks_fts.rowid \
+         WHERE notes_chunks_fts MATCH ?1",
+    )?;
+
+    let mut weighted = Vec::with_capacity(terms.len());
+    let mut specific_attrs = Vec::new();
+    for term in terms {
+        let low = term.to_ascii_lowercase();
+        if low.len() < 2 {
+            continue;
+        }
+        let fts_expr = format!("\"{}\"", low.replace('"', "\"\""));
+        let df_i64: i64 = stmt.query_row((&fts_expr,), |r| r.get(0)).unwrap_or(0);
+        let df = usize::try_from(df_i64.max(0)).unwrap_or(0);
+        let df_ratio = f64::from(u32::try_from(df).unwrap_or(u32::MAX)) / total_f;
+
+        let mut weight = if df_ratio > 0.55 {
+            // Ubiquitous terms (e.g. a user's own name in a personal wiki) get a
+            // steep downweight so rare attribute/entity terms dominate turn scoring.
+            0.30
+        } else {
+            let df_f = f64::from(u32::try_from(df).unwrap_or(u32::MAX));
+            (((total_f + 1.0) / (df_f + 1.0)).ln() + 1.0).clamp(0.5, 4.5)
+        };
+        if term.chars().any(|c| c.is_ascii_digit()) {
+            weight += 0.4;
+        }
+        weighted.push((low.clone(), weight));
+
+        let is_pure_digits = low.bytes().all(|b| b.is_ascii_digit());
+        if !is_pure_digits
+            && low.len() >= 3
+            && !NON_ATTRIBUTE_FRAMING.contains(&low.as_str())
+            && df_ratio <= 0.45
+        {
+            specific_attrs.push(low);
+        }
+    }
+    Ok(TermIdfSummary {
+        weighted_terms: weighted,
+        specific_attrs,
+        total_pages,
+    })
+}
+
+/// Keeps the top-2 highest-scoring anchors in `bucket` and selects remaining
+/// anchors up to `cap` maximizing minimum ordinal distance from already-picked
+/// anchors so long mega-sessions cover distinct parts of the conversation.
+fn select_diverse_ordinal_anchors(bucket: &mut Vec<(f64, f64, &ChunkRow)>, cap: usize) {
+    if bucket.len() <= cap || cap <= 2 {
+        bucket.truncate(cap);
+        return;
+    }
+    let mut chosen: Vec<(f64, f64, &ChunkRow)> = Vec::with_capacity(cap);
+    let mut remaining: Vec<(f64, f64, &ChunkRow)> = std::mem::take(bucket);
+    chosen.push(remaining.remove(0));
+    chosen.push(remaining.remove(0));
+
+    while chosen.len() < cap && !remaining.is_empty() {
+        let mut best_pos = 0_usize;
+        let mut best_val = f64::NEG_INFINITY;
+        for (pos, cand) in remaining.iter().enumerate() {
+            let min_dist = chosen
+                .iter()
+                .map(|c| c.2.ordinal.abs_diff(cand.2.ordinal))
+                .min()
+                .unwrap_or(0);
+            let dist_bonus =
+                (f64::from(u32::try_from(min_dist.min(20)).unwrap_or(20)) / 20.0) * 0.35;
+            let val = cand.0 + dist_bonus;
+            if val > best_val + 1e-12 {
+                best_val = val;
+                best_pos = pos;
+            }
+        }
+        chosen.push(remaining.remove(best_pos));
+    }
+    *bucket = chosen;
+}
+
+/// Allocates per-page character budgets in relevance-rank order BEFORE any
+/// chronological sorting.
+///
+/// - When `context_budget` is `None`: preserves Commit 3 flat `base_turn_budget`.
+/// - When `num_pages <= 5` (mega-session wikis like BEAM-100K): expands each
+///   page up to `(context_budget / num_pages).clamp(base_turn_budget, 8000)` so
+///   3–5 mega-session pages receive rich within-session coverage!
+/// - When `num_pages > 5` (multi-session wikis like LME-S / HaluMem): applies
+///   rank-decayed budgets (ranks 1..=5 full, 6..=12 half, 13+ compact) scaled
+///   proportionally to `context_budget`.
+fn allocate_page_budgets(
+    num_pages: usize,
+    base_turn_budget: usize,
+    context_budget: Option<usize>,
+    zero_attribute_support: bool,
+) -> Vec<usize> {
+    if zero_attribute_support {
+        return vec![900_usize.min(base_turn_budget); num_pages];
+    }
+    let Some(total_budget) = context_budget else {
+        return vec![base_turn_budget; num_pages];
+    };
+    if num_pages == 0 {
+        return Vec::new();
+    }
+    if num_pages <= 5 {
+        let per_page = (total_budget / num_pages).clamp(256, 8000);
+        return vec![per_page; num_pages];
+    }
+    if num_pages <= 10 {
+        let per_page = (total_budget / num_pages).clamp(256, 4800);
+        return vec![per_page; num_pages];
+    }
+    let r0 = base_turn_budget.min(3600);
+    let r1 = (r0.saturating_mul(68) / 100).clamp(256, 2800).min(r0);
+    let r2 = (r0.saturating_mul(45) / 100).clamp(256, 2000).min(r1);
+    let mut raw = Vec::with_capacity(num_pages);
+    for rank in 0..num_pages {
+        let b = if rank < 10 {
+            r0
+        } else if rank < 15 {
+            r1
+        } else {
+            r2
+        };
+        raw.push(b);
+    }
+    let sum: usize = raw.iter().sum();
+    if sum > total_budget && sum > 0 {
+        let floor = (total_budget / num_pages).clamp(256, 1400);
+        for b in &mut raw {
+            let scaled = (b.saturating_mul(total_budget)) / sum;
+            *b = scaled.max(floor);
+        }
+    }
+    raw
+}
+
+/// Decides whether `--order adaptive` should present hits chronologically
+/// (`earliest -> latest`) or keep relevance-first order.
+#[must_use]
+pub fn should_order_chronologically(
+    query_text: &str,
+    temporal_intent: Option<&TemporalIntent>,
+) -> bool {
+    if let Some(intent) = temporal_intent {
+        // Specific calendar-day queries (`on <date>`) must stay in relevance
+        // order so the exact target day stays at Rank #1 instead of being
+        // pushed down behind older sessions.
+        return !matches!(intent, TemporalIntent::OnDate { .. });
+    }
+    let low = query_text.to_ascii_lowercase();
+    // Explicit preference/recommendation or historical assistant lookup queries
+    // perform strictly better in relevance-first order (prevents burial).
+    const RELEVANCE_FIRST_CUES: &[&str] = &[
+        "any suggestions",
+        "any tips",
+        "can you recommend",
+        "what should i",
+        "previous conversation about",
+        "remind me",
+    ];
+    if RELEVANCE_FIRST_CUES.iter().any(|c| low.contains(c)) {
+        return false;
+    }
+    const CHRONO_CUES: &[&str] = &[
+        "when ",
+        "how many days",
+        "how many weeks",
+        "how many months",
+        "how many years",
+        "how long",
+        " ago",
+        "order ",
+        "in order",
+        "earliest",
+        "latest",
+        "first ",
+        "last ",
+        "before ",
+        "after ",
+        "between ",
+        "timeline",
+        "sequence",
+        "chronolog",
+        "since ",
+        "until ",
+        "as of ",
+        "currently",
+        "current ",
+        " now",
+        "updated",
+        "changed",
+        "change ",
+        "moved",
+        "relocat",
+        "previously",
+        "used to",
+        "originally",
+        "switched",
+        "instead",
+        "contradict",
+        "ever ",
+        "in total",
+        "all the",
+        "summarize",
+        "summary",
+        "overview",
+        "throughout",
+        "across our",
+        "started",
+        "finished",
+        "completed",
+    ];
+    CHRONO_CUES.iter().any(|c| low.contains(c))
+}
+
+/// Returns whether `query_text` asks about a current/latest state update where
+/// a modest recency tie-breaker among lexically-relevant chunks helps surface
+/// newer assertions alongside predecessors.
+fn is_current_state_query(query_text: &str) -> bool {
+    let low = query_text.to_ascii_lowercase();
+    const CUES: &[&str] = &[
+        "currently",
+        "current ",
+        " right now",
+        " now?",
+        "latest",
+        "recent relocation",
+        "recently moved",
+        "updated ",
+        "newest",
+    ];
+    CUES.iter().any(|c| low.contains(c))
+}
+
+/// Returns whether `query_text` asks for chronological event ordering,
+/// conversation-wide summarization, or progression tracking (`--outline`).
+fn is_outline_query(query_text: &str) -> bool {
+    let low = query_text.to_ascii_lowercase();
+    const CUES: &[&str] = &[
+        "order in which",
+        "walk me through the order",
+        "list the order",
+        "in order",
+        "earliest to latest",
+        "chronological",
+        "timeline",
+        "sequence",
+        "summarize",
+        "summary",
+        "overview",
+        "throughout our conversation",
+        "across our conversation",
+    ];
+    CUES.iter().any(|c| low.contains(c))
+}
+
+/// Returns whether `query_text` seeks a numeric/date/monetary answer operand.
+fn is_operand_query(query_text: &str) -> bool {
+    let low = query_text.to_ascii_lowercase();
+    const CUES: &[&str] = &[
+        "how many",
+        "how much",
+        "how long",
+        "what year",
+        "which year",
+        "what date",
+        "when ",
+        "total ",
+        "income",
+        "salary",
+        "budget",
+        "amount",
+        "cost",
+        "price",
+        "weight",
+        "age",
+        "days",
+        "weeks",
+        "months",
+        "years",
+    ];
+    CUES.iter().any(|c| low.contains(c))
+}
+
+/// Returns whether `query_text` explicitly recalls a prior assistant response
+/// or recommendation.
+fn is_assistant_recall_query(query_text: &str) -> bool {
+    let low = query_text.to_ascii_lowercase();
+    const CUES: &[&str] = &[
+        "previous conversation",
+        "remind me",
+        "you suggested",
+        "you recommended",
+        "did you help",
+        "did you mention",
+        "you told me",
+        "earlier conversation",
+    ];
+    CUES.iter().any(|c| low.contains(c))
 }
 
 /// Formats a UTC microsecond timestamp as `YYYY-MM-DD` (Howard Hinnant's

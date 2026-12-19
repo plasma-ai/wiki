@@ -352,17 +352,36 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
               Maximum character budget per page in --conversation mode (default 4000)
 
           --order <ORDER>
-              Presentation ordering of selected top-K hits: relevance (default) or chronological (uses retrieval v5)
+              Presentation ordering of selected top-K hits: relevance (default), chronological, or adaptive (uses retrieval v5)
 
               Possible values:
               - relevance:     Highest fused relevance score first (default)
               - chronological: Select top-K by relevance, then sort chronologically (`earliest -> latest`)
+              - adaptive:      Relevance-first for direct recall/preferences; chronological for temporal, ordering, state-update, and multi-event queries
 
           --resolve-dates
               Attach deterministic relative-date anchors resolved against passage timestamps (uses retrieval v5)
 
           --auto-as-of
-              Automatically apply explicit historical cutoffs (as of / by / until <date>) from the query (uses retrieval v5)
+              Automatically apply explicit historical cutoffs (as of / up to <date>) from the query (uses retrieval v5)
+
+          --focused
+              Enable IDF-weighted focused turn selection, adaptive mega-session anchors, and multi-window clipping (uses retrieval v5)
+
+          --reference-date <DATE>
+              Query reference date or timestamp for relative temporal planning (uses retrieval v5)
+
+          --temporal-intent
+              Enable multi-mode temporal query planning (as of / by / before / on / after / between; uses retrieval v5)
+
+          --support-aware
+              Downweight identity-only or graph-only hits lacking requested attribute term support (uses retrieval v5)
+
+          --outline
+              Add deterministic budgeted chronological outlines for ordering and summarization queries (uses retrieval v5)
+
+          --context-budget <INTEGER>
+              Rank-decayed total character budget across delivered hits in --conversation mode (uses retrieval v5)
 
           --max-bytes <INTEGER>
               Maximum serialized output size in bytes (at least 1)

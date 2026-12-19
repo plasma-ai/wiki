@@ -1265,3 +1265,211 @@ fn commit3_conversation_facets_blend_chronological_resolve_dates_and_auto_as_of(
 
     Ok(())
 }
+
+/// Checks Commit 4 opt-in retrieval features: same-day `today` grounding,
+/// `--temporal-intent` (`on <date>` rank-1 focus + zero post-cutoff leakage for
+/// `by`/`before`), `--focused` multi-window clipping, `--order adaptive`,
+/// `--support-aware`, `--outline`, and `--context-budget` validation.
+#[test]
+fn commit4_temporal_intent_focused_adaptive_support_and_outline() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let filler = "Unrelated background discussion about routine paperwork. ".repeat(35);
+    let long_case_turn = format!(
+        "user: Let us discuss Acme v Northwind Holdings Ltd. {filler} \
+         The construction of the warehouse facility began in 2014 under the builder contract. {filler}\n\
+         assistant: Noted the 2014 construction start.\n"
+    );
+    let root = make_wiki(
+        &sandbox,
+        &[
+            (
+                "sessions/s01.md",
+                "---\ntitle: 2022-01-15 — Reading\nevent_date: '2022-01-15'\ntags: [books]\n---\n\n\
+                 user: I just finished reading The Glass Harbor today!\n\
+                 assistant: Wonderful book.\n",
+            ),
+            (
+                "sessions/s02.md",
+                "---\ntitle: 2029-11-18 — Film Discussion\nevent_date: '2029-11-18'\ntags: [films]\n---\n\n\
+                 user: Elena Vance expressed excitement about documentary films for historical storytelling.\n\
+                 assistant: Great enthusiasm.\n",
+            ),
+            (
+                "sessions/s03.md",
+                "---\ntitle: 2031-01-10 — Pre-Move Income\nevent_date: '2031-01-10'\ntags: [finance]\n---\n\n\
+                 user: Marcus Hale earns 2500 credits monthly income before any changes.\n\
+                 assistant: Recorded.\n",
+            ),
+            (
+                "sessions/s04.md",
+                "---\ntitle: 2037-06-15 — Future Income\nevent_date: '2037-06-15'\ntags: [finance]\n---\n\n\
+                 user: Marcus Hale now earns $7,000 monthly income in 2037.\n\
+                 assistant: Great raise.\n",
+            ),
+            (
+                "sessions/s05.md",
+                &format!(
+                    "---\ntitle: 2023-05-10 — Legal Case\nevent_date: '2023-05-10'\ntags: [legal]\n---\n\n{long_case_turn}"
+                ),
+            ),
+        ],
+    )?;
+    let path = root.display().to_string();
+
+    // 1. Same-day `today` resolution against session timestamp (`2022-01-15`).
+    let today = sandbox.run(&[
+        "search",
+        "When did I finish reading The Glass Harbor?",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--resolve-dates",
+        "--show-meta",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(today.status.success(), "{today}");
+    let t_json: Value = serde_json::from_str(&today.stdout)?;
+    let t_dates = t_json["results"][0]["passages"][0]["resolved_dates"]
+        .as_array()
+        .expect("resolved_dates");
+    assert!(
+        t_dates
+            .iter()
+            .any(|r| r["phrase"] == "today" && r["date"] == "2022-01-15"),
+        "expected today -> 2022-01-15 in {t_dates:?}"
+    );
+
+    // 2. `--temporal-intent` + `--order adaptive` keeps `on <date>` session at Rank #1
+    //    and strictly respects `--tag` on the date-window channel.
+    let on_date = sandbox.run(&[
+        "search",
+        "Did Elena Vance discuss documentary films on Nov 18, 2029?",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--temporal-intent",
+        "--order",
+        "adaptive",
+        "--show-meta",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(on_date.status.success(), "{on_date}");
+    let od_json: Value = serde_json::from_str(&on_date.stdout)?;
+    assert_eq!(
+        od_json["results"][0]["path"].as_str(),
+        Some("sessions/s02.md"),
+        "exact on-date session must rank #1 without chronological burial: {od_json}"
+    );
+    let on_date_wrong_tag = sandbox.run(&[
+        "search",
+        "Did Elena Vance discuss documentary films on Nov 18, 2029?",
+        "--tag",
+        "finance",
+        "--unit",
+        "passage",
+        "--blend",
+        "--temporal-intent",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(
+        !on_date_wrong_tag.stdout.contains("sessions/s02.md"),
+        "date-window channel must respect --tag filter: {}",
+        on_date_wrong_tag.stdout
+    );
+
+    // 3. `--temporal-intent` blocks post-cutoff 2037 income on `before ... on 2031-02-01`.
+    let before_q = sandbox.run(&[
+        "search",
+        "What was Marcus Hale's monthly income before the move on 2031-02-01?",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--temporal-intent",
+        "--order",
+        "adaptive",
+        "--show-meta",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(before_q.status.success(), "{before_q}");
+    let bq_json: Value = serde_json::from_str(&before_q.stdout)?;
+    let bq_paths: Vec<&str> = bq_json["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter_map(|r| r["path"].as_str())
+        .collect();
+    assert!(bq_paths.contains(&"sessions/s03.md"), "{bq_paths:?}");
+    assert!(
+        !bq_paths.contains(&"sessions/s04.md"),
+        "must not leak 2037 session past 2031-02-01 cutoff: {bq_paths:?}"
+    );
+
+    // 4. `--focused` multi-window clipping preserves BOTH entity (`Northwind`) and distant year (`2014`).
+    let clipped = sandbox.run(&[
+        "search",
+        "In our previous conversation about Acme v Northwind Holdings Ltd, remind me what year the construction began?",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--turn-budget",
+        "600",
+        "--order",
+        "adaptive",
+        "--show-meta",
+        "--json",
+        "--path",
+        &path,
+    ])?;
+    assert!(clipped.status.success(), "{clipped}");
+    let c_json: Value = serde_json::from_str(&clipped.stdout)?;
+    assert_eq!(
+        c_json["results"][0]["path"].as_str(),
+        Some("sessions/s05.md")
+    );
+    let p_text = c_json["results"][0]["passages"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(p_text.contains("Northwind"), "missing entity: {p_text}");
+    assert!(p_text.contains("2014"), "missing distant year: {p_text}");
+
+    // 5. Invalid `--context-budget 0` and invalid `--reference-date` rejected with exit code 2.
+    let bad_ctx = sandbox.run(&[
+        "search",
+        "Harbor",
+        "--conversation",
+        "--context-budget",
+        "0",
+        "--path",
+        &path,
+    ])?;
+    assert_eq!(bad_ctx.status.code(), Some(2), "{bad_ctx}");
+
+    let bad_ref = sandbox.run(&[
+        "search",
+        "Harbor",
+        "--temporal-intent",
+        "--reference-date",
+        "not-a-date",
+        "--path",
+        &path,
+    ])?;
+    assert_eq!(bad_ref.status.code(), Some(2), "{bad_ref}");
+
+    Ok(())
+}

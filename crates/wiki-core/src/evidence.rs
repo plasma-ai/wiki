@@ -739,6 +739,27 @@ struct ConversationTurn {
     lower: String,
 }
 
+/// Options controlling Commit 4 focused conversational evidence reconstruction,
+/// multi-window sentence clipping, and deterministic chronological outlines.
+#[derive(Debug, Clone, Default)]
+pub struct ConversationOptions<'a> {
+    /// Pre-weighted `(lowercase_term, idf_weight)` query terms (when non-empty,
+    /// overrides heuristic length/case weights).
+    pub weighted_terms: &'a [(String, f64)],
+    /// Rank-scored matched chunk spans `(byte_start, byte_end, norm_score)`.
+    pub scored_spans: &'a [(u64, u64, f64)],
+    /// Enable Commit 4 focused turn selection (token-boundary matching, IDF
+    /// weights, rank-proportional chunk overlap, multi-window clipping).
+    pub focused: bool,
+    /// Boost turns/sentences carrying numeric/date/currency operands.
+    pub prefer_operands: bool,
+    /// Balance user/assistant budgets more evenly for historical assistant recall.
+    pub prefer_assistant: bool,
+    /// Reserve chronological outline buckets across the conversation for
+    /// ordering/summarization queries.
+    pub outline_buckets: usize,
+}
+
 /// Reconstructs complete, speaker-balanced conversational passages from
 /// `raw_bytes` using Rust's matched chunk spans (`matched_spans`) and distinct
 /// query terms (`query_terms`).
@@ -755,6 +776,29 @@ pub fn build_conversation_passages(
     event_at: Option<i64>,
     max_chars: usize,
 ) -> Vec<Passage> {
+    build_conversation_passages_with_options(
+        raw_bytes,
+        query_terms,
+        matched_spans,
+        event_date,
+        event_at,
+        max_chars,
+        &ConversationOptions::default(),
+    )
+}
+
+/// Reconstructs conversational passages with optional Commit 4 focused IDF turn
+/// scoring, multi-window sentence clipping, and budgeted chronological outlines.
+#[must_use]
+pub fn build_conversation_passages_with_options(
+    raw_bytes: &[u8],
+    query_terms: &[String],
+    matched_spans: &[(u64, u64)],
+    event_date: Option<&str>,
+    event_at: Option<i64>,
+    max_chars: usize,
+    opts: &ConversationOptions<'_>,
+) -> Vec<Passage> {
     let Ok(line_map) = LineMap::from_raw_bytes(raw_bytes) else {
         return Vec::new();
     };
@@ -765,54 +809,121 @@ pub fn build_conversation_passages(
 
     let budget = max_chars.max(256);
 
-    // Precompute weighted distinct query terms (longer / capitalized / numeric terms weigh more).
-    let weighted_terms: Vec<(String, f64)> = query_terms
-        .iter()
-        .filter(|t| t.len() >= 2)
-        .map(|t| {
-            let mut w = 1.0_f64;
-            if t.len() >= 6 {
-                w += 0.5;
-            }
-            if t.chars()
-                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-            {
-                w += 0.5;
-            }
-            (t.to_ascii_lowercase(), w)
-        })
-        .collect();
+    // Precompute weighted distinct query terms (use caller IDF weights when provided).
+    let owned_weights: Vec<(String, f64)>;
+    let weighted_terms: &[(String, f64)] = if !opts.weighted_terms.is_empty() {
+        opts.weighted_terms
+    } else {
+        owned_weights = query_terms
+            .iter()
+            .filter(|t| t.len() >= 2)
+            .map(|t| {
+                let mut w = 1.0_f64;
+                if t.len() >= 6 {
+                    w += 0.5;
+                }
+                if t.chars()
+                    .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+                {
+                    w += 0.5;
+                }
+                (t.to_ascii_lowercase(), w)
+            })
+            .collect();
+        &owned_weights
+    };
 
     // Score each turn via direct FTS5 span intersection + distinct term coverage.
     let mut base_scores: Vec<f64> = Vec::with_capacity(turns.len());
+    let mut lex_scores: Vec<f64> = Vec::with_capacity(turns.len());
     let mut span_matched: Vec<bool> = vec![false; turns.len()];
     for (idx, turn) in turns.iter().enumerate() {
-        let mut score = 0.0_f64;
-        let overlaps_span = matched_spans
-            .iter()
-            .any(|&(s, e)| turn.span.byte_start < e && turn.span.byte_end > s);
-        if overlaps_span {
-            score += 6.0;
-            span_matched[idx] = true;
-        }
-        for (term, weight) in &weighted_terms {
-            if turn.lower.contains(term.as_str()) {
-                score += *weight;
+        let mut lex = 0.0_f64;
+        for (term, weight) in weighted_terms {
+            let matched = if opts.focused {
+                contains_term_boundary(&turn.lower, term.as_str())
+            } else {
+                turn.lower.contains(term.as_str())
+            };
+            if matched {
+                lex += *weight;
             }
+        }
+        lex_scores.push(lex);
+
+        let mut score = if opts.focused {
+            let best_span = if opts.scored_spans.is_empty() {
+                let hit = matched_spans
+                    .iter()
+                    .any(|&(s, e)| turn.span.byte_start < e && turn.span.byte_end > s);
+                if hit { 1.0 } else { 0.0 }
+            } else {
+                opts.scored_spans
+                    .iter()
+                    .filter(|&&(s, e, _)| turn.span.byte_start < e && turn.span.byte_end > s)
+                    .map(|&(_, _, sc)| sc)
+                    .fold(0.0_f64, f64::max)
+            };
+            if best_span > 0.0 {
+                span_matched[idx] = true;
+            }
+            if lex > 0.0 {
+                let operand_bonus =
+                    if opts.prefer_operands && has_numeric_or_date_operand(&turn.lower) {
+                        0.75
+                    } else {
+                        0.0
+                    };
+                lex + best_span * 2.5 + operand_bonus
+            } else if best_span > 0.0 {
+                // Keep zero-lexical chunk overlap strictly below any real lexical match
+                // so unrelated turns inside the same chunk never hijack selection.
+                best_span * 0.45
+            } else {
+                0.0
+            }
+        } else {
+            let mut s = lex;
+            let overlaps_span = matched_spans
+                .iter()
+                .any(|&(start, end)| turn.span.byte_start < end && turn.span.byte_end > start);
+            if overlaps_span {
+                s += 6.0;
+                span_matched[idx] = true;
+            }
+            s
+        };
+        if opts.focused && opts.prefer_assistant && turn.role == "assistant" && lex > 0.0 {
+            score += 0.6;
         }
         base_scores.push(score);
     }
 
-    // Paired-turn context cohesion: give an immediate neighbor of a span-matched
-    // turn a modest boost so User->Assistant exchanges stay intact.
+    // Paired-turn context cohesion: in focused mode, only propagate adjacency
+    // from turns with genuine lexical support so distractor turns do not pull in
+    // unrelated neighbors.
     let mut scores = base_scores;
     for (idx, matched) in span_matched.iter().enumerate() {
-        if *matched {
+        let propagate = if opts.focused {
+            lex_scores[idx] > 0.0
+        } else {
+            *matched
+        };
+        if propagate {
             if idx > 0 {
-                scores[idx - 1] += 2.0;
+                scores[idx - 1] += if opts.focused { 1.2 } else { 2.0 };
             }
             if idx + 1 < scores.len() {
-                scores[idx + 1] += 2.5;
+                let fwd = if opts.focused {
+                    if opts.prefer_assistant && turns[idx + 1].role == "assistant" {
+                        2.5
+                    } else {
+                        1.6
+                    }
+                } else {
+                    2.5
+                };
+                scores[idx + 1] += fwd;
             }
         }
     }
@@ -823,29 +934,88 @@ pub fn build_conversation_passages(
 
     let any_positive = scores.iter().any(|&s| s > 0.0);
 
+    // Optional deterministic budgeted outline across chronological turn buckets
+    // (for ordering / summarization queries on multi-turn sessions).
+    if opts.outline_buckets >= 3 && turns.len() >= 8 {
+        let buckets = opts.outline_buckets.min(turns.len() / 2).clamp(3, 12);
+        let outline_budget = budget.saturating_mul(45) / 100;
+        let per_bucket_cap = (outline_budget / buckets).clamp(180, 480);
+        let mut seen_tokens: BTreeSet<String> = BTreeSet::new();
+
+        for b in 0..buckets {
+            let lo = (b * turns.len()) / buckets;
+            let hi = (((b + 1) * turns.len()) / buckets)
+                .max(lo + 1)
+                .min(turns.len());
+            let mut best_turn: Option<(usize, f64)> = None;
+            for idx in lo..hi {
+                // Prefer user turns for topic milestones; allow any turn if bucket has no user turns.
+                let role_bonus = if turns[idx].role == "user" { 1.5 } else { 0.0 };
+                let novelty = compute_lexical_novelty(&turns[idx].lower, &seen_tokens);
+                let milestone = if has_milestone_cue(&turns[idx].lower) {
+                    0.5
+                } else {
+                    0.0
+                };
+                let val =
+                    lex_scores[idx] * 2.0 + scores[idx] * 0.5 + role_bonus + novelty + milestone;
+                let better = match best_turn {
+                    None => true,
+                    Some((prev_idx, prev_val)) => {
+                        val > prev_val + 1e-12
+                            || ((val - prev_val).abs() <= 1e-12 && idx < prev_idx)
+                    }
+                };
+                if better {
+                    best_turn = Some((idx, val));
+                }
+            }
+            if let Some((idx, _)) = best_turn
+                && !chosen_text.contains_key(&idx)
+            {
+                let excerpt = if turns[idx].text.chars().count() <= per_bucket_cap {
+                    turns[idx].text.clone()
+                } else {
+                    clip_turn_for_mode(&turns[idx].text, weighted_terms, per_bucket_cap, opts)
+                };
+                let cost = excerpt.chars().count() + 1;
+                if used_chars + cost <= outline_budget {
+                    record_novelty_tokens(&turns[idx].lower, &mut seen_tokens);
+                    chosen_text.insert(idx, excerpt);
+                    used_chars += cost;
+                }
+            }
+        }
+    }
+
     // Reserve the single highest-scoring turn first (user OR assistant) so
     // neither verbose assistant turns nor lower-scoring user turns can evict
     // the primary evidence turn.
     let top_overall = (0..turns.len())
         .max_by(|&a, &b| scores[a].total_cmp(&scores[b]).then_with(|| b.cmp(&a)))
         .unwrap_or(0);
-    if any_positive {
+    if any_positive && !chosen_text.contains_key(&top_overall) {
         let top_len = turns[top_overall].text.chars().count() + 1;
-        if top_len <= budget {
+        let rem = budget.saturating_sub(used_chars);
+        if top_len <= rem {
             used_chars += top_len;
             chosen_text.insert(top_overall, turns[top_overall].text.clone());
-        } else {
-            let reserve = ((budget * 65) / 100).max(256).min(budget);
+        } else if rem >= 160 {
+            let reserve = (rem.saturating_mul(65) / 100).max(256).min(rem);
             let clipped =
-                clip_turn_by_sentences(&turns[top_overall].text, &weighted_terms, reserve);
+                clip_turn_for_mode(&turns[top_overall].text, weighted_terms, reserve, opts);
             used_chars += clipped.chars().count() + 1;
             chosen_text.insert(top_overall, clipped);
         }
     }
 
-    // Pass 1: Prioritize complete user turns up to 70% of budget (prevents verbose
-    // assistant turns from crowding out short factual user statements).
-    let user_budget = (budget * 70) / 100;
+    // Pass 1: Prioritize complete user turns up to 70% (or 55% for assistant-recall) of budget.
+    let user_pct = if opts.focused && opts.prefer_assistant {
+        55
+    } else {
+        70
+    };
+    let user_budget = budget.saturating_mul(user_pct) / 100;
     let mut user_order: Vec<usize> = (0..turns.len())
         .filter(|&i| turns[i].role == "user" && !chosen_text.contains_key(&i))
         .collect();
@@ -915,17 +1085,25 @@ pub fn build_conversation_passages(
             } else {
                 rem_budget
             };
-            let clipped = clip_turn_by_sentences(&turns[idx].text, &weighted_terms, clip_limit);
+            let clipped = clip_turn_for_mode(&turns[idx].text, weighted_terms, clip_limit, opts);
             chosen_text.insert(idx, clipped);
         }
     }
 
-    // Pass 3: Restore exact source chronological order and merge contiguous turns.
+    // Pass 3: Restore exact source chronological order and merge contiguous
+    // turns only when they share the same enclosing heading (preventing
+    // cross-date heading boundaries from blurring turn anchor dates).
     let ordered: Vec<usize> = chosen_text.keys().copied().collect();
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for idx in ordered {
+        let cur_heading = line_map.lines[turns[idx].start_line].enclosing_heading;
         match groups.last_mut() {
-            Some(group) if group.last().is_some_and(|&prev| prev + 1 == idx) => {
+            Some(group)
+                if group.last().is_some_and(|&prev| {
+                    prev + 1 == idx
+                        && line_map.lines[turns[prev].start_line].enclosing_heading == cur_heading
+                }) =>
+            {
                 group.push(idx);
             }
             _ => groups.push(vec![idx]),
@@ -1242,6 +1420,363 @@ fn clip_turn_by_sentences(
     out
 }
 
+/// Dispatches oversized-turn clipping to multi-window sentence selection when
+/// Commit 4 `--focused` mode is active, preserving Commit 3 single-window
+/// behavior otherwise.
+fn clip_turn_for_mode(
+    turn_text: &str,
+    weighted_terms: &[(String, f64)],
+    max_chars: usize,
+    opts: &ConversationOptions<'_>,
+) -> String {
+    if opts.focused {
+        clip_turn_multi_window(turn_text, weighted_terms, max_chars, opts.prefer_operands)
+    } else {
+        clip_turn_by_sentences(turn_text, weighted_terms, max_chars)
+    }
+}
+
+/// Multi-window sentence clipping for oversized turns: greedily selects up to
+/// 3 seed sentences maximizing uncovered query-term IDF weight (plus numeric/
+/// date operands when requested), expands each window symmetrically within the
+/// budget, merges overlapping spans, and emits them in source order.
+fn clip_turn_multi_window(
+    turn_text: &str,
+    weighted_terms: &[(String, f64)],
+    max_chars: usize,
+    prefer_operands: bool,
+) -> String {
+    if turn_text.chars().count() <= max_chars {
+        return turn_text.to_owned();
+    }
+    let (prefix, rest) = match turn_text.find(": ") {
+        Some(pos) if pos <= 32 => (&turn_text[..pos + 2], &turn_text[pos + 2..]),
+        _ => ("", turn_text),
+    };
+    let mut sentences: Vec<&str> = Vec::new();
+    let mut start = 0_usize;
+    for (idx, ch) in rest.char_indices() {
+        if matches!(ch, '.' | '!' | '?' | '\n') {
+            let end = idx + ch.len_utf8();
+            let seg = text::strip(&rest[start..end]);
+            if !seg.is_empty() {
+                sentences.push(seg);
+            }
+            start = end;
+        }
+    }
+    if start < rest.len() {
+        let seg = text::strip(&rest[start..]);
+        if !seg.is_empty() {
+            sentences.push(seg);
+        }
+    }
+    if sentences.is_empty() {
+        return trim_around_hit(turn_text, max_chars);
+    }
+
+    let budget = max_chars
+        .saturating_sub(prefix.chars().count() + 18)
+        .max(64);
+
+    // Precompute matched query-term indices and operand presence per sentence.
+    let mut sent_terms: Vec<Vec<usize>> = Vec::with_capacity(sentences.len());
+    let mut sent_operand: Vec<bool> = Vec::with_capacity(sentences.len());
+    for s in &sentences {
+        let low = s.to_ascii_lowercase();
+        let mut matched = Vec::new();
+        for (t_idx, (term, _)) in weighted_terms.iter().enumerate() {
+            if contains_term_boundary(&low, term.as_str()) {
+                matched.push(t_idx);
+            }
+        }
+        sent_operand.push(prefer_operands && has_numeric_or_date_operand(&low));
+        sent_terms.push(matched);
+    }
+
+    // Greedily pick up to 3 distinct seed sentences maximizing uncovered IDF gain.
+    let mut covered_terms = vec![false; weighted_terms.len()];
+    let mut seeds: Vec<usize> = Vec::new();
+    let max_seeds = 3_usize.min(sentences.len());
+    for _ in 0..max_seeds {
+        let mut best: Option<(usize, f64)> = None;
+        for i in 0..sentences.len() {
+            if seeds.iter().any(|&s| s.abs_diff(i) <= 1) {
+                continue;
+            }
+            let mut gain = 0.0_f64;
+            for &t_idx in &sent_terms[i] {
+                let w = weighted_terms[t_idx].1;
+                if !covered_terms[t_idx] {
+                    gain += w;
+                } else {
+                    gain += w * 0.20;
+                }
+            }
+            if sent_operand[i] && (!sent_terms[i].is_empty() || !seeds.is_empty()) {
+                gain += 1.25;
+            }
+            if gain <= 0.0 && !seeds.is_empty() {
+                continue;
+            }
+            let better = match best {
+                None => true,
+                Some((prev_i, prev_g)) => {
+                    gain > prev_g + 1e-12 || ((gain - prev_g).abs() <= 1e-12 && i < prev_i)
+                }
+            };
+            if better {
+                best = Some((i, gain));
+            }
+        }
+        let Some((pick, gain)) = best else {
+            break;
+        };
+        if !seeds.is_empty() && gain <= 0.0 {
+            break;
+        }
+        for &t_idx in &sent_terms[pick] {
+            covered_terms[t_idx] = true;
+        }
+        seeds.push(pick);
+    }
+    if seeds.is_empty() {
+        seeds.push(0);
+    }
+
+    // Initialize windows on chosen seeds (respecting budget) and expand round-robin.
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    let mut used = 0_usize;
+    for seed in seeds {
+        let s_len = sentences[seed].chars().count();
+        if windows.is_empty() || used + s_len + 5 <= budget {
+            windows.push((seed, seed));
+            used += s_len + if windows.len() > 1 { 5 } else { 0 };
+        }
+    }
+
+    loop {
+        let mut grew = false;
+        for win in &mut windows {
+            if win.0 > 0 {
+                let add = sentences[win.0 - 1].chars().count() + 1;
+                if used + add <= budget {
+                    win.0 -= 1;
+                    used += add;
+                    grew = true;
+                }
+            }
+            if win.1 + 1 < sentences.len() {
+                let add = sentences[win.1 + 1].chars().count() + 1;
+                if used + add <= budget {
+                    win.1 += 1;
+                    used += add;
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    // Sort and merge overlapping/adjacent sentence windows.
+    windows.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(windows.len());
+    for (lo, hi) in windows {
+        if let Some(prev) = merged.last_mut()
+            && lo <= prev.1 + 1
+        {
+            prev.1 = prev.1.max(hi);
+        } else {
+            merged.push((lo, hi));
+        }
+    }
+
+    let mut body = String::new();
+    for (idx, &(lo, hi)) in merged.iter().enumerate() {
+        if idx > 0 {
+            body.push_str(" ... ");
+        }
+        body.push_str(&sentences[lo..=hi].join(" "));
+    }
+    let body = if body.chars().count() > budget {
+        trim_around_hit(&body, budget)
+    } else {
+        body
+    };
+    let first_lo = merged.first().map_or(0, |&(lo, _)| lo);
+    let last_hi = merged.last().map_or(0, |&(_, hi)| hi);
+    let mut out = String::from(prefix);
+    if first_lo > 0 {
+        out.push_str("... ");
+    }
+    out.push_str(&body);
+    if last_hi + 1 < sentences.len() {
+        out.push_str(" ...");
+    }
+    out
+}
+
+/// Token-boundary-aware term matcher (`haystack_lower` and `term_lower` are
+/// already ASCII-lowercased). Prevents short substrings (`car` in `career`,
+/// `caf` in `café`) from spuriously scoring while permitting common English
+/// inflections (`s`, `es`, `ed`, `d`, `ing`, `er`, `ly`) in either direction
+/// on terms of length >= 5.
+pub(crate) fn contains_term_boundary(haystack_lower: &str, term_lower: &str) -> bool {
+    if contains_term_boundary_exact(haystack_lower, term_lower) {
+        return true;
+    }
+    // Reverse inflection fallback (`gardening` -> `garden`, `hobbies` -> `hobbi` skipped <5).
+    if term_lower.len() >= 6 {
+        for suffix in ["ing", "es", "ed", "er", "ly", "s"] {
+            if let Some(stem) = term_lower.strip_suffix(suffix)
+                && stem.len() >= 5
+                && contains_term_boundary_exact(haystack_lower, stem)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Core Unicode-boundary token matcher for a single lowercased term.
+fn contains_term_boundary_exact(haystack_lower: &str, term_lower: &str) -> bool {
+    if term_lower.is_empty() || haystack_lower.len() < term_lower.len() {
+        return false;
+    }
+    let t_len = term_lower.len();
+    let mut search_from = 0_usize;
+    while let Some(rel) = haystack_lower[search_from..].find(term_lower) {
+        let pos = search_from + rel;
+        let left_ok = haystack_lower[..pos]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !unicode::ALNUM.contains(c));
+        if left_ok {
+            let after = pos + t_len;
+            let right_ok = haystack_lower[after..]
+                .chars()
+                .next()
+                .is_none_or(|c| !unicode::ALNUM.contains(c));
+            if right_ok {
+                return true;
+            }
+            if t_len >= 5 {
+                let tail = &haystack_lower[after..];
+                for suffix in ["ing", "es", "ed", "er", "ly", "s", "d"] {
+                    if let Some(rest) = tail.strip_prefix(suffix)
+                        && rest
+                            .chars()
+                            .next()
+                            .is_none_or(|c| !unicode::ALNUM.contains(c))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        let step = if term_lower.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            t_len
+        } else {
+            1
+        };
+        search_from = (pos + step).min(haystack_lower.len());
+        while search_from < haystack_lower.len() && !haystack_lower.is_char_boundary(search_from) {
+            search_from += 1;
+        }
+    }
+    false
+}
+
+/// Returns whether `lower` contains a numeric quantity, currency amount,
+/// percentage, or 4-digit year useful for quantitative/temporal queries.
+fn has_numeric_or_date_operand(lower: &str) -> bool {
+    lower.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// Returns whether `lower` contains a topical transition or milestone cue
+/// helpful when building deterministic chronological outlines.
+fn has_milestone_cue(lower: &str) -> bool {
+    const CUES: &[&str] = &[
+        "started",
+        "starting",
+        "finished",
+        "completed",
+        "decided",
+        "moved",
+        "set up",
+        "setting up",
+        "implemented",
+        "implementing",
+        "added",
+        "adding",
+        "switched",
+        "updated",
+        "planned",
+        "launched",
+        "visited",
+        "bought",
+        "first ",
+        "next ",
+        "finally",
+    ];
+    CUES.iter().any(|cue| lower.contains(cue))
+}
+
+/// Computes lexical novelty (`0.0..=1.2`) of a candidate outline turn against
+/// previously chosen outline tokens so repeated discussion turns are deduplicated.
+fn compute_lexical_novelty(lower: &str, seen: &BTreeSet<String>) -> f64 {
+    let mut total = 0_usize;
+    let mut novel = 0_usize;
+    let mut cur = String::new();
+    for ch in lower.chars() {
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if cur.len() >= 5 {
+                total += 1;
+                if !seen.contains(&cur) {
+                    novel += 1;
+                }
+            }
+            cur.clear();
+        }
+    }
+    if cur.len() >= 5 {
+        total += 1;
+        if !seen.contains(&cur) {
+            novel += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        1.2 * (f64::from(u32::try_from(novel).unwrap_or(0))
+            / f64::from(u32::try_from(total).unwrap_or(1)))
+    }
+}
+
+/// Records long content tokens from an outline turn into `seen` for novelty scoring.
+fn record_novelty_tokens(lower: &str, seen: &mut BTreeSet<String>) {
+    let mut cur = String::new();
+    for ch in lower.chars() {
+        if ch.is_ascii_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if cur.len() >= 5 {
+                seen.insert(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        }
+    }
+    if cur.len() >= 5 {
+        seen.insert(cur);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1485,6 +2020,65 @@ mod tests {
         assert!(
             build_conversation_passages(plain, &["prose".to_owned()], &[], None, None, 400)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn focused_multi_window_clipping_and_token_boundaries_preserve_distant_facts() {
+        // Token-boundary matcher rejects short substring & Unicode collisions, accepts inflections.
+        assert!(!contains_term_boundary("career path in carpentry", "car"));
+        assert!(!contains_term_boundary("visiting a café downtown", "caf"));
+        assert!(contains_term_boundary("my car broke down", "car"));
+        assert!(contains_term_boundary(
+            "attending a gardening workshop",
+            "garden"
+        ));
+        assert!(contains_term_boundary("planted a new garden", "gardening"));
+        assert!(!contains_term_boundary("bookmark the page", "book"));
+
+        // Long turn where entity name is near start and answer year (`2014`) is far away:
+        // Commit 4 multi-window clipping must retain BOTH sentences within a tight budget.
+        let filler = "Background procedural detail about contract filings. ".repeat(35);
+        let doc = format!(
+            "---\ntitle: Case Review\nevent_date: '2023-05-10'\n---\n\
+             user: Let us review the Acme v Northwind Holdings Ltd dispute. {filler} \
+             The construction of the warehouse facility began in 2014 under the builder contract. {filler}\n\
+             assistant: Understood.\n"
+        );
+        let weights = vec![
+            ("acme".to_owned(), 4.2),
+            ("northwind".to_owned(), 3.8),
+            ("construction".to_owned(), 3.2),
+            ("began".to_owned(), 2.5),
+            ("year".to_owned(), 1.5),
+        ];
+        let opts = ConversationOptions {
+            weighted_terms: &weights,
+            scored_spans: &[],
+            focused: true,
+            prefer_operands: true,
+            prefer_assistant: false,
+            outline_buckets: 0,
+        };
+        let passages = build_conversation_passages_with_options(
+            doc.as_bytes(),
+            &[],
+            &[],
+            Some("2023-05-10"),
+            None,
+            500,
+            &opts,
+        );
+        assert_eq!(passages.len(), 1);
+        assert!(
+            passages[0].text.contains("Northwind"),
+            "must preserve entity sentence: {}",
+            passages[0].text
+        );
+        assert!(
+            passages[0].text.contains("2014"),
+            "must preserve distant construction-year sentence: {}",
+            passages[0].text
         );
     }
 }

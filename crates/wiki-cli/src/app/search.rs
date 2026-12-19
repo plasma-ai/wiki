@@ -65,6 +65,9 @@ enum OrderArg {
     Relevance,
     /// Select top-K by relevance, then sort chronologically (`earliest -> latest`).
     Chronological,
+    /// Relevance-first for direct recall/preferences; chronological for temporal,
+    /// ordering, state-update, and multi-event queries.
+    Adaptive,
 }
 
 /// The arguments of `search`.
@@ -247,7 +250,7 @@ pub(crate) struct SearchArgs {
     #[arg(
         long,
         value_enum,
-        help = "Presentation ordering of selected top-K hits: relevance (default) or chronological (uses retrieval v5)"
+        help = "Presentation ordering of selected top-K hits: relevance (default), chronological, or adaptive (uses retrieval v5)"
     )]
     order: Option<OrderArg>,
     #[arg(
@@ -257,9 +260,42 @@ pub(crate) struct SearchArgs {
     resolve_dates: bool,
     #[arg(
         long,
-        help = "Automatically apply explicit historical cutoffs (as of / by / until <date>) from the query (uses retrieval v5)"
+        help = "Automatically apply explicit historical cutoffs (as of / up to <date>) from the query (uses retrieval v5)"
     )]
     auto_as_of: bool,
+    #[arg(
+        long,
+        help = "Enable IDF-weighted focused turn selection, adaptive mega-session anchors, and multi-window clipping (uses retrieval v5)"
+    )]
+    focused: bool,
+    #[arg(
+        long,
+        value_name = "DATE",
+        help = "Query reference date or timestamp for relative temporal planning (uses retrieval v5)"
+    )]
+    reference_date: Option<String>,
+    #[arg(
+        long,
+        help = "Enable multi-mode temporal query planning (as of / by / before / on / after / between; uses retrieval v5)"
+    )]
+    temporal_intent: bool,
+    #[arg(
+        long,
+        help = "Downweight identity-only or graph-only hits lacking requested attribute term support (uses retrieval v5)"
+    )]
+    support_aware: bool,
+    #[arg(
+        long,
+        help = "Add deterministic budgeted chronological outlines for ordering and summarization queries (uses retrieval v5)"
+    )]
+    outline: bool,
+    #[arg(
+        long,
+        allow_negative_numbers = true,
+        value_name = "INTEGER",
+        help = "Rank-decayed total character budget across delivered hits in --conversation mode (uses retrieval v5)"
+    )]
+    context_budget: Option<i64>,
     #[arg(
         long,
         allow_negative_numbers = true,
@@ -314,6 +350,7 @@ pub(crate) fn run(
     let candidates = parse_positive_u64(args.candidates, "--candidates")?;
     let passages = parse_positive_usize(args.passages, "--passages")?;
     let turn_budget = parse_positive_usize(args.turn_budget, "--turn-budget")?;
+    let context_budget = parse_positive_usize(args.context_budget, "--context-budget")?;
     let max_bytes = parse_positive_usize(args.max_bytes, "--max-bytes")?;
     let snippet_tokens = match args.snippet_tokens {
         None => DEFAULT_SNIPPET_TOKENS,
@@ -343,6 +380,11 @@ pub(crate) fn run(
     let before = args.before.as_deref().map(parse_bound).transpose()?;
     let as_of = args.as_of.as_deref().map(parse_as_of_bound).transpose()?;
     let changed_since = args.changed_since.as_deref().map(parse_bound).transpose()?;
+    let reference_date = args
+        .reference_date
+        .as_deref()
+        .map(parse_bound)
+        .transpose()?;
     let neighbors = match args.neighbors {
         None => 0_usize,
         Some(value) if value < 0 => {
@@ -423,6 +465,7 @@ pub(crate) fn run(
     let order = match args.order.unwrap_or(OrderArg::Relevance) {
         OrderArg::Relevance => ResultOrder::Relevance,
         OrderArg::Chronological => ResultOrder::Chronological,
+        OrderArg::Adaptive => ResultOrder::Adaptive,
     };
     let use_retrieval_v5 = unit == RetrievalUnit::Passage
         || args.stem
@@ -437,9 +480,15 @@ pub(crate) fn run(
         || args.facets
         || args.conversation
         || turn_budget.is_some()
-        || order == ResultOrder::Chronological
+        || order != ResultOrder::Relevance
         || args.resolve_dates
-        || args.auto_as_of;
+        || args.auto_as_of
+        || args.focused
+        || reference_date.is_some()
+        || args.temporal_intent
+        || args.support_aware
+        || args.outline
+        || context_budget.is_some();
 
     let evidence_mode = use_retrieval_v5
         || args.passages.is_some()
@@ -473,16 +522,20 @@ pub(crate) fn run(
                 facets: args.facets,
                 conversation: args.conversation,
                 turn_budget,
-                // When `--max-bytes` is also active, defer chronological sorting
-                // until after relevance-ordered byte budgeting so budget cuts
-                // drop lowest-relevance hits rather than the newest dates.
-                order: if max_bytes.is_some() {
-                    ResultOrder::Relevance
-                } else {
-                    order
-                },
+                // When `--max-bytes` is also active, defer chronological/adaptive
+                // presentation sorting until after relevance-ordered byte budgeting
+                // while keeping `order` intact so retrieval scoring (e.g. current-state
+                // recency tie-breaking) behaves identically.
+                order,
                 resolve_dates: args.resolve_dates,
                 auto_as_of: args.auto_as_of,
+                focused: args.focused,
+                reference_date,
+                temporal_intent: args.temporal_intent,
+                support_aware: args.support_aware,
+                outline: args.outline,
+                context_budget,
+                defer_sort: max_bytes.is_some(),
             };
             retrieval::search_passages(
                 &mut listing,
@@ -536,7 +589,26 @@ pub(crate) fn run(
             }),
             None => (report.hits, false),
         };
-        if max_bytes.is_some() && order == ResultOrder::Chronological {
+        let has_explicit_time =
+            after.is_some() || before.is_some() || as_of.is_some() || changed_since.is_some();
+        let deferred_intent = if max_bytes.is_some()
+            && order == ResultOrder::Adaptive
+            && args.temporal_intent
+            && !has_explicit_time
+            && !args.raw
+        {
+            wiki_core::temporal::extract_temporal_intent(&args.query, reference_date)
+        } else {
+            None
+        };
+        if max_bytes.is_some()
+            && (order == ResultOrder::Chronological
+                || (order == ResultOrder::Adaptive
+                    && retrieval::should_order_chronologically(
+                        &args.query,
+                        deferred_intent.as_ref(),
+                    )))
+        {
             retrieval::sort_hits_chronologically(&mut hits);
         }
         if args.json {
