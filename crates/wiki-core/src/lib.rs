@@ -6,6 +6,7 @@
 // close's failure (`filesystem::close`).
 #![deny(unsafe_code)]
 
+pub mod anchors;
 pub mod apply;
 pub mod asset;
 pub mod child;
@@ -14,6 +15,7 @@ pub mod conflict;
 mod context;
 pub mod counts;
 pub mod edited;
+pub mod evidence;
 pub mod exclusion;
 pub mod filesystem;
 pub mod floor;
@@ -36,6 +38,8 @@ mod path_error;
 pub mod plan;
 pub mod read;
 mod relative;
+pub mod retrieval;
+pub mod retrieval_index;
 pub mod root;
 mod run;
 pub mod search;
@@ -43,6 +47,7 @@ pub mod settings;
 pub mod skill;
 pub mod stamp;
 pub mod sweep;
+pub mod temporal;
 pub mod timing;
 pub mod tracked;
 pub mod update;

@@ -354,7 +354,7 @@ pub fn link_target(path: &RelativePath) -> Option<String> {
 pub fn target_page(root: &Path, target: &str) -> Option<PathBuf> {
     let literal = joined(root, target);
     if is_file(&literal) {
-        if PurePath::new(target).suffix() == ".md" {
+        if PurePath::suffix_of(target) == ".md" {
             return Some(literal);
         }
         return None;
@@ -368,13 +368,12 @@ pub fn target_page(root: &Path, target: &str) -> Option<PathBuf> {
 /// file its stem names is there too, which then takes the stem, and the page
 /// is linked by its whole name.
 pub fn links_by_stem(root: &Path, page: &RelativePath) -> bool {
-    let spelled = PurePath::new(page.as_str());
-    if spelled.suffix() != ".md" {
+    let path = page.as_str();
+    if PurePath::suffix_of(path) != ".md" {
         return false;
     }
-    spelled
-        .with_suffix("")
-        .is_none_or(|stem| !is_file(&root.join(stem.as_str())))
+    let stem = &path[..path.len() - 3];
+    !is_file(&root.join(stem))
 }
 
 /// Returns whether the absolute path `path` lies under the wiki's root

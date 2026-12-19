@@ -634,6 +634,7 @@ fn a_scope_with_no_index_is_one_line_that_says_so() -> TestResult {
 /// it does not, and whole where it fits or there is no limit; and that the
 /// placeholder shows nothing.
 #[test_case(None, "core/: The core section.\n  design\n  notes: Notes that"; "the setting's limit")]
+#[test_case(Some(DescLimit::At(0)), "core/\n  design\n  notes"; "zero limit")]
 #[test_case(Some(DescLimit::At(3)), "core/: The\n  design\n  notes: Not"; "no room for the mark")]
 #[test_case(Some(DescLimit::At(4)), "core/: T...\n  design\n  notes: N..."; "room for one character")]
 #[test_case(Some(DescLimit::At(12)), "core/: The core ...\n  design\n  notes: Notes that"; "a cut")]

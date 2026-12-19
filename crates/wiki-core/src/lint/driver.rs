@@ -538,7 +538,7 @@ pub fn pass(
         take(found.folder)?;
         let mut names = found.files.into_iter();
         for file in &folder.files {
-            let page = (PurePath::new(file.as_str()).suffix() == PAGE_SUFFIX).then(|| {
+            let page = (PurePath::suffix_of(file.as_str()) == PAGE_SUFFIX).then(|| {
                 pages
                     .next()
                     .expect("stage A should answer for every page of the walk")

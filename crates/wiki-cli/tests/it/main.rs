@@ -15,6 +15,7 @@ mod merge;
 mod new;
 mod probe;
 mod read;
+mod retrieval;
 mod search;
 mod skills;
 mod streams;

@@ -19,6 +19,7 @@
 //! folder created after the walk has no row until the next run, and a page
 //! a folder has taken the place of is no folder here (D8).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
@@ -48,8 +49,8 @@ use crate::marker::DELIMITER;
 use crate::name;
 use crate::notice::Notice;
 use crate::parallel;
+use crate::plan::BorrowedChildren;
 use crate::plan::ChildFields;
-use crate::plan::Children;
 use crate::plan::Kept;
 use crate::plan::Listed;
 use crate::plan::NONMAPPING;
@@ -153,7 +154,7 @@ pub struct IndexView<'a> {
     /// The index as the plan read it, or `None` where it is not there.
     pub index: Option<CheckedFile<'a>>,
     /// What stage A read of each file of the plan.
-    pub children: &'a Children,
+    pub children: &'a BorrowedChildren<'a>,
 }
 
 /// What stage B hands on of one index.
@@ -455,12 +456,12 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
     check: &(impl Fn(&IndexView<'_>) -> T + Sync),
     context: Context<'_>,
 ) -> Result<Vec<(IndexStage, Option<T>)>, Interrupted> {
-    let mut children = Children::default();
+    let mut children = BorrowedChildren::with_capacity(pages.len() + drafts.len());
     let mut gone: HashSet<&RelativePath> = HashSet::new();
     for (path, stage) in page::pages(tree).into_iter().zip(pages) {
         match stage {
             Some(stage) => {
-                children.insert(path.clone(), stage.staged.position, stage.fields.clone());
+                children.insert(path, stage.staged.position, &stage.fields);
             }
             None => {
                 gone.insert(path);
@@ -468,7 +469,7 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
         }
     }
     for draft in drafts.iter().flatten() {
-        children.insert(draft.path.clone(), draft.position, draft.fields.clone());
+        children.insert(&draft.path, draft.position, &draft.fields);
     }
     let items: Vec<(&Folder, &Result<IndexDraft, PlanError>)> =
         tree.folders.iter().rev().zip(&drafts).collect();
@@ -875,7 +876,7 @@ fn index_rows(
     draft: &IndexDraft,
     files: &[&RelativePath],
     stems: &[bool],
-    children: &Children,
+    children: &BorrowedChildren<'_>,
     now: &str,
     settings: &Settings,
 ) -> Result<Built<String>, PlanError> {
@@ -901,7 +902,7 @@ fn index_rows(
     // Drop the rows of the entries whose names the naming policy refuses.
     let mut invalid: HashSet<String> = HashSet::new();
     for child in &folder.folders {
-        if let Some(violation) = settings.name_violation(PurePath::new(child.as_str()).name())? {
+        if let Some(violation) = settings.name_violation(PurePath::name_of(child.as_str()))? {
             head.push(Notice::NameSkip {
                 path: child.as_str().to_owned(),
                 reason: violation.to_string(),
@@ -910,8 +911,11 @@ fn index_rows(
         }
     }
     for (file, &stem) in files.iter().zip(stems) {
-        let spelled = PurePath::new(file.as_str());
-        let linked = if stem { spelled.stem() } else { spelled.name() };
+        let linked = if stem {
+            PurePath::stem_of(file.as_str())
+        } else {
+            PurePath::name_of(file.as_str())
+        };
         if let Some(violation) = settings.name_violation(linked)? {
             head.push(Notice::NameSkip {
                 path: file.as_str().to_owned(),
@@ -969,12 +973,15 @@ pub(crate) fn expected_links(
         expected.push((folder_target(&parent), PARENT.to_owned()));
     }
     for child in folders {
-        let label = format!("{}/", PurePath::new(child.as_str()).name());
+        let label = format!("{}/", PurePath::name_of(child.as_str()));
         expected.push((folder_target(child), label));
     }
     for (file, &stem) in files.iter().zip(stems) {
-        let spelled = PurePath::new(file.as_str());
-        let label = if stem { spelled.stem() } else { spelled.name() };
+        let label = if stem {
+            PurePath::stem_of(file.as_str())
+        } else {
+            PurePath::name_of(file.as_str())
+        };
         expected.push((file_target(file, stem), label.to_owned()));
     }
     // A label is a name to read, composed as a name is; a target keeps the
@@ -999,7 +1006,7 @@ fn child_labels(
     folder: &Folder,
     files: &[&RelativePath],
     stems: &[bool],
-    children: &Children,
+    children: &BorrowedChildren<'_>,
     reader: Position,
     now: &str,
 ) -> Result<HashMap<String, String>, PlanError> {
@@ -1007,19 +1014,22 @@ fn child_labels(
     for child in &folder.folders {
         let category = child_category(root, &index_of(child), children, reader, now)?;
         if !category.is_empty() {
-            let name = PurePath::new(child.as_str()).name().to_owned();
+            let name = PurePath::name_of(child.as_str());
             let label = format!("[{category}] {name}/");
             labels.insert(folder_target(child), unicode::nfc(&label).into_owned());
         }
     }
     for (file, &stem) in files.iter().zip(stems) {
-        let spelled = PurePath::new(file.as_str());
-        if spelled.suffix() != PAGE_SUFFIX {
+        if PurePath::suffix_of(file.as_str()) != PAGE_SUFFIX {
             continue;
         }
         let category = child_category(root, file, children, reader, now)?;
         if !category.is_empty() {
-            let linked = if stem { spelled.stem() } else { spelled.name() };
+            let linked = if stem {
+                PurePath::stem_of(file.as_str())
+            } else {
+                PurePath::name_of(file.as_str())
+            };
             let label = format!("[{category}] {linked}");
             labels.insert(file_target(file, stem), unicode::nfc(&label).into_owned());
         }
@@ -1040,7 +1050,7 @@ fn propagated(
     root: &Path,
     index: &str,
     links: Vec<Link>,
-    children: &Children,
+    children: &BorrowedChildren<'_>,
     reader: Position,
     now: &str,
     notices: &mut Vec<Notice>,
@@ -1067,15 +1077,21 @@ fn propagated(
             propagated.push(link);
             continue;
         };
-        let desc = fields.desc.map_err(child_error)?;
-        let Some(desc) = desc.filter(|desc| !desc.is_empty() && (desc != PLACEHOLDER_DESC)) else {
+        let desc = fields
+            .desc
+            .as_ref()
+            .map_err(|error| child_error(error.clone()))?;
+        let Some(desc) = desc
+            .as_deref()
+            .filter(|desc| !desc.is_empty() && (*desc != PLACEHOLDER_DESC))
+        else {
             propagated.push(link);
             continue;
         };
         // A reader keeps no white space at a line's end, so the desc is
         // compared without it, and a line that would read as the index's
         // own structure is escaped.
-        let lines: Vec<&str> = text::strip(&desc).split('\n').map(text::rstrip).collect();
+        let lines: Vec<&str> = text::strip(desc).split('\n').map(text::rstrip).collect();
         let desc = wiki_format::escape_desc(&lines.join("\n"), DELIMITER);
         // NOTE: Line breaks belong to a formatter: a row whose desc differs
         // only in its white space has converged, and keeps its own breaks.
@@ -1103,16 +1119,24 @@ fn propagated(
 ///
 /// Returns the failure of the read from the disk, and v1's `IndexError`
 /// where the category cannot be read.
-fn child_category(
+fn child_category<'a>(
     root: &Path,
     path: &RelativePath,
-    children: &Children,
+    children: &'a BorrowedChildren<'a>,
     reader: Position,
     now: &str,
-) -> Result<String, PlanError> {
-    child_read(root, path, children, reader, now)?
-        .map_or(Ok(String::new()), |fields| fields.category)
-        .map_err(child_error)
+) -> Result<Cow<'a, str>, PlanError> {
+    let Some(fields) = child_read(root, path, children, reader, now)? else {
+        return Ok(Cow::Borrowed(""));
+    };
+    match fields {
+        Cow::Borrowed(fields) => fields
+            .category
+            .as_deref()
+            .map(Cow::Borrowed)
+            .map_err(|error| child_error(error.clone())),
+        Cow::Owned(fields) => fields.category.map(Cow::Owned).map_err(child_error),
+    }
 }
 
 /// Returns the fields of the block of `path` below `root` as the index at
@@ -1123,17 +1147,17 @@ fn child_category(
 /// # Errors
 ///
 /// Returns the failure of the read from the disk.
-fn child_read(
+fn child_read<'a>(
     root: &Path,
     path: &RelativePath,
-    children: &Children,
+    children: &'a BorrowedChildren<'a>,
     reader: Position,
     now: &str,
-) -> Result<Option<ChildFields>, PlanError> {
+) -> Result<Option<Cow<'a, ChildFields>>, PlanError> {
     if let Some(fields) = children.seen_from(reader, path) {
-        return Ok(Some(fields.clone()));
+        return Ok(Some(Cow::Borrowed(fields)));
     }
-    Ok(disk_fields(root, path, now)?)
+    Ok(disk_fields(root, path, now)?.map(Cow::Owned))
 }
 
 /// Returns the fields of the block of `path` below `root` as its text on

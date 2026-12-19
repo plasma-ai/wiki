@@ -87,10 +87,14 @@ impl Frontmatter {
     /// kept is written as it was.
     #[must_use = "a writer returns the block it writes and leaves this one as it is"]
     pub fn strip_blank_lines(&self) -> Self {
-        let lines: Vec<&str> = self.as_str().split('\n').collect();
-        if lines.iter().all(|line| !text::strip(line).is_empty()) {
+        if self
+            .as_str()
+            .split('\n')
+            .all(|line| !text::strip(line).is_empty())
+        {
             return self.clone();
         }
+        let lines: Vec<&str> = self.as_str().split('\n').collect();
         let mut result = Vec::with_capacity(lines.len());
         // Blank lines are held until the line after them shows what they are.
         let mut pending = Vec::new();
@@ -228,8 +232,12 @@ impl Frontmatter {
         now: &str,
         options: RepairOptions,
     ) -> Result<Self, RepairError> {
-        let unmarked = patterns::LINE_BOM.sub_with(self.as_str(), |_| "");
-        let mut block = self.rewritten(&unmarked).strip_blank_lines();
+        let mut block = if self.as_str().contains('\u{feff}') {
+            let unmarked = patterns::LINE_BOM.sub_with(self.as_str(), |_| "");
+            self.rewritten(&unmarked).strip_blank_lines()
+        } else {
+            self.strip_blank_lines()
+        };
         // The name is written again with its whole field, so no line of the
         // stale value is left behind it.
         let (span, fresh) = if let Some(span) = block.field_span("name") {
@@ -318,6 +326,35 @@ impl Frontmatter {
     pub fn order(&self) -> Self {
         if self.block().aliased {
             return self.clone();
+        }
+        let starts = self.line_starts();
+        if starts.len() > 1 {
+            let end = self.end_line_index();
+            let block = self.block();
+            if block.kind == BlockKind::Mapping && !block.keys.is_empty() {
+                let mut prev_slot: Option<usize> = None;
+                let mut ordered = true;
+                for key_line in &block.keys {
+                    if key_line.line == 0 || key_line.line >= end {
+                        continue;
+                    }
+                    if let Some(key) = key_line
+                        .key
+                        .as_deref()
+                        .filter(|k| patterns::GRAMMAR_KEY.fullmatch(k).is_some())
+                    {
+                        let current = slot(key);
+                        if prev_slot.is_some_and(|prev| current < prev) {
+                            ordered = false;
+                            break;
+                        }
+                        prev_slot = Some(current);
+                    }
+                }
+                if ordered {
+                    return self.clone();
+                }
+            }
         }
         let lines: Vec<&str> = self.as_str().split('\n').collect();
         let end = grammar::end_line(&lines);
