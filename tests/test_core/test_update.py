@@ -59,7 +59,7 @@ __all__ = [
     'test_update_refuses_an_index_linked_to_a_file_it_does_not_keep',
     'test_scoped_update_refuses_an_index_beside_its_scope_first',
     'test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh',
-    'test_update_fails_at_the_read_of_an_index_link_it_may_not_follow',
+    'test_update_refuses_an_index_link_it_may_not_follow',
     'test_update_survives_backslash_digit_name',
     'test_repair_frontmatter_survives_backslash_timestamp',
     'test_update_accepts_block_scalar_desc',
@@ -727,13 +727,13 @@ def test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh(
 
 
 @_needs_unprivileged
-def test_update_fails_at_the_read_of_an_index_link_it_may_not_follow(
+def test_update_refuses_an_index_link_it_may_not_follow(
     tmp_path: pathlib.Path,
 ) -> None:
     """An index linked through a folder the run may not enter is no broken link.
 
-    The link may reach a file, so the walk takes it and the run fails where
-    it reads the index, naming it, before anything is written.
+    The link may reach a file, so the walk names the symlink without
+    calling it broken, before anything is written.
     """
     root = tmp_path / 'wiki'
     root.mkdir()
@@ -747,7 +747,10 @@ def test_update_fails_at_the_read_of_an_index_link_it_may_not_follow(
     before = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
     os.chmod(locked, 0o000)
     try:
-        with pytest.raises(PermissionError, match=r'notes/_index\.md'):
+        error = re.escape('Cannot read notes/_index.md (a symlink).')
+        with pytest.raises(ValueError, match=error):
+            wiki.update(check=True)
+        with pytest.raises(ValueError, match=error):
             wiki.update()
     finally:
         os.chmod(locked, 0o700)
