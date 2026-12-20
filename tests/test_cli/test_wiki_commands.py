@@ -94,6 +94,7 @@ __all__ = [
     'test_install_project_refuses_every_other_committed_link_between_agents',
     'test_install_project_resolves_both_skills_folders_before_the_first_write',
     'test_install_refuses_overlapping_skills',
+    'test_install_refuses_a_symlink_in_the_source_skills',
     'test_install_checks_missing_skill_directories_for_aliases',
     'test_install_project_refuses_a_tracked_link_on_a_shared_path',
     'test_install_project_follows_a_shared_folder_the_user_linked',
@@ -3095,6 +3096,44 @@ def test_install_refuses_overlapping_skills(
     result = _wiki(root, *args, home=home, env=env)
     assert result.returncode == 2, result.stdout + result.stderr
     assert not result.stdout
+    assert _kinds(tmp_path) == before
+
+
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+@pytest.mark.parametrize('name', ['wiki', 'z-last'], ids=['same-skill', 'later-skill'])
+def test_install_refuses_a_symlink_in_the_source_skills(
+    tmp_path: pathlib.Path,
+    link: bool,
+    name: str,
+) -> None:
+    """Replacing a skill cannot delete the source of this or another skill."""
+    package = tmp_path / 'package'
+    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    home = tmp_path / 'home'
+    installed = home / '.agents' / 'skills' / 'wiki'
+    bundled = package / 'wiki' / 'skills' / name
+    if name == 'wiki':
+        installed.parent.mkdir(parents=True)
+        bundled.rename(installed)
+        bundled.symlink_to(installed)
+    else:
+        _write(installed / 'draft' / 'SKILL.md', 'only copy\n')
+        bundled.symlink_to(installed / 'draft')
+    before = _kinds(tmp_path)
+
+    args = ('install', *(('--link',) if link else ()))
+    env = {
+        'PYTHONPATH': str(package),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'COVERAGE_PROCESS_START': None,
+    }
+    result = _wiki(tmp_path, *args, home=home, env=env)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not result.stdout
+    assert f'source {str(bundled)!r} is a symlink' in result.stderr
     assert _kinds(tmp_path) == before
 
 

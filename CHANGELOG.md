@@ -158,13 +158,17 @@ may include breaking changes, each listed under a Breaking heading.
   in command output on stdout, including JSON, stay unchanged.
 - `wiki install` refuses destinations that would replace source skills or
   another agent's skills directory. It checks the full path of each project link
-  and refuses an empty `HOME` for a home install.
+  and refuses an empty `HOME` for a home install. A checkout's source skills
+  must be real directories. A symlink there could point to the only copy in an
+  agent's installation.
 - `wiki update` leaves a new index alone if a symlink takes its name during the
   update. The counts cache skips the link too.
 - A frontmatter block starting with multiple byte order marks keeps its
   description when the merge driver replaces its timestamp.
 - `wiki map --no-words` refuses a linked index before reading its contents,
-  including when filtering by category.
+  including when filtering by category. Map follows only listed child folders. A
+  folder label on a page or parent link shows as broken. Equivalent Unicode
+  spellings cannot redirect a child link to an unlisted directory.
 - Search rebuilds incomplete indexes when a table is missing. A failure to open
   a busy or inaccessible database leaves the index in place.
 - A command that would write through a symlink refuses it when Git names a

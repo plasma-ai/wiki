@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import shutil
+import unicodedata
 
 import pytest
 
@@ -50,6 +51,8 @@ __all__ = [
     'test_map_survives_binary_attachment',
     'test_non_word_category_labels_filters_and_resolves',
     'test_map_category_shows_matches_beyond_depth',
+    'test_map_rejects_folder_labels_on_page_and_parent',
+    'test_map_follows_listed_folder_spelling',
     'test_map_marks_copied_subtree_links_broken',
     'test_map_marks_case_renamed_target_broken',
     'test_map_drops_excluded_entries',
@@ -732,6 +735,67 @@ def test_map_category_shows_matches_beyond_depth(tmp_path: pathlib.Path) -> None
 
 
 # ------ broken links
+
+
+def test_map_rejects_folder_labels_on_page_and_parent(tmp_path: pathlib.Path) -> None:
+    """A trailing slash cannot send either map pass back up the tree."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['design']})
+    index = tmp_path / 'core' / '_index.md'
+    text = index.read_text(encoding='utf-8')
+    text = text.replace(
+        '[[core/design|design]]',
+        '[[core/design|page/]]: Same folder.\n\n'
+        '[[_index|up/]]: Parent folder.\n\n'
+        '[[core/design|design]]',
+    )
+    index.write_text(text, encoding='utf-8')
+
+    # the ordinary parent link stays hidden and the page still renders
+    output = wiki.map(category=[], words=False, desc=False)
+    assert output.splitlines() == [
+        'core/',
+        '  page/ (broken)',
+        '  up/ (broken)',
+        '  design',
+    ]
+
+
+def test_map_follows_listed_folder_spelling(tmp_path: pathlib.Path) -> None:
+    """An NFC-equivalent symlink cannot redirect either map pass."""
+    nfc = 'café'
+    nfd = unicodedata.normalize('NFD', nfc)
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={nfd: ['inside']})
+    alias = root / nfc
+    if alias.exists():
+        pytest.skip('filesystem treats NFC and NFD spellings as the same entry')
+    # the index names the composed spelling, but only the decomposed
+    # spelling is a listed child
+    (root / '_index.md').write_text(
+        f'# root\n\n[[{nfc}/_index|[section] cafe/]]: A section.\n\n***\n',
+        encoding='utf-8',
+    )
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / '_index.md').write_text(
+        f'# Other\n\n[[{nfc}/other|[other] redirected]]: Other.\n\n***\n',
+        encoding='utf-8',
+    )
+    (outside / 'other.md').write_text('# Other\n', encoding='utf-8')
+    alias.symlink_to(outside, target_is_directory=True)
+
+    output = wiki.map(words=False)
+    assert 'inside' in output
+    assert 'redirected' not in output
+    # only the real child has an uncategorized page beyond the cutoff
+    assert 'cafe/' in wiki.map(category=[], depth=0, words=False)
+
+    # when both spellings are listed directories, the exact target wins
+    alias.unlink()
+    outside.rename(alias)
+    output = wiki.map(words=False)
+    assert 'redirected' in output
+    assert 'inside' not in output
 
 
 def test_map_marks_copied_subtree_links_broken(tmp_path: pathlib.Path) -> None:

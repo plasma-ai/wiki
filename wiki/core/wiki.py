@@ -6646,6 +6646,29 @@ class Wiki:
         result = format.render_page(frontmatter, content)
         return result, notices
 
+    def _map_targets(
+        self: Wiki,
+        folder: pathlib.Path,
+    ) -> tuple[set[str], dict[str, pathlib.Path]]:
+        """Return expected targets and the listed child folders map may enter.
+
+        Page rows use the same NFC identity as update and lint. A folder
+        row must name a child directory, never a page or the parent index.
+        Descend by the listing's spelling: an equivalent spelling in the
+        index can name an excluded symlink on a normalization-sensitive disk.
+        """
+        expected = set()
+        children = {}
+        for target, label in self._build_expected_links(folder):
+            normalized = unicodedata.normalize('NFC', target)
+            expected.add(normalized)
+            if label.endswith('/'):
+                child = (self._root / target).parent
+                # exact spellings win over aliases in either listing order
+                children[target] = child
+                children.setdefault(normalized, child)
+        return expected, children
+
     def _category_matches(
         self: Wiki,
         folder: pathlib.Path,
@@ -6675,12 +6698,8 @@ class Wiki:
         except FileNotFoundError:
             return False
         _, links, _ = format.parse_index(text, delimiter=self.index_delimiter)
-        # broken-ness is the renderer's normalized-target identity (see
-        # _map_folder), so the two traversals agree link for link
-        expected_targets = {
-            unicodedata.normalize('NFC', target)
-            for target, _ in self._build_expected_links(folder)
-        }
+        # follow the same listed children as the renderer
+        _, children = self._map_targets(folder)
         found = False
         for target, label, _ in links:
             # skip parent link
@@ -6704,11 +6723,12 @@ class Wiki:
                 continue
             # a matching folder renders its own line; a healthy child is
             # recursed either way so deeper folders join the match set
-            child_folder = (self._root / target).parent
-            broken = unicodedata.normalize('NFC', target) not in expected_targets
+            child_folder = children.get(target) or children.get(
+                unicodedata.normalize('NFC', target)
+            )
             if matches_category:
                 found = True
-            if not broken:
+            if child_folder is not None:
                 child_matches = self._category_matches(
                     folder=child_folder,
                     category=category,
@@ -6772,14 +6792,9 @@ class Wiki:
         else:
             # unindexed child reached during recursion: nothing to add
             return result
-        # broken-ness is string identity against the same expected targets
-        # update and lint compare -- a bare filesystem probe would pass a
-        # case-only (or normalization-only) mismatch on an insensitive volume,
-        # rendering a stale row live here while lint calls it broken
-        expected_targets = {
-            unicodedata.normalize('NFC', target)
-            for target, _ in self._build_expected_links(folder)
-        }
+        # a bare filesystem probe would pass a case-only mismatch on an
+        # insensitive volume, rendering a stale row live while lint calls it broken
+        expected_targets, children = self._map_targets(folder)
         # iterate non-parent links
         for target, label, description in links:
             # skip parent link
@@ -6800,33 +6815,28 @@ class Wiki:
             if not is_folder and not matches_category:
                 continue
             # resolve the child path from the link target, never the display
-            # label (a dangling row pending prune keeps a live sibling's label);
-            # markdown-ness resolves like read (_target_page), since a
-            # '.'-in-target test misfires on a dotted stem like my.notes and
-            # a raw file's row must not render a same-named sidecar's count
-            child_folder = (self._root / target).parent
-            child_page = self._target_page(target)
+            # label (a dangling row pending prune keeps a live sibling's label)
+            normalized = unicodedata.normalize('NFC', target)
+            child_folder = None
+            unindexed = False
             if is_folder:
-                child_path = child_folder / WIKI_INDEX
-                is_markdown = False
-            elif child_page is not None:
-                child_path = child_page
-                is_markdown = True
+                child_folder = children.get(target) or children.get(normalized)
+                broken = child_folder is None
+                child_path = child_folder / WIKI_INDEX if child_folder else None
+                unindexed = child_path is not None and not child_path.is_file()
             else:
-                child_path = self._root / target
-                is_markdown = False
-            # a link resolving outside this folder (or to a missing file) is a dangling
-            # row (pending prune): annotate it, never recurse into another subtree
-            broken = unicodedata.normalize('NFC', target) not in expected_targets
-            # apply markdown filter (pages only)
-            if not is_folder and (markdown is not None) and (markdown != is_markdown):
-                continue
-            # detect unindexed folder (folder present, no _index.md)
-            unindexed = is_folder and not broken and not child_path.is_file()
+                # markdown-ness resolves like read (_target_page), since a
+                # '.'-in-target test misfires on a dotted stem like my.notes and
+                # a raw file's row must not render a same-named sidecar's count
+                child_page = self._target_page(target)
+                if (markdown is not None) and (markdown != (child_page is not None)):
+                    continue
+                child_path = child_page or self._root / target
+                broken = normalized not in expected_targets
             # recurse into a child folder first so a category filter can prune
             # folders whose subtree contributes nothing
             child_lines = []
-            if is_folder and not unindexed and not broken:
+            if child_folder is not None and not unindexed:
                 if (depth is None) or (current_depth < depth):
                     # warn on a damaged child index before it maps silently
                     # from the reclaimed parse (map() warns the scope root)
@@ -6856,12 +6866,12 @@ class Wiki:
             # read word counts from the cache; always render a count (0 for a
             # non-markdown file); unindexed/broken entries show their marker
             word_label = None
-            if words and not unindexed and not broken:
+            if words and child_path is not None and not unindexed and not broken:
                 # count keys are NFC-composed, matching the cache's
                 relative = str(child_path.relative_to(self._root))
                 count_key = unicodedata.normalize('NFC', relative)
                 count = counts.get(count_key, 0)
-                if is_folder:
+                if child_folder is not None:
                     relative = str(child_folder.relative_to(self._root))
                     tree_key = unicodedata.normalize('NFC', relative)
                     tree = folder_words.get(tree_key, 0)
