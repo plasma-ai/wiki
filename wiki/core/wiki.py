@@ -5542,6 +5542,7 @@ class Wiki:
         # caller's pre-write walk lists the same folders and pages, since
         # update creates no page or folder (only an index, which the loop
         # probes per folder), and every path is re-judged below
+        refreshing = walk is not None
         if walk is None:
             walk = self._iter_walk(self._root)
         result = {}
@@ -5558,15 +5559,16 @@ class Wiki:
             if (folder.parent in dropped) or not plain:
                 dropped.add(folder)
                 continue
-            # a walked page since swapped for a symlink would be
-            # counted through the link; the index is composed, not
-            # listed, and reads through a link as the plan reads it
-            paths = [
-                folder / WIKI_INDEX,
-                *(page for page in pages if not os.path.islink(page)),
-            ]
-            for path in paths:
-                if (path.suffix != '.md') or not os.path.isfile(path):
+            # a page swapped for a symlink since the walk is not ours to
+            # count. A refresh has already checked each index too, so a
+            # link now at its name belongs to another writer
+            index = folder / WIKI_INDEX
+            for path in [index, *pages]:
+                if path.suffix != '.md':
+                    continue
+                if (refreshing or path != index) and os.path.islink(path):
+                    continue
+                if not os.path.isfile(path):
                     continue
                 # keys are composed to NFC, the form index-derived lookups use
                 relative = str(path.relative_to(self._root))
@@ -6161,6 +6163,11 @@ class Wiki:
         """
         result = []
         for path, content in overlay.items():
+            # a link made since the plan holds the new file's name, even
+            # if it points nowhere. Do not open it to compare its text
+            if (baseline[path] is None) and os.path.islink(path):
+                self.on_write_skip(path=str(path.relative_to(self._root)))
+                continue
             # skip files already correct (ignores updated:-only churn); the
             # byte probe forces the rewrite that normalizes a CRLF file to LF
             current = self._current_text(path)
