@@ -21,6 +21,7 @@ __all__ = [
     'test_read_lines_break_on_newline_alone',
     'test_operations_refuse_paths_outside_root',
     'test_read_checks_the_target_of_a_folders_index',
+    'test_read_falls_back_to_the_page_beside_a_broken_index',
     'test_read_root_without_index_never_escapes',
     'test_read_slice_units',
     'test_read_suggests_unique_leaf_match',
@@ -176,6 +177,26 @@ def test_read_checks_the_target_of_a_folders_index(tmp_path: pathlib.Path) -> No
     assert wiki.read('core') == wiki.read('core/design')
 
 
+def test_read_falls_back_to_the_page_beside_a_broken_index(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A link through a missing directory reaches no index, even before ``..``."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['design']})
+    (tmp_path / 'core.md').write_text('Requested page.\n', encoding='utf-8')
+    index = tmp_path / 'core' / '_index.md'
+    index.unlink()
+    index.symlink_to('missing/../design.md')
+    assert wiki.read('core') == 'Requested page.\n'
+    # a miss walks the tree for suggestions and reports the broken index
+    for name in ('core/_index', 'core/_index.md'):
+        with pytest.raises(ValueError, match=r'core/_index\.md \(a broken link\)'):
+            wiki.read(name)
+
+    (index.parent / 'missing').mkdir()
+    for name in ('core', 'core/_index', 'core/_index.md'):
+        assert wiki.read(name) == wiki.read('core/design')
+
+
 def test_read_root_without_index_never_escapes(tmp_path: pathlib.Path) -> None:
     """``read('.')`` on a root missing its index fails; it never reads a sibling.
 
@@ -267,8 +288,13 @@ def test_read_serves_excluded_page(tmp_path: pathlib.Path) -> None:
     assert Wiki(tmp_path).read('vendor/lib') == lib.read_text(encoding='utf-8')
 
 
+@pytest.mark.parametrize(
+    argnames='target',
+    argvalues=['missing-target', 'missing/../design.md', 'missing/..'],
+)
 def test_read_resolves_a_page_beside_a_broken_symlink(
     tmp_path: pathlib.Path,
+    target: str,
 ) -> None:
     """A same-stem broken symlink never hijacks a page's read key.
 
@@ -282,6 +308,6 @@ def test_read_resolves_a_page_beside_a_broken_symlink(
         '---\nname: core/ghost\ndesc: A page.\n---\n\n# ghost\n\nBody.\n',
         encoding='utf-8',
     )
-    (tmp_path / 'core' / 'ghost').symlink_to(tmp_path / 'core' / 'missing-target')
+    (tmp_path / 'core' / 'ghost').symlink_to(tmp_path / 'core' / target)
     wiki = Wiki(tmp_path)
     assert wiki.read('core/ghost') == page.read_text(encoding='utf-8')

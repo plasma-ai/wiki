@@ -45,6 +45,7 @@ __all__ = [
     'test_map_rejects_malformed_settings',
     'test_map_names_undecodable_index',
     'test_map_refuses_a_linked_index',
+    'test_map_refuses_a_linked_index_outside_the_render',
     'test_map_descs_unbounded_by_default',
     'test_markerless_index_warns_in_map_and_flags_in_lint',
     'test_markerless_child_index_warns_when_mapping_from_root',
@@ -376,6 +377,9 @@ def test_map_unindexed(tmp_path: pathlib.Path) -> None:
     (tmp_path / 'bare').mkdir()
     # top-level target with no index -> single (unindexed) line, no crash
     assert wiki.map(name='bare') == 'bare/ (unindexed)'
+    # a link to a folder is no index file either
+    (tmp_path / 'bare' / '_index.md').symlink_to('../core', target_is_directory=True)
+    assert wiki.map(name='bare') == 'bare/ (unindexed)'
     # a linked child whose index is deleted is marked in-tree; the rest still renders
     (tmp_path / 'core' / '_index.md').unlink()
     output = wiki.map()
@@ -554,6 +558,28 @@ def test_map_refuses_a_linked_index(tmp_path: pathlib.Path) -> None:
             ValueError, match=r'Cannot read core/_index\.md \(a symlink\)'
         ):
             wiki.map(name, words=words, category=category)
+
+
+@pytest.mark.parametrize('cached', [True, False], ids=['warm', 'cold'])
+def test_map_refuses_a_linked_index_outside_the_render(
+    tmp_path: pathlib.Path,
+    cached: bool,
+) -> None:
+    """The counts walk refuses a linked index even when its count is fresh."""
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={'core': ['design'], 'notes': ['draft']})
+    index = root / 'core' / '_index.md'
+    # keep the exact file whose size and mtime the cache holds
+    index.rename(tmp_path / 'outside.md')
+    index.symlink_to('../../outside.md')
+
+    if not cached:
+        (root / '.wiki/cache/word_counts.json').unlink()
+    for name, depth in ((None, 0), ('notes', None)):
+        with pytest.raises(
+            ValueError, match=r'Cannot read core/_index\.md \(a symlink\)'
+        ):
+            wiki.map(name, depth=depth)
 
 
 def test_map_descs_unbounded_by_default(tmp_path: pathlib.Path) -> None:

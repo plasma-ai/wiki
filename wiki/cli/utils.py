@@ -523,7 +523,10 @@ def resolve_wiki(
     (see :func:`resolve_wiki_root`); ``default`` is the ``Wiki`` class
     when no ``.wiki/wiki.py`` hook names one.
     """
-    wiki_root = resolve_wiki_root(path, fallbacks=fallbacks)
+    # a fallback can be a link into a wiki: climb from its target, but
+    # keep the path through the link for the check before a write
+    named_root = resolve_wiki_root(path, fallbacks=fallbacks).absolute()
+    wiki_root = named_root.resolve()
     # diagnostics stream to stderr as they fire AND ride the instance as
     # typed notes (resolver_notices), so a machine consumer reads them
     # from lint --json instead of scraping the prose
@@ -627,6 +630,7 @@ def resolve_wiki(
         )
     cls = load_wiki_class(wiki_root, default=default)
     result = cls(wiki_root)
+    result._named_root = named_root
     result.resolver_notices = [ResolverNoticeEvent(text=text) for text in diagnostics]
     return result
 
@@ -772,8 +776,8 @@ def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
     A writing command checks each symlink on these paths before its first
     write (:meth:`Wiki._check_links`). An explicit ``path`` names the
     wiki, read from the working folder where it is relative; with none,
-    the working folder names it, and so does its ``wiki`` folder where
-    that leads to ``root`` (:func:`resolve_wiki_root`). Wherever the
+    ``root`` is the path discovery selected before resolving symlinks,
+    so a ``wiki`` folder counts only when discovery used it. Wherever the
     working folder is read, the path the shell reached it by counts too
     (:func:`_logical_cwd`), since the process sees only the folder a link
     on that path leads to.
@@ -785,9 +789,7 @@ def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
             return [given]
         named.append(pathlib.Path.cwd() / given)
     else:
-        fallback = pathlib.Path.cwd() / DEFAULT_WIKI_NAME
-        if pathlib.Path(os.path.realpath(fallback)) == root:
-            named.append(fallback)
+        named.append(root)
     logical = _logical_cwd()
     if logical is not None:
         named.insert(0, logical)
@@ -804,7 +806,8 @@ def skill_targets(
 
     Resolve both paths before the first write. Replacing a skill removes
     its entire tree, so neither the source nor another destination may
-    lie there. A package in an archive has no source directory on disk.
+    depend on a path there. A package in an archive has no source
+    directory on disk.
 
     Raises:
         ValueError: If a project link is unsafe or an install would
@@ -813,6 +816,7 @@ def skill_targets(
         OSError: If a path cannot be resolved or a folder cannot be made.
 
     """
+    agent_paths: list[pathlib.Path] = []
     listed: Optional[wiki.core.wiki._IndexLinks] = None
     if project:
         root = pathlib.Path.cwd()
@@ -820,20 +824,24 @@ def skill_targets(
         # the shell may have entered the project through a committed link
         logical = _logical_cwd()
         if logical is not None:
-            _skill_folder(logical, listed, None, [])
+            _skill_folder(logical, listed, None, agent_paths)
     else:
         # an empty HOME expands to the filesystem root
         if os.environ.get('HOME') == '':
             raise RuntimeError('Could not determine home directory.')
         root = pathlib.Path.home().absolute()
     targets: list[pathlib.Path] = []
-    links: list[pathlib.Path] = []
     for agent in ('.claude', '.agents'):
-        target = _skill_folder(root / agent / 'skills', listed, root, links)
+        target = _skill_folder(root / agent / 'skills', listed, root, agent_paths)
         if target not in targets:
             targets.append(target)
+    # Both copying and linking use the package's own path to the source.
+    source_paths: list[pathlib.Path] = []
     if source is not None:
-        source = source.resolve(strict=True)
+        source = source.absolute()
+        source_paths.append(source)
+        source = _skill_folder(source, None, None, source_paths)
+        source.stat()
 
     def check() -> None:
         """Refuse an overlap before replacing any skill."""
@@ -841,13 +849,14 @@ def skill_targets(
             for name in names:
                 dest = target / name
                 if (source is not None) and (
-                    _contains_folder(source, target) or _contains_folder(dest, source)
+                    _contains_folder(source, target)
+                    or any(_contains_folder(dest, path) for path in source_paths)
                 ):
                     raise ValueError(
                         f'Cannot install the skill: installing at {str(dest)!r} would'
                         ' overwrite the source skills.'
                     )
-                if any(_contains_folder(dest, other) for other in (*targets, *links)):
+                if any(_contains_folder(dest, path) for path in agent_paths):
                     raise ValueError(
                         f'Cannot install the skill: installing at {str(dest)!r} would'
                         " overwrite an agent's skills directory."
@@ -1176,7 +1185,7 @@ def _append_attributes(
     # git reads the file as bytes, in any encoding: a byte that is not UTF-8
     # rides through the append as it is, escaped here and restored at the write
     data = _read_attributes(path, shown=shown)
-    current = data.decode('utf-8', errors='surrogateescape')
+    current = (data or b'').decode('utf-8', errors='surrogateescape')
     lines = current.splitlines()
     missing = [block for block in blocks if block[1] not in lines]
     if not missing:
@@ -1194,10 +1203,19 @@ def _append_attributes(
         f'./{path.name}',
     ]
     status = wiki.util.git._git(cmd, cwd=path.parent, check=False)
-    if status != '':
+    # Status can miss a case alias or a path excluded from the checkout.
+    # Require an empty index entry list for a new file, H for one git checks.
+    confirmed = True
+    if status == '':
+        cmd = ['--no-optional-locks', 'ls-files', '-v', '--', f'./{path.name}']
+        tracked = wiki.util.git._git(cmd, cwd=path.parent, check=False)
+        confirmed = tracked == ('' if data is None else f'H {path.name}')
+    if status != '' or not confirmed:
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
         if status is None:
             reason, advice = 'git status failed', '.'
+        elif not confirmed:
+            reason, advice = 'git cannot confirm the file matches the index', '.'
         elif status.startswith('!! '):
             reason, advice = 'git ignores it', '.'
         else:
@@ -1216,12 +1234,21 @@ def _append_attributes(
         text += prefix + eol.join(block) + eol
     # write into the working tree only; the user stages and commits the file
     # (this command never touches the index)
-    wiki.util.fs.write_atomic(path, text.encode('utf-8', errors='surrogateescape'))
+    encoded = text.encode('utf-8', errors='surrogateescape')
+    if data is None:
+        try:
+            wiki.util.fs.write_new(path, encoded)
+        except FileExistsError:
+            return f'Skipping {diagnostic(path)}: the file changed during setup.'
+    elif _read_attributes(path, shown=shown) == data:
+        wiki.util.fs.write_atomic(path, encoded)
+    else:
+        return f'Skipping {diagnostic(path)}: the file changed during setup.'
     return None
 
 
-def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
-    """Return the bytes of the ``.gitattributes`` ``path``, empty for a missing file.
+def _read_attributes(path: pathlib.Path, *, shown: str) -> Optional[bytes]:
+    """Return the bytes of the ``.gitattributes`` ``path``, or None for a missing file.
 
     git reads the file as bytes, in any encoding. A file that is not
     regular, such as a FIFO, is refused before the read, named ``shown``,
@@ -1232,7 +1259,7 @@ def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
     try:
         return wiki.util.fs.read_regular(path, follow=False)
     except FileNotFoundError:
-        return b''
+        return None
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(shown) from None
     except _SymlinkError:
@@ -1529,9 +1556,9 @@ def _skill_folder(
     path: pathlib.Path,
     listed: Optional[wiki.core.wiki._IndexLinks],
     root: Optional[pathlib.Path],
-    links: list[pathlib.Path],
+    required: list[pathlib.Path],
 ) -> pathlib.Path:
-    """Resolve an agent directory or the shell's path to the current project.
+    """Resolve a folder and record the paths needed to reach it.
 
     In a project, check every link on the route, including those in the
     target of an untracked link. A home install follows the user's links
@@ -1545,9 +1572,10 @@ def _skill_folder(
     while pending:
         part = pending.pop()
         if part == '..':
-            # collapsing a missing folder followed by .. would direct the
-            # install to a path the link does not reach
+            # A folder before .. must exist and survive the install, even
+            # though the resolved path does not name it.
             (folder / '..').stat()
+            required.append(folder)
             folder = folder.parent
             continue
         path = folder / part
@@ -1565,10 +1593,11 @@ def _skill_folder(
             continue
         if listed is not None:
             _check_skill_link(path, found, listed, root)
-        # replacing an installed skill must not remove a link that the
-        # other agent needs to reach its directory
-        links.append(path)
+        # replacing an installed skill must not remove a link on the
+        # way to the source or either agent's directory
+        required.append(path)
         pending.extend(reversed(path.readlink().parts))
+    required.append(folder)
     return folder
 
 

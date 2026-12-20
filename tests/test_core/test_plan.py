@@ -33,6 +33,10 @@ __all__ = [
     'test_init_keeps_a_root_file_made_mid_run',
     'test_init_preserves_a_root_index_made_after_preflight',
     'test_init_seeds_over_a_settings_link_that_stood_before_it',
+    'test_init_preserves_a_changed_settings_link',
+    'test_a_settings_link_that_loses_its_target_is_preserved',
+    'test_settings_saved_during_restore_govern_page_writes',
+    'test_settings_saved_after_planning_stop_page_writes',
     'test_update_writes_are_atomic_for_concurrent_readers',
     'test_update_preserves_file_mode',
     'test_update_survives_page_deleted_mid_plan',
@@ -282,6 +286,172 @@ def test_init_seeds_over_a_settings_link_that_stood_before_it(
     assert not settings.is_symlink()
     assert 'naming' in json.loads(settings.read_text(encoding='utf-8'))
     assert (root / '_index.md').is_file()
+
+
+@pytest.mark.parametrize('change', ['file', 'link', 'target'])
+def test_init_preserves_a_changed_settings_link(
+    tmp_path: pathlib.Path,
+    change: str,
+) -> None:
+    """Only the same link, still dangling, can give way to the seed."""
+    root = tmp_path / 'wiki'
+    settings = root / '.wiki' / 'settings.json'
+    settings.parent.mkdir(parents=True)
+    target = tmp_path / 'settings.json'
+    settings.symlink_to(target)
+    saved = '{"exclude": {"patterns": ["secret"]}}\n'
+
+    class _RacingWiki(Wiki):
+        """Wiki whose settings link changes while init plans."""
+
+        def _plan(self: _RacingWiki, folder: pathlib.Path, **kwargs: Any) -> tuple:
+            """Replace the link or supply its target after planning."""
+            result = super()._plan(folder, **kwargs)
+            if change == 'target':
+                target.write_text(saved, encoding='utf-8')
+            else:
+                settings.unlink()
+                if change == 'link':
+                    settings.symlink_to('other.json')
+                else:
+                    settings.write_text(saved, encoding='utf-8')
+            return result
+
+    with pytest.raises(ValueError, match=r'settings[.]json was made during init'):
+        _RacingWiki(root).init()
+    assert not (root / '_index.md').exists()
+    assert not (root / '.wiki/obsidian').exists()
+    if change == 'link':
+        assert settings.readlink() == pathlib.Path('other.json')
+    else:
+        assert settings.is_symlink() == (change == 'target')
+        assert settings.read_text(encoding='utf-8') == saved
+
+
+@pytest.mark.parametrize(
+    argnames=('operation', 'sweep'),
+    argvalues=[('update', False), ('new', False), ('new', True)],
+    ids=['update', 'new', 'sweep-inside-new'],
+)
+def test_a_settings_link_that_loses_its_target_is_preserved(
+    tmp_path: pathlib.Path,
+    operation: str,
+    sweep: bool,
+) -> None:
+    """A live link stays in place if its target disappears before restoration."""
+    root = tmp_path / 'wiki'
+    _make_wiki(root)
+    settings = root / '.wiki/settings.json'
+    target = tmp_path / 'settings.json'
+    settings.unlink()
+    target.write_text('{"titles": {"required": true}}\n', encoding='utf-8')
+    settings.symlink_to(target)
+    page = root / 'bare.md'
+    page.write_text('My notes.\n', encoding='utf-8')
+    index = root / '_index.md'
+    new_index = root / 'secret/_index.md'
+    before = index.read_bytes()
+
+    class _RacingWiki(Wiki):
+        """Wiki whose settings target disappears after the first read."""
+
+        def _warn_settings(self: _RacingWiki) -> None:
+            """Delete the target before the walk."""
+            super()._warn_settings()
+            if new_index.exists() == sweep:
+                target.unlink()
+
+    wiki = _RacingWiki(root)
+    with pytest.raises(ValueError, match=r'settings[.]json changed'):
+        _write_wiki(wiki, operation)
+    assert settings.readlink() == target
+    assert not target.exists()
+    assert new_index.exists() == sweep
+    assert new_index.parent.exists() == sweep
+    assert page.read_text(encoding='utf-8') == 'My notes.\n'
+    assert index.read_bytes() == before
+
+
+@pytest.mark.parametrize('operation', ['update', 'new'])
+@pytest.mark.parametrize('policy', ['exclude', 'defaults', 'seed'])
+def test_settings_saved_during_restore_govern_page_writes(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    policy: str,
+) -> None:
+    """A concurrent restore permits the default plan only for the same settings."""
+    _make_wiki(tmp_path)
+    settings = tmp_path / '.wiki/settings.json'
+    seed = settings.read_text(encoding='utf-8')
+    settings.unlink()
+    page = tmp_path / 'secret/page.md'
+    page.parent.mkdir()
+    page.write_text('My notes.\n', encoding='utf-8')
+    index = tmp_path / '_index.md'
+    before = index.read_bytes()
+    saved = {
+        'exclude': '{"exclude": {"patterns": ["secret"]}}\n',
+        'defaults': '{ }\n',
+        'seed': seed,
+    }[policy]
+    link = os.link
+
+    def save(src: pathlib.Path, dst: pathlib.Path) -> None:
+        """Supply the settings just as the restore claims the name."""
+        if dst == settings:
+            settings.write_text(saved, encoding='utf-8')
+        link(src, dst)
+
+    monkeypatch.setattr(os, 'link', save)
+    wiki = Wiki(tmp_path)
+    notices = _capture_notices(wiki)
+
+    if policy != 'exclude':
+        _write_wiki(wiki, operation)
+        assert 'name: secret/page' in page.read_text(encoding='utf-8')
+        assert 'secret/_index' in index.read_text(encoding='utf-8')
+    else:
+        with pytest.raises(ValueError, match=r'settings[.]json changed'):
+            _write_wiki(wiki, operation)
+        assert not (page.parent / '_index.md').exists()
+        assert index.read_bytes() == before
+        assert page.read_text(encoding='utf-8') == 'My notes.\n'
+    assert settings.read_text(encoding='utf-8') == saved
+    assert not any('Restored missing' in event.description for event in notices)
+
+
+@pytest.mark.parametrize('operation', ['init', 'update', 'new'])
+def test_settings_saved_after_planning_stop_page_writes(
+    tmp_path: pathlib.Path,
+    operation: str,
+) -> None:
+    """A save during the walk invalidates even a plan with an existing marker."""
+    _make_wiki(tmp_path)
+    settings = tmp_path / '.wiki/settings.json'
+    saved = '{"exclude": {"patterns": ["secret"]}}\n'
+    page = tmp_path / 'secret/page.md'
+    page.parent.mkdir()
+    page.write_text('My notes.\n', encoding='utf-8')
+    index = tmp_path / '_index.md'
+    before = index.read_bytes()
+
+    class _RacingWiki(Wiki):
+        """Wiki whose plan is followed by a settings edit."""
+
+        def _plan(self: _RacingWiki, folder: pathlib.Path, **kwargs: Any) -> tuple:
+            """Exclude the folder after the plan has seen it."""
+            result = super()._plan(folder, **kwargs)
+            settings.write_text(saved, encoding='utf-8')
+            return result
+
+    wiki = _RacingWiki(tmp_path)
+    with pytest.raises(ValueError, match=r'settings[.]json changed'):
+        _write_wiki(wiki, operation)
+    assert settings.read_text(encoding='utf-8') == saved
+    assert page.read_text(encoding='utf-8') == 'My notes.\n'
+    assert index.read_bytes() == before
+    assert not (page.parent / '_index.md').exists()
 
 
 def test_update_writes_are_atomic_for_concurrent_readers(
@@ -985,3 +1155,14 @@ def test_update_normalizes_crlf_file(
     notices.clear()
     wiki.lint()
     assert 'CRLF' not in '\n'.join(event.description for event in notices)
+
+
+# ------ helper functions
+
+
+def _write_wiki(wiki: Wiki, operation: str) -> None:
+    """Write the new index or let the sweep adopt the folder."""
+    if operation == 'new':
+        wiki.new('secret', desc='Notes.', content='My notes.')
+    else:
+        getattr(wiki, operation)()

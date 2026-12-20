@@ -59,6 +59,7 @@ __all__ = [
     'test_init_guards_existing_wiki',
     'test_init_seeds_settings',
     'test_init_says_when_settings_are_not_applied',
+    'test_init_checks_where_the_default_link_leads',
     'test_init_refuses_nested_wiki',
     'test_init_refuses_before_its_first_write',
     'test_init_follows_an_obsidian_folder_git_does_not_track',
@@ -95,6 +96,8 @@ __all__ = [
     'test_install_project_resolves_both_skills_folders_before_the_first_write',
     'test_install_refuses_overlapping_skills',
     'test_install_refuses_a_symlink_in_the_source_skills',
+    'test_install_preserves_the_path_to_the_source_skills',
+    'test_install_leaves_unrelated_skills_untouched_on_retry',
     'test_install_checks_missing_skill_directories_for_aliases',
     'test_install_project_refuses_a_tracked_link_on_a_shared_path',
     'test_install_project_follows_a_shared_folder_the_user_linked',
@@ -117,6 +120,7 @@ __all__ = [
     'test_new_refuses_interior_path',
     'test_read_only_commands_are_deterministic',
     'test_path_inside_wiki_resolves_upward',
+    'test_linked_fallback_inside_wiki_resolves_upward',
     'test_path_inside_undeclared_wiki_resolves_upward',
     'test_raw_subfolder_of_undeclared_wiki_resolves_upward',
     'test_bare_invocation_agrees_with_path_dot',
@@ -183,6 +187,9 @@ __all__ = [
     'test_config_applies_obsidian',
     'test_config_downloads_plugin',
     'test_config_refuses_before_its_first_write',
+    'test_config_refuses_a_tracked_link_before_its_target_exists',
+    'test_config_refuses_a_dangling_staged_plugin_link',
+    'test_config_refuses_a_plugin_source_that_the_install_populates',
     'test_config_follows_a_symlink_git_does_not_track',
     'test_config_installs_where_a_tracked_symlink_no_longer_stands',
     'test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks',
@@ -196,6 +203,10 @@ __all__ = [
     'test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone',
     'test_config_refuses_a_symlink_where_git_cannot_answer',
     'test_writing_commands_refuse_a_symlink_git_tracks_where_they_write',
+    'test_writing_commands_refuse_a_tracked_link_in_a_link_target',
+    'test_update_refuses_a_missing_folder_before_dot_dot',
+    'test_update_refuses_a_path_through_a_file',
+    'test_map_checks_only_the_wiki_folder_it_uses',
     'test_writing_commands_follow_a_symlink_git_does_not_track',
     'test_writing_commands_refuse_a_symlink_where_git_cannot_answer',
     'test_writing_commands_read_the_working_folder_as_the_shell_reached_it',
@@ -237,9 +248,14 @@ __all__ = [
     'test_merge_leaves_a_conflicted_index_as_merged',
     'test_merge_reads_an_escaped_sides_rows',
     'test_merge_keeps_frontmatter_when_side_is_mangled',
+    'test_merge_keeps_an_edit_after_repeated_byte_order_marks',
     'test_merge_dispatches_on_pathname',
     'test_merge_driver_takes_no_help_option',
     'test_merge_settles_the_stamps_of_a_managed_page',
+    'test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict',
+    'test_merge_driver_fails_on_a_missing_input',
+    'test_merge_driver_fails_on_a_read_only_destination',
+    'test_merge_driver_fails_when_git_produces_no_merge',
     'test_merge_of_a_restamped_page_is_clean',
     'test_markdown_outside_the_wiki_keeps_its_own_merge',
     'test_merge_without_the_wiki_cli_falls_back_to_a_text_merge',
@@ -1056,6 +1072,38 @@ def test_init_says_when_settings_are_not_applied(tmp_path: pathlib.Path) -> None
     assert not settings.exists()
 
 
+@_needs_git
+@pytest.mark.parametrize('nested', [True, False], ids=['nested', 'new'])
+def test_init_checks_where_the_default_link_leads(
+    tmp_path: pathlib.Path,
+    nested: bool,
+) -> None:
+    """The real parents of a linked wiki determine nesting and the repository to wire."""
+    project = tmp_path / 'project'
+    repo = tmp_path / 'notes'
+    for folder in (project, repo):
+        folder.mkdir()
+        _git_repo(folder)
+    (project / 'wiki').symlink_to('../notes/chapter')
+    if nested:
+        _write(repo / '.wiki' / 'settings.json', '{}\n')
+        (repo / 'chapter').mkdir()
+    before = _kinds(tmp_path)
+
+    result = _wiki(project, 'init')
+    if nested:
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert f'Cannot initialize inside the wiki at: {repo}' in result.stderr
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not (project / '.gitattributes').exists()
+        assert _git(project, 'config', 'merge.wiki.driver').returncode == 1
+        assert _git(repo, 'config', 'merge.wiki.driver').returncode == 0
+        assert '**/_index.md merge=wiki' in (repo / '.gitattributes').read_text()
+        assert '*.md merge=wiki' in (repo / 'chapter' / '.gitattributes').read_text()
+
+
 def test_init_refuses_nested_wiki(tmp_path: pathlib.Path) -> None:
     """Init inside an existing wiki is refused, naming the enclosing root.
 
@@ -1420,6 +1468,14 @@ _TRACKED_PATH_LINK = (
             'Cannot install the Obsidian config: .obsidian/plugins/'
             'obsidian-front-matter-title-plugin/main.js is a folder.',
             id='downloaded-asset-folder',
+        ),
+        pytest.param(
+            'wiki/.wiki/obsidian/plugins/wiki-root-links/main.js',
+            'folder',
+            None,
+            'Cannot install the Obsidian config: .wiki/obsidian/plugins/'
+            'wiki-root-links/main.js is a folder.',
+            id='staged-bundled-asset-folder',
         ),
         pytest.param(
             'wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js',
@@ -3003,10 +3059,9 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
     """``install --project`` resolves each agent's skills folder before it writes anything.
 
     A committed ``.agents/skills -> ../.claude/skills/wiki/..`` leads
-    to ``.claude/skills`` only if ``wiki`` exists and is a directory.
-    Where it does, install once. The link ``--link`` places there must
-    never turn the other agent's target into the package's own skills
-    folder. The run uses a copy of the package to protect the checkout.
+    to ``.claude/skills`` only while ``wiki`` stands there as a directory.
+    Replacing it can redirect the other agent to the package itself.
+    The run uses a copy of the package to protect the checkout.
     """
     home = tmp_path / 'home'
     home.mkdir()
@@ -3025,25 +3080,20 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
         _write(project / '.claude' / 'skills' / 'wiki' / 'SKILL.md', 'committed\n')
     assert _git(project, 'add', '-A').returncode == 0
 
-    before = _kinds(project)
+    before = _kinds(tmp_path)
     args = ('install', '--project', *(('--link',) if link else ()))
     # the copy runs unmeasured: coverage would record its files as the package's
-    env = {'PYTHONPATH': str(package), 'COVERAGE_PROCESS_START': None}
+    env = {
+        'PYTHONPATH': str(package),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'COVERAGE_PROCESS_START': None,
+    }
     result = _wiki(project, *args, home=home, env=env)
-    if not standing:
-        assert result.returncode == 2, result.stdout + result.stderr
-        assert not result.stdout
-        assert _kinds(project) == before
-        return
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert len(result.stdout.splitlines()) == 1
-    skill = project / '.claude' / 'skills' / 'wiki'
-    source = package / 'wiki' / 'skills' / 'wiki'
-    assert skill.is_symlink() == link
-    if link:
-        assert pathlib.Path(os.readlink(skill)).resolve() == source.resolve()
-    assert not source.is_symlink()
-    assert (source / 'SKILL.md').is_file()
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not result.stdout
+    if standing:
+        assert "overwrite an agent's skills directory" in result.stderr
+    assert _kinds(tmp_path) == before
 
 
 @pytest.mark.parametrize(
@@ -3055,6 +3105,15 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
         pytest.param('root/.claude/skills/wiki', True, True, id='other-skill'),
         pytest.param('root/.claude/skills/wiki', True, False, id='other-skill-link'),
         pytest.param('root/.claude/skills/wiki/inner', False, False, id='inside-skill'),
+        pytest.param(
+            'root/.claude/skills/wiki/stale/../../../shared', True, False, id='detour'
+        ),
+        pytest.param(
+            'root/.claude/skills/wiki/stale/../../../shared',
+            True,
+            True,
+            id='detour-link',
+        ),
         pytest.param('file/..', True, False, id='file-then-parent'),
     ],
 )
@@ -3078,6 +3137,7 @@ def test_install_refuses_overlapping_skills(
         (tmp_path / 'shared').mkdir()
         first.symlink_to(tmp_path / 'shared')
     _write(first / 'SKILL.md', 'keep me\n')
+    (first / 'stale').mkdir()
     _write(tmp_path / 'file', 'a file\n')
     (root / '.agents').mkdir()
     (root / '.agents' / 'skills').symlink_to(tmp_path / target)
@@ -3100,7 +3160,17 @@ def test_install_refuses_overlapping_skills(
 
 
 @pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
-@pytest.mark.parametrize('name', ['wiki', 'z-last'], ids=['same-skill', 'later-skill'])
+@pytest.mark.parametrize(
+    argnames='name',
+    argvalues=[
+        'wiki',
+        'z-last',
+        'wiki/SKILL.md',
+        'z-last/docs/examples',
+        pytest.param('wiki/private/draft', marks=_needs_unprivileged),
+    ],
+    ids=['same-skill', 'later-skill', 'nested-file', 'nested-folder', 'unsearchable'],
+)
 def test_install_refuses_a_symlink_in_the_source_skills(
     tmp_path: pathlib.Path,
     link: bool,
@@ -3119,9 +3189,69 @@ def test_install_refuses_a_symlink_in_the_source_skills(
         installed.parent.mkdir(parents=True)
         bundled.rename(installed)
         bundled.symlink_to(installed)
+    elif name == 'wiki/SKILL.md':
+        _write(installed / 'SKILL.md', 'only copy\n')
+        bundled.unlink()
+        bundled.symlink_to(installed / 'SKILL.md')
     else:
         _write(installed / 'draft' / 'SKILL.md', 'only copy\n')
+        bundled.parent.mkdir(parents=True, exist_ok=True)
         bundled.symlink_to(installed / 'draft')
+    before = _kinds(tmp_path)
+
+    args = ('install', *(('--link',) if link else ()))
+    env = {
+        'PYTHONPATH': str(package),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'COVERAGE_PROCESS_START': None,
+    }
+    if name == 'wiki/private/draft':
+        # The directory lists its entries but does not allow checking them.
+        mode = bundled.parent.stat().st_mode
+        bundled.parent.chmod(0o400)
+        try:
+            result = _wiki(tmp_path, *args, home=home, env=env)
+        finally:
+            bundled.parent.chmod(mode)
+        assert _DENIED in result.stderr
+    else:
+        result = _wiki(tmp_path, *args, home=home, env=env)
+        assert f'source {str(bundled)!r} is a symlink' in result.stderr
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not result.stdout
+    assert _kinds(tmp_path) == before
+
+
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+@pytest.mark.parametrize('route', ['package', 'link', 'parent'])
+def test_install_preserves_the_path_to_the_source_skills(
+    tmp_path: pathlib.Path,
+    link: bool,
+    route: str,
+) -> None:
+    """The bundled skills can depend on a path inside an installed skill."""
+    package = tmp_path / 'package'
+    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    home = tmp_path / 'home'
+    installed = home / '.agents' / 'skills' / 'wiki'
+    _write(installed / 'SKILL.md', 'only copy\n')
+    bundled = package / 'wiki' / 'skills'
+    shared = tmp_path / 'shared'
+    bundled.rename(shared)
+    step = installed / 'checkout'
+    if route == 'package':
+        step.symlink_to(package)
+        package = step
+        bundled.symlink_to(shared)
+    elif route == 'link':
+        step.symlink_to(shared)
+        bundled.symlink_to(step)
+    else:
+        step.mkdir()
+        bundled.symlink_to(step / os.path.relpath(shared, step))
     before = _kinds(tmp_path)
 
     args = ('install', *(('--link',) if link else ()))
@@ -3133,8 +3263,49 @@ def test_install_refuses_a_symlink_in_the_source_skills(
     result = _wiki(tmp_path, *args, home=home, env=env)
     assert result.returncode == 2, result.stdout + result.stderr
     assert not result.stdout
-    assert f'source {str(bundled)!r} is a symlink' in result.stderr
+    assert 'overwrite the source skills' in result.stderr
     assert _kinds(tmp_path) == before
+
+
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+def test_install_leaves_unrelated_skills_untouched_on_retry(
+    tmp_path: pathlib.Path,
+    link: bool,
+) -> None:
+    """An empty folder under the bundled skills cannot replace a user's draft."""
+    package = tmp_path / 'package'
+    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    bundled = package / 'wiki' / 'skills'
+    _write(bundled / 'extra' / 'docs' / 'guide.md', 'guide\n')
+    home = tmp_path / 'home'
+    first = home / '.claude' / 'skills'
+    first.parent.mkdir(parents=True)
+    first.symlink_to(bundled / 'personal')
+    draft = home / '.agents' / 'skills' / 'personal' / 'SKILL.md'
+    _write(draft, 'only copy\n')
+    before = _kinds(tmp_path)
+    args = ('install', *(('--link',) if link else ()))
+    env = {
+        'PYTHONPATH': str(package),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'COVERAGE_PROCESS_START': None,
+    }
+    result = _wiki(tmp_path, *args, home=home, env=env)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not result.stdout
+    assert _kinds(tmp_path) == before
+
+    # retry with a valid destination and an empty tree in the source
+    first.unlink()
+    (bundled / 'personal' / 'empty').mkdir(parents=True)
+    result = _wiki(tmp_path, *args, home=home, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert draft.read_bytes() == b'only copy\n'
+    assert not (first / 'personal').exists()
+    assert (first / 'extra' / 'docs' / 'guide.md').read_bytes() == b'guide\n'
 
 
 @pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
@@ -3971,6 +4142,39 @@ def test_path_inside_wiki_resolves_upward(
     # the subfolder was not mangled into a second wiki root
     assert not (root / 'core' / '.wiki').exists()
     assert (root / 'core' / '_index.md').read_text(encoding='utf-8') == before
+
+
+@_needs_git
+@pytest.mark.parametrize('tracked', [False, True], ids=['local', 'tracked'])
+def test_linked_fallback_inside_wiki_resolves_upward(
+    tmp_path: pathlib.Path,
+    tracked: bool,
+) -> None:
+    """A linked wiki/ names the enclosing root but still counts as a link on the way."""
+    project = tmp_path / 'project'
+    project.mkdir()
+    _git_repo(project)
+    root = tmp_path / 'notes'
+    chapter = root / 'chapter'
+    _write(root / '.wiki' / 'settings.json', '{}\n')
+    _write(root / '_index.md', _index('Notes', 'Notes.', ''))
+    _write(chapter / '_index.md', _index('Chapter', 'Chapter.', ''))
+    _write(chapter / 'draft.md', _page('Draft', 'A draft.', 'Text.'))
+    (project / 'wiki').symlink_to('../notes/chapter')
+    if tracked:
+        assert _git(project, 'add', '--', 'wiki').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(project, 'update')
+    assert f'inside the wiki at {root}' in result.stderr
+    if tracked:
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert 'is a symlink git tracks' in result.stderr
+        assert _kinds(tmp_path) == before
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert not (chapter / '.wiki').exists()
+        assert 'name: chapter/draft\n' in (chapter / 'draft.md').read_text()
 
 
 def test_path_inside_undeclared_wiki_resolves_upward(
@@ -5222,8 +5426,14 @@ def test_match_line_flags_are_mutually_exclusive(wiki: pathlib.Path) -> None:
 
 @pytest.mark.parametrize(
     argnames='pattern',
-    argvalues=['[', 'a{4294967296}', '(' * 3000 + 'a' + ')' * 3000],
-    ids=['syntax', 'repeat-count', 'nesting'],
+    argvalues=[
+        '[',
+        'a{4294967296}',
+        '(' * 3000 + 'a' + ')' * 3000,
+        '[z-\n]',
+        '[z-\x1b]',
+    ],
+    ids=['syntax', 'repeat-count', 'nesting', 'line-break', 'escape'],
 )
 def test_match_invalid_regex_reports_error(wiki: pathlib.Path, pattern: str) -> None:
     """A malformed regex is an error (exit 2), distinct from a clean no-match.
@@ -5239,6 +5449,7 @@ def test_match_invalid_regex_reports_error(wiki: pathlib.Path, pattern: str) -> 
     # one line names the pattern as a regex, ahead of the parser's reason
     assert result.stderr.startswith(f'Error: Invalid regex {pattern!r}: ')
     assert result.stderr.count('\n') == 1
+    assert '\x1b' not in result.stderr
     assert result.stdout == ''
 
 
@@ -6163,6 +6374,102 @@ def test_config_refuses_before_its_first_write(
 
 
 @_needs_git
+@pytest.mark.parametrize('name', ['app.json', 'community-plugins.json', 'other.json'])
+def test_config_refuses_a_tracked_link_before_its_target_exists(
+    tmp_path: pathlib.Path,
+    name: str,
+) -> None:
+    """A vault file can point at an asset that the install itself creates."""
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    _write(root / '_index.md', _index('Wiki', 'A wiki.', ''))
+    _write(root / '.wiki' / 'settings.json', '{}\n')
+    _write(root / '.wiki' / 'obsidian' / 'other.json', '{}\n')
+    link = root / '.obsidian' / name
+    link.parent.mkdir()
+    link.symlink_to('plugins/wiki-root-links/manifest.json')
+    assert _git(root, 'add', '--', f'.obsidian/{name}').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'config', '--path', 'wiki')
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'Cannot install the Obsidian config: .obsidian/{name} {_TRACKED_LINK}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('name', ['plugins', 'plugins/z'])
+@pytest.mark.parametrize('tracked', [False, True], ids=['local', 'tracked'])
+def test_config_refuses_a_dangling_staged_plugin_link(
+    tmp_path: pathlib.Path,
+    name: str,
+    tracked: bool,
+) -> None:
+    """A plugin link can become live when the install creates the vault or copies a plugin."""
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    _write(root / '_index.md', _index('Wiki', 'A wiki.', ''))
+    _write(root / '.wiki' / 'settings.json', '{}\n')
+    staged = root / '.wiki' / 'obsidian'
+    staged.mkdir()
+    link = staged / name
+    if name == 'plugins':
+        link.symlink_to('../../.obsidian')
+    else:
+        _write(staged / 'plugins' / 'a' / 'data.json', '{"theme": "light"}\n')
+        link.symlink_to('../../../.obsidian/plugins/a')
+        _write(tmp_path / 'victim' / 'data.json', '{"theme": "dark"}\n')
+        dest = root / '.obsidian' / 'plugins' / 'z'
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to('../../../victim')
+        assert _git(root, 'add', '--', '.obsidian/plugins/z').returncode == 0
+    if tracked:
+        assert _git(root, 'add', '--', f'.wiki/obsidian/{name}').returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'config', '--path', 'wiki')
+    assert result.returncode == 2, result.stdout + result.stderr
+    reason = _TRACKED_LINK if tracked else 'is a broken link.'
+    error = f'Cannot install the Obsidian config: .wiki/obsidian/{name} {reason}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize('folder', ['z', 'z/shared'])
+def test_config_refuses_a_plugin_source_that_the_install_populates(
+    tmp_path: pathlib.Path,
+    folder: str,
+) -> None:
+    """Copying one plugin must not add unchecked files to another plugin's source."""
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    _write(root / '_index.md', _index('Wiki', 'A wiki.', ''))
+    _write(root / '.wiki' / 'settings.json', '{}\n')
+    staged = root / '.wiki' / 'obsidian' / 'plugins'
+    installed = root / '.obsidian' / 'plugins'
+    _write(staged / 'a' / 'child' / 'data.json', '{"theme": "light"}\n')
+    (installed / 'a').mkdir(parents=True)
+    source = staged / folder
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.symlink_to(installed / 'a')
+    victim = tmp_path / 'victim'
+    _write(victim / 'data.json', '{"theme": "dark"}\n')
+    link = installed / folder / 'child'
+    link.parent.mkdir(parents=True)
+    link.symlink_to(victim)
+    assert _git(root, 'add', '--', str(link.relative_to(root))).returncode == 0
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'config', '--path', 'wiki')
+    assert result.returncode == 2, result.stdout + result.stderr
+    error = f'{source.relative_to(root)} is also a folder the install writes in'
+    assert error in result.stderr
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('planted', 'kind'),
     argvalues=[
@@ -6861,6 +7168,99 @@ def test_writing_commands_refuse_a_symlink_git_tracks_where_they_write(
         error = f'Cannot write to the wiki: {shown} {_TRACKED_WIKI_LINK}'
     assert result.stderr.splitlines() == [f'Error: {error}']
     assert _kinds(tmp_path) == before
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('planted', 'command'),
+    argvalues=[
+        ('wiki', 'update'),
+        ('wiki/.wiki/cache', 'map'),
+        ('wiki/.wiki/cache/search.db', 'search'),
+        ('wiki/.obsidian', 'config'),
+        ('wiki/.wiki/obsidian/community-plugins.json', 'config'),
+    ],
+)
+def test_writing_commands_refuse_a_tracked_link_in_a_link_target(
+    tmp_path: pathlib.Path,
+    planted: str,
+    command: str,
+) -> None:
+    """A local alias can reach a tracked link part way through another link's target."""
+    _git_repo(tmp_path)
+    victim = _linked_wiki(tmp_path, planted, made=True)
+    link = tmp_path / planted
+    link.unlink()
+    link.symlink_to(os.path.relpath(tmp_path / 'alias', link.parent))
+    (tmp_path / 'alias').symlink_to(tmp_path / 'redirect' / victim.name)
+    (tmp_path / 'redirect').symlink_to('victim')
+    assert _git(tmp_path, 'add', '--', 'redirect').returncode == 0
+    _write(tmp_path / 'wiki' / 'notes.md', _page('Notes', 'Notes.', 'A draft.'))
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, *_WRITING_COMMANDS[command])
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert 'redirect' in result.stderr
+    assert 'is a symlink git tracks' in result.stderr
+    assert _kinds(tmp_path) == before
+
+
+@pytest.mark.parametrize('path', ['missing/../wiki', 'alias'])
+def test_update_refuses_a_missing_folder_before_dot_dot(
+    tmp_path: pathlib.Path,
+    path: str,
+) -> None:
+    """A missing folder makes a path unreachable even when followed by ``..``."""
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}\n')
+    _write(tmp_path / 'wiki' / '_index.md', _index('Wiki', 'A wiki.', ''))
+    _write(tmp_path / 'wiki' / 'notes.md', _page('Notes', 'Notes.', 'A draft.'))
+    (tmp_path / 'alias').symlink_to('missing/../wiki')
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'update', '--path', path)
+    assert result.returncode == 2, result.stdout + result.stderr
+    missing = os.path.join(os.path.realpath(tmp_path), 'missing')
+    error = f'[Errno {errno.ENOENT}] {os.strerror(errno.ENOENT)}: {missing!r}'
+    assert result.stderr.splitlines() == [f'Error: {error}']
+    assert _kinds(tmp_path) == before
+
+
+def test_update_refuses_a_path_through_a_file(tmp_path: pathlib.Path) -> None:
+    """An unreachable path through a page must not trigger a sweep of its wiki."""
+    root = tmp_path / 'notes'
+    _write(root / '.wiki' / 'settings.json', '{}\n')
+    _write(root / '_index.md', _index('Notes', 'Notes.', ''))
+    _write(root / 'page.md', _page('Page', 'A page.', 'A draft.'))
+    before = _kinds(tmp_path)
+
+    result = _wiki(tmp_path, 'update', '--path', 'notes/page.md/child')
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert os.strerror(errno.ENOTDIR) in result.stderr
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_map_checks_only_the_wiki_folder_it_uses(tmp_path: pathlib.Path) -> None:
+    """A link back to the enclosing wiki is no part of the path to that wiki."""
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    _write(root / '_index.md', _index('Wiki', 'A wiki.', ''))
+    _write(root / '.wiki' / 'settings.json', '{}\n')
+    child = root / 'child'
+    child.mkdir()
+    (child / 'wiki').symlink_to('..')
+    project = tmp_path / 'project'
+    project.mkdir()
+    (project / 'wiki').symlink_to('../wiki')
+    assert (
+        _git(tmp_path, 'add', '--', 'wiki/child/wiki', 'project/wiki').returncode == 0
+    )
+
+    result = _wiki(child, 'map')
+    assert result.returncode == 0, result.stdout + result.stderr
+    fallback = _wiki(project, 'map')
+    assert fallback.returncode == 2, fallback.stdout + fallback.stderr
+    assert 'is a symlink git tracks' in fallback.stderr
 
 
 @_needs_git
@@ -9304,6 +9704,26 @@ def test_merge_keeps_frontmatter_when_side_is_mangled(tmp_path: pathlib.Path) ->
 
 
 @_needs_git
+def test_merge_keeps_an_edit_after_repeated_byte_order_marks(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The side with repeated marks before the opener keeps its authored edit."""
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    base = '---\nname: wiki\ndesc: Base.\n---\n\n# wiki\n\n***\n\nNotes.\n'
+    ours = base.replace('Notes.', 'Our notes.')
+    theirs = '\ufeff\ufeff' + base.replace('Base.', 'Their description.')
+    _write(tmp_path / 'base', base)
+    _write(tmp_path / 'ours', ours)
+    _write(tmp_path / 'theirs', theirs)
+
+    args = ['base', 'ours', 'theirs', '7', 'wiki/_index.md']
+    result = _wiki(tmp_path, '_merge', *args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = ours.replace('Base.', 'Their description.')
+    assert (tmp_path / 'ours').read_bytes() == expected.encode()
+
+
+@_needs_git
 def test_merge_dispatches_on_pathname(tmp_path: pathlib.Path) -> None:
     """The kindless ``_merge`` driver routes by the real pathname (%P).
 
@@ -9488,21 +9908,27 @@ def test_merge_settles_the_stamps_of_a_managed_page(
 
 @_needs_git
 @pytest.mark.parametrize(
-    argnames=('pathname', 'binary'),
+    argnames=('pathname', 'binary', 'stamp'),
     argvalues=[
-        ('wiki/notes.md', 'base'),
-        ('wiki/notes.md', 'ours'),
-        ('notes.md', 'theirs'),
-        ('wiki/_index.md', 'base'),
-        ('wiki/_index.md', 'ours'),
-        ('wiki/_index.md', 'theirs'),
+        ('wiki/notes.md', 'base', False),
+        ('wiki/notes.md', 'ours', False),
+        ('wiki/notes.md', 'ours', True),
+        ('wiki/notes.md', 'theirs', False),
+        ('notes.md', 'theirs', False),
+        ('wiki/_index.md', 'base', False),
+        ('wiki/_index.md', 'ours', False),
+        ('wiki/_index.md', 'ours', True),
+        ('wiki/_index.md', 'theirs', False),
     ],
     ids=[
         'page-base',
         'page-ours',
+        'page-ours-stamp',
+        'page-theirs',
         'outside-every-wiki-theirs',
         'index-base',
         'index-ours',
+        'index-ours-stamp',
         'index-theirs',
     ],
 )
@@ -9510,16 +9936,13 @@ def test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict(
     tmp_path: pathlib.Path,
     pathname: str,
     binary: str,
+    stamp: bool,
 ) -> None:
     """A side that holds a NUL byte is a conflict that keeps ours as it is.
 
-    git's own merge takes such a file as binary: it exits 1, keeps the
-    current branch's copy and names the file in its error line. The
-    driver does the same: git's text merge refuses a page or another
-    file with a code above 128, which git would read as a failed driver,
-    and the index merge's line tools cannot read such a side. The merge
-    runs the system's ``/bin/bash``, which on macOS is bash 3.2, where a
-    failed expansion exits 0.
+    Settling the stamps would erase a NUL on the earlier stamp's line.
+    A NUL in the body, even past git's binary probe, leaves both stamps
+    untouched too.
     """
     _git_repo(tmp_path)
     _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
@@ -9527,27 +9950,106 @@ def test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict(
         '---\nname: wiki\nupdated: 2026-01-01T00:00:00Z\n---\n'
         '\n# wiki\n\n***\n\nFirst line.\n\nMiddle line.\n\nLast line.\n'
     )
+    ours = base_text.replace('2026-01-01', '2026-01-02')
+    theirs = base_text.replace('2026-01-01', '2026-01-03')
+    if binary == 'base':
+        ours, theirs = theirs, ours
     texts = {
         'base': base_text,
-        'ours': base_text.replace('First line.', 'Our first line.'),
-        'theirs': base_text.replace('Last line.', 'Their last line.'),
+        'ours': ours.replace('First line.', 'Our first line.'),
+        'theirs': theirs.replace('Last line.', 'Their last line.'),
     }
-    texts[binary] += '\0\n'
+    if stamp:
+        texts[binary] = texts[binary].replace('Z\n', 'Z\0\n')
+    else:
+        if binary == 'base':
+            texts[binary] += 'x' * 8192
+        texts[binary] += '\0\n'
     sides = {name: tmp_path / name for name in texts}
     for name, text in texts.items():
         _write(sides[name], text)
+
+    args = [str(sides[name]) for name in ('base', 'ours', 'theirs')]
+    result = _wiki(tmp_path, '_merge', *args, '7', pathname)
+    assert result.returncode == 1, result.stdout + result.stderr
+    error = f'error: Cannot merge binary files: {sides[binary]}'
+    assert error in result.stderr.splitlines()
+    for name, text in texts.items():
+        assert sides[name].read_bytes() == text.encode()
+
+
+@_needs_git
+def test_merge_driver_fails_on_a_missing_input(tmp_path: pathlib.Path) -> None:
+    """An input the driver cannot read stops git's merge."""
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    _write(tmp_path / 'base', 'base\n')
+    _write(tmp_path / 'ours', 'ours\n')
+    result = _wiki(tmp_path, '_merge', 'base', 'ours', 'theirs', '7', 'wiki/notes.md')
+    assert result.returncode == 255, result.stdout + result.stderr
+    assert 'theirs' in result.stderr
+    assert (tmp_path / 'ours').read_bytes() == b'ours\n'
+
+
+@_needs_git
+@_needs_unprivileged
+@pytest.mark.parametrize(
+    argnames='pathname',
+    argvalues=['wiki/notes.md', 'wiki/_index.md'],
+)
+def test_merge_driver_fails_on_a_read_only_destination(
+    tmp_path: pathlib.Path,
+    pathname: str,
+) -> None:
+    """A write failure stops git's merge instead of reporting a conflict."""
+    _git_repo(tmp_path)
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    for side in ('base', 'ours', 'theirs'):
+        _write(tmp_path / side, f'# wiki\n\n***\n\n{side}\n')
+    (tmp_path / 'ours').chmod(0o444)
     # put the system's bash ahead of any other on the PATH
     shim = tmp_path.parent / f'{tmp_path.name}_bin'
     shim.mkdir()
     (shim / 'bash').symlink_to('/bin/bash')
     path = os.pathsep.join([str(shim), str(VENV_BIN), os.environ['PATH']])
 
-    args = [str(sides[name]) for name in ('base', 'ours', 'theirs')]
+    args = ['base', 'ours', 'theirs']
     result = _wiki(tmp_path, '_merge', *args, '7', pathname, env={'PATH': path})
-    assert result.returncode == 1, result.stdout + result.stderr
-    error = f'error: Cannot merge binary files: {sides[binary]}'
-    assert error in result.stderr.splitlines()
-    assert sides['ours'].read_text(encoding='utf-8') == texts['ours']
+    assert result.returncode == 255, result.stdout + result.stderr
+    assert 'ours' in result.stderr
+    assert (tmp_path / 'ours').read_bytes() == b'# wiki\n\n***\n\nours\n'
+
+
+@pytest.mark.parametrize(
+    argnames=('pathname', 'status'),
+    argvalues=[
+        ('wiki/_index.md', 126),
+        ('wiki/_index.md', 127),
+        ('wiki/_index.md', 128),
+        ('wiki/notes.md', 128),
+    ],
+)
+def test_merge_driver_fails_when_git_produces_no_merge(
+    tmp_path: pathlib.Path,
+    pathname: str,
+    status: int,
+) -> None:
+    """A failed git must not leave an empty region in place of authored text."""
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    base = '---\nname: wiki\ndesc: Base.\n---\n\n# wiki\n\n***\n\nNotes.\n'
+    ours = base.replace('Notes.', 'Our notes.')
+    _write(tmp_path / 'base', base)
+    _write(tmp_path / 'ours', ours)
+    _write(tmp_path / 'theirs', base.replace('Notes.', 'Their notes.'))
+    bin_dir = tmp_path / 'bin'
+    stand_in = bin_dir / 'git'
+    _write(stand_in, f'#!/bin/sh\nexit {status}\n')
+    stand_in.chmod(0o755)
+    path = os.pathsep.join([str(bin_dir), str(VENV_BIN), os.environ['PATH']])
+
+    args = ['base', 'ours', 'theirs', '7', pathname]
+    result = _wiki(tmp_path, '_merge', *args, env={'PATH': path})
+    assert result.returncode == 255, result.stdout + result.stderr
+    assert (tmp_path / 'ours').read_bytes() == ours.encode()
 
 
 @_needs_git

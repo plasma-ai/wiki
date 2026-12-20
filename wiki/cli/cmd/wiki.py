@@ -8,6 +8,7 @@ import importlib.resources
 import json
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import typing
@@ -267,14 +268,27 @@ def install(app: typer.Typer) -> typer.Typer:
         # collect skills
         skills_dir = importlib.resources.files('wiki').joinpath('skills')
         skills = []
-        for path in skills_dir.iterdir():
-            # a source link can point into a tree the install removes
-            if isinstance(path, pathlib.Path) and path.is_symlink():
-                raise ValueError(
-                    f'Cannot install the skill: source {str(path)!r} is a symlink.'
-                )
-            if path.is_dir():
-                skills.append(path)
+        for skill in skills_dir.iterdir():
+            # A link anywhere in the source can point into a tree the
+            # install removes. Check every entry, even after finding a file.
+            pending = [skill]
+            populated = False
+            while pending:
+                path = pending.pop()
+                # is_symlink() can hide a permission error.
+                if isinstance(path, pathlib.Path) and stat.S_ISLNK(
+                    path.lstat().st_mode
+                ):
+                    raise ValueError(
+                        f'Cannot install the skill: source {str(path)!r} is a symlink.'
+                    )
+                if path.is_dir():
+                    pending.extend(path.iterdir())
+                elif path != skill and path.is_file():
+                    populated = True
+            # an empty tree cannot replace a user's skill of the same name
+            if populated:
+                skills.append(skill)
         # a symlink needs a real directory to point at; only an on-disk
         # package (an editable install, not a zipped one) provides it
         if link and not isinstance(skills_dir, pathlib.Path):
@@ -283,6 +297,8 @@ def install(app: typer.Typer) -> typer.Typer:
                 ' (an editable install); a zipped install cannot install'
                 ' the skill from the CLI.'
             )
+        if not skills:
+            return
         # resolve both agents' directories before replacing any skill
         source = skills_dir if isinstance(skills_dir, pathlib.Path) else None
         targets = skill_targets(
@@ -361,7 +377,8 @@ def init(app: typer.Typer) -> typer.Typer:
             path = resolve_wiki_root(path)
             name = name or path.name
         else:
-            path = pathlib.Path.cwd() / DEFAULT_WIKI_NAME
+            given = DEFAULT_WIKI_NAME
+            path = resolve_wiki_root(given)
             name = name or pathlib.Path.cwd().name
         # a name byte no UTF-8 decodes is refused before any work starts
         require_utf8('NAME', name)
@@ -387,7 +404,9 @@ def init(app: typer.Typer) -> typer.Typer:
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
         listed: _IndexLinks = {}
-        wiki._check_links(named_paths(given, wiki._root), writes='cache', listed=listed)
+        wiki._check_links(
+            named_paths(given, wiki._named_root), writes='cache', listed=listed
+        )
         wiki._check_vault(listed)
         wiki.init(name, settings=settings)
         # materialize Obsidian config (plugins, new-link format seed)
@@ -465,7 +484,7 @@ def config(
         wiki.on_notice = _echo_notice
         listed: _IndexLinks = {}
         wiki._check_links(
-            named_paths(path, wiki._root), writes='settings', listed=listed
+            named_paths(path, wiki._named_root), writes='settings', listed=listed
         )
         wiki._check_vault(listed)
         warnings = wiki.update_config()
@@ -675,7 +694,9 @@ def search(
         # which the command wrapper renders and exits 2 on
         wiki = resolve(path)
         # the index refresh writes through no symlink git tracks
-        wiki._check_links(named_paths(path, wiki._root), writes='index', listed={})
+        wiki._check_links(
+            named_paths(path, wiki._named_root), writes='index', listed={}
+        )
         wiki.on_notice = _echo_notice
         matches = wiki.search(
             query,
@@ -859,7 +880,9 @@ def update(
         # a writing run writes through no symlink git tracks; a dry run
         # writes nothing
         if not check:
-            wiki._check_links(named_paths(path, wiki._root), writes='cache', listed={})
+            wiki._check_links(
+                named_paths(path, wiki._named_root), writes='cache', listed={}
+            )
         # update narrations are a side report (the diff is the record), so
         # they default to condensed; --full restores the per-line narration
         notices: list[Event] = []
@@ -959,7 +982,9 @@ def new(
             require_utf8(option, value)
         wiki = resolve(path)
         # the run writes through no symlink git tracks
-        wiki._check_links(named_paths(path, wiki._root), writes='cache', listed={})
+        wiki._check_links(
+            named_paths(path, wiki._named_root), writes='cache', listed={}
+        )
         # the scoped sweep narrates like update's condensed default
         notices: list[Event] = []
 
@@ -1205,7 +1230,9 @@ def map(
         # a run that counts words writes the counts cache through no symlink
         # git tracks; one that counts none writes nothing
         if words:
-            wiki._check_links(named_paths(path, wiki._root), writes='cache', listed={})
+            wiki._check_links(
+                named_paths(path, wiki._named_root), writes='cache', listed={}
+            )
         wiki.on_notice = _echo_notice
         result = wiki.map(
             name=name,
@@ -1289,9 +1316,13 @@ def merge(app: typer.Typer) -> typer.Typer:
         index merge, a page the wiki manages a text merge over settled
         stamps, and everything else a plain text merge. Both wiki merges keep
         the later ``updated`` stamp, and a clean index merge gets the H1 and
-        row order ``wiki update`` writes; every conflict is labeled ours,
-        base and theirs.
+        row order ``wiki update`` writes. Text conflicts are labeled ours,
+        base and theirs. A NUL byte in any input leaves ours untouched
+        and reports a conflict.
         """
+        # settlement can replace the very line that holds a NUL byte
+        for side in (ours, base, theirs):
+            _check_merge_side(pathlib.Path(side))
         # dispatch on the real pathname: an _index.md below a declared wiki
         # root -> field-aware index merge (git runs merge drivers at the
         # worktree toplevel, so the repo-relative %P resolves from the cwd)
@@ -1361,21 +1392,17 @@ def merge(app: typer.Typer) -> typer.Typer:
                 theirs,
             ]
             wiki = None
-        # pass the exit code through (nonzero tells git the merge left
-        # conflicts); the best-effort rewrite below never changes it
+        # git merge-file counts conflicts up to 127. Exit 128 is a failure,
+        # but git only stops the merge for a driver exit above 128.
         result = subprocess.run(cmd)
+        if result.returncode == 128:
+            raise SystemExit(255)
         # bring a clean index merge's H1 and row order to update's form --
         # the script keeps ours' H1 and appends each row only theirs carries
         # below ours' (a conflicted merge is resolved by hand, then updated)
         if (wiki is not None) and (result.returncode == 0):
             _canonicalize_index(wiki, pathlib.Path(ours))
-        # git's text merge refuses a binary file with a code above 128, which
-        # git reads as a failed driver and stops the whole merge on; git's own
-        # merge takes such a file as a conflict, so the driver reports one
-        code = result.returncode
-        if (cmd[0] == 'git') and (code > 128):
-            code = 1
-        raise SystemExit(code)
+        raise SystemExit(result.returncode)
 
     return app
 
@@ -1632,6 +1659,27 @@ def _echo_unapplied_settings(root: pathlib.Path, settings: Optional[dict]) -> No
             f' {diagnostic(root)} as they are.'
         )
         typer.echo(line, err=True)
+
+
+def _check_merge_side(path: pathlib.Path) -> None:
+    """Report a binary side as a conflict, a read failure as a failed driver.
+
+    Git's text merge exits 255 on both. Git reads a driver's exit above
+    128 as a failure and stops the whole merge.
+
+    Args:
+        path: One of the three files git hands the driver.
+
+    """
+    try:
+        data = wiki.util.fs.read_regular(path)
+    except OSError as e:
+        typer.echo(f'error: {e}', err=True)
+        raise SystemExit(255) from None
+    if b'\0' in data:
+        line = f'error: Cannot merge binary files: {diagnostic(path)}'
+        typer.echo(line, err=True)
+        raise SystemExit(1)
 
 
 def _index_canonicalizer(root: pathlib.Path, path: pathlib.Path) -> Optional[Wiki]:

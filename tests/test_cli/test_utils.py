@@ -83,6 +83,7 @@ __all__ = [
     'test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki',
     'test_merge_driver_skips_dirty_gitattributes',
     'test_merge_driver_names_each_gitattributes_it_skips',
+    'test_merge_driver_requires_git_to_check_the_existing_file',
     'test_merge_driver_leaves_a_file_git_cannot_confirm_is_clean',
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
     'test_merge_driver_tolerates_undecodable_git_output',
@@ -1792,6 +1793,33 @@ def test_merge_driver_names_each_gitattributes_it_skips(
     ]
     written = {name: (tmp_path / name).read_bytes().decode('utf-8') for name in pending}
     assert written == pending
+
+
+@_needs_git
+@pytest.mark.parametrize('flag', ['--assume-unchanged', '--skip-worktree'])
+def test_merge_driver_requires_git_to_check_the_existing_file(
+    tmp_path: pathlib.Path,
+    flag: str,
+) -> None:
+    """An empty status cannot vouch for a file Git omits from its checks."""
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_bytes(b'*.png binary\n')
+    _git(tmp_path, 'add', '.gitattributes')
+    _git(tmp_path, 'commit', '-m', 'attributes')
+    _git(tmp_path, 'update-index', flag, '.gitattributes')
+    attributes.write_bytes(b'*.svg binary\n')
+
+    skipped = configure_git_merge_driver(tmp_path)
+    assert len(skipped) == 1
+    assert 'git cannot confirm' in skipped[0]
+    assert attributes.read_bytes() == b'*.svg binary\n'
+
+    # A sparse checkout can also omit the file while it remains in the index.
+    attributes.unlink()
+    skipped = configure_git_merge_driver(tmp_path)
+    assert len(skipped) == 1
+    assert not attributes.exists()
 
 
 @_needs_git

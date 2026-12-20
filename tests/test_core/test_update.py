@@ -98,6 +98,7 @@ __all__ = [
     'test_update_blank_line_in_desc_row_converges_quietly',
     'test_update_converges_on_wrap_mangled_desc',
     'test_update_converges_on_every_grammar_shape',
+    'test_update_refuses_an_unreachable_scope',
     'test_update_scoped',
     'test_reclaimed_index_keeps_link_shaped_continuation',
     'test_body_edits_never_dirty_the_tree',
@@ -2005,6 +2006,24 @@ def test_update_converges_on_every_grammar_shape(tmp_path: pathlib.Path) -> None
         'invalid_yaml',
     }
     assert [issue for issue in Wiki(tmp_path).lint() if issue.kind in pending] == []
+
+
+@pytest.mark.parametrize('scope', ['missing/..', 'alias'])
+def test_update_refuses_an_unreachable_scope(
+    tmp_path: pathlib.Path,
+    scope: str,
+) -> None:
+    """A missing folder before ``..`` must never turn a scope into a root update."""
+    wiki = _make_wiki(tmp_path)
+    draft = tmp_path / 'draft.md'
+    draft.write_bytes(b'Draft.\n')
+    (tmp_path / 'alias').symlink_to('missing/..', target_is_directory=True)
+    with pytest.raises(FileNotFoundError, match='Wiki folder not found'):
+        wiki.update(scope)
+    assert draft.read_bytes() == b'Draft.\n'
+
+    (tmp_path / 'missing').mkdir()
+    assert 'draft.md' in wiki.update(scope)
 
 
 def test_update_scoped(tmp_path: pathlib.Path) -> None:

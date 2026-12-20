@@ -23,6 +23,9 @@ __all__ = []
 # its random part
 _TEMP_NAME_EXTRA = 10
 
+#: the device, inode and change time of a link the run may replace
+LinkIdentity = tuple[int, int, int]
+
 
 def write_atomic(path: pathlib.Path, text: Union[str, bytes]) -> None:
     """Write ``text`` to ``path`` atomically (temp file + rename).
@@ -49,15 +52,42 @@ def write_atomic(path: pathlib.Path, text: Union[str, bytes]) -> None:
         raise
 
 
-def write_new(path: pathlib.Path, text: Union[str, bytes]) -> None:
-    """Write ``text`` to ``path``, a name no entry may hold yet.
+def broken_link(path: pathlib.Path) -> Optional[LinkIdentity]:
+    """Return the identity of a symlink at ``path`` only if already dangling."""
+    try:
+        entry = path.lstat()
+        if stat.S_ISLNK(entry.st_mode):
+            try:
+                os.stat(path)
+            except FileNotFoundError:
+                return entry.st_dev, entry.st_ino, entry.st_ctime_ns
+    except OSError:
+        pass
+    return None
+
+
+def can_seed(path: pathlib.Path, link: Optional[LinkIdentity]) -> bool:
+    """Return whether a vacant name or a broken link still stands as probed."""
+    if link is None:
+        return not os.path.lexists(path)
+    return broken_link(path) == link
+
+
+def write_new(
+    path: pathlib.Path,
+    text: Union[str, bytes],
+    *,
+    link: Optional[LinkIdentity] = None,
+) -> None:
+    """Write ``text`` to a vacant name or over the broken ``link`` the caller saw.
 
     The text is staged as :func:`write_atomic` stages a new file, then
     hard-linked to ``path``: the link fails when any entry holds the name,
     a dangling symlink among them, so a file another writer puts there
     after the caller looked is never replaced. Where the file system makes
     no hard link, the name is checked again just before the rename, which
-    narrows that window but cannot close it.
+    narrows that window but cannot close it. Replacing a broken link
+    needs the same last check, of both the link and its target.
 
     Raises:
         FileExistsError: If an entry holds ``path``.
@@ -68,6 +98,12 @@ def write_new(path: pathlib.Path, text: Union[str, bytes]) -> None:
         fd = _create(path, 0o666, staged)
         tmp = staged[-1]
         _write(fd, text)
+        if link is not None:
+            if not can_seed(path, link):
+                message = os.strerror(errno.EEXIST)
+                raise FileExistsError(errno.EEXIST, message, str(path))
+            os.replace(tmp, path)
+            return
         try:
             os.link(tmp, path)
         except FileExistsError:
