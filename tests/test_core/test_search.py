@@ -29,6 +29,7 @@ __all__ = [
     'test_search_never_returns_index_pages',
     'test_search_skips_excluded_paths',
     'test_search_supports_scope_tags_prefixes_and_raw_queries',
+    'test_search_quotes_control_characters_in_query_errors',
     'test_search_dedupes_duplicate_query_terms',
     'test_search_propagates_non_query_operational_errors',
     'test_search_scopes_to_exact_subtree',
@@ -39,11 +40,19 @@ __all__ = [
     'test_search_retries_indexed_pages_after_a_transient_read_failure',
     'test_search_skips_a_page_swapped_for_a_fifo_after_the_walk',
     'test_search_rebuilds_a_corrupt_index',
+    'test_search_initializes_an_empty_database_in_a_shared_cache',
+    'test_search_preserves_an_unrelated_database',
+    'test_search_leaves_an_unrelated_write_ahead_log_in_place',
+    'test_search_preserves_other_data_in_an_index',
+    'test_search_rechecks_the_index_under_the_write_lock',
+    'test_search_preserves_a_link_to_an_unrecognized_file',
+    'test_search_preserves_an_unrecognized_journal',
     'test_search_keeps_an_index_it_cannot_open',
     'test_search_rebuilds_an_incomplete_index',
     'test_search_heals_a_readonly_index_family',
     'test_search_raises_once_for_a_readonly_cache_dir',
     'test_search_rebuilds_an_outdated_schema_cache',
+    'test_search_reindexes_stale_fields_and_unreadable_pages',
 ]
 
 
@@ -238,6 +247,16 @@ def test_search_supports_scope_tags_prefixes_and_raw_queries(
     # an invalid raw query raises instead of matching nothing
     with pytest.raises(ValueError, match='fts5'):
         wiki.search('[', raw=True)
+
+
+def test_search_quotes_control_characters_in_query_errors(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Neither the expression nor SQLite's description can control a terminal."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    with pytest.raises(ValueError, match='Invalid FTS5 query') as caught:
+        wiki.search('"missing\x1b[2J":word', raw=True)
+    assert str(caught.value).isprintable()
 
 
 def test_search_dedupes_duplicate_query_terms(tmp_path: pathlib.Path) -> None:
@@ -545,6 +564,177 @@ def test_search_rebuilds_a_corrupt_index(
     assert wiki.search('corrupttoken')[0][0] == 'core/page.md'
 
 
+@pytest.mark.parametrize('empty', ['search.db', 'search.db-wal', 'search.db-shm'])
+def test_search_initializes_an_empty_database_in_a_shared_cache(
+    tmp_path: pathlib.Path,
+    empty: str,
+) -> None:
+    """A linked cache folder can hold the whole index family together."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache'
+    shared = tmp_path / 'shared'
+    cache.rename(shared)
+    cache.symlink_to(shared, target_is_directory=True)
+    (shared / empty).touch(mode=0o444)
+    assert wiki.search('content')[0][0] == 'core/page.md'
+    assert cache.is_symlink()
+
+
+@pytest.mark.parametrize(
+    argnames='route',
+    argvalues=['direct', 'symlink', 'hardlink', 'read-only', 'journal'],
+)
+def test_search_preserves_an_unrelated_database(
+    tmp_path: pathlib.Path,
+    route: str,
+) -> None:
+    """Even changing the journal mode of an unrelated database is a write."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    database = tmp_path / 'draft.db' if route in ('symlink', 'hardlink') else cache
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute('CREATE TABLE files (id INTEGER PRIMARY KEY, text TEXT)')
+        connection.execute("INSERT INTO files(text) VALUES ('draft')")
+    connection.close()
+    if route == 'symlink':
+        cache.symlink_to(database)
+    elif route == 'hardlink':
+        cache.hardlink_to(database)
+    elif route == 'read-only':
+        os.chmod(database, 0o444)
+    elif route == 'journal':
+        cache.with_name('search.db-shm').touch(mode=0o444)
+    original = database.read_bytes()
+    with pytest.raises(ValueError, match='Refusing to modify'):
+        wiki.search('content')
+    assert cache.samefile(database)
+    assert database.read_bytes() == original
+
+
+def test_search_leaves_an_unrelated_write_ahead_log_in_place(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Opening a foreign database must not checkpoint its pending writes."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache'
+    # copy a committed database before its last writer checkpoints on close
+    connection = sqlite3.connect(tmp_path / 'draft.db')
+    connection.execute('PRAGMA journal_mode=WAL')
+    with connection:
+        connection.execute('CREATE TABLE drafts (body TEXT)')
+        connection.execute("INSERT INTO drafts VALUES ('keep')")
+    database = cache / 'search.db'
+    journal = cache / 'search.db-wal'
+    shutil.copyfile(tmp_path / 'draft.db', database)
+    shutil.copyfile(tmp_path / 'draft.db-wal', journal)
+    connection.close()
+    original = database.read_bytes(), journal.read_bytes()
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert (database.read_bytes(), journal.read_bytes()) == original
+
+
+@pytest.mark.parametrize(
+    argnames='statement',
+    argvalues=[
+        'CREATE TABLE drafts (body TEXT)',
+        "INSERT INTO meta VALUES ('author', 'Ada')",
+        'PRAGMA application_id = 1',
+        "DROP TABLE notes_fts; INSERT INTO meta VALUES ('schema_version', 'external')",
+        'DROP TABLE notes_fts_data; CREATE TABLE notes_fts_data (draft TEXT)',
+        'CREATE TRIGGER files AFTER DELETE ON files BEGIN SELECT 1; END',
+    ],
+    ids=['table', 'metadata', 'application', 'version', 'shadow', 'trigger'],
+)
+def test_search_preserves_other_data_in_an_index(
+    tmp_path: pathlib.Path,
+    statement: str,
+) -> None:
+    """An otherwise genuine wiki schema does not authorize replacing mixed data."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    connection = sqlite3.connect(cache)
+    with connection:
+        connection.executescript('DELETE FROM meta; ' + statement)
+    connection.close()
+    original = cache.read_bytes()
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert cache.read_bytes() == original
+
+
+def test_search_rechecks_the_index_under_the_write_lock(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A table added while search waits to write prevents a schema rebuild."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    original_connect = sqlite3.connect
+
+    class RacingConnection(sqlite3.Connection):
+        """Let a second writer finish just before the refresh takes the lock."""
+
+        def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+            if 'BEGIN IMMEDIATE' in sql:
+                other = original_connect(cache)
+                with other:
+                    other.execute('DROP TABLE files')
+                    other.execute('CREATE TABLE files (draft TEXT)')
+                    other.execute("INSERT INTO files VALUES ('keep')")
+                other.close()
+            return super().execute(sql, *args)
+
+    def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        return original_connect(*args, factory=RacingConnection, **kwargs)
+
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    connection = original_connect(cache)
+    assert connection.execute('SELECT draft FROM files').fetchall() == [('keep',)]
+    connection.close()
+
+
+@pytest.mark.parametrize('suffix', ['', '-wal', '-shm', '-journal'])
+def test_search_preserves_a_link_to_an_unrecognized_file(
+    tmp_path: pathlib.Path,
+    suffix: str,
+) -> None:
+    """A linked file's contents and its link both survive a refused search."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    target = tmp_path / 'draft'
+    target.write_bytes(b'private draft')
+    link = tmp_path / '.wiki' / 'cache' / f'search.db{suffix}'
+    link.symlink_to(target)
+    with pytest.raises(ValueError, match='linked search database'):
+        wiki.search('content')
+    assert link.is_symlink()
+    assert target.read_bytes() == b'private draft'
+
+
+@pytest.mark.parametrize('suffix', ['-wal', '-shm', '-journal'])
+@pytest.mark.parametrize('database', ['absent', 'empty'])
+def test_search_preserves_an_unrecognized_journal(
+    tmp_path: pathlib.Path,
+    suffix: str,
+    database: str,
+) -> None:
+    """A journal beside a missing or empty index may belong to another database."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache'
+    if database == 'empty':
+        (cache / 'search.db').touch()
+    journal = cache / f'search.db{suffix}'
+    journal.write_bytes(b'private draft')
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert journal.read_bytes() == b'private draft'
+
+
 def test_search_keeps_an_index_it_cannot_open(tmp_path: pathlib.Path) -> None:
     """A temporary failure to open a healthy index leaves its contents intact."""
     wiki = _make_wiki(tmp_path, folders={'core': ['page']})
@@ -562,7 +752,20 @@ def test_search_keeps_an_index_it_cannot_open(tmp_path: pathlib.Path) -> None:
     assert wiki.search('content')[0][0] == 'core/page.md'
 
 
-@pytest.mark.parametrize('missing', ['full-text', 'signatures', 'version'])
+@pytest.mark.parametrize(
+    argnames='missing',
+    argvalues=[
+        'full-text',
+        'signatures',
+        'version',
+        'meta',
+        'notes_fts_content',
+        'notes_fts_config',
+        'notes_fts_idx',
+        'notes_fts_data',
+        'notes_fts_docsize',
+    ],
+)
 def test_search_rebuilds_an_incomplete_index(
     tmp_path: pathlib.Path,
     missing: str,
@@ -577,9 +780,11 @@ def test_search_rebuilds_an_incomplete_index(
             connection.execute('DROP TABLE notes_fts')
         elif missing == 'signatures':
             connection.execute('DROP TABLE files')
-        else:
+        elif missing == 'version':
             connection.execute('DELETE FROM meta')
             connection.execute('DELETE FROM notes_fts')
+        else:
+            connection.execute(f'DROP TABLE {missing}')
     connection.close()
     assert [path for path, *_ in wiki.search('content')] == ['core/page.md']
     (tmp_path / 'core' / 'page.md').write_text('Editedtoken.\n', encoding='utf-8')
@@ -694,6 +899,30 @@ def test_search_rebuilds_an_outdated_schema_cache(tmp_path: pathlib.Path) -> Non
         connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
     connection.close()
     assert wiki.search('vintagetoken')[0][0] == 'core/page.md'
+
+
+def test_search_reindexes_stale_fields_and_unreadable_pages(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Version 3 can misread repeated byte order marks or skip a readable page."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    (tmp_path / 'core' / 'example.md').write_text(
+        '---\n\ufeff\ufeff\nname: example\ndesc: Keep\ntags: [orbit]\n---\nMoonlight.\n',
+        encoding='utf-8',
+    )
+    assert wiki.search('moonlight', tag='orbit')
+    # keep the matching signatures for both pages
+    connection = sqlite3.connect(tmp_path / '.wiki' / 'cache' / 'search.db')
+    with connection:
+        connection.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+        connection.execute(
+            "UPDATE notes_fts SET tags = 'Keep' WHERE path = 'core/example.md'"
+        )
+        connection.execute("DELETE FROM notes_fts WHERE path = 'core/page.md'")
+    connection.close()
+    assert wiki.search('moonlight', tag='orbit')[0][0] == 'core/example.md'
+    assert not wiki.search('moonlight', tag='Keep')
+    assert wiki.search('content')[0][0] == 'core/page.md'
 
 
 # ------ helpers

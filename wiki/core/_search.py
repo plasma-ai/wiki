@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import pathlib
 import re
 import sqlite3
+import stat
 import unicodedata
 from collections.abc import Callable, Iterable
 from typing import Optional
@@ -13,6 +15,7 @@ from typing import Optional
 import wiki.util
 from wiki.constants import DEFAULT_SEARCH_LIMIT, WIKI_CACHE
 from wiki.exceptions import _NotRegularFileError
+from wiki.util.str import diagnostic
 
 from . import format
 
@@ -23,7 +26,8 @@ __all__ = []
 _CACHE_NAME = 'search.db'
 # any change to the notes_fts columns, tokenizer, or field extraction
 # must bump this so stale indexes drop and rebuild on the next query
-_SCHEMA_VERSION = '3'
+_SCHEMA_VERSION = '4'
+_UNRECOGNIZED = 'Refusing to modify an unrecognized search database.'
 # ATX headings at any depth, harvested into the weighted headings field
 _HEADING = re.compile(r'^#{1,6}\s+(.*)$', re.MULTILINE)
 # BM25 weights for (title, desc, headings, tags, body): curated metadata
@@ -78,12 +82,11 @@ def search(
 
     Raises:
         RuntimeError: If SQLite was built without FTS5.
-        ValueError: If the query or limit is invalid.
+        ValueError: If the query or limit is invalid or the index is unsafe to write.
 
     """
     # validate the environment, limit, and query
-    if not _has_fts5():
-        raise RuntimeError("This Python's sqlite3 module lacks FTS5 support.")
+    _reference_schema()
     if limit is None:
         limit = DEFAULT_SEARCH_LIMIT
     if limit < 1:
@@ -103,21 +106,14 @@ def search(
             on_unreadable=on_unreadable,
         )
     except sqlite3.DatabaseError as e:
-        # corruption (SQLITE_CORRUPT, SQLITE_NOTADB) raises the bare
-        # DatabaseError class, and a readonly fault (primary errorcode
-        # SQLITE_READONLY, the low byte of the extended code) marks a
-        # read-only index (_open discards stale companions); both are
-        # derived state one discard-and-rebuild cures, and a second
-        # failure propagates so a read-only cache directory stays a
-        # single clean error, never a loop; every other subclass carries
-        # query and environment faults a rebuild cannot cure -- locking
-        # (SQLITE_BUSY, SQLITE_LOCKED) and I/O faults propagate
-        # untouched -- so the gate widens no further
-        corrupt = type(e) is sqlite3.DatabaseError
-        readonly = False
-        if type(e) is sqlite3.OperationalError:
-            readonly = (e.sqlite_errorcode & 0xFF) == sqlite3.SQLITE_READONLY
-        if not (corrupt or readonly):
+        # one rebuild can cure a corrupt or read-only index, but never
+        # contention or an I/O fault; the low byte is the primary code
+        code = getattr(e, 'sqlite_errorcode', 0) & 0xFF
+        if code not in (
+            sqlite3.SQLITE_CORRUPT,
+            sqlite3.SQLITE_NOTADB,
+            sqlite3.SQLITE_READONLY,
+        ):
             raise
         _discard(root / WIKI_CACHE)
         rows = _rank(
@@ -136,14 +132,15 @@ def search(
 # ------ helper functions
 
 
-def _has_fts5() -> bool:
-    """Return ``True`` if the running Python's SQLite exposes FTS5."""
+@functools.cache
+def _reference_schema() -> frozenset[tuple[str, str]]:
+    """Get the exact schema, including this SQLite's own FTS5 backing tables."""
     connection = sqlite3.connect(':memory:')
     try:
-        connection.execute('CREATE VIRTUAL TABLE probe USING fts5(text)')
-        return True
-    except sqlite3.OperationalError:
-        return False
+        _create_schema(connection)
+        return _schema(connection)
+    except sqlite3.OperationalError as e:
+        raise RuntimeError("This Python's sqlite3 module lacks FTS5 support.") from e
     finally:
         connection.close()
 
@@ -195,12 +192,24 @@ def _rank(
         try:
             return connection.execute(sql, parameters).fetchall()
         except sqlite3.OperationalError as e:
-            # SQLITE_ERROR is the generic query-error code that FTS5 syntax
-            # and no-such-column failures carry; other codes (locking, I/O)
-            # are environment faults and propagate untouched
+            # SQLITE_ERROR covers both invalid expressions and broken
+            # indexes. Only blame the query if a fresh index rejects it.
             if e.sqlite_errorcode != sqlite3.SQLITE_ERROR:
                 raise
-            raise ValueError(f'Invalid FTS5 query {expression!r}: {e}') from e
+            probe = sqlite3.connect(':memory:')
+            try:
+                _create_schema(probe)
+                probe.execute(
+                    'SELECT 1 FROM notes_fts WHERE notes_fts MATCH ?', (expression,)
+                )
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode != sqlite3.SQLITE_ERROR:
+                    raise
+                message = diagnostic(str(error))
+                raise ValueError(f'Invalid FTS5 query {expression!r}: {message}') from e
+            finally:
+                probe.close()
+            raise
     finally:
         connection.close()
 
@@ -209,28 +218,94 @@ def _open(root: pathlib.Path) -> sqlite3.Connection:
     """Open the self-ignored derived index under ``.wiki/cache``."""
     cache = root / WIKI_CACHE
     cache.mkdir(parents=True, exist_ok=True)
+    members = _check_files(cache)
     gitignore = cache / '.gitignore'
     if not gitignore.exists():
         wiki.util.fs.write_atomic(gitignore, '*\n')
-    # a WAL companion this process cannot write is stale derived
-    # state; discard the family up front, since the fault it raises
-    # later varies by SQLite build -- SQLITE_READONLY from stock, an
-    # immediate SQLITE_BUSY from Apple's system library that
-    # search's gate rightly reads as contention
-    for suffix in ('-wal', '-shm'):
-        companion = cache / (_CACHE_NAME + suffix)
-        if companion.is_file() and not os.access(companion, os.W_OK):
+    # a read-only index may pass an unchanged refresh, and a stale
+    # read-only WAL companion can raise SQLITE_BUSY on Apple's system
+    # library, indistinguishable from contention
+    for suffix, found in members.items():
+        if (suffix == '-journal') or not stat.S_ISREG(found.st_mode):
+            continue
+        member = cache / (_CACHE_NAME + suffix)
+        if os.access(member, os.W_OK):
+            continue
+        # a peer closing its index removes both WAL files
+        try:
+            current = member.lstat()
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(found, current):
             _discard(cache)
             break
-    # search applies the same corruption retry to the open and the query,
-    # so locking and I/O errors leave the database in place
-    return _connect(cache / _CACHE_NAME)
+    # a writable connection can replay a journal or checkpoint a WAL
+    # into the database even if it only reads the catalog before closing
+    path = cache / _CACHE_NAME
+    if path.exists() and any(
+        (cache / (_CACHE_NAME + suffix)).exists() for suffix in ('-wal', '-journal')
+    ):
+        _check_existing(path)
+    return _connect(path)
+
+
+def _check_files(cache: pathlib.Path) -> dict[str, os.stat_result]:
+    """SQLite must open all members of one index together in the cache folder."""
+    members = {}
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        try:
+            found = (cache / (_CACHE_NAME + suffix)).lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(found.st_mode) or (
+            stat.S_ISREG(found.st_mode) and (found.st_nlink > 1)
+        ):
+            raise ValueError('Refusing to modify a linked search database or journal.')
+        members[suffix] = found
+    # SQLite can delete a journal when the main file is empty, even
+    # during a read. A journal alone cannot identify a wiki index.
+    if (('' not in members) or not members[''].st_size) and any(
+        member.st_size for member in members.values()
+    ):
+        raise ValueError(_UNRECOGNIZED)
+    return members
+
+
+def _check_existing(
+    path: pathlib.Path,
+    *,
+    discard: bool = False,
+) -> dict[str, os.stat_result]:
+    """Identify an existing file without allowing SQLite to change it."""
+    found = path.lstat()
+    connection = sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True)
+    try:
+        connection.execute(f'PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}')
+        connection.execute('BEGIN')
+        _check_schema(connection, discard=discard)
+    except sqlite3.DatabaseError as e:
+        # a destroyed header leaves no schema to check; recover only a
+        # local cache file, never an unknown file through a folder link
+        if not discard or (e.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_NOTADB:
+            raise
+        if path.parent.is_symlink() or path.parent.parent.is_symlink():
+            raise ValueError(_UNRECOGNIZED) from e
+    finally:
+        connection.close()
+    members = _check_files(path.parent)
+    if '' not in members or not os.path.samestat(found, members['']):
+        raise ValueError(_UNRECOGNIZED)
+    return members
 
 
 def _discard(cache: pathlib.Path) -> None:
-    """Unlink the derived index database and its WAL companion files."""
-    for suffix in ('', '-wal', '-shm'):
-        (cache / (_CACHE_NAME + suffix)).unlink(missing_ok=True)
+    """Recheck ownership before removing a corrupt or read-only index."""
+    members = _check_files(cache)
+    if '' in members:
+        members = _check_existing(cache / _CACHE_NAME, discard=True)
+    for suffix in ('-wal', '-shm', ''):
+        if suffix in members:
+            (cache / (_CACHE_NAME + suffix)).unlink(missing_ok=True)
 
 
 def _connect(path: pathlib.Path) -> sqlite3.Connection:
@@ -240,8 +315,12 @@ def _connect(path: pathlib.Path) -> sqlite3.Connection:
     # search's discard-and-rebuild path never unlinks under an open handle
     try:
         connection.execute(f'PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}')
-        connection.execute('PRAGMA journal_mode=WAL')
-    except sqlite3.DatabaseError:
+        # WAL persists in the database header, so even that change must
+        # wait for the ownership check. The write transaction checks again.
+        if connection.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+            _check_schema(connection)
+            connection.execute('PRAGMA journal_mode=WAL')
+    except (sqlite3.DatabaseError, ValueError):
         connection.close()
         raise
     return connection
@@ -347,24 +426,86 @@ def _refresh(
             )
 
 
+def _schema(connection: sqlite3.Connection) -> frozenset[tuple[str, str]]:
+    """Return every declared object, including triggers and indexes."""
+    return frozenset(
+        connection.execute('SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL')
+    )
+
+
+def _check_schema(
+    connection: sqlite3.Connection,
+    *,
+    discard: bool = False,
+) -> tuple[set[str], bool]:
+    """Refuse foreign data and return the index's tables and whether it is current."""
+    # an empty database can be initialized, unless another application
+    # has marked the file as its own
+    if (
+        connection.execute('PRAGMA application_id').fetchone()[0]
+        or connection.execute('PRAGMA user_version').fetchone()[0]
+    ):
+        raise ValueError(_UNRECOGNIZED)
+    schema = _schema(connection)
+    if not schema:
+        return set(), False
+
+    # FTS5 drops its own backing tables along with the virtual table.
+    # Check every definition before allowing any of them to be replaced.
+    if not schema <= _reference_schema():
+        raise ValueError(_UNRECOGNIZED)
+    tables = {name for name, _ in schema}
+    version = None
+    if 'meta' in tables:
+        try:
+            rows = connection.execute('SELECT key, value FROM meta LIMIT 2').fetchall()
+        except sqlite3.DatabaseError as e:
+            # a damaged data page can leave the catalog intact but the
+            # version unreadable; the FTS definition still identifies it
+            if not (discard and (e.sqlite_errorcode & 0xFF) == sqlite3.SQLITE_CORRUPT):
+                raise
+        else:
+            if rows:
+                if (len(rows) != 1) or (rows[0][0] != 'schema_version'):
+                    raise ValueError(_UNRECOGNIZED)
+                version = rows[0][1]
+    # without the distinctive FTS table, require both our signature
+    # table and a version this index has used
+    if 'notes_fts' not in tables and (
+        'files' not in tables or version not in ('2', '3', _SCHEMA_VERSION)
+    ):
+        raise ValueError(_UNRECOGNIZED)
+    return tables, (schema == _reference_schema()) and (version == _SCHEMA_VERSION)
+
+
 def _ensure_schema(connection: sqlite3.Connection) -> None:
     """Rebuild the signature and FTS tables together if either is missing or stale."""
-    # read the recorded schema version (creating meta on first contact)
+    tables, current = _check_schema(connection)
+    if current:
+        return
+    # DROP must open the virtual table first. Give it SQLite's own format
+    # row when the backing table that holds that row is missing.
+    if ('notes_fts' in tables) and ('notes_fts_config' not in tables):
+        connection.execute('CREATE VIRTUAL TABLE temp.blank USING fts5(body)')
+        connection.execute(
+            'CREATE TABLE notes_fts_config AS SELECT * FROM temp.blank_config'
+        )
+        connection.execute('DROP TABLE temp.blank')
+    connection.execute('DROP TABLE IF EXISTS notes_fts')
+    connection.execute('DROP TABLE IF EXISTS files')
+    _create_schema(connection)
+    connection.execute(
+        "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+        'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+        (_SCHEMA_VERSION,),
+    )
+
+
+def _create_schema(connection: sqlite3.Connection) -> None:
+    """Create the wiki index's metadata, signatures and full-text tables."""
     connection.execute(
         'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)'
     )
-    cursor = connection.execute("SELECT value FROM meta WHERE key = 'schema_version'")
-    rows = cursor.fetchall()
-    version = rows[0][0] if rows else None
-    # the signatures and full-text rows must describe the same pages
-    tables = connection.execute(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' "
-        "AND name IN ('files', 'notes_fts')"
-    ).fetchone()[0]
-    if (version != _SCHEMA_VERSION) or (tables != 2):
-        connection.execute('DROP TABLE IF EXISTS notes_fts')
-        connection.execute('DROP TABLE IF EXISTS files')
-    # create the signature and FTS tables, then stamp the running version
     connection.execute(
         'CREATE TABLE IF NOT EXISTS files ('
         'path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL)'
@@ -373,11 +514,6 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
         'CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5('
         'title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED, '
         'tokenize="unicode61 remove_diacritics 2", prefix="2 3")'
-    )
-    connection.execute(
-        "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
-        'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-        (_SCHEMA_VERSION,),
     )
 
 
