@@ -2574,16 +2574,16 @@ class Wiki:
             )
         # refuse, before the write, an index from the root to the parent that
         # is neither a file nor a folder (a FIFO), or one to the target that is
-        # a broken link -- the sweep would refuse it with the index written
+        # a link we cannot follow -- the sweep would refuse it after writing
         levels = folder.relative_to(self._root).parts
         for end in range(len(levels) + 1):
             index = self._root.joinpath(*levels[:end], WIKI_INDEX)
             try:
                 status = os.stat(index)
             except OSError as e:
-                if _is_broken_link(index, e):
+                if reason := _index_link_reason(index, e):
                     shown = self._relpath(index)
-                    raise _unreadable_index_error(shown, 'a broken link') from e
+                    raise _unreadable_index_error(shown, reason) from e
                 continue
             mode = status.st_mode
             if (end < len(levels)) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
@@ -5217,12 +5217,16 @@ class Wiki:
         vanishing before the listing (a concurrent delete) raises
         ``FileNotFoundError``; each caller answers it as an empty
         listing or an absent folder. An index that is there and is
-        neither a file nor a folder, such as a FIFO, or that is a broken
-        link, raises ``ValueError`` naming it, before anything reads it.
+        neither a file nor a folder, such as a FIFO, or that is a link
+        we cannot follow raises ``ValueError`` naming it before any read.
         """
         children = []
         pages = []
         for path in sorted(folder.iterdir()):
+            # The index probe below judges a link even when its target
+            # cannot be reached. is_dir() can raise before that probe.
+            if (path.name.casefold() == WIKI_INDEX) and path.is_symlink():
+                continue
             if path.is_dir():
                 if not self._is_excluded_dir(path):
                     children.append(path)
@@ -5230,15 +5234,14 @@ class Wiki:
                 pages.append(path)
         # NOTE: a read of a FIFO waits for a writer, so the index is judged by
         #   the file it is, behind a symlink or a case variant of its name; a
-        #   broken link is refused too, and any other failure to reach the file
-        #   is left to the reads
+        #   link we cannot follow is refused before any write
         index = folder / WIKI_INDEX
         try:
             status = os.stat(index)
         except OSError as e:
-            if _is_broken_link(index, e):
+            if reason := _index_link_reason(index, e):
                 shown = self._relpath(index)
-                raise _unreadable_index_error(shown, 'a broken link') from e
+                raise _unreadable_index_error(shown, reason) from e
             return children, pages
         if not (stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode)):
             raise self._not_regular_error(index)
@@ -8494,15 +8497,18 @@ def _unreadable_index_error(index: str, reason: str) -> ValueError:
     return ValueError(f'Cannot read {index} ({reason}).')
 
 
-def _is_broken_link(path: pathlib.Path, error: OSError) -> bool:
-    """Return whether ``path``, whose ``os.stat`` raised ``error``, is a broken link.
+def _index_link_reason(path: pathlib.Path, error: OSError) -> Optional[str]:
+    """Return the refusal reason if an index whose ``os.stat`` failed is a link.
 
     A broken link is a symlink that reaches no file: its target is missing,
     it loops, or its path runs through a file. A symlink the run may not
     follow is no broken link.
     """
-    missing = error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
-    return missing and os.path.islink(path)
+    if not os.path.islink(path):
+        return None
+    if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+        return 'a broken link'
+    return 'a symlink'
 
 
 def _link_folder_error(folder: str, reason: str) -> ValueError:

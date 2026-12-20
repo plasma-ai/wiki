@@ -794,7 +794,7 @@ def skill_targets(
     *,
     project: bool,
 ) -> list[pathlib.Path]:
-    """Return the distinct agent directories where the bundled skills go.
+    """Prepare the distinct agent directories where the bundled skills go.
 
     Resolve both paths before the first write. Replacing a skill removes
     its entire tree, so neither the source nor another destination may
@@ -804,7 +804,7 @@ def skill_targets(
         ValueError: If a project link is unsafe or an install would
             overwrite the source or an agent's skills directory.
         RuntimeError: If the home directory cannot be determined.
-        OSError: If a path cannot be resolved.
+        OSError: If a path cannot be resolved or a folder cannot be made.
 
     """
     listed: Optional[wiki.core.wiki._IndexLinks] = None
@@ -826,26 +826,40 @@ def skill_targets(
         target = _skill_folder(root / agent / 'skills', listed, root, links)
         if target not in targets:
             targets.append(target)
-    # check the paths the install will replace, without following a
-    # symlink left at the skill itself by an earlier --link
     if source is not None:
         source = source.resolve(strict=True)
+
+    def check() -> None:
+        """Refuse an overlap before replacing any skill."""
+        for target in targets:
+            for name in names:
+                dest = target / name
+                if (source is not None) and (
+                    _contains_folder(source, target) or _contains_folder(dest, source)
+                ):
+                    raise ValueError(
+                        f'Cannot install the skill: installing at {str(dest)!r} would'
+                        ' overwrite the source skills.'
+                    )
+                if any(_contains_folder(dest, other) for other in (*targets, *links)):
+                    raise ValueError(
+                        f'Cannot install the skill: installing at {str(dest)!r} would'
+                        " overwrite an agent's skills directory."
+                    )
+
+    # Refuse known overlaps before creating anything. A missing directory
+    # can alias a skill on a case-folding volume, which only the filesystem
+    # can tell us once both destinations exist.
+    check()
+    if any(not target.is_dir() for target in targets):
+        for target in targets:
+            target.mkdir(parents=True, exist_ok=True)
+        check()
+    distinct: list[pathlib.Path] = []
     for target in targets:
-        for name in names:
-            dest = target / name
-            if (source is not None) and (
-                _contains_folder(source, target) or _contains_folder(dest, source)
-            ):
-                raise ValueError(
-                    f'Cannot install the skill: installing at {str(dest)!r} would'
-                    ' overwrite the source skills.'
-                )
-            if any(_contains_folder(dest, other) for other in (*targets, *links)):
-                raise ValueError(
-                    f'Cannot install the skill: installing at {str(dest)!r} would'
-                    " overwrite an agent's skills directory."
-                )
-    return targets
+        if not any(target.samefile(other) for other in distinct):
+            distinct.append(target)
+    return distinct
 
 
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:

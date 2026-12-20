@@ -92,6 +92,7 @@ __all__ = [
     'test_install_project_refuses_every_other_committed_link_between_agents',
     'test_install_project_resolves_both_skills_folders_before_the_first_write',
     'test_install_refuses_overlapping_skills',
+    'test_install_checks_missing_skill_directories_for_aliases',
     'test_install_project_refuses_a_tracked_link_on_a_shared_path',
     'test_install_project_follows_a_shared_folder_the_user_linked',
     'test_install_home_follows_the_links_a_dotfiles_repository_tracks',
@@ -3029,6 +3030,45 @@ def test_install_refuses_overlapping_skills(
     assert result.returncode == 2, result.stdout + result.stderr
     assert not result.stdout
     assert _kinds(tmp_path) == before
+
+
+@pytest.mark.parametrize('link', [False, True], ids=['copy', 'link'])
+@pytest.mark.parametrize('agent', ['.claude', '.agents'])
+def test_install_checks_missing_skill_directories_for_aliases(
+    tmp_path: pathlib.Path,
+    agent: str,
+    link: bool,
+) -> None:
+    """A missing directory may alias the skill the other agent will replace."""
+    # use a private package so following a newly installed link cannot
+    # write into this checkout
+    package = tmp_path / 'package'
+    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    project = tmp_path / 'project'
+    other = '.agents' if agent == '.claude' else '.claude'
+    (project / agent).mkdir(parents=True)
+    (project / agent / 'skills').symlink_to(f'../{other}/skills/WIKI/nested')
+    before = _kinds(package)
+    args = ('install', '--project', *(('--link',) if link else ()))
+    env = {
+        'PYTHONPATH': str(package),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'COVERAGE_PROCESS_START': None,
+    }
+    result = _wiki(project, *args, home=tmp_path, env=env)
+    assert _kinds(package) == before
+    if (project / agent.upper()).is_dir():
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert not result.stdout
+        assert "overwrite an agent's skills directory" in result.stderr
+        assert not (project / other / 'skills' / 'wiki' / 'SKILL.md').exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        for folder in (agent, other):
+            assert (project / folder / 'skills' / 'wiki' / 'SKILL.md').is_file()
 
 
 @_needs_git
@@ -7477,13 +7517,14 @@ def test_update_and_new_refuse_a_git_file_that_is_a_fifo(
     (tmp_path / fifo).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / fifo).unlink(missing_ok=True)
     os.mkfifo(tmp_path / fifo)
-    before = _tree(tmp_path)
+    # Git may release its own maintenance lock after the commit returns.
+    before = _kinds(tmp_path)
 
     result = _wiki(root, *args, home=home)
     assert result.returncode == 2, result.stdout + result.stderr
     error = f'Error: Cannot read {shown.format(home=home)} (not a regular file).'
     assert result.stderr.splitlines()[-1] == error
-    assert _tree(tmp_path) == before
+    assert _kinds(tmp_path) == before
 
 
 @_needs_git

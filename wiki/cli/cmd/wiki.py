@@ -288,7 +288,6 @@ def install(app: typer.Typer) -> typer.Typer:
                     raise ValueError(
                         f'Cannot install the skill: {str(target)!r} changed during installation.'
                     )
-                dest.parent.mkdir(parents=True, exist_ok=True)
                 if dest.is_symlink() or dest.is_file():
                     dest.unlink()
                 elif dest.is_dir():
