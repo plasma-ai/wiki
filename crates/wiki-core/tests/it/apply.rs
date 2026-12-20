@@ -59,10 +59,6 @@ impl Sandbox {
     /// Makes a sandbox whose wiki holds a folder for each of `folders`, with
     /// its pages, each file with a desc and stamped [`BUILT`], and plans and
     /// writes it until a plan changes nothing.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
-    )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -147,10 +143,6 @@ impl Sandbox {
     }
 
     /// Returns the text of the file `relative` holds.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test reads a file of its tree as the bytes it holds"
-    )]
     fn text(&self, relative: &str) -> TestResult<String> {
         Ok(fs::read_to_string(self.path(relative))?)
     }
@@ -158,10 +150,6 @@ impl Sandbox {
     /// Gives the page `relative` a name that is not its own and the desc
     /// `desc`, so a plan changes the page and the row of its folder's
     /// index.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test edits a file of the tree it builds"
-    )]
     fn unsettle(&self, relative: &str, desc: &str) -> TestResult {
         let text = self.text(relative)?;
         let name = text
@@ -273,10 +261,6 @@ fn a_write_lands_the_plan_in_v1_order_and_stamps_what_it_changes() -> TestResult
 /// edit left it and named by the notice, while the rest of the plan is
 /// written, and that the next run plans from the edit and keeps it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits a file of the tree it builds"
-)]
 fn update_preserves_concurrent_edit() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["readme", "other"])])?;
     sandbox.unsettle("notes/readme.md", "A changed")?;
@@ -307,10 +291,6 @@ fn update_preserves_concurrent_edit() -> TestResult {
 /// the text the plan read: the writer asks whether the file holds the
 /// planned text before it asks whether the file changed.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a file of the tree it builds"
-)]
 fn an_edit_that_lands_on_the_planned_text_draws_no_notice() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     sandbox.unsettle("notes/alpha.md", "A changed")?;
@@ -339,10 +319,6 @@ fn an_edit_that_lands_on_the_planned_text_draws_no_notice() -> TestResult {
 /// land in one between the plan and the write, and the write succeeds, says
 /// nothing of the file and leaves the bytes.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a file of the tree it builds"
-)]
 fn a_file_with_nothing_pending_is_not_read_again() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "settled"])])?;
     sandbox.unsettle("notes/alpha.md", "A changed")?;
@@ -388,10 +364,6 @@ fn update_survives_folder_deleted_mid_write() -> TestResult {
 /// bytes hold carriage returns is written with none, under the stamp it
 /// held.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a file of the tree it builds"
-)]
 fn a_write_of_line_ends_alone_is_not_stamped() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let settled = sandbox.text("notes/alpha.md")?;
@@ -452,10 +424,6 @@ fn a_write_that_fails_keeps_the_writes_before_it_and_makes_none_after() -> TestR
 /// Checks that bytes that are not UTF-8, in a file the writer reads again,
 /// end the run with the file named, as v1 names it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a file of the tree it builds"
-)]
 fn bytes_that_are_not_utf8_at_the_write_end_the_run_and_name_the_file() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     sandbox.unsettle("notes/alpha.md", "A changed")?;
@@ -615,11 +583,9 @@ fn a_file_swapped_for_a_dangling_link_is_left_as_it_is() -> TestResult {
     Ok(())
 }
 
-/// Checks that a new file whose place holds a link that leads nowhere when
-/// the writer comes to it reads as still not there, and is written as a
-/// plain file in the link's place.
+/// A dangling link takes the new index's name even though its target is missing.
 #[test]
-fn a_new_file_is_written_over_a_dangling_link() -> TestResult {
+fn a_new_index_preserves_a_link_made_after_the_plan() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     fs::create_dir(sandbox.path("fresh"))?;
     let plan = sandbox.plan(NOW)?;
@@ -627,12 +593,16 @@ fn a_new_file_is_written_over_a_dangling_link() -> TestResult {
     unix::fs::symlink("nowhere.md", sandbox.path("fresh/_index.md"))?;
 
     let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["fresh/_index.md", "_index.md"]);
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    assert!(fs::symlink_metadata(sandbox.path("fresh/_index.md"))?.is_file());
+    assert_eq!(texts(&result?), ["_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        ["Skipping fresh/_index.md: changed during update; re-run `wiki update`"]
+    );
+    assert_eq!(
+        fs::read_link(sandbox.path("fresh/_index.md"))?,
+        Path::new("nowhere.md")
+    );
     assert!(!sandbox.path("fresh/nowhere.md").exists());
-    let text = sandbox.text("fresh/_index.md")?;
-    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
     assert!(sandbox.leftovers()?.is_empty());
     Ok(())
 }

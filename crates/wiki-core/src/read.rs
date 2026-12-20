@@ -39,6 +39,7 @@ use crate::name::ResolveNameError;
 use crate::plan::Source;
 use crate::relative::RelativePath;
 use crate::run::Run;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 
 /// A word of a page's body, as `read` slices the body by words: a run of
@@ -87,7 +88,7 @@ pub enum ReadEntryError {
     /// decode.
     #[error(
         "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     UndecodedName {
         /// The file, below the root.
@@ -116,7 +117,10 @@ impl From<ResolveNameError> for ReadEntryError {
 pub enum ReadError {
     /// The file holds bytes that are not UTF-8, as v1's `PageDecodeError`
     /// words it.
-    #[error("{path}: not valid UTF-8 at byte {start}; re-save the file as UTF-8")]
+    #[error(
+        "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
+        path::diagnostic(.path.as_str())
+    )]
     Decode {
         /// The file.
         path: RelativePath,
@@ -135,9 +139,15 @@ pub enum ReadError {
     /// The file is not a regular file, such as a FIFO, whose read would wait
     /// for a writer, or a folder, in the words the settings file is refused
     /// in.
-    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    #[error("Cannot read {} (not a regular file).", path::diagnostic(.path))]
     NotFile {
         /// The file, below the wiki's root.
+        path: PathBuf,
+    },
+    /// A managed index is a symlink, possibly swapped in after the walk.
+    #[error("Cannot read {} (a symlink).", path::diagnostic(.path))]
+    IndexLink {
+        /// The index, below the wiki's root.
         path: PathBuf,
     },
 }
@@ -149,7 +159,8 @@ pub enum ReadError {
 /// # Errors
 ///
 /// Returns [`ReadError::Decode`], which names the file, for bytes that are
-/// not UTF-8, [`ReadError::NotFile`] for a file that is not regular, and
+/// not UTF-8, [`ReadError::NotFile`] for a file that is not regular,
+/// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] where the file cannot be read, a file that is gone
 /// among them.
 pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
@@ -167,7 +178,8 @@ pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadErr
 ///
 /// # Errors
 ///
-/// Returns [`ReadError::NotFile`] for a file that is not regular, and
+/// Returns [`ReadError::NotFile`] for a file that is not regular,
+/// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] where the file is there and cannot be read.
 pub fn has_crlf(root: &Path, relative: &RelativePath) -> Result<bool, ReadError> {
     match read_regular(root, Path::new(relative.as_str())) {
@@ -211,7 +223,8 @@ pub fn current_text(
 /// # Errors
 ///
 /// Returns [`ReadError::Decode`] for bytes that are not UTF-8,
-/// [`ReadError::NotFile`] for a file that is not regular and
+/// [`ReadError::NotFile`] for a file that is not regular,
+/// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] for a file there that cannot be read.
 pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source, ReadError> {
     let bytes = match read_regular(root, Path::new(relative.as_str())) {
@@ -276,7 +289,7 @@ fn read_entry(
 ) -> Result<String, ReadEntryError> {
     let spelled = name::relpath(root, path);
     // A name that leads through a link to a file whose path is not UTF-8,
-    // which a managed name cannot be (D4), is read by its bytes, as v1
+    // which a managed name cannot be, is read by its bytes, as v1
     // reads any file the link leads to.
     let content = match str::from_utf8(spelled.as_bytes()) {
         // The path is spelled from a resolved file inside the root, so it
@@ -353,10 +366,17 @@ impl ReadBuffer {
         self.path.clear();
         self.path.push(root);
         self.path.push(relative);
+        // A managed index must be a file of its own, even when map
+        // skips the counts walk. An explicit read resolves links first.
+        let index = relative.ends_with(INDEX);
         let mut read = || -> io::Result<bool> {
+            let mut flags = libc::O_NONBLOCK;
+            if index {
+                flags |= libc::O_NOFOLLOW;
+            }
             let mut file = OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NONBLOCK)
+                .custom_flags(flags)
                 .open(&self.path)?;
             if !file.metadata()?.is_file() {
                 return Ok(false);
@@ -372,6 +392,11 @@ impl ReadBuffer {
             Ok(false) => Err(ReadError::NotFile {
                 path: relative.to_path_buf(),
             }),
+            Err(error) if index && error.raw_os_error() == Some(libc::ELOOP) => {
+                Err(ReadError::IndexLink {
+                    path: relative.to_path_buf(),
+                })
+            }
             Err(error) => Err(ReadError::Os {
                 path: self.path.clone(),
                 error,
@@ -384,7 +409,8 @@ impl ReadBuffer {
 ///
 /// # Errors
 ///
-/// Returns [`ReadError::NotFile`] for a file that is not regular, and
+/// Returns [`ReadError::NotFile`] for a file that is not regular,
+/// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] where the file cannot be opened or read, a file that
 /// is gone and one larger than memory holds among them.
 pub(crate) fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {

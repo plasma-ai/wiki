@@ -124,7 +124,10 @@ impl Block {
         // reader is given.
         let mut joined = lines.join("\n");
         joined.push('\n');
-        let body = patterns::LINE_BOM.sub_with(&joined, |_| "");
+        // libyaml excludes a leading byte order mark from its offsets. Strip
+        // the whole prefix in the parsing copy so keys keep their source lines.
+        let body = text::lstrip_chars(&joined, BYTE_ORDER_MARK);
+        let body = patterns::LINE_BOM.sub_with(body, |_| "");
         // Nesting past the bound is refused on the line that passes it.
         if let Some(deep) = nested_too_deep(&body) {
             let reason = format!("collections nested deeper than {MAX_NESTING} levels");
@@ -377,21 +380,19 @@ pub struct KeyLine {
 /// The lines of the body of a block, by which a mark of the reader is
 /// placed.
 #[derive(Debug)]
-struct Lines<'b> {
-    body: &'b str,
+struct Lines {
     /// Where each line of the body starts.
     starts: Vec<usize>,
     /// How many lines of the block come before the body: its opening fence.
     offset: usize,
 }
 
-impl<'b> Lines<'b> {
+impl Lines {
     /// Finds the lines of `body`, which `offset` lines of its block come
     /// before.
-    fn new(body: &'b str, offset: usize) -> Self {
+    fn new(body: &str, offset: usize) -> Self {
         let breaks = body.match_indices('\n').map(|(at, _)| at + 1);
         Self {
-            body,
             starts: [0].into_iter().chain(breaks).collect(),
             offset,
         }
@@ -403,8 +404,7 @@ impl<'b> Lines<'b> {
         // The line of a mark is counted from its place and never read from
         // the mark: the reader also breaks a line at U+0085, U+2028 and
         // U+2029, which break no line of a file.
-        let place = place(self.body, mark);
-        let through = self.starts.partition_point(|&start| start <= place);
+        let through = self.starts.partition_point(|&start| start <= mark.offset);
         through - 1 + self.offset
     }
 
@@ -457,7 +457,7 @@ pub fn nested_too_deep(body: &str) -> Option<usize> {
                 // The root is level 0, so the collections open at the bound
                 // are one more than it.
                 if open > MAX_NESTING + 1 {
-                    return Some(newlines(&body[..place(body, event.start)]));
+                    return Some(newlines(&body[..event.start.offset]));
                 }
             }
             EventKind::SequenceEnd | EventKind::MappingEnd => open -= 1,
@@ -523,7 +523,7 @@ fn parse_issue(error: &ComposeError, body: &str, offset: usize) -> BlockIssue {
     let context = error.context();
     let content_end = text::rstrip_chars(body, "\n").len();
     if let (Some(problem_mark), Some((context, context_mark))) = (mark, context) {
-        let past_end = place(body, problem_mark) >= content_end;
+        let past_end = problem_mark.offset >= content_end;
         let opened = OPENED_CONTEXTS
             .iter()
             .any(|opening| context.starts_with(opening));
@@ -535,7 +535,7 @@ fn parse_issue(error: &ComposeError, body: &str, offset: usize) -> BlockIssue {
     let line = if let Some(mark) = mark {
         // A mark still past the end names the last line that holds content;
         // one on a last line of white space stays on that line.
-        let index = match place(body, mark) {
+        let index = match mark.offset {
             index if index < content_end => index,
             _ => text::rstrip(body).len(),
         };
@@ -581,7 +581,7 @@ fn parse_issue(error: &ComposeError, body: &str, offset: usize) -> BlockIssue {
         // A duplicate anchor is worded as its context and where the first
         // is.
         (ComposeError::DuplicateAnchor { .. }, Some((context, context_mark))) => {
-            let first = newlines(&body[..place(body, context_mark)]) + offset + 1;
+            let first = newlines(&body[..context_mark.offset]) + offset + 1;
             let context_head = context.split(';').next().unwrap_or(context);
             format!("{context_head} (first at line {first})")
         }
@@ -613,7 +613,7 @@ fn parse_issue(error: &ComposeError, body: &str, offset: usize) -> BlockIssue {
 /// reaches a node twice.
 ///
 /// An alias composes as the anchored node reached a second time.
-fn nested_findings(graph: &Graph, lines: &Lines<'_>, issues: &mut Vec<BlockIssue>) -> bool {
+fn nested_findings(graph: &Graph, lines: &Lines, issues: &mut Vec<BlockIssue>) -> bool {
     let mut visited = graph.node_set();
     let mut pending = vec![graph.root()];
     let mut aliased = false;
@@ -646,23 +646,6 @@ fn nested_findings(graph: &Graph, lines: &Lines<'_>, issues: &mut Vec<BlockIssue
         }
     }
     aliased
-}
-
-/// Returns where v1 reads `mark` in `body`, as a byte offset.
-///
-/// libyaml counts the index of a mark from the end of a byte order mark
-/// that opens the text, and the tool reads the index as a position in the
-/// whole body. So in a body that such a mark opens, which is one whose
-/// first line opened with two, every mark is read one character early.
-fn place(body: &str, mark: Mark) -> usize {
-    if body.starts_with(BYTE_ORDER_MARK) {
-        body[..mark.offset]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(at, _)| at)
-    } else {
-        mark.offset
-    }
 }
 
 /// Returns how many newlines `text` holds.

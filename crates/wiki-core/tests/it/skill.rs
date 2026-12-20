@@ -12,6 +12,7 @@ use anyhow::Context as _;
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::skill;
+use wiki_core::skill::Destinations;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::InstalledSkill;
 use wiki_core::skill::LinkSkillsError;
@@ -21,10 +22,6 @@ use crate::support::TestResult;
 /// Checks that an install copies the bundled skills for both agents, and that
 /// a second install restores a changed copy.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn install_copies_the_bundled_skills_and_replaces_an_earlier_copy() -> TestResult {
     let (_guard, root) = temp_root()?;
     let bundled = read_tree(Path::new(skill::SOURCE_DIR))?;
@@ -112,10 +109,6 @@ fn a_skills_directory_that_cannot_be_written_fails_with_the_skill() -> TestResul
 /// Checks that a link replaces an installed copy and points each agent at the
 /// source folder, so an edit there needs no further install.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves the source folder as the installer does"
-)]
 fn link_points_both_agents_at_the_source_folder() -> TestResult {
     let (_guard, root) = temp_root()?;
     let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
@@ -146,10 +139,6 @@ fn link_takes_the_skills_of_a_checkout_alone(skills: bool, git: bool) -> TestRes
     let skill = tree.join("wiki/skills/demo");
     if skills {
         fs::create_dir_all(&skill)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes the files of the tree it builds, which nothing reads yet"
-        )]
         fs::write(skill.join("SKILL.md"), "a skill\n")?;
     }
     if git {
@@ -175,56 +164,28 @@ fn link_takes_the_skills_of_a_checkout_alone(skills: bool, git: bool) -> TestRes
     Ok(())
 }
 
-/// Checks that every agent's skills directory is resolved before anything is
-/// written: `.agents/skills -> ../.claude/skills/wiki/..`, with nothing at
-/// `.claude/skills` or with `.claude/skills/wiki` a folder, leads to
-/// `.claude/skills`, so the skill is placed there once, copied or linked,
-/// and the link placed there never turns the other agent's directory into
-/// the checkout's own skills folder, whose skill is left as it was.
-#[test_case(false, false ; "copied with nothing at the first folder")]
-#[test_case(true, false ; "copied with the skill's folder standing")]
-#[test_case(false, true ; "linked with nothing at the first folder")]
-#[test_case(true, true ; "linked with the skill's folder standing")]
-fn every_agent_directory_is_resolved_before_the_first_write(
-    standing: bool,
-    linked: bool,
-) -> TestResult {
+/// A path through an existing skill must be resolved before replacing
+/// that skill with a link changes where `..` leads.
+#[test]
+fn every_agent_directory_is_resolved_before_the_first_write() -> TestResult {
     let (_guard, top) = temp_root()?;
     let root = top.join("project");
-    fs::create_dir_all(root.join(".agents"))?;
+    let skill = root.join(".claude/skills/wiki");
+    fs::create_dir_all(&skill)?;
+    fs::create_dir(root.join(".agents"))?;
     unix::fs::symlink("../.claude/skills/wiki/..", root.join(".agents/skills"))?;
     let tree = top.join("tree");
     let source = tree.join("wiki/skills/wiki");
     fs::create_dir_all(&source)?;
     fs::create_dir(tree.join(".git"))?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
-    {
-        if standing {
-            fs::create_dir_all(root.join(".claude/skills/wiki"))?;
-            fs::write(root.join(".claude/skills/wiki/SKILL.md"), "committed\n")?;
-        }
-        fs::write(source.join("SKILL.md"), "the checkout's skill\n")?;
-    }
+    fs::write(source.join("SKILL.md"), "the checkout's skill\n")?;
 
-    let placed: Vec<PathBuf> = if linked {
-        link(&tree, &root)?
-    } else {
-        install(&root)?
-    }
-    .into_iter()
-    .filter(|skill| skill.name == "wiki")
-    .map(|skill| skill.path)
-    .collect();
-    assert_eq!(placed, [root.join(".claude/skills/wiki")]);
-    let skill = root.join(".claude/skills/wiki");
-    assert_eq!(fs::symlink_metadata(&skill)?.is_symlink(), linked);
-    if linked {
-        assert_eq!(fs::read_link(&skill)?, source);
-    }
-    assert!(!fs::symlink_metadata(&source)?.is_symlink());
+    let installed = install(&root)?;
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].path, skill);
+    assert_eq!(link(&tree, &root)?, installed);
+    assert_eq!(fs::read_link(&skill)?, source);
+    assert!(!source.is_symlink());
     assert_eq!(
         fs::read(source.join("SKILL.md"))?,
         b"the checkout's skill\n"
@@ -232,28 +193,138 @@ fn every_agent_directory_is_resolved_before_the_first_write(
     Ok(())
 }
 
-/// Checks that each skill is handed over as it is placed, before the next
-/// agent's directory is made, so a failure there leaves the next one as it
-/// was.
+/// An inaccessible second agent must leave an existing install intact.
+#[test]
+fn an_inaccessible_agent_prevents_a_partial_reinstall() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    install(&root)?;
+    let draft = root.join(".claude/skills/wiki/draft.md");
+    fs::write(&draft, "uncommitted")?;
+    let agent = root.join(".agents");
+    fs::set_permissions(&agent, Permissions::from_mode(0o000))?;
+    let result = install(&root);
+    fs::set_permissions(&agent, Permissions::from_mode(0o755))?;
+    assert!(matches!(
+        result,
+        Err(InstallSkillsError::PrepareDirectory(_))
+    ));
+    assert_eq!(fs::read_to_string(draft)?, "uncommitted");
+    Ok(())
+}
+
+/// A second destination that cannot be traversed, or would be removed
+/// when the first skill is replaced, must stop both modes before writing.
+#[test_case("../.claude/skills/wiki/.." ; "missing directory before parent")]
+#[test_case("../file/../shared" ; "file before parent")]
+#[test_case("../.claude/skills/wiki" ; "the first skill is the second destination")]
+#[test_case("../.claude/skills/wiki/nested" ; "the first skill contains the second destination")]
+#[test_case("skills" ; "loop in the second destination")]
+fn invalid_destinations_leave_both_agents_untouched(target: &str) -> TestResult {
+    let (_guard, root) = temp_root()?;
+    fs::create_dir(root.join(".agents"))?;
+    fs::write(root.join("file"), "plain file")?;
+    unix::fs::symlink(target, root.join(".agents/skills"))?;
+
+    assert!(matches!(
+        install(&root),
+        Err(InstallSkillsError::PrepareDirectory(_))
+    ));
+    assert!(matches!(
+        link(Path::new(skill::CHECKOUT_DIR), &root),
+        Err(LinkSkillsError::PrepareDirectory(_))
+    ));
+    assert!(!root.join(".claude").exists());
+    assert!(!root.join("shared").exists());
+    Ok(())
+}
+
+/// One agent can reach its directory through a skill the other would replace.
+#[test]
+fn replacing_a_skill_preserves_links_the_other_agent_needs() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    fs::create_dir_all(root.join(".claude/skills"))?;
+    fs::create_dir(root.join(".agents"))?;
+    fs::create_dir(root.join("shared"))?;
+    let skill = root.join(".claude/skills/wiki");
+    unix::fs::symlink(root.join("shared"), &skill)?;
+    unix::fs::symlink(&skill, root.join(".agents/skills"))?;
+    assert!(install(&root).is_err());
+    assert!(link(Path::new(skill::CHECKOUT_DIR), &root).is_err());
+    assert_eq!(fs::read_link(&skill)?, root.join("shared"));
+    assert_eq!(fs::read_dir(root.join("shared"))?.count(), 0);
+    Ok(())
+}
+
+/// Linking must never replace source files with links to themselves or
+/// remove a checkout that happens to sit in a destination.
+#[test_case("wiki/skills" ; "the source itself")]
+#[test_case("wiki/skills/wiki/subfolder" ; "inside a source skill")]
+#[test_case("" ; "a replacement would remove the source")]
+fn a_destination_overlapping_the_checkout_preserves_the_source(target: &str) -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let tree = root.join("tree");
+    let source = tree.join("wiki/skills/wiki");
+    fs::create_dir_all(&source)?;
+    fs::create_dir(tree.join(".git"))?;
+    fs::write(source.join("SKILL.md"), "local edits")?;
+    fs::create_dir(root.join(".agents"))?;
+    unix::fs::symlink(tree.join(target), root.join(".agents/skills"))?;
+
+    assert!(matches!(
+        link(&tree, &root),
+        Err(LinkSkillsError::PrepareDirectory(_))
+    ));
+    assert!(!root.join(".claude").exists());
+    assert!(!source.is_symlink());
+    assert!(!source.join("subfolder").exists());
+    assert_eq!(fs::read(source.join("SKILL.md"))?, b"local edits");
+    Ok(())
+}
+
+/// Resolve the case of a new destination before installing a link that
+/// could otherwise redirect writes into the source tree.
+#[test]
+fn a_new_destination_cannot_alias_a_skill_on_a_case_insensitive_volume() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let tree = root.join("tree");
+    let draft = tree.join("wiki/skills/wiki/extra/wiki/draft.md");
+    fs::create_dir_all(draft.parent().unwrap())?;
+    fs::create_dir(tree.join(".git"))?;
+    fs::write(&draft, "local edits")?;
+    fs::create_dir(root.join(".agents"))?;
+    unix::fs::symlink("../.claude/skills/WIKI/extra", root.join(".agents/skills"))?;
+    let result = link(&tree, &root);
+    if root.join("TREE").exists() {
+        assert!(matches!(result, Err(LinkSkillsError::PrepareDirectory(_))));
+        assert!(!root.join(".claude/skills/wiki").is_symlink());
+    } else {
+        assert_eq!(result?.len(), 2);
+    }
+    assert_eq!(fs::read(&draft)?, b"local edits");
+    Ok(())
+}
+
+/// A callback failure stops the install before the next skill is written.
 #[test]
 fn a_failure_of_the_caller_stops_the_install_at_the_skill_it_was_handed() -> TestResult {
     let (_guard, root) = temp_root()?;
     let mut handed = Vec::new();
-    let result = skill::install(&root, |skill| {
+    let result = skill::install(&Destinations::home(&root)?, |skill| {
         handed.push(skill);
         Err(anyhow::anyhow!("the caller fails"))
     });
     assert!(result.is_err());
     assert_eq!(handed.len(), 1);
     assert!(root.join(".claude/skills").join(&handed[0].name).is_dir());
-    assert!(!root.join(".agents").exists());
+    assert_eq!(fs::read_dir(root.join(".agents/skills"))?.count(), 0);
     Ok(())
 }
 
 /// Installs the bundled skills under `root`, and returns each as placed.
 fn install(root: &Path) -> Result<Vec<InstalledSkill>, InstallSkillsError> {
     let mut placed = Vec::new();
-    skill::install(root, |skill| {
+    let destinations = Destinations::home(root).map_err(InstallSkillsError::PrepareDirectory)?;
+    skill::install(&destinations, |skill| {
         placed.push(skill);
         Ok::<(), InstallSkillsError>(())
     })?;
@@ -264,7 +335,8 @@ fn install(root: &Path) -> Result<Vec<InstalledSkill>, InstallSkillsError> {
 /// each as placed.
 fn link(checkout: &Path, root: &Path) -> Result<Vec<InstalledSkill>, LinkSkillsError> {
     let mut placed = Vec::new();
-    skill::link(checkout, root, |skill| {
+    let destinations = Destinations::home(root).map_err(LinkSkillsError::PrepareDirectory)?;
+    skill::link(checkout, &destinations, |skill| {
         placed.push(skill);
         Ok::<(), LinkSkillsError>(())
     })?;
@@ -273,10 +345,6 @@ fn link(checkout: &Path, root: &Path) -> Result<Vec<InstalledSkill>, LinkSkillsE
 
 /// Creates a temporary directory for one test and returns it with its
 /// canonical path, since a temporary directory is often behind a symlink.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made"
-)]
 fn temp_root() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard.path().canonicalize()?;

@@ -72,7 +72,7 @@ const PARENT: &str = "..";
 const PLACEHOLDER: &str = "...";
 
 /// How deep the two passes go into the tree before they stop, as Python
-/// stops v1's recursion a few levels sooner (D14): only rows that lead back
+/// stops v1's recursion a few levels sooner: only rows that lead back
 /// to a folder above them reach it.
 const RECURSION_LIMIT: usize = 1_000;
 
@@ -442,7 +442,7 @@ struct Indexed {
     /// listing failed.
     failed_listing: Option<WalkError>,
     /// Its index, where it is a file and was read: `None` where it is gone.
-    index: Result<Option<Arc<Parsed>>, ReadError>,
+    index: Result<Option<Arc<Parsed>>, MapError>,
 }
 
 /// Which comes first in the read of a folder: its listing or its index.
@@ -1019,14 +1019,9 @@ impl Pass<'_, '_> {
         if let Some(error) = indexed.failed_listing.take() {
             return Err(error.into());
         }
-        let missing = match mem::replace(&mut indexed.index, Ok(None)) {
-            Err(error) => return Err(MapError::Read(error)),
-            Ok(index) => {
-                let missing = index.as_ref().is_some_and(|parsed| parsed.markerless);
-                indexed.index = Ok(index);
-                missing
-            }
-        };
+        let index = mem::replace(&mut indexed.index, Ok(None))?;
+        let missing = index.as_ref().is_some_and(|parsed| parsed.markerless);
+        indexed.index = Ok(index);
         if missing {
             self.notices.push(Notice::IndexMarkerless {
                 path: index_of(folder),
@@ -1043,14 +1038,10 @@ impl Pass<'_, '_> {
         if !indexed.index_file {
             return Ok(None);
         }
-        let parsed = match mem::replace(&mut indexed.index, Ok(None)) {
-            Err(error) => return Err(MapError::Read(error)),
-            Ok(None) => return Ok(None),
-            Ok(Some(parsed)) => {
-                indexed.index = Ok(Some(Arc::clone(&parsed)));
-                parsed
-            }
+        let Some(parsed) = mem::replace(&mut indexed.index, Ok(None))? else {
+            return Ok(None);
         };
+        indexed.index = Ok(Some(Arc::clone(&parsed)));
         if let Some(error) = indexed.failed_listing.take() {
             return Err(error.into());
         }
@@ -1096,16 +1087,16 @@ pub(crate) fn parse_category(label: &str) -> (&str, &str) {
 
 /// Reads the index of the folder `folder` below `root`, listed as
 /// `entries`, and asks the file system about each of its rows.
-fn parse(root: &Path, folder: &str, entries: Option<&Folder>) -> Result<Option<Parsed>, ReadError> {
+fn parse(root: &Path, folder: &str, entries: Option<&Folder>) -> Result<Option<Parsed>, MapError> {
     Ok(read_index(root, folder)?.map(|text| parse_text(root, folder, &text, entries)))
 }
 
 /// Reads the index of the folder `folder` below `root`, or `None` where it
 /// is gone.
-fn read_index(root: &Path, folder: &str) -> Result<Option<String>, ReadError> {
+fn read_index(root: &Path, folder: &str) -> Result<Option<String>, MapError> {
     let index = RelativePath::new(index_of(folder))
         .expect("the index of a folder below the root should be a path below it");
-    read::current_text(root, &index, None)
+    read::current_text(root, &index, None).map_err(MapError::Read)
 }
 
 /// Reads `text`, the index of the folder `folder` below `root`, listed as

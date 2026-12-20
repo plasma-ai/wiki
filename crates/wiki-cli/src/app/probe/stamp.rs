@@ -6,7 +6,7 @@
 //! `zoneinfo` takes for no zone is answered as `None`, and a zone file that
 //! cannot be used as v1's `ValueError` with its reason, as `strftime`
 //! answers them; a zone whose file no folder of the search path holds is a
-//! refusal (D3). A field whose first line holds no colon raises v1's
+//! refusal. A field whose first line holds no colon raises v1's
 //! `IndexError`.
 
 use std::any;

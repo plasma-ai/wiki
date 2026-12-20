@@ -10,18 +10,16 @@
 
 Indexed knowledge bases with command-line tools for agents.
 
-A wiki keeps project knowledge as plain markdown, indexed at every level by
-`_index.md` files, read by consulting the index and opening only the pages that
-a task needs. Andrej Karpathy named this shape the
+Keep project knowledge in Markdown alongside your code. `wiki` builds an
+`_index.md` in each folder, so an agent can find a relevant page without reading
+the whole tree. The git merge driver reconciles generated links when branches
+change the same index. Authored prose merges as ordinary text.
+
+Andrej Karpathy named this shape the
 [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)
 pattern, and Google's
 [Open Knowledge Format](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing)
-describes a standardized format for such markdown knowledge bases. Most
-approaches leave a great deal of structuring for agents to maintain by hand;
-here a deterministic CLI generates the indexes and cross-links and auto-resolves
-the generated region of `_index.md` merges when parallel edits collide —
-authored content below the delimiter still merges (and can conflict) like any
-other text — so content is the only judgment call.
+describes a standardized format for Markdown knowledge bases.
 
 ______________________________________________________________________
 
@@ -37,20 +35,28 @@ ______________________________________________________________________
 
 ## Installation
 
-Install the `wiki` command from PyPI as a tool, with uv or pipx:
+Install the latest stable release from PyPI with uv or pipx.
 
 ```bash
 uv tool install plasma-wiki
+wiki --version
 ```
 
-`pipx install plasma-wiki` works the same way.
+`pipx install plasma-wiki` works too. This guide covers **wiki 2.0**. While 2.0
+is in preview, a plain install selects 1.x. To try a published candidate,
+specify its exact version with `uv tool install`. To try a local checkout, see
+[Development](#development). Check `wiki --version` in the environment where you
+run it, since a project can pin a different version. See the
+[migration notes](https://github.com/plasma-ai/wiki/blob/main/CHANGELOG.md)
+before upgrading a script. Version 2.0 removes the Python API and changes the
+shape of `wiki search --json`.
 
-`wiki` is a native binary. The wheels hold it for macOS on Apple silicon and for
-Linux on x86-64 and ARM64, with glibc or musl; on any other platform the install
-builds it from the source distribution, which needs a Rust toolchain. It runs no
-Python, though the installers need Python 3.11 or newer. At run time it needs
-`git`, `bash` with the usual POSIX tools for merges of `_index.md` files, and
-`curl` for the Obsidian plugin download in `wiki init` and `wiki config`.
+`wiki` 2.0 is a native binary. Wheels cover macOS on Apple silicon and Linux on
+x86-64 and ARM64 with glibc or musl. Building from source requires a Unix
+platform and a Rust toolchain. The installers need Python 3.11 or newer. At run
+time the binary needs `git`, `bash` with the usual POSIX tools for merges of
+`_index.md` files, and `curl` for the Obsidian plugin download in `wiki init`
+and `wiki config`.
 
 ### Skill
 
@@ -67,12 +73,12 @@ codex plugin marketplace add plasma-ai/plugins
 codex plugin add wiki@plasma
 ```
 
-Another install route is from the CLI, which copies (or symlinks) the skill into
-`~/.claude/skills` and `~/.agents/skills` (add `--project` for the current
-project only):
+Alternatively, copy the skill into `~/.claude/skills` and `~/.agents/skills`
+with the CLI. This replaces the `wiki` skill in both locations, including any
+existing symlinks. Use `wiki install --project` for the current directory only.
 
 ```bash
-wiki install [--link]
+wiki install
 ```
 
 After upgrading the package, re-run the install command to refresh the copied
@@ -85,151 +91,90 @@ in a development clone.
 
 ## Usage
 
-A wiki is a tree of markdown files linked together by `_index.md` files. Each
-folder becomes a section, and each markdown file becomes an entry. Wikis are
-designed to be read and written by both humans and agents: humans author content
-in Obsidian (or any editor), and agents query the wiki through the CLI to ground
-their work in project-specific knowledge.
+From the root of this repository, try the
+[example wiki](https://github.com/plasma-ai/wiki/tree/main/examples/hello)
+without writing any files.
 
-Every wiki root carries a `.wiki/` directory — the tool's namespace, holding
-`settings.json` (the file that declares the root; `wiki init` writes it and
-`wiki update` restores a missing one that git does not hold), the derived word
-counts and ranked full-text search caches, and the staged Obsidian config. Page,
-folder, and wiki names are lenient by default: spaces, dashes, mixed case, and
-unicode are all fine. Only characters that would break the wiki's structure —
-its path, link, and index syntax — are rejected, along with leading dots (hidden
-files) and the reserved `_index` name. A wiki can opt into stricter rules, such
-as ASCII-only or identifier-style names, through the `naming` block in
-`.wiki/settings.json`; `wiki lint` flags any name that violates the policy.
-Whole subtrees can be excluded from indexing with gitignore-style globs in
-`exclude.patterns` — excluded paths are never walked or linted, though
-`wiki read` still serves them. Prose wikilinks stay inside the wiki unless
-`links.external` lists folders outside it, as paths relative to the wiki root
-(`../src`, `../manual`): a `./` or `../` link, read from the wiki root like
-every other link, may then target a file or another wiki's page under a listed
-folder, whose entry is the link's prefix. The allowlist is a lint rule alone —
-`wiki lint` checks such links in place, while `wiki read` and every other
-command stay confined to the wiki root.
+```bash
+wiki map --path examples/hello --depth 0 --no-words
+wiki match --path examples/hello --lines 'customary'
+wiki read --path examples/hello world
+```
 
-Frontmatter timestamps default to UTC in ISO-8601. To change them, set a
-timezone (any IANA name) and format (a strftime string of `%Y`, `%m`, `%d`,
-`%H`, `%M`, `%S`, `%z`, `%:z`, `%%` and literal text) under `timestamp` in
-`.wiki/settings.json`. The stamps are tool-owned: `created:` is written when a
-file gains frontmatter and kept from then on, and `updated:` is rewritten on
-every write that changes content (a write that only normalizes CRLF line endings
-leaves it untouched). A hand edit goes undetected unless the value stops parsing
-under the configured format — `wiki lint` fails an unparseable stamp.
+The map shows one entry, `world: The customary first page.` The match shows the
+same description in the index and the page. The page's `desc:` field is the
+source of the index entry.
 
-Display names are path-derived: `wiki update` owns each entry's `name:`
-frontmatter and rewrites the H1 heading to match. An optional authored `title:`
-field — on any index or page — overrides the H1 while `name` stays tool-owned;
-set `title: null` (or delete the line) to unset it. When a page first gains
-frontmatter, `wiki update` seeds `title:` from its existing H1, so the authored
-heading survives adoption; a page with no H1 gains the path-derived heading and
-no title. Setting `titles.required` in `.wiki/settings.json` demands an authored
-title everywhere: `wiki update` seeds a `title: null` placeholder on every entry
-missing one and `wiki lint` fails each placeholder until a title is authored.
+To start your own wiki, run these commands in an empty project directory.
 
-Word counts shown by `wiki map` are computed from page bodies and cached in
-`.wiki/cache/word_counts.v2.json` under the wiki root — never stored in
-frontmatter, so editing a page dirties nothing else. The cache directory ignores
-itself via its own `.gitignore` and can be deleted at any time; it is rebuilt on
-demand. In the map, a page shows its own count and a folder shows `page/tree`
-(its index's words over the subtree total), abbreviated with `k`/`m` suffixes
-past a thousand. Descriptions print in full by default — `--desc-limit` (or the
-`map.desc_limit` setting) caps them to a character budget, and `-1` forces no
-truncation — while `wiki map --stat` sizes the dump (lines, chars, words)
-without printing it. The map's indent unit and truncation marker are
-configurable via `map.indent` and `map.ellipsis` in `.wiki/settings.json`.
+```bash
+wiki init
+printf '# First page\n\nA note about the project.\n' > wiki/first.md
+wiki update
+wiki search 'project'
+wiki lint --full
+```
 
-Ranked search uses the same self-ignored cache directory. `wiki search` builds
-an SQLite FTS5 index on first use and refreshes added, changed, and removed
-Markdown pages before each query. BM25 ranking weights titles, descriptions,
-headings, and frontmatter tags above body prose; the default query form safely
-combines terms with AND, while `--prefix`, `--tag`, `--raw`, and `--json` cover
-agent workflows.
+Fill in `desc: ...` in `wiki/first.md` and `wiki/_index.md`, then run
+`wiki update` again. Write index prose below `***`. The tool maintains the links
+above it. Use `wiki update --check` to preview changes without writing.
 
-### CLI
+### How a Wiki Works
 
-Use the `/wiki` skill to manage wikis, or drive the `wiki` CLI directly.
+Run wiki commands from inside a wiki or the project containing `wiki/`.
+Otherwise pass `--path` with the folder holding `.wiki/settings.json`. Use
+`wiki --help` to list commands and `wiki <command> --help` to see options.
 
-Initialize a wiki in the current project and configure integrations:
+| To                                          | Run                                                             |
+| ------------------------------------------- | --------------------------------------------------------------- |
+| Browse one section                          | `wiki map guides --depth 1`                                     |
+| Find the five most relevant pages           | `wiki search 'parser design' --limit 5 --json`                  |
+| Find matching lines by regex                | `wiki match -i 'parsers?' --lines`                              |
+| Read the first ten body lines               | `wiki read guides/setup --lines :10`                            |
+| Add a folder, description and introduction  | `wiki new notes --desc 'Design notes.' --content 'Start here.'` |
+| Check generated files and validate the wiki | `wiki update --check && wiki lint --json`                       |
 
-- `wiki init` — scaffold a new wiki with a root index
-- `wiki config` — install Obsidian plugins and the git merge driver
+`wiki map` displays the index rows, so an unlinked page will be missing.
+`wiki search` indexes Markdown pages directly, excluding indexes. It requires
+all query terms by default and ranks hits in titles, headings, descriptions and
+tags above body text. Both commands maintain disposable caches under
+`.wiki/cache/`.
 
-The merge driver itself lives in each clone's local git config; the committed
-`.gitattributes` only names it, so every contributor runs `wiki config` once
-after cloning.
+**Editing.** Move the file to change its `name`. Set `title` in the YAML
+frontmatter to override its heading. The tool sets `created` and `updated`.
+Write links relative to the wiki root, like `[[guides/setup]]` or
+`[[guides/_index]]`. To customize name rules, exclusions, external links,
+timestamps or map output, see the
+[settings reference](https://docs.plasma.ai/wiki/configuration.html).
 
-wiki 1.x could run a wiki's own Python hook, `.wiki/wiki.py`. wiki 2.0 runs
-none: every command but the merge driver refuses a wiki that holds one, naming
-the hook, and the merge driver merges such a wiki without it. Remove the hook to
-use the wiki with 2.0, or keep that wiki on 1.x.
+**Working in git.** Run `wiki config` once after cloning. This registers the
+merge driver in the clone's local git config and refreshes the Obsidian
+integration. Review and commit the `.gitattributes` mappings if they are new.
+For a wiki that uses a `.wiki/wiki.py` hook, stay on 1.x until you remove the
+hook. Version 2.0 refuses to open such a wiki and its merge driver runs without
+the hook.
 
-Maintain indexes as files are added and removed:
-
-- `wiki lint` — validate structure and flag issues
-- `wiki update` — sync index links with the filesystem
-- `wiki new` — create an indexed folder with an authored desc and content
-
-`wiki lint` exits 1 on issues and 0 on a clean wiki (soft notes go to stderr and
-never affect the exit code — a stale wikilink in prose is a note (an issue under
-the opt-in `lint.strict` setting), while a broken link in a generated index
-block, a prose link naming a folder rather than its `_index` page, a `./`,
-`../`, or absolute prose link that lands inside the wiki, a `./` or `../` prose
-link outside every allowlisted folder, or frontmatter a strict YAML reader
-rejects, is an issue). A note kind that repeats prints as one count line, such
-as `12 indexes have empty content`; `wiki lint --full` lists each note. Scripts
-should read `wiki lint --json` — one JSON document on stdout listing every issue
-and note with a `severity` and `kind` — rather than parse the prose; the exit
-code is unchanged. A page that must display otherwise-flagged content — sample
-conflict markers, stale link examples — wraps those lines in a
-`<!-- start: no-lint -->` ... `<!-- end: no-lint -->` region, which suppresses
-the positional rules, notes included, for just that span.
-
-Browse structure, search across content, and read entries:
-
-- `wiki map` — print an indented tree overview
-- `wiki search` — rank relevant pages with SQLite FTS5
-- `wiki match` — match content with regex
-- `wiki read` — read a named entry
-
-Commands other than `init` operate on the enclosing wiki when run from inside
-one (the root is the ancestor declaring itself with `.wiki/settings.json`; an
-undeclared index tree resolves to its outermost `_index.md`, unless the tree
-encloses a declared root — then resolution refuses and directs you to that
-root), or else on the `wiki/` folder under the current directory; pass `--path`
-to target another wiki. `map`, `search`, `match`, `update`, and `lint` accept an
-optional name argument to restrict scope to a subtree. Run `wiki --help` and
-`wiki <command> --help` for full option descriptions.
+**Scripting.** `wiki lint` exits 1 for issues. Notes alone pass.
+`wiki update --check` exits 1 for pending updates. `wiki search` and
+`wiki match` exit 1 for no results. All four exit 2 on command errors. Use
+`--json` for structured lint and search results. In 2.0, read the `issues` and
+`notes` arrays for lint and the `results` array for search. See the
+[CLI reference](https://docs.plasma.ai/wiki/cli/index.html) for the output
+formats.
 
 ### Formatters
 
-The `***` delimiter and `[[wikilinks]]` are load-bearing syntax:
-mdformat/prettier-style hooks rewrite `***` to `---` and backslash-escape the
-brackets, demoting the generated link block to plain text. `wiki update` repairs
-a mangled index and `wiki lint` names the damage signatures (escaped wikilinks,
-a thematic break standing where `***` belongs), but don't rely on the repair —
-pick a lane.
-
-For mdformat, add the [mdformat-wiki](https://pypi.org/project/mdformat-wiki/)
-plugin, which teaches it to leave wikilinks, frontmatter, and the `***`
-delimiter untouched, so wiki faces round-trip byte-identically. Under
-pre-commit:
+A formatter that rewrites `***` or escapes `[[wikilinks]]` can break an index.
+For mdformat, add [mdformat-wiki](https://pypi.org/project/mdformat-wiki/).
+Remove `mdformat-frontmatter` from the same hook to avoid two competing YAML
+renderers.
 
 ```yaml
 - id: mdformat
   additional_dependencies: [mdformat-wiki]
 ```
 
-If the hook already lists `mdformat-frontmatter`, remove it — both plugins
-register a frontmatter renderer and whichever the environment discovers first
-wins; when `mdformat-frontmatter` wins, it re-serializes the YAML (quoting
-values, blanking `null`s) instead of leaving it untouched.
-
-For formatters with no plugin lane, exclude the wiki root instead — for
-prettier, add it to `.prettierignore`:
+For Prettier, add the wiki root to `.prettierignore`.
 
 ```text
 wiki/
@@ -255,14 +200,18 @@ A reboot resets the value.
 
 ### Install
 
-The tool is a Cargo workspace under `crates/`. Install the pinned Rust
-toolchain, then run `install.sh` in the repository root, which builds the `wiki`
-binary into a Python environment beside the lint and docs tools. With no
-environment active it creates and uses a local `.venv`; with one active (e.g.
-pyenv) it installs into that environment, without recreating it:
+To try the Rust CLI from a checkout, run these commands at the repository root.
 
 ```bash
 rustup toolchain install
+cargo run --locked -- map --path examples/hello --no-words
+```
+
+For the lint and docs tools, run `install.sh` with no active virtual environment
+to create a local `.venv`. With an environment active, the script syncs that
+environment instead and can remove packages outside the requested groups.
+
+```bash
 ./install.sh --groups=lint,docs
 ```
 
@@ -336,6 +285,8 @@ license texts are in
 [THIRD-PARTY-NOTICES.txt](https://github.com/plasma-ai/wiki/blob/main/THIRD-PARTY-NOTICES.txt),
 which ships with the package.
 
+The package includes the Rust standard library's
+[copyright notices](https://github.com/plasma-ai/wiki/blob/main/licenses/rust/COPYRIGHT-library.html).
 The binary also links routines of compiler-builtins, the Rust toolchain's
 library of the routines the compiler calls, licensed MIT and Apache-2.0 with the
 LLVM exception. Its license texts are in

@@ -84,10 +84,6 @@ struct Found {
 impl Sandbox {
     /// Makes a sandbox that holds `files`, each a path below its folder and
     /// its text, with the folders they are in.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
-    )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;

@@ -13,7 +13,7 @@
 //! The walk then classifies each entry of a folder it reaches in memory, in
 //! v1's order: an index, a name that opens with a dot, a link, an exclude
 //! pattern, and the fence. A name that is not UTF-8 is managed only where
-//! none of these takes it out, and the engine refuses it there (D4). The
+//! none of these takes it out. Refuse it before writing an invalid name. The
 //! patterns are matched against such a path's folder alone, which is text,
 //! so a name that only a pattern for the name itself would take out is
 //! refused too. The fence reads a path's bytes, so a name under an excluded
@@ -166,10 +166,10 @@ pub enum Cause {
 /// The failure of [`Listing::walk`] and [`Listing::fence`].
 #[derive(Debug, thiserror::Error)]
 pub enum WalkError {
-    /// A name the wiki would manage is not valid UTF-8 (D4).
+    /// A name the wiki would manage is not valid UTF-8.
     #[error(
         "{}: name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     NotUtf8 {
         /// The entry, relative to the wiki's root.
@@ -197,7 +197,7 @@ pub enum WalkError {
     /// A folder's index is no regular file, such as a FIFO, whose read
     /// would wait for a writer, in the words the settings file is refused
     /// in.
-    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    #[error("Cannot read {} (not a regular file).", path::diagnostic(.path))]
     IndexNotFile {
         /// The index, relative to the wiki's root.
         path: PathBuf,
@@ -205,7 +205,7 @@ pub enum WalkError {
     /// A folder's index is a link that reaches no file, because its target
     /// is missing, it loops or its path runs through a file, which a run
     /// would sweep into a placeholder index.
-    #[error("Cannot read {} (a broken link).", path::py_display(.path))]
+    #[error("Cannot read {} (a broken link).", path::diagnostic(.path))]
     IndexBrokenLink {
         /// The index, relative to the wiki's root.
         path: PathBuf,
@@ -216,8 +216,8 @@ pub enum WalkError {
     /// and no run converges. v1 asks of no other index.
     #[error(
         "Cannot read {} (the same file as {}).",
-        path::py_display(.index),
-        path::py_display(.file)
+        path::diagnostic(.index),
+        path::diagnostic(.file)
     )]
     IndexNotOwn {
         /// The index, relative to the wiki's root.
@@ -228,7 +228,7 @@ pub enum WalkError {
     /// A folder's index is a symlink to a file the walk does not keep, such
     /// as one outside the wiki or in `.git`, whose text a run would copy
     /// into the regular index it writes in the link's place.
-    #[error("Cannot read {} (a symlink).", path::py_display(.path))]
+    #[error("Cannot read {} (a symlink).", path::diagnostic(.path))]
     IndexLink {
         /// The index, relative to the wiki's root.
         path: PathBuf,
@@ -444,7 +444,7 @@ impl<'a> Listing<'a> {
     /// Refuses a wiki that the walk of the whole tree refuses for what it
     /// holds, for a write whose own walk covers one folder, since the
     /// refresh of the counts would make that walk only after the writes: a
-    /// name that is not UTF-8 anywhere below the root (D4), and an index
+    /// name that is not UTF-8 anywhere below the root, and an index
     /// that is no regular file, a link reaching no file, not a file of its
     /// own or a link. Returns the walk, which the refresh then takes, as v1's
     /// `_walk_root` returns it, or `None` where the walk fails otherwise.

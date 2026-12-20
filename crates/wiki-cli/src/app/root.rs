@@ -118,7 +118,7 @@ mod tests {
     #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves its temporary folder as the engine does, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn resolution_keeps_its_notices_and_fails_after_them() -> anyhow::Result<()> {
         let folder = TempDir::new()?;
@@ -127,7 +127,7 @@ mod tests {
         fs::create_dir(&wiki)?;
         fs::write(wiki.join("_index.md"), "x\n")?;
         let config = config(&top);
-        let mut output = Output::new(Arc::default());
+        let mut output = Output::new(Arc::default())?;
         let running = AtomicBool::new(false);
         let context = Context::new(&running);
 
@@ -164,7 +164,7 @@ mod tests {
         let folder = TempDir::new()?;
         let top = folder.path().canonicalize()?;
         let config = config(&top);
-        let mut output = Output::new(Arc::default());
+        let mut output = Output::new(Arc::default())?;
         let stopped = AtomicBool::new(true);
 
         let resolved = resolve(
@@ -187,6 +187,7 @@ mod tests {
             user_home: Some(top.to_path_buf()),
             trace: None,
             tzpath: Vec::new(),
+            #[cfg(feature = "probe")]
             temp: top.to_path_buf(),
             cwd: Ok(top.to_path_buf()),
             pwd: None,

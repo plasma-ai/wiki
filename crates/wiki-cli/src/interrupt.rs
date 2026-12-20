@@ -108,7 +108,7 @@ impl Interrupt {
 /// leaves none running.
 #[expect(
     unsafe_code,
-    reason = "no safe interface registers an action that kills a process; see AGENTS.md, Rust Workspace"
+    reason = "no safe interface registers a signal handler that kills the children"
 )]
 fn kill_children_again(signal: c_int, received: Arc<AtomicBool>) -> io::Result<()> {
     let action = move || {

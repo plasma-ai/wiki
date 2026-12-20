@@ -125,10 +125,6 @@ fn offline_mode_refuses_a_value_that_is_not_utf8(value: &[u8], shown: &str) {
 /// copied whole, a file beside the plugins is passed by, and the bundled
 /// plugin is enabled and `app.json` seeded in a vault that has neither.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the staged config it builds, and reads what the run wrote"
-)]
 fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> TestResult {
     let (_guard, root) = temp_root()?;
     let staged = root.join(".wiki/obsidian/plugins");
@@ -239,10 +235,6 @@ fn a_file_the_install_cannot_take_is_named(
 /// new-link format the user chose kept; and that a second run changes
 /// nothing.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the vault it builds, and reads what the run wrote"
-)]
 fn an_install_keeps_the_users_own_settings() -> TestResult {
     let (_guard, root) = temp_root()?;
     let vault = root.join(".obsidian");
@@ -319,10 +311,6 @@ fn an_install_keeps_the_users_own_settings() -> TestResult {
 /// beside `community-plugins.json` is no JSON, one beside a plugin's folder
 /// no plugin.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the staged config it builds"
-)]
 fn a_dot_named_entry_of_the_staged_config_is_passed_over() -> TestResult {
     let (_guard, root) = temp_root()?;
     let staged = root.join(".wiki/obsidian");
@@ -387,10 +375,6 @@ fn a_file_that_is_no_regular_file_is_refused(odd: &str, kind: &str) -> TestResul
 /// an empty vault, and puts a file of the kind `kind`, a FIFO or a socket,
 /// at `odd`, below `root`. The socket is bound at a short path and moved
 /// into place, as a socket's path has a length limit.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the staged config it builds"
-)]
 fn odd_config(root: &Path, odd: &str, kind: &str) -> TestResult {
     fs::create_dir_all(root.join(".wiki/obsidian/plugins/notes"))?;
     fs::create_dir_all(root.join(".obsidian"))?;
@@ -482,10 +466,6 @@ fn a_failed_download_writes_no_plugin_code(curl: Option<&str>, warning: &str) ->
 
 /// Writes a wiki at `root` whose staged plugin `notes` holds a settings
 /// file, with `contents` at `broken`, or a folder there where it is `None`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the vault it builds"
-)]
 fn broken_vault(root: &Path, broken: &str, contents: Option<&[u8]>) -> TestResult {
     let staged = root.join(".wiki/obsidian/plugins/notes");
     fs::create_dir_all(&staged)?;
@@ -503,10 +483,6 @@ fn broken_vault(root: &Path, broken: &str, contents: Option<&[u8]>) -> TestResul
 /// Writes a wiki at `root` whose staged config is the template's, with
 /// `staged` its `app.json` and `app` the vault's where each is given, and
 /// returns the path of the vault's `app.json`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the vault it builds"
-)]
 fn link_format_vault(root: &Path, app: Option<&str>, staged: Option<&str>) -> TestResult<PathBuf> {
     fs::create_dir(root.join(".wiki"))?;
     fs::write(root.join("_index.md"), "x\n")?;
@@ -525,10 +501,6 @@ fn link_format_vault(root: &Path, app: Option<&str>, staged: Option<&str>) -> Te
 
 /// Writes a root index into the wiki at `root`, and a stand-in `curl` that
 /// runs the shell `script` into the folder `bin`, where one is given.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a stand-in curl and the wiki it builds"
-)]
 fn stand_in(root: &Path, bin: &Path, script: Option<&str>) -> TestResult {
     fs::write(root.join("_index.md"), "x\n")?;
     if let Some(script) = script {
@@ -562,10 +534,6 @@ fn mode(path: &Path) -> TestResult<u32> {
 }
 
 /// Makes a temporary folder and returns it, resolved.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made"
-)]
 fn temp_root() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard.path().canonicalize()?;

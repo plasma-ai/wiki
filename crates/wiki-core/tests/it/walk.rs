@@ -47,10 +47,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -59,10 +55,6 @@ impl Sandbox {
 
     /// Writes each file of `files`, a path below the sandbox and its text,
     /// with the folders it is in.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn files(&self, files: &[(&str, &str)]) -> TestResult {
         for (relative, text) in files {
             let path = self.top.join(relative);
@@ -543,10 +535,6 @@ enum Made {
 /// socket, is no part of the walk, as v1's walk passes it by, and that a
 /// git found but not run fails the walk where an entry needs the fence.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_socket_is_passed_by_and_a_git_that_cannot_run_fails_the_walk() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.files(&[("w/page.md", "")])?;
@@ -601,10 +589,6 @@ fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
 /// file; and that a folder or a FIFO, no regular file, is refused before
 /// its read, as a FIFO's would wait for a writer.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_read_gives_text_as_v1_reads_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = &sandbox.top;
@@ -679,10 +663,6 @@ mod not_utf8 {
     use super::*;
 
     /// Writes `files`, each a path below the sandbox as bytes and its text.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn write(sandbox: &Sandbox, files: &[(&[u8], &str)]) -> TestResult {
         for (relative, text) in files {
             let path = sandbox.top.join(OsStr::from_bytes(relative));
@@ -694,8 +674,7 @@ mod not_utf8 {
 
     /// Checks that a name the wiki would manage, and one that only an
     /// exclude pattern would take out, are refused with a message that
-    /// names the entry and the byte, and that the tree is left as it was
-    /// (D4).
+    /// names the entry and the byte, and that the tree is left as it was.
     #[test_case(b"w/refused/caf\xe9.md", &[], "refused/caf\\udce9.md", 11; "a page")]
     #[test_case(b"w/refused/dir\xff/inner.md", &[], "refused/dir\\udcff", 11; "a folder")]
     #[test_case(b"w/refused/raw-\xe9.md", &["raw-*"], "refused/raw-\\udce9.md", 12; "a page a pattern names")]
@@ -714,7 +693,7 @@ mod not_utf8 {
         assert_eq!(
             refused.map_err(|error| error.to_string()),
             Err(format!(
-                "{shown}: name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it"
+                "'{shown}': name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it"
             ))
         );
         assert!(notices.is_empty(), "{notices:?}");

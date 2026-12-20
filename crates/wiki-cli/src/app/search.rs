@@ -42,7 +42,7 @@ use crate::config::Config;
 )]
 pub(crate) struct SearchArgs {
     // The query, the name and the tag are taken as UTF-8, as SQLite and the
-    // resolution read them, so one that is not is a usage error (D16).
+    // resolution read them, so one that is not is a usage error.
     #[arg(help = "Terms to search, combined with AND by default")]
     query: String,
     #[arg(help = "Restrict scope to named subtree (relative path)")]

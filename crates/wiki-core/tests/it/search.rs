@@ -51,10 +51,6 @@ struct Searched {
 impl Sandbox {
     /// Makes a sandbox whose wiki holds `files`, each a path below the root
     /// and its bytes, beside its settings.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made and writes its settings"
-    )]
     fn new(files: &[(&str, &[u8])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("w");
@@ -72,10 +68,6 @@ impl Sandbox {
     }
 
     /// Writes `bytes` to the file `name` below the root.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes and changes the files of the tree it builds"
-    )]
     fn write(&self, name: &str, bytes: &[u8]) -> TestResult {
         let path = self.root.join(name);
         fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
@@ -380,7 +372,8 @@ fn edits_and_removals_leave_no_stale_fts_rows() -> TestResult {
 
 /// Checks that a page is found by each field of its row: its name and its
 /// title where they differ from its stem, its description, a heading, its
-/// tags, and a prefix of a word under `prefix`.
+/// tags, and a prefix of a word under `prefix`. Byte order marks before
+/// the name must not shift the tags field onto its preceding comment.
 #[test_case("seal", false ; "the name")]
 #[test_case("otter", false ; "the title")]
 #[test_case("haddock", false ; "the description")]
@@ -390,8 +383,8 @@ fn edits_and_removals_leave_no_stale_fts_rows() -> TestResult {
 fn a_page_is_found_by_each_field(text: &str, prefix: bool) -> TestResult {
     let sandbox = Sandbox::new(&[(
         "a.md",
-        b"---\nname: seal\ntitle: otter\ndesc: haddock\ntags: [arctic]\n---\n\n\
-        ## kelp\n\nwalrus\n",
+        "---\n\u{feff}\u{feff}name: seal\ntitle: otter\ndesc: haddock\n# tags\ntags: [arctic]\n---\n\n\
+        ## kelp\n\nwalrus\n".as_bytes(),
     )])?;
     let query = Query {
         text,
@@ -411,8 +404,8 @@ fn a_page_is_found_by_each_field(text: &str, prefix: bool) -> TestResult {
 
 /// Checks each failure of a search: a scope that names no folder, an
 /// interrupt met as the scope resolves and as the walk lists, a folder the
-/// walk cannot list, a field that cannot be read, a cache folder that
-/// cannot be made or written, and an index that cannot be opened.
+/// walk cannot list, a cache folder that cannot be made or written, and
+/// an index that cannot be opened.
 #[test]
 fn each_failure_of_a_search_is_its_own() -> TestResult {
     let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("shut/b.md", b"walrus\n")])?;
@@ -447,21 +440,8 @@ fn each_failure_of_a_search_is_its_own() -> TestResult {
         "{unlisted:?}"
     );
 
-    // Two byte order marks place each key line on the line above it, which
-    // holds no colon, where v1 raises.
-    sandbox.write(
-        "c.md",
-        "---\n\u{feff}\u{feff}a: b\n# c\ntags: [x]\n---\n\nwalrus\n".as_bytes(),
-    )?;
-    let unread = sandbox.search("walrus", "", None).err();
-    assert!(
-        matches!(unread, Some(SearchError::ReadField { .. })),
-        "{unread:?}"
-    );
-    fs::remove_file(sandbox.root.join("c.md"))?;
-
     let cache = sandbox.root.join(".wiki/cache");
-    fs::remove_dir_all(&cache)?;
+    assert!(!cache.try_exists()?);
     sandbox.write(".wiki/cache", b"")?;
     let unmade = sandbox.search("walrus", "", None).err();
     assert!(

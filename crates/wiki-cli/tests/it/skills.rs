@@ -79,10 +79,6 @@ fn link_points_the_agents_at_the_development_clone() -> TestResult {
 /// Checks that a failure prints one `error:` line, with the message of each
 /// cause after it, as v1 prints a failure of `install`, and exits 2.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_failure_prints_one_error_line() -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::write(
@@ -214,6 +210,39 @@ fn install_into_a_project_refuses_a_link_git_tracks() -> TestResult {
     Ok(())
 }
 
+/// An untracked link can lead through a second link that the repository
+/// tracks. Both an agent folder and the shell's route need the full check.
+#[test]
+fn project_install_checks_each_hop_of_an_untracked_link() -> TestResult {
+    for through_pwd in [false, true] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        let shared = work.join("shared");
+        fs::create_dir(&shared)?;
+        sandbox.git(&work, &["init", "-q"])?;
+        unix::fs::symlink("shared", work.join("redirect"))?;
+        sandbox.git(&work, &["add", "--", "redirect"])?;
+        let mut run = sandbox.command(&["install", "--project"]);
+        if through_pwd {
+            let alias = work.join("alias");
+            unix::fs::symlink("redirect", &alias)?;
+            run.current_dir(&shared).env("PWD", alias);
+        } else {
+            fs::create_dir(work.join(".agents"))?;
+            unix::fs::symlink("../redirect", work.join(".agents/skills"))?;
+        }
+        let before = tree(&work)?;
+        let output = sandbox.observe(run)?;
+        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert!(
+            output.stderr.contains("redirect") && output.stderr.contains("is a symlink git tracks"),
+            "{output}"
+        );
+        assert_eq!(tree(&work)?, before);
+    }
+    Ok(())
+}
+
 /// Checks that `install --project` writes the skill through a symlink git
 /// does not track, the user's own, such as a skills folder shared between
 /// projects: in a repository that does not track it and outside a
@@ -272,17 +301,17 @@ fn install_into_a_project_follows_a_link_git_does_not_track() -> TestResult {
 }
 
 /// Checks that `install --project` refuses a link in a repository where git
-/// cannot tell of it: git missing from the `PATH`, or failing, as in a
-/// repository it refuses for its owner. The run says git could not tell,
-/// with the line git failed with, exits 2 and leaves the tree as it was.
+/// cannot tell of it. git may be missing from the `PATH`, fail, or name
+/// a working tree that is gone. The run says why git could not tell,
+/// exits 2 and leaves the tree as it was.
 /// Outside a repository, where git tracks nothing, the link is followed
 /// without git.
 #[test]
-#[expect(clippy::disallowed_methods, reason = "the test writes a stand-in git")]
 fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult {
     for (git, repository) in [
         ("git missing", true),
         ("git failing", true),
+        ("missing working tree", true),
         ("git missing", false),
     ] {
         let sandbox = Sandbox::new()?;
@@ -295,16 +324,20 @@ fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult
             sandbox.git(&project, &["init", "-q"])?;
         }
         unix::fs::symlink("../shared", project.join(".claude"))?;
-        // A `PATH` with no git, or with a git that fails as git fails in a
-        // repository it refuses.
+        // A `PATH` with no git, or one that refuses the repository or names
+        // a missing working tree.
         let bin = sandbox.home().join("bin");
         fs::create_dir(&bin)?;
-        if git == "git failing" {
+        let script = match git {
+            "git failing" => {
+                Some("#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n")
+            }
+            "missing working tree" => Some("#!/bin/sh\necho \"$PWD/gone\"\n"),
+            _ => None,
+        };
+        if let Some(script) = script {
             let stand_in = bin.join("git");
-            fs::write(
-                &stand_in,
-                "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
-            )?;
+            fs::write(&stand_in, script)?;
             fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
         }
         let before = tree(&work)?;
@@ -312,10 +345,10 @@ fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult
         run.current_dir(&project).env("PATH", &bin);
         let output = sandbox.observe(run)?;
         if repository {
-            let said = if git == "git missing" {
-                "git was not found"
-            } else {
-                "fatal: detected dubious ownership"
+            let said = match git {
+                "git missing" => "git was not found",
+                "missing working tree" => "git names a different working tree",
+                _ => "fatal: detected dubious ownership",
             };
             assert_eq!(output.status.code(), Some(2), "{git}: {output}");
             assert_eq!(

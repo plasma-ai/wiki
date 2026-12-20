@@ -104,10 +104,6 @@ fn the_text_options_take_a_value_that_opens_with_a_dash() -> TestResult {
 /// stderr, then the index it made on stdout; and that a refusal prints the
 /// notices said before it, the settings warnings, then the error.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the settings file of the wiki it builds"
-)]
 fn the_sweeps_notices_print_before_the_index_or_the_refusal() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -147,10 +143,6 @@ fn the_sweeps_notices_print_before_the_index_or_the_refusal() -> TestResult {
 /// `new` words it: `new` takes no `--full`. `--quiet` drops that hint and
 /// the `Created` line, and keeps the notices.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the pages of the wiki it builds"
-)]
 fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -209,10 +201,6 @@ fn a_signal_in_the_sweep_leaves_the_index_written(name: &str, killed: i32) -> Te
     let real = git::real_git()?;
     let sandbox = Sandbox::new()?;
     let root = many_pages(&sandbox)?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the settings of the tree it builds"
-    )]
     fs::write(root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
     sandbox.git(&root, &["init", "-q"])?;
     let bin = sandbox.work().join("bin");
@@ -266,14 +254,9 @@ fn a_signal_in_the_sweep_leaves_the_index_written(name: &str, killed: i32) -> Te
 
 /// Checks that a folder below another refuses a name that is not UTF-8
 /// outside its parent, with exit 2 and a message that names it, before the
-/// index is written, though the walk of the parent does not reach the name
-/// (D4).
+/// index is written, though the walk of the parent does not reach the name.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds and reads those the run leaves"
-)]
 fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -293,7 +276,7 @@ fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> T
     ];
     assert_snapshot!(sandbox.run(&args)?, @r"
     ------- stderr -------
-    error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    error: 'other/\udcff.md': name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert!(!root.join("notes/fresh").exists());
@@ -368,10 +351,6 @@ fn tree(root: &Path) -> TestResult<Vec<PathBuf>> {
 /// folder `notes` holds a row to a page that is gone and none to its bare
 /// page, and whose folder `notes/raw` holds a bare page and a file and no
 /// index, and returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;
@@ -394,10 +373,6 @@ fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
 /// Makes a declared wiki at `w` in the sandbox's working folder, whose
 /// [`FOLDERS`] folders each hold [`PAGES`] bare pages and no index, and
 /// returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn many_pages(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

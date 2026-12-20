@@ -18,6 +18,7 @@ use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
+use wiki_pytext::path;
 
 use crate::app::clock;
 use crate::app::condense;
@@ -139,7 +140,7 @@ pub(crate) fn run(
     let said = said(&notices, stopped, interrupt.signal());
     said.print(output, interrupt)?;
     let created = result?;
-    output.status(&format!("Created {created}."))?;
+    output.status(&format!("Created {}.", path::diagnostic(created.as_str())))?;
     Ok(CommandOutcome::Success)
 }
 

@@ -18,9 +18,8 @@ Conventions
 Wiki root resolution
 ~~~~~~~~~~~~~~~~~~~~
 
-Every command except ``wiki install`` and ``wiki init`` operates on an
-existing wiki and accepts ``--path <dir>`` to name its root directly. Without
-``--path``, the root resolves in this order:
+Commands that operate on an existing wiki accept ``--path <dir>`` to name its
+root directly. Without ``--path``, wiki uses the first root it finds.
 
 1. The nearest ancestor of the current directory (itself included) holding the
    declared-root marker ``.wiki/settings.json``.
@@ -126,11 +125,11 @@ Every command takes two global options, before or after the command name:
      - Behavior
    * - ``--color <WHEN>``
      - ``auto``
-     - Color the ``error:``, ``warning:`` and ``hint:`` labels on stderr:
-       ``always``, ``never``, or ``auto``, which colors them when stderr is a
-       terminal that takes color, and follows ``NO_COLOR``, ``CLICOLOR`` and
-       ``CLICOLOR_FORCE``. Nothing else is colored, and no byte of a page,
-       name or message is changed or stripped on either stream.
+     - Use ``always``, ``never`` or ``auto`` to control color on stderr for
+       ``error:``, ``caused by:``, ``warning:`` and ``hint:``. The default colors
+       labels on terminals that support color and follows ``NO_COLOR``,
+       ``CLICOLOR`` and ``CLICOLOR_FORCE``. The color setting leaves stdout
+       unchanged.
    * - ``-q``, ``--quiet``
      - off
      - Print no progress lines (``Updated 2 files.``, ``Created
@@ -150,6 +149,13 @@ and the count line of ``update --check``; notices; warnings, after
 ``warning:``; hints, after ``hint:``; and errors. A command that changes files
 (``update``, ``new``, ``init``, ``config``, ``install``) prints nothing on
 stdout.
+
+On stderr, wiki quotes names and paths containing control characters,
+Unicode line or paragraph separators, bidirectional controls or bytes that
+are invalid UTF-8. It uses Python's ``repr`` notation, so a newline appears
+as ``\n`` within the quoted name. This keeps a filename from starting a new
+diagnostic line. The rule applies only to stderr. Plain-text results on
+stdout can include control characters from the files.
 
 Errors and exit codes
 ~~~~~~~~~~~~~~~~~~~~~

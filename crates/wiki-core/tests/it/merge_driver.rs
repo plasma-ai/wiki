@@ -128,6 +128,33 @@ fn a_file_with_pending_work_is_left_as_it_stands(tracked: bool, untracked: &str)
     Ok(())
 }
 
+/// Checks that a file git ignores or cannot report on keeps its contents
+/// and the warning says why the mappings were skipped.
+#[test_case(".gitignore", ".gitattributes\n", "git ignores it" ; "ignored")]
+#[test_case(".git/index", "broken", "git status failed" ; "unreadable index")]
+fn a_file_git_cannot_confirm_is_clean_is_left_alone(
+    file: &str,
+    text: &str,
+    reason: &str,
+) -> TestResult {
+    let (_guard, top, git) = repository()?;
+    let path = top.join(".gitattributes");
+    write(&path, "*.png binary\n")?;
+    write(top.join(file), text)?;
+
+    let skipped = merge_driver::configure(&git, &top, support::running())?;
+    assert_eq!(
+        skipped,
+        [format!(
+            "Skipping {}: {reason}, so wiki did not add '**/_index.md merge=wiki' and \
+            '*.md merge=wiki'.",
+            path.display()
+        )]
+    );
+    assert_eq!(read_text(&path)?, "*.png binary\n");
+    Ok(())
+}
+
 /// Checks that a repository whose top folder's name ends in white space is
 /// wired there, and that a repository beside it, named without that white
 /// space, is left as it is.
@@ -526,29 +553,17 @@ fn read(git: &Git, cwd: &Path, args: &[&str]) -> TestResult<String> {
 }
 
 /// Writes `text` to the file `path`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the repository it builds"
-)]
 fn write(path: impl AsRef<Path>, text: &str) -> TestResult {
     fs::write(path, text)?;
     Ok(())
 }
 
 /// Returns the text of the file `path`, its bytes as they are.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads what the run wrote, its line breaks as they are"
-)]
 fn read_text(path: impl AsRef<Path>) -> TestResult<String> {
     Ok(fs::read_to_string(path)?)
 }
 
 /// Makes a temporary folder and returns it, resolved.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made"
-)]
 fn temp_root() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard.path().canonicalize()?;

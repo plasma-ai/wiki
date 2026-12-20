@@ -17,7 +17,6 @@ use wiki_core::git::Git;
 use wiki_core::merge;
 use wiki_core::merge::MergeEnvironment;
 use wiki_core::merge::MergeFiles;
-use wiki_format::ReadFieldError;
 
 use crate::support;
 use crate::support::TestResult;
@@ -88,6 +87,11 @@ fn index(block: &str, heading: &str, rows: &[&str]) -> String {
     "---\nname: w\n---\r\n\r\n# w\r\n\r\n[[a|a]]: a\n\n[[b|b]]: b\n\n***\r\n";
     "the lines left alone keep their endings"
 )]
+#[test_case(
+    &index("\u{feff}\u{feff}\ntitle: [a]\n", "# old", &["[[a|a]]: a"]),
+    &index("\u{feff}\u{feff}\ntitle: [a]\n", "# [a]", &["[[a|a]]: a"]);
+    "the title after repeated byte order marks is read on its own line"
+)]
 fn an_index_is_brought_to_update_form(text: &str, expected: &str) {
     assert_eq!(
         merge::canonicalize_index(text).map(|text| text.into_owned()),
@@ -95,26 +99,10 @@ fn an_index_is_brought_to_update_form(text: &str, expected: &str) {
     );
 }
 
-/// Checks that a block whose title cannot be read, its key line holding no
-/// colon, fails the rewrite, which the driver then leaves out, where v1
-/// raises `IndexError`.
-#[test]
-fn an_unreadable_title_fails_the_rewrite() {
-    let text = "---\n\u{feff}\u{feff}\u{feff}\ntitle:\n  - a\n---\n\n# w\n\n[[b|b]]: b\n\n[[a|a]]: a\n\n***\n";
-    assert_eq!(
-        merge::canonicalize_index(text),
-        Err(ReadFieldError::NoKeyLine("title".to_owned()))
-    );
-}
-
 /// Checks that a merge of a page asked to stop while the driver judges
 /// whether the wiki manages it ends with the interrupt, which the read of
 /// where git keeps its ignore files meets.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made, and writes the sides it merges"
-)]
 fn a_merge_asked_to_stop_while_a_page_is_judged_is_interrupted() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

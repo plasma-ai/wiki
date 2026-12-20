@@ -12,23 +12,25 @@ everything consistent. The commands run top to bottom in an empty project.
 Installation
 ------------
 
-The tool ships on PyPI as the ``plasma-wiki`` distribution, which installs a
-single native command named ``wiki``. Install it as a tool with uv or pipx:
+The ``plasma-wiki`` package installs a single command named ``wiki``.
+Use uv to install the latest stable version from PyPI.
 
 .. code-block:: console
 
    $ uv tool install plasma-wiki
+   $ wiki --version
 
-``pipx install plasma-wiki`` works the same way. ``wiki --version`` prints the
-installed version, confirming the ``wiki`` command is on ``PATH``.
+``pipx install plasma-wiki`` works too. This guide covers **wiki 2.0**. While
+2.0 is in preview, an unpinned install selects 1.x. To try a published
+candidate, specify its exact version with ``uv tool install``. Check
+``wiki --version`` in your project too, since it can pin a different version.
 
-The wheels hold the binary for macOS on Apple silicon and for Linux on x86-64
-and ARM64, with glibc or musl. On any other platform the install builds the
-binary from the source distribution, which needs a Rust toolchain. The binary
-runs no Python, though the installers need Python 3.11 or newer. At run time
-it needs ``git``, ``bash`` with the usual POSIX tools for merges of
-``_index.md`` files (see :doc:`/guide/merge-driver`), and ``curl`` for the
-plugin download in ``wiki init`` and ``wiki config`` (see
+The wheels hold the native binary for macOS on Apple silicon and for Linux
+on x86-64 and ARM64, with glibc or musl. A source build requires a Unix
+platform and a Rust toolchain. The installers need Python 3.11 or newer.
+At run time the binary needs ``git``, ``bash`` with the usual POSIX tools for
+merges of ``_index.md`` files (see :doc:`/guide/merge-driver`), and ``curl`` for
+the plugin download in ``wiki init`` and ``wiki config`` (see
 :doc:`/guide/obsidian`).
 
 Installing the agent skill
@@ -72,12 +74,14 @@ for what the skill does and how to invoke it.
 Initializing a wiki
 -------------------
 
-From the project root, ``wiki init`` scaffolds a wiki in a ``wiki/`` folder
-under the current directory, named after the project:
+From an empty project directory, ``wiki init`` creates a ``wiki/`` folder
+and gives the wiki the project's name. If the directory is a git
+repository, the command also configures the merge driver. Use
+``OFFLINE_MODE=true wiki init`` to skip the plugin download and run
+``wiki config`` when you're back online.
 
 .. code-block:: console
 
-   $ cd myproject
    $ wiki init
    Initialized wiki at: /home/user/myproject/wiki
    hint: In Obsidian: Settings -> Community plugins -> turn off Restricted Mode, then enable Front Matter Title and Wiki Root Links if needed.
@@ -97,8 +101,8 @@ The command sets up:
   is the one manual action Obsidian requires. See :doc:`/guide/obsidian`.
 - ``wiki/.wiki/cache/`` — a derived word-counts cache; it ignores itself via
   its own ``.gitignore`` and can be deleted at any time.
-- The git merge driver for ``_index.md`` files and pages, registered in the
-  repository's local git config and named in ``.gitattributes`` — the
+- In a git repository, the merge driver for ``_index.md`` files and pages,
+  registered in the local git config and named in ``.gitattributes`` — the
   repository root's for indexes, ``wiki/.gitattributes`` for pages. See
   :doc:`/guide/merge-driver`.
 
@@ -131,7 +135,7 @@ prints ``Wiki already initialized at: <path>`` and exits without touching
 anything. It refuses to scaffold inside an existing wiki — nested wikis are
 not supported.
 
-After init, every other ``wiki`` command finds the wiki automatically from
+After init, commands that work on an existing wiki find it automatically from
 anywhere inside the wiki tree — the nearest ancestor directory holding
 ``.wiki/settings.json`` wins — and from the project root, via the
 ``{cwd}/wiki/`` fallback. From anywhere else, pass ``--path`` to point the

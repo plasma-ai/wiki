@@ -29,6 +29,7 @@ use wiki_pytext::repr;
 
 use crate::app::clock::PinnedClockError;
 use crate::app::output::WriteError;
+#[cfg(feature = "probe")]
 use crate::app::probe::ReadStdinError;
 use crate::app::threads::ThreadsError;
 
@@ -55,6 +56,7 @@ pub(crate) enum CommandError {
     #[error(transparent)]
     Write(#[from] WriteError),
     /// A read of stdin failed.
+    #[cfg(feature = "probe")]
     #[error(transparent)]
     Stdin(#[from] ReadStdinError),
     /// The bundled skills could not be installed.
@@ -192,7 +194,9 @@ impl CommandError {
     /// A failure only the binary has gives each cause a line of its own.
     pub(crate) fn reported_by_v1(&self) -> bool {
         match self {
-            Self::Stdin(_) | Self::Threads(_) | Self::WatchSignals(_) => false,
+            #[cfg(feature = "probe")]
+            Self::Stdin(_) => false,
+            Self::Threads(_) | Self::WatchSignals(_) => false,
             Self::Usage(_)
             | Self::Write(_)
             | Self::InstallSkills(_)
@@ -264,9 +268,10 @@ impl CommandError {
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
                 &["share a folder through a symlink git does not track"]
             }
+            #[cfg(feature = "probe")]
+            Self::Stdin(_) => &[],
             Self::Usage(_)
             | Self::Write(_)
-            | Self::Stdin(_)
             | Self::InstallSkills(_)
             | Self::LinkSkills(_)
             | Self::ProjectLink(_)

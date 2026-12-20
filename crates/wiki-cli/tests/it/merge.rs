@@ -42,10 +42,6 @@ fn index(updated: &str, rows: &[&str]) -> String {
 
 /// Writes a wiki at `w` in the working folder, then `files` over it, and
 /// the three copies of a merge in the working folder.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files a merge starts from"
-)]
 fn lay_out(sandbox: &Sandbox, files: &[(&str, &str)], sides: [&[u8]; 3]) -> TestResult {
     let work = sandbox.work();
     fs::create_dir_all(work.join("w/.wiki"))?;
@@ -62,10 +58,6 @@ fn lay_out(sandbox: &Sandbox, files: &[(&str, &str)], sides: [&[u8]; 3]) -> Test
 /// Writes a wiki at `w` in the working folder, and the three copies of a
 /// merge, then runs the driver on them for `pathname` with the marker size
 /// `size`, and returns the run and the merged text.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the merged bytes as they are"
-)]
 fn merge(
     sandbox: &Sandbox,
     files: &[(&str, &str)],
@@ -80,10 +72,6 @@ fn merge(
 
 /// Writes to the sandbox's home a stand-in `git` that runs the shell
 /// `script`, and returns the `PATH` that finds it first.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the stand-in it runs"
-)]
 fn stub_git(sandbox: &Sandbox, script: &str) -> TestResult<String> {
     let bin = sandbox.home().join("bin");
     fs::create_dir_all(&bin)?;
@@ -200,27 +188,15 @@ fn a_wiki_with_a_hook_takes_the_text_merge() -> TestResult {
     Ok(())
 }
 
-/// Checks that a file the wiki does not manage, and a merge whose stamps
-/// cannot be read, keep their stamps as they are, so two stamps conflict:
-/// a file that is not Markdown, a name that opens with a dot, an excluded
-/// page, a page the repository ignores, and a base whose block fails a
-/// read of its fields.
-#[test_case("w/f.txt", &[], ""; "a file that is not markdown")]
-#[test_case("w/.d/p.md", &[], ""; "a name that opens with a dot")]
-#[test_case("w/x.md", &[("w/.wiki/settings.json", r#"{"exclude": {"patterns": ["x.md"]}}"#)], ""; "an excluded page")]
-#[test_case("w/ignored.md", &[(".gitignore", "ignored.md\n")], ""; "an ignored page")]
-#[test_case("w/p.md", &[], "\u{feff}\u{feff}a: b\n# c\ncreated: [x]\n"; "a base whose block fails a read")]
-fn stamps_are_left_to_the_text_merge(
-    pathname: &str,
-    files: &[(&str, &str)],
-    base_block: &str,
-) -> TestResult {
+/// Stamps on an unmanaged file are left to the text merge.
+#[test_case("w/f.txt", &[]; "a file that is not markdown")]
+#[test_case("w/.d/p.md", &[]; "a name that opens with a dot")]
+#[test_case("w/x.md", &[("w/.wiki/settings.json", r#"{"exclude": {"patterns": ["x.md"]}}"#)]; "an excluded page")]
+#[test_case("w/ignored.md", &[(".gitignore", "ignored.md\n")]; "an ignored page")]
+fn stamps_are_left_to_the_text_merge(pathname: &str, files: &[(&str, &str)]) -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
-    let mut base = page("2025-01-01T00:00:00Z", &[]);
-    if !base_block.is_empty() {
-        base = base.replace("title: P\n", base_block);
-    }
+    let base = page("2025-01-01T00:00:00Z", &[]);
     let ours = page("2025-02-01T00:00:00Z", &[(0, "ours")]);
     let theirs = page("2025-03-01T00:00:00Z", &[(5, "theirs")]);
     let (run, merged) = merge(&sandbox, files, [&base, &ours, &theirs], "7", pathname)?;
@@ -236,10 +212,6 @@ fn stamps_are_left_to_the_text_merge(
 
 /// Checks that a side that cannot be rewritten in place keeps its stamp,
 /// and the merge runs on the sides as they are.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the sides in a folder it then locks, and reads the merged bytes"
-)]
 #[test]
 fn a_side_that_cannot_be_restamped_is_merged_as_it_is() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -347,10 +319,6 @@ fn the_merge_programs_exit_code_reaches_git() -> TestResult {
 /// Checks that a merge program that cannot be started fails the run, and
 /// that Ctrl-C while git runs stops the merge with nothing written, each
 /// as v1 ends it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the merged bytes as they are"
-)]
 #[test]
 fn a_merge_that_cannot_finish_fails_the_run() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -470,10 +438,6 @@ fn a_side_with_a_nul_byte_is_a_conflict_that_keeps_ours(
 
 /// Checks that the merge driver reads no `WIKI_THREADS`: a value a public
 /// command refuses still lets the merge run and pass its exit code on.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the merged bytes as they are"
-)]
 #[test]
 fn the_merge_reads_no_thread_count() -> TestResult {
     let sandbox = Sandbox::new()?;

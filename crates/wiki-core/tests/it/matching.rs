@@ -54,10 +54,6 @@ struct Sandbox {
 impl Sandbox {
     /// Makes a sandbox whose wiki holds `files`, each a path below the root
     /// and its text, beside its settings.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
-    )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("w");
@@ -187,7 +183,7 @@ enum Change {
 }
 
 /// Checks that a page changed between the walk that lists it and its
-/// read, on one and on four threads, gives v1's outcome (D8): the hits as
+/// read, on one and on four threads, gives v1's outcome: the hits as
 /// the read finds the page, or the failure in v1's `OSError` words, with
 /// the wiki's root written `<root>`. A FIFO or a folder in the page's place
 /// is no regular file, and is refused before its read, as a FIFO's would
@@ -250,10 +246,6 @@ fn match_survives_a_page_changed_after_the_walk(
 /// Makes `change` to the page `page`, for
 /// [`match_survives_a_page_changed_after_the_walk`]; `outside` is a page
 /// outside the wiki.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test changes the files of the tree it builds"
-)]
 fn change_page(page: &Path, outside: &Path, change: Change) -> TestResult {
     fs::write(outside, "---\nname: outside\n---\n\nContent for outside.\n")?;
     match change {
@@ -384,7 +376,7 @@ fn a_run_asked_to_stop_in_the_middle_of_a_search_stops(
 }
 
 /// Checks that a search that cannot finish a line is the run's error, which
-/// names the file, where Python's engine answers (D3).
+/// names the file, where Python's engine answers.
 #[test]
 fn a_search_that_runs_out_of_its_stack_names_the_file() -> TestResult {
     // The line holds the `b` the line filter asks for, so the pattern

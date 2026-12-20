@@ -84,10 +84,6 @@ impl Sandbox {
     /// Makes a sandbox whose wiki holds a folder for each of `folders`, with
     /// its pages, each file with a desc and stamped [`NOW`], and plans it and
     /// writes the plan until it changes nothing.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
-    )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -139,10 +135,6 @@ impl Sandbox {
 
     /// Writes `text` to the file `relative` below the root, making the
     /// folders on its way.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     fn write(&self, relative: &str, text: impl AsRef<[u8]>) -> TestResult {
         let path = self.path(relative);
         if let Some(folder) = path.parent() {
@@ -326,10 +318,6 @@ fn a_converged_wiki_has_no_issue() -> TestResult {
 /// folder in the walk's order, the folder's own and its index's, then each
 /// file's name and its page's.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits the files of the tree it builds"
-)]
 fn each_check_reports_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("rows", &["one"])])?;
     // The root: a name the naming policy refuses, a page a folder shadows,
@@ -410,10 +398,6 @@ fn each_check_reports_in_v1s_order() -> TestResult {
 /// excluded, an ignored or a page linked by its whole name, empty content and
 /// a control character in it; and a folder whose name the policy refuses.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits the files of the tree it builds"
-)]
 fn each_check_of_an_index_reports_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new(&[
         ("controls", &[]),
@@ -680,10 +664,6 @@ fn a_failing_check_ends_the_run_with_the_notes_before_it(
         ".wiki/settings.json",
         "{\"links\": {\"external\": [\"../guest\"]}}\n",
     )?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test edits the files of the tree it builds"
-    )]
     let texts = (
         fs::read_to_string(sandbox.path(stale))?,
         fs::read_to_string(sandbox.path(failing))?,
@@ -736,10 +716,6 @@ fn a_folder_the_walk_cannot_list_ends_the_run() -> TestResult {
 /// asks it first, at a row it prunes, though the check of that row asks
 /// it again.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits the files of the tree it builds"
-)]
 fn a_fence_the_plan_asked_is_noted_once() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
     sandbox.git(&["init", "-q"])?;
@@ -779,10 +755,6 @@ fn a_guest_fence_git_cannot_draw_is_noted_at_the_first_file_that_asks_it(
         "{\"links\": {\"external\": [\"../guest\"]}}\n",
     )?;
     sandbox.git(&["init", "-q"])?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test edits the files of the tree it builds"
-    )]
     let texts = (
         fs::read_to_string(sandbox.path("notes/alpha.md"))?,
         fs::read_to_string(sandbox.path("notes/beta.md"))?,
@@ -886,7 +858,7 @@ fn lint_survives_folder_deleted_mid_walk() -> TestResult {
 /// Checks that a folder deleted once stage A has read its index and its
 /// pages lints as the reads found it, and that the next run flags the row
 /// its parent holds: the engine lists a folder once, where v1 lists it
-/// again after it reads the folder's index (D8).
+/// again after it reads the folder's index.
 #[test]
 fn lint_survives_folder_deleted_before_listing() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
@@ -973,10 +945,6 @@ enum Change {
 impl Sandbox {
     /// Makes `change` to the wiki, whose folder `notes` holds the pages
     /// `alpha` and `beta` and whose folder `other` holds `gamma`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test changes the files of the tree it builds"
-    )]
     fn change(&self, change: Change) -> TestResult {
         let page = self.path("notes/alpha.md");
         let outside = self.top.join("outside");
@@ -1067,10 +1035,10 @@ enum Raced {
 
 /// Checks what a lint reports of a change of a kind v1's routed tests do not
 /// make, made once its walk has listed the tree, on one thread and on four:
-/// v1's measured answer for each change but three. A page that becomes a
+/// v1's measured answer for each change but four. A page that becomes a
 /// folder, a folder renamed and a page and a folder added are reported by
-/// v1 alone, which lists the tree again after its walk; for those the
-/// engine's own answer is pinned (D8).
+/// v1 alone, which lists the tree again after its walk. A link that takes
+/// an index's place after the walk is refused at open.
 #[test_case(Change::PageToFolder, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Broken link [[notes/alpha|alpha]]"]) ; "a page that becomes a folder (the engine)")]
 #[test_case(Change::PageToInnerLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link inside")]
 #[test_case(Change::PageToOuterLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link outside")]
@@ -1084,7 +1052,7 @@ enum Raced {
 #[test_case(Change::FolderToInnerLink, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder that becomes a link inside")]
 #[test_case(Change::FolderToOuterLink, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder that becomes a link outside")]
 #[test_case(Change::FolderRenamed, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder renamed (the engine)")]
-#[test_case(Change::IndexToLink, Raced::Issues(&["_index.md: Requires update", "notes/_index.md: Requires update", "notes/_index.md: Broken link [[other/gamma|gamma]]"]) ; "an index that becomes a link")]
+#[test_case(Change::IndexToLink, Raced::Failure("Cannot read notes/_index.md (a symlink).") ; "an index that becomes a link")]
 #[test_case(Change::IndexToFolder, Raced::Failure("Cannot read notes/_index.md (not a regular file).") ; "an index that becomes a folder")]
 #[test_case(Change::IndexUndelimited, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Index missing *** delimiter"]) ; "an index with no delimiter")]
 #[test_case(Change::Added, Raced::Issues(&[]) ; "a page and a folder added (the engine)")]
@@ -1133,7 +1101,7 @@ fn lint_at_the_walk_reports_v1s_issues(change: Change, raced: Raced) -> TestResu
 /// Checks that a change of a kind v1's routed tests do not make, at each
 /// seam of a run past its walk, on one and on four threads, ends the run
 /// without a panic or a hang, with issues or with a failure that names a
-/// path (D8). A FIFO in a page's place is never read, since the read checks
+/// path. A FIFO in a page's place is never read, since the read checks
 /// the file's type first.
 #[test_case(Change::PageToFolder ; "a page that becomes a folder")]
 #[test_case(Change::PageToInnerLink ; "a page that becomes a link inside")]
@@ -1201,10 +1169,6 @@ fn committed() -> TestResult<Sandbox> {
 }
 
 /// Writes `text` to `path`, a file outside the wiki.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a file of its own sandbox"
-)]
 fn write_outside(path: &Path, text: &str) -> TestResult {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;

@@ -38,5 +38,7 @@ THIRD-PARTY-NOTICES.txt linguist-generated
 # seeds, which are bytes and not lines
 crates/wiki-yaml/unsafe-libyaml-norway/** linguist-vendored
 licenses/** linguist-vendored
+# The Rust toolchain's HTML notice is checked byte for byte.
+licenses/rust/COPYRIGHT-library.html -whitespace
 crates/wiki-yaml/fuzz/seeds/** binary
 crates/wiki-format/fuzz/seeds/** binary

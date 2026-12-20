@@ -19,7 +19,6 @@ use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::settings::TimestampPolicy;
 use wiki_core::stamp;
-use wiki_core::stamp::StampError;
 use wiki_core::stamp::StampMoment;
 use wiki_pytext::time::Format;
 use wiki_pytext::time::TzInfo;
@@ -66,10 +65,6 @@ const EARLY: &str = "2026-01-01T00:00:00Z";
 /// A stamp of [`MERGE_FORMAT`] a day after [`EARLY`].
 const LATE: &str = "2026-01-02T00:00:00Z";
 
-/// The opening of a block whose body three byte order marks open, where v1
-/// reads the key line of each field on the line above it.
-const MARKED: &str = "---\n\u{feff}\u{feff}\u{feff}\n";
-
 /// A temporary folder that holds a folder of zone files.
 struct Sandbox {
     guard: TempDir,
@@ -79,10 +74,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox with its zone files.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the zone files of the folder it builds, which nothing reads yet"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let zones = guard.path().join("zones");
@@ -179,10 +170,6 @@ fn update_reads_a_stamp_period_in_the_policy_zone(hours: i64, restamped: bool) -
     let policy = sandbox.policy("%Y-%m-%d")?;
     let block = wiki_format::build_frontmatter("notes/edited", "2020-01-01", "2020-01-01", "...");
     let page = sandbox.guard.path().join("edited.md");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the page it edits, which nothing reads yet"
-    )]
     fs::write(
         &page,
         format!("{}\n\n# notes/edited\n\nEdited.\n", block.as_str()),
@@ -322,32 +309,20 @@ fn a_merge_settles_the_stamps_of_both_sides(
     Ok(())
 }
 
-/// Checks that a read or a restamp of a field whose key line holds no colon
-/// fails with Python's words for v1's `IndexError`: the `updated` stamp of
-/// a text, the `created` stamp of a merge's base, and the restamp of the
-/// side that takes the later stamp.
-#[test]
-fn a_field_with_no_key_line_fails_as_v1_does() -> TestResult {
+/// The merge updates the stamp on its own line. The preceding field and
+/// byte order marks in the source and in the authored value stay intact.
+#[test_case("\u{feff}"; "a single mark")]
+#[test_case("\u{feff}\u{feff}"; "two marks")]
+#[test_case("\u{feff}\u{feff}\u{feff}"; "three marks")]
+fn settling_a_stamp_preserves_the_preceding_field(marks: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let policy = sandbox.policy(MERGE_FORMAT)?;
-    let listed = |key: &str| format!("{MARKED}{key}:\n  - a\n---\n");
-    let late = page(Some(EARLY), Some(LATE));
-    let failed = [
-        stamp::updated_stamp(Some(&listed("updated"))).map(|_| ()),
-        stamp::settle_stamps(&listed("created"), &late, &late, &policy).map(|_| ()),
-        stamp::settle_stamps(
-            &late,
-            &format!("{MARKED}updated: {EARLY}\n---\n"),
-            &late,
-            &policy,
-        )
-        .map(|_| ()),
-    ];
-    for failed in failed {
-        let Err(error @ StampError::NoKeyLine { .. }) = failed else {
-            anyhow::bail!("{failed:?} should fail");
-        };
-        assert_eq!(error.to_string(), "list index out of range");
-    }
+    let base = page(None, Some(EARLY));
+    let ours =
+        format!("---\n{marks}\nname: page\ndesc: Keep \u{feff}this.\nupdated: {EARLY}\n---\n");
+    let theirs = page(None, Some(LATE));
+    let (left, right) = stamp::settle_stamps(&base, &ours, &theirs, &policy)?;
+    assert_eq!(left, ours.replace(EARLY, LATE));
+    assert_eq!(right, theirs);
     Ok(())
 }

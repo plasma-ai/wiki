@@ -18,6 +18,7 @@ use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Barrier;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -87,10 +88,6 @@ impl Sandbox {
     /// Makes a sandbox whose wiki holds a folder for each of `folders`, with
     /// its pages, each file with a desc and stamped [`NOW`], and plans it and
     /// writes the plan until it changes nothing.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
-    )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -219,10 +216,6 @@ impl Sandbox {
     }
 
     /// Returns the text of the wiki's counts cache.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test reads the cache the run wrote"
-    )]
     fn cache(&self) -> TestResult<String> {
         Ok(fs::read_to_string(
             self.path(counts::CACHE).join(counts::COUNTS),
@@ -231,10 +224,6 @@ impl Sandbox {
 
     /// Plans the wiki and writes each file the plan changes, until a plan
     /// changes none.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn converge(&self) -> TestResult {
         for _ in 0..3 {
             let plan = self.plan(self.walk()?)?;
@@ -281,10 +270,6 @@ impl Sandbox {
     /// real git, and returns the helper of a run that finds it first on its
     /// `PATH`. The script finds the folder git runs in as `$4`, after the
     /// option every call takes.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a stand-in `git`"
-    )]
     fn stand_in(&self, command: &str, script: &str) -> TestResult<Git> {
         let real = env::split_paths(&support::path())
             .map(|folder| folder.join("git"))
@@ -309,10 +294,6 @@ impl Sandbox {
     /// Writes a stand-in `git` that hands every call to the real git with
     /// each read of an object from a pack logged, a line each, to `log`, and
     /// returns the helper of a run that finds it first on its `PATH`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a stand-in `git`"
-    )]
     fn traced(&self, log: &Path) -> TestResult<Git> {
         let real = env::split_paths(&support::path())
             .map(|folder| folder.join("git"))
@@ -377,10 +358,6 @@ fn files_below(root: &Path) -> TestResult<BTreeMap<PathBuf, Vec<u8>>> {
 
 /// Edits the content of the page at `path` and dates its last write
 /// `seconds` after [`NOW`].
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits a file of the tree it builds and dates the edit"
-)]
 fn edit(path: &Path, seconds: u64) -> TestResult {
     let text = fs::read_to_string(path)?;
     fs::write(
@@ -399,10 +376,6 @@ fn edit(path: &Path, seconds: u64) -> TestResult {
 /// from its parent in the same run, which a check lists as the one file to
 /// change; once that is written, nothing is left to change.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the file the check lists, as a write would"
-)]
 fn update_survives_folder_deleted_mid_walk() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
     let tree = sandbox.walk()?;
@@ -443,10 +416,6 @@ fn a_plan_lists_the_fresh_index_of_a_folder_deleted_after_it() -> TestResult {
 /// Checks that a file whose bytes hold carriage returns would change though
 /// it reads as its plan.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_crlf_file_would_change_though_it_reads_as_planned() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"])])?;
     let alpha = sandbox.path("notes/alpha.md");
@@ -460,10 +429,6 @@ fn a_crlf_file_would_change_though_it_reads_as_planned() -> TestResult {
 /// the check, naming every such file in code-point order, and that the
 /// plan's notices are never emitted, as in v1.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn conflict_markers_fail_the_check_before_the_plans_notices() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("zeta", &[])])?;
     for page in ["notes/beta.md", "notes/alpha.md"] {
@@ -489,10 +454,6 @@ fn conflict_markers_fail_the_check_before_the_plans_notices() -> TestResult {
 /// one edited within the grace, one whose line ends alone changed, one whose
 /// stamp moved since HEAD, and one git does not track.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_file_edited_after_its_stamp_is_restamped() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["edited", "graced", "ended", "moved"])])?;
     sandbox.commit()?;
@@ -537,10 +498,6 @@ fn a_file_edited_after_its_stamp_is_restamped() -> TestResult {
 /// are passed by; an edited page whose name holds a decomposed letter,
 /// which git may spell composed, is stamped again.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_listed_file_is_restamped_only_where_it_is_an_edit() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let plain = sandbox.path("notes/plain.md");
@@ -618,10 +575,6 @@ fn a_hand_edit_is_settled_in_one_write(path: &str, malformed: Option<&str>) -> T
     let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
     let target = sandbox.path(path);
     if let Some(text) = malformed {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes the index of the tree it builds"
-        )]
         fs::write(&target, text)?;
     }
     sandbox.commit()?;
@@ -632,10 +585,6 @@ fn a_hand_edit_is_settled_in_one_write(path: &str, malformed: Option<&str>) -> T
             .replace('\n', "\r\n")
             .into_bytes();
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test edits a file of the tree it builds"
-    )]
     fs::write(&target, &edited)?;
     let moment = UNIX_EPOCH + Duration::from_secs(NOW_SECONDS + 5);
     fs::File::options()
@@ -735,17 +684,9 @@ fn a_git_answer_outside_its_format_fails_in_v1s_words(
     let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
     sandbox.commit()?;
     edit(&sandbox.path("notes/edited.md"), 7_200)?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     fs::write(sandbox.path("notes/secret.md"), page_text("secret"))?;
     let excludes = sandbox.top.join("home/git/ignore");
     fs::create_dir_all(excludes.parent().unwrap_or(&sandbox.top))?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the user's own excludes file"
-    )]
     fs::write(&excludes, "secret.md\n")?;
     let answering = sandbox.stand_in(command, script)?;
     let Run { result, notices } = sandbox.check_with(&answering, support::running());
@@ -834,10 +775,6 @@ fn the_heads_of_a_folder_of_edits_are_read_once_each() -> TestResult {
         .filter(|line| line.starts_with("Restamped"))
         .count();
     assert_eq!(restamps, PAGES_EDITED + 1);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test reads the log its stand-in `git` wrote"
-    )]
     let reads = fs::read_to_string(&log)?.lines().count();
     assert!(reads < 2 * PAGES_EDITED, "{reads} reads");
     Ok(())
@@ -847,10 +784,6 @@ fn the_heads_of_a_folder_of_edits_are_read_once_each() -> TestResult {
 /// resolution, and a page that is not UTF-8 fails it at the plan, each in
 /// v1's words.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_missing_scope_and_a_page_that_is_not_utf8_fail_the_check() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let Run { result, .. } = sandbox.check_scope("missing", &sandbox.git, support::running());
@@ -899,10 +832,6 @@ fn a_slow_git_stops_at_the_interrupt(command: &str) -> TestResult {
 /// gives up `git status`, which v1 never starts on that path: the run ends
 /// with the refusal long before git would end.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_failed_walk_gives_up_git_status() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     fs::create_dir_all(sandbox.path("notes/inner/.wiki"))?;
@@ -943,20 +872,12 @@ fn a_fifo_a_write_of_one_folder_reads_is_refused_first(fifo: &str, shown: &str) 
     ])?;
     // Tracked files the walk takes out: in a dot folder, and two levels
     // below a folder that holds no file.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     for name in ["notes/.hidden/h.md", "notes/.cache/kept/z/f.md"] {
         fs::create_dir_all(sandbox.path(name).parent().unwrap_or(&sandbox.root))?;
         fs::write(sandbox.path(name), "Text.\n")?;
     }
     fs::create_dir_all(sandbox.top.join("home/git"))?;
     sandbox.commit()?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a page of the tree it builds"
-    )]
     fs::write(sandbox.path("notes/new.md"), page_text("new"))?;
     let index = fs::read(sandbox.path("notes/_index.md"))?;
     if fifo.ends_with("_index.md") || fifo.ends_with("exclude") {
@@ -982,10 +903,6 @@ fn a_fifo_a_write_of_one_folder_reads_is_refused_first(fifo: &str, shown: &str) 
 #[test_case(false ; "an untrackable page")]
 fn a_fifo_git_status_reads_is_refused_after_the_walk(nested: bool) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     if nested {
         fs::create_dir_all(sandbox.path("notes/inner/.wiki"))?;
         fs::write(sandbox.path("notes/inner/.wiki/settings.json"), "{}\n")?;
@@ -993,10 +910,6 @@ fn a_fifo_git_status_reads_is_refused_after_the_walk(nested: bool) -> TestResult
     sandbox.commit()?;
     let excludes = sandbox.top.join("home/git/ignore");
     fs::create_dir_all(excludes.parent().unwrap_or(&sandbox.top))?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     for (path, text) in [
         (sandbox.path("notes/secret.md"), page_text("secret")),
         (excludes, "secret.md\n".to_owned()),
@@ -1032,10 +945,6 @@ fn a_fifo_git_status_reads_is_refused_after_the_walk(nested: bool) -> TestResult
 fn a_broken_link_index_beside_the_scope_is_refused_first() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("other", &["gamma"])])?;
     sandbox.commit()?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a page of the tree it builds"
-    )]
     fs::write(sandbox.path("notes/new.md"), page_text("new"))?;
     let index = fs::read(sandbox.path("notes/_index.md"))?;
     fs::remove_file(sandbox.path("other/_index.md"))?;
@@ -1054,10 +963,6 @@ fn a_broken_link_index_beside_the_scope_is_refused_first() -> TestResult {
 /// check walks it, and that a tracked file the same pattern ignores is not,
 /// as git would commit it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
     sandbox.commit()?;
@@ -1071,8 +976,8 @@ fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
     assert_eq!(
         notices.first(),
         Some(&Notice::PathUntrackable {
-            path: "notes/secret.md".to_owned(),
-            source: excludes.display().to_string(),
+            path: b"notes/secret.md".to_vec(),
+            source: excludes.as_os_str().as_encoded_bytes().to_vec(),
             line: 2,
             pattern: b"secret.md".to_vec(),
         })
@@ -1092,10 +997,6 @@ fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
 /// where the walk holds no folder, and that it fails where git cannot be
 /// started.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
     sandbox.commit()?;
@@ -1144,10 +1045,6 @@ fn the_untrackable_check_notes_only_what_git_ignores() -> TestResult {
 /// is noted as v1 notes it, with the surrogate escape of each byte that does
 /// not decode, in the pattern and in its `repr` in the note's line.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["tracked"])])?;
     sandbox.commit()?;
@@ -1159,8 +1056,8 @@ fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
     let Run { result, notices } = sandbox.check();
     result?;
     let notice = Notice::PathUntrackable {
-        path: "notes/secret.md".to_owned(),
-        source: excludes.display().to_string(),
+        path: b"notes/secret.md".to_vec(),
+        source: excludes.as_os_str().as_encoded_bytes().to_vec(),
         line: 1,
         pattern: b"secret[.\xff]md".to_vec(),
     };
@@ -1181,10 +1078,6 @@ fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
 /// refusal. git is asked from the nearest folder that exists, so it finds
 /// the file of a root the working tree lacks too.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
     let context = support::running();
@@ -1229,6 +1122,47 @@ fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
         &sandbox.root,
         context
     )?);
+    Ok(())
+}
+
+/// Another writer claims a new index after planning. The write and the
+/// refresh leave the link alone, even when its target is a readable file.
+#[test_case(false ; "dangling")]
+#[test_case(true ; "live")]
+fn update_preserves_a_link_made_after_the_plan(live: bool) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    fs::create_dir(sandbox.path("fresh"))?;
+    let tree = sandbox.walk()?;
+    let plan = sandbox.plan(tree.clone())?;
+    assert_eq!(changed(&plan), ["fresh/_index.md", "_index.md"]);
+    let index = sandbox.path("fresh/_index.md");
+    let target = sandbox.top.join("outside.md");
+    if live {
+        fs::write(&target, [0xff])?;
+    }
+    unix::fs::symlink(&target, &index)?;
+
+    let Run { result, notices } = apply::apply(&sandbox.root, &plan, support::running());
+    assert_eq!(texts(&result?), ["_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        ["Skipping fresh/_index.md: changed during update; re-run `wiki update`"]
+    );
+    let settings = sandbox.settings();
+    let counts = update::refresh(
+        &mut sandbox.listing(&settings),
+        Some(&tree),
+        support::running(),
+    )
+    .result?;
+    assert!(counts.contains_key("_index.md"));
+    assert!(!counts.contains_key("fresh/_index.md"));
+    assert!(!sandbox.cache()?.contains("fresh/_index.md"));
+    assert_eq!(fs::read_link(index)?, target);
+    assert_eq!(target.exists(), live);
+    if live {
+        assert_eq!(fs::read(target)?, [0xff]);
+    }
     Ok(())
 }
 
@@ -1286,10 +1220,6 @@ fn update_survives_root_replaced_after_walk(replacement: &str, linked_cache: boo
     if linked_cache {
         assert!(other.write("").result?.is_empty());
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a bare page into the other wiki"
-    )]
     fs::write(other.path("notes/alpha.md"), "# alpha\n\nraw\n")?;
     let before = files_below(&other.root)?;
     assert_eq!(
@@ -1299,10 +1229,6 @@ fn update_survives_root_replaced_after_walk(replacement: &str, linked_cache: boo
     let tree = sandbox.walk()?;
     fs::remove_dir_all(&sandbox.root)?;
     if replacement == "file" {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes the file that takes the root's place"
-        )]
         fs::write(&sandbox.root, "raw\n")?;
     } else {
         unix::fs::symlink(&other.root, &sandbox.root)?;
@@ -1335,21 +1261,52 @@ fn update_survives_root_replaced_after_walk(replacement: &str, linked_cache: boo
     Ok(())
 }
 
+/// Concurrent updates can both see missing settings. Only the writer
+/// that creates the file should report restoring it.
+#[test]
+fn concurrent_updates_report_one_settings_restore() -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    let settings = sandbox.path(".wiki/settings.json");
+    fs::remove_file(&settings)?;
+    let start = Barrier::new(2);
+    let restore = || {
+        start.wait();
+        sweep::ensure_settings(
+            &sandbox.git,
+            &sandbox.root,
+            Asked::NotHeld,
+            support::running(),
+        )
+    };
+    let (first, second) = thread::scope(|threads| {
+        let other = threads.spawn(restore);
+        (
+            restore(),
+            other.join().expect("the other update should finish"),
+        )
+    });
+    assert_ne!(first?.is_some(), second?.is_some());
+    assert_eq!(fs::read_to_string(settings)?, "{}\n");
+    Ok(())
+}
+
 /// Checks that a write restores a missing settings file before its plan,
 /// with its notice first, and keeps both on a run that then fails: the
 /// plan's notices are dropped at the refusal of a conflict marker, and the
 /// restored file stays.
-#[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
-fn a_restored_settings_file_and_its_notice_outlast_a_failed_run() -> TestResult {
+#[test_case(false ; "no settings folder")]
+#[test_case(true ; "a dangling settings link")]
+fn a_restored_settings_file_and_its_notice_outlast_a_failed_run(dangling: bool) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let settings = sandbox.path(".wiki/settings.json");
     let alpha = sandbox.path("notes/alpha.md");
     let converged = fs::read_to_string(&alpha)?;
-    fs::remove_dir_all(sandbox.path(".wiki"))?;
+    if dangling {
+        fs::remove_file(&settings)?;
+        unix::fs::symlink("absent.json", &settings)?;
+    } else {
+        fs::remove_dir_all(sandbox.path(".wiki"))?;
+    }
     fs::write(sandbox.path("notes/bare.md"), "Text.\n")?;
     fs::write(&alpha, "<<<<<<< HEAD\n")?;
     let Run { result, notices } = sandbox.write("");
@@ -1362,6 +1319,8 @@ fn a_restored_settings_file_and_its_notice_outlast_a_failed_run() -> TestResult 
         ["Restored missing .wiki/settings.json ({} -- all defaults)"]
     );
     assert_eq!(fs::read_to_string(&settings)?, "{}\n");
+    assert!(!settings.is_symlink());
+    assert!(!sandbox.path(".wiki/absent.json").exists());
 
     // The next run finds the file and restores nothing.
     fs::write(&alpha, converged)?;
@@ -1438,10 +1397,6 @@ fn a_settings_file_that_cannot_be_restored_fails_the_write() -> TestResult {
 /// where it made the cache folder again, and that a second write and a
 /// check then find nothing to change, with the cache left as it is.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_write_writes_what_a_check_lists_and_converges() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("notes/sub", &["beta"])])?;
     fs::write(sandbox.path("notes/bare.md"), "# Bare\n\nText.\n")?;
@@ -1470,10 +1425,6 @@ fn a_write_writes_what_a_check_lists_and_converges() -> TestResult {
 /// from the walk it made before its writes: a file of another folder is
 /// counted too, and a file written by the run is counted as written.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_scoped_write_counts_the_whole_wiki_after_its_writes() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("other", &["beta"])])?;
     fs::write(sandbox.path("notes/bare.md"), "one two three\n")?;
@@ -1548,12 +1499,8 @@ fn a_write_asks_git_once_whether_it_holds_a_missing_settings_file(name: &str) ->
 /// Checks that a write of one folder with a folder outside it that cannot
 /// be listed writes the files of its scope, and then fails as the refresh
 /// of the counts walks the whole wiki, in v1's words: the refusal of a name
-/// that is not UTF-8 anywhere in the wiki passes the folder over (D4).
+/// that is not UTF-8 anywhere in the wiki passes the folder over.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_scoped_write_meets_a_folder_it_cannot_list_at_the_refresh() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("other", &["beta"])])?;
     fs::write(sandbox.path("notes/bare.md"), "Text.\n")?;
@@ -1577,10 +1524,6 @@ fn a_scoped_write_meets_a_folder_it_cannot_list_at_the_refresh() -> TestResult {
 /// read and write the one file both as the index and as the page, and no run
 /// would converge.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds and reads the page"
-)]
 fn an_index_linked_to_a_page_is_refused_before_any_write() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
     fs::create_dir(sandbox.path("b"))?;
@@ -1608,16 +1551,8 @@ fn an_index_linked_to_a_page_is_refused_before_any_write() -> TestResult {
 fn an_index_linked_out_of_the_wiki_is_refused_before_any_write(scope: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     sandbox.commit()?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a page of the tree it builds"
-    )]
     fs::write(sandbox.path("notes/new.md"), page_text("new"))?;
     let index = fs::read(sandbox.path("notes/_index.md"))?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the file outside the wiki that a link leads to"
-    )]
     fs::write(
         sandbox.top.join("private.md"),
         "# Private\n\nprivate notes\n",
@@ -1640,10 +1575,6 @@ fn an_index_linked_out_of_the_wiki_is_refused_before_any_write(scope: &str) -> T
 /// 0660 whatever the umask.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_new_index_takes_the_mode_a_default_acl_gives() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let fresh = sandbox.path("fresh");
@@ -1662,10 +1593,6 @@ fn a_new_index_takes_the_mode_a_default_acl_gives() -> TestResult {
 /// index, as v1 does: the restore says so first, then the new index and
 /// the cache folder made again.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the files the run wrote"
-)]
 fn a_write_restores_a_root_gone_before_its_walk() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
     fs::remove_dir_all(&sandbox.root)?;

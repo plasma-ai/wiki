@@ -34,6 +34,7 @@ mod merge;
 mod new;
 pub(crate) mod outcome;
 pub(crate) mod output;
+#[cfg(feature = "probe")]
 mod probe;
 mod read;
 mod root;

@@ -46,10 +46,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox, with its home directory.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -75,10 +71,6 @@ impl Sandbox {
 
 /// Declares `root` a wiki's root, with an index where `index` says so, as
 /// v1's tests do.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn declare(root: &Path, index: bool) -> TestResult {
     fs::create_dir_all(root.join(".wiki"))?;
     fs::write(root.join(".wiki/settings.json"), "{}\n")?;
@@ -89,10 +81,6 @@ fn declare(root: &Path, index: bool) -> TestResult {
 }
 
 /// Gives `folder` an index, making it first where it is missing.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn index(folder: &Path) -> TestResult {
     fs::create_dir_all(folder)?;
     fs::write(folder.join("_index.md"), "x\n")?;
@@ -164,10 +152,6 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
 
 /// Checks that a declared root wins over an index chain that runs above it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn resolve_wiki_root_prefers_declared_marker() -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::write(sandbox.top.join("_index.md"), "foreign\n")?;
@@ -285,10 +269,6 @@ fn resolver_refuses_ambiguous_root() -> TestResult {
 /// index and an index above a declared root, and refuses a folder that is
 /// neither declared nor indexed.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn resolve_wiki_corroboration_notices() -> TestResult {
     let sandbox = Sandbox::new()?;
     let places = sandbox.places(&sandbox.top);
@@ -342,10 +322,6 @@ fn resolve_wiki_corroboration_notices() -> TestResult {
 /// message that names the hook, after the notices of its resolution, and
 /// that the refusal leaves the tree as it was.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     let sandbox = Sandbox::new()?;
     let wiki = sandbox.top.join("wiki");
@@ -385,10 +361,6 @@ fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
 /// loads whatever exists there, and that a wiki with no hook, or with a
 /// link to no file in its place, is not refused.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn only_a_hook_that_exists_refuses_its_wiki() -> TestResult {
     let sandbox = Sandbox::new()?;
     let places = sandbox.places(&sandbox.top);
@@ -543,7 +515,7 @@ fn the_island_search_sorts_a_name_that_is_not_utf8_as_its_surrogate() -> TestRes
         refused
             .as_ref()
             .is_err_and(|text| text.starts_with(&format!(
-                "Path encloses the wiki at: {}/\\udc80/island,",
+                "Path encloses the wiki at: '{}/\\udc80/island',",
                 host.display()
             ))),
         "{refused:?}"
@@ -737,9 +709,9 @@ fn a_run_asked_to_stop_ends_the_walks_below_a_folder() -> TestResult {
     Ok(())
 }
 
-/// Checks that a path that is not UTF-8 is written in a message and in a
-/// notice as Python writes it on stderr: each byte that does not decode as
-/// `\udcXX`.
+/// Checks that an error quotes a path that is not UTF-8. The description
+/// for the JSON report keeps the path unquoted. Each byte that does not
+/// decode appears as `\udcXX`.
 #[test]
 fn a_path_that_is_not_utf8_is_written_as_python_writes_it() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -749,7 +721,7 @@ fn a_path_that_is_not_utf8_is_written_as_python_writes_it() -> TestResult {
     assert_eq!(
         refused.map_err(|error| error.to_string()),
         Err(format!(
-            "No wiki at: {}/\\udcffnope (missing .wiki/settings.json and _index.md).",
+            "No wiki at: '{}/\\udcffnope' (missing .wiki/settings.json and _index.md).",
             sandbox.top.display()
         ))
     );

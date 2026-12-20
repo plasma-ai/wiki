@@ -1,44 +1,10 @@
 Agent Skill
 ===========
 
-The ``wiki`` package bundles a skill for coding agents — a set of
-instructions that teaches Claude Code and Codex what a wiki is, which commands
-to reach for, and the conventions that keep a wiki healthy. Giving an agent the
-skill means it navigates and maintains your wiki with the CLI instead of
-guessing at the format: it reads pages through ``wiki read``, finds content
-with ``wiki search``, and leaves index maintenance to ``wiki update`` rather
-than hand-editing generated link blocks.
-
-This page covers installing the skill, when it triggers, and the workflow it
-drives. The command surface itself is documented under :doc:`/cli/index`; the
-on-disk format under :doc:`/guide/pages` and :doc:`/guide/structure`.
-
-What the skill provides
------------------------
-
-The skill is a ``SKILL.md`` instruction file (plus a Codex policy file) that
-gives the agent:
-
-- **The wiki shape** — a folder tree of markdown pages indexed at every level
-  by ``_index.md`` files, with authored content below the ``***`` delimiter
-  and generated surfaces above it.
-- **A command map** — ``init``/``config`` for setup,
-  ``lint``/``update``/``new`` for maintenance, and
-  ``map``/``search``/``match``/``read`` for consumption, with the instruction
-  to consult ``--help`` for full option surfaces.
-- **A bootstrap path** — if the ``wiki`` CLI is not on the agent's ``PATH``,
-  the skill instructs it to install the package from PyPI
-  (``uv tool install plasma-wiki``; ``pipx install plasma-wiki`` works too).
-- **Scaling guidance** — fan wiki work out to sub-agents rather than authoring
-  page by page (see `The workflow it drives`_).
-- **The conventions** — precise rules for frontmatter, naming, timestamps,
-  descriptions, wikilinks, markdown formatters, merges, and what to do with a
-  wiki that holds a ``.wiki/wiki.py`` hook (see `Conventions the skill
-  teaches`_).
-
-The skill does not add new capabilities to the agent — everything it describes
-is the same CLI you run yourself. Its value is that the agent follows the
-tool's ownership model (regenerate, don't hand-edit) instead of fighting it.
+The bundled ``wiki`` skill teaches Claude Code and Codex how to find pages,
+edit authored text and regenerate indexes. It uses the same CLI you do.
+Check ``wiki --version`` against your project's version pin first.
+See :doc:`/guide/getting-started` for CLI installation.
 
 Installing the skill
 --------------------
@@ -108,128 +74,62 @@ a symbolic link git tracks at ``.claude``, ``.claude/skills``, ``.agents`` or
 committed skills folder that leads to the other agent's in the same project,
 so both agents share one folder; see :doc:`/cli/index`.
 
-When the skill triggers
------------------------
+Using the skill
+---------------
 
-The skill never triggers on its own. It ships with model invocation disabled
-(``disable-model-invocation: true`` in its frontmatter, mirrored for Codex as
-``allow_implicit_invocation: false``), so the agent does not load it
-implicitly when a task merely looks wiki-shaped. You invoke it explicitly —
-``/wiki`` in Claude Code — when you want the agent working under the wiki
-conventions.
+Invoke the skill explicitly, for example with ``/wiki`` in Claude Code.
+Its frontmatter sets ``disable-model-invocation: true`` and its Codex policy
+sets ``allow_implicit_invocation: false``.
 
-This is a deliberate design: the skill's instructions are prescriptive enough
-(never hand-edit generated surfaces, never work around a refused wiki)
-that they should apply when you decide they apply, not whenever the model
-guesses they might.
+Find an answer
+~~~~~~~~~~~~~~
 
-The workflow it drives
-----------------------
+Ask the agent to find a fact and show the source. In the example wiki
+(:doc:`/examples`), try asking where the customary first page is and what to do
+after adding another page. The agent can answer with three read-only commands
+from the repository root.
 
-Navigating: map, search, match, read
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. code-block:: console
 
-For consuming a wiki, the skill directs the agent to the read commands:
+   $ wiki map --path examples/hello --depth 0 --no-words
+   world: The customary first page.
+   $ wiki match --path examples/hello --lines 'customary'
+   _index.md:13: [[world|world]]: The customary first page.
+   world.md:13: The customary first page. Add more pages beside this one and run `wiki update`
+   $ wiki read --path examples/hello world
 
-- ``wiki map`` for an indented tree overview — the agent's first move when
-  orienting in an unfamiliar wiki, scoped and filtered as needed.
-- ``wiki search`` for ranked lexical retrieval when the agent needs the most
-  relevant pages and snippets rather than exact matching lines.
-- ``wiki match`` for regex matching over page content (or frontmatter fields
-  with ``--field``).
-- ``wiki read`` to print a named entry, optionally sliced by lines, words, or
-  characters to keep large pages out of the context window.
+The map gives the page name. The match finds the description in both the
+generated index and the page. The full page explains that ``wiki update``
+links new pages into the index.
 
-Maintaining: update, new, and lint
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+For larger wikis, ``wiki search`` ranks pages and returns snippets. The skill
+explains when to use a regex instead, how to read a slice and how to tell
+an empty result from a failed command. See :doc:`/cli/index`.
 
-For writing, the ownership model is central: the agent authors page bodies,
-frontmatter descriptions, and index content below ``***``, then runs
-``wiki update`` to sync everything generated — index link blocks, frontmatter
-order and placeholders, path-derived names. ``wiki new`` is the
-deliberate-creation complement to update's placeholder minting: where a sweep
-adopts what it finds and stubs a placeholder desc for a later hand-fill,
-``wiki new`` takes the authored desc and content up front, so a new indexed
-folder lands lint-complete in one pass. ``wiki lint`` verifies the result
-and names anything the agent must fix by hand (missing descriptions, broken
-links, naming violations). The generated surfaces are never edited directly.
+Edit a page or section
+~~~~~~~~~~~~~~~~~~~~~~
 
-Setup: init, config
-~~~~~~~~~~~~~~~~~~~
+Ask the agent to edit the source of a description, add a page, or create
+a section with ``wiki new``. The skill distinguishes the text you own from
+the parts that ``wiki update`` generates.
 
-The skill also covers standing up a wiki: ``wiki init`` to scaffold one, and
-``wiki config`` to install the Obsidian integration and register the git merge
-driver (once per clone).
-
-Working at scale
-~~~~~~~~~~~~~~~~
-
-A wiki is many small, independent pages, so the skill tells the agent to
-parallelize rather than author or audit page by page in one context:
-
-- **Fan out sub-agents.** When seeding or expanding a wiki, each independent
-  page (or each source to digest) goes to its own sub-agent; a single
-  ``wiki update`` afterwards stitches the new pages into the indexes. Update
-  maintains index link rows and frontmatter only — it never linkifies mentions
-  in page prose, so the agent authors ``[[...]]`` cross-links by hand.
-- **Drive sweeps with a dynamic workflow.** Audits, relinking, and
-  restructures pipeline pages through a workflow so each is read, revised, and
-  verified on its own.
-
-Conventions the skill teaches
------------------------------
-
-The bulk of ``SKILL.md`` is a conventions list — precise rules that keep agent
-output indistinguishable from tool output. Highlights, with the pages that
-document each area in full:
-
-- **The tool's namespace is off limits.** The agent never authors content
-  under ``.wiki/`` (see :doc:`/guide/structure`).
-- **Names are path-derived; titles are authored.** Renames happen by moving
-  files, never by editing ``name:``; ``title:`` and ``category:`` are unset
-  with lowercase ``null`` only (see :doc:`/guide/pages`).
-- **Timestamps are tool-owned.** The agent never hand-edits ``created:`` or
-  ``updated:``; formats are configured via the ``timestamp`` settings block
-  (see :doc:`/configuration`).
-- **Descriptions live in the child page's frontmatter** and end in a period;
-  ``wiki update`` propagates them onto parent index rows, and placeholder
-  ``desc: ...`` values get filled in promptly.
-- **Wikilinks stay inside the wiki unless a folder is allowlisted.** Every
-  target is read from the wiki root: a prefix-free target names something
-  inside the wiki, and a ``./`` or ``../`` target must leave it for a file —
-  or another wiki's page — under a folder the wiki lists in
-  ``links.external``, whose entry is the link's prefix (see
-  :doc:`/configuration`). Files elsewhere are referenced in backticks, never
-  linked, and a folder is linked as ``folder/_index``, never ``folder``.
-  Stale prose links are soft lint notes (issues under ``lint.strict``); broken
-  generated-index links, prose
-  links naming a folder — this wiki's or an allowlisted wiki's — a ``./`` or
-  ``../`` link that lands inside the wiki, an absolute path that lands inside
-  the wiki, and a ``./`` or ``../`` link outside every allowlisted folder are
-  hard issues. The allowlist is a lint rule alone: ``wiki read`` never serves
-  an external target, and Obsidian, which cannot see outside the vault, shows
-  an external link unresolved — the bundled Wiki Root Links plugin makes
-  Obsidian read such a link from the wiki root and turns a click on it into a
-  notice (or opens a markdown target in the sibling wiki's own registered
-  vault).
-- **Markdown formatters need the wiki plugin.** Generic formatters corrupt the
-  ``***`` delimiter and ``[[wikilinks]]``; the sanctioned fixes are the
-  ``mdformat-wiki`` plugin or excluding the wiki root (see the formatter
-  recipe in :doc:`/recipes`; :doc:`/guide/generation` covers the damage
-  repair).
-- **Merges follow the driver contract.** The agent runs ``wiki update`` after
-  a merge and leaves new-directory index bodies empty during concurrent work
-  so add/add merges resolve cleanly (see :doc:`/guide/merge-driver`).
-- **Lint suppression is local.** Content that must display flagged material
-  (sample conflict markers, stale-link examples) is wrapped in a ``no-lint``
-  region rather than left failing.
+- Edit the child's ``desc:`` field to change its description in the parent
+  index. A description ends in a period. Set ``title:`` to override the
+  heading. See :doc:`/guide/pages`.
+- Put an index's introduction below ``***``. Link to ``[[guides/_index]]``
+  for a section or ``[[guides/setup]]`` for a page, with paths relative to
+  the wiki root. See :doc:`/guide/structure`.
+- For a large change, split work across independent sections and coordinate
+  one update. Review the diff, run ``wiki update --check`` and inspect the
+  findings from ``wiki lint --full``. See :doc:`/guide/generation`.
+- When branches touch the same section, resolve conflicts in authored text
+  and check the generated files again after merging. See
+  :doc:`/guide/merge-driver`.
 
 Wikis with a hook
 -----------------
 
-wiki 1.x could run a wiki's own Python hook, ``.wiki/wiki.py``. wiki 2.0 runs
-none: every command but the merge driver refuses a wiki that holds one, with
-exit 2. The skill makes that refusal a hard stop for the agent: it must
-surface the error and leave the choice to *you* — remove the hook, or keep
-that wiki on wiki 1.x — and never delete, rename or work around the hook
-itself. See :doc:`/configuration` for the hook file.
+Wiki 2.0 refuses to open a wiki with a ``.wiki/wiki.py`` hook. The merge
+driver can merge it without running the hook. The skill directs the agent
+to report the refusal and let you choose whether to remove the hook or keep
+the wiki on 1.x. See :doc:`/configuration`.

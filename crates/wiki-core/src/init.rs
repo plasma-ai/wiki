@@ -1,25 +1,18 @@
-//! The `init` operation, v1's `Wiki.init`: a wiki's root, its settings file,
-//! the staged Obsidian config and the root index, written, and the tree
-//! below the root swept into indexes.
+//! Initialize a wiki and generate its indexes, in the same order as
+//! `Wiki.init` in v1.
 //!
-//! The run keeps v1's order, so the first refusal a tree trips is v1's.
-//! `OFFLINE_MODE` is checked; a wiki of the legacy layout, and a settings
-//! file git still holds that is missing, are refused; the settings are the
-//! file where one stands, and else the seed the run is about to write,
-//! checked before anything is written, with the link folders an alias leads
-//! back into the root; and the name is held to the naming policy. Every
-//! file the run reads is read before anything is written, so a refused run
-//! leaves the tree as it was: the tree is walked, an index that is a folder,
-//! which the sweep cannot read, is refused, and the sweep is planned, with
-//! the root index the run writes held in memory, and a file that holds a
-//! conflict marker refused; a root not made yet holds no tree, and is
-//! walked and planned once it is made. A root index or settings file the
-//! run holds to write that was made while it read the tree is refused,
-//! never written over. Only then are the root and the settings file written
-//! and the settings warnings said, and the walk's notices after them. The
-//! staged config is seeded, the root index written where there is none, and
-//! the plan written under the one stamp of the run. The notices of the plan
-//! are not said, as v1 drops them. The word counts are refreshed last.
+//! Check `OFFLINE_MODE`, the wiki layout and any missing settings that git
+//! still tracks. Validate the existing settings or the proposed seed, then
+//! check link folder aliases and the root name. For an existing tree, plan
+//! the sweep before writing anything. Hold the proposed root index in memory
+//! so an unreadable index or a merge conflict leaves the tree untouched.
+//!
+//! Check for a root index or settings file created during planning, then
+//! create missing files with [`filesystem::write_new`] to catch later races.
+//! Write the settings before emitting their warnings, then seed the Obsidian
+//! config and write the root index. A new tree can now be walked and planned.
+//! Emit walk notices after settings warnings and discard plan notices as v1
+//! does. Apply the plan with a single timestamp and refresh word counts last.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -108,8 +101,7 @@ pub enum InitError {
     /// The staged config cannot be seeded.
     #[error(transparent)]
     Config(ConfigError),
-    /// A root index or settings file the run holds to write was made while
-    /// it read the tree.
+    /// Another writer claimed the root index or settings file during init.
     #[error("Cannot initialize: {name} was made during init.")]
     MadeDuringRun {
         /// The file, below the root.
@@ -235,8 +227,8 @@ pub struct InitOptions<'a> {
 /// # Errors
 ///
 /// Returns the failure v1 raises first, each described at [`InitError`].
-/// The notices emitted before it stay in the [`Run`]. A refusal comes before
-/// the first write; a write that fails leaves the files written before it.
+/// The notices emitted before it stay in the [`Run`]. A failed preflight
+/// leaves the tree untouched. A later failure leaves earlier writes in place.
 pub fn init(
     git: &Git,
     root: &Path,
@@ -403,12 +395,12 @@ fn initialized(
             },
         );
         text.push('\n');
-        filesystem::write_atomic(&path, text.as_bytes(), context)?;
+        write_seed(root, SETTINGS, &text, settings_stood, context)?;
     }
     notices.extend(settings.warnings().map_err(InitError::Settings)?);
     obsidian::seed_template(root, context)?;
     if let Some(text) = &root_text {
-        filesystem::write_atomic(&index, text.as_bytes(), context)?;
+        write_seed(root, INDEX, text, index_stood, context)?;
     }
     // Sweep the whole tree under the run's stamp: a root this run made is
     // planned now, with nothing in it to refuse.
@@ -460,16 +452,31 @@ fn initialized(
     Ok(())
 }
 
-/// Refuses each of `files`, whether the run holds it to write where nothing
-/// stood before the run, and its name below `root`, that the run holds and
-/// that stands there now: the plan holds the root index the run writes, so
-/// the check for a concurrent edit cannot see one made while the run read
-/// the tree, and the user's file is never written over.
+/// Refuses a new index or settings file that appeared while planning,
+/// before writing any part of the wiki.
 fn refuse_made_during_run(root: &Path, files: [(bool, &'static str); 2]) -> Result<(), InitError> {
     for (held, name) in files {
         if held && fs::symlink_metadata(root.join(name)).is_ok() {
             return Err(InitError::MadeDuringRun { name });
         }
+    }
+    Ok(())
+}
+
+/// A file can appear after the preflight too. Only replace an entry that
+/// stood before the run, such as a broken settings link.
+fn write_seed(
+    root: &Path,
+    name: &'static str,
+    text: &str,
+    stood: bool,
+    context: Context<'_>,
+) -> Result<(), InitError> {
+    let path = root.join(name);
+    if stood {
+        filesystem::write_atomic(&path, text.as_bytes(), context)?;
+    } else if !filesystem::write_new(&path, text.as_bytes(), context)? {
+        return Err(InitError::MadeDuringRun { name });
     }
     Ok(())
 }
@@ -548,6 +555,14 @@ mod tests {
             });
             assert_eq!(refused, made, "{files:?}");
         }
+        // A writer that wins the race after preflight keeps its entry too.
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        for name in [INDEX, SETTINGS] {
+            let result = write_seed(root, name, "seed", false, Context::new(&stopped));
+            assert!(matches!(result, Err(InitError::MadeDuringRun { name: made }) if made == name));
+        }
+        assert_eq!(fs::read_to_string(root.join(INDEX))?, "# Mine\n");
+        assert_eq!(fs::read_link(root.join(SETTINGS))?, Path::new("gone.json"));
         fs::remove_file(root.join(INDEX))?;
         assert!(refuse_made_during_run(root, [(true, INDEX), (false, SETTINGS)]).is_ok());
         Ok(())

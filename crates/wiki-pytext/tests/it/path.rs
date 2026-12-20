@@ -220,6 +220,33 @@ fn a_path_that_is_not_utf8_is_written_as_python_writes_it() {
     }
 }
 
+/// Checks that the name in a diagnostic is quoted only if it can affect
+/// the display or holds a byte that does not decode. A literal backslash
+/// escape is a different name from the byte it spells.
+#[test]
+fn a_diagnostic_quotes_the_whole_name_when_needed() {
+    for (name, shown) in [
+        ("José's notes", "José's notes"),
+        (r"dir/a\nb", r"dir/a\nb"),
+        ("dir/a\nb", r"'dir/a\nb'"),
+        ("it's\tme", r#""it's\tme""#),
+        ("a\0\r\x1b\x7f\u{9b}", r"'a\x00\r\x1b\x7f\x9b'"),
+        ("a\u{2028}b\u{2029}c", r"'a\u2028b\u2029c'"),
+        ("a\u{61c}\u{200e}\u{200f}", r"'a\u061c\u200e\u200f'"),
+        (
+            "a\u{202a}\u{202e}\u{2066}\u{2069}",
+            r"'a\u202a\u202e\u2066\u2069'",
+        ),
+        ("a\u{200d}b", "a\u{200d}b"),
+    ] {
+        assert_eq!(path::diagnostic(name), shown);
+    }
+    assert_eq!(
+        path::diagnostic(OsStr::from_bytes(b"a\xff\n")),
+        r"'a\udcff\n'"
+    );
+}
+
 /// Checks that a relative path is read from the working folder it is given,
 /// links and all.
 #[test]

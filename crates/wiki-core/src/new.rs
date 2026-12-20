@@ -18,7 +18,7 @@
 //! parent's scope as it is walked: the legacy layout, a settings file git
 //! still holds, a wiki of its own below the parent, an attributes file git
 //! reads for the parent's scope that is a FIFO, a name that is
-//! not UTF-8 (D4) or an index that is no file of its own anywhere in the
+//! not UTF-8 or an index that is no file of its own anywhere in the
 //! wiki, and a file that holds a conflict marker, found by a plan that is
 //! thrown away with its notices.
 //! Only then is the folder made, where it is missing, and the index written
@@ -174,20 +174,23 @@ pub enum NewError {
     /// An index from the root down to the target's parent is neither a file
     /// nor a folder, such as a FIFO, whose read would wait for a writer, in
     /// the words the settings file is refused in.
-    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    #[error("Cannot read {} (not a regular file).", path::diagnostic(.path))]
     IndexNotFile {
         /// The index, relative to the root.
         path: PathBuf,
     },
     /// An index from the root down to the target is a link that reaches no
     /// file, which the sweep would refuse.
-    #[error("Cannot read {} (a broken link).", path::py_display(.path))]
+    #[error("Cannot read {} (a broken link).", path::diagnostic(.path))]
     IndexBrokenLink {
         /// The index, relative to the root.
         path: PathBuf,
     },
     /// The target holds an index already.
-    #[error("Index already exists: {index} (edit it; the generator never overwrites).")]
+    #[error(
+        "Index already exists: {} (edit it; the generator never overwrites).",
+        path::diagnostic(.index.as_str())
+    )]
     IndexExists {
         /// The index, relative to the root.
         index: RelativePath,
@@ -669,7 +672,7 @@ fn prepared(
 /// written, as v1's `new` does, and pushes each notice onto `notices` as it
 /// is emitted: the legacy layout, a settings file git still holds, a wiki of
 /// its own that the walk of the scope reaches, an attributes file git reads
-/// for the scope that is a FIFO, a name that is not UTF-8 (D4) or an index
+/// for the scope that is a FIFO, a name that is not UTF-8 or an index
 /// that is no file of its own anywhere in the wiki where the scope is a
 /// folder below the root, and a file that holds a conflict marker, as a plan
 /// under the stamp `now` finds it. The plan is thrown away, its notices with
@@ -697,7 +700,7 @@ fn preflight(
     let tree = result?;
     name::refuse_enclosed_wiki(&root, &tree)?;
     update::refuse_irregular_status_inputs(listing.git(), &root, scope, context)?;
-    // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
+    // Refuse a name that is not UTF-8 or an index that is no file of its
     // own anywhere in the wiki, which a walk of a folder below the root does
     // not reach. The fence is drawn first, where the walk of the scope has
     // not drawn it, so its notice is said here: the sweep shares the fence

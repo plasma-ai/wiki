@@ -545,9 +545,9 @@ for partial final terms, ``--tag <tag>`` for a frontmatter-tag filter, or
 Read entries
 ~~~~~~~~~~~~
 
-``wiki read`` prints a named entry verbatim (no appended newline, so redirected
-output round-trips byte-for-byte). A folder name resolves to its ``_index.md``;
-a page name resolves by appending ``.md``:
+``wiki read`` normalizes CRLF line endings to LF and adds no final newline.
+An LF file round-trips byte-for-byte. A folder name resolves to its
+``_index.md``. For a page, wiki appends ``.md`` to the name.
 
 .. code-block:: console
 

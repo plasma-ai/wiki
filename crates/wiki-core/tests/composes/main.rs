@@ -97,7 +97,7 @@ fn a_converged_tree_composes_each_distinct_text_once(
 /// every file needs a title.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made, finds git on its own `PATH`, and writes the files of its tree"
+    reason = "the test resolves and populates its own folder and finds git on its own `PATH`"
 )]
 fn composed(titles_required: bool, aged: bool) -> anyhow::Result<(u64, usize)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

@@ -17,7 +17,7 @@
 //! judge dropped and the pages stage A found gone, which gives v1's rows
 //! for a folder or a page deleted or replaced after the walk. A file or a
 //! folder created after the walk has no row until the next run, and a page
-//! a folder has taken the place of is no folder here (D8).
+//! a folder has taken the place of is no folder here.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -27,6 +27,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
+use rayon::iter::IndexedParallelIterator as _;
+use rayon::iter::IntoParallelRefIterator as _;
 use wiki_format::Frontmatter;
 use wiki_format::Link;
 use wiki_format::ReadFieldError;
@@ -261,7 +263,7 @@ pub fn plan_unwritten_root(
 /// as the text of the root index.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each is an input of the plan: the listing, the naming policy, the walk, the stamp, the titles policy, the files git lists, the root index not written yet and the run"
+    reason = "both planners share this pass, but only one supplies an unwritten root index"
 )]
 fn planned(
     listing: &mut Listing<'_>,
@@ -364,8 +366,8 @@ fn stage_blocks(
     root_text: Option<&str>,
     context: Context<'_>,
 ) -> Result<Vec<Result<IndexDraft, PlanError>>, Interrupted> {
-    let numbered: Vec<(usize, &Folder)> = tree.folders.iter().rev().enumerate().collect();
-    parallel::map(&numbered, context, |&(number, folder)| {
+    let numbered = tree.folders.par_iter().rev().enumerate();
+    parallel::map(numbered, context, |(number, folder)| {
         let held = root_text.filter(|_| folder.path.is_root());
         Ok(draft_index(
             root,
@@ -401,7 +403,7 @@ fn stage_blocks(
 /// Returns [`Interrupted`] where `context` asks the run to stop.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each is an input of the stage: the walk, the two answers of stage A, the stamp, the naming policy, the files git lists and the run"
+    reason = "stage B borrows page records but consumes the drafts to release their texts"
 )]
 pub fn stage_index_rows(
     root: &Path,
@@ -443,7 +445,7 @@ pub fn stage_index_rows(
 /// Returns [`Interrupted`] where `context` asks the run to stop.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each is an input of the stage: the walk, stage A's answers, the stamp, the naming policy, the files git lists, the check and the run"
+    reason = "lint supplies a check to run while the index texts are still available"
 )]
 pub(crate) fn stage_checked_index_rows<T: Send>(
     root: &Path,
@@ -471,9 +473,8 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
     for draft in drafts.iter().flatten() {
         children.insert(&draft.path, draft.position, &draft.fields);
     }
-    let items: Vec<(&Folder, &Result<IndexDraft, PlanError>)> =
-        tree.folders.iter().rev().zip(&drafts).collect();
-    let built = parallel::map(&items, context, |&(folder, draft)| {
+    let items = tree.folders.par_iter().rev().zip(&drafts);
+    let built = parallel::map(items, context, |(folder, draft)| {
         Ok::<_, Interrupted>(draft.as_ref().ok().map(|draft| {
             // List the folder as the walk did, less the pages gone since.
             let files: Vec<&RelativePath> = folder
@@ -868,7 +869,7 @@ struct Built<T> {
 /// fails on an entry's name, or a category cannot be read.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each is an input of one index's rows: the root, the folder and its listing, the draft, the fields of the plan's files, the stamp and the naming policy"
+    reason = "workers borrow shared page fields and each folder's filtered listing separately"
 )]
 fn index_rows(
     root: &Path,

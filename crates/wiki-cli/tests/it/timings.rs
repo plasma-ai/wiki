@@ -2,7 +2,6 @@
 //! took.
 
 use std::fs;
-use std::fs::File;
 
 use serde_json::Value;
 use test_case::test_case;
@@ -11,35 +10,24 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// Checks that each run under `WIKI_TIMINGS` appends one record for each
-/// stage it went through, in the order the stages ended: the git children
-/// of the fence, the read of where git keeps the files it reads and the
-/// probe, the walk that waits for them, then the reads. Each names its
+/// stage it went through, in the order the stages ended. The git children
+/// finish before the walk, which finishes before the reads. Each names its
 /// stage and its wall time in seconds, and each child its arguments.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_timed_run_appends_a_record_of_each_stage() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
-    let root = sandbox.work().join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}")?;
-    fs::write(root.join("page.md"), "---\nname: page\n---\n")?;
-    let request = sandbox.work().join("request");
-    let root = root.to_string_lossy();
+    wiki(&sandbox)?;
     fs::write(
-        &request,
-        format!(r#"{{"name": "floor", "args": {{"root": "{root}", "scope": ""}}}}"#),
+        sandbox.work().join("w/_index.md"),
+        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
     )?;
     let timings = sandbox.home().join("timings");
     for _ in 0..2 {
-        let mut command = sandbox.command(&["_probe"]);
-        command.stdin(File::open(&request)?);
+        let mut command = sandbox.command(&["match", "--path", "w", "words", "--lines"]);
         command.env("WIKI_TIMINGS", &timings);
         let output = sandbox.observe(command)?;
-        assert_eq!(output.to_string(), "{\"returned\":[1,1,1,0,[]]}\n");
+        assert_eq!(output.to_string(), "page.md:1: Some words.\n");
     }
 
     let records = fs::read(&timings)?;
@@ -114,10 +102,6 @@ fn a_timed_write_records_its_writes_as_output(args: &[&str], expected: &[&str]) 
 
 /// Makes a declared wiki at `w` in the sandbox's working folder that holds
 /// one bare page.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox) -> TestResult {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

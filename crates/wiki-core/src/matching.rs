@@ -14,6 +14,7 @@ use std::path::Path;
 
 use wiki_format::Frontmatter;
 use wiki_format::LineKey;
+use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
@@ -90,7 +91,7 @@ pub enum MatchError {
     #[error(transparent)]
     Settings(CheckSettingsError),
     /// Python's `re` rejects the pattern, as v1 words it, with the text of
-    /// `re`'s error (D1).
+    /// `re`'s error.
     #[error("Invalid regex {}: {error}", repr::py_repr(.pattern))]
     Invalid {
         /// The pattern.
@@ -104,7 +105,7 @@ pub enum MatchError {
     Digits(CompileError),
     /// The pattern is one Python compiles and the engine does not run: it
     /// holds a construct outside the supported set, or the native engine
-    /// does not compile it (D3).
+    /// does not compile it.
     #[error("{} is a regex this engine does not run", repr::py_repr(.pattern))]
     Unsupported {
         /// The pattern.
@@ -123,8 +124,12 @@ pub enum MatchError {
     #[error(transparent)]
     Read(ReadError),
     /// The search of a line runs out of the backtracking engine's stack,
-    /// where Python's engine answers (D3).
-    #[error("cannot match the regex {} against a line of {path}", repr::py_repr(.pattern))]
+    /// where Python's engine answers.
+    #[error(
+        "cannot match the regex {} against a line of {}",
+        repr::py_repr(.pattern),
+        path::diagnostic(.path.as_str())
+    )]
     Search {
         /// The pattern.
         pattern: String,

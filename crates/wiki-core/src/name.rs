@@ -54,7 +54,9 @@ pub enum ResolveNameError {
     #[error(
         "Wiki entry not found: {}{}",
         repr::py_repr(.name),
-        .suggestion.as_ref().map_or_else(String::new, |key| format!(" (did you mean {key}?)"))
+        .suggestion.as_ref().map_or_else(String::new, |key| {
+            format!(" (did you mean {}?)", path::diagnostic(key))
+        })
     )]
     EntryNotFound {
         /// The name as given.
@@ -106,7 +108,7 @@ pub enum ResolveNameError {
     #[error(transparent)]
     Realpath(#[from] RealpathError),
     /// A listing, the walk of a miss or the fence fails, or a scope's folder
-    /// is a name the walk refuses (D4).
+    /// is a name the walk refuses.
     #[error(transparent)]
     Walk(WalkError),
     /// The run was asked to stop.
@@ -132,7 +134,7 @@ pub enum RefuseNestedWikiError {
     /// A folder above the scope, below the root, declares a wiki of its own.
     #[error(
         "Path is inside the wiki at: {}; nested wikis are not supported.",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     InsideWiki {
         /// The folder that declares it.
@@ -143,7 +145,7 @@ pub enum RefuseNestedWikiError {
     /// other failures by its opening words.
     #[error(
         "Path encloses the wiki at: {}; run the command from that declared root.",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     EnclosesWiki {
         /// The folder that declares it.
@@ -163,7 +165,7 @@ pub enum ReadRootNameError {
     /// The index gives no name, and the root folder's own is not UTF-8.
     #[error(
         "{}: the name of the wiki's folder is not valid UTF-8 at byte {at}; rename it in UTF-8",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     NotUtf8 {
         /// The root.
@@ -216,7 +218,7 @@ pub fn resolve_path(
 /// [`ResolveNameError::Realpath`] for a scope that holds a NUL, and the
 /// errors of a listing and of the fence. A folder whose path is not UTF-8,
 /// which only a link can lead to, is refused as the walk refuses such a
-/// name (D4). The notices of the fence stay in the [`Run`].
+/// name. The notices of the fence stay in the [`Run`].
 pub fn resolve_folder(
     listing: &mut Listing<'_>,
     name: &str,
@@ -418,7 +420,13 @@ fn resolved_path(
         });
     }
     if is_dir(&path) {
-        let index = path.join(INDEX);
+        // The directory is inside the wiki, but its index can be a link.
+        let index = path::realpath(&path.join(INDEX), &root)?;
+        if !inside_root(&root, &index) {
+            return Err(ResolveNameError::OutsideRoot {
+                name: name.to_owned(),
+            });
+        }
         if is_file(&index) {
             return Ok(index);
         }
@@ -560,7 +568,8 @@ fn suggest_scope(
         let folder = requested.parent();
         if is_scope(listing, folder.as_str(), context, notices)? {
             return Ok(Some(format!(
-                "a scope is a folder and this is a page; did you mean {folder}?"
+                "a scope is a folder and this is a page; did you mean {}?",
+                path::diagnostic(folder.as_str())
             )));
         }
         return Ok(None);
@@ -573,7 +582,7 @@ fn suggest_scope(
     {
         let rest = rest.join("/");
         if is_scope(listing, &rest, context, notices)? {
-            return Ok(Some(format!("did you mean {rest}?")));
+            return Ok(Some(format!("did you mean {}?", path::diagnostic(&rest))));
         }
     }
     Ok(None)

@@ -59,10 +59,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox, with its home directory.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -100,10 +96,6 @@ impl Sandbox {
     /// Writes a stand-in `git` that runs the shell `script`, and returns the
     /// helper of a run that finds it first on its `PATH`, with the system's
     /// tools after it.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn stand_in(&self, script: &str, vars: &[(&str, &str)]) -> TestResult<Git> {
         let bin = self.path("bin");
         fs::create_dir_all(&bin)?;
@@ -145,10 +137,6 @@ fn paths<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> HashSet<Vec<u8>> {
 
 /// Sends `signal` to the process `pid`, and returns whether it was sent:
 /// with `-0`, whether the process exists.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test signals a process through `kill` on its own `PATH`"
-)]
 fn kill(signal: &str, pid: &str) -> TestResult<bool> {
     let mut command = Command::new("kill");
     command.args([signal, pid]).env_clear();
@@ -165,16 +153,8 @@ fn optional_lock_setting_reaches_git(optional_locks: Option<&str>) -> TestResult
     let sandbox = Sandbox::new()?;
     let repository = sandbox.repository("repository")?;
     let page = repository.join("page.md");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fs::write(&page, "# Page\n")?;
     succeed(&sandbox.git(&[]), &repository, &["add", "page.md"])?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test dates a file an hour before the clock, which no stamp reads"
-    )]
     let stale = SystemTime::now() - Duration::from_secs(3600);
     let times = FileTimes::new().set_accessed(stale).set_modified(stale);
     fs::File::options()
@@ -282,10 +262,6 @@ fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestRes
 /// fills a pipe too, ends with every match: the helper reads git's output
 /// while it writes git's input.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_probe_larger_than_a_pipe_neither_blocks_nor_drops_a_match() -> TestResult {
     let sandbox = Sandbox::new()?;
     let repository = sandbox.repository("repository")?;
@@ -319,10 +295,6 @@ fn a_probe_larger_than_a_pipe_neither_blocks_nor_drops_a_match() -> TestResult {
 /// Checks that a name that is no UTF-8 goes to git as its bytes, and that
 /// git's match comes back as the same bytes.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_name_that_is_no_utf8_reaches_git_and_returns_undecoded() -> TestResult {
     let sandbox = Sandbox::new()?;
     let repository = sandbox.repository("repository")?;
@@ -388,10 +360,6 @@ fn a_probe_without_an_answer_applies_no_fence(
     if repository {
         let marker = sandbox.path("checkout/.git");
         match failure {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test writes the files of the tree it builds, which nothing reads yet"
-            )]
             Failure::Broken => fs::write(marker, "")?,
             Failure::Missing | Failure::Status => fs::create_dir(marker)?,
         }
@@ -433,10 +401,6 @@ fn the_fence_holds_what_the_rules_match_below_a_wiki_they_do_not_ignore(
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = sandbox.repository("wiki")?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fs::write(root.join(".gitignore"), rules)?;
     fs::create_dir(root.join("build"))?;
     for file in ["_index.md", "build/out.md", "a.log", "page.md"] {
@@ -470,10 +434,6 @@ fn a_direct_probe_fences_a_folder_through_its_index(
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = sandbox.repository("wiki")?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fs::write(root.join(".gitignore"), rules)?;
 
     let probe = git::probe_gitignore_fence(
@@ -564,10 +524,6 @@ fn a_read_answers_the_stripped_output_of_a_success(
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
     let written = sandbox.path("output");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fs::write(&written, output)?;
     let script = format!("cat '{}'\nexit {status}\n", written.display());
     let git = sandbox.stand_in(&script, &[])?;
@@ -670,10 +626,6 @@ fn a_search_of_the_path_ends_as_pythons_does(entries: &[&str], expected: Search)
     ] {
         fs::create_dir(sandbox.path(folder))?;
         let program = sandbox.path(folder).join("git");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes the files of the tree it builds, which nothing reads yet"
-        )]
         fs::write(&program, script)?;
         fs::set_permissions(&program, fs::Permissions::from_mode(mode))?;
     }

@@ -6,8 +6,8 @@
 //! under an empty `HOME`, a page under a locale that is not UTF-8, a long
 //! page whose reader stops reading or is
 //! interrupted, a notice of the walk, a page larger than memory holds, which
-//! fails each command that reads it, the refusals that differ from v1 (D6,
-//! and D4 on Linux), and a link to a file whose name is not UTF-8 (Linux).
+//! fails each command that reads it, refusals for hooks and invalid file
+//! names, and a link to a file whose name is not UTF-8 (Linux).
 //! Every test of v1's also runs against the binary in the v1 comparison.
 
 use std::collections::BTreeMap;
@@ -296,7 +296,7 @@ fn an_empty_home_expands_a_tilde_to_the_root_folder() -> TestResult {
 }
 
 /// Checks that a page is printed as its UTF-8 bytes whatever encoding the
-/// locale names, where v1 encodes it in the locale's (D19).
+/// locale names, where v1 encodes it in the locale's.
 #[test]
 fn a_page_prints_as_utf8_under_any_locale() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -397,13 +397,9 @@ fn a_warning_of_the_walk_prints_bare_before_the_error() -> TestResult {
 }
 
 /// Checks that a wiki with a hook is refused with exit 2 and a message that
-/// names the hook, and left as it was (D6), and that the same wiki with no
+/// names the hook, and left as it was, and that the same wiki with no
 /// hook is read.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[("page.md", "text\n")])?;
@@ -461,13 +457,9 @@ fn a_page_larger_than_memory_fails_each_read_of_it() -> TestResult {
 
 /// Checks that the walk of a miss refuses a wiki that manages a name that
 /// is not UTF-8, with exit 2 and a message that names it, and leaves the
-/// tree as it was (D4).
+/// tree as it was.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
@@ -479,10 +471,44 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["read", "missing", "--path", &path])?, @r"
     ------- stderr -------
-    error: caf\udce9.md: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it
+    error: 'caf\udce9.md': name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert_eq!(read_tree(&root)?, before);
+    Ok(())
+}
+
+/// Checks that naming a folder and naming its index follow the same rule:
+/// a link to a page inside the wiki is readable, one leading out is not.
+#[test]
+fn read_checks_the_target_of_a_folders_index() -> TestResult {
+    use std::os::unix;
+
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox, &[("design.md", DESIGN)])?;
+    let path = root.display().to_string();
+    fs::create_dir(root.join("notes"))?;
+    fs::write(sandbox.work().join("outside.md"), "Outside.\n")?;
+    let index = root.join("notes/_index.md");
+    unix::fs::symlink("../../outside.md", &index)?;
+    for name in ["notes", "notes/_index.md"] {
+        let output = sandbox.run(&["read", name, "--path", &path])?;
+        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert!(output.stdout.is_empty(), "{output}");
+        assert!(
+            output.stderr.contains("Path is outside wiki root"),
+            "{output}"
+        );
+    }
+
+    fs::remove_file(&index)?;
+    unix::fs::symlink("../design.md", &index)?;
+    assert_eq!(
+        sandbox
+            .run(&["read", "notes", "--path", &path])?
+            .to_string(),
+        DESIGN
+    );
     Ok(())
 }
 
@@ -492,10 +518,6 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
 /// with the surrogate escape of each byte of its name that does not decode.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix;
@@ -522,7 +544,7 @@ fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult
     )?;
     assert_snapshot!(sandbox.run(&["read", "hidden", "--path", &path])?, @r"
     ------- stderr -------
-    error: .attic/caf\udce9.txt: not valid UTF-8 at byte 4; re-save the file as UTF-8
+    error: '.attic/caf\udce9.txt': not valid UTF-8 at byte 4; re-save the file as UTF-8
     [exit status: 2]
     ");
     Ok(())
@@ -539,10 +561,6 @@ fn long_page() -> String {
 /// Makes a declared wiki at `w` in the sandbox's working folder, with an
 /// index and the pages `pages`, each a name and its text, and returns its
 /// root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox, pages: &[(&str, &str)]) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

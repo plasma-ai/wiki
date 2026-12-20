@@ -22,7 +22,6 @@ use wiki_core::plan;
 use wiki_core::plan::Listed;
 use wiki_core::plan::PageStage;
 use wiki_core::plan::PlanError;
-use wiki_core::plan::PlanPageError;
 use wiki_core::plan::Position;
 use wiki_core::read::ReadError;
 use wiki_core::walk::Folder;
@@ -74,10 +73,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox with an empty root.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("wiki");
@@ -91,10 +86,6 @@ impl Sandbox {
     /// Writes each file of `files`, a path below the root and its bytes,
     /// with the folders it is in, and returns the walk of one folder that
     /// holds them, in their order.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn tree(&self, files: &[(&str, &[u8])]) -> TestResult<Tree> {
         for (relative, data) in files {
             let path = self.root.join(relative);
@@ -118,10 +109,6 @@ impl Sandbox {
 
 /// Writes the test's tree below `root`: [`FOLDERS`] folders, each with the
 /// pages of [`PAGES`] and a file that is no page, and returns its walk.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wide_tree(root: &Path) -> TestResult<Tree> {
     let mut folders = vec![Folder {
         path: RelativePath::root(),
@@ -270,20 +257,13 @@ fn a_page_gone_since_the_walk_plans_as_absent() -> TestResult {
 }
 
 /// Checks that the stage reports the failure of the first page in the
-/// walk's order, whichever thread meets one first: bytes that are not
-/// UTF-8, named by the page, or a block whose repair meets a field with no
-/// colon, in Python's words for v1's `IndexError`.
+/// walk's order, whichever thread first encounters invalid UTF-8.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn the_stage_reports_the_first_failure_in_the_walks_order() -> TestResult {
     let sandbox = Sandbox::new()?;
     let unread: &[u8] = b"\xff";
-    let marked = "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n";
     let ok: &[u8] = b"# A\n";
-    let tree = sandbox.tree(&[("a.md", ok), ("b.md", marked.as_bytes()), ("c.md", unread)])?;
+    let tree = sandbox.tree(&[("a.md", ok), ("b.md", unread), ("c.md", unread)])?;
     for threads in [1, 4] {
         let failed = stage_on(
             threads,
@@ -293,10 +273,13 @@ fn the_stage_reports_the_first_failure_in_the_walks_order() -> TestResult {
             support::running(),
         )?;
         match failed {
-            Err(PlanError::Page(error @ PlanPageError::NoKeyLine { .. })) => {
-                assert_eq!(error.to_string(), "list index out of range");
+            Err(PlanError::Read(error @ ReadError::Decode { .. })) => {
+                assert_eq!(
+                    error.to_string(),
+                    "b.md: not valid UTF-8 at byte 0; re-save the file as UTF-8"
+                );
             }
-            other => anyhow::bail!("{other:?} should be the plan's failure"),
+            other => anyhow::bail!("{other:?} should be the read's failure"),
         }
     }
     fs::write(sandbox.root.join("b.md"), ok)?;

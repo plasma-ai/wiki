@@ -39,10 +39,6 @@ struct Sandbox {
 impl Sandbox {
     /// Makes a sandbox whose wiki holds `files`, each a path below the root
     /// and its text, with the folders they are in.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
-    )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("w");
@@ -91,10 +87,6 @@ impl Sandbox {
 /// alone, but for a miss in a root that holds a page, and for a scope below
 /// the root.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_broken_exclude_block_fails_only_where_v1_reads_it() -> TestResult {
     const BROKEN: &str = "The exclude block must be a JSON object in .wiki/settings.json.";
     let sandbox = Sandbox::new(&[
@@ -246,10 +238,6 @@ fn a_walk_that_reaches_a_declared_wiki_is_refused() -> TestResult {
 /// or gives none, and that an index that is not UTF-8 fails with v1's line;
 /// and that the root has no link target and is not linked by a stem.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn the_roots_name_falls_back_to_its_folder() -> TestResult {
     let root = RelativePath::root();
     let missing = Sandbox::new(&[])?;
@@ -278,14 +266,10 @@ mod not_utf8 {
     use super::*;
 
     /// Checks that a scope a link leads to a folder whose name is not UTF-8
-    /// is refused as the walk refuses such a name (D4), naming the folder
+    /// is refused as the walk refuses such a name, naming the folder
     /// and the byte, and that a read a link leads to such a file resolves
     /// to it, as v1's does.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn a_name_a_link_leads_to_that_is_not_utf8() -> TestResult {
         let sandbox = Sandbox::new(&[])?;
         let folder = sandbox.root.join(OsStr::from_bytes(b"caf\xe9"));
@@ -295,7 +279,7 @@ mod not_utf8 {
         assert_eq!(
             sandbox.resolve_folder("cafe", support::running()).map_err(|error| error.to_string()),
             Err(
-                "caf\\udce9: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it"
+                "'caf\\udce9': name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it"
                     .to_owned()
             )
         );
@@ -317,7 +301,7 @@ mod not_utf8 {
         assert_eq!(
             name::path_to_name(&root, &RelativePath::root()).map_err(|error| error.to_string()),
             Err(format!(
-                "{}/wiki\\udcff: the name of the wiki's folder is not valid UTF-8 at byte 4; rename it in UTF-8",
+                "'{}/wiki\\udcff': the name of the wiki's folder is not valid UTF-8 at byte 4; rename it in UTF-8",
                 sandbox.root.display()
             ))
         );

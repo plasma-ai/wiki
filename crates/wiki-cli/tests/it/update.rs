@@ -175,10 +175,6 @@ fn a_write_prints_each_notice_under_full() -> TestResult {
 /// its error: the root's index cannot be written in a root that cannot be
 /// written, after the pages and the folder's index are.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the files the run wrote"
-)]
 fn a_write_that_fails_keeps_the_writes_before_it_and_says_them() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -343,12 +339,8 @@ fn a_signal_while_the_files_are_written_leaves_each_file_whole(
 
 /// Checks that under a locale whose encoding is not UTF-8 a write writes
 /// the names it derives as UTF-8, and prints them so, where v1 on Linux
-/// decodes the file's name in the locale's encoding (D19).
+/// decodes the file's name in the locale's encoding.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds and reads those the run wrote"
-)]
 fn a_write_writes_names_as_utf8_under_any_locale() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -378,10 +370,6 @@ fn a_write_writes_names_as_utf8_under_any_locale() -> TestResult {
 /// `TZDIR` names, not in one `PYTHONTZPATH` names, and stamps a page with
 /// the offset written as RFC 3339 writes it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds and reads those the run wrote"
-)]
 fn a_zoned_wiki_stamps_with_the_zone_tzdir_holds() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -421,14 +409,9 @@ fn a_zoned_wiki_stamps_with_the_zone_tzdir_holds() -> TestResult {
 
 /// Checks that a write of one folder refuses a name that is not UTF-8
 /// outside the folder, with exit 2 and a message that names it, before it
-/// writes anything, though its walk of the folder does not reach the name
-/// (D4).
+/// writes anything, though its walk of the folder does not reach the name.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds and reads those the run leaves"
-)]
 fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
@@ -440,7 +423,7 @@ fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestRes
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["update", "notes", "--path", &path])?, @r"
     ------- stderr -------
-    error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    error: 'other/\udcff.md': name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, NOTES);
@@ -454,10 +437,6 @@ fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestRes
 /// hint that says how to list them, which `--quiet` drops, and that the
 /// notices print before the error that ends a check.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn notes_are_counted_from_two_and_print_before_the_error() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -650,10 +629,6 @@ fn a_signal_while_the_notices_print_stops_them_and_the_count() -> TestResult {
 /// does, which ignores SIGXFSZ: the run says its notices, prints the error
 /// of the write and exits 2, and leaves no temporary file.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds and reads the page the run leaves"
-)]
 fn a_write_past_the_file_size_limit_fails_and_leaves_no_temporary_file() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = sandbox.work().join("w");
@@ -684,10 +659,6 @@ fn a_write_past_the_file_size_limit_fails_and_leaves_no_temporary_file() -> Test
 /// Makes a declared wiki at `w` in the sandbox's working folder, whose
 /// folder `notes` holds an index with a row to a page that is gone, and two
 /// bare pages, the first with a heading; and returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;
@@ -706,10 +677,6 @@ fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
 /// Makes a declared wiki at `name` in the sandbox's working folder, whose
 /// [`FOLDERS`] folders each hold [`PAGES`] bare pages and no index, and
 /// returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn many_pages(sandbox: &Sandbox, name: &str) -> TestResult<PathBuf> {
     let root = sandbox.work().join(name);
     fs::create_dir_all(root.join(".wiki"))?;
@@ -729,10 +696,6 @@ fn many_pages(sandbox: &Sandbox, name: &str) -> TestResult<PathBuf> {
 }
 
 /// Writes `text` to the file `path` of a tree a test builds.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn write(path: &Path, text: &str) -> TestResult {
     fs::write(path, text)?;
     Ok(())

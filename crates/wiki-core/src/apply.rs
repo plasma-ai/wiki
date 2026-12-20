@@ -1,12 +1,12 @@
 //! The writer of a plan, v1's `_apply_plan`: each file the plan changes is
 //! read again and written, one file after the other, in v1's order.
 //!
-//! A write never undoes what another process wrote since the plan. The
-//! writer reads a file again just before it writes it. A file that holds
+//! The writer reads a file again just before it writes it. A file that holds
 //! the planned text by then is left as it is, silently. A file that holds
 //! any other text than the one the plan read is left as it is with a
 //! notice, and the next run plans it from what it then holds. That order
-//! matters: an edit that lands on the planned text draws no notice.
+//! matters: an edit that lands on the planned text draws no notice. An
+//! existing file can still change between this read and its replacement.
 //!
 //! A file is stamped as it is written, and only where the write changes
 //! its text: a write that only takes carriage returns out leaves the stamp
@@ -16,7 +16,8 @@
 //!
 //! The writes are serial, so a write that fails leaves every file before
 //! it written and no file after it touched, and each write is whole or not
-//! at all ([`filesystem::write_atomic`]).
+//! at all ([`filesystem::write_atomic`] for replacements and
+//! [`filesystem::write_new`] for new files).
 //!
 //! A file the plan changes nothing of is not read again, where v1 reads
 //! every planned file: another process's change to one during the run draws
@@ -138,7 +139,12 @@ pub fn write_file(
     let Source {
         text: current,
         crlf,
-    } = read::read_source(root, path)?;
+    } = match read::read_source(root, path) {
+        // A link that took an index's name after planning is a concurrent
+        // edit. Leave it in place without reading its target.
+        Err(ReadError::IndexLink { .. }) => return Ok(WriteOutcome::Skipped),
+        result => result?,
+    };
     let unchanged = current.as_deref() == Some(planned);
     // This check comes before the next, so a file another process has
     // already given the planned text is left without a notice.
@@ -155,7 +161,12 @@ pub fn write_file(
     } else {
         stamped(planned, now)?
     };
-    land(&root.join(path.as_str()), text.as_bytes(), context)
+    land(
+        &root.join(path.as_str()),
+        text.as_bytes(),
+        current.is_none(),
+        context,
+    )
 }
 
 /// Writes the files of `plan` as [`apply`] does, and pushes each notice
@@ -170,7 +181,7 @@ fn applied(
     // Only the files the plan changes are read again: v1 reads every
     // planned file, and says of one another process changed since the plan
     // that it skipped it, where this pass leaves the file unread and says
-    // nothing (D8).
+    // nothing.
     for (path, kept) in plan.changes() {
         context.check_interrupt()?;
         match write_file(root, path, kept, plan.now(), context)? {
@@ -199,13 +210,22 @@ fn stamped<'t>(planned: &'t str, now: &str) -> Result<Cow<'t, str>, StampError> 
     Ok(Cow::Owned(format!("{}{rest}", stamped.as_str())))
 }
 
-/// Writes `bytes` to the file `file`, and returns whether the write
-/// landed or was dropped, as v1's `_apply_plan` drops one: a write that
-/// finds no such file or folder, and any other failed write once the
-/// file's folder is no folder.
-fn land(file: &Path, bytes: &[u8], context: Context<'_>) -> Result<WriteOutcome, ApplyError> {
-    let failure = match filesystem::write_atomic(file, bytes, context) {
-        Ok(()) => return Ok(WriteOutcome::Written),
+/// Skips a new file if another writer took its name after the last read.
+/// A missing file or a write failure after the folder vanishes drops the write.
+fn land(
+    file: &Path,
+    bytes: &[u8],
+    creating: bool,
+    context: Context<'_>,
+) -> Result<WriteOutcome, ApplyError> {
+    let result = if creating {
+        filesystem::write_new(file, bytes, context)
+    } else {
+        filesystem::write_atomic(file, bytes, context).map(|()| true)
+    };
+    let failure = match result {
+        Ok(true) => return Ok(WriteOutcome::Written),
+        Ok(false) => return Ok(WriteOutcome::Skipped),
         Err(failure) => failure,
     };
     let missing = match &failure {
@@ -236,6 +256,26 @@ mod tests {
     /// The stamp of the tests' writes.
     const NOW: &str = "2026-01-02T03:04:05Z";
 
+    /// Two writers both planned a new index. Only the first may claim it.
+    #[test]
+    fn a_second_create_leaves_the_first_index_intact() -> anyhow::Result<()> {
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        let top = TempDir::new()?;
+        let path = top.path().join("_index.md");
+        assert_eq!(
+            land(&path, b"# Mine\n", true, context)?,
+            WriteOutcome::Written
+        );
+        assert_eq!(
+            land(&path, b"# Other\n", true, context)?,
+            WriteOutcome::Skipped
+        );
+        assert_eq!(fs::read(path)?, b"# Mine\n");
+        assert_eq!(fs::read_dir(top.path())?.count(), 1);
+        Ok(())
+    }
+
     /// Checks that a failed write is dropped once the file's folder is no
     /// folder, whatever the failure, and ends the run while the folder is
     /// there, as a write asked to stop does, and that none leaves a
@@ -248,15 +288,15 @@ mod tests {
         // The folder is a file, so the temporary file cannot be made, and
         // not for a missing name.
         File::create(top.path().join("folder"))?;
-        let landed = land(&top.path().join("folder/page.md"), b"text\n", context)?;
+        let landed = land(&top.path().join("folder/page.md"), b"text\n", true, context)?;
         assert_eq!(landed, WriteOutcome::Dropped);
         // The folder is gone.
-        let landed = land(&top.path().join("gone/page.md"), b"text\n", context)?;
+        let landed = land(&top.path().join("gone/page.md"), b"text\n", false, context)?;
         assert_eq!(landed, WriteOutcome::Dropped);
         // The folder is there, and the file's place holds a folder with a
         // file in it, which no rename replaces.
         fs::create_dir_all(top.path().join("page.md/held"))?;
-        let landed = land(&top.path().join("page.md"), b"text\n", context);
+        let landed = land(&top.path().join("page.md"), b"text\n", false, context);
         assert!(
             matches!(
                 landed,
@@ -269,6 +309,7 @@ mod tests {
         let landed = land(
             &top.path().join("new.md"),
             b"text\n",
+            true,
             Context::new(&stopped),
         );
         assert!(
@@ -281,8 +322,7 @@ mod tests {
     }
 
     /// Checks the text a stamped write leaves: the block stamped, then put
-    /// in order and stripped, and a text with no closed block as it is; and
-    /// that a stamp v1 cannot write fails in v1's words.
+    /// in order and stripped, and a text with no closed block as it is.
     #[test]
     fn a_stamp_orders_and_strips_the_block_it_stamps() -> anyhow::Result<()> {
         // The alias keeps the block's order until the stamp replaces it.
@@ -298,12 +338,11 @@ mod tests {
             stamped(quoted, NOW)?,
             "---\nname: page\ndesc: A page.\nextra: 1\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n"
         );
-        // A line of byte order marks moves the key lines the strict
-        // reader names, and v1 raises `IndexError`.
-        let shifted = "---\n\u{feff}\u{feff}\u{feff}\nupdated: 2025-01-01T00:00:00Z\n---\n";
+        // The line of byte order marks above the stamp stays in place.
+        let marked = "---\n\u{feff}\u{feff}\u{feff}\nupdated: 2025-01-01T00:00:00Z\n---\n";
         assert_eq!(
-            stamped(shifted, NOW).map_err(|error| error.to_string()),
-            Err("list index out of range".to_owned())
+            stamped(marked, NOW)?,
+            marked.replace("2025-01-01T00:00:00Z", NOW)
         );
         let unclosed = "---\nname: page\nupdated: 2025-01-01T00:00:00Z\n";
         assert!(matches!(stamped(unclosed, NOW)?, Cow::Borrowed(text) if text == unclosed));

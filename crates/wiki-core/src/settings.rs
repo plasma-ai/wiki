@@ -689,7 +689,7 @@ pub enum ValidateNameError {
     #[error(transparent)]
     Settings(#[from] CheckSettingsError),
     /// `naming.pattern` runs out of the backtracking engine's stack on the
-    /// name, where Python's engine answers (D3).
+    /// name, where Python's engine answers.
     #[error("cannot match naming.pattern {pattern} of {SETTINGS} against the name {name}")]
     Search {
         /// The pattern, as `as_json` prints it.
@@ -754,7 +754,7 @@ pub enum CheckSettingsError {
     #[error("{0}")]
     PatternDigits(String),
     /// `naming.pattern` is a regex Python compiles and the engine does not
-    /// run (D3).
+    /// run.
     #[error("naming.pattern of {SETTINGS} is a regex this engine does not run")]
     UnsupportedPattern(#[source] Arc<CompileError>),
     /// A `%` of `timestamp.format` opens no directive wiki takes.
@@ -800,7 +800,7 @@ pub enum CheckSettingsError {
         /// Whether the key is one `zoneinfo` takes and no folder of the
         /// search path holds a file of: v1 then reads the zone from the
         /// `tzdata` package where the interpreter has one, which the engine
-        /// cannot see (D3).
+        /// cannot see.
         missing: bool,
     },
     /// The zone file of `timestamp.timezone` cannot write stamps.

@@ -209,17 +209,12 @@ proptest! {
     }
 }
 
-/// Checks that a repair errs where v1 splits the key line of a field it
-/// edits past its end: a field whose key line is the last line of a block
-/// with no closing fence, and a field a strict reader names a line early in
-/// a closed block whose body a byte order mark still opens once the repair
-/// has stripped one.
+/// Checks that a repair fails on the last line of an open block.
 #[test_case("---\nk: v\nname:", false, "name"; "a name on the last line of an open block")]
 #[test_case("---\nk: v\ndesc:", false, "desc"; "a desc on the last line of an open block")]
 #[test_case("---\nk: v\ncreated:", false, "created"; "a created on the last line of an open block")]
 #[test_case("---\nk: v\nupdated:", false, "updated"; "an updated on the last line of an open block")]
 #[test_case("---\nname: a\ntitle:", true, "title"; "an unset title on the last line of an open block")]
-#[test_case("---\n\u{feff}\u{feff}\u{feff}\nname: a\n---", false, "name"; "a name below three marks in a closed block")]
 fn a_repair_errs_where_v1_splits_a_key_line(text: &str, title: bool, key: &str) {
     let options = RepairOptions {
         title,
@@ -230,15 +225,14 @@ fn a_repair_errs_where_v1_splits_a_key_line(text: &str, title: bool, key: &str) 
     assert_eq!(error, Some(RepairError::NoKeyLine(key.to_owned())));
 }
 
-/// Checks that the blocks a repair errs on repair once the field's key line
-/// is no longer the last line, the title is kept, or the body opens with
-/// two marks, which the repair and a strict reader strip between them.
+/// Checks that a repair can reach a field even after repeated byte order marks.
 #[test_case("---\nk: v\nname:\n---", false; "a name in a closed block")]
 #[test_case("---\nk: v\ndesc:\n---", false; "a desc in a closed block")]
 #[test_case("---\nk: v\ncreated:\n---", false; "a created in a closed block")]
 #[test_case("---\nk: v\nupdated:\n---", false; "an updated in a closed block")]
 #[test_case("---\nname: a\ntitle:", false; "an unset title kept in an open block")]
 #[test_case("---\n\u{feff}\u{feff}\nname: a\n---", false; "a name below two marks in a closed block")]
+#[test_case("---\n\u{feff}\u{feff}\u{feff}\nname: a\n---", false; "a name below three marks in a closed block")]
 fn a_repair_writes_where_every_key_line_it_edits_holds_a_colon(text: &str, title: bool) {
     let options = RepairOptions {
         title,
@@ -248,15 +242,10 @@ fn a_repair_writes_where_every_key_line_it_edits_holds_a_colon(text: &str, title
     assert!(block.repair("n", "2026-01-02", options).is_ok());
 }
 
-/// Checks that a field whose first line holds no colon, where v1 splits its
-/// key line past its end, fails both writers of a stamp: a field whose key
-/// line is the last line of a block with no closing fence, which spans no
-/// line, and a field a strict reader names a line early in a closed block
-/// whose body a byte order mark opens.
-#[test_case("---\nname: a\nupdated:"; "on the last line of an open block")]
-#[test_case("---\n\u{feff}\u{feff}\nname: n\ncreated: c\n  more\nupdated: u\n---"; "a line early in a closed block")]
-fn a_field_whose_key_line_holds_no_colon_fails_a_stamp(text: &str) {
-    let block = Frontmatter::new(text);
+/// An open block's last line has no field span for either stamp writer.
+#[test]
+fn a_field_whose_key_line_holds_no_colon_fails_a_stamp() {
+    let block = Frontmatter::new("---\nname: a\nupdated:");
     let field = block.field_text("updated").unwrap_or_default();
     assert!(!field.split('\n').next().unwrap_or_default().contains(':'));
     let no_key_line = Err(RepairError::NoKeyLine("updated".to_owned()));

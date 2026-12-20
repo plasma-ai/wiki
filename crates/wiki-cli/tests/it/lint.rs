@@ -170,10 +170,6 @@ fn a_report_holds_the_issues_and_the_notes_in_each_form() -> TestResult {
 /// a kind that repeats prints as it is, with no closing line; and the
 /// summary of one issue and no note.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_wiki_with_no_issue_exits_0() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -236,10 +232,6 @@ fn a_wiki_with_no_issue_exits_0() -> TestResult {
 /// issue, in the scope of a folder too, and the file's other settings of no
 /// effect stay notes.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn an_unknown_settings_key_is_an_issue() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -309,10 +301,6 @@ fn an_unknown_settings_key_is_an_issue() -> TestResult {
 /// newline in one write, so a document too long for the buffer, which a
 /// fresh pipe still holds, goes out whole before the reader closes.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_report_the_reader_closes_on_still_exits_1() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -352,12 +340,8 @@ fn a_report_the_reader_closes_on_still_exits_1() -> TestResult {
 /// Checks that a note whose pattern is not UTF-8 is written into the
 /// `--json` document with the escape `\udcXX` of each byte that does not
 /// decode, and the run exits as its issues say, where v1 holds a surrogate
-/// that a UTF-8 locale cannot encode (D17).
+/// that a UTF-8 locale cannot encode.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_pattern_that_is_not_utf8_is_escaped_in_the_document() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -386,10 +370,6 @@ fn a_pattern_that_is_not_utf8_is_escaped_in_the_document() -> TestResult {
 /// by default, where a kind with a row repeats, and each under `--full`, and
 /// none under `--json`, with exit 2.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn the_notes_print_before_the_error() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
@@ -430,10 +410,6 @@ fn the_notes_print_before_the_error() -> TestResult {
 /// signal prints the notes the run holds, as v1 does, and ends the run by
 /// the signal.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test waits for a file the stand-in `git` writes"
-)]
 fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
     let real = git::real_git()?;
     for (name, code, signal, stderr) in [
@@ -492,10 +468,6 @@ fn a_signal_while_git_runs_stops_the_run_as_it_stops_v1() -> TestResult {
 /// or in the wiki's root, fails `lint` at once with v1's words and exit 2:
 /// `git check-attr` would read it and wait for a writer.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` from its own `PATH` in the tree it builds"
-)]
 fn an_attributes_file_that_is_a_fifo_fails_the_lint() -> TestResult {
     for (fifo, shown) in [
         (".gitattributes", "../.gitattributes"),
@@ -524,10 +496,6 @@ fn an_attributes_file_that_is_a_fifo_fails_the_lint() -> TestResult {
 /// whose desc ends in no period and whose prose holds an escaped wikilink,
 /// two pages with the placeholder desc, a stale link and a page with CRLF
 /// line ends; returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

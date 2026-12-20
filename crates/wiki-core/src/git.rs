@@ -356,9 +356,9 @@ impl GitInputs {
         for (slot, name) in [attributes, exclude].into_iter().enumerate() {
             let name = Path::new(OsStr::from_bytes(name));
             let shown = if name.is_absolute() {
-                path::py_display(name)
+                path::diagnostic(name).into_owned()
             } else {
-                format!("{}{}", inputs.lead, path::py_display(name))
+                path::diagnostic(&Path::new(&inputs.lead).join(name)).into_owned()
             };
             inputs.private[slot] = (start.join(name), shown);
         }
@@ -468,7 +468,7 @@ impl GitInputs {
             let file = Path::new(OsStr::from_bytes(folder.as_ref())).join(filename);
             if is_fifo(&self.path.join(&file)) {
                 return Err(IrregularInput {
-                    shown: path::py_display(&file),
+                    shown: path::diagnostic(&file).into_owned(),
                 });
             }
         }
@@ -487,7 +487,7 @@ impl GitInputs {
             && is_fifo(file)
         {
             return Err(IrregularInput {
-                shown: path::py_display(file),
+                shown: path::diagnostic(file).into_owned(),
             });
         }
         Ok(())
@@ -798,7 +798,7 @@ fn opens_with_two_separators(path: &Path) -> bool {
 /// Returns `output` without the white space at either end, as Python's
 /// `str.strip` removes it from `os.fsdecode(output)`: a byte that is no UTF-8
 /// decodes to a surrogate, which is no white space.
-fn strip(output: &[u8]) -> &[u8] {
+pub(crate) fn strip(output: &[u8]) -> &[u8] {
     let mut start = 0;
     for chunk in output.utf8_chunks() {
         let kept = text::lstrip(chunk.valid());

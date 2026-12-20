@@ -13,6 +13,10 @@ workspace = true
 name = "wiki"
 path = "src/main.rs"
 
+[features]
+# The differential test harness drives the hidden _probe command.
+probe = ["dep:wiki-format", "dep:wiki-yaml"]
+
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true
@@ -25,9 +29,9 @@ serde_json.workspace = true
 signal-hook.workspace = true
 thiserror.workspace = true
 wiki-core.workspace = true
-wiki-format.workspace = true
+wiki-format = { workspace = true, optional = true }
 wiki-pytext.workspace = true
-wiki-yaml.workspace = true
+wiki-yaml = { workspace = true, optional = true }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc.workspace = true

@@ -53,7 +53,17 @@ pub fn main() -> ExitCode {
         trace::append(path);
     }
     let interrupt = Interrupt::new();
-    let mut output = Output::new(interrupt.flag());
+    let mut output = match Output::new(interrupt.flag()) {
+        Ok(output) => output,
+        Err(error) => {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the output writer itself could not start"
+            )]
+            let _ = writeln!(io::stderr(), "error: cannot start output writer: {error}");
+            return ExitCode::from(2);
+        }
+    };
     let timings = config.timings.as_ref().map(|_| Timings::default());
     let result = app::run(&mut output, &config, &interrupt, timings.as_ref());
     // The one flush after the command: a failed write keeps its bytes in the

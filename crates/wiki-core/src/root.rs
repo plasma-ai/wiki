@@ -69,8 +69,8 @@ pub enum ResolveRootError {
     /// Two folders of one path declare a wiki's root.
     #[error(
         "Ambiguous wiki root: {} is nested inside the wiki at {} (two .wiki/settings.json markers on one path).",
-        path::py_display(.nearest),
-        path::py_display(.farthest)
+        path::diagnostic(.nearest),
+        path::diagnostic(.farthest)
     )]
     Ambiguous {
         /// The declared root nearest the path.
@@ -116,8 +116,8 @@ pub enum ResolveWikiError {
     /// The path is inside a wiki, and [`Inside::Refuse`] refuses it.
     #[error(
         "Path is inside the wiki at: {}; pass --path {} and the root-relative name.",
-        path::py_display(.enclosing),
-        path::py_display(.enclosing)
+        path::diagnostic(.enclosing),
+        path::diagnostic(.enclosing)
     )]
     Inside {
         /// The root of the wiki the path is inside.
@@ -126,7 +126,7 @@ pub enum ResolveWikiError {
     /// The folder is neither declared nor indexed.
     #[error(
         "No wiki at: {} (missing .wiki/settings.json and _index.md).",
-        path::py_display(.root)
+        path::diagnostic(.root)
     )]
     NoWiki {
         /// The folder.
@@ -135,7 +135,7 @@ pub enum ResolveWikiError {
     /// The folder is not declared, and a folder below it is.
     #[error(
         "Path encloses the wiki at: {}; run the command from that declared root.",
-        path::py_display(.nested)
+        path::diagnostic(.nested)
     )]
     Encloses {
         /// The declared root below the folder.
@@ -145,8 +145,8 @@ pub enum ResolveWikiError {
     /// reached only through one that is not indexed.
     #[error(
         "Path encloses the wiki at: {}, islanded from this tree by an unindexed folder; run the command with --path {}, or index the folder between them to make it part of this wiki.",
-        path::py_display(.island),
-        path::py_display(.island)
+        path::diagnostic(.island),
+        path::diagnostic(.island)
     )]
     Islands {
         /// The indexed folder.
@@ -349,7 +349,7 @@ pub enum RefuseInitError {
     /// own config file.
     #[error(
         "Cannot initialize a wiki at the home directory: {} ({SETTINGS} there is the user-global trust store).",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     Home {
         /// The path, as given.
@@ -358,7 +358,7 @@ pub enum RefuseInitError {
     /// The path is inside a wiki.
     #[error(
         "Cannot initialize inside the wiki at: {} (nested wikis are not supported).",
-        path::py_display(.enclosing)
+        path::diagnostic(.enclosing)
     )]
     Inside {
         /// The root of the wiki the path is inside.
@@ -411,7 +411,6 @@ fn resolve(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<PathBuf, ResolveWikiError> {
-    let mut say = |text: String| notices.push(Notice::ResolverNotice { text });
     let mut wiki_root = resolve_wiki_root(path, fallbacks, places, context)?;
     let exempt = places.exempt()?;
     // A path inside a declared wiki resolves to that wiki's root; one that
@@ -425,7 +424,7 @@ fn resolve(
         if inside == Inside::Refuse {
             return Err(ResolveWikiError::Inside { enclosing });
         }
-        say(inside_notice(&wiki_root, &enclosing));
+        notices.push(inside_notice(&wiki_root, &enclosing));
         wiki_root = enclosing;
     }
     // An undeclared wiki leaves no marker, so an indexed path climbs its
@@ -446,7 +445,7 @@ fn resolve(
             if inside == Inside::Refuse {
                 return Err(ResolveWikiError::Inside { enclosing });
             }
-            say(inside_notice(&wiki_root, &enclosing));
+            notices.push(inside_notice(&wiki_root, &enclosing));
             wiki_root = enclosing;
         }
     }
@@ -472,24 +471,24 @@ fn resolve(
         if let Err(error) = fs::metadata(wiki_root.join(SETTINGS))
             && error.kind() == io::ErrorKind::NotFound
         {
-            say(format!(
+            notices.push(resolver_notice(|show| format!(
                 "{}: .wiki/settings.json missing; restore it from git, or run `wiki update` to recreate it with default settings",
-                path::py_display(&wiki_root)
-            ));
+                show(&wiki_root)
+            )));
         }
     } else if !has_index {
-        say(format!(
+        notices.push(resolver_notice(|show| format!(
             "{}: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it",
-            path::py_display(&wiki_root)
-        ));
+            show(&wiki_root)
+        )));
     }
     let above = parent(&wiki_root).join(INDEX);
     if declared && above.is_file() {
-        say(format!(
+        notices.push(resolver_notice(|show| format!(
             "{} extends above the wiki root at {} (a foreign or damaged outer index; the root is declared by .wiki/settings.json)",
-            path::py_display(&above),
-            path::py_display(&wiki_root)
-        ));
+            show(&above),
+            show(&wiki_root)
+        )));
     }
     // v1 runs a hook where this engine refuses the wiki.
     let hook = wiki_root.join(HOOK);
@@ -629,14 +628,24 @@ impl Places<'_> {
     }
 }
 
-/// Returns the line of the notice that a path inside a wiki resolves to the
-/// wiki's root.
-fn inside_notice(path: &Path, enclosing: &Path) -> String {
-    format!(
-        "{}: inside the wiki at {}; using that root",
-        path::py_display(path),
-        path::py_display(enclosing)
-    )
+/// Keeps the resolver's message for both outputs. Only stderr quotes
+/// names that could change the display.
+fn resolver_notice(render: impl Fn(fn(&Path) -> String) -> String) -> Notice {
+    Notice::ResolverNotice {
+        text: render(path::py_display),
+        diagnostic: render(|name| path::diagnostic(name).into_owned()),
+    }
+}
+
+/// Returns the notice that a path inside a wiki resolves to the wiki's root.
+fn inside_notice(path: &Path, enclosing: &Path) -> Notice {
+    resolver_notice(|show| {
+        format!(
+            "{}: inside the wiki at {}; using that root",
+            show(path),
+            show(enclosing)
+        )
+    })
 }
 
 /// Returns the folder that tops the chain of indexed folders `folder` is in.

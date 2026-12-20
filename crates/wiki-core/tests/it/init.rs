@@ -23,10 +23,6 @@ const PINNED: i64 = 1_767_225_600;
 /// default naming block written as v1 writes it, the staged Obsidian config,
 /// and the root index under the pinned stamp.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads what the run wrote"
-)]
 fn a_new_wiki_holds_its_settings_config_and_root_index() -> TestResult {
     let (_guard, top) = temp_root()?;
     let root = top.join("wiki");
@@ -52,10 +48,6 @@ fn a_new_wiki_holds_its_settings_config_and_root_index() -> TestResult {
 /// folder, as the sweep of `update` would, and writes the seed it is given
 /// in place of the default naming block, its keys in their order.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the pages of the tree it builds, and reads what the run wrote"
-)]
 fn a_folder_of_pages_is_swept_into_indexes() -> TestResult {
     let (_guard, root) = temp_root()?;
     fs::create_dir(root.join("notes"))?;
@@ -97,10 +89,6 @@ fn a_refused_name_writes_nothing() -> TestResult {
 /// keeps both as they are, the seed it is given unwritten, and that a
 /// settings file the filesystem cannot reach is refused, never seeded over.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, and reads what the run wrote"
-)]
 fn a_settings_file_and_root_index_that_stand_are_kept() -> TestResult {
     let (_guard, root) = temp_root()?;
     fs::create_dir(root.join(".wiki"))?;
@@ -166,10 +154,6 @@ fn a_seed_the_settings_check_refuses_writes_nothing(seed: &str, refusal: &str) -
 /// move it before anything is written: no settings file seeded over the
 /// legacy one, no root index, and no index of the legacy folder.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn a_wiki_of_the_legacy_layout_is_refused_before_anything_is_written() -> TestResult {
     let (_guard, root) = temp_root()?;
     fs::create_dir(root.join("_config"))?;
@@ -213,10 +197,6 @@ fn run(
 }
 
 /// Makes a temporary folder and returns it, resolved.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made"
-)]
 fn temp_root() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard.path().canonicalize()?;

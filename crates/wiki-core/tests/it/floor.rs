@@ -38,10 +38,6 @@ const PAGES: usize = 12;
 /// Every folder holds an index and pages, every third page has no block,
 /// every fifth is not UTF-8, and a log file beside them is no page; the
 /// repository ignores one folder.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
-)]
 fn tree() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard.path().canonicalize()?.join("w");

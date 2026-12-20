@@ -83,7 +83,10 @@ pub(crate) fn build_pool(config: &Config) -> Result<Option<Cut>, ThreadsError> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.get())
         .build_global()
-        .map_err(|source| ThreadsError::Pool { threads, source })?;
+        .map_err(|error| ThreadsError::Pool {
+            threads,
+            source: PoolError(error),
+        })?;
     Ok(limit
         .filter(|_| config.threads.is_some() && threads < asked)
         .map(|limit| Cut {
@@ -140,16 +143,45 @@ pub(crate) enum ThreadsError {
         /// How many were asked for.
         threads: NonZeroUsize,
         /// Why they could not be.
-        source: rayon::ThreadPoolBuildError,
+        source: PoolError,
     },
 }
+
+/// A pool failure as one cause. Rayon displays the I/O error itself and
+/// also returns it as its source, which would print the same cause twice.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct PoolError(rayon::ThreadPoolBuildError);
 
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
+    use std::io;
     use std::os::unix::ffi::OsStringExt as _;
 
     use super::*;
+    use crate::app::output::Output;
+
+    /// Checks that a failed pool reports the requested count and prints
+    /// the I/O error just once on its own line.
+    #[test]
+    fn a_failed_spawn_gives_one_cause() -> io::Result<()> {
+        let threads = NonZeroUsize::new(4).expect("four should be positive");
+        let error = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads.get())
+            .spawn_handler(|_| Err(io::Error::other("no more threads")))
+            .build()
+            .expect_err("the spawn should fail");
+        let error = ThreadsError::Pool {
+            threads,
+            source: PoolError(error),
+        };
+        assert_eq!(
+            Output::capture_error(&error.into())?,
+            b"error: cannot start 4 threads\ncaused by: no more threads\n"
+        );
+        Ok(())
+    }
 
     /// One value of `WIKI_THREADS`, and the count it names.
     struct Case {

@@ -11,6 +11,7 @@
 //! table. A notice of any other kind prints as it is, in its place.
 
 use wiki_core::notice::Notice;
+use wiki_pytext::path::diagnostic;
 
 use crate::app::outcome::CommandError;
 use crate::app::output::Label;
@@ -160,7 +161,7 @@ pub(crate) fn condense(
                     many.replace("{n}", &count.to_string())
                 }
             }
-            Row::Note(_) if count == 1 => first.description(),
+            Row::Note(_) if count == 1 => first.diagnostic(),
             Row::Note(many) => {
                 pointed |= !unlisted(first);
                 many.replace("{n}", &count.to_string())
@@ -213,7 +214,7 @@ pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<Line> {
     } in counted
     {
         let line = if count == 1 {
-            first.description()
+            first.diagnostic()
         } else {
             pointed = true;
             many.replace("{n}", &count.to_string())
@@ -270,34 +271,46 @@ fn note_row(note: &Notice) -> Option<&'static str> {
     Some(many)
 }
 
-/// Returns the line a check that prints each notice prints for `notice`,
-/// as v1's `_check_line` words it: a change as pending, where its
-/// description words it as done, and any other notice as its description,
-/// a skip or a state being true of a check as it is written.
+/// Returns the diagnostic for `notice` during a check. As in v1's
+/// `_check_line`, a change is pending. A skip or a warning applies
+/// equally to a check and a write.
 pub(crate) fn check_line(notice: &Notice) -> String {
     match notice {
-        Notice::IndexCreate { path } => format!("Would create index: {path}"),
+        Notice::IndexCreate { path } => format!("Would create index: {}", diagnostic(path)),
         Notice::PageAdopt { path, title } => {
             let seeded = if title.as_deref().is_some_and(|title| !title.is_empty()) {
                 " (would seed title: from its H1)"
             } else {
                 ""
             };
-            format!("Would adopt bare page: {path}{seeded}")
+            format!("Would adopt bare page: {}{seeded}", diagnostic(path))
         }
         Notice::Restamp { path } => {
-            format!("Would restamp {path}: edited since its updated: stamp")
+            format!(
+                "Would restamp {}: edited since its updated: stamp",
+                diagnostic(path)
+            )
         }
         Notice::LinkAdd {
             path,
             target,
             label,
-        } => format!("Would add link: [[{target}|{label}]] in {path}"),
+        } => format!(
+            "Would add link: [[{}|{}]] in {}",
+            diagnostic(target),
+            diagnostic(label),
+            diagnostic(path)
+        ),
         Notice::LinkPrune {
             path,
             target,
             label,
-        } => format!("Would prune link: [[{target}|{label}]] from {path}"),
+        } => format!(
+            "Would prune link: [[{}|{}]] from {}",
+            diagnostic(target),
+            diagnostic(label),
+            diagnostic(path)
+        ),
         Notice::DescOverwrite {
             path,
             target,
@@ -311,10 +324,14 @@ pub(crate) fn check_line(notice: &Notice) -> String {
                 _ => format!("{target}.md"),
             };
             format!(
-                "Would overwrite desc: [[{target}|{label}]] in {path} (the page frontmatter desc wins; edit it in {page})"
+                "Would overwrite desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
+                diagnostic(target),
+                diagnostic(label),
+                diagnostic(path),
+                diagnostic(&page)
             )
         }
-        notice => notice.description(),
+        notice => notice.diagnostic(),
     }
 }
 
@@ -570,8 +587,8 @@ mod tests {
             ),
             (
                 Notice::PathUntrackable {
-                    path: path(),
-                    source: ".gitignore".to_owned(),
+                    path: path().into_bytes(),
+                    source: b".gitignore".to_vec(),
                     line: 1,
                     pattern: b"a.md".to_vec(),
                 },
@@ -661,8 +678,8 @@ mod tests {
             ),
             (
                 Notice::PathUntrackable {
-                    path: path(),
-                    source: ".gitignore".to_owned(),
+                    path: path().into_bytes(),
+                    source: b".gitignore".to_vec(),
                     line: 1,
                     pattern: b"a.md".to_vec(),
                 },

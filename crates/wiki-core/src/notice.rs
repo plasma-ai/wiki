@@ -3,9 +3,10 @@
 //!
 //! An operation collects its notices in its [`Run`](crate::Run) and prints
 //! none: the command line renders each, condenses them and routes them to a
-//! stream. A notice's description is the line v1 prints for its event, and
-//! its row is the note `lint --json` writes for it.
+//! stream. A notice's description is the text of its `lint --json` row.
+//! Its diagnostic quotes the names it writes on stderr where needed.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
@@ -117,12 +118,10 @@ pub enum Notice {
     GitFenceUnavailable,
     /// The git of this machine ignores a path the wiki indexes.
     PathUntrackable {
-        /// The path, with each byte that is no UTF-8 written as the escape
-        /// `\udcXX` of its surrogate, as stderr writes it
-        /// (`wiki_pytext::path::py_display`).
-        path: String,
-        /// The ignore file whose pattern matches it, written as the path is.
-        source: String,
+        /// The path, as git gives it, which need not be UTF-8.
+        path: Vec<u8>,
+        /// The ignore file whose pattern matches it, as git gives it.
+        source: Vec<u8>,
         /// The line of that pattern in the file, counted from 1.
         line: usize,
         /// The pattern, as git gives it: bytes that need not be UTF-8, which
@@ -240,8 +239,10 @@ pub enum Notice {
         reason = "a variant keeps the name of v1's event class"
     )]
     ResolverNotice {
-        /// The diagnostic line.
+        /// The line in the JSON report.
         text: String,
+        /// The line on stderr, with unsafe names quoted.
+        diagnostic: String,
     },
 }
 
@@ -340,33 +341,49 @@ impl Notice {
         }
     }
 
-    /// Returns the line v1 prints for the notice: its event's description.
+    /// Returns the description of the event for the JSON report.
     ///
     /// An optional text that is empty counts as unset where v1 tests it for
     /// truth, as the title of an adopted page and the canonical target of a
     /// stale link are.
     pub fn description(&self) -> String {
+        self.render(false)
+    }
+
+    /// Returns the line for stderr, quoting names that could change the
+    /// display. The JSON report keeps the original fields and description.
+    pub fn diagnostic(&self) -> String {
+        self.render(true)
+    }
+
+    /// Renders a notice for stderr or the JSON report.
+    fn render(&self, diagnostic: bool) -> String {
+        let show: fn(&str) -> Cow<'_, str> = if diagnostic {
+            path::diagnostic
+        } else {
+            |text| Cow::Borrowed(text)
+        };
         match self {
-            Self::IndexCreate { path } => format!("New index: {path} (fill in its desc)"),
+            Self::IndexCreate { path } => format!("New index: {} (fill in its desc)", show(path)),
             Self::PageAdopt { path, title } => {
                 let seeded = if title.as_deref().is_some_and(|title| !title.is_empty()) {
                     "; title: seeded from its H1"
                 } else {
                     ""
                 };
-                format!("Adopted bare page: {path} (frontmatter added{seeded})")
+                format!("Adopted bare page: {} (frontmatter added{seeded})", show(path))
             }
-            Self::Restamp { path } => format!("Restamped {path}: edited since its updated: stamp"),
+            Self::Restamp { path } => format!("Restamped {}: edited since its updated: stamp", show(path)),
             Self::LinkAdd {
                 path,
                 target,
                 label,
-            } => format!("New link: [[{target}|{label}]] in {path}"),
+            } => format!("New link: [[{}|{}]] in {}", show(target), show(label), show(path)),
             Self::LinkPrune {
                 path,
                 target,
                 label,
-            } => format!("Pruned link: [[{target}|{label}]] from {path}"),
+            } => format!("Pruned link: [[{}|{}]] from {}", show(target), show(label), show(path)),
             Self::DescOverwrite {
                 path,
                 target,
@@ -380,16 +397,23 @@ impl Notice {
                     _ => format!("{target}.md"),
                 };
                 format!(
-                    "Overwrote desc: [[{target}|{label}]] in {path} (the page frontmatter desc wins; edit it in {page})"
+                    "Overwrote desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
+                    show(target),
+                    show(label),
+                    show(path),
+                    show(&page)
                 )
             }
-            Self::NameSkip { path, reason } => format!("Skipping {path}: invalid name ({reason})"),
+            Self::NameSkip { path, reason } => format!("Skipping {}: invalid name ({reason})", show(path)),
             Self::SymlinkSkip {
                 path,
                 target,
                 label,
             } => format!(
-                "Link targets a symlink: [[{target}|{label}]] in {path} (symlinked files are not indexed)"
+                "Link targets a symlink: [[{}|{}]] in {} (symlinked files are not indexed)",
+                show(target),
+                show(label),
+                show(path)
             ),
             Self::ExcludeSkip {
                 path,
@@ -397,7 +421,10 @@ impl Notice {
                 label,
                 pattern,
             } => format!(
-                "Link targets an excluded path: [[{target}|{label}]] in {path} (excluded by exclude.patterns {}; excluded paths are not indexed)",
+                "Link targets an excluded path: [[{}|{}]] in {} (excluded by exclude.patterns {}; excluded paths are not indexed)",
+                show(target),
+                show(label),
+                show(path),
                 repr::py_repr(pattern)
             ),
             Self::GitignoreSkip {
@@ -405,7 +432,10 @@ impl Notice {
                 target,
                 label,
             } => format!(
-                "Link targets a gitignored path: [[{target}|{label}]] in {path} (gitignored paths are not indexed)"
+                "Link targets a gitignored path: [[{}|{}]] in {} (gitignored paths are not indexed)",
+                show(target),
+                show(label),
+                show(path)
             ),
             Self::GitFenceUnavailable => "Gitignore fence unavailable: `git check-ignore` failed inside the enclosing repository (is git installed?); indexing proceeds unfenced, so paths the repository ignores are adopted".to_owned(),
             Self::PathUntrackable {
@@ -413,34 +443,47 @@ impl Notice {
                 source,
                 line,
                 pattern,
-            } => format!(
-                "{path}: indexed, but this machine's git ignores it ({source}:{line} {}); its generated row ships where the file cannot, so every other clone reds on a broken link",
-                repr::py_repr_code_points(codec::decode_surrogateescape(pattern))
-            ),
+            } => {
+                let show = |bytes: &[u8]| {
+                    let name = Path::new(OsStr::from_bytes(bytes));
+                    if diagnostic {
+                        path::diagnostic(name).into_owned()
+                    } else {
+                        path::py_display(name)
+                    }
+                };
+                format!(
+                    "{}: indexed, but this machine's git ignores it ({}:{line} {}); its generated row ships where the file cannot, so every other clone reds on a broken link",
+                    show(path),
+                    show(source),
+                    repr::py_repr_code_points(codec::decode_surrogateescape(pattern))
+                )
+            }
             Self::MergeDriverUnconfigured => ".gitattributes maps merge=wiki but merge.wiki.driver is not configured; run `wiki config` to register the driver (index and page merges fall back to a plain text merge until then)".to_owned(),
             Self::PageMergeUnmapped => ".gitattributes maps _index.md files to merge=wiki but not the wiki's pages; run `wiki config` to map them (pages merge as plain text, and conflict on their updated: lines, until then)".to_owned(),
             Self::WriteSkip { path } => {
-                format!("Skipping {path}: changed during update; re-run `wiki update`")
+                format!("Skipping {}: changed during update; re-run `wiki update`", show(path))
             }
-            Self::ReadSkip { path } => format!("Skipping {path}: unreadable, or not valid UTF-8"),
+            Self::ReadSkip { path } => format!("Skipping {}: unreadable, or not valid UTF-8", show(path)),
             Self::FrontmatterMalformed { path, reason } => {
-                format!("Malformed frontmatter ({reason}) in {path}")
+                format!("Malformed frontmatter ({reason}) in {}", show(path))
             }
             Self::IndexTruncated { path } => format!(
-                "Empty or truncated index (no frontmatter) in {path}; restore it from git or delete it to rebuild"
+                "Empty or truncated index (no frontmatter) in {}; restore it from git or delete it to rebuild",
+                show(path)
             ),
             Self::IndexMarkerless { path } => {
-                format!("{path} is missing its *** delimiter; run `wiki update`")
+                format!("{} is missing its *** delimiter; run `wiki update`", show(path))
             }
-            Self::SettingsRestore { path } => format!("Restored missing {path} ({{}} -- all defaults)"),
-            Self::SettingsWarning { path, reason, .. } => format!("{path}: {reason}"),
-            Self::CacheRestore { path } => format!("Recreated {path}/ (derived counts cache)"),
-            Self::DescMissing { path } => format!("{path}: Needs desc"),
+            Self::SettingsRestore { path } => format!("Restored missing {} ({{}} -- all defaults)", show(path)),
+            Self::SettingsWarning { path, reason, .. } => format!("{}: {reason}", show(path)),
+            Self::CacheRestore { path } => format!("Recreated {}/ (derived counts cache)", show(path)),
+            Self::DescMissing { path } => format!("{}: Needs desc", show(path)),
             Self::DescLong { path, length } => {
-                format!("{path}: Desc is {length} chars; keep descs under {DESC_NOTE_CHARS}")
+                format!("{}: Desc is {length} chars; keep descs under {DESC_NOTE_CHARS}", show(path))
             }
-            Self::ContentEmpty { path } => format!("{path}: Empty content"),
-            Self::CrlfNotice { path } => format!("{path}: CRLF line endings; update will normalize"),
+            Self::ContentEmpty { path } => format!("{}: Empty content", show(path)),
+            Self::CrlfNotice { path } => format!("{}: CRLF line endings; update will normalize", show(path)),
             Self::ContentControlCharacter {
                 path,
                 line,
@@ -448,7 +491,7 @@ impl Notice {
                 count,
             } => {
                 let mut description =
-                    format!("{path}: Control character in content (line {line}): {character}");
+                    format!("{}: Control character in content (line {line}): {character}", show(path));
                 if *count > 1 {
                     description.push_str(&format!(", the first of {count}"));
                 }
@@ -459,9 +502,9 @@ impl Notice {
                 target,
                 canonical,
             } => {
-                let mut description = format!("{path}: Stale link [[{target}]]");
+                let mut description = format!("{}: Stale link [[{}]]", show(path), show(target));
                 if let Some(canonical) = canonical.as_deref().filter(|canonical| !canonical.is_empty()) {
-                    description.push_str(&format!(" (use [[{canonical}]])"));
+                    description.push_str(&format!(" (use [[{}]])", show(canonical)));
                 }
                 description
             }
@@ -469,7 +512,9 @@ impl Notice {
                 "links.external entry {} names no folder on this machine; links into it are not checked",
                 repr::py_repr(folder)
             ),
-            Self::ResolverNotice { text } => text.clone(),
+            Self::ResolverNotice { text, diagnostic: line } => {
+                if diagnostic { line.clone() } else { text.clone() }
+            }
         }
     }
 
@@ -585,8 +630,8 @@ impl Notice {
                 line,
                 pattern,
             } => vec![
-                ("path", text(path)),
-                ("source", text(source)),
+                ("path", Field::Bytes(path)),
+                ("source", Field::Bytes(source)),
                 ("line", Field::Count(*line)),
                 ("pattern", Field::Bytes(pattern)),
             ],
@@ -623,7 +668,7 @@ impl Notice {
                 fields
             }
             Self::LinkFolderMissing { folder } => vec![("folder", text(folder))],
-            Self::ResolverNotice { text: line } => vec![("text", text(line))],
+            Self::ResolverNotice { text: line, .. } => vec![("text", text(line))],
         }
     }
 }

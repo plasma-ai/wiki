@@ -9,10 +9,6 @@ use crate::support::Sandbox;
 impl Sandbox {
     /// Builds the command that runs the shell `script` with the binary as
     /// `$0`, in the folder and the environment of [`Self::command`].
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the script execs the binary, so the wait on the shell is the wait on the binary"
-    )]
     pub(crate) fn shell(&self, script: &str) -> Command {
         let binary = self.command(&[]);
         // NOTE: the one shell the tests start, an exception to the org's rule
@@ -38,10 +34,6 @@ impl Sandbox {
     /// its own, which `script` opens for all three of its streams, in the
     /// folder and the environment of [`Self::command`]. What the binary
     /// writes to the terminal is the command's stdout.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "`script` opens the terminal and execs the binary on it"
-    )]
     pub(crate) fn terminal(&self, args: &[&str]) -> Command {
         let binary = self.command(args);
         let program = binary.get_program().to_string_lossy().into_owned();
