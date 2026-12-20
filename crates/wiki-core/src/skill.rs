@@ -331,8 +331,9 @@ fn shares_skills(
 /// # Errors
 ///
 /// Returns [`InstallSkillsError::PrepareDirectory`] when a skills directory
-/// cannot be created or resolved, [`InstallSkillsError::WriteSkill`] when a
-/// skill cannot be written, and the error of `placed`.
+/// cannot be created or resolved or a source skill is a symlink,
+/// [`InstallSkillsError::WriteSkill`] when a skill cannot be written, and the
+/// error of `placed`.
 pub fn install<E>(
     destinations: &Destinations,
     mut placed: impl FnMut(InstalledSkill) -> Result<(), E>,
@@ -348,6 +349,9 @@ where
         reason = "compare the physical source and destination"
     )]
     let source = fs::canonicalize(SOURCE_DIR).ok();
+    if let Some(source) = &source {
+        source_skills(source).map_err(InstallSkillsError::PrepareDirectory)?;
+    }
     let targets = prepare_targets(
         destinations,
         source.as_deref(),
@@ -395,11 +399,11 @@ pub fn link<E>(
 where
     E: From<LinkSkillsError>,
 {
-    let skills = checkout_skills(checkout).map_err(LinkSkillsError::ReadSource)?;
-    let source = skills.first().and_then(|(_, path)| path.parent());
+    let source = checkout_source(checkout).map_err(LinkSkillsError::ReadSource)?;
+    let skills = source_skills(&source).map_err(LinkSkillsError::ReadSource)?;
     let targets = prepare_targets(
         destinations,
-        source,
+        Some(&source),
         skills.iter().map(|(name, _)| Path::new(name)),
     )
     .map_err(LinkSkillsError::PrepareDirectory)?;
@@ -421,24 +425,32 @@ where
     Ok(())
 }
 
-/// Returns the name and canonical path of each skill folder of the git
-/// checkout `checkout`, in name order.
+/// Returns the canonical skills folder of the git checkout.
 #[expect(
     clippy::disallowed_methods,
     reason = "the installer resolves a folder of its own, which is no wiki path"
 )]
-fn checkout_skills(checkout: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
+fn checkout_source(checkout: &Path) -> Result<PathBuf, PathError> {
     // A source archive unpacked into an installer's cache holds the skills
     // folder too, and a link into it breaks once the cache is cleaned.
     let git = checkout.join(CHECKOUT_GIT);
     fs::symlink_metadata(&git).with_path(&git)?;
     let source = checkout.join(CHECKOUT_SKILLS);
-    let source = fs::canonicalize(&source).with_path(&source)?;
+    fs::canonicalize(&source).with_path(&source)
+}
+
+/// List the source skills in name order before either install mode writes
+/// anything. A link could point to the only copy in an agent's directory.
+fn source_skills(source: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
     let mut skills = Vec::new();
-    for entry in fs::read_dir(&source).with_path(&source)? {
-        let entry = entry.with_path(&source)?;
+    for entry in fs::read_dir(source).with_path(source)? {
+        let entry = entry.with_path(source)?;
         let path = entry.path();
-        if path.is_dir() {
+        let kind = entry.file_type().with_path(&path)?;
+        if kind.is_symlink() {
+            return Err(io::Error::other("the source skill is a symbolic link")).with_path(&path);
+        }
+        if kind.is_dir() {
             skills.push((entry.file_name().to_string_lossy().into_owned(), path));
         }
     }

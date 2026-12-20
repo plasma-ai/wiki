@@ -14,13 +14,17 @@ releases.
 
 - `wiki install` refuses destinations that would replace source skills or
   another agent's skills directory. It checks the full path of each project link
-  and refuses an empty `HOME` for a home install.
+  and refuses an empty `HOME` for a home install. A checkout's source skills
+  must be real directories. A symlink there could point to the only copy in an
+  agent's installation.
 - `wiki update` leaves a new index alone if a symlink takes its name during the
   update. The counts cache skips the link too.
 - A frontmatter block starting with multiple byte order marks keeps its
   description when the merge driver replaces its timestamp.
 - `wiki map --no-words` refuses a linked index before reading its contents,
-  including when filtering by category.
+  including when filtering by category. Map follows only listed child folders. A
+  folder label on a page or parent link shows as broken. Equivalent Unicode
+  spellings cannot redirect a child link to an unlisted directory.
 - Search rebuilds incomplete indexes when a table is missing. A failure to open
   a busy or inaccessible database leaves the index in place.
 - A command that would write through a symlink refuses it when Git names a
@@ -690,9 +694,8 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - While another process edits the tree during a run, the outcome can differ, as
   it can between two 1.x runs. `wiki lint` lists the tree once, so a page added,
   renamed or replaced during its walk is reported by 1.x alone.
-- `wiki map` follows rows that lead back to a folder above them for 1,000 levels
-  before it fails with `maximum recursion depth exceeded`. 1.x fails where
-  Python's recursion limit leaves room, at about 976 levels.
+- `wiki map` stops at a depth of 1,000 folders. The depth limit in 1.x depends
+  on Python's recursion limit.
 - `WIKI_THREADS` sets how many threads a command reads and checks the wiki with,
   8 by default, and changes no output. A value that is not a positive integer up
   to 256 fails every command but the merge driver with exit 2. 1.x reads no such

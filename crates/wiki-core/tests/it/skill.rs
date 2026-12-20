@@ -281,6 +281,27 @@ fn a_destination_overlapping_the_checkout_preserves_the_source(target: &str) -> 
     Ok(())
 }
 
+/// A source link can lead to the only copy of a different skill in the
+/// second agent's directory. Neither agent should be touched.
+#[test]
+fn a_source_link_preserves_the_installed_skills() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let tree = root.join("tree");
+    let source = tree.join("wiki/skills");
+    fs::create_dir_all(source.join("alpha"))?;
+    fs::create_dir(tree.join(".git"))?;
+    let installed = root.join(".agents/skills/alpha");
+    fs::create_dir_all(&installed)?;
+    fs::write(installed.join("SKILL.md"), "only copy")?;
+    unix::fs::symlink(&installed, source.join("beta"))?;
+
+    let result = link(&tree, &root);
+    assert!(matches!(result, Err(LinkSkillsError::ReadSource(_))));
+    assert!(!root.join(".claude").exists());
+    assert_eq!(fs::read_to_string(installed.join("SKILL.md"))?, "only copy");
+    Ok(())
+}
+
 /// Resolve the case of a new destination before installing a link that
 /// could otherwise redirect writes into the source tree.
 #[test]

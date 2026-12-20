@@ -71,9 +71,7 @@ const PARENT: &str = "..";
 /// The desc of a row v1 writes where none is given, which `map` leaves out.
 const PLACEHOLDER: &str = "...";
 
-/// How deep the two passes go into the tree before they stop, as Python
-/// stops v1's recursion a few levels sooner: only rows that lead back
-/// to a folder above them reach it.
+/// How deep the two recursive passes go before they stop.
 const RECURSION_LIMIT: usize = 1_000;
 
 /// What `map` shows and how, as v1's `map` takes it.
@@ -212,7 +210,7 @@ impl From<WalkError> for MapError {
 /// [`MapError::Scope`] for a scope that names no folder, the errors of the
 /// counts, [`MapError::Walk`] and [`MapError::Read`] for a folder or an
 /// index the rows reach that cannot be read, [`MapError::Recursion`] for
-/// rows that lead back above themselves, and [`MapError::Interrupted`]
+/// a tree that exceeds the depth limit, and [`MapError::Interrupted`]
 /// where `context` asks the run to stop. The notices emitted before the
 /// failure stay in the [`Run`].
 pub fn map(
@@ -426,8 +424,7 @@ fn mapped<R: Rows>(
 /// The indexes of the folders the rows reach, each read once.
 #[derive(Debug, Default)]
 pub struct Indexes {
-    /// Each folder read so far, by its path below the root as the row that
-    /// reaches it spells it.
+    /// Each folder read so far, by its path as the listing spells it.
     folders: HashMap<String, Indexed>,
 }
 
@@ -478,8 +475,7 @@ enum RowKind {
     /// A folder row, holding the child folder path below the root and whether
     /// that folder holds its index as a file.
     Folder {
-        /// The folder it links, below the root as the row spells it (empty
-        /// when broken or linking the root).
+        /// The listed child's path below the root, empty for a broken row.
         child: Box<str>,
         /// Whether the child folder holds its index as a file.
         has_index: bool,
@@ -1104,47 +1100,71 @@ fn read_index(root: &Path, folder: &str) -> Result<Option<String>, MapError> {
 fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -> Parsed {
     let markerless = entries.is_some_and(|entries| marker::index_missing_marker(text, entries));
     let parsed = wiki_format::parse_index(text, marker::DELIMITER);
-    let (expected, non_files) = expected_targets(root, folder, entries);
+    let expected = expected_targets(root, folder, entries);
     let rows = parsed
         .links
         .into_iter()
         .filter(|link| link.label != PARENT)
-        .map(|link| row(root, link, &expected, &non_files))
+        .map(|link| row(root, link, &expected))
         .collect();
     Parsed { markerless, rows }
 }
 
-/// Returns the targets the rows of the folder `folder` below `root` are to
-/// link, in NFC, as v1's `_build_expected_links` gives them from the
-/// folder's listing `entries`, plus the set of literal stem paths already
-/// proven not to exist as files so [`row`] can skip redundant stem probes.
-fn expected_targets<'e>(
-    root: &Path,
-    folder: &str,
-    entries: Option<&'e Folder>,
-) -> (HashSet<Cow<'e, str>>, HashSet<&'e str>) {
-    let cap = entries.map_or(1, |e| 1 + e.folders.len() + e.files.len());
-    let mut targets = HashSet::with_capacity(cap);
-    let mut non_files = HashSet::new();
+/// The targets of one index. Only listed child folders can be descended into.
+#[derive(Default)]
+struct Targets<'e> {
+    /// The parent's index and the files this folder links, in NFC.
+    files: HashSet<Cow<'e, str>>,
+    /// Literal stems already known not to be files.
+    non_files: HashSet<&'e str>,
+    /// Each child path and its NFC alias resolve to the listed spelling.
+    children: HashMap<Cow<'e, str>, &'e str>,
+}
+
+impl<'e> Targets<'e> {
+    /// A normalized match identifies a listed folder. The row's own spelling
+    /// may name a symlink, so always open the path from the listing.
+    fn child(&self, target: &str) -> Option<&'e str> {
+        let path = target.strip_suffix("/_index")?;
+        self.children
+            .get(path)
+            .or_else(|| self.children.get(unicode::nfc(path).as_ref()))
+            .copied()
+    }
+}
+
+/// Collects the targets the folder's index may link from its listing.
+fn expected_targets<'e>(root: &Path, folder: &str, entries: Option<&'e Folder>) -> Targets<'e> {
+    let mut targets = Targets {
+        files: HashSet::with_capacity(entries.map_or(1, |e| 1 + e.files.len())),
+        ..Targets::default()
+    };
     if !folder.is_empty() {
         let parent = PurePath::parent_of(folder);
         let parent = if parent == "." { "" } else { parent };
-        targets.insert(Cow::Owned(unicode::nfc(&link_of(parent)).into_owned()));
+        targets
+            .files
+            .insert(Cow::Owned(link_of(&unicode::nfc(parent))));
     }
     let Some(entries) = entries else {
-        return (targets, non_files);
+        return targets;
     };
+    targets.children.reserve(entries.folders.len());
     for child in &entries.folders {
-        targets.insert(Cow::Owned(
-            unicode::nfc(&link_of(child.as_str())).into_owned(),
-        ));
+        let path = child.as_str();
+        // An exact spelling wins over an alias in either listing order.
+        targets.children.insert(Cow::Borrowed(path), path);
+        let normalized = unicode::nfc(path);
+        if normalized != path {
+            targets.children.entry(normalized).or_insert(path);
+        }
     }
     for page in &entries.files {
         let path = page.as_str();
         let target = if PurePath::suffix_of(path) == ".md" {
             let stem = &path[..path.len() - 3];
             if !is_file(&root.join(stem)) {
-                non_files.insert(stem);
+                targets.non_files.insert(stem);
                 stem
             } else {
                 path
@@ -1152,40 +1172,28 @@ fn expected_targets<'e>(
         } else {
             path
         };
-        targets.insert(unicode::nfc(target));
+        targets.files.insert(unicode::nfc(target));
     }
-    (targets, non_files)
+    targets
 }
 
 /// Returns `link`, a row of an index, with what the file system answers for
 /// it, against the targets `expected` the index is to link.
-fn row(
-    root: &Path,
-    link: Link,
-    expected: &HashSet<Cow<'_, str>>,
-    non_files: &HashSet<&str>,
-) -> Row {
+fn row(root: &Path, link: Link, expected: &Targets<'_>) -> Row {
     let (category, base) = parse_category(&link.label);
     let category_len = category.len();
-    let is_folder = base.ends_with('/');
-    let broken = !expected.contains(unicode::nfc(&link.target).as_ref());
-    let kind = if is_folder {
-        // A row that is not broken links an entry the listing holds, so its
-        // target is a plain path below the root; only folder rows read `child`.
-        let child = if !broken {
-            link.target
-                .rfind('/')
-                .map_or_else(String::new, |at| link.target[..at].to_owned())
-        } else {
-            String::new()
-        };
-        let has_index = !broken && is_file(&root.join(index_of(&child)));
-        RowKind::Folder {
-            child: child.into_boxed_str(),
+    let (kind, broken) = if base.ends_with('/') {
+        let child = expected.child(&link.target);
+        let has_index = child.is_some_and(|path| is_file(&root.join(index_of(path))));
+        let kind = RowKind::Folder {
+            child: child.unwrap_or_default().into(),
             has_index,
-        }
+        };
+        (kind, child.is_none())
     } else {
-        let resolved_page = if non_files.contains(link.target.as_str()) {
+        let broken = !expected.files.contains(unicode::nfc(&link.target).as_ref())
+            && expected.child(&link.target).is_none();
+        let resolved_page = if expected.non_files.contains(link.target.as_str()) {
             let candidate = root.join(format!("{}.md", link.target));
             is_file(&candidate).then_some(candidate)
         } else {
@@ -1196,7 +1204,7 @@ fn row(
                 .into_owned()
                 .into_boxed_str()
         });
-        RowKind::Page { path }
+        (RowKind::Page { path }, broken)
     };
     Row {
         label: link.label.into_boxed_str(),
@@ -1233,13 +1241,9 @@ fn write_word_label(out: &mut String, row: &Row, view: &View<'_>) {
     if row.is_folder() {
         let child = row.child();
         let index = count(&index_of(child));
-        // NOTE: v1 keys the folder by `str` of its path below the root,
-        // which is `.` for the root itself, and its sums key the root as the
-        // empty path: a row that links the root shows no words below it.
-        let tree_key = if child.is_empty() { "." } else { child };
         let tree = view
             .folder_words
-            .get(unicode::nfc(tree_key).as_ref())
+            .get(unicode::nfc(child).as_ref())
             .copied()
             .unwrap_or_default();
         out.push_str(&wiki_pytext::float::format_words(index));
