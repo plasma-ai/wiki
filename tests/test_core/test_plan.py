@@ -147,20 +147,42 @@ def test_update_preserves_concurrent_edit(
     assert Wiki(tmp_path).update() == []
 
 
-def test_update_preserves_a_link_made_after_the_plan(tmp_path: pathlib.Path) -> None:
-    """A dangling link reads as missing but holds the new index's name."""
-    wiki = _make_wiki(tmp_path)
-    notices = _capture_notices(wiki)
-    index = tmp_path / 'fresh' / '_index.md'
+@pytest.mark.parametrize('live', [False, True], ids=['dangling', 'live'])
+def test_update_preserves_a_link_made_after_the_plan(
+    tmp_path: pathlib.Path,
+    live: bool,
+) -> None:
+    """A link made during update holds the new index's name, even if dangling."""
+    root = tmp_path / 'wiki'
+    _make_wiki(root)
+    index = root / 'fresh' / '_index.md'
     index.parent.mkdir()
-    index.symlink_to('nowhere.md')
-    written = wiki._apply_plan({index: '# Fresh\n'}, {index: None}, wiki._utc_now())
-    assert written == []
-    assert os.readlink(index) == 'nowhere.md'
-    assert not (index.parent / 'nowhere.md').exists()
+    target = tmp_path / 'outside.md'
+    if live:
+        target.write_bytes(b'\xff')
+
+    class _RacingWiki(Wiki):
+        """Wiki whose new index name is taken after the plan."""
+
+        def _plan(self: _RacingWiki, folder: pathlib.Path, **kwargs: Any) -> tuple:
+            """Plan, then put the other writer's link at the index."""
+            result = super()._plan(folder, **kwargs)
+            index.symlink_to(target)
+            return result
+
+    wiki = _RacingWiki(root)
+    notices = _capture_notices(wiki)
+    written = wiki.update()
+    assert 'fresh/_index.md' not in written
+    assert index.readlink() == target
+    assert target.exists() == live
+    if live:
+        assert target.read_bytes() == b'\xff'
     assert any(
         'fresh/_index.md: changed during update' in e.description for e in notices
     )
+    counts = json.loads((root / '.wiki/cache/word_counts.json').read_text('utf-8'))
+    assert 'fresh/_index.md' not in counts
 
 
 @pytest.mark.parametrize(

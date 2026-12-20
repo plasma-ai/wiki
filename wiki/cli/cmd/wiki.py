@@ -30,10 +30,10 @@ from wiki.cli.utils import (
     refuse_empty_path,
     refuse_irregular_git_inputs,
     refuse_nested_init,
-    refuse_tracked_skill_links,
     require_utf8,
     resolve_wiki,
     resolve_wiki_root,
+    skill_targets,
     trust_root,
     write_merge_wiring,
 )
@@ -264,22 +264,6 @@ def install(app: typer.Typer) -> typer.Typer:
         skill instead of copying it, for an editable install, where source
         edits apply without re-installing.
         """
-        # resolve install directory; a project's agent folders came with its
-        # repository, so a link git tracks there is refused before any write,
-        # where a home's, which a dotfiles repository may track, is the user's
-        if project:
-            root = pathlib.Path.cwd()
-            refuse_tracked_skill_links(root)
-        else:
-            root = pathlib.Path.home()
-        # resolve agent skill directories through any links, so a folder
-        # linked to the other, or to a shared one, is installed once and
-        # reported where the skill lands
-        targets = [
-            (root / '.claude' / 'skills').resolve(),
-            (root / '.agents' / 'skills').resolve(),
-        ]
-        targets = list(dict.fromkeys(targets))
         # collect skills
         skills_dir = importlib.resources.files('wiki').joinpath('skills')
         skills = [path for path in skills_dir.iterdir() if path.is_dir()]
@@ -291,10 +275,21 @@ def install(app: typer.Typer) -> typer.Typer:
                 ' (an editable install); a zipped install cannot install'
                 ' the skill from the CLI.'
             )
+        # resolve both agents' directories before replacing any skill
+        source = skills_dir if isinstance(skills_dir, pathlib.Path) else None
+        targets = skill_targets(
+            [skill.name for skill in skills], source, project=project
+        )
         # copy or link each skill into every target (replaces any prior install)
         for skill in sorted(skills, key=lambda path: path.name):
             for target in targets:
                 dest = target / skill.name
+                # a new link can also be found under another spelling on a
+                # volume that folds case
+                if target.resolve() != target:
+                    raise ValueError(
+                        f'Cannot install the skill: {str(target)!r} changed during installation.'
+                    )
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if dest.is_symlink() or dest.is_file():
                     dest.unlink()
