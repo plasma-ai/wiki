@@ -1126,9 +1126,9 @@ mod tests {
             assert_eq!(rows, 0);
             connection.execute_batch("DROP TRIGGER refuse")?;
             refresh(&mut connection, root, &refs, context, &mut notices)?;
-            let rows: usize =
+            let rows: i64 =
                 connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
-            assert_eq!(rows, refs.len());
+            assert_eq!(rows, i64::try_from(refs.len())?);
         }
         Ok(())
     }
