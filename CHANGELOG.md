@@ -537,13 +537,7 @@ commands match 1.11 apart from them and the output changes under Breaking.
   one outside the wiki, stops every command that walks the wiki with exit 2:
   `Cannot read <index> (not a regular file).`,
   `Cannot read <index> (the same file as <file>).` or
-  `Cannot read <index> (a symlink).` 1.x waits on a FIFO until it gets a signal.
-  It replaces a link to a page with a regular index built from the page's text,
-  so the folder's index takes the page's `desc` and body, and it reads
-  `_INDEX.md` both as the index and as a page, so the wiki never settles. It
-  reads a link to any other file the same way, so `wiki update` writes the text
-  of a file a clone's committed link leads to, such as a private one outside the
-  wiki, into a regular index in the tree.
+  `Cannot read <index> (a symlink).` 1.x refuses each the same way.
 - `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
   outside the supported set, past the size limits, or with groups nested more
   than 20 deep is refused with a clear error, exit 2, and so is a search that
@@ -630,9 +624,7 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - `wiki init` and `wiki config` refuse a `.gitattributes` the merge driver's
   wiring reads that is a symlink, with exit 2 and
   `Cannot read <path> (a symlink).`, before their first write, as git reads none
-  through a link. 1.x follows such a link: a clone's committed link to a private
-  file has its text copied into the `.gitattributes`, where the next commit
-  takes it.
+  through a link. 1.x refuses it the same way.
 - A JSON file `wiki init` or `wiki config` merges, in `.obsidian/` or
   `.wiki/obsidian/`, that is nested more than 512 levels deep is refused with
   exit 2 and
