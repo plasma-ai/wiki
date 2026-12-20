@@ -44,6 +44,33 @@ fn write_atomic_writes_the_bytes_as_given(name: &str, bytes: &[u8]) -> TestResul
     Ok(())
 }
 
+/// New files keep the caller's umask. An occupied name belongs to its
+/// current owner, even when it is a link with no target.
+#[test]
+fn write_new_preserves_occupied_names() -> TestResult {
+    let folder = TempDir::new()?;
+    let page = folder.path().join("page.md");
+    let reference = File::create(folder.path().join("new"))?;
+    let context = support::running();
+    assert!(filesystem::write_new(&page, b"first", context)?);
+    assert_eq!(
+        mode(&page)?,
+        reference.metadata()?.permissions().mode() & 0o777
+    );
+    assert!(!filesystem::write_new(&page, b"second", context)?);
+    assert_eq!(fs::read(&page)?, b"first");
+
+    fs::remove_file(&page)?;
+    unix::fs::symlink("missing", &page)?;
+    assert!(!filesystem::write_new(&page, b"third", context)?);
+    assert_eq!(fs::read_link(&page)?, Path::new("missing"));
+    assert_eq!(
+        names(folder.path())?,
+        [PathBuf::from("new"), PathBuf::from("page.md")]
+    );
+    Ok(())
+}
+
 /// Checks that a file whose name is [`NAME_MAX`] bytes, the limit where a
 /// file system counts bytes, is written new and over itself, and by the
 /// writer of a new file, though its temporary name would be longer: the

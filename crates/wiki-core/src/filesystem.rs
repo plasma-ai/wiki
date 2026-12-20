@@ -22,6 +22,7 @@ use std::path::PathBuf;
 
 use tempfile::Builder;
 use tempfile::NamedTempFile;
+use tempfile::PathPersistError;
 use tempfile::TempPath;
 use wiki_pytext::codec;
 use wiki_pytext::path;
@@ -136,13 +137,10 @@ pub fn write_atomic(
 /// returns whether it was written: `false` where an entry holds the name,
 /// which is left as it was.
 ///
-/// The bytes are staged as [`write_atomic`] stages a new file, under the
-/// mode a new file is made with, then hard-linked to `path`: the link fails
-/// where any entry holds the name, a link that leads nowhere among them, so
-/// a file another writer puts there after the caller looked is never
-/// replaced. Where the file system makes no hard link, the name is looked
-/// at again just before the rename, which narrows that window but cannot
-/// close it. The temporary file is removed whatever happens.
+/// Publish the staged file by an exclusive rename or a hard link. Either
+/// operation leaves an existing name alone, even a dangling symlink. Where
+/// neither is supported, a last check before an ordinary rename narrows the
+/// window for another writer but cannot close it.
 ///
 /// # Errors
 ///
@@ -154,46 +152,50 @@ pub fn write_new(
     bytes: &[u8],
     context: Context<'_>,
 ) -> Result<bool, WriteAtomicError> {
-    write_new_by(path, bytes, context, |staged, path| {
-        fs::hard_link(staged, path)
-    })
-}
-
-/// Does the work of [`write_new`] with `link` as the step that links the
-/// temporary file to `path`, so a test can stand in for a file system that
-/// makes no hard link.
-fn write_new_by(
-    path: &Path,
-    bytes: &[u8],
-    context: Context<'_>,
-    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> Result<bool, WriteAtomicError> {
     let folder = path.parent().unwrap_or(Path::new(""));
     let prefix = prefix_of(path);
-    // The guard removes the temporary file when it is dropped, on every
-    // path out, the link's among them.
     let (file, staged) = make(folder, &prefix, NEW_FILE_MODE)?.into_parts();
     let written = (&file).write_all(bytes).and(close(file));
     written.map_err(|error| WriteAtomicError::Write { error })?;
     context.check_interrupt()?;
-    match link(&staged, path) {
-        Ok(()) => return Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        // No hard link on this file system, or a failure the rename reports
-        // too: the name is looked at again just before the rename.
-        Err(_) => {}
+    match staged.persist_noclobber(path) {
+        Ok(()) => Ok(true),
+        Err(failed) => failed_create(path, failed),
     }
-    if fs::symlink_metadata(path).is_ok() {
+}
+
+/// Preserve the no-replace guarantee on ordinary write failures. Only file
+/// systems that lack these operations need the check followed by a rename.
+/// A file system without hard links may report EPERM instead of ENOTSUP.
+fn failed_create(path: &Path, failed: PathPersistError) -> Result<bool, WriteAtomicError> {
+    if failed.error.kind() == io::ErrorKind::AlreadyExists {
         return Ok(false);
     }
-    staged
-        .persist(path)
-        .map_err(|failed| WriteAtomicError::Replace {
-            from: failed.path.to_path_buf(),
-            to: path.to_path_buf(),
-            error: failed.error,
-        })?;
-    Ok(true)
+    if failed.error.kind() != io::ErrorKind::Unsupported
+        && failed.error.raw_os_error() != Some(libc::EPERM)
+    {
+        return Err(replace_error(path, failed));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            failed
+                .path
+                .persist(path)
+                .map_err(|error| replace_error(path, error))?;
+            Ok(true)
+        }
+        Err(error) => Err(naming(path)(error)),
+    }
+}
+
+/// Report both paths when the staged file cannot take its place.
+fn replace_error(path: &Path, failed: PathPersistError) -> WriteAtomicError {
+    WriteAtomicError::Replace {
+        from: failed.path.to_path_buf(),
+        to: path.to_path_buf(),
+        error: failed.error,
+    }
 }
 
 /// The new bytes of a file, written to its temporary file by
@@ -262,12 +264,7 @@ impl Staged {
         context.check_interrupt()?;
         staged
             .persist(&path)
-            .map_err(|failed| WriteAtomicError::Replace {
-                from: failed.path.to_path_buf(),
-                to: path.clone(),
-                error: failed.error,
-            })?;
-        Ok(())
+            .map_err(|error| replace_error(&path, error))
     }
 }
 
@@ -502,72 +499,58 @@ mod tests {
 
     use super::*;
 
-    /// Checks that where the file system makes no hard link, a free name is
-    /// written under a new file's mode, and a file or a link that leads
-    /// nowhere holding the name is left as it was, with no temporary file
-    /// left behind; and that a rename that fails then reads as one.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
-    fn a_new_file_without_hard_links_never_replaces_a_name() -> anyhow::Result<()> {
-        static RUNNING: AtomicBool = AtomicBool::new(false);
-        let unlinkable = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+    /// A failed exclusive create on a file system without hard links may
+    /// still publish a new file, but must leave existing names alone.
+    #[test_case(libc::ENOTSUP ; "unsupported")]
+    #[test_case(libc::EPERM ; "operation not permitted")]
+    fn a_fallback_create_checks_the_name_again(code: i32) -> anyhow::Result<()> {
         let top = TempDir::new()?;
-        let made = File::create(top.path().join("new"))?.metadata()?;
-        let new = made.permissions().mode();
-        // The name is free.
-        let free = top.path().join("free.md");
-        assert!(write_new_by(
-            &free,
-            b"text\n",
-            Context::new(&RUNNING),
-            unlinkable
-        )?);
-        assert_eq!(fs::read(&free)?, b"text\n");
-        assert_eq!(fs::metadata(&free)?.permissions().mode(), new);
-        // A file holds the name.
-        let file = top.path().join("file.md");
-        fs::write(&file, "kept\n")?;
-        assert!(!write_new_by(
-            &file,
-            b"text\n",
-            Context::new(&RUNNING),
-            unlinkable
-        )?);
-        assert_eq!(fs::read(&file)?, b"kept\n");
-        // A link that leads nowhere holds the name.
-        let dangling = top.path().join("dangling.md");
-        symlink(top.path().join("missing"), &dangling)?;
-        assert!(!write_new_by(
-            &dangling,
-            b"text\n",
-            Context::new(&RUNNING),
-            unlinkable
-        )?);
-        assert_eq!(fs::read_link(&dangling)?, top.path().join("missing"));
-        let mut names = Vec::new();
-        for entry in fs::read_dir(top.path())? {
-            names.push(entry?.file_name());
-        }
-        names.sort();
-        assert_eq!(names, ["dangling.md", "file.md", "free.md", "new"]);
-        // The rename fails, in a folder locked once the bytes are staged.
-        let locked = top.path().join("locked");
-        fs::create_dir(&locked)?;
-        let target = locked.join("x.md");
-        let locking = |_: &Path, _: &Path| {
-            fs::set_permissions(&locked, Permissions::from_mode(0o555))?;
-            Err(io::Error::from_raw_os_error(libc::ENOTSUP))
+        let target = top.path().join("file.md");
+        let create = |text: &[u8]| -> anyhow::Result<bool> {
+            let mut staged = NamedTempFile::new_in(top.path())?;
+            staged.write_all(text)?;
+            let failed = PathPersistError {
+                path: staged.into_temp_path(),
+                error: io::Error::from_raw_os_error(code),
+            };
+            Ok(failed_create(&target, failed)?)
         };
-        let written = write_new_by(&target, b"text\n", Context::new(&RUNNING), locking);
-        fs::set_permissions(&locked, Permissions::from_mode(0o755))?;
-        let failed = written.expect_err("a rename in a locked folder should fail");
-        assert!(
-            matches!(failed, WriteAtomicError::Replace { ref to, .. } if *to == target),
-            "{failed:?}"
-        );
+        assert!(create(b"first")?);
+        assert!(!create(b"second")?);
+        assert_eq!(fs::read(&target)?, b"first");
+        fs::remove_file(&target)?;
+        let missing = top.path().join("missing");
+        symlink(&missing, &target)?;
+        assert!(!create(b"third")?);
+        assert_eq!(fs::read_link(&target)?, missing);
+        assert_eq!(fs::read_dir(top.path())?.count(), 1);
+        Ok(())
+    }
+
+    /// A lost parent can fail the fallback check or the rename itself.
+    /// Unrelated I/O failures must never retry with an ordinary rename.
+    #[test_case(libc::ENOTSUP, "file/page.md", true ; "the parent is now a file")]
+    #[test_case(libc::ENOTSUP, "gone/page.md", false ; "the folder is gone")]
+    #[test_case(libc::EIO, "page.md", false ; "a write error")]
+    fn a_failed_create_reports_the_path_and_removes_the_stage(
+        code: i32,
+        name: &str,
+        check_failed: bool,
+    ) -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        File::create(top.path().join("file"))?;
+        let target = top.path().join(name);
+        let failed = PathPersistError {
+            path: NamedTempFile::new_in(top.path())?.into_temp_path(),
+            error: io::Error::from_raw_os_error(code),
+        };
+        let error = failed_create(&target, failed).expect_err("creating the file should fail");
+        if check_failed {
+            assert!(matches!(error, WriteAtomicError::Os { path, .. } if path == target));
+        } else {
+            assert!(matches!(error, WriteAtomicError::Replace { to, .. } if to == target));
+        }
+        assert_eq!(fs::read_dir(top.path())?.count(), 1);
         Ok(())
     }
 
