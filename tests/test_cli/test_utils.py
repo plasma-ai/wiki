@@ -924,6 +924,8 @@ def test_skill_targets_refuse_an_empty_home(
     """An empty HOME cannot direct an install to the filesystem root."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv('HOME', '')
+    # keep even a failed check from creating directories under /
+    monkeypatch.setattr(pathlib.Path, 'home', lambda: tmp_path)
     with pytest.raises(RuntimeError, match='Could not determine home directory'):
         utils.skill_targets(['wiki'], None, project=False)
     assert utils.skill_targets(['wiki'], None, project=True) == [
