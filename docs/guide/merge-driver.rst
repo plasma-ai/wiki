@@ -52,8 +52,9 @@ mapping line it lacks:
 
    Skipping /repo/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
 
-The command also skips an ignored file or one whose status git cannot
-report. It still exits 0 and registers the driver config. Until the line
+The command also skips an existing file if Git cannot confirm that it
+tracks the file and checks it for changes. This includes ignored files
+and files marked ``assume-unchanged`` or ``skip-worktree``. It still exits 0 and registers the driver config. Until the line
 is added, the files it would map merge as plain text. A symlink at
 ``.gitattributes``, even a broken one, stops setup before the first write.
 
@@ -277,11 +278,11 @@ holding ``.wiki/settings.json``) gets the region-aware index merge described
 above, a page the wiki manages gets its stamps settled and a three-way text
 merge, and every other file — including an ``_index.md`` outside any wiki,
 such as a static-site generator's content page — gets a plain three-way text
-merge, its conflicts labeled ``ours``/``theirs``. The exit code passes
-through to git: nonzero means conflicts were left in the file. A binary file,
-one that holds a NUL byte, is a conflict too: the command exits 1 and leaves
-the current branch's copy in place, as git's own merge does, for a file git's
-text merge refuses and for an ``_index.md`` any side of which holds the byte.
+merge, its conflicts labeled ``ours``/``theirs``. The driver checks
+all three inputs for NUL bytes before changing timestamps. A binary input
+causes a conflict (exit 1) and leaves the current branch's copy unchanged.
+An I/O failure stops the merge.
+
 After a clean index merge the command sets the H1 and the row order with the wiki's class,
 loaded as every command loads it — except that a hook it cannot load or run,
 or an index that class did not write, skips that step rather than failing

@@ -156,21 +156,26 @@ may include breaking changes, each listed under a Breaking heading.
   paragraph separators, bidirectional controls or bytes outside UTF-8. A file
   name cannot add lines to a diagnostic or send a command to the terminal. Names
   in command output on stdout, including JSON, stay unchanged.
-- `wiki install` refuses destinations that would replace source skills or
-  another agent's skills directory. It checks the full path of each project link
-  and refuses an empty `HOME` for a home install. A checkout's source skills
-  must be real directories. A symlink there could point to the only copy in an
-  agent's installation.
+- `wiki install` checks both agents' paths before replacing a skill. It refuses
+  overlapping source and destination paths, links inside source skills and an
+  empty `HOME` for a home install. Empty source directories are skipped.
+- `wiki init`, `wiki new` and `wiki update` recheck settings before writing. If
+  another writer saves a different policy, rerun the command.
 - `wiki update` leaves a new index alone if a symlink takes its name during the
   update. The counts cache skips the link too.
-- A frontmatter block starting with multiple byte order marks keeps its
-  description when the merge driver replaces its timestamp.
-- `wiki map --no-words` refuses a linked index before reading its contents,
-  including when filtering by category. Map follows only listed child folders. A
-  folder label on a page or parent link shows as broken. Equivalent Unicode
-  spellings cannot redirect a child link to an unlisted directory.
-- Search rebuilds incomplete indexes when a table is missing. A failure to open
-  a busy or inaccessible database leaves the index in place.
+- Repeated leading byte order marks in frontmatter no longer shift fields during
+  a timestamp rewrite or require a second update.
+- `wiki map` checks linked indexes even on a word-count cache hit and follows
+  only listed child folders. A folder label on a page or parent link shows as
+  broken. Equivalent Unicode spellings cannot redirect a child link to an
+  unlisted directory.
+- Search rebuilds a damaged wiki index and leaves unrelated SQLite databases
+  intact. It refuses links to individual database or journal files. To move the
+  index, link the whole cache directory. A busy database stays in place.
+- Commands check indirect links on the path to a wiki, its configuration and its
+  caches. A missing directory before `..` stops a write.
+- Git setup skips existing attributes files whose tracking or local edits Git
+  cannot confirm. Regex and search diagnostics escape control characters.
 - A command that would write through a symlink refuses it when Git names a
   different working tree for the enclosing repository. This protects checkouts
   where two submodules share a Git directory on a case-insensitive volume.
@@ -542,13 +547,13 @@ may include breaking changes, each listed under a Breaking heading.
   frontmatter block, into a regular index in the tree, where the next commit
   takes it. The commands that walk the wiki are `wiki update`, `wiki new`,
   `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it sweeps a tree,
-  and `wiki read` of a name it does not find. `wiki map` stops only at an index
-  that is not a regular file or is a broken link, as it counts words.
-  `wiki update` of a subtree and `wiki new` stop for such an index anywhere in
-  the wiki, one that is a FIFO included, since they refresh the word counts of
-  the whole wiki; before, they wrote the folder first, then exited 0, or waited
-  for a writer at a FIFO. `wiki update --check` of a subtree looks at its scope
-  alone. `Wiki` raises the error as a `ValueError`.
+  and `wiki read` of a name it does not find. `wiki map` checks linked indexes
+  when reading them or computing counts. `wiki update` of a subtree and
+  `wiki new` stop for such an index anywhere in the wiki, one that is a FIFO
+  included, since they refresh the word counts of the whole wiki; before, they
+  wrote the folder first, then exited 0, or waited for a writer at a FIFO.
+  `wiki update --check` of a subtree looks at its scope alone. `Wiki` raises the
+  error as a `ValueError`.
 - `wiki init` runs every check that can refuse it before its first write, so a
   refused run exits 2 and leaves the tree as it was. It checks for an
   `_index.md` that is not a file of its own, or that is a folder, which its
@@ -613,19 +618,9 @@ may include breaking changes, each listed under a Breaking heading.
   Before, it read the home folder's settings in its place, so a merge of the
   wiki's pages and indexes ignored its own settings, such as its timezone, and
   two sides whose zoned `updated:` stamps differed conflicted on the stamp.
-- The merge driver git runs, `wiki _merge`, takes an `_index.md` any side of
-  which holds a NUL byte as git's own merge takes a binary file: it exits 1, a
-  conflict, leaves the current branch's copy in place and prints git's
-  `error: Cannot merge binary files:` line naming that side's file. Before, the
-  index merge stopped on an unbound variable, which macOS's `/bin/bash` 3.2 ends
-  with exit 0, so git recorded a clean merge that dropped the other branch's
-  edits.
-- The merge driver git runs where `wiki` is on the `PATH`, `wiki _merge`, takes
-  a page or other file that holds a NUL byte, which git's text merge refuses, as
-  git's own merge takes a binary file: it exits 1, a conflict, and leaves the
-  current branch's copy in place. Before, it exited 255, which git reads as a
-  failed driver, so `git merge` stopped with `Merge with strategy ort failed.`
-  and merged nothing.
+- `wiki _merge` checks all three original inputs before settling timestamps. A
+  NUL byte causes a conflict and leaves the current branch's file intact. An I/O
+  failure stops the merge.
 - Every command that writes a file writes one whose name is within 10 characters
   of the longest a folder takes, such as a page of 82 CJK characters on Linux,
   where a name is at most 255 bytes. The temporary file of a write adds 10
@@ -705,14 +700,8 @@ may include breaking changes, each listed under a Breaking heading.
   git is asked as for the Obsidian install, and a link below a `.git` where git
   cannot tell whether it tracks the link is refused the same way, with
   `Cannot write to the wiki: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
-  A link git does not track is the user's own, such as a wiki folder kept
-  elsewhere and linked into a checkout, and they follow it, as they follow every
-  link outside a repository; `wiki update --check`, `wiki map --no-words`,
-  `wiki lint`, `wiki read` and `wiki match` write nothing and follow every link.
-  A file a command writes whole, such as `.wiki/settings.json`, still replaces a
-  link. Before, a clone that committed its wiki folder, `.wiki` or `.wiki/cache`
-  as a link to a folder outside the repository had each of these commands write
-  pages, indexes, settings or caches there.
+  A local link to a folder can still point to a wiki kept elsewhere. Read-only
+  commands enforce their own traversal and index rules.
 - `wiki install --project` refuses a symlink git tracks at `.claude`,
   `.claude/skills`, `.agents` or `.agents/skills`, with or without `--link`,
   before its first write, with exit 2 and

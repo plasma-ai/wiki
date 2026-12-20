@@ -70,18 +70,13 @@ the missing index (with a ``desc: ...`` placeholder to fill in), and until
 then ``wiki map`` renders the folder as ``name/ (unindexed)`` with no
 children, and ``wiki lint`` reports the missing index.
 
-An ``_index.md`` must be a file of its own. One that is not a regular file,
-such as a FIFO, one that is a broken link (a symlink that reaches no file),
-one that is the same file as another file of the walk, through a symlink or a
-name that differs only in case on a case-insensitive filesystem, and one that
-is a symlink to any other file, such as one outside the wiki, stop every
-command that walks the wiki with an error that names it:
-``Cannot read notes/_index.md (not a regular file).``,
-``Cannot read notes/_index.md (a broken link).``,
-``Cannot read notes/_index.md (the same file as notes/page.md).`` or
-``Cannot read notes/_index.md (a symlink).`` A link that stays inside the
-wiki is refused too, as it can lead to a file git does not track, such as
-one in ``.git``.
+An ``_index.md`` must be a regular file of its own. A command that needs
+the index reports a broken link, a link to a file, a non-regular file such
+as a FIFO, or an index that aliases another page in the walk. For example,
+``Cannot read notes/_index.md (a symlink).`` names the offending index.
+``wiki map`` treats a directory at the index path, including a link to a
+directory, as an unindexed folder. It checks for file links even when
+reusing cached word counts.
 
 Navigation is index-driven, not filesystem-driven: ``wiki map`` walks the link
 blocks, so a file added to disk does not appear until ``wiki update`` links it
@@ -247,14 +242,17 @@ directory carries its own ``.gitignore`` (containing ``*``) so it never needs
 host-repo ignore configuration, and it can be deleted at any time — the worst
 case is a full recompute on the next run.
 
-``wiki search`` keeps a second derived store beside the counts,
-``.wiki/cache/search.db``, on the same contract: each search refreshes the
-index for added, changed, and removed pages (by mtime and size) before
-ranking, a corrupt or read-only database, or one whose journal file the
-process cannot write, is deleted and rebuilt, and a schema change drops
-and rebuilds the tables. Deleting the cache directory therefore also costs a
-full reindex on the next search. ``wiki map`` and ``wiki search`` recreate
-the directory silently; only ``wiki update`` announces the recreation.
+Each search refreshes ``.wiki/cache/search.db`` for pages added, changed
+or removed since the last query. Wiki compares paths, modification times
+and sizes. Reserve that path for the search index. Wiki can rebuild a
+missing, corrupt or read-only index. It treats a file with an unreadable
+SQLite header at the local cache path as corrupt. Search stops if SQLite
+reports a lock or if the database schema belongs to another application.
+
+To move this cache, move the entire cache folder while Wiki is idle and
+point an untracked directory link at the new location. Keep a separate
+cache for each wiki. SQLite expects its database and journal files together.
+Search refuses individual symbolic links and hard links at those names.
 
 Symbolic links git tracks
 -------------------------
@@ -283,11 +281,11 @@ track. git is asked as the Obsidian install asks it (see
 :doc:`/guide/obsidian`), so a link below a ``.git`` where git cannot tell
 whether it tracks the link is refused too, with ``Cannot write to the wiki:
 <path> is a symlink, and git could not tell whether it is tracked (<the line
-git failed with>).`` A link git does not track is the user's own, such as a
-wiki folder kept elsewhere and linked into a checkout, and is followed, as is
-every link outside a repository. A file a command writes whole, such as
-``.wiki/settings.json`` or the word-counts cache, replaces a link where one
-stands, and is not checked.
+git failed with>).`` Wiki checks each link it encounters, including links
+inside the target of a local link. A local directory link can point to
+a wiki or cache stored elsewhere. All directories traversed before
+``..`` must exist. The search index and journals have the additional
+file checks above.
 
 The path a command names the wiki by is its ``--path``, read from the current
 directory where it is relative, or, with no ``--path``, the current directory
@@ -300,4 +298,5 @@ program may start it, has no path to that folder but the folder's own, so a
 link it was reached through is not checked.
 
 ``update --check``, ``map --no-words``, ``lint``, ``read`` and ``match`` write
-nothing, and read through every link.
+nothing. They can reach a wiki through a linked folder. Index checks still
+apply during a walk. A named read cannot follow a link out of the wiki.

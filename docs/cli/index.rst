@@ -58,9 +58,10 @@ symbolic link git tracks, or one git cannot tell of inside a repository, on
 the path it names the wiki by (its ``--path``, or the current directory as the
 shell reached it, from ``PWD``) or at ``.wiki`` and the cache folder and files
 it writes there: ``Cannot write to the wiki: <path> is a symlink git
-tracks.`` A link git does not track, and every link outside a repository, is
-followed, and so is every link a command that writes nothing reads through:
-``update --check``, ``map --no-words``, ``lint``, ``read`` and ``match``. See
+tracks.`` This includes links reached through other links. You can use a
+local, untracked link to a directory. Keep the search database and its
+journals together as regular files. Read-only commands still enforce
+the rules for index files and paths outside the wiki. See
 :doc:`/guide/structure`.
 
 If the resolved wiki carries a ``.wiki/wiki.py`` hook that has not been
@@ -127,6 +128,11 @@ default, the current directory with ``--project``. Any prior install at each
 destination is replaced. The command does not touch any wiki; after upgrading
 the package, run it again to refresh the copied skill. See :doc:`/skill` for
 what the skill does.
+
+Both agents may share a skills folder. Installation stops if replacing a
+skill would remove a directory needed to reach the other agent or the
+source. In a checkout, keep the source skills and their contents free of
+symbolic links. Empty source folders do not provide a skill.
 
 With ``--project``, a symbolic link git tracks at ``.claude``,
 ``.claude/skills``, ``.agents`` or ``.agents/skills`` is refused before the
