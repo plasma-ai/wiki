@@ -128,6 +128,30 @@ fn a_file_with_pending_work_is_left_as_it_stands(tracked: bool, untracked: &str)
     Ok(())
 }
 
+/// A clean status cannot vouch for a file Git omits from its checks.
+#[test_case("--assume-unchanged")]
+#[test_case("--skip-worktree")]
+fn a_file_git_does_not_check_keeps_its_edits(flag: &str) -> TestResult {
+    let (_guard, top, git) = repository()?;
+    let path = top.join(".gitattributes");
+    write(&path, "*.png binary\n")?;
+    commit(&git, &top)?;
+    read(&git, &top, &["update-index", flag, ".gitattributes"])?;
+    write(&path, "*.svg binary\n")?;
+
+    let skipped = merge_driver::configure(&git, &top, support::running())?;
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].contains("git cannot confirm"));
+    assert_eq!(read_text(&path)?, "*.svg binary\n");
+
+    // A sparse checkout can also omit the file while it remains in the index.
+    fs::remove_file(&path)?;
+    let skipped = merge_driver::configure(&git, &top, support::running())?;
+    assert_eq!(skipped.len(), 1);
+    assert!(!path.exists());
+    Ok(())
+}
+
 /// Checks that a file git ignores or cannot report on keeps its contents
 /// and the warning says why the mappings were skipped.
 #[test_case(".gitignore", ".gitattributes\n", "git ignores it" ; "ignored")]

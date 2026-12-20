@@ -216,6 +216,21 @@ fn the_hint_lines_print_before_the_matches_and_the_error() -> TestResult {
     Ok(())
 }
 
+/// The parser can repeat a literal line break or escape in a bad range.
+#[test]
+fn a_bad_range_stays_on_one_line() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let path = wiki(&sandbox, &[("page.md", b"text\n")])?;
+    for pattern in ["[z-\n]", "[z-\x1b]"] {
+        let output = sandbox.run(&["match", pattern, "--path", &path.display().to_string()])?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stderr.contains("bad character range"));
+        assert_eq!(output.stderr.lines().count(), 1);
+        assert!(!output.stderr.contains('\x1b'));
+    }
+    Ok(())
+}
+
 /// Checks that a number too long for `int` is the error in place of any
 /// hint line, as v1 meets it before its hints.
 #[test]

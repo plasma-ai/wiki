@@ -390,10 +390,11 @@ fn append(
     blocks: &[[&str; 2]],
     context: Context<'_>,
 ) -> Result<Option<String>, MergeDriverError> {
-    let data = read_attributes(path, shown)?;
+    let existing = read_attributes(path, shown)?;
+    let data = existing.as_deref().unwrap_or_default();
     // A byte that is not UTF-8 reads as a character no line break holds, as
     // Python's `surrogateescape` reads it, so the lines are Python's.
-    let current = String::from_utf8_lossy(&data);
+    let current = String::from_utf8_lossy(data);
     let lines: Vec<&str> = text::splitlines(&current).collect();
     let missing: Vec<&[&str; 2]> = blocks
         .iter()
@@ -406,25 +407,38 @@ fn append(
     // fail a concurrent git add or commit in the same repository, and with
     // untracked files shown even where git ignores them.
     let folder = path.parent().unwrap_or(Path::new(""));
-    let mut pathspec = b"./".to_vec();
-    pathspec.extend_from_slice(path.file_name().unwrap_or_default().as_bytes());
+    let pathspec = format!("./{ATTRIBUTES}");
     let args = [
-        OsStr::new("--no-optional-locks"),
-        OsStr::new("status"),
-        OsStr::new("--porcelain"),
-        OsStr::new("--untracked-files=all"),
-        OsStr::new("--ignored"),
-        OsStr::new("--"),
-        OsStr::from_bytes(&pathspec),
+        "--no-optional-locks",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored",
+        "--",
+        &pathspec,
     ];
     let status = git.read(folder, &args, context)?;
-    if status.as_deref() != Some(b"") {
+    // Status can miss a case alias or a path excluded from the checkout.
+    // Require an empty index entry list for a new file, H for one git checks.
+    let confirmed = if status.as_deref() == Some(b"") {
+        let args = ["--no-optional-locks", "ls-files", "-v", "--", &pathspec];
+        let expected: &[u8] = if existing.is_some() {
+            b"H .gitattributes"
+        } else {
+            b""
+        };
+        git.read(folder, &args, context)?.as_deref() == Some(expected)
+    } else {
+        true
+    };
+    if status.as_deref() != Some(b"") || !confirmed {
         let mappings: Vec<String> = missing
             .iter()
             .map(|block| format!("'{}'", block[1]))
             .collect();
         let (reason, advice) = match status {
             None => ("git status failed", "."),
+            Some(_) if !confirmed => ("git cannot confirm the file matches the index", "."),
             Some(status) if status.starts_with(b"!! ") => ("git ignores it", "."),
             Some(_) => (
                 "it has uncommitted changes",
@@ -442,7 +456,7 @@ fn append(
     } else {
         "\n"
     };
-    let mut text = data;
+    let mut text = data.to_vec();
     for block in missing {
         // A block follows a blank line, and a last line that has no break
         // takes one first.
@@ -455,15 +469,28 @@ fn append(
         text.extend_from_slice(block.join(eol).as_bytes());
         text.extend_from_slice(eol.as_bytes());
     }
-    filesystem::write_atomic(path, &text, context)?;
+    let written = if existing.is_none() {
+        filesystem::write_new(path, &text, context)?
+    } else if read_attributes(path, shown)? == existing {
+        filesystem::write_atomic(path, &text, context)?;
+        true
+    } else {
+        false
+    };
+    if !written {
+        return Ok(Some(format!(
+            "Skipping {}: the file changed during setup.",
+            path::diagnostic(path)
+        )));
+    }
     Ok(None)
 }
 
 /// Returns the bytes of the attributes file `path`, named `shown` from the
-/// wiki's root, empty where it is missing, as v1's `_read_attributes` does.
+/// wiki's root, or `None` where it is missing.
 ///
 /// Open without waiting for a FIFO writer (`O_NONBLOCK`) or following a
-/// symlink (`O_NOFOLLOW`). Only a missing file reads as empty. A broken
+/// symlink (`O_NOFOLLOW`). A broken
 /// symlink still occupies the name and must survive the run.
 ///
 /// # Errors
@@ -472,7 +499,7 @@ fn append(
 /// [`MergeDriverError::NotFile`] for a file that is not regular, each
 /// naming the file `shown`, and [`MergeDriverError::Read`] where it cannot
 /// be opened or read.
-fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
+fn read_attributes(path: &Path, shown: &str) -> Result<Option<Vec<u8>>, MergeDriverError> {
     let failed = |error| MergeDriverError::Read {
         path: path.to_path_buf(),
         error,
@@ -486,7 +513,7 @@ fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError
         .open(path);
     let mut file = match opened {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         // A socket is never opened: its open fails, with `ENXIO` on Linux and
         // `EOPNOTSUPP` on macOS.
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
@@ -509,7 +536,7 @@ fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(failed)?;
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 #[cfg(test)]

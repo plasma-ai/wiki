@@ -113,13 +113,7 @@ pub(crate) fn run(
         context,
     )?;
     let links = TrackedLinks::new(&config.git, context);
-    root::refuse_linked(
-        config,
-        args.path.as_deref(),
-        &resolved.root,
-        Writes::Cache,
-        &links,
-    )?;
+    resolved.refuse_linked(Writes::Cache, &links)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
         resolved.root,

@@ -242,7 +242,7 @@ pub fn collection_text(text: &str) -> Option<String> {
     let mut kept = Vec::new();
     let mut quote = None;
     for line in iter::once(&*value).chain(body.split('\n')) {
-        if quote.is_none() && text::lstrip(line).starts_with('#') {
+        if quote.is_none() && is_comment_line(line, Comments::Any) {
             continue;
         }
         kept.push(uncommented(line, quote));
@@ -311,6 +311,15 @@ pub fn is_valueless(indicator: &str, body: &str, nulls: Nulls) -> bool {
     nulls.spellings().contains(&folded.join(" ").as_str())
 }
 
+/// Classifies the line as the composer sees it, keeping the original for writes.
+pub(super) fn is_comment_line(line: &str, comments: Comments) -> bool {
+    let line = text::lstrip_chars(line, "\u{feff}");
+    match comments {
+        Comments::Any => text::lstrip(line).starts_with('#'),
+        Comments::Unindented => line.starts_with('#'),
+    }
+}
+
 /// Returns the comment lines of a field's body, each with a newline after
 /// it, in their order.
 ///
@@ -319,8 +328,7 @@ pub fn is_valueless(indicator: &str, body: &str, nulls: Nulls) -> bool {
 pub fn comment_lines(body: &str, comments: Comments) -> String {
     let lines = body
         .split('\n')
-        .filter(|line| text::lstrip(line).starts_with('#'));
-    let lines = lines.filter(|line| comments == Comments::Any || line.starts_with('#'));
+        .filter(|line| is_comment_line(line, comments));
     lines.map(|line| format!("{line}\n")).collect()
 }
 
@@ -378,10 +386,16 @@ pub(super) fn end_line_by<'a>(count: usize, line: impl Fn(usize) -> &'a str) -> 
         .expect("a text split at its newlines should be one line at least");
     // The walk stops at the first line, so a block of one line starts there.
     let mut index = end.saturating_sub(1);
-    while index > 0 && patterns::COMMENT_LINE.match_start(line(index)).is_some() {
+    let unmarked = |index| text::lstrip_chars(line(index), "\u{feff}");
+    while index > 0
+        && patterns::COMMENT_LINE
+            .match_start(unmarked(index))
+            .is_some()
+    {
         index -= 1;
     }
-    if index > 0 && patterns::DOCUMENT_END.fullmatch(line(index)).is_some() {
+    let marker = text::rstrip_chars(unmarked(index), "\r");
+    if index > 0 && patterns::DOCUMENT_END.fullmatch(marker).is_some() {
         return index;
     }
     end

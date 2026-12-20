@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::num::NonZeroU64;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -267,14 +268,185 @@ fn a_page_swapped_for_a_fifo_after_the_walk_is_skipped() -> TestResult {
     Ok(())
 }
 
-/// Checks that an index that is no database is made anew.
-#[test]
-fn a_corrupt_index_is_made_anew() -> TestResult {
+/// Checks that a damaged header or a damaged page below the catalog
+/// leaves the search able to rebuild its own index.
+#[test_case(true ; "header")]
+#[test_case(false ; "data pages")]
+fn a_corrupt_index_is_made_anew(header: bool) -> TestResult {
     let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    sandbox.write(
-        ".wiki/cache/search.v2.db",
-        b"no database at all, but long enough to read",
+    if header {
+        sandbox.write(
+            ".wiki/cache/search.v2.db",
+            b"no database at all, but long enough to read",
+        )?;
+    } else {
+        assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+        let database = sandbox.root.join(".wiki/cache/search.v2.db");
+        let page_size: i64 =
+            rusqlite::Connection::open(&database)?
+                .query_row("PRAGMA page_size", (), |row| row.get(0))?;
+        let page_size = usize::try_from(page_size)?;
+        let mut bytes = fs::read(&database)?;
+        assert!(bytes.len() > page_size);
+        bytes[page_size..].fill(0xff);
+        fs::write(database, bytes)?;
+    }
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    Ok(())
+}
+
+/// Checks that a database at the cache path stays byte for byte as it was,
+/// including its journal mode, when the schema does not identify our index.
+#[test_case("CREATE TABLE files (draft TEXT); INSERT INTO files VALUES ('keep')" ; "files")]
+#[test_case("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO meta VALUES ('schema_version', '3')" ; "a version alone")]
+#[test_case("CREATE VIRTUAL TABLE notes_fts USING fts5(body)" ; "another text index")]
+#[test_case("CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO meta VALUES ('schema_version', 'external')" ; "another file tracker")]
+#[test_case("PRAGMA application_id = 42" ; "another application")]
+fn an_unrecognized_database_is_left_alone(schema: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    let cache = sandbox.root.join(".wiki/cache");
+    fs::create_dir(&cache)?;
+    let database = cache.join("search.v2.db");
+    rusqlite::Connection::open(&database)?.execute_batch(schema)?;
+    let original = fs::read(&database)?;
+    for stale in [false, true] {
+        if stale {
+            let log = cache.join("search.v2.db-wal");
+            fs::write(&log, b"")?;
+            fs::set_permissions(log, fs::Permissions::from_mode(0o444))?;
+        }
+        assert!(matches!(
+            sandbox.search("walrus", "", None),
+            Err(SearchError::UnknownDatabase)
+        ));
+        assert_eq!(fs::read(&database)?, original);
+    }
+    Ok(())
+}
+
+/// Checks that even the last close of SQLite leaves another database's
+/// uncheckpointed changes in its write-ahead log.
+#[test]
+fn a_foreign_write_ahead_log_is_left_alone() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    let other = sandbox.root.with_file_name("other.db");
+    let connection = rusqlite::Connection::open(&other)?;
+    connection.execute_batch(
+        "PRAGMA journal_mode=WAL;
+        CREATE TABLE files (draft TEXT);
+        INSERT INTO files VALUES ('keep');",
     )?;
+    let original = fs::read(&other)?;
+    let pending = fs::read(other.with_file_name("other.db-wal"))?;
+    drop(connection);
+    let database = ".wiki/cache/search.v2.db";
+    let log = ".wiki/cache/search.v2.db-wal";
+    sandbox.write(database, &original)?;
+    sandbox.write(log, &pending)?;
+    assert!(matches!(
+        sandbox.search("walrus", "", None),
+        Err(SearchError::UnknownDatabase)
+    ));
+    assert_eq!(fs::read(sandbox.root.join(database))?, original);
+    assert_eq!(fs::read(sandbox.root.join(log))?, pending);
+    Ok(())
+}
+
+/// Checks that opening a fresh database cannot erase a nonempty companion
+/// and that a stale empty log does not block the first search.
+#[test_case("-wal" ; "write ahead log")]
+#[test_case("-shm" ; "shared memory")]
+#[test_case("-journal" ; "rollback journal")]
+fn a_journal_without_a_database_is_left_alone(suffix: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    let name = format!(".wiki/cache/search.v2.db{suffix}");
+    sandbox.write(&name, b"other data")?;
+    let journal = sandbox.root.join(&name);
+    assert!(matches!(
+        sandbox.search("walrus", "", None),
+        Err(SearchError::UnknownDatabase)
+    ));
+    assert_eq!(fs::read(&journal)?, b"other data");
+    if suffix != "-journal" {
+        fs::write(&journal, b"")?;
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o444))?;
+        assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    }
+    Ok(())
+}
+
+/// Checks that even a genuine index cannot be rebuilt over unrelated data.
+#[test_case("INSERT INTO meta VALUES ('author', 'Ada')" ; "other metadata")]
+#[test_case("CREATE TABLE drafts (body TEXT)" ; "another table")]
+#[test_case("DROP TABLE notes_fts_data; CREATE TABLE notes_fts_data (draft TEXT)" ; "another backing table")]
+#[test_case("CREATE TRIGGER files AFTER DELETE ON files BEGIN SELECT 1; END" ; "a trigger")]
+fn a_mixed_database_is_left_alone(extra: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
+    let connection = rusqlite::Connection::open(&database)?;
+    connection.execute("DELETE FROM meta", ())?;
+    connection.execute_batch(extra)?;
+    drop(connection);
+    let original = fs::read(&database)?;
+    assert!(matches!(
+        sandbox.search("walrus", "", None),
+        Err(SearchError::UnknownDatabase)
+    ));
+    assert_eq!(fs::read(&database)?, original);
+    Ok(())
+}
+
+/// Checks that neither a database nor one of its journals can redirect
+/// SQLite's writes, even to a file the corruption retry could discard.
+#[test_case("", false ; "database")]
+#[test_case("", true ; "hard link")]
+#[test_case("-journal", false ; "rollback journal")]
+#[test_case("-wal", true ; "write ahead log")]
+#[test_case("-shm", false ; "shared memory")]
+fn a_linked_database_or_journal_is_left_alone(suffix: &str, hard: bool) -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    let cache = sandbox.root.join(".wiki/cache");
+    fs::create_dir(&cache)?;
+    let database = cache.join(format!("search.v2.db{suffix}"));
+    let other = sandbox.root.with_file_name("other.db");
+    rusqlite::Connection::open(&other)?
+        .execute_batch("CREATE TABLE files (draft TEXT); INSERT INTO files VALUES ('keep')")?;
+    if hard {
+        fs::hard_link(&other, &database)?;
+    } else {
+        unix::fs::symlink(&other, &database)?;
+    }
+    let original = fs::read(&other)?;
+    assert!(matches!(
+        sandbox.search("walrus", "", None),
+        Err(SearchError::LinkedDatabase)
+    ));
+    assert_eq!(fs::read(&database)?, original);
+    assert_eq!(fs::read(&other)?, original);
+    Ok(())
+}
+
+/// Checks that a linked cache may hold an empty database, but never gives
+/// search permission to discard an unknown file in the target folder.
+#[test]
+fn a_linked_cache_only_rebuilds_its_own_database() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    let other = sandbox.root.with_file_name("cache");
+    fs::create_dir(&other)?;
+    unix::fs::symlink(&other, sandbox.root.join(".wiki/cache"))?;
+    let database = other.join("search.v2.db");
+    let original = b"a draft at the cache path";
+    fs::write(&database, original)?;
+    assert!(matches!(
+        sandbox.search("walrus", "", None),
+        Err(SearchError::UnknownDatabase)
+    ));
+    assert_eq!(fs::read(&database)?, original);
+    fs::write(&database, b"")?;
     assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
     Ok(())
 }
@@ -332,7 +504,15 @@ fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
 /// page is found once and the next edit replaces its original row.
 #[test_case("DROP TABLE notes_fts" ; "missing full text table")]
 #[test_case("DROP TABLE files" ; "missing signatures")]
+#[test_case("DROP TABLE meta; DELETE FROM notes_fts" ; "missing metadata")]
 #[test_case("DELETE FROM meta; DELETE FROM notes_fts" ; "missing version")]
+#[test_case("DROP TABLE notes_fts_config" ; "missing configuration")]
+#[test_case("DROP TABLE notes_fts_content" ; "missing content")]
+#[test_case("DROP TABLE notes_fts_data" ; "missing data")]
+#[test_case("DROP TABLE notes_fts_idx" ; "missing index")]
+#[test_case("DROP TABLE notes_fts_docsize" ; "missing document sizes")]
+#[test_case("ALTER TABLE files DROP COLUMN fts_rowid;
+    UPDATE meta SET value = '3'; DELETE FROM notes_fts" ; "old signatures")]
 fn an_incomplete_index_is_filled_again(damage: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
     assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
@@ -345,6 +525,24 @@ fn an_incomplete_index_is_filled_again(damage: &str) -> TestResult {
     sandbox.write("a.md", b"beluga whale\n")?;
     assert!(sandbox.paths("walrus")?.is_empty());
     assert_eq!(sandbox.paths("beluga")?, ["a.md"]);
+    Ok(())
+}
+
+/// Checks that an unchanged page is indexed again when an older reader
+/// missed its description after repeated byte order marks.
+#[test]
+fn a_version_four_index_picks_up_the_description() -> TestResult {
+    let sandbox = Sandbox::new(&[(
+        "x.md",
+        "---\nname: x\n\u{feff}\u{feff}\u{feff}desc: orbit\n---\nbody\n".as_bytes(),
+    )])?;
+    assert_eq!(sandbox.paths("orbit")?, ["x.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
+    rusqlite::Connection::open(database)?.execute_batch(
+        "UPDATE notes_fts SET desc = '';
+        UPDATE meta SET value = '4' WHERE key = 'schema_version';",
+    )?;
+    assert_eq!(sandbox.paths("orbit")?, ["x.md"]);
     Ok(())
 }
 
@@ -536,5 +734,15 @@ fn queries_fts5_cannot_run_are_refused() -> TestResult {
             "Invalid FTS5 query '(walrus AND) AND tags:\"t\"\"x\"': fts5: syntax error near \")\""
         )
     );
+    let query = Query {
+        text: "\"bad\ncolumn\x1b\":walrus",
+        ..blank
+    };
+    let error = sandbox.query(&query, "", None, support::running()).err();
+    let message = error
+        .expect("a bad column should fail the search")
+        .to_string();
+    assert!(message.contains("no such column"));
+    assert!(!message.contains(['\n', '\x1b']), "{message:?}");
     Ok(())
 }

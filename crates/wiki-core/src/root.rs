@@ -190,6 +190,16 @@ pub(crate) struct Exempt {
     pub(crate) config_home: PathBuf,
 }
 
+/// The wiki a command runs on, with the path discovery chose.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedWiki {
+    /// The wiki's root, resolved.
+    pub root: PathBuf,
+    /// The path returned by [`resolve_wiki_root`], before resolving a
+    /// fallback's links or climbing to an enclosing root.
+    pub selected: PathBuf,
+}
+
 /// Resolves the root of the wiki a command runs on, from `path` or from the
 /// working folder, as v1's `resolve_wiki` does.
 ///
@@ -218,7 +228,7 @@ pub fn resolve_wiki(
     inside: Inside,
     places: &Places<'_>,
     context: Context<'_>,
-) -> Run<PathBuf, ResolveWikiError> {
+) -> Run<ResolvedWiki, ResolveWikiError> {
     let mut notices = Vec::new();
     let result = resolve(path, fallbacks, inside, places, context, &mut notices);
     Run { result, notices }
@@ -302,24 +312,25 @@ pub fn enclosing_wiki_root(
     places.wiki_roots(path.ancestors().skip(1), &exempt)
 }
 
-/// Returns each path a command names the wiki at `root` by, absolute, as
+/// Returns each path a command names the wiki by, absolute, as
 /// v1's `named_paths` does: a command that writes in the wiki checks each
 /// symlink on them before its first write
 /// ([`tracked::refuse_linked_wiki`](crate::tracked::refuse_linked_wiki)). A
 /// `path` that is given names the wiki, read from the working folder where it
-/// is relative; with none, the working folder names it, and so does its
-/// `wiki` folder where that leads to `root`. Wherever the working folder is
-/// read, `logical`, the path the shell reached it by, counts too, since the
-/// process sees only the folder a link on that path leads to.
+/// is relative. With none, check the fallback only if it was `selected` by
+/// discovery. An unused link can lead to the same root as a climb from
+/// the working folder. Wherever the working folder is read, `logical`, the
+/// path the shell reached it by, counts too, since the process sees only the
+/// folder a link on that path leads to.
 ///
 /// # Errors
 ///
 /// Returns [`ResolveRootError::NoHome`] where `path` opens with a `~` and no
 /// home is found, [`ResolveRootError::Cwd`] where the working folder cannot
-/// be read, and [`ResolveRootError::Realpath`] where a path holds a NUL.
+/// be read.
 pub fn named_paths(
     path: Option<&Path>,
-    root: &Path,
+    selected: &Path,
     places: &Places<'_>,
     logical: Option<&Path>,
 ) -> Result<Vec<PathBuf>, ResolveRootError> {
@@ -331,9 +342,9 @@ pub fn named_paths(
         }
         named.push(places.cwd()?.join(given));
     } else {
-        let fallback = places.cwd()?.join(DEFAULT_WIKI_NAME);
-        if places.realpath(&fallback)? == root {
-            named.push(fallback);
+        let cwd = places.cwd()?;
+        if !cwd.starts_with(selected) {
+            named.push(cwd.join(selected));
         }
     }
     if let Some(logical) = logical {
@@ -410,8 +421,12 @@ fn resolve(
     places: &Places<'_>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<PathBuf, ResolveWikiError> {
-    let mut wiki_root = resolve_wiki_root(path, fallbacks, places, context)?;
+) -> Result<ResolvedWiki, ResolveWikiError> {
+    let selected = resolve_wiki_root(path, fallbacks, places, context)?;
+    // A fallback can be a link into a wiki. Its target has the ancestors
+    // that matter for discovery. Keep the link itself for the write check.
+    let expanded = places.expanduser(&selected)?;
+    let mut wiki_root = places.realpath(&expanded)?;
     let exempt = places.exempt()?;
     // A path inside a declared wiki resolves to that wiki's root; one that
     // is a declared root itself names its own wiki.
@@ -495,8 +510,10 @@ fn resolve(
     if hook.exists() {
         return Err(ResolveWikiError::Hook { path: hook });
     }
-    let expanded = places.expanduser(&wiki_root)?;
-    Ok(places.realpath(&expanded)?)
+    Ok(ResolvedWiki {
+        root: wiki_root,
+        selected,
+    })
 }
 
 impl Places<'_> {

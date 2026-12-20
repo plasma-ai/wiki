@@ -15,6 +15,7 @@ use std::io::Write as _;
 use std::os::fd::IntoRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -152,12 +153,62 @@ pub fn write_new(
     bytes: &[u8],
     context: Context<'_>,
 ) -> Result<bool, WriteAtomicError> {
+    write_seed(path, bytes, None, context)
+}
+
+/// The device, inode and change time of a link the run may replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LinkIdentity(u64, u64, i64, i64);
+
+/// Returns the identity of a symlink at `path` only if already dangling.
+pub(crate) fn broken_link(path: &Path) -> Option<LinkIdentity> {
+    let entry = fs::symlink_metadata(path).ok()?;
+    if entry.is_symlink()
+        && fs::metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    {
+        return Some(LinkIdentity(
+            entry.dev(),
+            entry.ino(),
+            entry.ctime(),
+            entry.ctime_nsec(),
+        ));
+    }
+    None
+}
+
+/// Returns whether a vacant name or a broken link still stands as probed.
+pub(crate) fn can_seed(path: &Path, link: Option<LinkIdentity>) -> bool {
+    match link {
+        None => {
+            fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        }
+        Some(_) => broken_link(path) == link,
+    }
+}
+
+/// Writes to a vacant name or over the broken `link` the caller saw. A
+/// rename over a link needs a last check of both the link and its target.
+pub(crate) fn write_seed(
+    path: &Path,
+    bytes: &[u8],
+    link: Option<LinkIdentity>,
+    context: Context<'_>,
+) -> Result<bool, WriteAtomicError> {
     let folder = path.parent().unwrap_or(Path::new(""));
     let prefix = prefix_of(path);
     let (file, staged) = make(folder, &prefix, NEW_FILE_MODE)?.into_parts();
     let written = (&file).write_all(bytes).and(close(file));
     written.map_err(|error| WriteAtomicError::Write { error })?;
     context.check_interrupt()?;
+    if link.is_some() {
+        if !can_seed(path, link) {
+            return Ok(false);
+        }
+        staged
+            .persist(path)
+            .map_err(|error| replace_error(path, error))?;
+        return Ok(true);
+    }
     match staged.persist_noclobber(path) {
         Ok(()) => Ok(true),
         Err(failed) => failed_create(path, failed),

@@ -445,6 +445,25 @@ fn each_line_of_a_field_is_read_as_v1_reads_it() -> TestResult {
     Ok(())
 }
 
+/// Checks that a field match sees the value alone and reports the original marked line.
+#[test_case("page"; "composed")]
+#[test_case("[page"; "line grammar")]
+fn match_skips_byte_order_marks_before_a_field_key(name: &str) -> TestResult {
+    let line = "\u{feff}\u{feff}desc: Kiwi";
+    let page = format!("---\nname: {name}\n{line}\n---\n\n# page\n");
+    let sandbox = Sandbox::new(&[("page.md", &page)])?;
+    let desc = [String::from("desc")];
+    let hits = sandbox.match_scope("^Kiwi$", "", Some(&desc), support::running())?;
+    let found: Vec<(&str, usize, &str)> = hits
+        .iter()
+        .map(|hit| (hit.path.as_str(), hit.line_number, hit.line.as_str()))
+        .collect();
+    assert_eq!(found, [("page.md", 3, line)]);
+    let hits = sandbox.match_scope("desc:", "", Some(&desc), support::running())?;
+    assert!(hits.is_empty());
+    Ok(())
+}
+
 /// Checks each failure of a run, with v1's words where v1 words it: a
 /// number too long for `int`, a scope that names no folder, a folder the
 /// walk cannot list, a page that cannot be read, and an interrupt met as

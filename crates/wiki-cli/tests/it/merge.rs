@@ -147,6 +147,22 @@ fn an_index_merge_takes_updates_row_order() -> TestResult {
     Ok(())
 }
 
+/// The side with repeated marks before the opener keeps its authored edit.
+#[test]
+fn an_index_keeps_an_edit_after_repeated_byte_order_marks() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let base = "---\nname: w\ndesc: Base.\n---\n\n# w\n\n***\n\nNotes.\n";
+    let ours = base.replace("Notes.", "Our notes.");
+    let theirs = format!(
+        "\u{feff}\u{feff}{}",
+        base.replace("Base.", "Their description.")
+    );
+    let (run, merged) = merge(&sandbox, &[], [base, &ours, &theirs], "7", "w/_index.md")?;
+    assert_eq!(run.status.code(), Some(0), "{run}");
+    assert_eq!(merged, ours.replace("Base.", "Their description."));
+    Ok(())
+}
+
 /// Checks that a pathname that reads as a help flag is merged, not
 /// answered with help, whatever global options come before the command: a
 /// help page would exit 0 with nothing merged, which git takes for a clean
@@ -351,7 +367,7 @@ fn a_double_dash_before_the_arguments_is_dropped() -> TestResult {
 }
 
 /// Checks that a reader that closed stderr leaves the merge's exit code as
-/// it is: git's text merge refuses a binary file with a line on stderr and
+/// it is: the driver refuses a binary file with a line on stderr and
 /// a failure, which must never become a clean merge.
 #[test]
 fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
@@ -369,23 +385,22 @@ fn a_closed_stderr_keeps_the_merges_exit_code() -> TestResult {
     Ok(())
 }
 
-/// Checks that a side that holds a NUL byte is a conflict that leaves ours
-/// as the driver restamped it and names that side in git's error line, as
-/// git's own merge treats a binary file: git's text merge refuses a page or
-/// another file with a failure above 128, which git would read as a crashed
-/// driver, and the index merge's line tools cannot read such a side. The
-/// merge runs the system's `/bin/bash`, which on macOS is bash 3.2, where a
-/// failed expansion in the index merge exits 0.
-#[test_case("w/p.md", 0, "2025-03-01T00:00:00Z"; "a page whose base holds one")]
-#[test_case("w/p.md", 1, "2025-03-01T00:00:00Z"; "a page whose ours holds one")]
-#[test_case("f.md", 2, "2025-02-01T00:00:00Z"; "a file outside the wiki whose theirs holds one")]
-#[test_case("w/_index.md", 0, "2025-03-01T00:00:00Z"; "an index whose base holds one")]
-#[test_case("w/_index.md", 1, "2025-03-01T00:00:00Z"; "an index whose ours holds one")]
-#[test_case("w/_index.md", 2, "2025-03-01T00:00:00Z"; "an index whose theirs holds one")]
+/// Settling the stamps would erase a NUL on the earlier stamp's line.
+/// A NUL in the body, even past git's binary probe, leaves both stamps
+/// untouched too.
+#[test_case("w/p.md", 0, false; "a page whose base holds one")]
+#[test_case("w/p.md", 1, false; "a page whose ours holds one")]
+#[test_case("w/p.md", 1, true; "a page whose earlier stamp holds one")]
+#[test_case("w/p.md", 2, false; "a page whose theirs holds one")]
+#[test_case("f.md", 2, false; "a file outside the wiki whose theirs holds one")]
+#[test_case("w/_index.md", 0, false; "an index whose base holds one")]
+#[test_case("w/_index.md", 1, false; "an index whose ours holds one")]
+#[test_case("w/_index.md", 1, true; "an index whose earlier stamp holds one")]
+#[test_case("w/_index.md", 2, false; "an index whose theirs holds one")]
 fn a_side_with_a_nul_byte_is_a_conflict_that_keeps_ours(
     pathname: &str,
     binary: usize,
-    updated: &str,
+    stamp: bool,
 ) -> TestResult {
     let sandbox = Sandbox::new()?;
     let rows: [&[&str]; 3] = [&["[[a|a]]: a"], OURS_ROWS, THEIRS_ROWS];
@@ -397,18 +412,68 @@ fn a_side_with_a_nul_byte_is_a_conflict_that_keeps_ours(
             page(updated, edits[at])
         };
         if at == binary {
-            text.push_str("\0\n");
+            if stamp {
+                text = text.replace("Z\n", "Z\0\n");
+            } else {
+                if binary == 0 {
+                    text.push_str(&"x".repeat(8192));
+                }
+                text.push_str("\0\n");
+            }
         }
         text
     };
     let base = side(0, "2025-01-01T00:00:00Z");
-    let ours = side(1, "2025-02-01T00:00:00Z");
-    let theirs = side(2, "2025-03-01T00:00:00Z");
+    let mut stamps = ["2025-02-01T00:00:00Z", "2025-03-01T00:00:00Z"];
+    if binary == 0 {
+        stamps.swap(0, 1);
+    }
+    let ours = side(1, stamps[0]);
+    let theirs = side(2, stamps[1]);
     lay_out(
         &sandbox,
         &[],
         [&base, &ours, &theirs].map(|text| text.as_bytes()),
     )?;
+    let run = sandbox.run(&["_merge", ".base", ".ours", ".theirs", "7", pathname])?;
+    assert_eq!(run.status.code(), Some(1), "{run}");
+    let named = [".base", ".ours", ".theirs"][binary];
+    assert!(
+        run.stderr
+            .contains(&format!("error: Cannot merge binary files: {named}\n")),
+        "{run}"
+    );
+    for (name, text) in [(".base", base), (".ours", ours), (".theirs", theirs)] {
+        assert_eq!(fs::read(sandbox.work().join(name))?, text.into_bytes());
+    }
+    Ok(())
+}
+
+/// An input the driver cannot read stops git's merge.
+#[test]
+fn a_missing_input_fails_the_merge() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, &[], [b"base\n", b"ours\n", b"theirs\n"])?;
+    let run = sandbox.run(&["_merge", ".base", ".ours", ".missing", "7", "w/p.md"])?;
+    assert_eq!(run.status.code(), Some(255), "{run}");
+    assert!(run.stderr.contains(".missing"), "{run}");
+    assert_eq!(fs::read(sandbox.work().join(".ours"))?, b"ours\n");
+    Ok(())
+}
+
+/// A write failure stops git's merge instead of reporting a conflict.
+#[test_case("w/p.md"; "a page")]
+#[test_case("w/_index.md"; "an index")]
+fn a_read_only_destination_fails_the_merge(pathname: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let ours = b"# w\n\n***\n\nours\n";
+    lay_out(
+        &sandbox,
+        &[],
+        [b"# w\n\n***\n\nbase\n", ours, b"# w\n\n***\n\ntheirs\n"],
+    )?;
+    let destination = sandbox.work().join(".ours");
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o444))?;
     let bin = sandbox.home().join("bin");
     fs::create_dir(&bin)?;
     unix::fs::symlink("/bin/bash", bin.join("bash"))?;
@@ -422,17 +487,32 @@ fn a_side_with_a_nul_byte_is_a_conflict_that_keeps_ours(
         .collect();
     command.env("PATH", env::join_paths(iter::once(bin).chain(inherited))?);
     let run = sandbox.observe(command)?;
-    assert_eq!(run.status.code(), Some(1), "{run}");
-    let named = [".base", ".ours", ".theirs"][binary];
-    assert!(
-        run.stderr
-            .contains(&format!("error: Cannot merge binary files: {named}\n")),
-        "{run}"
-    );
-    assert_eq!(
-        fs::read(sandbox.work().join(".ours"))?,
-        side(1, updated).into_bytes()
-    );
+    assert_eq!(run.status.code(), Some(255), "{run}");
+    assert!(run.stderr.contains(".ours"), "{run}");
+    assert_eq!(fs::read(destination)?, ours);
+    Ok(())
+}
+
+/// A failed git must not leave an empty region in place of authored text.
+#[test_case("w/_index.md", 126; "git cannot run")]
+#[test_case("w/_index.md", 127; "git is missing")]
+#[test_case("w/_index.md", 128; "git fails on an index")]
+#[test_case("w/p.md", 128; "git fails on a page")]
+fn the_driver_fails_when_git_produces_no_merge(pathname: &str, status: u8) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let base = "---\nname: w\ndesc: Base.\n---\n\n# w\n\n***\n\nNotes.\n";
+    let ours = base.replace("Notes.", "Our notes.");
+    let theirs = base.replace("Notes.", "Their notes.");
+    lay_out(
+        &sandbox,
+        &[],
+        [base.as_bytes(), ours.as_bytes(), theirs.as_bytes()],
+    )?;
+    let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", pathname]);
+    command.env("PATH", stub_git(&sandbox, &format!("exit {status}"))?);
+    let run = sandbox.observe(command)?;
+    assert_eq!(run.status.code(), Some(255), "{run}");
+    assert_eq!(fs::read(sandbox.work().join(".ours"))?, ours.as_bytes());
     Ok(())
 }
 

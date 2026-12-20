@@ -304,7 +304,12 @@ pub fn count(
     context: Context<'_>,
 ) -> Result<Counted, CountsError> {
     let recounted = parallel::map(&survey.files, context, |file| {
-        if let Some(words) = cache.fresh(file) {
+        // A link to the original index has the same mtime and size. Let
+        // the reader refuse it as it would with an empty cache.
+        let path = Path::new(file.path.as_str());
+        if let Some(words) = cache.fresh(file)
+            && (!path.ends_with(INDEX) || !root.join(path).is_symlink())
+        {
             return Ok(Recount::Fresh(words));
         }
         match read::read_text(root, &file.path) {

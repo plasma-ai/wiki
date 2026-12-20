@@ -242,7 +242,7 @@ fn each_block_is_checked_when_it_is_read_and_the_check_reads_them_in_order() -> 
 
 /// Each settings file of one fault, and v1's message for it, from v1 at the
 /// oracle commit: one for each check of each block.
-const FAULTS: [(&str, &str); 64] = [
+const FAULTS: [(&str, &str); 65] = [
     (
         r#"{"naming": 1}"#,
         r#"The naming block must be a JSON object in .wiki/settings.json."#,
@@ -306,6 +306,10 @@ const FAULTS: [(&str, &str); 64] = [
     (
         r#"{"naming": {"pattern": "["}}"#,
         r#"naming.pattern in .wiki/settings.json is not a valid regex: unterminated character set at position 0"#,
+    ),
+    (
+        r#"{"naming": {"pattern": "[z-\u001b]"}}"#,
+        r#"naming.pattern in .wiki/settings.json is not a valid regex: 'bad character range z-\x1b at position 1'"#,
     ),
     (
         r#"{"timestamp": []}"#,

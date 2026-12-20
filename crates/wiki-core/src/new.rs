@@ -21,7 +21,9 @@
 //! not UTF-8 or an index that is no file of its own anywhere in the
 //! wiki, and a file that holds a conflict marker, found by a plan that is
 //! thrown away with its notices.
-//! Only then is the folder made, where it is missing, and the index written
+//! A missing settings file is restored before creating the index so a
+//! competing save can stop the write. Only then is the folder made, where
+//! it is missing, and the index written
 //! ([`write_index`]) by a step that refuses a name another run or an editor
 //! took meanwhile. `update` then sweeps the parent's scope, the whole
 //! wiki for a folder in the root, and reads the clock again: the index
@@ -479,9 +481,18 @@ fn created(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<RelativePath, NewError> {
+    let link = filesystem::broken_link(&listing.root().join(SETTINGS));
     let mut draft = prepared(
         listing, settings, name, desc, content, pinned, context, notices,
     )?;
+    notices.extend(sweep::restore_settings(
+        listing.git(),
+        &draft.root,
+        draft.asked,
+        link,
+        context,
+    )?);
+    settings.refuse_changed().map_err(NewError::Settings)?;
     let made = !draft.root.join(draft.folder.as_str()).exists();
     context.time(|| Stage::Output, || write_index(&draft, context))?;
     // The pre-flight's walk of the whole wiki lists each folder that stood,

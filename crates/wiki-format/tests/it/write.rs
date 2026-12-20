@@ -242,6 +242,50 @@ fn a_repair_writes_where_every_key_line_it_edits_holds_a_colon(text: &str, title
     assert!(block.repair("n", "2026-01-02", options).is_ok());
 }
 
+/// Checks that one repair removes only the marks that open frontmatter lines.
+#[test_case(""; "before the first field")]
+#[test_case("\u{feff}\u{feff}\u{feff}"; "before both fields")]
+fn a_repair_removes_repeated_byte_order_marks_in_one_pass(title_marks: &str) -> anyhow::Result<()> {
+    let desc = "Keep \u{feff}this.";
+    let body = "\n# Page\n\n\u{feff}\u{feff}Body.\n";
+    let text = format!("---\n\u{feff}\u{feff}desc: {desc}\n{title_marks}title: Page\n---\n{body}");
+    let (block, content) = wiki_format::parse_page(&text);
+    let block = block.expect("the page has closed frontmatter");
+    assert_eq!(block.desc()?.as_deref(), Some(desc));
+    assert_eq!(block.title()?, "Page");
+
+    let options = RepairOptions {
+        order: true,
+        ..RepairOptions::default()
+    };
+    let repaired = block.repair("page", "now", options)?;
+    assert_eq!(
+        wiki_format::render_page(&repaired, content),
+        format!(
+            "---\nname: page\ntitle: Page\ndesc: {desc}\ncreated: now\nupdated: now\n---\n{body}"
+        )
+    );
+    assert_eq!(repaired.repair("page", "later", options)?, repaired);
+    Ok(())
+}
+
+/// Checks that a restamp keeps marked comments and the document end byte for byte.
+#[test_case("\n"; "LF")]
+#[test_case("\r\n"; "CRLF")]
+fn a_restamp_keeps_marked_comments_and_the_document_end(ending: &str) -> anyhow::Result<()> {
+    let marks = "\u{feff}\u{feff}\u{feff}";
+    let text = format!(
+        "---\nname: page\nupdated: old\n{marks}# Keep my note\n{marks}...\n{marks}# Epilogue\n---"
+    )
+    .replace('\n', ending);
+    let block = Frontmatter::new(text.as_str());
+    assert_eq!(
+        block.restamp_updated("now")?.as_str(),
+        text.replace("old", "now")
+    );
+    Ok(())
+}
+
 /// An open block's last line has no field span for either stamp writer.
 #[test]
 fn a_field_whose_key_line_holds_no_colon_fails_a_stamp() {

@@ -92,7 +92,7 @@ pub enum MatchError {
     Settings(CheckSettingsError),
     /// Python's `re` rejects the pattern, as v1 words it, with the text of
     /// `re`'s error.
-    #[error("Invalid regex {}: {error}", repr::py_repr(.pattern))]
+    #[error("Invalid regex {}: {}", repr::py_repr(.pattern), path::diagnostic(&.error.to_string()))]
     Invalid {
         /// The pattern.
         pattern: String,

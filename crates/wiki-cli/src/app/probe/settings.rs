@@ -168,7 +168,8 @@ pub(in crate::app::probe) fn failed(error: &CheckSettingsError) -> ProbeOutcome 
         | CheckSettingsError::UnknownZone { missing: true, .. } => {
             ProbeOutcome::Refused(probe::chain(error))
         }
-        CheckSettingsError::Unreadable(_)
+        CheckSettingsError::Changed
+        | CheckSettingsError::Unreadable(_)
         | CheckSettingsError::Malformed(_)
         | CheckSettingsError::NotAnObject
         | CheckSettingsError::Block(_)

@@ -7,6 +7,7 @@
 //! download runs `curl`, so a machine without it finishes setup as one
 //! offline does, with a warning that says to run the command again.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
@@ -14,6 +15,7 @@ use std::fs::OpenOptions;
 use std::io;
 use std::io::Read as _;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -41,6 +43,7 @@ use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
 use crate::notice::Notice;
+use crate::path_error::PathError;
 use crate::run::Run;
 use crate::settings::WIKI_DIR;
 use crate::sweep;
@@ -147,21 +150,38 @@ impl StagedConfig<'_> {
     ) -> Result<(), ConfigError> {
         match self {
             Self::Folder(folder) => {
+                // Copying one plugin can supply a dangling link's target.
+                // Never skip a link that the copy could later follow.
+                let is_folder = |path: &Path| -> Result<bool, ConfigError> {
+                    refuse_link(root, path, links)?;
+                    match fs::metadata(path) {
+                        Ok(metadata) => Ok(metadata.is_dir()),
+                        Err(error)
+                            if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() =>
+                        {
+                            Ok(false)
+                        }
+                        Err(error) => Err(naming(path)(error)),
+                    }
+                };
                 let source = folder.join("plugins");
-                if !fs::metadata(&source).is_ok_and(|metadata| metadata.is_dir()) {
+                if !is_folder(&source)? {
                     return Ok(());
                 }
-                refuse_link(root, &source, links)?;
+                let mut folders = PluginFolders::default();
+                folders.record(root, folder, &root.join(VAULT))?;
+                folders.record(root, &source, plugins)?;
                 for name in sorted_names(&source)? {
                     let from = source.join(&name);
-                    if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+                    if is_folder(&from)? {
                         let target = plugins.join(&name);
-                        refuse_copy_kinds(root, &from, &target, links)?;
+                        refuse_copy_kinds(root, &from, &target, links, &mut folders)?;
                         if online {
                             refuse_download_kinds(root, &name, &target, Some(&from))?;
                         }
                     }
                 }
+                folders.refuse_overlap()?;
             }
             Self::Template => {
                 let source = asset::OBSIDIAN
@@ -277,6 +297,15 @@ pub enum ConfigError {
         /// The folder, below the root.
         path: PathBuf,
     },
+    /// Copying a plugin could add unchecked entries to a staged folder.
+    #[error(
+        "Cannot install the Obsidian config: {} is also a folder the install writes in.",
+        path::diagnostic(.path)
+    )]
+    Overlap {
+        /// The staged folder, below the root.
+        path: PathBuf,
+    },
     /// A file the install writes stands as a folder.
     #[error("Cannot install the Obsidian config: {} is a folder.", path::diagnostic(.path))]
     IsFolder {
@@ -292,7 +321,7 @@ pub enum ConfigError {
         path::diagnostic(.path)
     )]
     TrackedLink {
-        /// The link, below the root.
+        /// The link, relative to the root if it lies below it.
         path: PathBuf,
     },
     /// A folder the install writes in, or a file or folder it reads, is a
@@ -304,7 +333,7 @@ pub enum ConfigError {
         path::diagnostic(.path)
     )]
     UncheckedLink {
-        /// The link, below the root.
+        /// The link, relative to the root if it lies below it.
         path: PathBuf,
         /// The line git failed with, or what stopped it.
         failure: String,
@@ -343,6 +372,15 @@ pub enum ConfigError {
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
+}
+
+impl From<PathError> for ConfigError {
+    fn from(error: PathError) -> Self {
+        Self::Io {
+            path: error.path,
+            error: error.source,
+        }
+    }
 }
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
@@ -530,7 +568,8 @@ pub fn merge_settings(
 /// Returns [`ConfigError::Offline`] for a value of `OFFLINE_MODE` other than
 /// `true` or `false`, [`ConfigError::Git`] where git cannot be run,
 /// [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`] for a path of
-/// the wrong kind, [`ConfigError::TrackedLink`] for a symlink git tracks,
+/// the wrong kind, [`ConfigError::Overlap`] for a staged folder the install
+/// writes in, [`ConfigError::TrackedLink`] for a symlink git tracks,
 /// [`ConfigError::UncheckedLink`] for one git cannot tell of,
 /// [`ConfigError::NotRegular`] and [`ConfigError::Unreadable`] for a staged
 /// plugin's file the copy cannot read, the failure [`update_config`] returns
@@ -559,8 +598,9 @@ pub fn check_vault(
     for id in BUNDLED {
         let target = plugins.join(id);
         refuse_not_folder(root, &target, links)?;
+        let staged = staged.join("plugins").join(id);
         for name in BUNDLED_ASSETS {
-            refuse_folder(root, &target.join(name))?;
+            refuse_asset_folder(root, &target, Some(&staged), name)?;
         }
     }
     // The top-level JSON files the install reads and merges.
@@ -658,6 +698,14 @@ fn vault_texts(
     links: Option<&TrackedLinks<'_>>,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, ConfigError> {
     let vault = root.join(VAULT);
+    // A plugin installed before the merge can supply the target of a
+    // dangling link. Check the link before treating its file as absent.
+    let exists = |path: &Path| -> Result<bool, ConfigError> {
+        if let Some(links) = links {
+            refuse_link(root, path, links)?;
+        }
+        Ok(fs::metadata(path).is_ok())
+    };
     let mut texts = Vec::new();
     // The targets whose planned text is a staged file's as it stands.
     let mut verbatim = Vec::new();
@@ -668,7 +716,7 @@ fn vault_texts(
             reason: invalid_utf8(error.start()),
         })?;
         let target = vault.join(&name);
-        if fs::metadata(&target).is_err() {
+        if !exists(&target)? {
             verbatim.push(target.clone());
             plan_text(&mut texts, target, text.into_owned().into_bytes());
             continue;
@@ -684,14 +732,14 @@ fn vault_texts(
                 reason: error.to_string(),
             },
         })?;
-        let existing = read_vault_json(root, &target, &texts, &verbatim, links)?;
+        let existing = read_vault_json(root, &target, &texts, &verbatim)?;
         let merged = merge_settings(&existing, &source, &name)?;
         plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
-    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(root, &target, &texts, &verbatim, links)?
+    let existing = if is_planned(&texts, &target) || exists(&target)? {
+        read_vault_json(root, &target, &texts, &verbatim)?
     } else {
         Value::List(Vec::new())
     };
@@ -701,8 +749,8 @@ fn vault_texts(
     // Seed each key of app.json the vault holds no value for: a value the
     // user chose stands.
     let target = vault.join("app.json");
-    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(root, &target, &texts, &verbatim, links)?
+    let existing = if is_planned(&texts, &target) || exists(&target)? {
+        read_vault_json(root, &target, &texts, &verbatim)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -893,6 +941,39 @@ fn copy_tree(
     Ok(())
 }
 
+/// An earlier copy must not change the contents of a later source. Compare
+/// the folders by device and inode to catch links and case aliases alike.
+#[derive(Default)]
+struct PluginFolders {
+    sources: Vec<(PathBuf, (u64, u64))>,
+    targets: HashSet<(u64, u64)>,
+}
+
+impl PluginFolders {
+    fn record(&mut self, root: &Path, source: &Path, target: &Path) -> Result<(), ConfigError> {
+        let from = fs::metadata(source).map_err(naming(source))?;
+        self.sources
+            .push((below(root, source), (from.dev(), from.ino())));
+        match fs::metadata(target) {
+            Ok(to) => {
+                self.targets.insert((to.dev(), to.ino()));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(naming(target)(error)),
+        }
+        Ok(())
+    }
+
+    fn refuse_overlap(self) -> Result<(), ConfigError> {
+        for (path, identity) in self.sources {
+            if self.targets.contains(&identity) {
+                return Err(ConfigError::Overlap { path });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Refuses what stops [`copy_tree`] of the folder `source` into `target`
 /// part way: a path it writes of the wrong kind, or a file of `source` it
 /// reads that is not a regular file or cannot be read; and a folder or file
@@ -903,14 +984,16 @@ fn refuse_copy_kinds(
     source: &Path,
     target: &Path,
     links: &TrackedLinks<'_>,
+    folders: &mut PluginFolders,
 ) -> Result<(), ConfigError> {
     refuse_link(root, source, links)?;
     refuse_not_folder(root, target, links)?;
+    folders.record(root, source, target)?;
     for name in sorted_names(source)? {
         let from = source.join(&name);
         let to = target.join(&name);
         if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-            refuse_copy_kinds(root, &from, &to, links)?;
+            refuse_copy_kinds(root, &from, &to, links, folders)?;
         } else {
             refuse_unreadable(root, &from, links)?;
             refuse_folder(root, &to)?;
@@ -936,14 +1019,26 @@ fn refuse_download_kinds(
         return Ok(());
     };
     for (asset, _) in pinned.assets {
-        refuse_folder(root, &target.join(asset))?;
-        if let Some(staged) = staged {
-            let from = staged.join(asset);
-            if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-                return Err(ConfigError::IsFolder {
-                    path: below(root, &from),
-                });
-            }
+        refuse_asset_folder(root, target, staged, asset)?;
+    }
+    Ok(())
+}
+
+/// An asset replaces a file. A folder in the staged plugin would be
+/// copied into the vault before the asset is written there.
+fn refuse_asset_folder(
+    root: &Path,
+    target: &Path,
+    staged: Option<&Path>,
+    asset: &str,
+) -> Result<(), ConfigError> {
+    refuse_folder(root, &target.join(asset))?;
+    if let Some(staged) = staged {
+        let from = staged.join(asset);
+        if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(ConfigError::IsFolder {
+                path: below(root, &from),
+            });
         }
     }
     Ok(())
@@ -1028,25 +1123,16 @@ fn refuse_not_folder(
     refuse_link(root, path, links)
 }
 
-/// Refuses the path `path` below `root` where it is a symlink git tracks,
-/// or one in a repository where git cannot tell ([`TrackedLinks::tracking`]).
+/// Refuses a link git tracks or cannot check on the way to `path`.
 fn refuse_link(root: &Path, path: &Path, links: &TrackedLinks<'_>) -> Result<(), ConfigError> {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return Ok(());
-    };
-    if !metadata.is_symlink() {
-        return Ok(());
-    }
-    match links.tracking(path, &metadata)? {
-        Tracking::Untracked => Ok(()),
-        Tracking::Tracked => Err(ConfigError::TrackedLink {
-            path: below(root, path),
-        }),
-        Tracking::Unknown(failure) => Err(ConfigError::UncheckedLink {
-            path: below(root, path),
-            failure,
-        }),
-    }
+    links.check_path(root, &below(root, path), |path, tracking| {
+        let path = path.strip_prefix(root).unwrap_or(path).to_path_buf();
+        match tracking {
+            Tracking::Untracked => Ok(()),
+            Tracking::Tracked => Err(ConfigError::TrackedLink { path }),
+            Tracking::Unknown(failure) => Err(ConfigError::UncheckedLink { path, failure }),
+        }
+    })
 }
 
 /// Refuses the path `path` below `root`, a file the install writes, where a
@@ -1132,9 +1218,7 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::TrackedLink`] and [`ConfigError::UncheckedLink`]
-/// for a file it reads that is a symlink git tracks or cannot tell of, as
-/// `links` finds, [`ConfigError::NotFile`] for a file that is not
+/// Returns [`ConfigError::NotFile`] for a file that is not
 /// regular, [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
@@ -1143,7 +1227,6 @@ fn read_vault_json(
     path: &Path,
     texts: &[(PathBuf, Vec<u8>)],
     verbatim: &[PathBuf],
-    links: Option<&TrackedLinks<'_>>,
 ) -> Result<Value, ConfigError> {
     let folder = if verbatim.iter().any(|staged| staged == path) {
         STAGED
@@ -1153,12 +1236,7 @@ fn read_vault_json(
     let name = Path::new(folder).join(path.file_name().unwrap_or_default());
     let bytes = match texts.iter().find(|(planned, _)| planned == path) {
         Some((_, bytes)) => bytes.clone(),
-        None => {
-            if let Some(links) = links {
-                refuse_link(root, path, links)?;
-            }
-            read_regular(root, path)?
-        }
+        None => read_regular(root, path)?,
     };
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),

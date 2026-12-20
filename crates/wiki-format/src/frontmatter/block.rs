@@ -126,8 +126,7 @@ impl Block {
         joined.push('\n');
         // libyaml excludes a leading byte order mark from its offsets. Strip
         // the whole prefix in the parsing copy so keys keep their source lines.
-        let body = text::lstrip_chars(&joined, BYTE_ORDER_MARK);
-        let body = patterns::LINE_BOM.sub_with(body, |_| "");
+        let body = patterns::LINE_BOM.sub_with(&joined, |_| "");
         // Nesting past the bound is refused on the line that passes it.
         if let Some(deep) = nested_too_deep(&body) {
             let reason = format!("collections nested deeper than {MAX_NESTING} levels");

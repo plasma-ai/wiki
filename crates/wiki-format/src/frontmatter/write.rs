@@ -218,12 +218,7 @@ impl Frontmatter {
         now: &str,
         options: RepairOptions,
     ) -> Result<Self, RepairError> {
-        let mut block = if self.as_str().contains('\u{feff}') {
-            let unmarked = patterns::LINE_BOM.sub_with(self.as_str(), |_| "");
-            self.rewritten(&unmarked).strip_blank_lines()
-        } else {
-            self.strip_blank_lines()
-        };
+        let mut block = self.unmarked().strip_blank_lines();
         // The name is written again with its whole field, so no line of the
         // stale value is left behind it.
         let (span, fresh) = if let Some(span) = block.field_span("name") {

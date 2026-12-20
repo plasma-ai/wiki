@@ -84,13 +84,7 @@ pub(crate) fn run(
     // links, so a vault they would refuse is left as it was.
     let offline = init::offline_mode(config);
     let links = TrackedLinks::new(&config.git, context);
-    root::refuse_linked(
-        config,
-        args.path.as_deref(),
-        &resolved.root,
-        Writes::Settings,
-        &links,
-    )?;
+    resolved.refuse_linked(Writes::Settings, &links)?;
     obsidian::check_vault(&resolved.root, offline, &links)?;
     let Run { result, notices } =
         obsidian::update_config(&config.git, &resolved.root, offline, &config.env, context);

@@ -15,6 +15,7 @@ use crate::frontmatter::block::BlockKind;
 use crate::frontmatter::block::Field;
 use crate::frontmatter::block::FieldValue;
 use crate::frontmatter::grammar;
+use crate::frontmatter::grammar::Comments;
 use crate::frontmatter::grammar::FlowDepth;
 use crate::frontmatter::grammar::Nulls;
 use crate::frontmatter::grammar::Quote;
@@ -164,7 +165,7 @@ impl Frontmatter {
         // Only a comment after value text on a line of the value cuts any.
         // The pattern spans no line break, so each line is searched alone.
         text.split('\n')
-            .filter(|line| !text::lstrip(line).starts_with('#'))
+            .filter(|line| !grammar::is_comment_line(line, Comments::Any))
             .any(|line| patterns::COMMENT_AFTER_TEXT.search(line).is_some())
     }
 
@@ -337,6 +338,7 @@ impl Frontmatter {
         let key_at = self.key_at();
         let mut current = None;
         for (index, line) in lines.iter().enumerate().take(end).skip(1) {
+            let line = text::lstrip_chars(line, "\u{feff}");
             let line_number = index + 1;
             let key = match &key_at {
                 Some(key_at) => key_at.get(&index).copied(),
@@ -490,7 +492,8 @@ impl Frontmatter {
     /// Panics where the pattern built for `key` is past the gateway's size
     /// limit, as it is for a key of about 514,000 bytes or more.
     pub fn read_field_lines(&self, key: &str) -> Option<String> {
-        let frontmatter = self.as_str();
+        let block = self.unmarked();
+        let frontmatter = block.as_str();
         // The key line: its colon followed by a blank or the end of the line,
         // as the whole line grammar has it.
         let key_value = patterns::key_value(key);
@@ -583,7 +586,8 @@ impl Frontmatter {
                 }
             };
         }
-        let Some(text) = self.field_text(key) else {
+        let block = self.unmarked();
+        let Some(text) = block.field_text(key) else {
             return true;
         };
         let (indicator, body) = text.split_once('\n').unwrap_or((text, ""));
@@ -593,6 +597,7 @@ impl Frontmatter {
 
 /// Returns the value a line of a block holds, for a search of one line.
 ///
+/// Leading byte order marks are skipped as in [`Frontmatter::block`].
 /// A key and its colon, the node properties after them and the quotes around
 /// the value are stripped ([`scalar::unquote`]); a line that opens no key is
 /// stripped of its white space alone. This is the reverse of the quoting a
@@ -606,6 +611,7 @@ impl Frontmatter {
 /// composed block that is the empty text reads as [`LineKey::Unkeyed`], as
 /// v1 reads the two alike.
 pub fn field_value<'l>(line: &'l str, key: LineKey<'_>) -> Cow<'l, str> {
+    let line = text::lstrip_chars(line, "\u{feff}");
     let opened = match key {
         LineKey::Unkeyed | LineKey::Composed("") => return Cow::Borrowed(text::strip(line)),
         LineKey::Grammar => None,

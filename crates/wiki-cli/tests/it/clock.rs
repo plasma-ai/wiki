@@ -109,7 +109,7 @@ fn only_a_public_command_reads_the_clock() -> TestResult {
         (&["--help"], 0),
         (&["install", "--help"], 0),
         (&["install", "--no-such-option"], 2),
-        (&["_merge", "base", "ours", "theirs", "7", "page.md"], 1),
+        (&["_merge", "base", "ours", "theirs", "7", "page.md"], 255),
         #[cfg(feature = "probe")]
         (&["_probe", "--list"], 0),
     ];

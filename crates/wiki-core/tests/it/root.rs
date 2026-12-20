@@ -107,7 +107,10 @@ fn resolve(
 ) -> (Result<PathBuf, ResolveWikiError>, Vec<String>) {
     let Run { result, notices } =
         root::resolve_wiki(path, fallbacks, Inside::Resolve, places, support::running());
-    (result, notices.iter().map(Notice::description).collect())
+    (
+        result.map(|wiki| wiki.root),
+        notices.iter().map(Notice::description).collect(),
+    )
 }
 
 /// Checks that a root resolves from a path as it is given, by a climb from
@@ -744,8 +747,8 @@ fn a_path_that_is_not_utf8_is_written_as_python_writes_it() -> TestResult {
 /// Checks that a command names its wiki by its `--path`, whole where it is
 /// absolute, read from the working folder where it is relative and from the
 /// home directory where it opens with a `~`; with none, by the working
-/// folder's `wiki` folder where that leads to the root, and by no other
-/// path where the root lies elsewhere. The working folder as the shell
+/// folder's `wiki` folder when selected, and by no other path where a
+/// climb finds the root. The working folder as the shell
 /// reached it opens the list wherever the working folder is read.
 #[test]
 fn a_command_names_its_wiki_by_its_path_or_its_working_folder() -> TestResult {
@@ -757,8 +760,8 @@ fn a_command_names_its_wiki_by_its_path_or_its_working_folder() -> TestResult {
     unix::fs::symlink(&elsewhere, cwd.join("wiki"))?;
     let places = sandbox.places(&cwd);
     let logical = sandbox.top.join("logical");
-    let named = |path: Option<&str>, root: &Path, logical: Option<&Path>| {
-        root::named_paths(path.map(Path::new), root, &places, logical)
+    let named = |path: Option<&str>, selected: &Path, logical: Option<&Path>| {
+        root::named_paths(path.map(Path::new), selected, &places, logical)
     };
     assert_eq!(
         named(Some("/a/wiki"), &elsewhere, Some(&logical))?,
@@ -772,7 +775,7 @@ fn a_command_names_its_wiki_by_its_path_or_its_working_folder() -> TestResult {
         named(Some("~/w"), &elsewhere, None)?,
         [sandbox.home.join("w")]
     );
-    assert_eq!(named(None, &elsewhere, None)?, [cwd.join("wiki")]);
+    assert_eq!(named(None, &cwd.join("wiki"), None)?, [cwd.join("wiki")]);
     assert_eq!(named(None, &sandbox.top, Some(&logical))?, [logical]);
     Ok(())
 }

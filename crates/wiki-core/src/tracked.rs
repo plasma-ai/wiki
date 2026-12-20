@@ -12,11 +12,14 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
+use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
+use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::unicode;
 
@@ -27,6 +30,8 @@ use crate::context::Interrupted;
 use crate::counts::CACHE;
 use crate::git;
 use crate::git::Git;
+use crate::path_error::IoResultExt as _;
+use crate::path_error::PathError;
 use crate::search::DATABASE;
 use crate::settings::WIKI_DIR;
 
@@ -55,6 +60,14 @@ pub enum Writes {
 /// cannot tell of ([`refuse_linked_wiki`]).
 #[derive(Debug, thiserror::Error)]
 pub enum LinkedWikiError {
+    /// A path cannot be followed far enough to check its links.
+    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+    Io {
+        /// The part of the path that failed.
+        path: PathBuf,
+        /// The error from the file system.
+        error: io::Error,
+    },
     /// A part of a path the command names the wiki by is a symlink git
     /// tracks: a clone's committed link would have the command write where
     /// it leads, outside the repository. A repository above the wiki, such
@@ -76,10 +89,10 @@ pub enum LinkedWikiError {
     /// git tracks, as [`LinkedWikiError::TrackedPathLink`] is.
     #[error(
         "Cannot write to the wiki: {} is a symlink git tracks.",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     TrackedLink {
-        /// The link, below the root.
+        /// The link, relative to the root if it lies below it.
         path: PathBuf,
     },
     /// A part of a path the command names the wiki by is a symlink below a
@@ -102,10 +115,10 @@ pub enum LinkedWikiError {
     #[error(
         "Cannot write to the wiki: {} is a symlink, and git could not tell whether it is \
         tracked ({failure}).",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     UncheckedLink {
-        /// The link, below the root.
+        /// The link, relative to the root if it lies below it.
         path: PathBuf,
         /// The line git failed with, or what stopped it.
         failure: String,
@@ -117,6 +130,15 @@ pub enum LinkedWikiError {
     /// The run was asked to stop while git ran.
     #[error(transparent)]
     Interrupted(Interrupted),
+}
+
+impl From<PathError> for LinkedWikiError {
+    fn from(error: PathError) -> Self {
+        Self::Io {
+            path: error.path,
+            error: error.source,
+        }
+    }
 }
 
 /// An interrupt becomes this error's own variant, so a caller finds it one
@@ -221,6 +243,59 @@ impl<'a> TrackedLinks<'a> {
         }
         Ok(Tracking::Untracked)
     }
+
+    /// Check each link on the way from the resolved folder `root` to `path`,
+    /// including links in a target and links traversed before a `..`.
+    /// A missing suffix can be created. A missing component before `..`
+    /// would leave the original path broken even after the write.
+    pub(crate) fn check_path<E: From<PathError> + From<RunChildError>>(
+        &self,
+        root: &Path,
+        path: &Path,
+        check: impl Fn(&Path, Tracking) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut resolved = root.to_path_buf();
+        let mut rest = path.to_path_buf();
+        let mut links = 0;
+        'walk: loop {
+            let mut parts = rest.components();
+            while let Some(part) = parts.next() {
+                if part == Component::ParentDir {
+                    fs::metadata(resolved.join("..")).with_path(&resolved)?;
+                    resolved.pop();
+                    continue;
+                }
+                resolved.push(part);
+                let metadata = match fs::symlink_metadata(&resolved) {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        if error.kind() == io::ErrorKind::NotFound
+                            && !parts.any(|part| part == Component::ParentDir)
+                        {
+                            return Ok(());
+                        }
+                        return Err(error).with_path(&resolved).map_err(E::from);
+                    }
+                };
+                if !metadata.is_symlink() {
+                    continue;
+                }
+                check(&resolved, self.tracking(&resolved, &metadata)?)?;
+                // Linux follows at most 40 links per lookup, including a loop.
+                links += 1;
+                if links > 40 {
+                    return Err(io::Error::from_raw_os_error(libc::ELOOP))
+                        .with_path(&resolved)
+                        .map_err(E::from);
+                }
+                let target = fs::read_link(&resolved).with_path(&resolved)?;
+                resolved.pop();
+                rest = target.join(parts.as_path());
+                continue 'walk;
+            }
+            return Ok(());
+        }
+    }
 }
 
 /// Refuses, before a command's first write, a symlink git tracks, or one
@@ -241,6 +316,7 @@ impl<'a> TrackedLinks<'a> {
 /// [`LinkedWikiError::TrackedLink`] for a symlink git tracks,
 /// [`LinkedWikiError::UncheckedPathLink`] and
 /// [`LinkedWikiError::UncheckedLink`] for one git cannot tell of,
+/// [`LinkedWikiError::Io`] where a path cannot be checked,
 /// [`LinkedWikiError::Git`] where git cannot be run, and
 /// [`LinkedWikiError::Interrupted`] where the run is asked to stop.
 pub fn refuse_linked_wiki(
@@ -251,11 +327,9 @@ pub fn refuse_linked_wiki(
 ) -> Result<(), LinkedWikiError> {
     // Each symlink on a path the command names the wiki by, from the top.
     for path in named {
-        let mut part = PathBuf::new();
-        for component in path.components() {
-            part.push(component);
-            refuse_link(links, &part, &part, Place::OnPath)?;
-        }
+        links.check_path(Path::new("/"), path, |path, tracking| {
+            refuse_link(path, tracking, Place::OnPath)
+        })?;
     }
     // The paths below the root the command writes in or through.
     let mut written = vec![PathBuf::from(WIKI_DIR)];
@@ -270,7 +344,10 @@ pub fn refuse_linked_wiki(
         );
     }
     for relative in &written {
-        refuse_link(links, &root.join(relative), relative, Place::BelowRoot)?;
+        links.check_path(root, relative, |path, tracking| {
+            let shown = path.strip_prefix(root).unwrap_or(path);
+            refuse_link(shown, tracking, Place::BelowRoot)
+        })?;
     }
     Ok(())
 }
@@ -287,21 +364,10 @@ enum Place {
 
 /// Refuses `path`, a link standing at `place`, where it is a symlink git
 /// tracks, or one in a repository where git cannot tell
-/// ([`TrackedLinks::tracking`]), naming it as `shown`.
-fn refuse_link(
-    links: &TrackedLinks<'_>,
-    path: &Path,
-    shown: &Path,
-    place: Place,
-) -> Result<(), LinkedWikiError> {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return Ok(());
-    };
-    if !metadata.is_symlink() {
-        return Ok(());
-    }
-    let shown = shown.to_path_buf();
-    match (links.tracking(path, &metadata)?, place) {
+/// ([`TrackedLinks::tracking`]).
+fn refuse_link(path: &Path, tracking: Tracking, place: Place) -> Result<(), LinkedWikiError> {
+    let shown = path.to_path_buf();
+    match (tracking, place) {
         (Tracking::Untracked, _) => Ok(()),
         (Tracking::Tracked, Place::OnPath) => {
             let target = path::realpath(path, Path::new("/"))

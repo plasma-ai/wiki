@@ -151,8 +151,8 @@ pub static PROPERTIES_THEN_SPACE: LazyLock<Pattern> =
 pub static BLOCK_HEADER: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"([|>][-+]?([0-9])?[-+]?)(?:[ \t]+#.*)?", Flags::default()));
 
-/// A byte order mark at the start of a line.
-pub static LINE_BOM: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^\ufeff", MULTILINE));
+/// The run of byte order marks at the start of a line.
+pub static LINE_BOM: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^\ufeff+", MULTILINE));
 
 /// A key as the line grammar spells it bare.
 pub static GRAMMAR_KEY: LazyLock<Pattern> =

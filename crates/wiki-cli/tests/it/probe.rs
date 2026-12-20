@@ -248,7 +248,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"flags":"","name":"H1_LINE","operations":["match"],"pattern":"^#\\s","rust":"wiki_format::patterns::H1_LINE"}
     {"flags":"","name":"PROPERTIES_THEN_SPACE","operations":["finditer"],"pattern":"^(?:[&!]\\S*\\s+)+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE"}
     {"flags":"","name":"BLOCK_HEADER","operations":["fullmatch"],"pattern":"([|>][-+]?([0-9])?[-+]?)(?:[ \\t]+#.*)?","rust":"wiki_format::patterns::BLOCK_HEADER"}
-    {"flags":"m","name":"LINE_BOM","operations":["finditer"],"pattern":"^\\ufeff","rust":"wiki_format::patterns::LINE_BOM"}
+    {"flags":"m","name":"LINE_BOM","operations":["finditer"],"pattern":"^\\ufeff+","rust":"wiki_format::patterns::LINE_BOM"}
     {"flags":"","name":"GRAMMAR_KEY","operations":["fullmatch"],"pattern":"[\\w.-]+","rust":"wiki_format::patterns::GRAMMAR_KEY"}
     {"flags":"","name":"PROPERTIES_THEN_SPACE_OR_END","operations":["finditer"],"pattern":"^(?:[&!]\\S*(?:\\s+|$))+","rust":"wiki_format::patterns::PROPERTIES_THEN_SPACE_OR_END"}
     {"flags":"","name":"KEYED_LINE","operations":["match"],"pattern":"^(?:\\S.*?)?:(?:[ \\t]|$)","rust":"wiki_format::patterns::KEYED_LINE"}
@@ -855,11 +855,11 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     {"returned":["---\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[{"items":[2,"did not find expected node content","parse"],"~":"tuple"}],[],true]}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":["---\n{name: \"v\"}\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",true,[],[{"items":[3,"did not find expected <document start>","parse"],"~":"tuple"}],false]}
-    {"returned":["---\n﻿﻿\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[],[],true]}
-    {"returned":["---\n﻿\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[],[],true]}
-    {"returned":["---\n﻿﻿\nname: a\n  # see: note\ndesc: d\nk: v\ncreated: c\n  # note: x\nupdated: u\n---",false,[],[],true]}
-    {"returned":["---\n﻿﻿\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\n---",false,[{"items":[8,"found an indentation indicator equal to 0","parse"],"~":"tuple"}],[],true]}
-    {"returned":["---\n﻿﻿\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\n---",false,[{"items":[8,"found an indentation indicator equal to 0","parse"],"~":"tuple"}],[],true]}
+    {"returned":["---\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[],[],true]}
+    {"returned":["---\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[],[],true]}
+    {"returned":["---\nname: a\n  # see: note\ndesc: d\nk: v\ncreated: c\n  # note: x\nupdated: u\n---",false,[],[],true]}
+    {"returned":["---\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\n---",false,[{"items":[8,"found an indentation indicator equal to 0","parse"],"~":"tuple"}],[],true]}
+    {"returned":["---\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\n---",false,[{"items":[8,"found an indentation indicator equal to 0","parse"],"~":"tuple"}],[],true]}
     {"returned":["name: n\ndesc: ...\ncreated: x\nupdated: x\n",false,[],[],false]}
     {"returned":"---\nupdated: &u x\nname: *u\n---"}
     {"returned":"---\n# pre\nname: n\nzeta: 1\n\"a b\": 2\nupdated: u\n...\n# end\n---"}
@@ -1857,7 +1857,7 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
     {"raised":"FileNotFoundError","text":"Wiki folder not found: '/nosuch'"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'team/eng/oncall' (a scope is a folder and this is a page; did you mean team/eng?)"}
     {"raised":"FileNotFoundError","text":"Wiki folder not found: 'app.config.md' (a scope is a folder and this is a page in the wiki root)"}
-    {"raised":"ValueError","text":"Path is inside an excluded directory: 'drafts/x/..' (excluded by exclude.patterns 'drafts/' in .wiki/settings.json)"}
+    {"raised":"FileNotFoundError","text":"Wiki folder not found: 'drafts/x/..'"}
     {"raised":"ValueError","text":"Path is inside an excluded directory: 'ignored'"}
     {"returned":["inner",null,[]]}
     {"raised":"ValueError","text":"Path is outside wiki root: '/'"}
@@ -2272,7 +2272,7 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
     {"returned":["2026-01-02T03:04:05Z","---\n- a\n---\n",[["frontmatter_malformed","Malformed frontmatter (not a key: value mapping) in e.md"]],[["returned",""],["returned",null],["returned",null]]]}
     {"returned":["2026-01-02T03:04:05Z","---\n{name: x}\n---\n",[["frontmatter_malformed","Malformed frontmatter (keys are not column-0 key: value lines) in f.md"]],[["returned",""],["returned",null],["returned",null]]]}
     {"returned":["2026-01-02T03:04:05Z","---\nname: g\ndesc: ...\nb: c\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
-    {"returned":["2026-01-02T03:04:05Z","---\n﻿﻿\nname: h\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
+    {"returned":["2026-01-02T03:04:05Z","---\nname: h\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
     {"returned":["02.01.2026 03:04 +0000","---\nname: i\ntitle: Mine\ndesc: ...\ncreated: 02.01.2026 03:04 +0000\nupdated: 02.01.2026 03:04 +0000\n---\n\n# Mine\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
     {"returned":["2026-01-02T03:04:05Z","---\ntags: [a,\ndesc: d\nk: v]\n---\n",[["frontmatter_malformed","Malformed frontmatter (its repair would break the YAML) in j.md"]],[["returned",""],["returned","d"],["returned","d"]]]}
     {"returned":["2026-01-02T03:04:05Z","---\nname: k\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# k\n\nBody.\n",[["page_adopt","Adopted bare page: k.md (frontmatter added)"]],[["returned",""],["returned","..."],["returned","..."]]]}
@@ -2354,9 +2354,9 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
     {"returned":["2026-01-02T03:04:05Z",[["core/a.md",null],["core/_index.md","---\nname: core\ndesc: Core.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# core\n\n[[_index|..]]\n\n[[core/a|[store] a]]: The a page.\n\n***\n"]],[["link_prune","Pruned link: [[core/gone|gone]] from core/_index.md"],["exclude_skip","Link targets an excluded path: [[core/drafts/_index|drafts/]] in core/_index.md (excluded by exclude.patterns 'drafts/'; excluded paths are not indexed)"],["link_prune","Pruned link: [[core/drafts/_index|drafts/]] from core/_index.md"],["desc_overwrite","Overwrote desc: [[core/a|[store] a]] in core/_index.md (the page frontmatter desc wins; edit it in core/a.md)"]],[]]}
     {"returned":["2026-01-02T03:04:05Z",[],[],[]]}
     {"raised":"ValueError","text":"titles.required must be a boolean, got 7 in .wiki/settings.json."}
-    {"returned":["2026-01-02T03:04:05Z",[["x/_index.md","---\n﻿﻿\nname: x\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# x\n\n[[_index|..]]\n\n***\n"],["_index.md","---\nname: marked\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# marked\n\n[[x/_index|x/]]: ...\n\n***\n"]],[["index_create","New index: _index.md (fill in its desc)"],["link_add","New link: [[x/_index|x/]] in _index.md"]],[]]}
+    {"returned":["2026-01-02T03:04:05Z",[["x/_index.md","---\nname: x\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# x\n\n[[_index|..]]\n\n***\n"],["_index.md","---\nname: marked\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# marked\n\n[[x/_index|x/]]: ...\n\n***\n"]],[["index_create","New index: _index.md (fill in its desc)"],["link_add","New link: [[x/_index|x/]] in _index.md"]],[]]}
     {"raised":"PageDecodeError","text":"p.md: not valid UTF-8 at byte 0; re-save the file as UTF-8"}
-    {"returned":["2026-01-02T03:04:05Z",[["_index.md","---\n﻿﻿\nname: n\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# n\n\n***\n"]],[],[]]}
+    {"returned":["2026-01-02T03:04:05Z",[["_index.md","---\nname: n\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# n\n\n***\n"]],[],[]]}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/unlisted/shut'"}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/x/_index.md'"}
     {"invalid":"the tree of the request cannot be built: lstat: embedded null character in path"}

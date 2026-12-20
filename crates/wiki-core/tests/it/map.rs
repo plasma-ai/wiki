@@ -296,6 +296,30 @@ fn map_refuses_a_linked_index() -> TestResult {
     Ok(())
 }
 
+/// Checks that the counts walk refuses a linked index whose count is fresh,
+/// even where the render never reads it.
+#[test_case("", Some(0); "below the depth limit")]
+#[test_case("notes", None; "outside the scope")]
+fn map_refuses_a_linked_index_outside_the_render(scope: &str, depth: Option<u64>) -> TestResult {
+    let sandbox = Sandbox::new(&[("core", &["design"]), ("notes", &["draft"])])?;
+    let options = MapOptions { depth, ..plain() };
+    sandbox.map(&plain(), support::running()).result?;
+    // Keep the exact file whose size and mtime the cache holds.
+    let index = sandbox.path("core/_index.md");
+    fs::rename(&index, sandbox.path("../outside.md"))?;
+    unix::fs::symlink("../../outside.md", index)?;
+
+    for cached in [true, false] {
+        if !cached {
+            fs::remove_file(sandbox.path(counts::CACHE).join(counts::COUNTS))?;
+        }
+        let mapped = sandbox.map_scope(scope, &options, support::running());
+        let error = mapped.result.expect_err("map should refuse the link");
+        assert_eq!(error.to_string(), "Cannot read core/_index.md (a symlink).");
+    }
+    Ok(())
+}
+
 /// Checks that an index deleted after its parent's rows judged it there and
 /// before its own read draws its folder with no lines below it, and the
 /// rest of the tree as before, as v1's
@@ -697,6 +721,11 @@ fn a_filter_keeps_the_lines_v1_keeps(
 fn a_scope_with_no_index_is_one_line_that_says_so() -> TestResult {
     let sandbox = filtered_wiki()?;
 
+    let mapped = sandbox.map_scope("loose", &plain(), support::running());
+    assert_eq!(mapped.result?.text, "loose/ (unindexed)");
+
+    // A link to a folder is no index file either.
+    unix::fs::symlink("../core", sandbox.path("loose/_index.md"))?;
     let mapped = sandbox.map_scope("loose", &plain(), support::running());
     assert_eq!(mapped.result?.text, "loose/ (unindexed)");
     Ok(())

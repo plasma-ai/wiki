@@ -1,10 +1,13 @@
 //! A frontmatter block as one value.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use wiki_pytext::text;
+
+use crate::patterns;
 
 mod block;
 mod compose;
@@ -100,6 +103,18 @@ impl Frontmatter {
     /// Returns the text of the block.
     pub fn as_str(&self) -> &str {
         &self.shared.text
+    }
+
+    /// Returns the text the composer sees at each line start, for the
+    /// line grammar and the repair. Spans for edits still use the original.
+    fn unmarked(&self) -> Cow<'_, Self> {
+        let text = self.as_str();
+        if text.contains('\u{feff}')
+            && let Cow::Owned(unmarked) = patterns::LINE_BOM.sub_with(text, |_| "")
+        {
+            return Cow::Owned(Self::new(unmarked));
+        }
+        Cow::Borrowed(self)
     }
 
     /// Returns the cached byte offsets of every `\n`-separated line in this

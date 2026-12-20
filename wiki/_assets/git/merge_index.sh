@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+
+# git reads a driver's exit from 1 to 128 as a conflict. A failed command,
+# such as a write to a read-only destination, must stop the merge.
+trap 'exit 255' ERR
 
 # Custom git merge driver for _index.md files
 # -------------------------------------------
@@ -58,9 +62,26 @@ export LC_ALL=C
 # a literal carriage return for grep bracket expressions, where \r is the
 # two characters backslash and r
 CR=$'\r'
+BOM=$'\xef\xbb\xbf'
 
 # keys wiki update owns, normalized to ours before the frontmatter merge
 REGENERATED_KEYS=(name updated)
+
+merge_region() {
+    local RESULT="$4"
+    # merge-file counts conflicts up to 127, and a conflict always writes
+    # markers. The shell's 126 and 127 when git cannot run leave the
+    # redirection empty, with no region to recombine.
+    REGION_EXIT=0
+    git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
+        "$1" "$2" "$3" >"$RESULT" || REGION_EXIT=$?
+    if [[ "$REGION_EXIT" -gt 128 ]]; then
+        exit "$REGION_EXIT"
+    fi
+    if [[ "$REGION_EXIT" -eq 128 ]] || [[ "$REGION_EXIT" -ne 0 && ! -s "$RESULT" ]]; then
+        exit 255
+    fi
+}
 
 split_at_separator() {
     local FILE="$1"
@@ -68,13 +89,14 @@ split_at_separator() {
     local BELOW="$3"
     # skip a leading YAML frontmatter block (--- ... ---) before searching, so a
     # bare *** inside a multi-line block scalar (e.g. a desc) is not mistaken for
-    # the links/content separator and split inside the frontmatter; tolerate a
-    # UTF-8 BOM on the opening line (the Python parser does, and update
-    # preserves it) -- a BOM-blind match would misread the frontmatter region
+    # the links/content separator and split inside the frontmatter; tolerate
+    # leading UTF-8 BOMs on the opening line as the Python parser does
     local SCAN_FROM=1
     local FIRST
     FIRST="$(head -1 "$FILE")"
-    FIRST="${FIRST#$'\xef\xbb\xbf'}"
+    while [[ "$FIRST" == "$BOM"* ]]; do
+        FIRST="${FIRST#"$BOM"}"
+    done
     if [[ "$FIRST" =~ ^[[:space:]]*---[[:space:]]*$ ]]; then
         local FM_END
         FM_END=$(tail -n +2 "$FILE" | grep -n '^---[[:space:]]*$' \
@@ -110,7 +132,9 @@ split_frontmatter() {
     # (H1 and generated links, up to and including ***) is everything after it
     local FIRST
     FIRST="$(head -1 "$FILE")"
-    FIRST="${FIRST#$'\xef\xbb\xbf'}"
+    while [[ "$FIRST" == "$BOM"* ]]; do
+        FIRST="${FIRST#"$BOM"}"
+    done
     if [[ "$FIRST" =~ ^[[:space:]]*---[[:space:]]*$ ]]; then
         local FM_END
         FM_END=$(tail -n +2 "$FILE" | grep -n '^---[[:space:]]*$' \
@@ -161,8 +185,7 @@ split_at_separator "$THEIRS" "$WORK/theirs_above" "$WORK/theirs_below"
 for SIDE in ours theirs; do
     if [[ -s "$WORK/base_above" && ! -s "$WORK/${SIDE}_above" ]] \
         && [[ -s "$WORK/${SIDE}_below" ]]; then
-        git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
-            "$OURS" /dev/null "$THEIRS" >"$WORK/result_conflict" || true
+        merge_region "$OURS" /dev/null "$THEIRS" "$WORK/result_conflict"
         HINT='<!-- index *** separator missing on one side: likely'
         HINT+=' formatter damage; restore the *** line (wiki update'
         HINT+=' repairs it), redo the merge, and delete this line when'
@@ -309,10 +332,8 @@ done
 
 # ------ merge the three regions
 # frontmatter: three-way merge of the authored keys (may produce conflicts)
-MERGE_EXIT=0
-git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
-    "$WORK/ours_fm" "$WORK/base_fm" "$WORK/theirs_fm" \
-    >"$WORK/result_fm" || MERGE_EXIT=$?
+merge_region "$WORK/ours_fm" "$WORK/base_fm" "$WORK/theirs_fm" "$WORK/result_fm"
+MERGE_EXIT=$REGION_EXIT
 
 # link block: union both sides' rows -- ours' layout wins, and each row
 # present only in theirs rides over with its desc continuations, so the
@@ -455,16 +476,13 @@ else
 fi
 
 # below ***: three-way merge (may produce conflict markers)
-BELOW_EXIT=0
-git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
-    "$WORK/ours_below" "$WORK/base_below" "$WORK/theirs_below" \
-    >"$WORK/result_below" || BELOW_EXIT=$?
-[[ "$BELOW_EXIT" -ne 0 ]] && MERGE_EXIT=$BELOW_EXIT
+merge_region "$WORK/ours_below" "$WORK/base_below" "$WORK/theirs_below" "$WORK/result_below"
+[[ "$REGION_EXIT" -ne 0 ]] && MERGE_EXIT=$REGION_EXIT
 
 # an add/add body conflict (empty base) is sibling branches authoring the
 # same new directory's index concurrently: plant the convention hint above
 # the markers (removed on hand-resolution; renders invisibly if left behind)
-if [[ "$BELOW_EXIT" -ne 0 && ! -s "$BASE" ]]; then
+if [[ "$REGION_EXIT" -ne 0 && ! -s "$BASE" ]]; then
     HINT='<!-- add/add index conflict: sibling branches authored this'
     HINT+=' body concurrently; leave new-directory index bodies empty'
     HINT+=' until the branches have merged, and delete this line when'

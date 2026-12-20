@@ -24,6 +24,8 @@ use crate::config::Config;
 pub(crate) struct Resolved {
     /// The wiki's root, resolved.
     pub(crate) root: PathBuf,
+    /// The paths the command reached it by, before resolving links.
+    named: Vec<PathBuf>,
     /// The notices of the resolution, in the order they were printed.
     pub(crate) notices: Vec<Notice>,
 }
@@ -63,30 +65,27 @@ pub(crate) fn resolve(
     for notice in &notices {
         output.event(notice)?;
     }
-    let root = result?;
-    Ok(Resolved { root, notices })
+    let wiki = result?;
+    let named = root::named_paths(path, &wiki.selected, &places, config.pwd.as_deref())?;
+    Ok(Resolved {
+        root: wiki.root,
+        named,
+        notices,
+    })
 }
 
-/// Refuses, before a command's first write, a symlink git tracks, or one git
-/// cannot tell of, on a path the command names its wiki at `root` by, `path`
-/// being its `--path`, or where it writes in `.wiki`, as `writes` says
-/// ([`tracked::refuse_linked_wiki`]), as v1's command does. The working
-/// folder counts as the shell reached it, where `PWD` names it.
-/// `links` keeps each repository's links for the run.
-pub(crate) fn refuse_linked(
-    config: &Config,
-    path: Option<&Path>,
-    root: &Path,
-    writes: Writes,
-    links: &TrackedLinks<'_>,
-) -> Result<(), CommandError> {
-    let places = Places {
-        cwd: config.cwd.as_deref(),
-        home: config.user_home.as_deref(),
-    };
-    let named = root::named_paths(path, root, &places, config.pwd.as_deref())?;
-    tracked::refuse_linked_wiki(links, &named, root, writes)?;
-    Ok(())
+impl Resolved {
+    /// Refuses a link git tracks or cannot check on the way to the wiki
+    /// or where the command writes in `.wiki`. The working folder counts
+    /// as the shell reached it, where `PWD` names it.
+    pub(crate) fn refuse_linked(
+        &self,
+        writes: Writes,
+        links: &TrackedLinks<'_>,
+    ) -> Result<(), CommandError> {
+        tracked::refuse_linked_wiki(links, &self.named, &self.root, writes)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

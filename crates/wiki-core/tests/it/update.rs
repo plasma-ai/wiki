@@ -34,6 +34,7 @@ use wiki_core::Run;
 use wiki_core::apply;
 use wiki_core::counts;
 use wiki_core::git::Git;
+use wiki_core::init;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
 use wiki_core::plan::Listed;
@@ -48,6 +49,8 @@ use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
 use wiki_core::walk::WalkError;
+use wiki_pytext::json;
+use wiki_pytext::json::Value;
 
 use crate::support;
 use crate::support::TestResult;
@@ -780,6 +783,29 @@ fn the_heads_of_a_folder_of_edits_are_read_once_each() -> TestResult {
     Ok(())
 }
 
+/// Checks that a missing folder before `..` never turns a scope into a
+/// root update.
+#[test_case("missing/.."; "a typed path")]
+#[test_case("alias"; "a link")]
+fn update_refuses_an_unreachable_scope(scope: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    let draft = sandbox.path("draft.md");
+    fs::write(&draft, "Draft.\n")?;
+    unix::fs::symlink("missing/..", sandbox.path("alias"))?;
+    assert_eq!(
+        sandbox
+            .write(scope)
+            .result
+            .map_err(|error| error.to_string()),
+        Err(format!("Wiki folder not found: '{scope}'"))
+    );
+    assert_eq!(fs::read(draft)?, b"Draft.\n");
+
+    fs::create_dir(sandbox.path("missing"))?;
+    assert!(texts(&sandbox.write(scope).result?).contains(&"draft.md"));
+    Ok(())
+}
+
 /// Checks that a scope that names no folder fails the check at its
 /// resolution, and a page that is not UTF-8 fails it at the plan, each in
 /// v1's words.
@@ -1287,6 +1313,110 @@ fn concurrent_updates_report_one_settings_restore() -> TestResult {
     });
     assert_ne!(first?.is_some(), second?.is_some());
     assert_eq!(fs::read_to_string(settings)?, "{}\n");
+    Ok(())
+}
+
+/// A save between reading the defaults and restoring the marker must not
+/// let the default plan adopt a newly excluded page.
+#[test_case("exclude" ; "new exclusions")]
+#[test_case("defaults" ; "same defaults")]
+#[test_case("seed" ; "explicit naming defaults")]
+fn a_competing_settings_save_governs_the_write(policy: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    let marker = sandbox.path(".wiki/settings.json");
+    fs::remove_file(&marker)?;
+    let index = sandbox.path("_index.md");
+    let before = fs::read(&index)?;
+    let page = sandbox.path("secret/page.md");
+    fs::create_dir(sandbox.path("secret"))?;
+    fs::write(&page, "My notes.\n")?;
+    let settings = sandbox.settings();
+    settings.validate()?;
+    let saved = match policy {
+        "defaults" => "{ }\n".to_owned(),
+        "seed" => json::dumps(
+            &Value::Dict(init::naming_defaults()),
+            json::DumpOptions::default(),
+        ),
+        "exclude" => r#"{"exclude": {"patterns": ["secret"]}}"#.to_owned(),
+        _ => anyhow::bail!("unknown policy {policy}"),
+    };
+    fs::write(&marker, &saved)?;
+    let Run { result, notices } = update::write(
+        &mut sandbox.listing(&settings),
+        &settings,
+        "",
+        Some(LATER),
+        support::running(),
+    );
+    if policy != "exclude" {
+        result?;
+        assert!(fs::read_to_string(&page)?.contains("name: secret/page"));
+        assert!(fs::read_to_string(&index)?.contains("secret/_index"));
+    } else {
+        assert_eq!(
+            result.map_err(|error| error.to_string()),
+            Err(".wiki/settings.json changed during the run. Rerun the command.".to_owned())
+        );
+        assert_eq!(fs::read(&page)?, b"My notes.\n");
+        assert!(!sandbox.path("secret/_index.md").exists());
+        assert_eq!(fs::read(&index)?, before);
+    }
+    assert_eq!(fs::read_to_string(&marker)?, saved);
+    assert!(
+        !notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::SettingsRestore { .. }))
+    );
+    Ok(())
+}
+
+/// A live link stays in place if its target disappears during the walk.
+#[test]
+fn a_settings_link_that_loses_its_target_is_preserved() -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    let marker = sandbox.path(".wiki/settings.json");
+    fs::remove_file(&marker)?;
+    let target = sandbox.top.join("settings.json");
+    fs::write(&target, r#"{"titles": {"required": true}}"#)?;
+    unix::fs::symlink(&target, &marker)?;
+    let page = sandbox.path("bare.md");
+    fs::write(&page, "My notes.\n")?;
+    sandbox.git(&["init", "-q"])?;
+    let git = sandbox.stand_in("check-ignore", &format!("rm -f '{}'", target.display()))?;
+    let Run { result, .. } = sandbox.write_with("", &git);
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(".wiki/settings.json changed during the run. Rerun the command.".to_owned())
+    );
+    assert_eq!(fs::read_link(marker)?, target);
+    assert!(!target.exists());
+    assert_eq!(fs::read(page)?, b"My notes.\n");
+    Ok(())
+}
+
+/// An edit while git checks stamps invalidates the plan after the walk.
+#[test]
+fn settings_saved_after_planning_stop_page_writes() -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["edited"])])?;
+    sandbox.commit()?;
+    edit(&sandbox.path("notes/edited.md"), 7_200)?;
+    let page = sandbox.path("notes/bare.md");
+    fs::write(&page, "My notes.\n")?;
+    let marker = sandbox.path(".wiki/settings.json");
+    let saved = r#"{"exclude": {"patterns": ["notes"]}}"#;
+    let git = sandbox.stand_in(
+        "cat-file",
+        &format!("printf '%s' '{saved}' > '{}'", marker.display()),
+    )?;
+    let Run { result, .. } = sandbox.write_with("", &git);
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(".wiki/settings.json changed during the run. Rerun the command.".to_owned())
+    );
+    assert_eq!(fs::read_to_string(marker)?, saved);
+    assert_eq!(fs::read(page)?, b"My notes.\n");
+    assert!(!fs::read_to_string(sandbox.path("notes/_index.md"))?.contains("bare"));
     Ok(())
 }
 

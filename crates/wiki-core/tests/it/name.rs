@@ -9,6 +9,7 @@
 //! which run on Linux alone, since macOS refuses such names.
 
 use std::fs;
+use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -79,6 +80,49 @@ impl Sandbox {
         let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), &git);
         name::resolve_folder(&mut listing, typed, context).result
     }
+}
+
+/// Checks that a broken index leaves the folder's name to its sibling page
+/// until the directory before `..` exists.
+#[test]
+fn read_falls_back_to_the_page_beside_a_broken_index() -> TestResult {
+    let sandbox = Sandbox::new(&[
+        ("core.md", "Requested page.\n"),
+        ("core/design.md", "Other.\n"),
+    ])?;
+    unix::fs::symlink("missing/../design.md", sandbox.root.join("core/_index.md"))?;
+    assert_eq!(sandbox.resolve_path("core", support::running())?, "core.md");
+    // A miss walks the tree for suggestions and reports the broken index.
+    for name in ["core/_index", "core/_index.md"] {
+        let result = sandbox.resolve_path(name, support::running());
+        assert_eq!(
+            result.map_err(|error| error.to_string()),
+            Err("Cannot read core/_index.md (a broken link).".to_owned())
+        );
+    }
+
+    fs::create_dir(sandbox.root.join("core/missing"))?;
+    for name in ["core", "core/_index", "core/_index.md"] {
+        assert_eq!(
+            sandbox.resolve_path(name, support::running())?,
+            "core/design.md"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a broken link in place of a file or folder leaves the
+/// read key to the page with the same stem.
+#[test_case("missing/../design.md"; "a file")]
+#[test_case("missing/.."; "a folder")]
+fn read_resolves_a_page_beside_a_broken_symlink(target: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("ghost.md", ""), ("design.md", ""), ("_index.md", "")])?;
+    unix::fs::symlink(target, sandbox.root.join("ghost"))?;
+    assert_eq!(
+        sandbox.resolve_path("ghost", support::running())?,
+        "ghost.md"
+    );
+    Ok(())
 }
 
 /// Checks that an exclude block that fails its check fails a resolution
@@ -260,7 +304,6 @@ fn the_roots_name_falls_back_to_its_folder() -> TestResult {
 #[cfg(target_os = "linux")]
 mod not_utf8 {
     use std::ffi::OsStr;
-    use std::os::unix;
     use std::os::unix::ffi::OsStrExt as _;
 
     use super::*;

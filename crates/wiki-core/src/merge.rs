@@ -8,10 +8,8 @@
 //! Both wiki merges keep the later `updated` stamp, and a clean index merge
 //! gets the H1 and the row order `update` writes. The merge's exit code is
 //! git's verdict, and no step around the merge changes it: a step that fails
-//! leaves the files as the merge left them. A binary file is a conflict that
-//! keeps ours, as in git's own merge: the text merge's refusal of one passes
-//! on as a conflict, and the index merge reports one for a side that holds a
-//! NUL byte.
+//! leaves the files as the merge left them. A NUL byte in any input is a
+//! binary conflict that keeps ours untouched, as in git's own merge.
 //!
 //! A wiki whose `.wiki/wiki.py` hook names its own class is merged as v1
 //! merges one whose hook will not load: the engine runs no hook, so every
@@ -45,6 +43,7 @@ use crate::git::Git;
 use crate::git::InputError;
 use crate::marker::DELIMITER;
 use crate::plan;
+use crate::read;
 use crate::settings::SETTINGS;
 use crate::settings::Settings;
 use crate::stamp;
@@ -96,9 +95,10 @@ pub struct MergeEnvironment<'a> {
 #[derive(Debug)]
 pub struct Merged {
     /// The exit code the driver passes on to git, as v1's `SystemExit`
-    /// gives it: the process's own code, 1 where git's text merge fails
-    /// above 128, or, for a process a signal ended, the low byte of the
-    /// negated signal.
+    /// gives it: 1 for a binary conflict, 255 for an unreadable input or
+    /// a merge program's exit 128,
+    /// otherwise the process's own code or, for a process a signal ended,
+    /// the low byte of the negated signal.
     pub code: u8,
     /// What the merge wrote on stdout.
     pub stdout: Vec<u8>,
@@ -118,6 +118,25 @@ pub fn merge(
     environment: MergeEnvironment<'_>,
     context: Context<'_>,
 ) -> Result<Merged, RunChildError> {
+    // Settlement can replace the very line that holds a NUL byte. Git's
+    // text merge exits 255 for both a binary file and a failed read, but
+    // only the latter should stop the whole merge.
+    for side in [files.ours, files.base, files.theirs] {
+        context.check_interrupt()?;
+        let (code, message) = match read::read_regular(Path::new(""), side) {
+            Ok(bytes) if !bytes.contains(&0) => continue,
+            Ok(_) => (
+                1,
+                format!("Cannot merge binary files: {}", path::diagnostic(side)),
+            ),
+            Err(error) => (255, error.to_string()),
+        };
+        return Ok(Merged {
+            code,
+            stdout: Vec::new(),
+            stderr: format!("error: {message}\n").into_bytes(),
+        });
+    }
     // dispatch on the real pathname; git runs a driver at the top of the
     // work tree, so the pathname resolves from the working folder
     let parts = parts(files.pathname);
@@ -169,13 +188,12 @@ pub fn merge(
         None => ("git", text_merge()),
     };
     let finished = child::run(program, &args, environment.env, None, context)?;
-    // git's text merge exits 255 where it refuses a binary file, leaving ours
-    // as it was, and git reads a driver's exit above 128 as a crash that
-    // fails the whole merge: pass it on as the conflict git's own merge makes
-    // of a binary file. A process a signal ended returns the negated signal,
-    // which Python exits with modulo 256
+    // git merge-file counts conflicts up to 127. Exit 128 is a failure,
+    // but git only stops the merge for a driver exit above 128. A process
+    // a signal ended returns the negated signal, which Python exits with
+    // modulo 256.
     let code = match finished.status.code() {
-        Some(code) if (program == "git") && (code > 128) => 1,
+        Some(128) => 255,
         code => code
             .or_else(|| finished.status.signal().map(i32::wrapping_neg))
             .map_or(1, |code| code.to_le_bytes()[0]),

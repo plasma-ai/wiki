@@ -198,6 +198,30 @@ fn collections_and_a_quoted_desc_read_as_written() {
     assert_eq!(open("category").category(), Err(no_key_line("category")));
 }
 
+/// Checks that marked comments neither cut the description nor add a tag.
+#[test]
+fn marked_comments_stay_out_of_field_values() -> anyhow::Result<()> {
+    let marks = "\u{feff}\u{feff}\u{feff}";
+    let block = Frontmatter::new(format!(
+        "---\ndesc: Kiwi\n{marks}  # note\ntags: [orbit]\n{marks}# private\n---"
+    ));
+    assert!(!block.comment_cuts_desc());
+    assert_eq!(block.read_field("tags")?.as_deref(), Some("[orbit]"));
+    Ok(())
+}
+
+/// Checks that a malformed neighbor leaves marked field values readable.
+#[test]
+fn the_line_grammar_reads_marked_fields() -> anyhow::Result<()> {
+    let marks = "\u{feff}\u{feff}";
+    let block = Frontmatter::new(format!(
+        "---\nname: [page\n{marks}desc: Kiwi\n{marks}title: Fruit\n---"
+    ));
+    assert_eq!(block.desc()?.as_deref(), Some("Kiwi"));
+    assert_eq!(block.title()?, "Fruit");
+    Ok(())
+}
+
 /// Checks that the longest key a block composes, a simple key of 1,024
 /// characters, each of four bytes, reads its value through the line grammar
 /// and through a line the composed block names as its key line.

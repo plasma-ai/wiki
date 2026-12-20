@@ -413,30 +413,27 @@ fn resolved_path(
         });
     }
     let root = listing.root().to_path_buf();
-    let path = resolved(&root, name)?;
+    let (literal, path) = resolved(&root, name)?;
     if !inside_root(&root, &path) {
         return Err(ResolveNameError::OutsideRoot {
             name: name.to_owned(),
         });
     }
-    if is_dir(&path) {
-        // The directory is inside the wiki, but its index can be a link.
+    if is_dir(&literal) && is_file(&path.join(INDEX)) {
         let index = path::realpath(&path.join(INDEX), &root)?;
         if !inside_root(&root, &index) {
             return Err(ResolveNameError::OutsideRoot {
                 name: name.to_owned(),
             });
         }
-        if is_file(&index) {
-            return Ok(index);
-        }
+        return Ok(index);
     }
-    if is_file(&path) {
+    if is_file(&literal) {
         return Ok(path);
     }
     let requested = text::rstrip_chars(name, "/");
-    let result = resolved(&root, &format!("{requested}.md"))?;
-    if inside_root(&root, &result) && is_file(&result) {
+    let (page, result) = resolved(&root, &format!("{requested}.md"))?;
+    if inside_root(&root, &result) && is_file(&page) {
         return Ok(result);
     }
     let suggestion = suggest_leaf_match(listing, name, context, notices)?;
@@ -487,8 +484,8 @@ fn resolved_folder(
     notices: &mut Vec<Notice>,
 ) -> Result<RelativePath, ResolveNameError> {
     let root = listing.root().to_path_buf();
-    let resolved = resolved(&root, name)?;
-    if !is_dir(&resolved) {
+    let (literal, resolved) = resolved(&root, name)?;
+    if !is_dir(&literal) {
         let hint = suggest_scope(listing, name, context, notices)?;
         return Err(ResolveNameError::FolderNotFound {
             name: name.to_owned(),
@@ -557,9 +554,9 @@ fn suggest_scope(
     } else {
         format!("{requested}.md")
     };
-    let page = resolved(&root, &page)?;
+    let (page, target) = resolved(&root, &page)?;
     let names: Vec<&str> = requested.parts().collect();
-    if inside_root(&root, &page) && is_file(&page) {
+    if inside_root(&root, &target) && is_file(&page) {
         if names.len() == 1 {
             return Ok(Some(
                 "a scope is a folder and this is a page in the wiki root".to_owned(),
@@ -600,7 +597,7 @@ fn is_scope(
     let root = listing.root().to_path_buf();
     // NOTE: a miss is answered here, since resolving it would look for a
     // hint of its own, one level deeper for each leading root name.
-    if !is_dir(&resolved(&root, name)?) {
+    if !is_dir(&joined(&root, name)) {
         return Ok(false);
     }
     match resolved_folder(listing, name, context, notices) {
@@ -697,16 +694,19 @@ pub fn entry_name(root: &Path, path: &RelativePath) -> String {
     unicode::nfc(spelled.as_str()).into_owned()
 }
 
-/// Returns `name` joined onto `root` as `pathlib` joins it, and resolved as
-/// `Path.resolve` resolves it.
+/// Returns both the literal path and its resolved target. Check containment
+/// on the target, but test the literal path for a file or folder: `realpath`
+/// can collapse a missing directory before `..`, even inside a link.
 ///
 /// # Errors
 ///
 /// Returns [`RealpathError::EmbeddedNull`] for a name that holds a NUL.
-fn resolved(root: &Path, name: &str) -> Result<PathBuf, RealpathError> {
+fn resolved(root: &Path, name: &str) -> Result<(PathBuf, PathBuf), RealpathError> {
     // NOTE: the path is absolute, so `realpath` never reads the working
     // folder it is given.
-    path::realpath(&joined(root, name), root)
+    let literal = joined(root, name);
+    let target = path::realpath(&literal, root)?;
+    Ok((literal, target))
 }
 
 /// Returns `name` joined onto `root`, a resolved path, as `pathlib`'s `/`

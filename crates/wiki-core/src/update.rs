@@ -74,6 +74,7 @@ use crate::counts::CountsError;
 use crate::edited;
 use crate::edited::EditedError;
 use crate::edited::Status;
+use crate::filesystem;
 use crate::git;
 use crate::git::Git;
 use crate::git::Input;
@@ -88,6 +89,7 @@ use crate::plan::PlanError;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
+use crate::settings::SETTINGS;
 use crate::settings::Settings;
 use crate::stamp::StampError;
 use crate::sweep;
@@ -251,8 +253,8 @@ enum Before {
     /// ahead of its other notices.
     Nothing,
     /// The pre-flight of `new`: the settings warnings said, a name that is
-    /// not UTF-8 anywhere in the wiki refused, and git asked about a
-    /// missing settings file as this answer says.
+    /// not UTF-8 anywhere in the wiki refused, and a missing settings file
+    /// restored after git was asked about it.
     Preflight(Asked),
 }
 
@@ -440,6 +442,9 @@ fn written(
         notices,
     )?;
     let root = listing.root().to_path_buf();
+    if plan.files().next().is_some() {
+        settings.refuse_changed().map_err(UpdateError::Settings)?;
+    }
     let Run {
         result,
         notices: applied,
@@ -498,6 +503,7 @@ fn planned(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Planned, UpdateError> {
+    let link = filesystem::broken_link(&listing.root().join(SETTINGS));
     // Check every block, then say what the file holds to no effect.
     settings.validate().map_err(UpdateError::Settings)?;
     if before == Before::Nothing {
@@ -565,7 +571,12 @@ fn planned(
     // Restore the settings file before the plan reads its policy, and walk
     // again a root the restore made, which the first walk found absent.
     if mode == Mode::Write {
-        notices.extend(sweep::ensure_settings(git, &root, asked, context)?);
+        // The sweep inside new must not restore over a link that lost
+        // its target after the pre-flight.
+        if before == Before::Nothing {
+            notices.extend(sweep::restore_settings(git, &root, asked, link, context)?);
+        }
+        settings.refuse_changed().map_err(UpdateError::Settings)?;
         if tree.folders.is_empty() {
             *listing = listing.relisted();
             let Run {

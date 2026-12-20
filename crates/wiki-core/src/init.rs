@@ -36,6 +36,7 @@ use crate::context::Interrupted;
 use crate::counts;
 use crate::counts::CountsError;
 use crate::filesystem;
+use crate::filesystem::LinkIdentity;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
@@ -278,9 +279,8 @@ fn initialized(
     // checked before the seed is written. Only a path that holds nothing is
     // a missing file: one the filesystem cannot reach is never seeded over.
     let path = root.join(SETTINGS);
-    // Whether an entry stands at the settings file's name, a broken link
-    // among them, for the probe before the writes.
-    let settings_stood = fs::symlink_metadata(&path).is_ok();
+    // Only a link that stays broken may give way to the seed.
+    let settings_link = filesystem::broken_link(&path);
     let (settings, seed) = match fs::metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let seed = options.seed.unwrap_or_else(naming_defaults);
@@ -310,7 +310,7 @@ fn initialized(
     let titles_required = settings.titles_required().map_err(InitError::Settings)?;
     // The root index a new wiki gets, held until the writes.
     let index = root.join(INDEX);
-    let index_stood = fs::symlink_metadata(&index).is_ok();
+    let index_link = filesystem::broken_link(&index);
     let root_text = fs::metadata(&index).is_err().then(|| {
         let frontmatter =
             wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
@@ -370,15 +370,16 @@ fn initialized(
     } else {
         None
     };
-    // An entry that stood before the run, such as a broken link, was not
-    // made during it.
     refuse_made_during_run(
         root,
         [
-            (root_text.is_some() && !index_stood, INDEX),
-            (seed.is_some() && !settings_stood, SETTINGS),
+            (root_text.is_some(), INDEX, index_link),
+            (seed.is_some(), SETTINGS, settings_link),
         ],
     )?;
+    if seed.is_none() {
+        settings.refuse_changed().map_err(InitError::Settings)?;
+    }
     // Write the root and the settings file, the root's marker; the warnings
     // then name a file that stands.
     filesystem::make_folders(root)?;
@@ -395,12 +396,13 @@ fn initialized(
             },
         );
         text.push('\n');
-        write_seed(root, SETTINGS, &text, settings_stood, context)?;
+        write_seed(root, SETTINGS, &text, settings_link, context)?;
     }
     notices.extend(settings.warnings().map_err(InitError::Settings)?);
     obsidian::seed_template(root, context)?;
     if let Some(text) = &root_text {
-        write_seed(root, INDEX, text, index_stood, context)?;
+        settings.refuse_changed().map_err(InitError::Settings)?;
+        write_seed(root, INDEX, text, index_link, context)?;
     }
     // Sweep the whole tree under the run's stamp: a root this run made is
     // planned now, with nothing in it to refuse.
@@ -436,6 +438,7 @@ fn initialized(
             result?
         }
     };
+    settings.refuse_changed().map_err(InitError::Settings)?;
     let Run {
         result,
         notices: applied,
@@ -454,9 +457,12 @@ fn initialized(
 
 /// Refuses a new index or settings file that appeared while planning,
 /// before writing any part of the wiki.
-fn refuse_made_during_run(root: &Path, files: [(bool, &'static str); 2]) -> Result<(), InitError> {
-    for (held, name) in files {
-        if held && fs::symlink_metadata(root.join(name)).is_ok() {
+fn refuse_made_during_run(
+    root: &Path,
+    files: [(bool, &'static str, Option<LinkIdentity>); 2],
+) -> Result<(), InitError> {
+    for (held, name, link) in files {
+        if held && !filesystem::can_seed(&root.join(name), link) {
             return Err(InitError::MadeDuringRun { name });
         }
     }
@@ -469,13 +475,11 @@ fn write_seed(
     root: &Path,
     name: &'static str,
     text: &str,
-    stood: bool,
+    link: Option<LinkIdentity>,
     context: Context<'_>,
 ) -> Result<(), InitError> {
     let path = root.join(name);
-    if stood {
-        filesystem::write_atomic(&path, text.as_bytes(), context)?;
-    } else if !filesystem::write_new(&path, text.as_bytes(), context)? {
+    if !filesystem::write_seed(&path, text.as_bytes(), link, context)? {
         return Err(InitError::MadeDuringRun { name });
     }
     Ok(())
@@ -545,9 +549,12 @@ mod tests {
         fs::write(root.join(INDEX), "# Mine\n")?;
         std::os::unix::fs::symlink("gone.json", root.join(SETTINGS))?;
         for (files, made) in [
-            ([(true, INDEX), (true, SETTINGS)], Some(INDEX)),
-            ([(false, INDEX), (true, SETTINGS)], Some(SETTINGS)),
-            ([(false, INDEX), (false, SETTINGS)], None),
+            ([(true, INDEX, None), (true, SETTINGS, None)], Some(INDEX)),
+            (
+                [(false, INDEX, None), (true, SETTINGS, None)],
+                Some(SETTINGS),
+            ),
+            ([(false, INDEX, None), (false, SETTINGS, None)], None),
         ] {
             let refused = refuse_made_during_run(root, files).map_err(|error| error.to_string());
             let made = made.map_or(Ok(()), |name| {
@@ -558,13 +565,34 @@ mod tests {
         // A writer that wins the race after preflight keeps its entry too.
         let stopped = std::sync::atomic::AtomicBool::new(false);
         for name in [INDEX, SETTINGS] {
-            let result = write_seed(root, name, "seed", false, Context::new(&stopped));
+            let result = write_seed(root, name, "seed", None, Context::new(&stopped));
             assert!(matches!(result, Err(InitError::MadeDuringRun { name: made }) if made == name));
         }
         assert_eq!(fs::read_to_string(root.join(INDEX))?, "# Mine\n");
         assert_eq!(fs::read_link(root.join(SETTINGS))?, Path::new("gone.json"));
         fs::remove_file(root.join(INDEX))?;
-        assert!(refuse_made_during_run(root, [(true, INDEX), (false, SETTINGS)]).is_ok());
+        let link = filesystem::broken_link(&root.join(SETTINGS));
+        let pending = [(true, INDEX, None), (true, SETTINGS, link)];
+        refuse_made_during_run(root, pending)?;
+        // An editor can supply the link's target or replace the link itself.
+        fs::write(root.join(".wiki/gone.json"), "{}\n")?;
+        for replace in [false, true] {
+            if replace {
+                fs::remove_file(root.join(SETTINGS))?;
+                fs::write(root.join(SETTINGS), "{}\n")?;
+            }
+            for result in [
+                refuse_made_during_run(root, pending),
+                write_seed(root, SETTINGS, "seed", link, Context::new(&stopped)),
+            ] {
+                assert!(matches!(
+                    result,
+                    Err(InitError::MadeDuringRun { name: SETTINGS })
+                ));
+                assert_eq!(fs::read_to_string(root.join(SETTINGS))?, "{}\n");
+                assert_eq!(root.join(SETTINGS).is_symlink(), !replace);
+            }
+        }
         Ok(())
     }
 }

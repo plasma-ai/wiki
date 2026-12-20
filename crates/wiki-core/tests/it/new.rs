@@ -498,22 +498,16 @@ fn new_counts_the_wiki_its_pre_flight_walked() -> TestResult {
 }
 
 /// Checks that a failure after the checks of the target ends the run in
-/// v1's words, with the index written only where the failure comes after
-/// its write: a folder of the parent's scope that the walk cannot list, a
-/// page the pre-flight's plan cannot read, a parent the folder cannot be
-/// made in, a folder the index cannot be written in, and a settings file
-/// the sweep cannot restore.
-#[test_case("locked folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/locked'", false ; "the walk")]
-#[test_case("locked page", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/alpha.md'", false ; "the plan")]
-#[test_case("locked parent", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/x'", false ; "the folder")]
-#[test_case("locked folder of raw files", "notes/raw", "[Errno 13] Permission denied: '[ROOT]/notes/raw/._index.md.", false ; "the index")]
-#[test_case("locked settings folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/.wiki/.settings.json.", true ; "the sweep")]
-fn a_failure_after_the_checks_is_v1s(
-    setup: &str,
-    name: &str,
-    failure: &str,
-    written: bool,
-) -> TestResult {
+/// v1's words, before writing the index: a folder of the parent's scope
+/// that the walk cannot list, a page the pre-flight's plan cannot read,
+/// a parent the folder cannot be made in, a folder the index cannot be
+/// written in, and a settings file the run cannot restore.
+#[test_case("locked folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/locked'" ; "the walk")]
+#[test_case("locked page", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/alpha.md'" ; "the plan")]
+#[test_case("locked parent", "notes/x", "[Errno 13] Permission denied: '[ROOT]/notes/x'" ; "the folder")]
+#[test_case("locked folder of raw files", "notes/raw", "[Errno 13] Permission denied: '[ROOT]/notes/raw/._index.md." ; "the index")]
+#[test_case("locked settings folder", "notes/x", "[Errno 13] Permission denied: '[ROOT]/.wiki/.settings.json." ; "the settings restore")]
+fn a_failure_after_the_checks_is_v1s(setup: &str, name: &str, failure: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     // A folder or a page that cannot be read at all, or a folder that can
     // be read and not written.
@@ -542,7 +536,8 @@ fn a_failure_after_the_checks_is_v1s(
         .replace(&sandbox.root.display().to_string(), "[ROOT]");
     assert!(failed.starts_with(failure), "{failed}");
     let index = sandbox.path(name).join("_index.md");
-    assert_eq!(index.exists(), written, "{setup:?}");
+    assert!(!index.exists(), "{setup:?}");
+    assert!(!sandbox.path("notes/x").exists(), "{setup:?}");
     Ok(())
 }
 
@@ -637,6 +632,70 @@ fn the_warnings_are_said_once_and_the_preflight_plan_says_nothing() -> TestResul
             "cache_restore"
         ]
     );
+    Ok(())
+}
+
+/// A competing save or the loss of a link target during the pre-flight
+/// prevents adoption under stale settings.
+#[test_case(false ; "new exclusions")]
+#[test_case(true ; "lost link target")]
+fn a_settings_change_during_preflight_stops_the_index_write(lost: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let marker = sandbox.path(".wiki/settings.json");
+    fs::remove_file(&marker)?;
+    sandbox.git(&["init", "-q"])?;
+    let saved = r#"{"exclude": {"patterns": ["notes/raw"]}}"#;
+    let target = sandbox.top.join("settings.json");
+    let script = if lost {
+        fs::write(&target, r#"{"titles": {"required": true}}"#)?;
+        unix::fs::symlink(&target, &marker)?;
+        format!("rm -f '{}'", target.display())
+    } else {
+        format!("printf '%s' '{saved}' > '{}'", marker.display())
+    };
+    let git = sandbox.stand_in("check-ignore", &script)?;
+    let parent = sandbox.read("notes/_index.md")?;
+    let Run { result, .. } = sandbox.create_with(
+        "notes/raw",
+        "The raw files.",
+        "Its content.",
+        &git,
+        Some(PINNED),
+    );
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err(".wiki/settings.json changed during the run. Rerun the command.".to_owned())
+    );
+    if lost {
+        assert_eq!(fs::read_link(marker)?, target);
+        assert!(!target.exists());
+    } else {
+        assert_eq!(fs::read_to_string(marker)?, saved);
+    }
+    assert!(!sandbox.path("notes/raw/_index.md").exists());
+    assert_eq!(sandbox.read("notes/_index.md")?, parent);
+    Ok(())
+}
+
+/// The sweep leaves a link that lost its target after the index write.
+#[test]
+fn the_sweep_preserves_a_settings_link_that_loses_its_target() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let target = sandbox.top.join("settings.json");
+    let marker = sandbox.path(".wiki/settings.json");
+    fs::rename(&marker, &target)?;
+    unix::fs::symlink(&target, &marker)?;
+    let draft = sandbox.prepare("notes/raw").result?;
+    new::write_index(&draft, support::running())?;
+    fs::remove_file(&target)?;
+    let Run { result, .. } = sandbox.sweep(&draft, support::running());
+    assert!(
+        matches!(result, Err(UpdateError::Settings(_))),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_link(marker)?, target);
+    assert!(!target.exists());
+    assert!(!sandbox.read("notes/_index.md")?.contains("raw"));
     Ok(())
 }
 

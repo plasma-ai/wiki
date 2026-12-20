@@ -26,11 +26,13 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use rusqlite::Connection;
 use rusqlite::ErrorCode;
+use rusqlite::OpenFlags;
 use rusqlite::Transaction;
 use rusqlite::TransactionBehavior;
 use rusqlite::params_from_iter;
@@ -74,7 +76,25 @@ pub(crate) const DATABASE: &str = "search.v2.db";
 /// The version of the index's tables and of what fills them. A change to the
 /// columns, the tokenizer or the fields of a page changes it, so an index of
 /// another version is dropped and filled again on the next search.
-const SCHEMA_VERSION: &str = "4";
+const SCHEMA_VERSION: &str = "5";
+
+/// The signatures before version 4 did not hold the rowid.
+const OLD_FILES: &str = "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, \
+    size INTEGER NOT NULL)";
+
+/// The schema objects an application declared, excluding automatic indexes.
+const OBJECTS: &str = "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL";
+
+/// The tables of the index. SQLite adds the backing tables of `notes_fts`.
+const CREATE_TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE files (
+        path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
+        fts_rowid INTEGER
+    );
+    CREATE VIRTUAL TABLE notes_fts USING fts5(
+        title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED,
+        tokenize=\"unicode61 remove_diacritics 2\", prefix=\"2 3\"
+    );";
 
 /// The weights BM25 gives the fields, in the order of the table's columns:
 /// title, desc, headings, tags and body. A page's name and description name
@@ -161,7 +181,7 @@ pub enum SearchError {
     EmptyQuery,
     /// FTS5 cannot run the query's expression, in v1's words, with SQLite's
     /// message.
-    #[error("Invalid FTS5 query {}: {message}", repr::py_repr(.expression))]
+    #[error("Invalid FTS5 query {}: {}", repr::py_repr(.expression), path::diagnostic(.message))]
     InvalidQuery {
         /// The expression.
         expression: String,
@@ -194,6 +214,12 @@ pub enum SearchError {
     /// The `.gitignore` of the cache folder cannot be written.
     #[error(transparent)]
     Gitignore(WriteAtomicError),
+    /// The database or a file SQLite writes beside it has a link.
+    #[error("Refusing to modify a linked search database or journal.")]
+    LinkedDatabase,
+    /// The database at the cache path belongs to another application.
+    #[error("Refusing to modify an unrecognized search database.")]
+    UnknownDatabase,
     /// SQLite fails on the index.
     #[error("cannot use the search index")]
     Index(#[source] rusqlite::Error),
@@ -394,6 +420,25 @@ enum Read {
     Failed,
 }
 
+/// Whether the search index can serve a query.
+#[derive(PartialEq, Eq)]
+enum Schema {
+    /// Every table is present and of the running version.
+    Current,
+    /// The database is empty or holds an incomplete or stale index.
+    Rebuild,
+    /// FTS5 needs its configuration table even to drop the index.
+    MissingConfig,
+}
+
+/// The files SQLite would open at the cache path.
+struct IndexFiles {
+    /// The device and inode of the database, if it exists.
+    database: Option<(u64, u64)>,
+    /// Whether a journal holds changes that SQLite could apply.
+    pending: bool,
+}
+
 // ------ helper functions
 
 /// Runs the search as [`search`] does, and pushes each notice onto
@@ -551,8 +596,8 @@ fn rank(
         '{SNIPPET_ELLIPSIS}', {SNIPPET_TOKENS}), bm25(notes_fts, {BM25_WEIGHTS}) \
         FROM notes_fts WHERE notes_fts MATCH ? AND +rowid IN ({ranked}){order}"
     );
+    let mut statement = connection.prepare(&sql)?;
     let rows = (|| {
-        let mut statement = connection.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(parameters), |row| {
             Ok(Ranked {
                 path: row.get(0)?,
@@ -562,16 +607,25 @@ fn rank(
         })?;
         rows.collect::<Result<Vec<_>, _>>()
     })();
-    rows.map_err(|error| match &error {
-        rusqlite::Error::SqliteFailure(failure, message)
-            if failure.extended_code == SQLITE_ERROR =>
-        {
-            SearchError::InvalidQuery {
-                expression: expression.to_owned(),
-                message: message.clone().unwrap_or_else(|| failure.to_string()),
+    rows.or_else(|error| {
+        // SQLite also reports a broken index as SQLITE_ERROR. Blame the
+        // expression only when FTS5 rejects it on a fresh index too.
+        if error.sqlite_extended_error_code() == Some(SQLITE_ERROR) {
+            let probe = Connection::open_in_memory()?;
+            probe.execute_batch(CREATE_TABLES)?;
+            if let Err(rusqlite::Error::SqliteFailure(failure, message)) = probe.query_row(
+                "SELECT 1 FROM notes_fts WHERE notes_fts MATCH ?",
+                (expression,),
+                |_| Ok(()),
+            ) && failure.extended_code == SQLITE_ERROR
+            {
+                return Err(SearchError::InvalidQuery {
+                    expression: expression.to_owned(),
+                    message: message.unwrap_or_else(|| failure.to_string()),
+                });
             }
         }
-        _ => SearchError::Index(error),
+        Err(SearchError::Index(error))
     })
 }
 
@@ -590,6 +644,14 @@ fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
         path: cache.clone(),
         error,
     })?;
+    if check_files(&cache)?.pending {
+        // Closing the last writable handle can copy a pending log back
+        // into the database, even if our only statements were reads.
+        let connection =
+            Connection::open_with_flags(cache.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        schema(&connection)?;
+    }
     let gitignore = cache.join(".gitignore");
     if !gitignore.exists() {
         filesystem::write_atomic(&gitignore, GITIGNORE.as_bytes(), context).map_err(|error| {
@@ -611,13 +673,71 @@ fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
     if stale {
         discard(&cache)?;
     }
-    Ok(connect(&cache.join(DATABASE))?)
+    connect(&cache.join(DATABASE))
+}
+
+/// Refuses links to individual files: SQLite writes the database and its
+/// journals as one unit, deriving the journal paths from the database's.
+/// Opening an empty database can delete an orphan journal, so refuse any
+/// data in a companion file without a database to identify it.
+fn check_files(cache: &Path) -> Result<IndexFiles, SearchError> {
+    let mut database = None;
+    let mut empty = true;
+    let mut pending = false;
+    for suffix in DATABASE_SUFFIXES.into_iter().chain(["-journal"]) {
+        let path = cache.join(format!("{DATABASE}{suffix}"));
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(SearchError::Cache { path, error }),
+        };
+        if metadata.is_symlink() || metadata.is_file() && metadata.nlink() > 1 {
+            return Err(SearchError::LinkedDatabase);
+        }
+        if suffix.is_empty() {
+            database = Some((metadata.dev(), metadata.ino()));
+            empty = metadata.len() == 0;
+        } else if metadata.len() != 0 {
+            if empty {
+                return Err(SearchError::UnknownDatabase);
+            }
+            pending |= suffix != "-shm";
+        }
+    }
+    Ok(IndexFiles { database, pending })
 }
 
 /// Removes the index in the cache folder `cache`, with the files of its
-/// write-ahead log.
+/// write-ahead log. A stale journal or a read-only fault may be the first
+/// thing we found, before we had a chance to identify the database.
 fn discard(cache: &Path) -> Result<(), SearchError> {
-    for suffix in DATABASE_SUFFIXES {
+    let before = check_files(cache)?.database;
+    if before.is_some() {
+        let path = cache.join(DATABASE);
+        let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        match schema(&connection) {
+            // A file with no SQLite header is disposable only at the
+            // wiki's own cache path, never through a linked folder.
+            Err(SearchError::Index(error))
+                if error.sqlite_error_code() == Some(ErrorCode::NotADatabase) =>
+            {
+                if cache.is_symlink() || cache.parent().is_some_and(Path::is_symlink) {
+                    return Err(SearchError::UnknownDatabase);
+                }
+            }
+            result => {
+                result?;
+            }
+        }
+    }
+    if check_files(cache)?.database != before {
+        return Err(SearchError::UnknownDatabase);
+    }
+    for suffix in DATABASE_SUFFIXES.into_iter().rev() {
+        if suffix.is_empty() && before.is_none() {
+            break;
+        }
         let path = cache.join(format!("{DATABASE}{suffix}"));
         match fs::remove_file(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -630,35 +750,114 @@ fn discard(cache: &Path) -> Result<(), SearchError> {
 }
 
 /// Opens the index at `path` in write-ahead logging, waiting out another
-/// search's lock. Setting the log reads the file, so a corrupt one fails
-/// here, before any row is read.
-fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
+/// search's lock. Changing the journal mode writes the database header,
+/// so check the schema first even before the refresh transaction.
+fn connect(path: &Path) -> Result<Connection, SearchError> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
-    connection.execute_batch("PRAGMA page_size=8192;")?;
-    connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
+    let mode: String = connection.query_row("PRAGMA journal_mode", (), |row| row.get(0))?;
+    if mode != "wal" {
+        schema(&connection)?;
+        connection.execute_batch("PRAGMA page_size=8192;")?;
+        connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
+    }
     connection.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
     Ok(connection)
 }
 
-/// Returns whether the index has all three tables and the right version.
-/// A missing table invalidates the other two: the signatures and the
-/// full-text rows must describe the same pages.
-fn schema_matches(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let complete: bool = connection.query_row(
-        "SELECT count(*) = 3 FROM sqlite_schema WHERE type = 'table' \
-        AND name IN ('meta', 'files', 'notes_fts')",
+/// Returns the table definitions SQLite itself records, including the
+/// backing tables FTS5 creates and drops along with `notes_fts`.
+fn index_tables() -> Result<&'static HashMap<String, String>, rusqlite::Error> {
+    static TABLES: OnceLock<HashMap<String, String>> = OnceLock::new();
+    if let Some(tables) = TABLES.get() {
+        return Ok(tables);
+    }
+    let connection = Connection::open_in_memory()?;
+    connection.execute_batch(CREATE_TABLES)?;
+    let mut statement = connection.prepare(OBJECTS)?;
+    let tables = statement
+        .query_map((), |row| {
+            Ok((row.get(0)?, definition(&row.get::<_, String>(1)?)))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(TABLES.get_or_init(|| tables))
+}
+
+/// Ignores the line breaks and indentation of the table definitions.
+fn definition(sql: &str) -> String {
+    sql.split([' ', '\n'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("( ", "(")
+        .replace(" )", ")")
+}
+
+/// Identifies the index before any write. A version or a table name alone
+/// can belong to another application. Require our full-text table or our
+/// versioned signatures, and refuse any objects the index does not own.
+fn schema(connection: &Connection) -> Result<Schema, SearchError> {
+    let marked: bool = connection.query_row(
+        "SELECT application_id != 0 OR user_version != 0 \
+        FROM pragma_application_id, pragma_user_version",
         (),
         |row| row.get(0),
     )?;
-    if !complete {
-        return Ok(false);
+    if marked {
+        return Err(SearchError::UnknownDatabase);
     }
-    connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'schema_version' AND value = ?)",
-        (SCHEMA_VERSION,),
-        |row| row.get(0),
-    )
+    let expected = index_tables()?;
+    let mut tables = BTreeSet::new();
+    let mut legacy = false;
+    let mut statement = connection.prepare(OBJECTS)?;
+    let mut rows = statement.query(())?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        let sql = definition(&row.get::<_, String>(1)?);
+        if name == "files" && sql == OLD_FILES {
+            legacy = true;
+        } else if expected.get(&name) != Some(&sql) {
+            return Err(SearchError::UnknownDatabase);
+        }
+        tables.insert(name);
+    }
+    if tables.is_empty() {
+        return Ok(Schema::Rebuild);
+    }
+    let version = if tables.contains("meta") {
+        match connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM meta WHERE key IS NOT 'schema_version'), \
+            (SELECT value FROM meta WHERE key = 'schema_version')",
+            (),
+            |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?)),
+        ) {
+            Ok((true, _)) => return Err(SearchError::UnknownDatabase),
+            Ok((false, version)) => version,
+            // A damaged page may leave the catalog intact but `meta`
+            // unreadable. The full-text table can still identify the index.
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt) => None,
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        None
+    };
+    let version = version.as_deref();
+    if !tables.contains("notes_fts") {
+        let known = matches!(
+            (legacy, version),
+            (true, Some("3")) | (false, Some("4" | SCHEMA_VERSION))
+        );
+        if !tables.contains("files") || !known {
+            return Err(SearchError::UnknownDatabase);
+        }
+    } else if !tables.contains("notes_fts_config") {
+        return Ok(Schema::MissingConfig);
+    }
+    if tables.len() == expected.len() && !legacy && version == Some(SCHEMA_VERSION) {
+        Ok(Schema::Current)
+    } else {
+        Ok(Schema::Rebuild)
+    }
 }
 
 /// Returns whether the index holds exactly the paths and signatures in
@@ -669,7 +868,7 @@ fn is_current(
     context: Context<'_>,
 ) -> Result<bool, SearchError> {
     context.check_interrupt()?;
-    if !schema_matches(connection)? {
+    if schema(connection)? != Schema::Current {
         return Ok(false);
     }
     let mut statement = connection.prepare("SELECT path, mtime_ns, size FROM files")?;
@@ -981,24 +1180,26 @@ fn write_batch_stmts(
 
 /// Rebuilds all the index tables together if one is missing or their
 /// version differs.
-fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
-    if schema_matches(transaction)? {
-        return Ok(());
+fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), SearchError> {
+    match schema(transaction)? {
+        Schema::Current => return Ok(()),
+        Schema::Rebuild => {}
+        Schema::MissingConfig => {
+            // FTS5 reads its format version when connecting to the table,
+            // even for DROP. Take that row from a fresh table of its own.
+            transaction.execute_batch(
+                "CREATE VIRTUAL TABLE temp.fresh USING fts5(body);
+                CREATE TABLE notes_fts_config AS SELECT * FROM temp.fresh_config;
+                DROP TABLE temp.fresh;",
+            )?;
+        }
     }
     transaction.execute_batch(
         "DROP TABLE IF EXISTS notes_fts;
         DROP TABLE IF EXISTS files;
-        DROP TABLE IF EXISTS meta;
-        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-        CREATE TABLE files (
-            path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
-            fts_rowid INTEGER
-        );
-        CREATE VIRTUAL TABLE notes_fts USING fts5(
-            title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED,
-            tokenize=\"unicode61 remove_diacritics 2\", prefix=\"2 3\"
-        );",
+        DROP TABLE IF EXISTS meta;",
     )?;
+    transaction.execute_batch(CREATE_TABLES)?;
     transaction.execute(
         "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
         (SCHEMA_VERSION,),
@@ -1076,19 +1277,20 @@ mod tests {
         let context = Context::new(&running);
         let present = HashMap::new();
 
-        let connection = Connection::open_in_memory()?;
+        let mut connection = Connection::open_in_memory()?;
         assert!(!is_current(&connection, &present, context)?);
 
-        connection.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)", ())?;
+        let transaction = connection.transaction()?;
+        ensure_schema(&transaction)?;
+        transaction.commit()?;
+        assert!(is_current(&connection, &present, context)?);
+        connection.execute("DELETE FROM meta", ())?;
         assert!(!is_current(&connection, &present, context)?);
 
-        connection.execute(
-            "INSERT INTO meta(key, value) VALUES ('schema_version', ?)",
-            (SCHEMA_VERSION,),
-        )?;
+        connection.execute("DROP TABLE files", ())?;
         assert!(!is_current(&connection, &present, context)?);
 
-        connection.execute("CREATE VIRTUAL TABLE notes_fts USING fts5(body)", ())?;
+        connection.execute("DROP TABLE meta", ())?;
         assert!(!is_current(&connection, &present, context)?);
         Ok(())
     }
@@ -1122,7 +1324,7 @@ mod tests {
             connection.execute_batch(&format!(
                 "DELETE FROM notes_fts;
                 DELETE FROM files;
-                CREATE TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = '{path}'
+                CREATE TEMP TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = '{path}'
                 BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;"
             ))?;
             let err = refresh(&mut connection, root, &refs, context, &mut notices);

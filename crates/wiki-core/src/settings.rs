@@ -1,6 +1,7 @@
 //! A wiki's settings, `.wiki/settings.json`, read as v1 reads them: the file
-//! once, and each policy block when a command first reads it, as v1's
+//! once for policy, and each block when a command first reads it, as v1's
 //! `_settings` and its cached policies do.
+//! A writer checks the file again before applying the plan.
 //!
 //! v1 checks a block when it first reads it, and that is observable: which
 //! of two malformed blocks a command names depends on which it reads first.
@@ -13,7 +14,6 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -26,6 +26,7 @@ use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
+use wiki_pytext::path;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
@@ -42,12 +43,17 @@ use crate::exclusion::Exclusions;
 use crate::lint::Issue;
 use crate::lint::IssueKind;
 use crate::notice::Notice;
+use crate::read;
+use crate::read::ReadError;
 
 /// The control folder that declares a wiki's root.
 pub(crate) const WIKI_DIR: &str = ".wiki";
 
 /// The settings file, below a wiki's root.
 pub const SETTINGS: &str = ".wiki/settings.json";
+
+/// The settings file's keys and values in file order.
+type Members = Vec<(String, Value)>;
 
 /// What the check of a `timestamp.format` finds each `%` with: `%:z`, the
 /// `%` and the character after it, or the `%` alone where it ends the
@@ -307,7 +313,7 @@ pub struct Settings {
     root: PathBuf,
     /// The folders a zone's file is looked for in, `zoneinfo`'s search path.
     tzpath: Vec<PathBuf>,
-    file: OnceLock<Result<Vec<(String, Value)>, CheckSettingsError>>,
+    file: OnceLock<Result<Members, CheckSettingsError>>,
     naming: OnceLock<Result<NamingPolicy, CheckSettingsError>>,
     timestamp: OnceLock<Result<TimestampPolicy, CheckSettingsError>>,
     map: OnceLock<Result<MapPolicy, CheckSettingsError>>,
@@ -381,9 +387,32 @@ impl Settings {
     /// [`CheckSettingsError::NotAnObject`] for a value that is no object.
     pub fn file(&self) -> Result<&[(String, Value)], CheckSettingsError> {
         self.file
-            .get_or_init(|| read(&self.root.join(SETTINGS)))
+            .get_or_init(|| read(&self.root).map(Option::unwrap_or_default))
             .as_deref()
             .map_err(Clone::clone)
+    }
+
+    /// Refuses to write under settings another writer has changed. A
+    /// concurrent restore of the same defaults leaves the plan valid.
+    pub(crate) fn refuse_changed(&self) -> Result<(), CheckSettingsError> {
+        let Some(current) = read(&self.root)? else {
+            return Err(CheckSettingsError::Changed);
+        };
+        let planned = self.file()?;
+        if current == planned {
+            return Ok(());
+        }
+        // A restore's {} and init's explicit naming defaults agree.
+        let defaults = crate::init::naming_defaults();
+        let overrides = |entry: &&(String, Value)| !defaults.contains(entry);
+        if !current
+            .iter()
+            .filter(overrides)
+            .eq(planned.iter().filter(overrides))
+        {
+            return Err(CheckSettingsError::Changed);
+        }
+        Ok(())
     }
 
     /// Returns the naming policy, v1's `_naming_policy`.
@@ -706,6 +735,9 @@ pub enum ValidateNameError {
 /// input the engine refuses where v1 runs it.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CheckSettingsError {
+    /// The file changed after the run read its policy.
+    #[error("{SETTINGS} changed during the run. Rerun the command.")]
+    Changed,
     /// The file cannot be read: why, in v1's words or the platform's.
     #[error("Cannot read {SETTINGS} ({0}).")]
     Unreadable(String),
@@ -746,7 +778,7 @@ pub enum CheckSettingsError {
         max_length: Int,
     },
     /// Python's `re` rejects `naming.pattern`: its text for the error.
-    #[error("naming.pattern in {SETTINGS} is not a valid regex: {0}")]
+    #[error("naming.pattern in {SETTINGS} is not a valid regex: {}", path::diagnostic(.0))]
     InvalidPattern(String),
     /// Python's parser reads a number of `naming.pattern` past the digits
     /// `int` reads, and raises a `ValueError` of its own, which v1 prints as
@@ -977,30 +1009,30 @@ fn cell<T>(
     cell.get_or_init(check).as_ref().map_err(Clone::clone)
 }
 
-/// Reads the settings file at `path`, as v1's `_settings` does.
-fn read(path: &Path) -> Result<Vec<(String, Value)>, CheckSettingsError> {
-    let unreadable = |error: &io::Error| {
-        let reason = error
-            .raw_os_error()
-            .map_or_else(|| error.to_string(), codec::strerror);
-        CheckSettingsError::Unreadable(reason)
-    };
+/// Reads the settings below `root`, returning `None` for an absent file.
+fn read(root: &Path) -> Result<Option<Members>, CheckSettingsError> {
     // NOTE: Only a path that holds nothing is an absent file: one the
     // filesystem cannot reach, behind a loop of links or a folder that
     // cannot be searched, is unreadable, never read as all defaults.
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(unreadable(&error)),
+    let bytes = match read::read_regular(root, Path::new(SETTINGS)) {
+        Ok(bytes) => bytes,
+        Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(ReadError::Os { error, .. })
+            if !matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) =>
+        {
+            let reason = error
+                .raw_os_error()
+                .map_or_else(|| error.to_string(), codec::strerror);
+            return Err(CheckSettingsError::Unreadable(reason));
+        }
+        Err(_) => {
+            return Err(CheckSettingsError::Unreadable(
+                "not a regular file".to_owned(),
+            ));
+        }
     };
-    // NOTE: A FIFO blocks its reader until a writer comes, so only a regular
-    // file is opened.
-    if !metadata.is_file() {
-        return Err(CheckSettingsError::Unreadable(
-            "not a regular file".to_owned(),
-        ));
-    }
-    let bytes = fs::read(path).map_err(|error| unreadable(&error))?;
     let text = codec::read_text(&bytes).map_err(|error| {
         CheckSettingsError::Malformed(format!("not valid UTF-8 at byte {}", error.start()))
     })?;
@@ -1010,7 +1042,7 @@ fn read(path: &Path) -> Result<Vec<(String, Value)>, CheckSettingsError> {
         ));
     }
     match json::strict_loads(&text) {
-        Ok(Value::Dict(members)) => Ok(members),
+        Ok(Value::Dict(members)) => Ok(Some(members)),
         Ok(_) => Err(CheckSettingsError::NotAnObject),
         Err(error) => Err(CheckSettingsError::Malformed(error.to_string())),
     }

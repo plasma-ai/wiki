@@ -11,6 +11,8 @@ use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
+use test_case::test_case;
+
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::tree::resolved;
@@ -104,6 +106,266 @@ fn writing_commands_refuse_a_link_git_tracks_where_they_write() -> TestResult {
         );
         assert_eq!(tree(&work)?, before, "{planted} {command}");
     }
+    Ok(())
+}
+
+/// A local alias may name a tracked link in its target, even in a part
+/// removed by a later `..`. Check it on the way to the wiki, in the shell's
+/// working folder and below the root where a command writes.
+#[test]
+fn writing_commands_refuse_a_tracked_link_inside_an_alias() -> TestResult {
+    for (planted, args) in [
+        ("wiki", &["update", "--path", "wiki"][..]),
+        ("wiki", &["update"]),
+        ("wiki/.wiki", &["update", "--path", "wiki"]),
+        ("wiki/.wiki/cache", &["map", "--path", "wiki"]),
+        ("wiki/.wiki/cache/search.v2.db-wal", WRITING[4].1),
+        ("wiki/.obsidian", &["config", "--path", "wiki"]),
+        ("wiki/.wiki/obsidian/plugins", &["config", "--path", "wiki"]),
+    ] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        sandbox.git(&work, &["init", "-q"])?;
+        let victim = linked_wiki(&sandbox, planted, true, true)?;
+        let alias = work.join(planted);
+        fs::rename(&alias, work.join("tracked"))?;
+        sandbox.git(&work, &["add", "--", "tracked"])?;
+        if planted == "wiki" {
+            fs::write(victim.join("core/notes.md"), "# Notes\n\nText.\n")?;
+            unix::fs::symlink("tracked/../wiki", work.join("route"))?;
+            unix::fs::symlink("route", &alias)?;
+        } else {
+            unix::fs::symlink(work.join("tracked"), &alias)?;
+        }
+        let before = tree(&work)?;
+        let mut run = sandbox.command(args);
+        run.env("OFFLINE_MODE", "true");
+        if args == ["update"] {
+            run.current_dir(victim).env("PWD", &alias);
+        }
+        let output = sandbox.observe(run)?;
+        assert_eq!(output.status.code(), Some(2), "{planted}: {output}");
+        assert!(
+            output.stderr.contains("is a symlink git tracks"),
+            "{output}"
+        );
+        assert_eq!(tree(&work)?, before, "{planted}");
+    }
+    Ok(())
+}
+
+/// A missing folder before `..` makes a path unreachable. A non-strict
+/// resolution would erase it and let a write through the rest of the path.
+#[test]
+fn update_refuses_a_missing_folder_before_a_parent_component() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let wiki = work.join("wiki");
+    fs::create_dir_all(wiki.join(".wiki"))?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+    fs::write(wiki.join("notes.md"), "Draft.\n")?;
+    unix::fs::symlink("missing/../wiki", work.join("alias"))?;
+    let before = tree(&work)?;
+    for path in ["missing/../wiki", "alias"] {
+        let output = sandbox.run(&["update", "--path", path])?;
+        assert_eq!(output.status.code(), Some(2), "{path}: {output}");
+        assert!(
+            output.stderr.contains("No such file or directory"),
+            "{output}"
+        );
+        assert_eq!(tree(&work)?, before, "{path}");
+    }
+    fs::create_dir(work.join("missing"))?;
+    let output = sandbox.run(&["update", "--path", "alias"])?;
+    assert!(output.status.success(), "{output}");
+    assert!(wiki.join("_index.md").is_file());
+    Ok(())
+}
+
+/// The bundled plugin can supply the target of a dangling link between
+/// the vault check and the JSON merge. Neither step may read through it.
+#[test]
+fn config_refuses_a_tracked_vault_link_before_installing_its_target() -> TestResult {
+    for name in ["app.json", "community-plugins.json"] {
+        let sandbox = Sandbox::new()?;
+        let work = sandbox.work();
+        sandbox.git(&work, &["init", "-q"])?;
+        let wiki = work.join("wiki");
+        fs::create_dir_all(wiki.join(".wiki"))?;
+        fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+        fs::create_dir(wiki.join(".obsidian"))?;
+        let link = format!(".obsidian/{name}");
+        unix::fs::symlink("plugins/wiki-root-links/manifest.json", wiki.join(&link))?;
+        sandbox.git(&wiki, &["add", "--", &link])?;
+        let before = tree(&work)?;
+        let mut run = sandbox.command(&["config", "--path", "wiki"]);
+        run.env("OFFLINE_MODE", "true");
+        let output = sandbox.observe(run)?;
+        assert_eq!(output.status.code(), Some(2), "{name}: {output}");
+        assert!(
+            output
+                .stderr
+                .contains(&format!("{link} is a symlink git tracks")),
+            "{output}"
+        );
+        assert_eq!(tree(&work)?, before, "{name}");
+    }
+    Ok(())
+}
+
+/// Discovery from inside a wiki never uses a fallback that happens to
+/// lead back to the root. From outside it the same link must be checked.
+#[test]
+fn map_checks_the_fallback_only_when_discovery_used_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let wiki = work.join("notes");
+    fs::create_dir_all(wiki.join(".wiki"))?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+    fs::write(wiki.join("_index.md"), "# Notes\n")?;
+    let child = wiki.join("child");
+    fs::create_dir(&child)?;
+    for folder in [&work, &child] {
+        unix::fs::symlink(&wiki, folder.join("wiki"))?;
+        sandbox.git(folder, &["add", "--", "wiki"])?;
+    }
+    let mut run = sandbox.command(&["map"]);
+    run.current_dir(child);
+    let output = sandbox.observe(run)?;
+    assert!(output.status.success(), "{output}");
+    let before = tree(&work)?;
+    let output = sandbox.run(&["map"])?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(
+        output.stderr.contains("is a symlink git tracks"),
+        "{output}"
+    );
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
+/// Installing the first plugin can create a staged directory or add files
+/// to it. The second copy would then reach an unchecked tracked link.
+#[test_case(false ; "dangling link")]
+#[test_case(true ; "empty directory")]
+fn config_refuses_to_copy_a_plugin_from_an_install_destination(exists: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let wiki = work.join("wiki");
+    let staged = wiki.join(".wiki/obsidian/plugins");
+    let installed = wiki.join(".obsidian/plugins");
+    let victim = work.join("victim");
+    fs::create_dir_all(staged.join("a/child"))?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+    fs::write(staged.join("a/child/data.json"), "{}")?;
+    if exists {
+        fs::create_dir_all(installed.join("a"))?;
+    }
+    fs::create_dir_all(installed.join("z"))?;
+    fs::create_dir(&victim)?;
+    fs::write(victim.join("data.json"), "Draft.\n")?;
+    unix::fs::symlink(installed.join("a"), staged.join("z"))?;
+    unix::fs::symlink(&victim, installed.join("z/child"))?;
+    sandbox.git(&work, &["add", "--", "wiki/.obsidian/plugins/z/child"])?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(
+        output.stderr.contains(".wiki/obsidian/plugins/z"),
+        "{output}"
+    );
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
+/// A staged directory can occupy the name of an asset the bundle will
+/// write, even if there is no vault yet.
+#[test]
+fn config_refuses_a_directory_in_place_of_a_bundled_asset() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let wiki = work.join("wiki");
+    let asset = ".wiki/obsidian/plugins/wiki-root-links/main.js";
+    fs::create_dir_all(wiki.join(asset))?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(
+        output.stderr.contains(&format!("{asset} is a folder")),
+        "{output}"
+    );
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
+/// An alias to a chapter puts the wiki above the target, even if there is
+/// no wiki above the alias. A default init must not create a nested wiki,
+/// and an update from the default path must use the same root as --path.
+#[test]
+fn a_linked_default_path_resolves_from_its_target() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let project = work.join("project");
+    let notes = work.join("notes");
+    let chapter = notes.join("chapter");
+    fs::create_dir(&project)?;
+    fs::create_dir_all(notes.join(".wiki"))?;
+    fs::write(notes.join(".wiki/settings.json"), "{}")?;
+    fs::create_dir(&chapter)?;
+    fs::write(chapter.join("draft.md"), "# Draft\n")?;
+    unix::fs::symlink("../notes/chapter", project.join("wiki"))?;
+    let run = |args: &[&str]| {
+        let mut run = sandbox.command(args);
+        run.current_dir(&project).env("OFFLINE_MODE", "true");
+        sandbox.observe(run)
+    };
+    let before = tree(&work)?;
+    let output = run(&["init"])?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(output.stderr.contains("nested wikis"), "{output}");
+    assert_eq!(tree(&work)?, before);
+    fs::write(chapter.join("_index.md"), "# Chapter\n")?;
+    let output = run(&["update"])?;
+    assert!(output.status.success(), "{output}");
+    assert!(notes.join("_index.md").is_file(), "{output}");
+    assert!(!chapter.join(".wiki").exists());
+    let output = run(&["update", "--check", "--path", "wiki"])?;
+    assert!(output.status.success(), "{output}");
+    Ok(())
+}
+
+/// When the default wiki is a link to a missing folder in another
+/// repository, the merge driver belongs in the repository being written.
+#[test]
+fn init_wires_the_repository_of_a_linked_default_path() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let project = sandbox.work().join("project");
+    let notes = sandbox.work().join("notes");
+    for folder in [&project, &notes] {
+        fs::create_dir(folder)?;
+        sandbox.git(folder, &["init", "-q"])?;
+    }
+    unix::fs::symlink("../notes/docs", project.join("wiki"))?;
+    let before = tree(&project)?;
+    let mut run = sandbox.command(&["init"]);
+    run.current_dir(&project).env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(tree(&project)?, before);
+    assert!(notes.join(".gitattributes").is_file());
+    assert!(notes.join("docs/.gitattributes").is_file());
+    assert!(
+        !sandbox
+            .git(&notes, &["config", "merge.wiki.driver"])?
+            .is_empty()
+    );
     Ok(())
 }
 
