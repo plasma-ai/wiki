@@ -128,6 +128,41 @@ fn a_file_with_pending_work_is_left_as_it_stands(tracked: bool, untracked: &str)
     Ok(())
 }
 
+/// A clean status can be out of date by the time the wiring is ready.
+#[test_case(true ; "edited")]
+#[test_case(false ; "created")]
+fn a_save_during_git_status_keeps_the_users_attributes(existing: bool) -> TestResult {
+    let (guard, top, git) = repository()?;
+    let attributes = top.join(".gitattributes");
+    if existing {
+        write(&attributes, "*.png binary\n")?;
+        commit(&git, &top)?;
+    }
+    // Save just after the real git reads the file and before it returns.
+    let bin = guard.path().join("bin");
+    fs::create_dir(&bin)?;
+    let program = bin.join("git");
+    write(
+        &program,
+        r#"#!/bin/sh
+PATH=${PATH#*:}
+git "$@" || exit $?
+case " $* " in *" status "*) echo '*.svg binary' > "$(dirname "$0")/../repo/.gitattributes" ;; esac
+"#,
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let mut path = bin.into_os_string();
+    path.push(":");
+    path.push(support::path());
+    let git = Git::new(support::vars(&guard.path().join(".home"), path));
+
+    let skipped = merge_driver::configure(&git, &top, support::running())?;
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].contains("changed during setup"), "{skipped:?}");
+    assert_eq!(read_text(&attributes)?, "*.svg binary\n");
+    Ok(())
+}
+
 /// A clean status cannot vouch for a file Git omits from its checks.
 #[test_case("--assume-unchanged")]
 #[test_case("--skip-worktree")]
