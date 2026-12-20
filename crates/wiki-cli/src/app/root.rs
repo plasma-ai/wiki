@@ -187,6 +187,7 @@ mod tests {
             user_home: Some(top.to_path_buf()),
             trace: None,
             tzpath: Vec::new(),
+            #[cfg(feature = "probe")]
             temp: top.to_path_buf(),
             cwd: Ok(top.to_path_buf()),
             pwd: None,

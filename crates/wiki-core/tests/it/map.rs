@@ -478,7 +478,11 @@ fn a_cache_rewrite_keeps_the_last_file_with_each_key(extra: &str) -> TestResult 
 /// work.
 #[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE.0, "words": 5}}"#, "5"; "an integer mtime and a float size")]
 #[test_case(r#"{"core/design.md": {"mtime": MTIME.0, "size": SIZE, "words": SIZE}}"#, "SIZE"; "a count as large as the file")]
-#[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": SIZE, "words": true}}"#, "6"; "a count that is a bool")]
+#[test_case(
+    "{\n  \"core/design.md\": {\n    \"mtime\": MTIME.0,\n    \"size\": SIZE,\n    \"words\": true\n  }\n}\n",
+    "6"; "a count that is a bool"
+)]
+#[test_case(r#"{"core/design.md": null}"#, "6"; "a null entry")]
 #[test_case(r#"{"core/design.md": {"mtime": true, "size": SIZE, "words": 5}}"#, "6"; "an mtime that is a bool")]
 #[test_case(r#"{"core/design.md": {"mtime": "MTIME", "size": SIZE, "words": 5}}"#, "6"; "an mtime that is a string")]
 #[test_case(r#"{"core/design.md": {"mtime": MTIME, "size": true, "words": 5}}"#, "6"; "a size that is a bool")]
@@ -653,6 +657,7 @@ fn a_cache_folder_that_cannot_be_written_still_shows_the_counts() -> TestResult 
 #[test_case(Some(&["store"]), Some(true), None, "[store] core/: The core section.\nnotes/: The notes section.\n  [store] alpha: The alpha page."; "a category of pages")]
 #[test_case(Some(&["store"]), Some(false), None, "[store] core/: The core section.\n  [store] data.csv: The data."; "a category of other files")]
 #[test_case(None, Some(false), None, "[store] core/: The core section.\n  [store] data.csv: The data.\nnotes/: The notes section.\n  deep/: The deep section.\nloose/ (unindexed): Loose files.\n[docs] gone (broken): A page that is gone."; "other files")]
+#[test_case(Some(&["absent"]), None, None, ""; "no matching rows")]
 fn a_filter_keeps_the_lines_v1_keeps(
     category: Option<&[&str]>,
     markdown: Option<bool>,
@@ -671,6 +676,20 @@ fn a_filter_keeps_the_lines_v1_keeps(
     let Run { result, notices } = sandbox.map(&options, support::running());
     assert_eq!(result?.text, expected);
     assert!(notices.is_empty(), "{notices:?}");
+
+    // Statistics must also discard the ancestors of filtered-out rows.
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let stats = map::map_stat(
+        &mut sandbox.listing(&settings),
+        &settings,
+        "",
+        &options,
+        support::running(),
+    )
+    .result?;
+    assert_eq!(stats.lines, expected.lines().count());
+    assert_eq!(stats.chars, expected.chars().count());
+    assert_eq!(stats.words, expected.split_whitespace().count());
     Ok(())
 }
 
