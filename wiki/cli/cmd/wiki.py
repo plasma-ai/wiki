@@ -264,7 +264,15 @@ def install(app: typer.Typer) -> typer.Typer:
         """
         # collect skills
         skills_dir = importlib.resources.files('wiki').joinpath('skills')
-        skills = [path for path in skills_dir.iterdir() if path.is_dir()]
+        skills = []
+        for path in skills_dir.iterdir():
+            # a source link can point into a tree the install removes
+            if isinstance(path, pathlib.Path) and path.is_symlink():
+                raise ValueError(
+                    f'Cannot install the skill: source {str(path)!r} is a symlink.'
+                )
+            if path.is_dir():
+                skills.append(path)
         # a symlink needs a real directory to point at; only an on-disk
         # package (an editable install, not a zipped one) provides it
         if link and not isinstance(skills_dir, pathlib.Path):
