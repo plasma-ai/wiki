@@ -18,6 +18,7 @@ use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Barrier;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
@@ -1257,6 +1258,35 @@ fn update_survives_root_replaced_after_walk(replacement: &str, linked_cache: boo
         assert!(notices.is_empty(), "{:?}", lines(&notices));
         assert_eq!(files_below(&other.root)?, before);
     }
+    Ok(())
+}
+
+/// Concurrent updates can both see missing settings. Only the writer
+/// that creates the file should report restoring it.
+#[test]
+fn concurrent_updates_report_one_settings_restore() -> TestResult {
+    let sandbox = Sandbox::new(&[])?;
+    let settings = sandbox.path(".wiki/settings.json");
+    fs::remove_file(&settings)?;
+    let start = Barrier::new(2);
+    let restore = || {
+        start.wait();
+        sweep::ensure_settings(
+            &sandbox.git,
+            &sandbox.root,
+            Asked::NotHeld,
+            support::running(),
+        )
+    };
+    let (first, second) = thread::scope(|threads| {
+        let other = threads.spawn(restore);
+        (
+            restore(),
+            other.join().expect("the other update should finish"),
+        )
+    });
+    assert_ne!(first?.is_some(), second?.is_some());
+    assert_eq!(fs::read_to_string(settings)?, "{}\n");
     Ok(())
 }
 
