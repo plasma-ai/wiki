@@ -326,11 +326,9 @@ fn shares_skills(
 /// in turn.
 ///
 /// Each skill replaces whatever its directory held before. Every agent's
-/// skills directory is resolved through its links before anything is
-/// written, and then created, as the first skill is written into it, so a
-/// link to a folder not made yet makes that folder; agent directories that
-/// resolve to one place are written once. A failure of `placed` stops the
-/// install there.
+/// skills directory is checked before either skill is replaced. Missing
+/// folders are created where their links lead, and a folder the agents
+/// share is written once. A failure of `placed` stops the install there.
 ///
 /// # Errors
 ///
@@ -352,7 +350,7 @@ where
         reason = "compare the physical source and destination"
     )]
     let source = fs::canonicalize(SOURCE_DIR).ok();
-    check_targets(
+    let targets = prepare_targets(
         destinations,
         source.as_deref(),
         skills.iter().map(|skill| skill.path()),
@@ -360,21 +358,15 @@ where
     .map_err(InstallSkillsError::PrepareDirectory)?;
     for skill in &skills {
         let name = skill.path().display().to_string();
-        let mut targets = Vec::new();
-        for resolved in &destinations.targets {
-            let target = prepare_target(resolved).map_err(InstallSkillsError::PrepareDirectory)?;
-            if targets.contains(&target) {
-                continue;
-            }
+        for target in &targets {
             let path = target.join(skill.path());
-            if let Err(source) = remove(&path).and_then(|()| write_tree(skill, &target)) {
+            if let Err(source) = remove(&path).and_then(|()| write_tree(skill, target)) {
                 return Err(InstallSkillsError::WriteSkill { name, source }.into());
             }
             placed(InstalledSkill {
                 name: name.clone(),
                 path,
             })?;
-            targets.push(target);
         }
     }
     Ok(())
@@ -407,19 +399,14 @@ where
 {
     let skills = checkout_skills(checkout).map_err(LinkSkillsError::ReadSource)?;
     let source = skills.first().and_then(|(_, path)| path.parent());
-    check_targets(
+    let targets = prepare_targets(
         destinations,
         source,
         skills.iter().map(|(name, _)| Path::new(name)),
     )
     .map_err(LinkSkillsError::PrepareDirectory)?;
     for (name, skill) in &skills {
-        let mut targets = Vec::new();
-        for resolved in &destinations.targets {
-            let target = prepare_target(resolved).map_err(LinkSkillsError::PrepareDirectory)?;
-            if targets.contains(&target) {
-                continue;
-            }
+        for target in &targets {
             let path = target.join(name);
             let made =
                 remove(&path).and_then(|()| unix::fs::symlink(skill, &path).with_path(&path));
@@ -431,7 +418,6 @@ where
                 name: name.clone(),
                 path,
             })?;
-            targets.push(target);
         }
     }
     Ok(())
@@ -462,30 +448,69 @@ fn checkout_skills(checkout: &Path) -> Result<Vec<(String, PathBuf)>, PathError>
     Ok(skills)
 }
 
-/// Check both agents before the first write. Replacing one skill must
-/// never remove the checkout's skills or the other agent's destination.
-/// The skill itself may be a link, which we replace without following.
+/// Reject existing overlaps before creating folders. Once both folders
+/// exist, the filesystem can also tell us whether a new `WIKI` directory
+/// is the `wiki` we would replace on a case-insensitive volume.
 #[expect(
     clippy::disallowed_methods,
-    reason = "compare a directory's physical spelling without following a final link"
+    reason = "compare the directories the filesystem created"
 )]
-fn check_targets<'a>(
+fn prepare_targets<'a>(
     destinations: &Destinations,
+    source: Option<&Path>,
+    names: impl Iterator<Item = &'a Path> + Clone,
+) -> Result<Vec<PathBuf>, PathError> {
+    check_targets(
+        &destinations.targets,
+        &destinations.links,
+        source,
+        names.clone(),
+    )?;
+    let mut targets = Vec::new();
+    let mut created = false;
+    for path in &destinations.targets {
+        if !path.try_exists().with_path(path)? {
+            fs::create_dir_all(path).with_path(path)?;
+            created = true;
+        }
+        let target = fs::canonicalize(path).with_path(path)?;
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    if created {
+        check_targets(&targets, &destinations.links, source, names)?;
+    }
+    Ok(targets)
+}
+
+/// Check the identity of existing entries too. A case-insensitive
+/// filesystem can find the same directory under different spellings.
+/// Never follow the leaf link that the installer itself will replace.
+fn contains(parent: &Path, child: &Path) -> bool {
+    if child.starts_with(parent) {
+        return true;
+    }
+    let Ok(parent) = fs::symlink_metadata(parent) else {
+        return false;
+    };
+    child.ancestors().any(|path| {
+        fs::symlink_metadata(path)
+            .is_ok_and(|entry| (entry.dev(), entry.ino()) == (parent.dev(), parent.ino()))
+    })
+}
+
+/// Replacing one skill must never remove the source or the other agent's destination.
+fn check_targets<'a>(
+    targets: &[PathBuf],
+    links: &[PathBuf],
     source: Option<&Path>,
     names: impl Iterator<Item = &'a Path>,
 ) -> Result<(), PathError> {
-    let targets = &destinations.targets;
     for name in names {
         for target in targets {
             let path = target.join(name);
-            let path = match fs::symlink_metadata(&path) {
-                Ok(entry) if entry.is_dir() => fs::canonicalize(&path).with_path(&path)?,
-                Ok(_) => path,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => path,
-                Err(error) => return Err(error).with_path(&path),
-            };
-            if source.is_some_and(|source| target.starts_with(source) || source.starts_with(&path))
-            {
+            if source.is_some_and(|source| contains(source, target) || contains(&path, source)) {
                 return Err(io::Error::other(
                     "installing here would overwrite the source skills",
                 ))
@@ -493,8 +518,8 @@ fn check_targets<'a>(
             }
             if targets
                 .iter()
-                .chain(&destinations.links)
-                .any(|other| other.starts_with(&path))
+                .chain(links)
+                .any(|other| contains(&path, other))
             {
                 return Err(io::Error::other(
                     "installing here would overwrite an agent's skills directory",
@@ -566,18 +591,6 @@ fn resolve<E: From<PathError>>(
         }
         return fs::canonicalize(path).map_err(failed);
     }
-}
-
-/// Creates the resolved skills directory `resolved` of an agent, and returns
-/// its canonical path, so a link to a folder that does not exist yet makes
-/// that folder.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the installer resolves a folder of its own, which is no wiki path"
-)]
-fn prepare_target(resolved: &Path) -> Result<PathBuf, PathError> {
-    fs::create_dir_all(resolved).with_path(resolved)?;
-    fs::canonicalize(resolved).with_path(resolved)
 }
 
 /// Removes what `path` holds: a directory tree, a file or a link.

@@ -262,9 +262,30 @@ fn a_destination_overlapping_the_checkout_preserves_the_source(target: &str) -> 
     Ok(())
 }
 
-/// Checks that each skill is handed over as it is placed, before the next
-/// agent's directory is made, so a failure there leaves the next one as it
-/// was.
+/// Resolve the case of a new destination before installing a link that
+/// could otherwise redirect writes into the source tree.
+#[test]
+fn a_new_destination_cannot_alias_a_skill_on_a_case_insensitive_volume() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    let tree = root.join("tree");
+    let draft = tree.join("wiki/skills/wiki/extra/wiki/draft.md");
+    fs::create_dir_all(draft.parent().unwrap())?;
+    fs::create_dir(tree.join(".git"))?;
+    fs::write(&draft, "local edits")?;
+    fs::create_dir(root.join(".agents"))?;
+    unix::fs::symlink("../.claude/skills/WIKI/extra", root.join(".agents/skills"))?;
+    let result = link(&tree, &root);
+    if root.join("TREE").exists() {
+        assert!(matches!(result, Err(LinkSkillsError::PrepareDirectory(_))));
+        assert!(!root.join(".claude/skills/wiki").is_symlink());
+    } else {
+        assert_eq!(result?.len(), 2);
+    }
+    assert_eq!(fs::read(&draft)?, b"local edits");
+    Ok(())
+}
+
+/// A callback failure stops the install before the next skill is written.
 #[test]
 fn a_failure_of_the_caller_stops_the_install_at_the_skill_it_was_handed() -> TestResult {
     let (_guard, root) = temp_root()?;
@@ -276,7 +297,7 @@ fn a_failure_of_the_caller_stops_the_install_at_the_skill_it_was_handed() -> Tes
     assert!(result.is_err());
     assert_eq!(handed.len(), 1);
     assert!(root.join(".claude/skills").join(&handed[0].name).is_dir());
-    assert!(!root.join(".agents").exists());
+    assert_eq!(fs::read_dir(root.join(".agents/skills"))?.count(), 0);
     Ok(())
 }
 
