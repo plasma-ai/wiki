@@ -14,10 +14,6 @@ use crate::support::TestResult;
 /// finish before the walk, which finishes before the reads. Each names its
 /// stage and its wall time in seconds, and each child its arguments.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_timed_run_appends_a_record_of_each_stage() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -106,10 +102,6 @@ fn a_timed_write_records_its_writes_as_output(args: &[&str], expected: &[&str]) 
 
 /// Makes a declared wiki at `w` in the sandbox's working folder that holds
 /// one bare page.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox) -> TestResult {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

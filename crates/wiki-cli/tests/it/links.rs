@@ -116,10 +116,6 @@ fn writing_commands_refuse_a_link_git_tracks_where_they_write() -> TestResult {
 /// ends, but for the bytes of its caches, which hold the times of the files
 /// they count.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn writing_commands_follow_a_link_git_does_not_track() -> TestResult {
     let rows = [
         ("wiki", "untracked"),
@@ -181,11 +177,6 @@ fn writing_commands_follow_a_link_git_does_not_track() -> TestResult {
 /// the tree as it was. Outside a repository, where git tracks nothing, the
 /// link is followed without git.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a stand-in git, which runs git from the harness's own `PATH`, and \
-        a page of the tree"
-)]
 fn writing_commands_refuse_a_link_where_git_cannot_answer() -> TestResult {
     let rows = [
         ("git missing", true),
@@ -278,10 +269,6 @@ fn writing_commands_refuse_a_link_where_git_cannot_answer() -> TestResult {
 /// one, as a program that starts the command in a folder of its own may
 /// leave it, the run has no path but the folder's own, and so writes there.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a page of the tree it builds"
-)]
 fn writing_commands_read_the_working_folder_as_the_shell_reached_it() -> TestResult {
     let rows: [(&str, Option<&str>, &[&str], bool); 5] = [
         ("", Some("wiki"), &[], true),
@@ -336,10 +323,6 @@ fn writing_commands_read_the_working_folder_as_the_shell_reached_it() -> TestRes
 /// and says to name the wiki by its real path, and with the wiki named by
 /// its real path writes there.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a page of the tree it builds"
-)]
 fn writing_commands_refuse_a_link_a_repository_above_the_wiki_tracks() -> TestResult {
     for (named, refused) in [
         ("home/work/project/wiki", true),
@@ -466,10 +449,6 @@ fn reading_commands_follow_a_link_git_tracks() -> TestResult {
 /// content, moved out of the wiki, and is an empty folder where nothing
 /// stood there. Unless `linked`, an empty folder stands at the planted path
 /// where nothing did, and the planted path is returned.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the helper writes the files of the tree a test builds"
-)]
 fn linked_wiki(sandbox: &Sandbox, planted: &str, made: bool, linked: bool) -> TestResult<PathBuf> {
     let work = sandbox.work();
     fs::create_dir_all(work.join("wiki/core"))?;

@@ -84,10 +84,6 @@ impl Sandbox {
     /// Makes a sandbox whose wiki holds a folder for each of `folders`, with
     /// its pages, each file with a desc and stamped [`NOW`], and plans it and
     /// writes the plan until it changes nothing.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves and populates its own temporary directory"
-    )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -139,10 +135,6 @@ impl Sandbox {
 
     /// Writes `text` to the file `relative` below the root, making the
     /// folders on its way.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     fn write(&self, relative: &str, text: impl AsRef<[u8]>) -> TestResult {
         let path = self.path(relative);
         if let Some(folder) = path.parent() {
@@ -326,10 +318,6 @@ fn a_converged_wiki_has_no_issue() -> TestResult {
 /// folder in the walk's order, the folder's own and its index's, then each
 /// file's name and its page's.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits the files of the tree it builds"
-)]
 fn each_check_reports_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("rows", &["one"])])?;
     // The root: a name the naming policy refuses, a page a folder shadows,
@@ -410,10 +398,6 @@ fn each_check_reports_in_v1s_order() -> TestResult {
 /// excluded, an ignored or a page linked by its whole name, empty content and
 /// a control character in it; and a folder whose name the policy refuses.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits the files of the tree it builds"
-)]
 fn each_check_of_an_index_reports_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new(&[
         ("controls", &[]),
@@ -680,10 +664,6 @@ fn a_failing_check_ends_the_run_with_the_notes_before_it(
         ".wiki/settings.json",
         "{\"links\": {\"external\": [\"../guest\"]}}\n",
     )?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test edits the files of the tree it builds"
-    )]
     let texts = (
         fs::read_to_string(sandbox.path(stale))?,
         fs::read_to_string(sandbox.path(failing))?,
@@ -736,10 +716,6 @@ fn a_folder_the_walk_cannot_list_ends_the_run() -> TestResult {
 /// asks it first, at a row it prunes, though the check of that row asks
 /// it again.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test edits the files of the tree it builds"
-)]
 fn a_fence_the_plan_asked_is_noted_once() -> TestResult {
     let sandbox = Sandbox::new(&[])?;
     sandbox.git(&["init", "-q"])?;
@@ -779,10 +755,6 @@ fn a_guest_fence_git_cannot_draw_is_noted_at_the_first_file_that_asks_it(
         "{\"links\": {\"external\": [\"../guest\"]}}\n",
     )?;
     sandbox.git(&["init", "-q"])?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test edits the files of the tree it builds"
-    )]
     let texts = (
         fs::read_to_string(sandbox.path("notes/alpha.md"))?,
         fs::read_to_string(sandbox.path("notes/beta.md"))?,
@@ -973,10 +945,6 @@ enum Change {
 impl Sandbox {
     /// Makes `change` to the wiki, whose folder `notes` holds the pages
     /// `alpha` and `beta` and whose folder `other` holds `gamma`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test changes the files of the tree it builds"
-    )]
     fn change(&self, change: Change) -> TestResult {
         let page = self.path("notes/alpha.md");
         let outside = self.top.join("outside");
@@ -1201,10 +1169,6 @@ fn committed() -> TestResult<Sandbox> {
 }
 
 /// Writes `text` to `path`, a file outside the wiki.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a file of its own sandbox"
-)]
 fn write_outside(path: &Path, text: &str) -> TestResult {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;

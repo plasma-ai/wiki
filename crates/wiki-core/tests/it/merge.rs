@@ -103,10 +103,6 @@ fn an_index_is_brought_to_update_form(text: &str, expected: &str) {
 /// whether the wiki manages it ends with the interrupt, which the read of
 /// where git keeps its ignore files meets.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves its own temporary folder and writes the sides it merges"
-)]
 fn a_merge_asked_to_stop_while_a_page_is_judged_is_interrupted() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

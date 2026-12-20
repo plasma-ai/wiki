@@ -37,10 +37,6 @@ const WIKI_SHARE_HINT: &str = "share a folder through a symlink git does not tra
 /// other than what the wiki holds is named as not applied; and that
 /// `--quiet` on a wiki that stands prints nothing.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads what the run wrote"
-)]
 fn init_makes_a_wiki_once_and_then_leaves_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     let run = |args: &[&str]| {
@@ -75,10 +71,6 @@ fn init_makes_a_wiki_once_and_then_leaves_it() -> TestResult {
 /// folder inside a wiki, the home directory, a bad `OFFLINE_MODE`, a
 /// name the naming policy refuses, and a working folder that is gone.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn init_refuses_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::create_dir_all(sandbox.work().join("w/.wiki"))?;
@@ -143,10 +135,6 @@ fn init_refuses_in_v1s_order() -> TestResult {
 /// warns that it downloaded no plugin, and runs again with no notice; and
 /// that it refuses a vault file that is no JSON, naming it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn config_installs_the_vault_and_names_a_broken_file() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = sandbox.work().join("w");
@@ -215,10 +203,6 @@ fn config_names_the_manual_step_on_a_terminal_alone() -> TestResult {
 /// is named as not applied only where the wiki holds other settings, a
 /// missing file holding none.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn setup_names_what_it_leaves_alone() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -299,10 +283,6 @@ fn setup_writes_new_files_at_the_modes_of_the_umask() -> TestResult {
 /// would read and wait on, in v1's words and with exit 2, before either
 /// writes anything.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` from its own `PATH` and writes its own tree"
-)]
 fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
     for (command, fifo, shown) in [
         ("init", ".gitattributes", "../.gitattributes"),
@@ -357,10 +337,6 @@ fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
 /// and a folder as no rules; only a FIFO, whose read waits for a writer, is
 /// refused.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn setup_passes_a_git_file_that_is_the_null_device_or_a_folder() -> TestResult {
     for command in ["init", "config"] {
         for setup in ["excludes", "attributes", "info-exclude", "folder"] {
@@ -417,11 +393,6 @@ fn setup_passes_a_git_file_that_is_the_null_device_or_a_folder() -> TestResult {
 /// writes are checked, with a stand-in `curl` that fails, so no download
 /// leaves the machine.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` and the binary from its own `PATH`, and writes the files of \
-        the tree it builds and a stand-in curl"
-)]
 fn init_refuses_before_its_first_write() -> TestResult {
     const CONFLICT: &[u8] =
         b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
@@ -863,10 +834,6 @@ fn init_refuses_before_its_first_write() -> TestResult {
 /// wikis: the run exits 0, the link stands, and the vault files land in the
 /// folder it leads to, with its own settings kept.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn init_follows_an_obsidian_folder_git_does_not_track() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -904,11 +871,6 @@ fn init_follows_an_obsidian_folder_git_does_not_track() -> TestResult {
 /// online, so the paths a plugin's download writes are checked, with a
 /// stand-in `curl` that fails, so no download leaves the machine.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` and the binary from its own `PATH`, and writes the files of \
-        the tree it builds and a stand-in curl"
-)]
 fn config_refuses_before_its_first_write() -> TestResult {
     let install = "Cannot install the Obsidian config:";
     let tracked = format!("is a symlink git tracks.\nhint: {SHARE_HINT}");
@@ -1230,10 +1192,6 @@ fn config_installs_where_a_tracked_link_no_longer_stands() -> TestResult {
 /// listing of the index, an entry the tree holds no link for is passed over,
 /// and the install writes through the vault's link.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn config_follows_links_git_does_not_track_beside_links_it_tracks() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -1280,10 +1238,6 @@ fn config_follows_links_git_does_not_track_beside_links_it_tracks() -> TestResul
 /// the run refuses it as the vault folder and leaves the tree as it was.
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the target of the link it commits"
-)]
 fn config_refuses_a_tracked_link_under_another_spelling() -> TestResult {
     let rows = [
         ("wiki/.OBSIDIAN", "wiki/.OBSIDIAN"),
@@ -1402,10 +1356,6 @@ fn config_refuses_a_link_a_repository_inside_the_wiki_tracks() -> TestResult {
 /// refuses it and leaves the tree as it was.
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the target of the link it commits"
-)]
 fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -1472,10 +1422,6 @@ fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResul
 /// The sibling's commit has no link, so the shared index misses the link
 /// on disk. On a volume that keeps case, git lists the link.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the repositories it builds"
-)]
 fn config_refuses_a_link_a_submodule_tracks_beside_a_sibling_in_another_case() -> TestResult {
     let sandbox = Sandbox::new()?;
     // The vault's repository, which commits plugins as a link out of the wiki.
@@ -1636,10 +1582,6 @@ fn config_follows_a_link_beside_a_bare_repository(old_git: bool) -> TestResult {
 /// that is an empty folder holds no repository, and git cannot tell of the
 /// link, so the run refuses it with the line git failed with.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the `.git` file of the layout it builds"
-)]
 fn config_judges_a_link_below_a_git_folder_with_no_repository() -> TestResult {
     for bare in [true, false] {
         let sandbox = Sandbox::new()?;
@@ -1697,10 +1639,6 @@ fn config_judges_a_link_below_a_git_folder_with_no_repository() -> TestResult {
 /// holds the clone's `.git`, above it, so the run refuses the link.
 #[cfg(target_os = "macos")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `hdiutil` from its own `PATH`"
-)]
 fn config_refuses_a_tracked_link_on_a_volume_inside_its_clone() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -1762,10 +1700,6 @@ fn config_refuses_a_tracked_link_on_a_volume_inside_its_clone() -> TestResult {
 /// the tree as it was. Outside a repository, where git tracks nothing, the
 /// link is followed without git.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a stand-in git, which runs git from the harness's own `PATH`"
-)]
 fn config_refuses_a_link_where_git_cannot_answer() -> TestResult {
     let rows = [
         ("git missing", true),
@@ -1875,10 +1809,6 @@ fn init_offline_takes_a_folder_at_a_downloaded_asset() -> TestResult {
 /// at its name before the run: the link reaches no file, so the run reads
 /// it as a missing file, and it was not made during the run.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds and reads the one the run writes"
-)]
 fn init_seeds_over_a_settings_link_that_stood_before_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     let wiki = sandbox.work().join("wiki");
@@ -1901,10 +1831,6 @@ fn init_seeds_over_a_settings_link_that_stood_before_it() -> TestResult {
 /// walk runs before the settings file is written, and its notice waits for
 /// the warnings, which lead.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn init_says_its_settings_warnings_before_an_unavailable_fence() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -1932,10 +1858,6 @@ fn init_says_its_settings_warnings_before_an_unavailable_fence() -> TestResult {
 /// config names, as `core.fsmonitor`, a command that appends to a marker in
 /// the sandbox's home, and returns the marker, which exists once git runs
 /// the command.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the helper writes the files of the tree a test builds"
-)]
 fn plant_bare_repository(sandbox: &Sandbox, folder: &Path) -> TestResult<PathBuf> {
     let marker = sandbox.home().join("marker");
     let command = sandbox.home().join("command");
@@ -1962,10 +1884,6 @@ fn plant_bare_repository(sandbox: &Sandbox, folder: &Path) -> TestResult<PathBuf
 
 /// Returns a `PATH` whose git drops `safe.bareRepository`, as git before 2.38
 /// ignores the setting, and hands every call to the harness's own git.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the helper writes a stand-in git, which runs git from the harness's own `PATH`"
-)]
 fn old_git_path(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let bin = sandbox.home().join("old-git");
     fs::create_dir(&bin)?;

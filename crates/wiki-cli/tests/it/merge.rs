@@ -42,10 +42,6 @@ fn index(updated: &str, rows: &[&str]) -> String {
 
 /// Writes a wiki at `w` in the working folder, then `files` over it, and
 /// the three copies of a merge in the working folder.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files a merge starts from"
-)]
 fn lay_out(sandbox: &Sandbox, files: &[(&str, &str)], sides: [&[u8]; 3]) -> TestResult {
     let work = sandbox.work();
     fs::create_dir_all(work.join("w/.wiki"))?;
@@ -62,10 +58,6 @@ fn lay_out(sandbox: &Sandbox, files: &[(&str, &str)], sides: [&[u8]; 3]) -> Test
 /// Writes a wiki at `w` in the working folder, and the three copies of a
 /// merge, then runs the driver on them for `pathname` with the marker size
 /// `size`, and returns the run and the merged text.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the merged bytes as they are"
-)]
 fn merge(
     sandbox: &Sandbox,
     files: &[(&str, &str)],
@@ -80,10 +72,6 @@ fn merge(
 
 /// Writes to the sandbox's home a stand-in `git` that runs the shell
 /// `script`, and returns the `PATH` that finds it first.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the stand-in it runs"
-)]
 fn stub_git(sandbox: &Sandbox, script: &str) -> TestResult<String> {
     let bin = sandbox.home().join("bin");
     fs::create_dir_all(&bin)?;
@@ -224,10 +212,6 @@ fn stamps_are_left_to_the_text_merge(pathname: &str, files: &[(&str, &str)]) -> 
 
 /// Checks that a side that cannot be rewritten in place keeps its stamp,
 /// and the merge runs on the sides as they are.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the sides in a folder it then locks, and reads the merged bytes"
-)]
 #[test]
 fn a_side_that_cannot_be_restamped_is_merged_as_it_is() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -335,10 +319,6 @@ fn the_merge_programs_exit_code_reaches_git() -> TestResult {
 /// Checks that a merge program that cannot be started fails the run, and
 /// that Ctrl-C while git runs stops the merge with nothing written, each
 /// as v1 ends it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the merged bytes as they are"
-)]
 #[test]
 fn a_merge_that_cannot_finish_fails_the_run() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -458,10 +438,6 @@ fn a_side_with_a_nul_byte_is_a_conflict_that_keeps_ours(
 
 /// Checks that the merge driver reads no `WIKI_THREADS`: a value a public
 /// command refuses still lets the merge run and pass its exit code on.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the merged bytes as they are"
-)]
 #[test]
 fn the_merge_reads_no_thread_count() -> TestResult {
     let sandbox = Sandbox::new()?;

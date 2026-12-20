@@ -68,10 +68,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes the sandbox and its wiki.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves and populates its own temporary directory"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -204,10 +200,6 @@ impl Sandbox {
     /// its `command`, such as `status`, and hands every call to the real git
     /// after it, and returns the helper of a run that finds it first on its
     /// `PATH`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a stand-in `git`"
-    )]
     fn stand_in(&self, command: &str, script: &str) -> TestResult<Git> {
         let real = env::split_paths(&support::path())
             .map(|folder| folder.join("git"))
@@ -230,10 +222,6 @@ impl Sandbox {
     }
 
     /// Returns the text of the file `relative` below the root.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test reads the files the run wrote"
-    )]
     fn read(&self, relative: &str) -> TestResult<String> {
         Ok(fs::read_to_string(self.path(relative))?)
     }
@@ -251,10 +239,6 @@ fn kinds(notices: &[Notice]) -> Vec<&'static str> {
 }
 
 /// Lays out the tree a refusal case needs, beside the sandbox's wiki.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn lay_out(sandbox: &Sandbox, setup: &str) -> TestResult {
     match setup {
         "plain" => {}
@@ -446,10 +430,6 @@ fn a_fifo_the_sweep_reads_is_refused_first(fifo: &str, shown: &str) -> TestResul
     fs::create_dir_all(sandbox.path("other/deep"))?;
     // Tracked files the walk takes out: in a dot folder, and two levels
     // below a folder that holds no file.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     for name in ["notes/.hidden/h.md", "notes/.cache/kept/z/f.md"] {
         fs::create_dir_all(sandbox.path(name).parent().unwrap_or(&sandbox.root))?;
         fs::write(sandbox.path(name), "Text.\n")?;
@@ -477,10 +457,6 @@ fn a_fifo_the_sweep_reads_is_refused_first(fifo: &str, shown: &str) -> TestResul
 /// Checks that a `new` whose git cannot be started fails at the fence's
 /// probe of the target, its first call of git, before it writes.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a `git` no one may run"
-)]
 fn a_git_that_cannot_be_started_fails_new_at_the_fence() -> TestResult {
     let sandbox = Sandbox::new()?;
     let bin = sandbox.top.join("bin");
@@ -503,10 +479,6 @@ fn a_git_that_cannot_be_started_fails_new_at_the_fence() -> TestResult {
 /// counts them: the new index is counted, and a page made while the sweep
 /// reads git's status is not.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads the cache the run wrote"
-)]
 fn new_counts_the_wiki_its_pre_flight_walked() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&["init", "-q"])?;
@@ -641,10 +613,6 @@ fn the_clock_is_read_before_the_write_and_again_by_the_sweep() -> TestResult {
 /// parent's scope is adopted once, and the folder with no index is given
 /// one once, by the sweep.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn the_warnings_are_said_once_and_the_preflight_plan_says_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::write(sandbox.path(".wiki/settings.json"), r#"{"bogus": 1}"#)?;

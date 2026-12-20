@@ -17,10 +17,6 @@ impl Sandbox {
     ///
     /// The command sees no configuration but git's defaults, and commits
     /// under a fixed name and date.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the harness finds git on its own `PATH`"
-    )]
     pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> TestResult<String> {
         let mut command = Command::new("git");
         command
@@ -51,10 +47,6 @@ impl Sandbox {
 }
 
 /// Returns the real git, the first on the tests' own `PATH`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the harness finds git on its own `PATH`"
-)]
 pub(crate) fn real_git() -> TestResult<PathBuf> {
     env::var_os("PATH")
         .and_then(|path| {
@@ -68,10 +60,6 @@ pub(crate) fn real_git() -> TestResult<PathBuf> {
 /// Writes to `bin` a stand-in `git` that, for a call of `subcommand`, writes
 /// its pid to the file `started` and then sleeps far past the test, and
 /// hands every other call to the real git at `real`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the stand-in it runs"
-)]
 pub(crate) fn stand_in(bin: &Path, real: &Path, started: &Path, subcommand: &str) -> TestResult {
     fs::create_dir_all(bin)?;
     let program = bin.join("git");

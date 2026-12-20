@@ -553,29 +553,17 @@ fn read(git: &Git, cwd: &Path, args: &[&str]) -> TestResult<String> {
 }
 
 /// Writes `text` to the file `path`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the repository it builds"
-)]
 fn write(path: impl AsRef<Path>, text: &str) -> TestResult {
     fs::write(path, text)?;
     Ok(())
 }
 
 /// Returns the text of the file `path`, its bytes as they are.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test reads what the run wrote, its line breaks as they are"
-)]
 fn read_text(path: impl AsRef<Path>) -> TestResult<String> {
     Ok(fs::read_to_string(path)?)
 }
 
 /// Makes a temporary folder and returns it, resolved.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made"
-)]
 fn temp_root() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard.path().canonicalize()?;

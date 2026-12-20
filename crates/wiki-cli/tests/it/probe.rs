@@ -1296,10 +1296,6 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
 /// bytes of a zone file and none for bytes it can use, and a request the
 /// probe does not take for a format v1 does not take.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_timestamp_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let zones = sandbox.work().join("zones");
@@ -1403,10 +1399,6 @@ fn a_diff_function_answers_as_python_does() -> TestResult {
 /// for a tree entry that is no folder, file or link, and for a tree that is no
 /// list of lists.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_path_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let requests = [
@@ -1590,10 +1582,6 @@ fn a_notice_answers_as_v1_does() -> TestResult {
 }
 
 /// Runs the probe on `requests`, one line each.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
     let path = sandbox.work().join("requests");
     fs::write(&path, requests.join("\n") + "\n")?;
@@ -1607,10 +1595,6 @@ fn probe(sandbox: &Sandbox, requests: &[&str]) -> TestResult<RunOutput> {
 /// notices, from the root, from a folder and from a folder that is not
 /// there; and that a page reads as v1 reads it, or fails with v1's line.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -1653,10 +1637,6 @@ fn a_walk_and_a_page_read_answer_as_v1_does() -> TestResult {
 /// a root whose settings fail and that holds a page the walk judges, a folder
 /// the walk cannot list and a root that holds a NUL answer as a walk does.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_floor_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -1725,10 +1705,6 @@ fn a_floor_answers_as_v1_does() -> TestResult {
 /// that is a loop of links, with Python's words and the sandbox's root
 /// written as `[ROOT]`.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_walk_that_cannot_run_answers_why() -> TestResult {
     let sandbox = Sandbox::new()?;
     let broken = sandbox.work().join("broken");
@@ -1791,10 +1767,6 @@ fn a_walk_that_cannot_run_answers_why() -> TestResult {
 /// same requests on the same tree, from the reference side, are the ones
 /// below.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_name_resolves_as_v1_resolves_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -1905,10 +1877,6 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
 /// An index name below two byte order marks reads on its own line.
 /// The sandbox root appears as [ROOT] in the snapshot.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -2028,10 +1996,6 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
 /// the wiki's own. v1's answers to the same requests on the same
 /// tree, from the reference side, are the ones below.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_link_folder_and_a_target_answer_as_v1_answers_them() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -2325,10 +2289,6 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
 /// repeated byte order marks in both root and nested indexes. The failure
 /// cases cover settings, file access, paths and timestamps.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_run_plan_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -2413,10 +2373,6 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
 /// gives on lines an index reads as structure; blocks kept as they are
 /// written; and a placeholder title where titles are required.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn an_index_plan_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
@@ -2485,10 +2441,6 @@ fn an_index_plan_answers_as_v1_does() -> TestResult {
 /// daylight saving transitions, invalid zones, subsecond rounding and
 /// writes before the epoch.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_stamp_reads_back_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let zones = sandbox.work().join("zones");
@@ -2677,10 +2629,6 @@ fn a_file_lint_answers_as_v1_does() -> TestResult {
 /// spans of `WIKILINK`. v1's answers to the same requests on the same tree,
 /// from the reference side, are the ones below.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_files_wikilinks_answer_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();

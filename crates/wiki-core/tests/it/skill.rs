@@ -21,10 +21,6 @@ use crate::support::TestResult;
 /// Checks that an install copies the bundled skills for both agents, and that
 /// a second install restores a changed copy.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn install_copies_the_bundled_skills_and_replaces_an_earlier_copy() -> TestResult {
     let (_guard, root) = temp_root()?;
     let bundled = read_tree(Path::new(skill::SOURCE_DIR))?;
@@ -112,10 +108,6 @@ fn a_skills_directory_that_cannot_be_written_fails_with_the_skill() -> TestResul
 /// Checks that a link replaces an installed copy and points each agent at the
 /// source folder, so an edit there needs no further install.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves the source folder as the installer does"
-)]
 fn link_points_both_agents_at_the_source_folder() -> TestResult {
     let (_guard, root) = temp_root()?;
     let source = Path::new(skill::SOURCE_DIR).canonicalize()?;
@@ -146,10 +138,6 @@ fn link_takes_the_skills_of_a_checkout_alone(skills: bool, git: bool) -> TestRes
     let skill = tree.join("wiki/skills/demo");
     if skills {
         fs::create_dir_all(&skill)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes the files of the tree it builds, which nothing reads yet"
-        )]
         fs::write(skill.join("SKILL.md"), "a skill\n")?;
     }
     if git {
@@ -197,10 +185,6 @@ fn every_agent_directory_is_resolved_before_the_first_write(
     let source = tree.join("wiki/skills/wiki");
     fs::create_dir_all(&source)?;
     fs::create_dir(tree.join(".git"))?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds"
-    )]
     {
         if standing {
             fs::create_dir_all(root.join(".claude/skills/wiki"))?;
@@ -273,10 +257,6 @@ fn link(checkout: &Path, root: &Path) -> Result<Vec<InstalledSkill>, LinkSkillsE
 
 /// Creates a temporary directory for one test and returns it with its
 /// canonical path, since a temporary directory is often behind a symlink.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made"
-)]
 fn temp_root() -> TestResult<(TempDir, PathBuf)> {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard.path().canonicalize()?;

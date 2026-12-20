@@ -77,10 +77,6 @@ impl Spawned {
 
 impl Drop for Spawned {
     /// Kills the run's process group and reaps the run, where it is held.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the harness finds `kill` on its own `PATH`"
-    )]
     fn drop(&mut self) {
         let Some(mut child) = self.child.take() else {
             return;

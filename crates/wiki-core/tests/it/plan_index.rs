@@ -84,10 +84,6 @@ impl Sandbox {
     /// with an index that has a desc and an overview and with its pages,
     /// each with a desc, and plans it and writes the plan until it changes
     /// nothing: v1's `_make_wiki` of `tests/test_core/_helpers.py`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves and populates its own temporary directory"
-    )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("wiki");
@@ -181,10 +177,6 @@ impl Sandbox {
 
     /// Makes the page `notes/late.md` and a row to it in the index of
     /// `notes`, as a run that comes after a walk finds them.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a page and a row of the tree it builds"
-    )]
     fn late_row(&self) -> TestResult {
         fs::write(self.path("notes/late.md"), "---\nname: late\n---\n")?;
         let index = self.path("notes/_index.md");
@@ -198,10 +190,6 @@ impl Sandbox {
 
     /// Plans the wiki and writes each file the plan changes, until a plan
     /// changes none.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn converge(&self) -> TestResult {
         for _ in 0..3 {
             let plan = self.plan_whole()?;
@@ -255,10 +243,6 @@ fn update_survives_folder_replaced_after_walk(
     let doomed = sandbox.path("doomed");
     fs::remove_dir_all(&doomed)?;
     if replacement == "file" {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes the file that takes a folder's place"
-        )]
         fs::write(&doomed, "raw\n")?;
     } else {
         unix::fs::symlink(sandbox.path("notes"), &doomed)?;
@@ -362,10 +346,6 @@ fn a_pruned_rows_cause_that_cannot_be_asked_fails_the_plan(stopped: bool) -> Tes
         .ok_or_else(|| anyhow::anyhow!("the root is in a folder"))?
         .join("bin");
     fs::create_dir_all(&bin)?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a `git` no one may run"
-    )]
     fs::write(bin.join("git"), "#!/bin/sh\n")?;
     fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
     let unstartable = Git::new([(OsString::from("PATH"), bin.into_os_string())]);
@@ -400,10 +380,6 @@ fn update_survives_page_replaced_after_walk(replacement: &str) -> TestResult {
         .parent()
         .ok_or_else(|| anyhow::anyhow!("the root is in a folder"))?
         .join("secret.md");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes a page outside the wiki"
-    )]
     fs::write(&secret, "# secret\n\nTOP SECRET\n")?;
     let tree = sandbox.walk()?;
     let page = sandbox.path("notes/alpha.md");
@@ -412,10 +388,6 @@ fn update_survives_page_replaced_after_walk(replacement: &str) -> TestResult {
         unix::fs::symlink(&secret, &page)?;
     } else {
         fs::create_dir(&page)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test writes a page in the folder that takes a page's place"
-        )]
         fs::write(page.join("late.md"), "# late\n\nLate.\n")?;
     }
     let plan = sandbox.plan(tree, support::running()).result?;
@@ -584,10 +556,6 @@ fn the_plan_does_not_turn_on_the_size_of_the_pool() -> TestResult {
 /// index's, and the deepest index's before its parent's, whichever thread
 /// meets one first.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds"
-)]
 fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("notes/deep", &["beta"])])?;
     fs::write(sandbox.path("_index.md"), b"\xff")?;
@@ -628,10 +596,6 @@ fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
 /// the root, though no file on the way but the folder above the walk is a
 /// link.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files outside the wiki that a link leads to"
-)]
 fn a_plan_below_a_link_out_of_the_root_keeps_its_rows_descs() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let outside = sandbox
@@ -678,10 +642,6 @@ fn a_plan_below_a_link_out_of_the_root_keeps_its_rows_descs() -> TestResult {
 /// keeps it, and takes it for its heading, while one with none is given the
 /// placeholder.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the index it plans"
-)]
 fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
     let sandbox = Sandbox::new(&[("titled", &["p"]), ("bare", &["q"])])?;
     fs::write(
@@ -711,10 +671,6 @@ fn a_required_title_is_seeded_only_where_none_is_authored() -> TestResult {
 /// category, by its category and then its name, then the rest by their
 /// labels, as v1's `_sort_links` orders them on the same tree.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the categories of the pages it plans"
-)]
 fn an_index_lists_its_rows_by_category_and_then_name() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["a", "b", "c", "d"])])?;
     for (page, category) in [("a", "zeta"), ("c", "alpha"), ("d", "alpha")] {
@@ -753,10 +709,6 @@ fn an_index_lists_its_rows_by_category_and_then_name() -> TestResult {
 /// the folder: only a Linux file system holds such a name.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves and populates its own temporary directory"
-)]
 fn a_root_whose_name_is_not_utf8_fails_the_plan() -> TestResult {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = guard

@@ -6,10 +6,6 @@ use std::process::Command;
 use crate::support::TestResult;
 
 /// Makes a FIFO at `path`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` from its own `PATH`"
-)]
 pub(crate) fn fifo(path: &Path) -> TestResult {
     // NOTE: The standard library makes no FIFO, and the tests take no crate
     // that does.

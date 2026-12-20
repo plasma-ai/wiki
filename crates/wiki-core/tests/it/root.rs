@@ -46,10 +46,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox, with its home directory.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves and populates its own temporary directory"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let top = guard.path().canonicalize()?;
@@ -75,10 +71,6 @@ impl Sandbox {
 
 /// Declares `root` a wiki's root, with an index where `index` says so, as
 /// v1's tests do.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn declare(root: &Path, index: bool) -> TestResult {
     fs::create_dir_all(root.join(".wiki"))?;
     fs::write(root.join(".wiki/settings.json"), "{}\n")?;
@@ -89,10 +81,6 @@ fn declare(root: &Path, index: bool) -> TestResult {
 }
 
 /// Gives `folder` an index, making it first where it is missing.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn index(folder: &Path) -> TestResult {
     fs::create_dir_all(folder)?;
     fs::write(folder.join("_index.md"), "x\n")?;
@@ -164,10 +152,6 @@ fn resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir() -> Te
 
 /// Checks that a declared root wins over an index chain that runs above it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn resolve_wiki_root_prefers_declared_marker() -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::write(sandbox.top.join("_index.md"), "foreign\n")?;
@@ -285,10 +269,6 @@ fn resolver_refuses_ambiguous_root() -> TestResult {
 /// index and an index above a declared root, and refuses a folder that is
 /// neither declared nor indexed.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn resolve_wiki_corroboration_notices() -> TestResult {
     let sandbox = Sandbox::new()?;
     let places = sandbox.places(&sandbox.top);
@@ -342,10 +322,6 @@ fn resolve_wiki_corroboration_notices() -> TestResult {
 /// message that names the hook, after the notices of its resolution, and
 /// that the refusal leaves the tree as it was.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     let sandbox = Sandbox::new()?;
     let wiki = sandbox.top.join("wiki");
@@ -385,10 +361,6 @@ fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
 /// loads whatever exists there, and that a wiki with no hook, or with a
 /// link to no file in its place, is not refused.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn only_a_hook_that_exists_refuses_its_wiki() -> TestResult {
     let sandbox = Sandbox::new()?;
     let places = sandbox.places(&sandbox.top);

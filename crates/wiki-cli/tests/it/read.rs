@@ -400,10 +400,6 @@ fn a_warning_of_the_walk_prints_bare_before_the_error() -> TestResult {
 /// names the hook, and left as it was, and that the same wiki with no
 /// hook is read.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_wiki_with_a_hook_is_refused_and_left_untouched() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, &[("page.md", "text\n")])?;
@@ -464,10 +460,6 @@ fn a_page_larger_than_memory_fails_each_read_of_it() -> TestResult {
 /// tree as it was.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
@@ -489,10 +481,6 @@ fn a_managed_name_that_is_not_utf8_refuses_the_walk_of_a_miss() -> TestResult {
 /// Checks that naming a folder and naming its index follow the same rule:
 /// a link to a page inside the wiki is readable, one leading out is not.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a file beside the wiki before any read"
-)]
 fn read_checks_the_target_of_a_folders_index() -> TestResult {
     use std::os::unix;
 
@@ -530,10 +518,6 @@ fn read_checks_the_target_of_a_folders_index() -> TestResult {
 /// with the surrogate escape of each byte of its name that does not decode.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_name_a_link_leads_to_a_name_that_is_not_utf8_reads_its_file() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix;
@@ -577,10 +561,6 @@ fn long_page() -> String {
 /// Makes a declared wiki at `w` in the sandbox's working folder, with an
 /// index and the pages `pages`, each a name and its text, and returns its
 /// root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox, pages: &[(&str, &str)]) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

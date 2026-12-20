@@ -54,10 +54,6 @@ struct Sandbox {
 impl Sandbox {
     /// Makes a sandbox whose wiki holds `files`, each a path below the root
     /// and its text, beside its settings.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves and populates its own temporary directory"
-    )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("w");
@@ -250,10 +246,6 @@ fn match_survives_a_page_changed_after_the_walk(
 /// Makes `change` to the page `page`, for
 /// [`match_survives_a_page_changed_after_the_walk`]; `outside` is a page
 /// outside the wiki.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test changes the files of the tree it builds"
-)]
 fn change_page(page: &Path, outside: &Path, change: Change) -> TestResult {
     fs::write(outside, "---\nname: outside\n---\n\nContent for outside.\n")?;
     match change {

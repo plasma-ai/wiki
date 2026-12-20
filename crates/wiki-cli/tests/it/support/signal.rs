@@ -30,10 +30,6 @@ pub(crate) const POLL: Duration = Duration::from_millis(20);
 /// Sends the signal `name`, such as `INT`, to `child`.
 ///
 /// `kill` runs with no environment but the caller's `PATH`, which finds it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the harness finds `kill` on its own `PATH`"
-)]
 pub(crate) fn send(child: &Child, name: &str) -> TestResult {
     let mut command = Command::new("kill");
     command
@@ -49,10 +45,6 @@ pub(crate) fn send(child: &Child, name: &str) -> TestResult {
 }
 
 /// Returns whether the process `pid` is still there, as `kill -0` finds it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the harness finds `kill` on its own `PATH`"
-)]
 pub(crate) fn alive(pid: &str) -> TestResult<bool> {
     let mut command = Command::new("kill");
     command

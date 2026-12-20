@@ -29,10 +29,6 @@ pub(crate) struct Sandbox {
 
 impl Sandbox {
     /// Creates the root and its three directories.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the harness resolves a temporary directory it has just made"
-    )]
     pub(crate) fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         // A temporary directory is often behind a symlink, and the binary
@@ -62,10 +58,6 @@ impl Sandbox {
     /// The environment holds only `HOME`, `TMPDIR` and a fixed `COLUMNS`, plus
     /// the caller's `PATH` and `LLVM_PROFILE_FILE`, which keeps the coverage
     /// profile of the binary out of the working directory.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the harness passes two variables of its own environment to the binary"
-    )]
     pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wiki"));
         command
@@ -101,10 +93,6 @@ impl Sandbox {
 
     /// Decodes a stream, writes this sandbox's root as `[ROOT]`, and drops the
     /// trailing spaces clap leaves on some help lines.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the harness reads a stream for a snapshot, which follows no rule of a wiki"
-    )]
     fn normalize(&self, stream: Vec<u8>) -> TestResult<String> {
         let text = String::from_utf8(stream)?.replace(&self.root.display().to_string(), "[ROOT]");
         Ok(text

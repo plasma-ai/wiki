@@ -79,10 +79,6 @@ fn link_points_the_agents_at_the_development_clone() -> TestResult {
 /// Checks that a failure prints one `error:` line, with the message of each
 /// cause after it, as v1 prints a failure of `install`, and exits 2.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_failure_prints_one_error_line() -> TestResult {
     let sandbox = Sandbox::new()?;
     fs::write(
@@ -278,7 +274,6 @@ fn install_into_a_project_follows_a_link_git_does_not_track() -> TestResult {
 /// Outside a repository, where git tracks nothing, the link is followed
 /// without git.
 #[test]
-#[expect(clippy::disallowed_methods, reason = "the test writes a stand-in git")]
 fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult {
     for (git, repository) in [
         ("git missing", true),

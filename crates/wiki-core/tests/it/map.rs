@@ -82,10 +82,6 @@ impl Sandbox {
     /// Makes a sandbox whose wiki holds a folder for each of `folders`, each
     /// with an index that links its pages, and a root index that links each
     /// folder: v1's `_make_wiki` of `tests/test_core/test_map.py`.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves and populates its own temporary directory"
-    )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("w");
@@ -121,10 +117,6 @@ impl Sandbox {
 
     /// Makes a sandbox whose wiki holds `files`, each a path below the root
     /// and its text, and no other file but its settings.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn with_files(files: &[(&str, &str)]) -> TestResult<Self> {
         let sandbox = Self::new(&[])?;
         fs::remove_file(sandbox.path("_index.md"))?;
@@ -240,10 +232,6 @@ fn index(name: &str, rows: &[String]) -> String {
 }
 
 /// Appends words to the page `path`, so its cached count is stale.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn stale(path: &Path) -> TestResult {
     let text = fs::read(path)?;
     fs::write(
@@ -287,10 +275,6 @@ fn map_survives_page_deleted_mid_count() -> TestResult {
 /// A map must refuse a linked index before decoding the file it points to,
 /// even when it skips the walk that counts words.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes an undecodable file outside its wiki"
-)]
 fn map_refuses_a_linked_index() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
     let index = sandbox.path("core/_index.md");
@@ -378,10 +362,6 @@ fn map_survives_folder_deleted_mid_probe() -> TestResult {
 /// run is asked to stop, leaves no temporary file and the cache as it was;
 /// and that the tree of a failed write still shows the counts.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_write_of_the_counts_that_fails_or_stops_leaves_no_temp_file() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
     let blocked = sandbox.path(counts::CACHE).join(counts::COUNTS);
@@ -452,10 +432,6 @@ fn a_cache_rewrite_keeps_the_last_file_with_each_key(extra: &str) -> TestResult 
     let fresh = format!(
         "  \"caf\\u00e9.md\": {{\n{extra}    \"mtime\": 200.0,\n    \"size\": 11,\n    \"words\": 2\n  }}"
     );
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the cache before the first read"
-    )]
     fs::write(&path, format!("{{\n{fresh}\n}}\n"))?;
     let survey = counts::Survey {
         files: vec![
@@ -546,10 +522,6 @@ fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) ->
         .map(|byte| if byte == 0 { 0xff } else { byte })
         .collect();
     fs::create_dir_all(sandbox.path(counts::CACHE))?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fs::write(sandbox.path(counts::CACHE).join(counts::COUNTS), bytes)?;
 
     let settings = Settings::new(sandbox.root.clone(), Vec::new());
@@ -568,10 +540,6 @@ fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) ->
 /// row that links the root with no words below it, as v1 shows it. The
 /// limit is not v1's.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn rows_that_lead_back_above_themselves_stop_at_the_recursion_limit() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
     let looped = index(
@@ -628,10 +596,6 @@ fn rows_that_lead_back_above_themselves_stop_at_the_recursion_limit() -> TestRes
 /// the tree reaches it, the scope's last, and that a folder that holds
 /// nothing to link reports none.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn an_index_with_no_delimiter_is_reported_where_it_holds_entries() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"]), ("empty", &[])])?;
     for index in ["_index.md", "core/_index.md", "empty/_index.md"] {
@@ -740,10 +704,6 @@ fn a_description_is_cut_as_v1_cuts_it(desc_limit: Option<DescLimit>, expected: &
         "[[core/design|design]]: ...".to_owned(),
         "[[core/notes|notes]]: Notes   that".to_owned(),
     ];
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fs::write(sandbox.path("core/_index.md"), index("core", &rows))?;
     let options = MapOptions {
         desc_limit,
@@ -817,10 +777,6 @@ fn a_run_fails_where_v1_fails(
 /// that a page that is not UTF-8 counts no words, as v1 counts it; and that
 /// a root that is a link has no counts and leaves the cache as it was.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     let sandbox = Sandbox::new(&[
         ("core", &["design"]),

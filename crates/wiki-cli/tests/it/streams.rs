@@ -208,10 +208,6 @@ fn a_failed_write_to_stdout_is_an_error() -> TestResult {
 /// the run prints an `error:` line and exits 2, where v1's own status is
 /// 120.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_stdout_open_for_reading_fails_the_run() -> TestResult {
     let sandbox = Sandbox::new()?;
     let readable = sandbox.work().join("readable");
@@ -329,10 +325,6 @@ fn only_stderr_quotes_the_path_in_a_resolver_notice() -> TestResult {
 /// Checks that lint quotes a page name in a note but leaves the name
 /// alone in its report, and update quotes the same name in a check.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes a bare page before the first command runs"
-)]
 fn a_note_quotes_the_name_but_the_report_keeps_it() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = bare_page_wiki(&sandbox)?;
@@ -467,10 +459,6 @@ fn a_stdout_that_would_block_fails_the_run_and_sends_no_line_twice() -> TestResu
 
 /// Makes a declared wiki in the sandbox's working folder whose one page
 /// holds [`LINES`] lines with the word `needle`, and returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn lines_wiki(sandbox: &Sandbox) -> TestResult<String> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;
@@ -489,10 +477,6 @@ fn lines_wiki(sandbox: &Sandbox) -> TestResult<String> {
 
 /// Makes a declared wiki at `w` in the sandbox's working folder, whose
 /// index lists none of its one bare page, and returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn bare_page_wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

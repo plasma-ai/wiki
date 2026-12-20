@@ -51,10 +51,6 @@ struct Searched {
 impl Sandbox {
     /// Makes a sandbox whose wiki holds `files`, each a path below the root
     /// and its bytes, beside its settings.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made and writes its settings"
-    )]
     fn new(files: &[(&str, &[u8])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("w");
@@ -72,10 +68,6 @@ impl Sandbox {
     }
 
     /// Writes `bytes` to the file `name` below the root.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes and changes the files of the tree it builds"
-    )]
     fn write(&self, name: &str, bytes: &[u8]) -> TestResult {
         let path = self.root.join(name);
         fs::create_dir_all(path.parent().unwrap_or(&self.root))?;

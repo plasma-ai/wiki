@@ -154,10 +154,6 @@ fn refusals_exit_2() -> TestResult {
 /// finds every page: the threads past the limit would fail their reads, and
 /// the search pass over those pages.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_pool_past_the_limit_of_open_files_is_cut_to_fit() -> TestResult {
     const MANY: usize = 2000;
     let sandbox = Sandbox::new()?;
@@ -241,10 +237,6 @@ fn cut_scores(mut output: RunOutput) -> RunOutput {
 
 /// Writes the wiki of [`PAGES`] in the sandbox's working folder and returns
 /// its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
     let root = sandbox.work().join("w");
     fs::create_dir_all(root.join(".wiki"))?;

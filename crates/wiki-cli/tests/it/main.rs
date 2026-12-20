@@ -1,6 +1,10 @@
 //! Integration tests for `wiki-cli`.
 
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the tests build fixtures and run programs outside the engine"
+)]
 
 mod build_script;
 mod clock;

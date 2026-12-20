@@ -73,10 +73,6 @@ struct Sandbox {
 
 impl Sandbox {
     /// Makes a sandbox with an empty root.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made"
-    )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
         let root = guard.path().canonicalize()?.join("wiki");
@@ -90,10 +86,6 @@ impl Sandbox {
     /// Writes each file of `files`, a path below the root and its bytes,
     /// with the folders it is in, and returns the walk of one folder that
     /// holds them, in their order.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
     fn tree(&self, files: &[(&str, &[u8])]) -> TestResult<Tree> {
         for (relative, data) in files {
             let path = self.root.join(relative);
@@ -117,10 +109,6 @@ impl Sandbox {
 
 /// Writes the test's tree below `root`: [`FOLDERS`] folders, each with the
 /// pages of [`PAGES`] and a file that is no page, and returns its walk.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wide_tree(root: &Path) -> TestResult<Tree> {
     let mut folders = vec![Folder {
         path: RelativePath::root(),
@@ -271,10 +259,6 @@ fn a_page_gone_since_the_walk_plans_as_absent() -> TestResult {
 /// Checks that the stage reports the failure of the first page in the
 /// walk's order, whichever thread first encounters invalid UTF-8.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn the_stage_reports_the_first_failure_in_the_walks_order() -> TestResult {
     let sandbox = Sandbox::new()?;
     let unread: &[u8] = b"\xff";

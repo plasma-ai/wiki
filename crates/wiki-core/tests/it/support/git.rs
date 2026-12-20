@@ -8,10 +8,6 @@ use std::path::Path;
 use wiki_core::git::Git;
 
 /// Returns the tests' own `PATH`, empty where it is not set.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the tests find git and other programs on their own `PATH`"
-)]
 pub(crate) fn path() -> OsString {
     env::var_os("PATH").unwrap_or_default()
 }

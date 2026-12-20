@@ -15,10 +15,6 @@ use crate::support::TestResult;
 impl Sandbox {
     /// Runs the crate's build script for a workspace at `root` and returns
     /// what it tells cargo.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the harness reads cargo's line protocol and resolves paths that exist"
-    )]
     pub(crate) fn run_build_script(&self, root: &Path) -> TestResult<BuildScriptOutput> {
         let output = Command::new(build_script_program()?)
             .stdin(Stdio::null())
@@ -65,10 +61,6 @@ pub(crate) struct BuildScriptOutput {
 /// cargo does and read the lines it prints. Each test is its own process, and
 /// several may get here at once: the program is named for the script's
 /// content, and a process that compiles it renames its own copy into place.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the harness runs the compiler beside the cargo that built it"
-)]
 fn build_script_program() -> TestResult<PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs");
     let mut hasher = DefaultHasher::new();

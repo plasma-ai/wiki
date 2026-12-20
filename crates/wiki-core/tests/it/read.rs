@@ -20,10 +20,6 @@ use crate::support::TestResult;
 /// miss, and a read that slices a page, with the interrupt, not with the
 /// miss or the text.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test resolves and populates its own temporary directory"
-)]
 fn a_run_asked_to_stop_ends_the_read() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

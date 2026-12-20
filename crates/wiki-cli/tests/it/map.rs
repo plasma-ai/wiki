@@ -158,10 +158,6 @@ fn every_value_of_a_repeated_number_option_is_read() -> TestResult {
 /// `.gitignore` that keeps git off the folder, and that v1's file is never
 /// made or read: a v1 cache that holds another count changes nothing.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn the_counts_are_cached_in_a_file_of_their_own() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(
@@ -202,10 +198,6 @@ fn the_counts_are_cached_in_a_file_of_their_own() -> TestResult {
 /// index before it lists the scope: a repository with no git on the `PATH`
 /// prints the error alone.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn a_scope_index_that_fails_to_read_asks_git_nothing() -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
@@ -233,10 +225,6 @@ fn a_scope_index_that_fails_to_read_asks_git_nothing() -> TestResult {
 /// writer, fails `map --no-words` at once with v1's words and exit 2: the
 /// map reads the root index for the wiki's name, though it counts no words.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` from its own `PATH` in the tree it builds"
-)]
 fn a_root_index_that_is_a_fifo_fails_the_map() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox, "", &[("page.md", "text\n")])?;
@@ -258,10 +246,6 @@ fn a_root_index_that_is_a_fifo_fails_the_map() -> TestResult {
 /// Writes a wiki at `w` in the sandbox's working folder whose root index
 /// holds `rows` above its delimiter, with `files`, each a path below the
 /// root and its text, and returns its root.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test writes the files of the tree it builds, which nothing reads yet"
-)]
 fn wiki(sandbox: &Sandbox, rows: &str, files: &[(&str, &str)]) -> TestResult<PathBuf> {
     let root = sandbox.work().join(if rows.is_empty() { "e" } else { "w" });
     fs::create_dir_all(root.join(".wiki"))?;

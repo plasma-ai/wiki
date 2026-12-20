@@ -8,10 +8,6 @@ use crate::support::TestResult;
 
 /// Gives the folder `folder` the default ACL `spec`, such as
 /// `u::rwx,g::rwx,o::---`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test runs `setfacl` from its own `PATH`"
-)]
 pub(crate) fn default_acl(folder: &Path, spec: &str) -> TestResult {
     // NOTE: The standard library sets no ACL, and the tests take no crate
     // that does.
