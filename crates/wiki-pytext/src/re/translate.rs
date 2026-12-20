@@ -80,6 +80,22 @@ pub(super) fn filter(tree: &Tree) -> String {
     write(tree, ZeroWidth::Filter)
 }
 
+/// Returns whether a match neither consumes a newline nor depends on its
+/// surroundings. The caller separately checks that it consumes some text.
+pub(super) fn within_line(node: &Node) -> bool {
+    let newline = u32::from('\n');
+    match node {
+        // A newline has no case variants.
+        Node::Literal { code, negated, .. } => (*code == newline) == *negated,
+        Node::Any { dot_all } => !dot_all,
+        Node::Class(class) => !members(class).contains(newline),
+        Node::Group(node) | Node::Repeat { node, .. } => within_line(node),
+        Node::Concat(nodes) | Node::Branch(nodes) => nodes.iter().all(within_line),
+        Node::At(_) | Node::Look { .. } | Node::Backreference(_) => false,
+        Node::Failure => true,
+    }
+}
+
 /// Returns a whole-text prefilter of `tree` for the automaton: every
 /// zero-width assertion (anchors, word boundaries and lookarounds) is left
 /// out so the filter matches any text holding a line `tree` matches.

@@ -49,8 +49,8 @@ use crate::marker::DELIMITER;
 use crate::name;
 use crate::notice::Notice;
 use crate::parallel;
-use crate::plan::BorrowedChildren;
 use crate::plan::ChildFields;
+use crate::plan::Children;
 use crate::plan::Kept;
 use crate::plan::Listed;
 use crate::plan::NONMAPPING;
@@ -154,7 +154,7 @@ pub struct IndexView<'a> {
     /// The index as the plan read it, or `None` where it is not there.
     pub index: Option<CheckedFile<'a>>,
     /// What stage A read of each file of the plan.
-    pub children: &'a BorrowedChildren<'a>,
+    pub children: &'a Children<'a>,
 }
 
 /// What stage B hands on of one index.
@@ -456,7 +456,7 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
     check: &(impl Fn(&IndexView<'_>) -> T + Sync),
     context: Context<'_>,
 ) -> Result<Vec<(IndexStage, Option<T>)>, Interrupted> {
-    let mut children = BorrowedChildren::with_capacity(pages.len() + drafts.len());
+    let mut children = Children::with_capacity(pages.len() + drafts.len());
     let mut gone: HashSet<&RelativePath> = HashSet::new();
     for (path, stage) in page::pages(tree).into_iter().zip(pages) {
         match stage {
@@ -876,7 +876,7 @@ fn index_rows(
     draft: &IndexDraft,
     files: &[&RelativePath],
     stems: &[bool],
-    children: &BorrowedChildren<'_>,
+    children: &Children<'_>,
     now: &str,
     settings: &Settings,
 ) -> Result<Built<String>, PlanError> {
@@ -1006,7 +1006,7 @@ fn child_labels(
     folder: &Folder,
     files: &[&RelativePath],
     stems: &[bool],
-    children: &BorrowedChildren<'_>,
+    children: &Children<'_>,
     reader: Position,
     now: &str,
 ) -> Result<HashMap<String, String>, PlanError> {
@@ -1050,7 +1050,7 @@ fn propagated(
     root: &Path,
     index: &str,
     links: Vec<Link>,
-    children: &BorrowedChildren<'_>,
+    children: &Children<'_>,
     reader: Position,
     now: &str,
     notices: &mut Vec<Notice>,
@@ -1122,7 +1122,7 @@ fn propagated(
 fn child_category<'a>(
     root: &Path,
     path: &RelativePath,
-    children: &'a BorrowedChildren<'a>,
+    children: &'a Children<'a>,
     reader: Position,
     now: &str,
 ) -> Result<Cow<'a, str>, PlanError> {
@@ -1150,7 +1150,7 @@ fn child_category<'a>(
 fn child_read<'a>(
     root: &Path,
     path: &RelativePath,
-    children: &'a BorrowedChildren<'a>,
+    children: &'a Children<'a>,
     reader: Position,
     now: &str,
 ) -> Result<Option<Cow<'a, ChildFields>>, PlanError> {

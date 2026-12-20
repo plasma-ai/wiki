@@ -336,8 +336,7 @@ impl Frontmatter {
     /// otherwise.
     pub fn field_line_ranges(&self, lines: &[&str], fields: &[&str]) -> BTreeSet<usize> {
         let mut result = BTreeSet::new();
-        let block_lines: Vec<&str> = self.as_str().split('\n').collect();
-        let end = grammar::end_line(&block_lines);
+        let end = self.end_line_index();
         let key_at = self.key_at();
         let mut current = None;
         for (index, line) in lines.iter().enumerate().take(end).skip(1) {
@@ -399,11 +398,7 @@ impl Frontmatter {
     /// Returns the byte offset of the line before which fields are added:
     /// the line [`grammar::end_line`] names.
     pub fn block_end(&self) -> usize {
-        let end = self.end_line_index();
-        self.line_starts()
-            .get(end)
-            .copied()
-            .unwrap_or(self.as_str().len())
+        self.line_starts()[self.end_line_index()]
     }
 
     /// Returns the bytes of the first field of `key`, or `None` where the

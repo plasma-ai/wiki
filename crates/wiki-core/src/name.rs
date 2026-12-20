@@ -354,7 +354,8 @@ pub fn link_target(path: &RelativePath) -> Option<String> {
 pub fn target_page(root: &Path, target: &str) -> Option<PathBuf> {
     let literal = joined(root, target);
     if is_file(&literal) {
-        if PurePath::suffix_of(target) == ".md" {
+        // An index may spell a target with a trailing slash or dot component.
+        if PurePath::new(target).suffix() == ".md" {
             return Some(literal);
         }
         return None;
@@ -447,27 +448,26 @@ fn suggest_leaf_match(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Option<String>, ResolveNameError> {
-    let leaf = PurePath::new(name).name().to_owned();
+    let requested = PurePath::new(name);
+    let leaf = requested.name();
     let Run {
         result,
         notices: walked,
     } = listing.walk(&RelativePath::root(), context);
     notices.extend(walked);
     let tree = result?;
-    let root = listing.root();
-    let mut matches = Vec::new();
-    for folder in &tree.folders {
-        for page in &folder.files {
-            let spelled = PurePath::new(page.as_str());
-            if (spelled.suffix() == ".md") && (spelled.stem() == leaf) {
-                matches.push(entry_name(root, page));
-            }
-        }
+    let mut matches = tree
+        .folders
+        .iter()
+        .flat_map(|folder| &folder.files)
+        .filter(|page| {
+            let path = page.as_str();
+            (PurePath::suffix_of(path) == ".md") && (PurePath::stem_of(path) == leaf)
+        });
+    match (matches.next(), matches.next()) {
+        (Some(page), None) => Ok(Some(entry_name(listing.root(), page))),
+        _ => Ok(None),
     }
-    if matches.len() == 1 {
-        return Ok(matches.pop());
-    }
-    Ok(None)
 }
 
 /// Resolves `name` as [`resolve_folder`] does, and pushes the notices of

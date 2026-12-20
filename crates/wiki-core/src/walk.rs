@@ -73,31 +73,9 @@ impl Tree {
     /// then its pages, the files whose suffix is `.md`, or every file it
     /// keeps where `all_files` asks, folder by folder in the walk's order.
     ///
-    /// Each path is relative to the wiki's root, as the walk spells it.
-    pub fn search_files(&self, all_files: bool) -> Vec<RelativePath> {
-        let mut files = Vec::new();
-        for folder in &self.folders {
-            if folder.index {
-                files.push(RelativePath::walked(if folder.path.is_root() {
-                    INDEX.to_owned()
-                } else {
-                    format!("{}/{INDEX}", folder.path)
-                }));
-            }
-            files.extend(
-                folder
-                    .files
-                    .iter()
-                    .filter(|file| all_files || (PurePath::suffix_of(file.as_str()) == ".md"))
-                    .cloned(),
-            );
-        }
-        files
-    }
-
-    /// Consumes the tree and returns its searchable files without cloning
-    /// every `RelativePath`.
-    pub(crate) fn into_search_files(self, all_files: bool) -> Vec<RelativePath> {
+    /// Each path moves out of the tree as the walk spells it, relative to
+    /// the wiki's root.
+    pub fn search_files(self, all_files: bool) -> Vec<RelativePath> {
         let capacity: usize = self
             .folders
             .iter()
@@ -935,7 +913,7 @@ impl<'a> Listing<'a> {
         self.fence_asked = true;
         if self.fence.is_none() {
             let payload = self.candidates_payload(context)?;
-            let probe = git::gitignore_matches_payload(self.git, &self.root, payload, context)?;
+            let probe = git::gitignore_matches(self.git, &self.root, payload, context)?;
             if probe == IgnoreProbe::Unavailable {
                 notices.push(Notice::GitFenceUnavailable);
             }
@@ -949,12 +927,14 @@ impl<'a> Listing<'a> {
     /// Builds the NUL-delimited `./<path>\0` stdin payload for every entry
     /// below the root with no name on its path that opens with a dot, a link
     /// to a folder included and nothing below it, as `os.walk` lists them for
-    /// v1's `_gitignore_matches`: the fence's candidates, which git must be
-    /// given whole. A folder that cannot be listed is passed over.
+    /// v1's `_gitignore_matches`. Git refuses the whole batch for a path
+    /// beyond a symlinked folder. A folder that cannot be listed is skipped.
     fn candidates_payload(&mut self, context: Context<'_>) -> Result<Vec<u8>, Interrupted> {
         let mut payload = Vec::with_capacity(64 * 1024);
-        git::push_joined_candidate(&mut payload, b"", b".");
-        git::push_joined_candidate(&mut payload, b"", INDEX.as_bytes());
+        // Probe the root and its index to distinguish an ignored wiki from
+        // individual ignored paths within it.
+        git::push_candidate(&mut payload, b"", b".");
+        git::push_candidate(&mut payload, b"", INDEX.as_bytes());
         let mut stack = vec![Vec::new()];
         while let Some(folder) = stack.pop() {
             context.check_interrupt()?;
@@ -966,7 +946,7 @@ impl<'a> Listing<'a> {
                 if name.starts_with(b".") {
                     continue;
                 }
-                git::push_joined_candidate(&mut payload, &folder, name);
+                git::push_candidate(&mut payload, &folder, name);
                 if entry.kind == Kind::Folder {
                     stack.push(joined(&folder, name));
                 }

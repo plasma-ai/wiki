@@ -104,53 +104,22 @@ impl Frontmatter {
 
     /// Returns the cached byte offsets of every `\n`-separated line in this
     /// block.
-    pub(crate) fn line_starts(&self) -> &[usize] {
+    fn line_starts(&self) -> &[usize] {
         self.shared.line_starts.get_or_init(|| {
-            let bytes = self.shared.text.as_bytes();
-            let mut starts = vec![0];
-            for (index, &byte) in bytes.iter().enumerate() {
-                if byte == b'\n' {
-                    starts.push(index + 1);
-                }
-            }
-            starts.into_boxed_slice()
+            let breaks = self.as_str().match_indices('\n').map(|(at, _)| at + 1);
+            [0].into_iter().chain(breaks).collect()
         })
     }
 
-    /// Returns the byte slice of 0-based line `index` in this block.
-    pub(crate) fn line_at(&self, index: usize) -> &str {
+    /// Finds the end of the fields without splitting the whole block again.
+    fn end_line_index(&self) -> usize {
         let starts = self.line_starts();
-        let start = starts[index];
-        let end = starts
-            .get(index + 1)
-            .map_or(self.shared.text.len(), |&next| next - 1);
-        &self.shared.text[start..end]
-    }
-
-    /// Returns the line index before which new fields are appended, matching
-    /// [`grammar::end_line`] without allocating a `Vec<&str>`.
-    pub(crate) fn end_line_index(&self) -> usize {
-        let starts = self.line_starts();
-        let end = starts
-            .len()
-            .checked_sub(1)
-            .expect("a text split at its newlines should be one line at least");
-        let mut index = end.saturating_sub(1);
-        while index > 0
-            && crate::patterns::COMMENT_LINE
-                .match_start(self.line_at(index))
-                .is_some()
-        {
-            index -= 1;
-        }
-        if index > 0
-            && crate::patterns::DOCUMENT_END
-                .fullmatch(self.line_at(index))
-                .is_some()
-        {
-            return index;
-        }
-        end
+        grammar::end_line_by(starts.len(), |index| {
+            let end = starts
+                .get(index + 1)
+                .map_or(self.as_str().len(), |&next| next - 1);
+            &self.as_str()[starts[index]..end]
+        })
     }
 
     /// Returns what a strict reader composes from the block.
@@ -200,18 +169,28 @@ impl Eq for Frontmatter {}
 /// breaks, and the block line after its closing fence, which is the count of
 /// its lines and the index in `lines` of the first line of the body.
 pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
-    let first = lines.first()?;
-    if text::strip(text::lstrip_chars(first, "\u{feff}")) != "---" {
-        return None;
-    }
-    let closing = lines[1..]
-        .iter()
-        .position(|line| text::rstrip(line) == "---")?;
-    let line_number = closing + 2;
+    let (line_number, _) = block_size(lines.iter().copied())?;
     Some((
         Frontmatter::new(lines[..line_number].join("\n")),
         line_number,
     ))
+}
+
+/// Returns the line and byte counts through the closing fence, excluding
+/// the newline that separates it from the body.
+pub(crate) fn block_size<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<(usize, usize)> {
+    let first = lines.next()?;
+    if text::strip(text::lstrip_chars(first, "\u{feff}")) != "---" {
+        return None;
+    }
+    let mut bytes = first.len();
+    for (index, line) in lines.enumerate() {
+        bytes += 1 + line.len();
+        if text::rstrip(line) == "---" {
+            return Some((index + 2, bytes));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

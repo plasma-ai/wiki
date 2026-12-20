@@ -891,6 +891,37 @@ fn a_shared_pattern_answers_on_every_thread() -> TestResult {
     Ok(())
 }
 
+/// Checks when the whole text answers a line search. A match spanning two
+/// lines or missing an assertion still requires a search of the lines.
+#[test_case("quarterly", Some(true), Some(false); "literal")]
+#[test_case(r"^gamma quarterly delta$", None, Some(false); "anchors")]
+#[test_case(r"\bquarterly\b", None, Some(false); "word boundaries")]
+#[test_case(r"foo(?=bar)", None, Some(false); "lookahead")]
+#[test_case(r"(?<=foo)bar", None, Some(false); "lookbehind")]
+#[test_case(r"(a)\1", None, None; "backreference")]
+#[test_case(r"^$", None, None; "empty match")]
+#[test_case(r"beta\sgamma", None, Some(false); "space across lines")]
+#[test_case(r"beta[^a]gamma", None, Some(false); "negation across lines")]
+#[test_case(r"beta[\x00-\x20]gamma", None, Some(false); "range across lines")]
+#[test_case(r"(?s)beta.gamma", None, Some(false); "dot across lines")]
+#[test_case(r"beta.gamma", Some(false), Some(false); "dot without dotall")]
+#[test_case(r"alpha[^\n]+beta", Some(true), Some(false); "negated newline")]
+#[test_case(r"gamma\s*delta", Some(false), Some(false); "optional space")]
+#[test_case(r"quarter[l-y]+", Some(true), Some(false); "single-line range")]
+fn a_whole_file_can_decide_a_line_search(
+    pattern: &str,
+    present: Option<bool>,
+    absent: Option<bool>,
+) -> TestResult {
+    let search = LineSearch::new(Pattern::new(pattern, Flags::default())?);
+    assert_eq!(
+        search.text_match("alpha beta\ngamma quarterly delta\nfoobar\n"),
+        present
+    );
+    assert_eq!(search.text_match("one two\nthree four\n"), absent);
+    Ok(())
+}
+
 /// Checks what the line filter changes in the search of a line: none of the
 /// answers, but where the backtracking engine runs out of its stack. A line
 /// the filter passes over is answered without the engine; a line it hits is
@@ -1065,10 +1096,7 @@ proptest! {
         let search = LineSearch::new(Pattern::new(pattern.as_str(), flags).map_err(|error| TestCaseError::fail(error.to_string()))?);
         prop_assert_eq!(search.try_is_match(&text).ok(), Some(pattern.is_match(&text)));
         let any_line = wiki_pytext::text::split_lines(&text).any(|line| pattern.is_match(line));
-        if any_line {
-            prop_assert!(search.may_match_text(&text));
-        }
-        if let Some(exact) = search.exact_text_match(&text) {
+        if let Some(exact) = search.text_match(&text) {
             prop_assert_eq!(exact, any_line);
         }
         for matched in pattern.finditer(&text) {

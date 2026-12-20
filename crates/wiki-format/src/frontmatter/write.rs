@@ -324,40 +324,25 @@ impl Frontmatter {
     /// of one line is that line twice, as v1 writes it.
     #[must_use = "a writer returns the block it writes and leaves this one as it is"]
     pub fn order(&self) -> Self {
-        if self.block().aliased {
+        let block = self.block();
+        if block.aliased {
             return self.clone();
         }
-        let starts = self.line_starts();
-        if starts.len() > 1 {
-            let end = self.end_line_index();
-            let block = self.block();
-            if block.kind == BlockKind::Mapping && !block.keys.is_empty() {
-                let mut prev_slot: Option<usize> = None;
-                let mut ordered = true;
-                for key_line in &block.keys {
-                    if key_line.line == 0 || key_line.line >= end {
-                        continue;
-                    }
-                    if let Some(key) = key_line
-                        .key
-                        .as_deref()
-                        .filter(|k| patterns::GRAMMAR_KEY.fullmatch(k).is_some())
-                    {
-                        let current = slot(key);
-                        if prev_slot.is_some_and(|prev| current < prev) {
-                            ordered = false;
-                            break;
-                        }
-                        prev_slot = Some(current);
-                    }
-                }
-                if ordered {
-                    return self.clone();
-                }
+        let end = self.end_line_index();
+        if end > 0 && block.kind == BlockKind::Mapping && !block.keys.is_empty() {
+            // A block already in order needs no field buffers or sort.
+            let slots = block
+                .keys
+                .iter()
+                .filter(|line| (1..end).contains(&line.line))
+                .filter_map(|line| line.key.as_deref())
+                .filter(|key| patterns::GRAMMAR_KEY.fullmatch(key).is_some())
+                .map(slot);
+            if slots.is_sorted() {
+                return self.clone();
             }
         }
         let lines: Vec<&str> = self.as_str().split('\n').collect();
-        let end = grammar::end_line(&lines);
         let key_at = self.key_at();
         let mut fields: Vec<(&str, Vec<&str>)> = Vec::new();
         let mut preamble = Vec::new();

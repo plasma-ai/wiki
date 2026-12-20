@@ -91,6 +91,7 @@ pub fn floor(
     let mut listing = Listing::new(root.to_path_buf(), PatternSource::Patterns(exclusions), git);
     let Run { result, notices } = context.time(|| Stage::Walk, || listing.walk(scope, context));
     let result = result.map_err(FloorError::from).and_then(|tree| {
+        let folders = tree.folders.len();
         let files = tree.search_files(false);
         let reads = context.time(
             || Stage::Read,
@@ -105,7 +106,7 @@ pub fn floor(
             },
         )?;
         Ok(Floor {
-            folders: tree.folders.len(),
+            folders,
             files: files.len(),
             blocks: reads
                 .iter()

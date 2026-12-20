@@ -184,6 +184,19 @@ fn a_path_is_inside_the_root_by_its_parts(root: &str, path: &str, inside: bool) 
     assert_eq!(name::inside_root(Path::new(root), Path::new(path)), inside);
 }
 
+/// Checks that a literal target's suffix belongs to the last name of the
+/// path, even when the index leaves a separator or a dot after it.
+#[test_case("page.md/"; "a trailing separator")]
+#[test_case("page.md/."; "a final dot component")]
+fn a_literal_target_is_a_page_by_its_last_name(target: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("page.md", "")])?;
+    assert_eq!(
+        name::target_page(&sandbox.root, target),
+        Some(sandbox.root.join("page.md"))
+    );
+    Ok(())
+}
+
 /// Checks that a path below the root is spelled by its text past the root,
 /// as v1's `_relpath` spells it.
 #[test_case("/w", "/w/a/b", "a/b"; "a path below it")]

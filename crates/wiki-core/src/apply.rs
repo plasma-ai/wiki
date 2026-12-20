@@ -189,8 +189,7 @@ fn applied(
 /// order and stripped of its stray blank lines, before the rest of the
 /// text. A text with no closed block is returned as it is.
 fn stamped<'t>(planned: &'t str, now: &str) -> Result<Cow<'t, str>, StampError> {
-    let lines: Vec<&str> = planned.split('\n').collect();
-    let Some((block, _)) = wiki_format::extract_frontmatter(&lines) else {
+    let (Some(block), _) = wiki_format::parse_page(planned) else {
         return Ok(Cow::Borrowed(planned));
     };
     // The order and the strip come after the stamp, since it is the stamp

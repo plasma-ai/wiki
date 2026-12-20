@@ -609,64 +609,9 @@ pub fn check_ignore<C: AsRef<[u8]>>(
 ) -> Result<IgnoreProbe, InputError> {
     let mut payload = Vec::new();
     for candidate in candidates {
-        push_candidate(&mut payload, candidate.as_ref());
+        push_candidate(&mut payload, b"", candidate.as_ref());
     }
-    probe(git, root, payload, context)
-}
-
-/// Probes every path of a wiki against its repository's ignore rules, as
-/// v1's `_gitignore_matches` does: the root, as `.`, its index, and each
-/// path of `listing`, so one call answers both whether the repository
-/// ignores the wiki ([`IgnoreProbe::ignores_wiki`]) and what the fence
-/// holds ([`IgnoreProbe::into_fence`]).
-///
-/// `listing` is every entry below the root with no name on its path that
-/// opens with a dot, a symlinked folder included and nothing below it, as a
-/// walk that follows no link lists it, each relative to the root and joined
-/// with `/`. It must be the whole listing: git refuses the whole batch for a
-/// path beyond a symlinked folder, so no path may be added, and one left out
-/// would read as unfenced.
-///
-/// # Errors
-///
-/// Returns the errors of [`check_ignore`].
-pub fn gitignore_matches<C: AsRef<[u8]>>(
-    git: &Git,
-    root: &Path,
-    listing: impl IntoIterator<Item = C>,
-    context: Context<'_>,
-) -> Result<IgnoreProbe, InputError> {
-    let mut payload = Vec::new();
-    push_candidate(&mut payload, b".");
-    push_candidate(&mut payload, INDEX.as_bytes());
-    for path in listing {
-        push_candidate(&mut payload, path.as_ref());
-    }
-    probe(git, root, payload, context)
-}
-
-/// Runs [`gitignore_matches`] on a pre-built NUL-delimited `./<path>\0`
-/// payload (already opened with `./.\0./_index.md\0`), avoiding intermediate
-/// per-entry `Vec<u8>` allocations during large-wiki walks.
-pub(crate) fn gitignore_matches_payload(
-    git: &Git,
-    root: &Path,
-    payload: Vec<u8>,
-    context: Context<'_>,
-) -> Result<IgnoreProbe, InputError> {
-    probe(git, root, payload, context)
-}
-
-/// Appends `./<folder>/<name>\0` (or `./<name>\0` when `folder` is empty) to
-/// a fence-probe payload without allocating an intermediate path buffer.
-pub(crate) fn push_joined_candidate(payload: &mut Vec<u8>, folder: &[u8], name: &[u8]) {
-    payload.extend_from_slice(b"./");
-    if !folder.is_empty() {
-        payload.extend_from_slice(folder);
-        payload.push(b'/');
-    }
-    payload.extend_from_slice(name);
-    payload.push(0);
+    gitignore_matches(git, root, payload, context)
 }
 
 /// Probes whether the repository's ignore rules fence the folder `relative`
@@ -699,15 +644,25 @@ pub fn probe_gitignore_fence(
     })
 }
 
-/// Adds `candidate` to the stdin of a fence probe.
-fn push_candidate(payload: &mut Vec<u8>, candidate: &[u8]) {
+/// Appends a NUL-terminated path to the stdin of a fence probe. A walk
+/// passes the folder separately to avoid allocating a path per entry.
+pub(crate) fn push_candidate(payload: &mut Vec<u8>, folder: &[u8], name: &[u8]) {
     payload.extend_from_slice(b"./");
-    payload.extend_from_slice(candidate);
+    if !folder.is_empty() {
+        payload.extend_from_slice(folder);
+        payload.push(b'/');
+    }
+    payload.extend_from_slice(name);
     payload.push(0);
 }
 
-/// Runs the fence's probe on `payload` at `root`, and reads its answer.
-fn probe(
+/// Runs the fence's probe on the paths added by [`push_candidate`] and
+/// reads its answer.
+///
+/// # Errors
+///
+/// Returns the errors of [`check_ignore`].
+pub(crate) fn gitignore_matches(
     git: &Git,
     root: &Path,
     payload: Vec<u8>,

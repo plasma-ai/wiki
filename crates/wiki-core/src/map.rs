@@ -222,9 +222,7 @@ pub fn map(
     options: &MapOptions,
     context: Context<'_>,
 ) -> Run<Map, MapError> {
-    let mut notices = Vec::new();
-    let result = mapped_text(listing, settings, name, options, context, &mut notices);
-    Run { result, notices }
+    mapped::<Text>(listing, settings, name, options, context)
 }
 
 /// Computes the summary metrics of [`map`] (`map --stat`) without keeping all
@@ -240,193 +238,108 @@ pub fn map_stat(
     options: &MapOptions,
     context: Context<'_>,
 ) -> Run<MapStat, MapError> {
-    let mut notices = Vec::new();
-    let result = mapped_stat(listing, settings, name, options, context, &mut notices);
-    Run { result, notices }
+    mapped::<Summary>(listing, settings, name, options, context)
 }
 
-/// Computes Python-equivalent `(lines, chars, words)` metrics for a single
-/// contiguous rendered map string `text`.
-fn summarize_text(text: &str, markerless: bool) -> MapStat {
-    if text.is_empty() {
-        return MapStat {
-            lines: 0,
-            chars: 0,
-            words: 0,
-            markerless,
-        };
-    }
-    let lines = text::splitlines(text).count();
-    let chars = text::len(text);
-    let words = text::split(text).count();
-    MapStat {
-        lines,
-        chars,
-        words,
-        markerless,
-    }
+/// A category filter can discard a folder after seeing its children.
+/// Both renderers can undo a row without keeping the subtree in memory.
+trait Rows: Default {
+    type Checkpoint: Copy + Eq;
+    type Output;
+
+    fn checkpoint(&self) -> Self::Checkpoint;
+    fn rollback(&mut self, checkpoint: Self::Checkpoint);
+    fn row(&mut self, write: impl FnOnce(&mut String));
+    fn finish(self, markerless: bool) -> Self::Output;
 }
 
-/// Streaming accumulator for `map --stat` when no category-filter rollback is
-/// needed, avoiding retaining the full rendered text in memory while matching
-/// Python's `splitlines()` / `split()` semantics on every Unicode line break.
+/// The tree, with one newline between adjacent rows.
 #[derive(Default)]
-struct StatSink {
-    /// Count of rendered rows pushed so far.
+struct Text {
+    buf: String,
     rows: usize,
-    /// Total Unicode scalar count including `\n` separators between rows.
-    chars: usize,
-    /// Total whitespace-separated word count across all rows.
-    words: usize,
-    /// Reusable single-line scratch buffer.
-    line_buf: String,
-    /// Count of Python line breaks seen across the joined output so far.
-    breaks: usize,
-    /// Whether the most recently seen character was a lone `\r` that could
-    /// pair with the next `\n` join separator into a single `\r\n` break.
-    prev_ended_cr: bool,
-    /// Whether the joined output so far ends with a Python line break.
-    ended_with_break: bool,
 }
 
-impl StatSink {
-    /// Records one rendered row already formatted into `self.line_buf`.
-    fn commit_row(&mut self) {
+impl Rows for Text {
+    type Checkpoint = (usize, usize);
+    type Output = Map;
+
+    fn checkpoint(&self) -> Self::Checkpoint {
+        (self.buf.len(), self.rows)
+    }
+
+    fn rollback(&mut self, (bytes, rows): Self::Checkpoint) {
+        self.buf.truncate(bytes);
+        self.rows = rows;
+    }
+
+    fn row(&mut self, write: impl FnOnce(&mut String)) {
         if self.rows > 0 {
-            self.chars += 1;
-            if !self.prev_ended_cr {
-                self.breaks += 1;
-            }
-            self.ended_with_break = true;
-            self.prev_ended_cr = false;
+            self.buf.push('\n');
         }
         self.rows += 1;
-        self.chars += text::len(&self.line_buf);
-        self.words += text::split(&self.line_buf).count();
-        if !self.line_buf.is_empty() {
-            if !self
-                .line_buf
-                .contains(|c: char| unicode::LINE_BREAK.contains(c))
-            {
-                self.ended_with_break = false;
-                self.prev_ended_cr = false;
-            } else {
-                let mut chars = self.line_buf.chars().peekable();
-                while let Some(c) = chars.next() {
-                    if c == '\r' && chars.peek() == Some(&'\n') {
-                        let _ = chars.next();
-                        self.breaks += 1;
-                        self.ended_with_break = true;
-                        self.prev_ended_cr = false;
-                    } else if unicode::LINE_BREAK.contains(c) {
-                        self.breaks += 1;
-                        self.ended_with_break = true;
-                        self.prev_ended_cr = c == '\r';
-                    } else {
-                        self.ended_with_break = false;
-                        self.prev_ended_cr = false;
-                    }
-                }
-            }
-        }
-        self.line_buf.clear();
+        write(&mut self.buf);
     }
 
-    /// Finalizes accumulated metrics into a [`MapStat`].
-    fn finish(self, markerless: bool) -> MapStat {
-        let lines = if self.chars == 0 {
-            0
-        } else if self.ended_with_break {
-            self.breaks
-        } else {
-            self.breaks + 1
-        };
-        MapStat {
-            lines,
-            chars: self.chars,
-            words: self.words,
+    fn finish(self, markerless: bool) -> Map {
+        Map {
+            text: self.buf,
             markerless,
         }
     }
 }
 
-/// Output destination for recursive map rendering: either a single contiguous
-/// text buffer (supporting O(1) truncation rollback for category filters) or a
-/// zero-retention stat accumulator.
-enum RenderSink {
-    /// Single contiguous output buffer for `map`.
-    Text {
-        /// Rendered lines separated by `\n`.
-        buf: String,
-        /// Number of lines currently in `buf`.
-        rows: usize,
-    },
-    /// Streaming accumulator for `map --stat` (when `category` is `None`).
-    Stat(StatSink),
+/// A size summary needs only one row of scratch space.
+#[derive(Default)]
+struct Summary {
+    buf: String,
+    size: Size,
 }
 
-impl RenderSink {
-    /// Creates a new text sink.
-    fn text() -> Self {
-        Self::Text {
-            buf: String::new(),
-            rows: 0,
-        }
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct Size {
+    lines: usize,
+    chars: usize,
+    words: usize,
+    /// Does the next separator add a line to the joined text?
+    extra_line: bool,
+    has_row: bool,
+}
+
+impl Rows for Summary {
+    type Checkpoint = Size;
+    type Output = MapStat;
+
+    fn checkpoint(&self) -> Size {
+        self.size
     }
 
-    /// Creates a new streaming stat sink.
-    fn stat() -> Self {
-        Self::Stat(StatSink::default())
+    fn rollback(&mut self, checkpoint: Size) {
+        self.size = checkpoint;
     }
 
-    /// Returns a rollback checkpoint `(byte_len, row_count)` for text sinks.
-    fn checkpoint(&self) -> (usize, usize) {
-        match self {
-            Self::Text { buf, rows } => (buf.len(), *rows),
-            Self::Stat(stat) => (0, stat.rows),
-        }
+    fn row(&mut self, write: impl FnOnce(&mut String)) {
+        self.buf.clear();
+        write(&mut self.buf);
+        self.size.chars += usize::from(self.size.has_row) + text::len(&self.buf);
+        self.size.words += text::split(&self.buf).count();
+        self.size.lines += usize::from(self.size.extra_line) + text::splitlines(&self.buf).count();
+        self.size.has_row = true;
+        // splitlines counts an unterminated last line. A separator after a
+        // CR completes a CRLF. Only an empty or otherwise terminated row
+        // gains another line when we append the separator.
+        self.size.extra_line = self.buf.is_empty()
+            || self
+                .buf
+                .ends_with(|c| c != '\r' && unicode::LINE_BREAK.contains(c));
     }
 
-    /// Restores a text sink back to `checkpoint`.
-    fn rollback(&mut self, checkpoint: (usize, usize)) {
-        match self {
-            Self::Text { buf, rows } => {
-                buf.truncate(checkpoint.0);
-                *rows = checkpoint.1;
-            }
-            Self::Stat(_) => unreachable!("stat sink does not support rollback"),
-        }
-    }
-
-    /// Returns the number of rows currently committed.
-    fn row_count(&self) -> usize {
-        match self {
-            Self::Text { rows, .. } => *rows,
-            Self::Stat(stat) => stat.rows,
-        }
-    }
-
-    /// Opens a new row and returns a mutable buffer to format the row into.
-    fn begin_row(&mut self) -> &mut String {
-        match self {
-            Self::Text { buf, rows } => {
-                if *rows > 0 {
-                    buf.push('\n');
-                }
-                *rows += 1;
-                buf
-            }
-            Self::Stat(stat) => {
-                stat.line_buf.clear();
-                &mut stat.line_buf
-            }
-        }
-    }
-
-    /// Commits the row opened by [`Self::begin_row`].
-    fn end_row(&mut self) {
-        if let Self::Stat(stat) = self {
-            stat.commit_row();
+    fn finish(self, markerless: bool) -> MapStat {
+        MapStat {
+            lines: self.size.lines,
+            chars: self.size.chars,
+            words: self.size.words,
+            markerless,
         }
     }
 }
@@ -478,80 +391,36 @@ fn prepare_map<'s>(
     Ok((policy, scope, counts, indexes))
 }
 
-/// Draws the tree's contiguous text as [`map`] does, pushing each notice onto
-/// `notices` as it is emitted.
-fn mapped_text(
+/// Runs the same walk and render for the tree and its size summary.
+fn mapped<R: Rows>(
     listing: &mut Listing<'_>,
     settings: &Settings,
     name: &str,
     options: &MapOptions,
     context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<Map, MapError> {
-    let (policy, scope, counts, mut indexes) =
-        prepare_map(listing, settings, name, options, context, notices)?;
-    let rendered = context.time(
-        || Stage::Rules,
-        || {
-            render_to_sink(
-                listing,
-                &mut indexes,
-                scope.as_str(),
-                options,
-                policy,
-                &counts,
-                context,
-                RenderSink::text(),
-            )
-        },
-    );
-    notices.extend(rendered.notices);
-    rendered.result.map(|(sink, markerless)| match sink {
-        RenderSink::Text { buf, .. } => Map {
-            text: buf,
-            markerless,
-        },
-        RenderSink::Stat(_) => unreachable!("text render uses a text sink"),
-    })
-}
-
-/// Computes `map --stat` directly through a streaming sink when unfiltered, or
-/// via the single contiguous buffer when category filtering requires rollback.
-fn mapped_stat(
-    listing: &mut Listing<'_>,
-    settings: &Settings,
-    name: &str,
-    options: &MapOptions,
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<MapStat, MapError> {
-    let (policy, scope, counts, mut indexes) =
-        prepare_map(listing, settings, name, options, context, notices)?;
-    let sink = if options.category.is_some() {
-        RenderSink::text()
-    } else {
-        RenderSink::stat()
-    };
-    let rendered = context.time(
-        || Stage::Rules,
-        || {
-            render_to_sink(
-                listing,
-                &mut indexes,
-                scope.as_str(),
-                options,
-                policy,
-                &counts,
-                context,
-                sink,
-            )
-        },
-    );
-    notices.extend(rendered.notices);
-    rendered.result.map(|(sink, markerless)| match sink {
-        RenderSink::Stat(stat) => stat.finish(markerless),
-        RenderSink::Text { buf, .. } => summarize_text(&buf, markerless),
-    })
+) -> Run<R::Output, MapError> {
+    let mut notices = Vec::new();
+    let result = (|| {
+        let (policy, scope, counts, mut indexes) =
+            prepare_map(listing, settings, name, options, context, &mut notices)?;
+        let rendered = context.time(
+            || Stage::Rules,
+            || {
+                render_rows::<R>(
+                    listing,
+                    &mut indexes,
+                    scope.as_str(),
+                    options,
+                    policy,
+                    &counts,
+                    context,
+                )
+            },
+        );
+        notices.extend(rendered.notices);
+        rendered.result
+    })();
+    Run { result, notices }
 }
 
 /// The indexes of the folders the rows reach, each read once.
@@ -938,35 +807,11 @@ pub fn render(
     counts: &Counts,
     context: Context<'_>,
 ) -> Run<Map, MapError> {
-    let Run { result, notices } = render_to_sink(
-        listing,
-        indexes,
-        scope,
-        options,
-        policy,
-        counts,
-        context,
-        RenderSink::text(),
-    );
-    Run {
-        result: result.map(|(sink, markerless)| match sink {
-            RenderSink::Text { buf, .. } => Map {
-                text: buf,
-                markerless,
-            },
-            RenderSink::Stat(_) => unreachable!("render uses a text sink"),
-        }),
-        notices,
-    }
+    render_rows::<Text>(listing, indexes, scope, options, policy, counts, context)
 }
 
-/// Renders the map directly into `sink`, shared by [`render`], [`map`], and
-/// [`map_stat`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper mirrors render()'s inputs plus the output sink"
-)]
-fn render_to_sink(
+/// Renders each visible row in tree order.
+fn render_rows<R: Rows>(
     listing: &mut Listing<'_>,
     indexes: &mut Indexes,
     scope: &str,
@@ -974,8 +819,8 @@ fn render_to_sink(
     policy: &MapPolicy,
     counts: &Counts,
     context: Context<'_>,
-    mut sink: RenderSink,
-) -> Run<(RenderSink, bool), MapError> {
+) -> Run<R::Output, MapError> {
+    let mut sink = R::default();
     let mut notices = Vec::new();
     let folder_words = counts::folder_words(counts);
     let view = View {
@@ -999,7 +844,7 @@ fn render_to_sink(
         let mut indent = String::new();
         pass.map_folder(scope, &mut indent, 0, &view, &matches, &mut sink)?;
         let markerless = pass.warn_markerless(scope)?;
-        Ok((sink, markerless))
+        Ok(sink.finish(markerless))
     })();
     Run { result, notices }
 }
@@ -1076,7 +921,7 @@ impl Pass<'_, '_> {
         depth: u64,
         view: &View<'_>,
         matches: &HashSet<String>,
-        sink: &mut RenderSink,
+        sink: &mut impl Rows,
     ) -> Result<(), MapError> {
         if usize::try_from(depth).is_ok_and(|depth| depth >= RECURSION_LIMIT) {
             return Err(MapError::Recursion);
@@ -1090,9 +935,9 @@ impl Pass<'_, '_> {
                     .expect("a folder a row reaches should be a path below the root");
                 let name =
                     name::path_to_name(self.listing.root(), &path).map_err(MapError::RootName)?;
-                let out = sink.begin_row();
-                let _ = write!(out, "{indent}{name}/ (unindexed)");
-                sink.end_row();
+                sink.row(|out| {
+                    let _ = write!(out, "{indent}{name}/ (unindexed)");
+                });
             }
             return Ok(());
         };
@@ -1115,8 +960,7 @@ impl Pass<'_, '_> {
             }
             let unindexed = is_folder && !row.broken && !row.child_index();
             let checkpoint = sink.checkpoint();
-            {
-                let out = sink.begin_row();
+            sink.row(|out| {
                 out.push_str(indent);
                 out.push_str(&row.label);
                 if unindexed {
@@ -1131,9 +975,8 @@ impl Pass<'_, '_> {
                 if view.options.desc {
                     write_described(out, &row.desc, view.desc_limit, &view.policy.ellipsis);
                 }
-            }
-            sink.end_row();
-            let rows_after_parent = sink.row_count();
+            });
+            let rows_after_parent = sink.checkpoint();
             if is_folder
                 && !unindexed
                 && !row.broken
@@ -1151,7 +994,7 @@ impl Pass<'_, '_> {
             // matched the filter, roll back the parent line cleanly.
             if is_folder
                 && !matches_category
-                && sink.row_count() == rows_after_parent
+                && sink.checkpoint() == rows_after_parent
                 && (unindexed || row.broken || !matches.contains(row.child()))
             {
                 sink.rollback(checkpoint);
@@ -1500,19 +1343,23 @@ fn is_file(path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    /// Checks that streaming [`StatSink`] matches [`summarize_text`] across
+    /// Checks the size against the complete tree, including
     /// empty inputs, trailing empty lines, and embedded line separators.
     #[test]
-    fn stat_sink_matches_summarize_text_metrics() {
+    fn the_summary_counts_the_joined_rows() {
         let check = |rows: &[&str], markerless: bool| {
-            let mut sink = StatSink::default();
+            let mut sink = Summary::default();
             for row in rows {
-                sink.line_buf.push_str(row);
-                sink.commit_row();
+                sink.row(|out| out.push_str(row));
             }
             let streamed = sink.finish(markerless);
             let joined = rows.join("\n");
-            let exact = summarize_text(&joined, markerless);
+            let exact = MapStat {
+                lines: text::splitlines(&joined).count(),
+                chars: text::len(&joined),
+                words: text::split(&joined).count(),
+                markerless,
+            };
             assert_eq!(streamed, exact, "rows={rows:?}");
         };
 

@@ -27,7 +27,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -578,9 +577,9 @@ fn rank(
 /// A file of the write-ahead log that cannot be written is left by another
 /// user, and SQLite builds differ in how they fail on one, so the index is
 /// removed first. The test opens each file for writing without waiting
-/// (`O_NONBLOCK`), as an open of a FIFO waits for a reader, and a failed
-/// open counts only where the file is regular. An index that cannot be
-/// opened is removed and made anew, once.
+/// (`O_NONBLOCK`), as an open of a FIFO waits for a reader. Only a regular
+/// file that denies the write counts. A lock or I/O error at open leaves
+/// the index in place, as it does during the query.
 fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
     let cache = root.join(CACHE);
     fs::create_dir_all(&cache).map_err(|error| SearchError::Cache {
@@ -602,20 +601,13 @@ fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&companion)
-            .is_err()
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
             && companion.is_file()
     });
     if stale {
         discard(&cache)?;
     }
-    let path = cache.join(DATABASE);
-    match connect(&path) {
-        Ok(connection) => Ok(connection),
-        Err(_) => {
-            discard(&cache)?;
-            Ok(connect(&path)?)
-        }
-    }
+    Ok(connect(&cache.join(DATABASE))?)
 }
 
 /// Removes the index in the cache folder `cache`, with the files of its
@@ -638,70 +630,60 @@ fn discard(cache: &Path) -> Result<(), SearchError> {
 /// here, before any row is read.
 fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
     let connection = Connection::open(path)?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.execute_batch("PRAGMA page_size=8192;")?;
     connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
     connection.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
-    connection.busy_timeout(BUSY_TIMEOUT)?;
     Ok(connection)
 }
 
-/// Returns whether the open index already holds `SCHEMA_VERSION`, the
-/// `notes_fts` table, and the exact set of `(path, mtime_ns, size)` entries
-/// in `present`, using a read-only scan so warm queries take no write lock.
+/// Returns whether the index has all three tables and the right version.
+/// A missing table invalidates the other two: the signatures and the
+/// full-text rows must describe the same pages.
+fn schema_matches(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    let complete: bool = connection.query_row(
+        "SELECT count(*) = 3 FROM sqlite_schema WHERE type = 'table' \
+        AND name IN ('meta', 'files', 'notes_fts')",
+        (),
+        |row| row.get(0),
+    )?;
+    if !complete {
+        return Ok(false);
+    }
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'schema_version' AND value = ?)",
+        (SCHEMA_VERSION,),
+        |row| row.get(0),
+    )
+}
+
+/// Returns whether the index holds exactly the paths and signatures in
+/// `present`, without taking a write lock.
 fn is_current(
     connection: &Connection,
     present: &HashMap<Cow<'_, str>, Present<'_>>,
     context: Context<'_>,
 ) -> Result<bool, SearchError> {
     context.check_interrupt()?;
-    let result: Result<bool, rusqlite::Error> = (|| {
-        let version = connection
-            .prepare("SELECT value FROM meta WHERE key = 'schema_version'")?
-            .query_map((), |row| row.get::<_, Option<String>>(0))?
-            .next()
-            .transpose()?
-            .flatten();
-        if version.as_deref() != Some(SCHEMA_VERSION) {
-            return Ok(false);
-        }
-        let has_fts = connection
-            .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'")?
-            .query_map((), |_| Ok(()))?
-            .next()
-            .transpose()?
-            .is_some();
-        if !has_fts {
-            return Ok(false);
-        }
-        let mut statement = connection.prepare("SELECT path, mtime_ns, size FROM files")?;
-        let mut rows = statement.query(())?;
-        let mut count = 0_usize;
-        while let Some(row) = rows.next()? {
-            if count & 0xfff == 0 && context.check_interrupt().is_err() {
-                return Ok(false);
-            }
-            let path = row.get_ref(0)?.as_str()?;
-            let signature = Signature {
-                mtime_ns: row.get(1)?,
-                size: row.get(2)?,
-            };
-            if present.get(path).map(|entry| entry.signature) != Some(signature) {
-                return Ok(false);
-            }
-            count += 1;
-        }
-        Ok(count == present.len())
-    })();
-    context.check_interrupt()?;
-    match result {
-        Ok(current) => Ok(current),
-        Err(rusqlite::Error::SqliteFailure(failure, _))
-            if failure.extended_code == SQLITE_ERROR =>
-        {
-            Ok(false)
-        }
-        Err(error) => Err(error.into()),
+    if !schema_matches(connection)? {
+        return Ok(false);
     }
+    let mut statement = connection.prepare("SELECT path, mtime_ns, size FROM files")?;
+    let mut rows = statement.query(())?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        context.check_interrupt()?;
+        let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        let signature = Signature {
+            mtime_ns: row.get(1)?,
+            size: row.get(2)?,
+        };
+        if present.get(path).map(|entry| entry.signature) != Some(signature) {
+            return Ok(false);
+        }
+        count += 1;
+    }
+    Ok(count == present.len())
 }
 
 /// Brings the index level with `files`, below the wiki's root `root`: the
@@ -759,9 +741,13 @@ fn refresh(
         );
     }
 
-    if is_current(connection, &present, context)? {
+    // Read the schema and the signatures from one snapshot. If a writer
+    // is needed, check both again under its lock.
+    let snapshot = connection.transaction()?;
+    if is_current(&snapshot, &present, context)? {
         return Ok(());
     }
+    drop(snapshot);
 
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     ensure_schema(&transaction)?;
@@ -772,6 +758,7 @@ fn refresh(
             transaction.prepare("SELECT path, mtime_ns, size, fts_rowid FROM files")?;
         let mut rows = statement.query(())?;
         while let Some(row) = rows.next()? {
+            context.check_interrupt()?;
             existing_rows += 1;
             let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
             let signature = Signature {
@@ -826,6 +813,7 @@ fn refresh(
         let mut delete_fts = transaction.prepare("DELETE FROM notes_fts WHERE rowid = ?")?;
         let mut delete_file = transaction.prepare("DELETE FROM files WHERE path = ?")?;
         for (path, rowid) in &removed {
+            context.check_interrupt()?;
             if let Some(rowid) = rowid {
                 delete_fts.execute((*rowid,))?;
             }
@@ -857,64 +845,48 @@ fn refresh(
         }
     };
 
-    if changed.len() <= 256 {
-        let reads = context.time(
-            || Stage::Read,
-            || parallel::map(&changed, context, read_one),
-        )?;
-        if !changed.is_empty() {
-            let mut statements = WriteStatements::prepare(&transaction)?;
+    if !changed.is_empty() {
+        let mut statements = WriteStatements::prepare(&transaction)?;
+        let read = |paths: &[&str]| {
+            context.time(|| Stage::Read, || parallel::map(paths, context, read_one))
+        };
+        let mut write = |paths: &[&str], reads| {
+            context.check_interrupt()?;
             write_batch_stmts(
                 &transaction,
                 &mut statements,
                 &present,
-                &changed,
+                paths,
                 reads,
                 &mut pending_notices,
-            )?;
-        }
-    } else {
-        let mut statements = WriteStatements::prepare(&transaction)?;
-        let (tx, rx) = mpsc::sync_channel::<(&[&str], Result<Vec<Read>, SearchError>)>(queue_depth);
-        let mut write_error: Option<SearchError> = None;
-        let mut read_error: Option<SearchError> = None;
-        thread::scope(|scope| {
-            let changed_ref = &changed;
-            scope.spawn(move || {
-                for chunk in changed_ref.chunks(batch_size) {
-                    let batch =
-                        context.time(|| Stage::Read, || parallel::map(chunk, context, read_one));
-                    let is_err = batch.is_err();
-                    if tx.send((chunk, batch)).is_err() || is_err {
-                        break;
-                    }
-                }
-            });
-
-            for (chunk, batch) in rx {
-                let reads = match batch {
-                    Ok(reads) => reads,
-                    Err(error) => {
-                        read_error = Some(error);
-                        break;
-                    }
-                };
-                if write_error.is_none()
-                    && let Err(error) = write_batch_stmts(
-                        &transaction,
-                        &mut statements,
-                        &present,
-                        chunk,
-                        reads,
-                        &mut pending_notices,
-                    )
-                {
-                    write_error = Some(error);
-                }
+            )
+        };
+        let batches = changed.chunks(batch_size);
+        // The writer must never block a pool worker waiting for another
+        // worker in the same pool. A single batch needs no channel either.
+        if batches.len() == 1 || rayon::current_thread_index().is_some() {
+            for paths in batches {
+                write(paths, read(paths)?)?;
             }
-        });
-        if let Some(error) = read_error.or(write_error) {
-            return Err(error);
+        } else {
+            rayon::in_place_scope(|scope| {
+                let (sender, receiver) = mpsc::sync_channel(queue_depth);
+                scope.spawn(move |_| {
+                    for paths in batches {
+                        let reads = read(paths);
+                        let failed = reads.is_err();
+                        if sender.send((paths, reads)).is_err() || failed {
+                            break;
+                        }
+                    }
+                });
+                // Returning drops the receiver before the scope joins the
+                // reader, so a failed write wakes a reader blocked in send.
+                for (paths, reads) in receiver {
+                    write(paths, reads?)?;
+                }
+                Ok::<_, SearchError>(())
+            })?;
         }
     }
 
@@ -1001,38 +973,28 @@ fn write_batch_stmts(
     Ok(())
 }
 
-/// Makes the index's tables where they are missing, and drops those of
-/// another version first, so they are filled again.
+/// Rebuilds all the index tables together if one is missing or their
+/// version differs.
 fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
-    transaction.execute(
-        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)",
-        (),
-    )?;
-    let version: Option<String> = transaction
-        .prepare("SELECT value FROM meta WHERE key = 'schema_version'")?
-        .query_map((), |row| row.get::<_, Option<String>>(0))?
-        .next()
-        .transpose()?
-        .flatten();
-    if version.is_some_and(|version| version != SCHEMA_VERSION) {
-        transaction.execute("DROP TABLE IF EXISTS notes_fts", ())?;
-        transaction.execute("DROP TABLE IF EXISTS files", ())?;
+    if schema_matches(transaction)? {
+        return Ok(());
     }
-    transaction.execute(
-        "CREATE TABLE IF NOT EXISTS files (\
-        path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, \
-        fts_rowid INTEGER)",
-        (),
+    transaction.execute_batch(
+        "DROP TABLE IF EXISTS notes_fts;
+        DROP TABLE IF EXISTS files;
+        DROP TABLE IF EXISTS meta;
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE files (
+            path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
+            fts_rowid INTEGER
+        );
+        CREATE VIRTUAL TABLE notes_fts USING fts5(
+            title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED,
+            tokenize=\"unicode61 remove_diacritics 2\", prefix=\"2 3\"
+        );",
     )?;
     transaction.execute(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(\
-        title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED, \
-        tokenize=\"unicode61 remove_diacritics 2\", prefix=\"2 3\")",
-        (),
-    )?;
-    transaction.execute(
-        "INSERT INTO meta(key, value) VALUES('schema_version', ?) \
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
         (SCHEMA_VERSION,),
     )?;
     Ok(())
@@ -1159,6 +1121,20 @@ mod tests {
         let mut bad_connection = connect(&root.join("index-bad.db"))?;
         let err = refresh(&mut bad_connection, root, &refs, context, &mut notices);
         assert!(matches!(err, Err(SearchError::ReadField { .. })));
+
+        // A write failure in the first batch takes precedence over the bad
+        // page in the second. No partial results may survive the failure.
+        connection.execute_batch(
+            "DELETE FROM notes_fts;
+            DELETE FROM files;
+            CREATE TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = 'p-001.md'
+            BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;",
+        )?;
+        let err = refresh(&mut connection, root, &refs, context, &mut notices);
+        assert!(matches!(err, Err(SearchError::Index(_))));
+        let rows: i64 =
+            connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
+        assert_eq!(rows, 0);
         Ok(())
     }
 }

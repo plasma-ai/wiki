@@ -247,11 +247,16 @@ fn an_index_sees_the_files_planned_before_it() -> TestResult {
     let deeper = RelativePath::new("a/b/_index.md")?;
     let own = RelativePath::new("a/_index.md")?;
     let above = RelativePath::new("_index.md")?;
+    let pages = [
+        (&page, Position::Page(7), fields("page")),
+        (&deeper, Position::Index(0), fields("deeper")),
+        (&own, Position::Index(1), fields("own")),
+        (&above, Position::Index(2), fields("above")),
+    ];
     let mut children = Children::default();
-    children.insert(page.clone(), Position::Page(7), fields("page"));
-    children.insert(deeper.clone(), Position::Index(0), fields("deeper"));
-    children.insert(own.clone(), Position::Index(1), fields("own"));
-    children.insert(above.clone(), Position::Index(2), fields("above"));
+    for (path, position, fields) in &pages {
+        children.insert(path, *position, fields);
+    }
 
     let reader = Position::Index(1);
     assert_eq!(children.seen_from(reader, &page), Some(&fields("page")));

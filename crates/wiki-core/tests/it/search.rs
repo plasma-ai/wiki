@@ -287,6 +287,24 @@ fn a_corrupt_index_is_made_anew() -> TestResult {
     Ok(())
 }
 
+/// Checks that a temporary failure to open a healthy index leaves it in
+/// place for the next search.
+#[test]
+fn an_index_that_cannot_be_opened_is_kept() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
+    let original = fs::read(&database)?;
+    let permissions = fs::metadata(&database)?.permissions();
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o000))?;
+    let result = sandbox.search("walrus", "", None);
+    fs::set_permissions(&database, permissions)?;
+    assert!(matches!(result, Err(SearchError::Index(_))));
+    assert_eq!(fs::read(database)?, original);
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    Ok(())
+}
+
 /// Checks that an index SQLite cannot write, one beside a write-ahead log
 /// another user left, and one of another version are each filled again.
 #[test]
@@ -315,6 +333,26 @@ fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
     )?;
     drop(connection);
     assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
+    Ok(())
+}
+
+/// Checks that a partial index is rebuilt as a whole, so each unchanged
+/// page is found once and the next edit replaces its original row.
+#[test_case("DROP TABLE notes_fts" ; "missing full text table")]
+#[test_case("DROP TABLE files" ; "missing signatures")]
+#[test_case("DELETE FROM meta; DELETE FROM notes_fts" ; "missing version")]
+fn an_incomplete_index_is_filled_again(damage: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
+    let connection = rusqlite::Connection::open(database)?;
+    connection.execute_batch(damage)?;
+    drop(connection);
+
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    sandbox.write("a.md", b"beluga whale\n")?;
+    assert!(sandbox.paths("walrus")?.is_empty());
+    assert_eq!(sandbox.paths("beluga")?, ["a.md"]);
     Ok(())
 }
 

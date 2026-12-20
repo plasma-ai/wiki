@@ -497,10 +497,10 @@ pub(super) fn child_fields(
     written: Option<&Frontmatter>,
     now: &str,
 ) -> ChildFields {
-    let (cut, _) = wiki_format::parse_page(text);
+    let (cut, _) = wiki_format::split_page(text);
     // A text with no block reads no category and no desc, as written or as
     // it stands.
-    let Some(cut) = cut else {
+    let Some((cut, _)) = cut else {
         return ChildFields {
             category: Ok(String::new()),
             desc: Ok(None),
@@ -508,8 +508,8 @@ pub(super) fn child_fields(
         };
     };
     let (block, written) = match planned {
-        Some(planned) if *planned == cut => (planned.clone(), written.cloned()),
-        _ => (cut, None),
+        Some(planned) if planned.as_str() == cut => (planned.clone(), written.cloned()),
+        _ => (Frontmatter::new(cut), None),
     };
     let written = match written {
         Some(written) => Ok(written),

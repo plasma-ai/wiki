@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use wiki_pytext::text;
 
+use crate::frontmatter;
 use crate::frontmatter::Frontmatter;
 use crate::markdown;
 
@@ -14,31 +15,14 @@ use crate::markdown;
 /// Returns `(None, text)` when no closing frontmatter fence is present,
 /// matching [`crate::extract_frontmatter`].
 pub fn split_page(text: &str) -> (Option<(&str, usize)>, &str) {
-    let Some(first_end) = text.find('\n') else {
+    let Some((lines, end)) = frontmatter::block_size(text.split('\n')) else {
         return (None, text);
     };
-    if text::strip(text::lstrip_chars(&text[..first_end], "\u{feff}")) != "---" {
-        return (None, text);
-    }
-    let mut pos = first_end + 1;
-    let mut line_count = 1_usize;
-    loop {
-        line_count += 1;
-        let rest = &text[pos..];
-        let (line, line_end, has_next) = match rest.find('\n') {
-            Some(offset) => (&rest[..offset], pos + offset, true),
-            None => (rest, text.len(), false),
-        };
-        if text::rstrip(line) == "---" {
-            let block = &text[..line_end];
-            let body = if has_next { &text[line_end + 1..] } else { "" };
-            return (Some((block, line_count)), body);
-        }
-        if !has_next {
-            return (None, text);
-        }
-        pos = line_end + 1;
-    }
+    let (block, rest) = text.split_at(end);
+    (
+        Some((block, lines)),
+        rest.strip_prefix('\n').unwrap_or_default(),
+    )
 }
 
 /// Reads the text of a page as its frontmatter block and its content.
@@ -47,10 +31,7 @@ pub fn split_page(text: &str) -> (Option<(&str, usize)>, &str) {
 /// content is every line after it. A page with no block is all content.
 pub fn parse_page(text: &str) -> (Option<Frontmatter>, &str) {
     let (frontmatter, body) = split_page(text);
-    (
-        frontmatter.map(|(block, _)| Frontmatter::new(block.to_owned())),
-        body,
-    )
+    (frontmatter.map(|(block, _)| Frontmatter::new(block)), body)
 }
 
 /// Writes `# <name>` in place of the line of the heading

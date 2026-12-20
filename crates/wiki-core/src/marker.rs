@@ -55,14 +55,11 @@ pub(crate) fn index_missing_marker(text: &str, folder: &Folder) -> bool {
 /// line ends the walk with none. A block that never closes is a truncated
 /// index, not a rewritten delimiter.
 pub fn index_mangled_marker(text: &str) -> bool {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let line_number = wiki_format::extract_frontmatter(&lines).map_or(0, |(_, line)| line);
-    let opener = lines
-        .iter()
-        .find(|line| !text::strip(line).is_empty())
-        .copied()
-        .unwrap_or_default();
-    if (line_number == 0) && (text::strip(text::lstrip_chars(opener, "\u{feff}")) == "---") {
+    let (block, body) = wiki_format::split_page(text);
+    if block.is_none()
+        && let Some(opener) = text.split('\n').find(|line| !text::strip(line).is_empty())
+        && text::strip(text::lstrip_chars(opener, "\u{feff}")) == "---"
+    {
         return false;
     }
     // NOTE: The walk is coarser than the reader's reclaim of a run of rows:
@@ -71,7 +68,7 @@ pub fn index_mangled_marker(text: &str) -> bool {
     // otherwise.
     let mut in_run = false;
     let mut gap = true;
-    for line in &lines[line_number..] {
+    for line in body.split('\n') {
         let stripped = text::strip(line);
         if stripped.is_empty() || patterns::H1_LINE.match_start(stripped).is_some() {
             gap = true;

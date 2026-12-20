@@ -89,12 +89,12 @@ impl Exclusions {
         }
         // Only a pattern listed before the first one looked up can be named
         // in its place.
-        let mut segments = Segments::new(relative);
+        let mut segments = None;
         for (place, glob) in &self.wildcards {
-            if *place > first {
+            if *place >= first {
                 break;
             }
-            if glob.is_match_within(&mut segments) {
+            if glob.is_match_within(segments.get_or_insert_with(|| Segments::new(relative))) {
                 return Some(&self.patterns[*place]);
             }
         }
