@@ -22,7 +22,7 @@ use crate::support::TestResult;
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
+    reason = "the test resolves and populates its own temporary directory"
 )]
 fn a_run_asked_to_stop_ends_the_read() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);

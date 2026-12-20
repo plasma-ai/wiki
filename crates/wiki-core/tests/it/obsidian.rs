@@ -127,7 +127,7 @@ fn offline_mode_refuses_a_value_that_is_not_utf8(value: &[u8], shown: &str) {
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test writes the files of the staged config it builds, and reads what the run wrote"
+    reason = "the test writes the staged config and reads what the run wrote"
 )]
 fn a_staged_config_with_nothing_to_download_installs_without_a_warning() -> TestResult {
     let (_guard, root) = temp_root()?;

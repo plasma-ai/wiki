@@ -56,10 +56,7 @@ const ESCAPE_ADVICE: &str = "a backslash starts an escape inside double quotes, 
 /// The failure of a check of one file, where v1's helper raises.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CheckFileError {
-    /// A reader of the block met a field whose first line holds no colon,
-    /// where v1 raises `IndexError`, with Python's words: a closed block
-    /// whose body opens with a line of two or three byte order marks, where
-    /// each key line is placed on the line above it.
+    /// A frontmatter field has no key line.
     #[error("list index out of range")]
     NoKeyLine {
         /// The key of the field.

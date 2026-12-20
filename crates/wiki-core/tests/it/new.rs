@@ -70,7 +70,7 @@ impl Sandbox {
     /// Makes the sandbox and its wiki.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -728,27 +728,27 @@ fn an_index_written_after_the_preflight_is_never_replaced(setup: &str) -> TestRe
     Ok(())
 }
 
-/// Checks that on a file system that folds case, a target typed in another
-/// case is judged as the disk spells it: an excluded folder is refused for
+/// Checks that a target is judged as the disk spells it, even when typed in
+/// another case on a volume that folds case: an excluded folder is refused for
 /// its pattern under either spelling, before the pre-flight would walk it
 /// and refuse its conflict marker in that refusal's place, and an indexed
 /// parent's index is written and named in the disk's spelling.
-#[cfg(target_os = "macos")]
-#[test_case("notes/x" ; "as on disk")]
-#[test_case("NOTES/x" ; "in another case")]
-fn a_mis_cased_target_is_judged_as_the_disk_spells_it(name: &str) -> TestResult {
+#[test_case("notes" ; "as on disk")]
+#[test_case("NOTES" ; "in another case")]
+fn a_mis_cased_target_is_judged_as_the_disk_spells_it(parent: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     // A volume formatted to keep case, as APFS may be, finds no `NOTES`.
     #[expect(
         clippy::print_stderr,
         reason = "the test says why it checks nothing on a volume that keeps case"
     )]
-    if !sandbox.path("NOTES").exists() {
+    if parent != "notes" && !sandbox.path(parent).try_exists()? {
         eprintln!("skipped: the temporary folder's volume does not fold case");
         return Ok(());
     }
     lay_out(&sandbox, "excluded conflict")?;
-    let Run { result, .. } = sandbox.create(name, "D.", "C.");
+    let name = format!("{parent}/x");
+    let Run { result, .. } = sandbox.create(&name, "D.", "C.");
     let refused = result
         .err()
         .ok_or_else(|| anyhow::anyhow!("{name:?} should be refused"))?;
@@ -760,7 +760,7 @@ fn a_mis_cased_target_is_judged_as_the_disk_spells_it(name: &str) -> TestResult 
 
     let sandbox = Sandbox::new()?;
     let created = sandbox
-        .create(&name.replace('x', "fresh"), "D.", "C.")
+        .create(&format!("{parent}/fresh"), "D.", "C.")
         .result?;
     assert_eq!(created.as_str(), "notes/fresh/_index.md");
     let text = sandbox.read("notes/fresh/_index.md")?;

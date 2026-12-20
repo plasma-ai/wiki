@@ -41,7 +41,7 @@ impl Sandbox {
     /// and its text, with the folders they are in.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -265,7 +265,7 @@ mod not_utf8 {
     use super::*;
 
     /// Checks that a scope a link leads to a folder whose name is not UTF-8
-    /// is refused as the walk refuses such a name (D4), naming the folder
+    /// is refused as the walk refuses such a name, naming the folder
     /// and the byte, and that a read a link leads to such a file resolves
     /// to it, as v1's does.
     #[test]
@@ -282,7 +282,7 @@ mod not_utf8 {
         assert_eq!(
             sandbox.resolve_folder("cafe", support::running()).map_err(|error| error.to_string()),
             Err(
-                "caf\\udce9: name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it"
+                "'caf\\udce9': name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it"
                     .to_owned()
             )
         );
@@ -304,7 +304,7 @@ mod not_utf8 {
         assert_eq!(
             name::path_to_name(&root, &RelativePath::root()).map_err(|error| error.to_string()),
             Err(format!(
-                "{}/wiki\\udcff: the name of the wiki's folder is not valid UTF-8 at byte 4; rename it in UTF-8",
+                "'{}/wiki\\udcff': the name of the wiki's folder is not valid UTF-8 at byte 4; rename it in UTF-8",
                 sandbox.root.display()
             ))
         );

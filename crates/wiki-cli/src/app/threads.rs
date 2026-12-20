@@ -83,7 +83,10 @@ pub(crate) fn build_pool(config: &Config) -> Result<Option<Cut>, ThreadsError> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.get())
         .build_global()
-        .map_err(|source| ThreadsError::Pool { threads, source })?;
+        .map_err(|error| ThreadsError::Pool {
+            threads,
+            source: PoolError(error),
+        })?;
     Ok(limit
         .filter(|_| config.threads.is_some() && threads < asked)
         .map(|limit| Cut {
@@ -140,16 +143,45 @@ pub(crate) enum ThreadsError {
         /// How many were asked for.
         threads: NonZeroUsize,
         /// Why they could not be.
-        source: rayon::ThreadPoolBuildError,
+        source: PoolError,
     },
 }
 
+/// A pool failure as one cause. Rayon displays the I/O error itself and
+/// also returns it as its source, which would print the same cause twice.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct PoolError(rayon::ThreadPoolBuildError);
+
 #[cfg(test)]
 mod tests {
+    use std::error::Error as _;
     use std::ffi::OsString;
+    use std::io;
     use std::os::unix::ffi::OsStringExt as _;
 
     use super::*;
+
+    /// Checks that a failed spawn names the I/O error exactly once in
+    /// the chain the command prints.
+    #[test]
+    fn a_failed_spawn_gives_one_cause() -> anyhow::Result<()> {
+        let error = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .spawn_handler(|_| Err(io::Error::other("no more threads")))
+            .build()
+            .expect_err("the spawn should fail");
+        let error = ThreadsError::Pool {
+            threads: NonZeroUsize::MIN,
+            source: PoolError(error),
+        };
+        let cause = error
+            .source()
+            .ok_or_else(|| anyhow::anyhow!("missing cause"))?;
+        assert_eq!(cause.to_string(), "no more threads");
+        assert!(cause.source().is_none());
+        Ok(())
+    }
 
     /// One value of `WIKI_THREADS`, and the count it names.
     struct Case {

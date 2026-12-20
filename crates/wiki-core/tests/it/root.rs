@@ -48,7 +48,7 @@ impl Sandbox {
     /// Makes a sandbox, with its home directory.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -543,7 +543,7 @@ fn the_island_search_sorts_a_name_that_is_not_utf8_as_its_surrogate() -> TestRes
         refused
             .as_ref()
             .is_err_and(|text| text.starts_with(&format!(
-                "Path encloses the wiki at: {}/\\udc80/island,",
+                "Path encloses the wiki at: '{}/\\udc80/island',",
                 host.display()
             ))),
         "{refused:?}"
@@ -737,9 +737,9 @@ fn a_run_asked_to_stop_ends_the_walks_below_a_folder() -> TestResult {
     Ok(())
 }
 
-/// Checks that a path that is not UTF-8 is written in a message and in a
-/// notice as Python writes it on stderr: each byte that does not decode as
-/// `\udcXX`.
+/// Checks that an error quotes a path that is not UTF-8. The description
+/// for the JSON report keeps the path unquoted. Each byte that does not
+/// decode appears as `\udcXX`.
 #[test]
 fn a_path_that_is_not_utf8_is_written_as_python_writes_it() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -749,7 +749,7 @@ fn a_path_that_is_not_utf8_is_written_as_python_writes_it() -> TestResult {
     assert_eq!(
         refused.map_err(|error| error.to_string()),
         Err(format!(
-            "No wiki at: {}/\\udcffnope (missing .wiki/settings.json and _index.md).",
+            "No wiki at: '{}/\\udcffnope' (missing .wiki/settings.json and _index.md).",
             sandbox.top.display()
         ))
     );

@@ -272,9 +272,9 @@ fn install_into_a_project_follows_a_link_git_does_not_track() -> TestResult {
 }
 
 /// Checks that `install --project` refuses a link in a repository where git
-/// cannot tell of it: git missing from the `PATH`, or failing, as in a
-/// repository it refuses for its owner. The run says git could not tell,
-/// with the line git failed with, exits 2 and leaves the tree as it was.
+/// cannot tell of it. git may be missing from the `PATH`, fail, or name
+/// a working tree that is gone. The run says why git could not tell,
+/// exits 2 and leaves the tree as it was.
 /// Outside a repository, where git tracks nothing, the link is followed
 /// without git.
 #[test]
@@ -283,6 +283,7 @@ fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult
     for (git, repository) in [
         ("git missing", true),
         ("git failing", true),
+        ("missing working tree", true),
         ("git missing", false),
     ] {
         let sandbox = Sandbox::new()?;
@@ -295,16 +296,20 @@ fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult
             sandbox.git(&project, &["init", "-q"])?;
         }
         unix::fs::symlink("../shared", project.join(".claude"))?;
-        // A `PATH` with no git, or with a git that fails as git fails in a
-        // repository it refuses.
+        // A `PATH` with no git, or one that refuses the repository or names
+        // a missing working tree.
         let bin = sandbox.home().join("bin");
         fs::create_dir(&bin)?;
-        if git == "git failing" {
+        let script = match git {
+            "git failing" => {
+                Some("#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n")
+            }
+            "missing working tree" => Some("#!/bin/sh\necho \"$PWD/gone\"\n"),
+            _ => None,
+        };
+        if let Some(script) = script {
             let stand_in = bin.join("git");
-            fs::write(
-                &stand_in,
-                "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
-            )?;
+            fs::write(&stand_in, script)?;
             fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
         }
         let before = tree(&work)?;
@@ -312,10 +317,10 @@ fn install_into_a_project_refuses_a_link_where_git_cannot_answer() -> TestResult
         run.current_dir(&project).env("PATH", &bin);
         let output = sandbox.observe(run)?;
         if repository {
-            let said = if git == "git missing" {
-                "git was not found"
-            } else {
-                "fatal: detected dubious ownership"
+            let said = match git {
+                "git missing" => "git was not found",
+                "missing working tree" => "git names a different working tree",
+                _ => "fatal: detected dubious ownership",
             };
             assert_eq!(output.status.code(), Some(2), "{git}: {output}");
             assert_eq!(

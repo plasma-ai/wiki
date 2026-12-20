@@ -133,7 +133,7 @@ pub(crate) fn run(
     if path.join(INDEX).is_file() {
         output.status(&format!(
             "Wiki already initialized at: {}",
-            path::py_display(&path)
+            path::diagnostic(&path)
         ))?;
         unapplied_settings(output, &path, seed.as_ref(), config)?;
         return Ok(CommandOutcome::Success);
@@ -183,7 +183,7 @@ pub(crate) fn run(
     }
     let warnings = result?;
     let skipped = merge_driver::write_wiring(&config.git, wiring.as_ref(), context)?;
-    output.status(&format!("Initialized wiki at: {}", path::py_display(&path)))?;
+    output.status(&format!("Initialized wiki at: {}", path::diagnostic(&path)))?;
     unapplied_settings(output, &path, seed.as_ref(), config)?;
     for line in &skipped {
         output.warning(line)?;
@@ -262,7 +262,7 @@ fn unapplied_settings(
         output.warning(&format!(
             "--settings was not applied: init leaves the settings of the wiki at {} as they \
             are.",
-            path::py_display(root)
+            path::diagnostic(root)
         ))?;
     }
     Ok(())

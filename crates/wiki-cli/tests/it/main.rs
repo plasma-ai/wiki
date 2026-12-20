@@ -6,6 +6,7 @@ mod build_script;
 mod clock;
 mod completion;
 mod init;
+#[cfg(feature = "probe")]
 mod interrupt;
 mod links;
 mod lint;
@@ -13,6 +14,7 @@ mod map;
 mod matching;
 mod merge;
 mod new;
+#[cfg(feature = "probe")]
 mod probe;
 mod read;
 mod search;

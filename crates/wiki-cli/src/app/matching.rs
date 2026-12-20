@@ -50,7 +50,7 @@ const SET_OPERATION: &str = "A doubled '--', '&&', '~~' or '||' inside a charact
 pub(crate) struct MatchArgs {
     // The pattern and the name are taken as UTF-8, as the gateway and the
     // resolution read them, so one that is not is a usage error where v1
-    // runs it (D16).
+    // runs it.
     #[arg(help = "Regex pattern to match")]
     pattern: String,
     #[arg(help = "Restrict scope to named subtree (relative path)")]
@@ -85,7 +85,7 @@ pub(crate) struct MatchArgs {
 /// a hint line for each risky construct of the pattern prints on stderr,
 /// before the pattern is refused or run; a number in it too long for `int`
 /// is the error in their place, as in v1. A pattern the engine does not run
-/// prints no hint line: its refusal stands for v1's lines (D3). A notice of
+/// prints no hint line: its refusal stands for v1's lines. A notice of
 /// a warning's level prints on stderr as v1's logging prints it where no
 /// handler is set.
 pub(crate) fn run(

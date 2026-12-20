@@ -30,7 +30,6 @@ use wiki_core::plan;
 use wiki_core::plan::Listed;
 use wiki_core::plan::Plan;
 use wiki_core::plan::PlanError;
-use wiki_core::plan::PlanPageError;
 use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
@@ -87,7 +86,7 @@ impl Sandbox {
     /// nothing: v1's `_make_wiki` of `tests/test_core/_helpers.py`.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -454,7 +453,7 @@ fn a_folder_deleted_before_the_plan_is_pruned_in_the_same_run() -> TestResult {
 /// reads its index, never fails the plan: the engine lists a folder once,
 /// in the walk, so this run plans a fresh index for it from that listing,
 /// with a row for the page stage A planned, and keeps its parent's row, and
-/// the next run prunes the row (D8).
+/// the next run prunes the row.
 #[test]
 fn update_survives_folder_deleted_mid_index_read() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
@@ -591,9 +590,8 @@ fn the_plan_does_not_turn_on_the_size_of_the_pool() -> TestResult {
 )]
 fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("notes/deep", &["beta"])])?;
-    let marked = "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n";
     fs::write(sandbox.path("_index.md"), b"\xff")?;
-    fs::write(sandbox.path("notes/deep/_index.md"), marked)?;
+    fs::write(sandbox.path("notes/deep/_index.md"), b"\xff")?;
     for threads in [1, 4] {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -603,8 +601,11 @@ fn the_plan_reports_the_first_failure_in_v1s_order() -> TestResult {
             Ok::<_, anyhow::Error>(sandbox.plan(tree, support::running()).result)
         })?;
         match failed {
-            Err(PlanError::Index(error @ PlanPageError::NoKeyLine { .. })) => {
-                assert_eq!(error.to_string(), "list index out of range");
+            Err(PlanError::Read(error @ ReadError::Decode { .. })) => {
+                assert_eq!(
+                    error.to_string(),
+                    "notes/deep/_index.md: not valid UTF-8 at byte 0; re-save the file as UTF-8"
+                );
             }
             other => anyhow::bail!("{other:?} should be the deepest index's failure"),
         }
@@ -749,12 +750,12 @@ fn an_index_lists_its_rows_by_category_and_then_name() -> TestResult {
 
 /// Checks that a root folder whose name is not UTF-8, and whose index gives
 /// no name, fails the plan at its index, where the wiki takes its name from
-/// the folder (D13): only a Linux file system holds such a name.
+/// the folder: only a Linux file system holds such a name.
 #[cfg(target_os = "linux")]
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
+    reason = "the test resolves and populates its own temporary directory"
 )]
 fn a_root_whose_name_is_not_utf8_fails_the_plan() -> TestResult {
     let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

@@ -61,7 +61,7 @@ impl Sandbox {
     /// writes it until a plan changes nothing.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -615,11 +615,9 @@ fn a_file_swapped_for_a_dangling_link_is_left_as_it_is() -> TestResult {
     Ok(())
 }
 
-/// Checks that a new file whose place holds a link that leads nowhere when
-/// the writer comes to it reads as still not there, and is written as a
-/// plain file in the link's place.
+/// A dangling link reads as missing, but it holds the name the plan needs.
 #[test]
-fn a_new_file_is_written_over_a_dangling_link() -> TestResult {
+fn a_new_index_preserves_a_link_made_after_the_plan() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     fs::create_dir(sandbox.path("fresh"))?;
     let plan = sandbox.plan(NOW)?;
@@ -627,12 +625,16 @@ fn a_new_file_is_written_over_a_dangling_link() -> TestResult {
     unix::fs::symlink("nowhere.md", sandbox.path("fresh/_index.md"))?;
 
     let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["fresh/_index.md", "_index.md"]);
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    assert!(fs::symlink_metadata(sandbox.path("fresh/_index.md"))?.is_file());
+    assert_eq!(texts(&result?), ["_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        ["Skipping fresh/_index.md: changed during update; re-run `wiki update`"]
+    );
+    assert_eq!(
+        fs::read_link(sandbox.path("fresh/_index.md"))?,
+        Path::new("nowhere.md")
+    );
     assert!(!sandbox.path("fresh/nowhere.md").exists());
-    let text = sandbox.text("fresh/_index.md")?;
-    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
     assert!(sandbox.leftovers()?.is_empty());
     Ok(())
 }

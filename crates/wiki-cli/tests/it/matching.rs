@@ -1,7 +1,7 @@
 //! Tests for the `match` command that v1's tests do not hold: each output
 //! form over the files a search reads and passes by, the fields of a
 //! block, the hint lines and where they stand against an error, the
-//! refusals that differ from v1 (D3), and a search that a signal stops,
+//! refusals that differ from v1, and a search that a signal stops,
 //! between lines or inside one. Every test of v1's also runs against the
 //! binary in the v1 comparison.
 
@@ -196,10 +196,8 @@ fn a_number_too_long_for_int_is_the_error_in_place_of_the_hints() -> TestResult 
     Ok(())
 }
 
-/// Checks that a pattern the engine does not run is refused in one line
-/// that names the cause, with no hint line, nothing on stdout and exit 2
-/// (D3): under `-i` a backreference, which runs without the flag, its hint
-/// line and all.
+/// A backreference works without `-i`. With it, the command exits 2 and
+/// names the unsupported combination in one diagnostic without a hint.
 #[test]
 fn a_pattern_outside_the_supported_set_is_refused_in_one_line() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -256,7 +254,7 @@ fn lines_and_lineno_together_are_refused_before_the_wiki_is_found() -> TestResul
 
 /// Checks that a pattern or a name that is not UTF-8 is refused as a usage
 /// error before the command runs, with exit 2 and nothing on stdout, where
-/// v1 searches with such a pattern and looks such a name up (D16): the
+/// v1 searches with such a pattern and looks such a name up: the
 /// pattern and the name of `match`, and the name of `read`, `map`,
 /// `update --check` and `lint`.
 #[test]

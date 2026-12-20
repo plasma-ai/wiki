@@ -179,34 +179,23 @@ fn each_branch_of_the_line_grammar_reads_as_v1_reads() {
     assert_eq!(wrong, Vec::<&str>::new());
 }
 
-/// Checks four answers for a block the strict reader accepts: a collection
-/// is never unset, a ` #` inside a quoted `desc` cuts nothing and a
-/// collection of a mapping the line grammar cannot place reads no value, as
-/// v1 answers, and a collection whose key line, as the composed block
-/// places it, holds no colon fails each reader of the field, where v1
-/// raises.
+/// Checks how a collection reads in a flow mapping and in an open block,
+/// and that a comment marker inside a quoted description is text.
 #[test]
-fn a_collection_is_set_a_quoted_desc_is_whole_and_a_misplaced_key_line_fails() {
+fn collections_and_a_quoted_desc_read_as_written() {
     assert!(!Frontmatter::new("---\ntags: [x]\n---").is_unset_field("tags"));
     assert_eq!(
         Frontmatter::new("---\n{tags: [x]}\n---").read_field("tags"),
         Ok(None)
     );
     assert!(!Frontmatter::new("---\ndesc: 'a # b'\n---").comment_cuts_desc());
-    let placed_early =
-        |key: &str| Frontmatter::new(format!("---\n\u{feff}\u{feff}a: b\n# c\n{key}: [x]\n---"));
+    let open = |key: &str| Frontmatter::new(format!("---\n{key}: [x]"));
     let no_key_line = |key: &str| ReadFieldError::NoKeyLine(key.to_owned());
-    assert_eq!(
-        placed_early("tags").read_field("tags"),
-        Err(no_key_line("tags"))
-    );
-    assert_eq!(placed_early("name").name(), Err(no_key_line("name")));
-    assert_eq!(placed_early("title").title(), Err(no_key_line("title")));
-    assert_eq!(placed_early("desc").desc(), Err(no_key_line("desc")));
-    assert_eq!(
-        placed_early("category").category(),
-        Err(no_key_line("category"))
-    );
+    assert_eq!(open("tags").read_field("tags"), Err(no_key_line("tags")));
+    assert_eq!(open("name").name(), Err(no_key_line("name")));
+    assert_eq!(open("title").title(), Err(no_key_line("title")));
+    assert_eq!(open("desc").desc(), Err(no_key_line("desc")));
+    assert_eq!(open("category").category(), Err(no_key_line("category")));
 }
 
 /// Checks that the longest key a block composes, a simple key of 1,024

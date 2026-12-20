@@ -240,7 +240,7 @@ pub enum ConfigError {
     /// A file the install reads, of the staged config or the vault, is not
     /// a regular file, such as a FIFO, whose read would wait for a writer,
     /// in v1's words.
-    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    #[error("Cannot read {} (not a regular file).", path::diagnostic(.path))]
     NotFile {
         /// The file, below the root.
         path: PathBuf,
@@ -249,7 +249,7 @@ pub enum ConfigError {
     /// found before the install writes.
     #[error(
         "Cannot install the Obsidian config: {} is not a regular file.",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     NotRegular {
         /// The file, below the root.
@@ -259,7 +259,7 @@ pub enum ConfigError {
     /// before the install writes.
     #[error(
         "Cannot install the Obsidian config: {} cannot be read ({reason}).",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     Unreadable {
         /// The file, below the root.
@@ -271,14 +271,14 @@ pub enum ConfigError {
     /// or a broken link.
     #[error(
         "Cannot install the Obsidian config: {} is not a folder.",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     NotFolder {
         /// The folder, below the root.
         path: PathBuf,
     },
     /// A file the install writes stands as a folder.
-    #[error("Cannot install the Obsidian config: {} is a folder.", path::py_display(.path))]
+    #[error("Cannot install the Obsidian config: {} is a folder.", path::diagnostic(.path))]
     IsFolder {
         /// The file, below the root.
         path: PathBuf,
@@ -289,7 +289,7 @@ pub enum ConfigError {
     /// git does not track, such as one in `.git`.
     #[error(
         "Cannot install the Obsidian config: {} is a symlink git tracks.",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     TrackedLink {
         /// The link, below the root.
@@ -301,7 +301,7 @@ pub enum ConfigError {
     #[error(
         "Cannot install the Obsidian config: {} is a symlink, and git could not tell whether it \
         is tracked ({failure}).",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     UncheckedLink {
         /// The link, below the root.
@@ -322,23 +322,23 @@ pub enum ConfigError {
     StagedJson(LoadError),
     /// A JSON file is not UTF-8, or one of the vault's does not read as
     /// JSON: the file, as v1 names it, and why.
-    #[error("Malformed JSON in {name}: {reason}")]
+    #[error("Malformed JSON in {}: {reason}", path::diagnostic(.name))]
     MalformedJson {
         /// The file, below the root.
-        name: String,
+        name: PathBuf,
         /// Why it does not read.
         reason: String,
     },
     /// The staged value and the vault's are of kinds that do not merge, as
     /// Python's `TypeError` names them.
-    #[error("Cannot merge {source_kind} into {target_kind}: .obsidian/{name}")]
+    #[error("Cannot merge {source_kind} into {target_kind}: {}", path::diagnostic(.name))]
     Merge {
         /// The kind of the staged value.
         source_kind: &'static str,
         /// The kind of the vault's value.
         target_kind: &'static str,
-        /// The vault's file.
-        name: String,
+        /// The vault's file, below the root.
+        name: PathBuf,
     },
     /// The run was asked to stop.
     #[error(transparent)]
@@ -474,7 +474,11 @@ pub fn update_config(
 ///
 /// Returns [`ConfigError::Merge`] where the two are not both arrays or both
 /// objects.
-pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Value, ConfigError> {
+pub fn merge_settings(
+    target: &Value,
+    source: &Value,
+    name: impl AsRef<OsStr>,
+) -> Result<Value, ConfigError> {
     match (target, source) {
         (Value::List(target), Value::List(source)) => {
             let mut merged = target.clone();
@@ -491,7 +495,7 @@ pub fn merge_settings(target: &Value, source: &Value, name: &str) -> Result<Valu
         _ => Err(ConfigError::Merge {
             source_kind: kind(source),
             target_kind: kind(target),
-            name: name.to_owned(),
+            name: Path::new(VAULT).join(name.as_ref()),
         }),
     }
 }
@@ -658,10 +662,9 @@ fn vault_texts(
     // The targets whose planned text is a staged file's as it stands.
     let mut verbatim = Vec::new();
     for name in staged.json_names()? {
-        let shown = name.to_string_lossy().into_owned();
         let bytes = staged.read(root, &name, links)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
-            name: format!("{STAGED}/{shown}"),
+            name: Path::new(STAGED).join(&name),
             reason: invalid_utf8(error.start()),
         })?;
         let target = vault.join(&name);
@@ -677,12 +680,12 @@ fn vault_texts(
         let source = json::loads(&text).map_err(|error| match error {
             error @ LoadError::Digits(_) => ConfigError::StagedJson(error),
             error => ConfigError::MalformedJson {
-                name: format!("{STAGED}/{shown}"),
+                name: Path::new(STAGED).join(&name),
                 reason: error.to_string(),
             },
         })?;
         let existing = read_vault_json(root, &target, &texts, &verbatim, links)?;
-        let merged = merge_settings(&existing, &source, &shown)?;
+        let merged = merge_settings(&existing, &source, &name)?;
         plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
@@ -1147,10 +1150,7 @@ fn read_vault_json(
     } else {
         VAULT
     };
-    let name = format!(
-        "{folder}/{}",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    );
+    let name = Path::new(folder).join(path.file_name().unwrap_or_default());
     let bytes = match texts.iter().find(|(planned, _)| planned == path) {
         Some((_, bytes)) => bytes.clone(),
         None => {

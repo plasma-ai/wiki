@@ -83,8 +83,8 @@ fn notice(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
         },
         "git_fence_unavailable" => Notice::GitFenceUnavailable,
         "path_untrackable" => Notice::PathUntrackable {
-            path: fields.text("path")?,
-            source: fields.text("source")?,
+            path: fields.text("path")?.into_bytes(),
+            source: fields.text("source")?.into_bytes(),
             line: fields.count("line")?,
             pattern: fields.text("pattern")?.into_bytes(),
         },
@@ -146,9 +146,13 @@ fn notice(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
         "link_folder_missing" => Notice::LinkFolderMissing {
             folder: fields.text("folder")?,
         },
-        "resolver_notice" => Notice::ResolverNotice {
-            text: fields.text("text")?,
-        },
+        "resolver_notice" => {
+            let text = fields.text("text")?;
+            Notice::ResolverNotice {
+                diagnostic: text.clone(),
+                text,
+            }
+        }
         _ => {
             return Err(InvalidRequestError::WrongType {
                 name: "kind",

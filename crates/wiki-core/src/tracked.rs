@@ -18,7 +18,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use wiki_pytext::path;
-use wiki_pytext::text;
+use wiki_pytext::unicode;
 
 use crate::child::Finished;
 use crate::child::RunChildError;
@@ -324,13 +324,13 @@ fn refuse_link(
 }
 
 /// Returns each symlink an index holds below `folder`, which holds a `.git`,
-/// by the device and inode of the link, as v1's `_index_links` does: git runs
-/// in `folder` with `folder` as its working tree whatever the repository's
-/// own settings name, as another submodule's settings can point the module
-/// folder of a submodule at another path while its index still holds the
-/// submodule's links. git still finds the repository from `folder`, so its
-/// check of the repository's owner holds. A bare repository a `.git` file
-/// names lists only what an index of its own holds, mostly nothing. An entry
+/// by the device and inode of the link, as v1's `_index_links` does.
+///
+/// Two submodules can share a git directory on a volume that folds case.
+/// Its index can then describe the other checkout and miss a committed
+/// link in `folder`. Trust the index only where git names `folder` as
+/// its working tree. A `.git` file can also name a bare repository,
+/// which has no working tree and usually no index. An entry
 /// git lists with a symlink's mode counts where the working tree holds a link
 /// at its path, which git names from `folder`. Where git is missing or fails,
 /// the answer is the line it failed with ([`git_failure`]).
@@ -345,6 +345,25 @@ fn index_links(
     folder: &Path,
     context: Context<'_>,
 ) -> Result<IndexLinks, RunChildError> {
+    let top = git.run(folder, &["rev-parse", "--show-toplevel"], None, context)?;
+    if let Some(top) = top.as_ref().filter(|finished| finished.status.success()) {
+        // Only git's line break goes: the folder's name may end in white space.
+        let path = top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout);
+        let here = fs::metadata(folder);
+        let there = fs::metadata(OsStr::from_bytes(path));
+        if !matches!(
+            (here, there),
+            (Ok(here), Ok(there)) if (here.dev(), here.ino()) == (there.dev(), there.ino())
+        ) {
+            return Ok(Err("git names a different working tree".to_owned()));
+        }
+    } else {
+        let bare = git.read(folder, &["rev-parse", "--is-bare-repository"], context)?;
+        if bare.as_deref() != Some(b"true") {
+            return Ok(Err(git_failure(top.as_ref())));
+        }
+    }
+    // List from folder even for a bare repository, which has no working tree.
     let mut work_tree = OsString::from("--work-tree=");
     work_tree.push(folder);
     let args = [
@@ -386,14 +405,21 @@ fn git_failure(finished: Option<&Finished>) -> String {
     let Some(finished) = finished else {
         return "git was not found".to_owned();
     };
-    let stderr = String::from_utf8_lossy(&finished.stderr);
-    text::splitlines(&stderr)
-        .map(text::strip)
-        .find(|line| !line.is_empty())
-        .map_or_else(
-            || format!("git ended with {}", finished.status),
-            ToOwned::to_owned,
-        )
+    // A byte that does not decode is neither white space nor a line
+    // break. Keep it for the diagnostic instead of replacing it.
+    let stderr = git::strip(&finished.stderr);
+    if stderr.is_empty() {
+        return format!("git ended with {}", finished.status);
+    }
+    let mut end = 0;
+    for chunk in stderr.utf8_chunks() {
+        if let Some(at) = chunk.valid().find(|c| unicode::LINE_BREAK.contains(c)) {
+            end += at;
+            break;
+        }
+        end += chunk.valid().len() + chunk.invalid().len();
+    }
+    path::diagnostic(OsStr::from_bytes(git::strip(&stderr[..end]))).into_owned()
 }
 
 #[cfg(test)]

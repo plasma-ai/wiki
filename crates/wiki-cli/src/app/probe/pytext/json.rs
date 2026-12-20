@@ -1,5 +1,5 @@
-//! Python's `json`: v1's strict reader, the plain reader with the `repr` of
-//! what it reads, and the writer.
+//! Python's `json`: v1's strict and bounded readers, the plain reader with
+//! the `repr` of what it reads, and the writer.
 
 use std::any;
 
@@ -19,13 +19,18 @@ use crate::app::probe::format::patterns::Operation;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries: v1's function under the name its row of the format map
-/// states, then Python's own in the order of the reference side's names.
+/// The entries: v1's readers in the order of the format map, then Python's
+/// own in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "strict_loads",
         home: || any::type_name_of_val(&json::strict_loads),
         answer: strict_loads,
+    },
+    ProbeEntry {
+        name: "bounded_loads",
+        home: || any::type_name_of_val(&json::loads),
+        answer: bounded_loads,
     },
     ProbeEntry {
         name: "json_repr",
@@ -65,6 +70,24 @@ fn strict_loads(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
                 | StrictLoadError::TooLarge
                 | StrictLoadError::DuplicateKey(_)
                 | StrictLoadError::LoneSurrogate(_) => PythonException::ValueError,
+            },
+            text: error.to_string(),
+        },
+    })
+}
+
+/// Answers as v1's bounded reader does: a lone surrogate and nesting past
+/// the bound raise the same exception as a syntax error.
+fn bounded_loads(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
+    let text = arguments.text("text")?;
+    Ok(match json::loads(text) {
+        Ok(value) => ProbeOutcome::Written(json::dumps(&answered(value), DumpOptions::default())),
+        Err(error) => ProbeOutcome::Raised {
+            exception: match error {
+                LoadError::Digits(_) => PythonException::ValueError,
+                LoadError::Syntax(_) | LoadError::UnheldSurrogate(_) | LoadError::TooDeep => {
+                    PythonException::JSONDecodeError
+                }
             },
             text: error.to_string(),
         },

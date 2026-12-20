@@ -352,7 +352,7 @@ fn a_report_the_reader_closes_on_still_exits_1() -> TestResult {
 /// Checks that a note whose pattern is not UTF-8 is written into the
 /// `--json` document with the escape `\udcXX` of each byte that does not
 /// decode, and the run exits as its issues say, where v1 holds a surrogate
-/// that a UTF-8 locale cannot encode (D17).
+/// that a UTF-8 locale cannot encode.
 #[test]
 #[expect(
     clippy::disallowed_methods,

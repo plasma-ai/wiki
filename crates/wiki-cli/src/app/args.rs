@@ -11,10 +11,8 @@
 //! `map --desc-limit`); a short option's value after an `=`, as in
 //! `-l=1:2`, is the text after the `=`; and each number is clap's.
 //! Beside v1's, it takes the global `--color` and `-q/--quiet`, `-V` for the
-//! version and a `help` command. Every help text is v1's, less the period
-//! that ends its summary, as clap writes a doc comment's summary; each is an
-//! attribute, so the doc comment of an argument type documents the Rust
-//! item.
+//! version and a `help` command. Help text lives in attributes so the doc
+//! comment of an argument type documents the Rust item.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
@@ -38,6 +36,7 @@ use crate::app::new;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
+#[cfg(feature = "probe")]
 use crate::app::probe;
 use crate::app::read;
 use crate::app::search;
@@ -152,6 +151,7 @@ pub(crate) enum Command {
     Completion(completion::CompletionArgs),
     #[command(name = "_merge", hide = true)]
     Merge(merge::MergeArgs),
+    #[cfg(feature = "probe")]
     #[command(name = "_probe", hide = true)]
     Probe(probe::ProbeArgs),
 }
@@ -172,7 +172,9 @@ impl Command {
             | Self::Lint(_)
             | Self::Map(_)
             | Self::Completion(_) => true,
-            Self::Merge(_) | Self::Probe(_) => false,
+            Self::Merge(_) => false,
+            #[cfg(feature = "probe")]
+            Self::Probe(_) => false,
         }
     }
 
@@ -197,6 +199,7 @@ impl Command {
             Self::Map(args) => map::run(output, args, config, context),
             Self::Completion(args) => completion::run(output, args),
             Self::Merge(args) => merge::run(output, args, config, context),
+            #[cfg(feature = "probe")]
             Self::Probe(args) => probe::run(output, args, config, context),
         }
     }

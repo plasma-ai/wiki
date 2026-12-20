@@ -186,6 +186,7 @@ fn list_names_every_function_with_its_rust_path() -> TestResult {
     {"name":"float_repr","rust":"wiki_pytext::float::py_float_repr"}
     {"name":"float_format_1f","rust":"wiki_pytext::float::format_one_decimal"}
     {"name":"strict_loads","rust":"wiki_pytext::json::strict_loads"}
+    {"name":"bounded_loads","rust":"wiki_pytext::json::loads"}
     {"name":"json_repr","rust":"wiki_pytext::json::Value::py_repr"}
     {"name":"json_dumps","rust":"wiki_pytext::json::write::dumps"}
     {"name":"strftime","rust":"wiki_pytext::time::datetime::DateTime::strftime"}
@@ -659,18 +660,10 @@ fn a_span_function_answers_as_python_does() -> TestResult {
     Ok(())
 }
 
-/// Checks that a reader of a block's fields answers as Python holds it,
-/// through the composed block and through the line grammar: a block scalar
-/// with an indentation indicator, a carriage return and a NUL read away, a
-/// collection's lines, a bare key, v1's `IndexError` in each reader where a
-/// body two byte order marks open names a key line a line early, the unset
-/// and the authored `null`, v1's `IndexError` where the line grammar reads
-/// the field of a key with a line break, a quoted value and a flow
-/// collection over lines, a block scalar cut short or with no body, the
-/// controls of a quoted value, a search of a line under each of the three
-/// states of its key, the lines of fields and v1's `IndexError` where the
-/// lines end above the block, and a text joined into one line. Each answer
-/// is v1's.
+/// Checks field values, controls and line ranges against Python for both
+/// composed YAML and the line grammar. A collection after repeated byte
+/// order marks keeps its own line. A collection on the last line of an
+/// open block has no field span and raises a missing key error.
 #[test]
 fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -681,10 +674,10 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
         r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\nname:\n---", "key": "name"}}"##,
         r##"{"name": "read_frontmatter_field", "args": {"frontmatter": "---\n\ufeff\ufeffname: a\n# c\ntags: [x]\n---", "key": "tags"}}"##,
         r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\nname: >\n  one\n  two\n---"}}"##,
-        r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\nname: [x]\n---"}}"##,
-        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ntitle: [x]\n---"}}"##,
-        r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ndesc: [x]\n---"}}"##,
-        r##"{"name": "read_frontmatter_category", "args": {"frontmatter": "---\n\ufeff\ufeffa: b\n# c\ncategory: [x]\n---"}}"##,
+        r##"{"name": "read_frontmatter_name", "args": {"frontmatter": "---\nname: [x]"}}"##,
+        r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: [x]"}}"##,
+        r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\ndesc: [x]"}}"##,
+        r##"{"name": "read_frontmatter_category", "args": {"frontmatter": "---\ncategory: [x]"}}"##,
         r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: null # c\n---"}}"##,
         r##"{"name": "read_frontmatter_title", "args": {"frontmatter": "---\ntitle: 'null'\n---"}}"##,
         r##"{"name": "read_frontmatter_desc", "args": {"frontmatter": "---\ndesc: Text with: a colon\n  more\n---"}}"##,
@@ -715,7 +708,7 @@ fn a_reader_of_a_field_answers_as_python_does() -> TestResult {
     {"returned":"a\nbc"}
     {"returned":"- a - b"}
     {"returned":null}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"[x]"}
     {"returned":"one two"}
     {"raised":"IndexError","text":"list index out of range"}
     {"raised":"IndexError","text":"list index out of range"}
@@ -808,29 +801,10 @@ fn a_writer_answers_as_python_does() -> TestResult {
     Ok(())
 }
 
-/// Checks that a writer of the repair answers as v1 does: a block that keeps
-/// its last newlines keeping the blank lines before the next field and dropping
-/// the strays, a line of white space past a body whose indentation a digit
-/// states, an open quote and an open flow collection keeping theirs, an item
-/// that keeps its last newlines; a repair that drops the byte order marks that
-/// open lines, refreshes a block scalar's name with the comment at column 0
-/// kept, fills a blank `desc`, removes an unset title with its comments and the
-/// unset category before one with a value; a name and a `desc` added, a plain
-/// name's tail comment and comment lines kept and a quoted empty `desc` filled,
-/// a `desc` of node properties alone filled behind them; v1's `IndexError` for
-/// a field on the last line of a block with no closing fence; the repair
-/// checked and as a planner checks and writes it, with the findings of the
-/// block given and of the block written and whether a planner repairs it, and
-/// the `IndexError` of the repair; in a closed block whose body a line of
-/// byte order marks opens, so that a strict reader names each key line at
-/// the line above it, v1's `IndexError` from the repair, from its check and
-/// from the restamp, and the field above the name written over (the answer
-/// holds the two marks the repair leaves, unescaped); an empty block, which
-/// no planner repairs; an aliased block kept as it is, a preamble,
-/// a key outside the grammar and the end of a document kept in place, and the
-/// keys of a block a strict reader rejects ordered by the line grammar; and a
-/// title kept, `null` quoted under a name with comments and the placeholder at
-/// the end of a block with no name. Each answer is v1's.
+/// Checks repair, field ordering, title seeding and blank line handling
+/// against Python. The snapshots include the planner's checks before and
+/// after restamping. Repeated byte order marks must leave the preceding
+/// field and its comments intact.
 #[test]
 fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -881,11 +855,11 @@ fn a_writer_of_the_repair_answers_as_python_does() -> TestResult {
     {"returned":["---\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[{"items":[2,"did not find expected node content","parse"],"~":"tuple"}],[],true]}
     {"raised":"IndexError","text":"list index out of range"}
     {"returned":["---\n{name: \"v\"}\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",true,[],[{"items":[3,"did not find expected <document start>","parse"],"~":"tuple"}],false]}
-    {"raised":"IndexError","text":"list index out of range"}
-    {"raised":"IndexError","text":"list index out of range"}
-    {"returned":["---\n﻿﻿\nname: a\n  # see: note\ndesc: d\ncreated: c\n  # note: x\nupdated: u\n---",false,[],[],true]}
-    {"raised":"IndexError","text":"list index out of range"}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["---\n﻿﻿\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[],[],true]}
+    {"returned":["---\n﻿\nname: n\ndesc: ...\ncreated: x\nupdated: x\n---",false,[],[],true]}
+    {"returned":["---\n﻿﻿\nname: a\n  # see: note\ndesc: d\nk: v\ncreated: c\n  # note: x\nupdated: u\n---",false,[],[],true]}
+    {"returned":["---\n﻿﻿\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\n---",false,[{"items":[8,"found an indentation indicator equal to 0","parse"],"~":"tuple"}],[],true]}
+    {"returned":["---\n﻿﻿\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\n---",false,[{"items":[8,"found an indentation indicator equal to 0","parse"],"~":"tuple"}],[],true]}
     {"returned":["name: n\ndesc: ...\ncreated: x\nupdated: x\n",false,[],[],false]}
     {"returned":"---\nupdated: &u x\nname: *u\n---"}
     {"returned":"---\n# pre\nname: n\nzeta: 1\n\"a b\": 2\nupdated: u\n...\n# end\n---"}
@@ -1221,6 +1195,15 @@ fn a_text_function_answers_as_python_does() -> TestResult {
 #[test]
 fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     let sandbox = Sandbox::new()?;
+    let bounded_digits = format!(
+        r#"{{"name": "bounded_loads", "args": {{"text": "{}"}}}}"#,
+        "1".repeat(4_301)
+    );
+    let bounded_deep = format!(
+        r#"{{"name": "bounded_loads", "args": {{"text": "{}{}"}}}}"#,
+        "[".repeat(513),
+        "]".repeat(513)
+    );
     let digits = format!(
         r#"{{"name": "json_repr", "args": {{"text": "{}"}}}}"#,
         "1".repeat(4_301)
@@ -1238,6 +1221,10 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
         r#"{"name": "strict_loads", "args": {"text": "[\"\\ud800\"]"}}"#,
         r#"{"name": "strict_loads", "args": {"text": "[1,]"}}"#,
         r#"{"name": "strict_loads", "args": {"text": "\"é\\x\""}}"#,
+        r#"{"name": "bounded_loads", "args": {"text": "{\"a\": \"\\ud800\", \"a\": [1, 2]}"}}"#,
+        r#"{"name": "bounded_loads", "args": {"text": "[\"\\ud800\"]"}}"#,
+        &bounded_digits,
+        &bounded_deep,
         r#"{"name": "json_repr", "args": {"text": "[NaN, -Infinity, 1e400, -0.0, {\"a\": 1, \"a\": true}, null]"}}"#,
         r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\\u007f\"], \"a\": {}}", "indent": 2, "sort_keys": true, "ensure_ascii": true}}"#,
         r#"{"name": "json_dumps", "args": {"text": "{\"b\": [1.5, \"é😀\"], \"a\": {}}", "indent": null, "sort_keys": false, "ensure_ascii": false}}"#,
@@ -1269,6 +1256,10 @@ fn a_json_or_float_function_answers_as_python_does() -> TestResult {
     {"raised":"ValueError","text":"lone surrogate '\\ud800' in a string"}
     {"raised":"JSONDecodeError","text":"Illegal trailing comma before end of array: line 1 column 3 (char 2)"}
     {"raised":"JSONDecodeError","text":"Invalid \\escape: line 1 column 3 (char 2)"}
+    {"returned":{"~": "map", "items": [["a", [1, 2]]]}}
+    {"raised":"JSONDecodeError","text":"lone surrogate '\\ud800' in a string, which the engine does not hold"}
+    {"raised":"ValueError","text":"Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; use sys.set_int_max_str_digits() to increase the limit"}
+    {"raised":"JSONDecodeError","text":"nested more than 512 levels deep, past the engine's limit"}
     {"returned":"[nan, -inf, inf, -0.0, {'a': True}, None]"}
     {"returned":"{\n  \"a\": {},\n  \"b\": [\n    1.5,\n    \"\\u00e9\\ud83d\\ude00\\u007f\"\n  ]\n}"}
     {"returned":"{\"b\": [1.5, \"é😀\"], \"a\": {}}"}
@@ -1909,15 +1900,10 @@ fn a_name_resolves_as_v1_resolves_it() -> TestResult {
     Ok(())
 }
 
-/// Checks the answers of a resolution that fails, or of a path, as v1's: a
-/// root whose exclude block fails its check fails a miss and a scope below
-/// it; a folder a miss's walk or a scope's hint cannot list, and a root
-/// index that is not UTF-8, cannot be read or holds a `name` v1 cannot read,
-/// raise v1's errors; a path that climbs out of the root is no request; and
-/// a scope a dot, a pattern or a declared wiki refuses, a page named as a
-/// scope and a root's name before a folder that is no scope get v1's lines.
-/// v1's answers to the same requests, from the reference side, are the ones
-/// below, the sandbox's root written as `[ROOT]`.
+/// Checks path and name resolution against Python for invalid settings,
+/// unreadable indexes, excluded paths, nested wikis and missing scopes.
+/// An index name below two byte order marks reads on its own line.
+/// The sandbox root appears as [ROOT] in the snapshot.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -2015,7 +2001,7 @@ fn a_name_that_cannot_resolve_answers_why() -> TestResult {
     {"raised":"PageDecodeError","text":"_index.md: not valid UTF-8 at byte 10; re-save the file as UTF-8"}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/_index.md'"}
     {"raised":"ValueError","text":"Cannot read _index.md (not a regular file)."}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["[x]",null,null]}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/shut/a'"}
     {"invalid":"the argument for `path` is not a path below a wiki's root"}
     {"returned":null}
@@ -2291,17 +2277,9 @@ fn a_settings_file_answers_as_v1_does() -> TestResult {
     Ok(())
 }
 
-/// Checks that the plan of a page answers as v1's does: a bare page adopted
-/// with the title its heading seeds, or a heading of its name, a byte order
-/// mark dropped, where its heading is blank too; a block repaired, its
-/// unset title and category removed and the placeholder title seeded where
-/// titles are required and the block holds none; a block that never closes,
-/// that is no mapping, whose keys no writer reaches or whose repair would
-/// break it, kept as it is written; a block a line of byte order marks
-/// opens, which raises v1's `IndexError`; a repair that drops the mark
-/// before a fence inside the block, so an index reads the block the fence
-/// closes; and a stamp in a format of its own. A zone no folder holds is
-/// refused, and an instant `WIKI_FREEZE_TIME` may not pin is no request.
+/// Checks page adoption and repair, including how a plan handles repeated
+/// byte order marks, a malformed block or a missing title. The last cases
+/// cover custom stamp formats, missing zones and out-of-range instants.
 #[test]
 fn a_page_plan_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -2330,7 +2308,7 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
     {"returned":["2026-01-02T03:04:05Z","---\n- a\n---\n",[["frontmatter_malformed","Malformed frontmatter (not a key: value mapping) in e.md"]],[["returned",""],["returned",null],["returned",null]]]}
     {"returned":["2026-01-02T03:04:05Z","---\n{name: x}\n---\n",[["frontmatter_malformed","Malformed frontmatter (keys are not column-0 key: value lines) in f.md"]],[["returned",""],["returned",null],["returned",null]]]}
     {"returned":["2026-01-02T03:04:05Z","---\nname: g\ndesc: ...\nb: c\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["2026-01-02T03:04:05Z","---\n﻿﻿\nname: h\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
     {"returned":["02.01.2026 03:04 +0000","---\nname: i\ntitle: Mine\ndesc: ...\ncreated: 02.01.2026 03:04 +0000\nupdated: 02.01.2026 03:04 +0000\n---\n\n# Mine\n",[],[["returned",""],["returned","..."],["returned","..."]]]}
     {"returned":["2026-01-02T03:04:05Z","---\ntags: [a,\ndesc: d\nk: v]\n---\n",[["frontmatter_malformed","Malformed frontmatter (its repair would break the YAML) in j.md"]],[["returned",""],["returned","d"],["returned","d"]]]}
     {"returned":["2026-01-02T03:04:05Z","---\nname: k\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# k\n\nBody.\n",[["page_adopt","Adopted bare page: k.md (frontmatter added)"]],[["returned",""],["returned","..."],["returned","..."]]]}
@@ -2342,17 +2320,10 @@ fn a_page_plan_answers_as_v1_does() -> TestResult {
     Ok(())
 }
 
-/// Checks that the plan of a run answers as v1's does, under CPython 3.14.6:
-/// a wiki whose root index is missing, whose folder's index holds a row to
-/// a page that is gone, one whose target an exclude pattern takes out and
-/// one whose desc the page's own replaces, with a category on the page, and
-/// beside it an index cut short; the same from its folder, and from a
-/// folder that is not there; and the failures of a run, settings that fail
-/// their check, a block whose key line holds no colon, in a folder's index
-/// and in the root's, which names the wiki, a page that is not UTF-8, a
-/// folder the walk cannot list, an index that cannot be read; and a root
-/// that holds a NUL and an instant `WIKI_FREEZE_TIME` may not pin, which are
-/// no requests.
+/// Checks a full and scoped plan against Python, including excluded and
+/// missing pages, a cut-off index, a link with a stale description and
+/// repeated byte order marks in both root and nested indexes. The failure
+/// cases cover settings, file access, paths and timestamps.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -2374,8 +2345,8 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
         ("w/core/drafts/_index.md", b""),
         ("w/cut/_index.md", b"---\nname: cut\n"),
         ("bad/.wiki/settings.json", br#"{"titles": {"required": 7}}"#),
-        ("raising/.wiki/settings.json", b"{}"),
-        ("raising/x/_index.md", "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n".as_bytes()),
+        ("marked/.wiki/settings.json", b"{}"),
+        ("marked/x/_index.md", "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n".as_bytes()),
         ("unread/.wiki/settings.json", b"{}"),
         ("unread/p.md", b"\xff"),
         ("named/.wiki/settings.json", b"{}"),
@@ -2396,7 +2367,7 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
         ("w", "core", 1_767_323_045),
         ("w", "missing", 1_767_323_045),
         ("bad", "", 1_767_323_045),
-        ("raising", "", 1_767_323_045),
+        ("marked", "", 1_767_323_045),
         ("unread", "", 1_767_323_045),
         ("named", "", 1_767_323_045),
         ("unlisted", "", 1_767_323_045),
@@ -2423,9 +2394,9 @@ fn a_run_plan_answers_as_v1_does() -> TestResult {
     {"returned":["2026-01-02T03:04:05Z",[["core/a.md",null],["core/_index.md","---\nname: core\ndesc: Core.\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# core\n\n[[_index|..]]\n\n[[core/a|[store] a]]: The a page.\n\n***\n"]],[["link_prune","Pruned link: [[core/gone|gone]] from core/_index.md"],["exclude_skip","Link targets an excluded path: [[core/drafts/_index|drafts/]] in core/_index.md (excluded by exclude.patterns 'drafts/'; excluded paths are not indexed)"],["link_prune","Pruned link: [[core/drafts/_index|drafts/]] from core/_index.md"],["desc_overwrite","Overwrote desc: [[core/a|[store] a]] in core/_index.md (the page frontmatter desc wins; edit it in core/a.md)"]],[]]}
     {"returned":["2026-01-02T03:04:05Z",[],[],[]]}
     {"raised":"ValueError","text":"titles.required must be a boolean, got 7 in .wiki/settings.json."}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["2026-01-02T03:04:05Z",[["x/_index.md","---\n﻿﻿\nname: x\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# x\n\n[[_index|..]]\n\n***\n"],["_index.md","---\nname: marked\ndesc: ...\ntags: []\nsources: []\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# marked\n\n[[x/_index|x/]]: ...\n\n***\n"]],[["index_create","New index: _index.md (fill in its desc)"],["link_add","New link: [[x/_index|x/]] in _index.md"]],[]]}
     {"raised":"PageDecodeError","text":"p.md: not valid UTF-8 at byte 0; re-save the file as UTF-8"}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["2026-01-02T03:04:05Z",[["_index.md","---\n﻿﻿\nname: n\ndesc: ...\ncreated: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# n\n\n***\n"]],[],[]]}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/unlisted/shut'"}
     {"raised":"PermissionError","text":"[Errno 13] Permission denied: '[ROOT]/work/closed/x/_index.md'"}
     {"invalid":"the tree of the request cannot be built: lstat: embedded null character in path"}
@@ -2509,19 +2480,10 @@ fn an_index_plan_answers_as_v1_does() -> TestResult {
     Ok(())
 }
 
-/// Checks that the readers of a block's stamps answer as v1's do, each
-/// under CPython 3.14.6 and the same search path: the `updated` stamp of no
-/// text, of a text with no block, of a block and of a field whose key line
-/// holds no colon, which raises v1's `IndexError`; the moment of a stamp
-/// with no offset inside the hour a zone's spring skips and the hour its
-/// autumn repeats, at the offset before each, of a stamp with an offset,
-/// whose zone is the policy's only where it is UTC's, and of a stamp that
-/// does not read; a zone no folder holds, refused, a zone file v1 refuses,
-/// a key `zoneinfo` takes for no zone, and a format v1 does not take; the
-/// stamps a merge settles, where the later by the clock wins across the
-/// hour the spring skips; and whether a file's last write is the stamping
-/// write, across the hour the autumn repeats, to the microsecond with a
-/// fraction carried into the next second, and before the epoch.
+/// Checks stamps and merge decisions against Python with the same zone
+/// search path. Cases include repeated byte order marks above a stamp,
+/// daylight saving transitions, invalid zones, subsecond rounding and
+/// writes before the epoch.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -2581,7 +2543,7 @@ fn a_stamp_reads_back_as_v1_does() -> TestResult {
     {"returned":null}
     {"returned":null}
     {"returned":"u"}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":"- a"}
     {"returned":[[2020,3,8,2,30,0],-25200000000,1583659800000000,true]}
     {"returned":[[2020,11,1,1,30,0],-21600000000,1604215800000000,true]}
     {"returned":[[2026,1,2,3,4,5],19800000000,1767303245000000,false]}
@@ -2593,7 +2555,7 @@ fn a_stamp_reads_back_as_v1_does() -> TestResult {
     {"invalid":"the argument for `format` is not a format of the directives v1 takes"}
     {"returned":["---\nname: page\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-02T00:00:00Z\n---\n","---\nname: page\ncreated: 2026-01-01T00:00:00Z\nupdated: 2026-01-02T00:00:00Z\n---\n"]}
     {"returned":["---\nupdated: 2020-03-08T03:10:00\n---\n","---\nupdated: 2020-03-08T03:10:00\n---\n"]}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["---\n﻿﻿﻿\nupdated: 2026-01-02T00:00:00Z\n---\n","---\nupdated: 2026-01-02T00:00:00Z\n---\n"]}
     {"returned":true}
     {"returned":true}
     {"returned":false}
@@ -2604,12 +2566,9 @@ fn a_stamp_reads_back_as_v1_does() -> TestResult {
     Ok(())
 }
 
-/// Checks that the write of one file answers as v1's does: a file that
-/// holds the text the plan read is written and stamped; one that holds the
-/// planned text is left, silently; one that holds another text, or is gone,
-/// is left with the notice; one whose line ends alone change is written and
-/// not stamped; a new file is written; and a restamp that meets a field
-/// whose first line holds no colon raises v1's `IndexError`.
+/// Checks writes against Python when the file still matches the baseline,
+/// already holds the plan, has changed or is gone. A restamp keeps the
+/// byte order marks above it. A change of line endings alone needs no stamp.
 #[test]
 fn a_write_of_one_file_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -2639,7 +2598,7 @@ fn a_write_of_one_file_answers_as_v1_does() -> TestResult {
     {"returned":[null,false,[["write_skip","Skipping page.md: changed during update; re-run `wiki update`"]],null,0]}
     {"returned":["---\nname: page\ndesc: A page.\nupdated: 2025-01-01T00:00:00Z\n---\n\n# page\n",true,[],new,0]}
     {"returned":["---\nname: page\ndesc: Another.\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n",true,[],new,0]}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":["---\n﻿﻿﻿\nupdated: 2026-01-02T03:04:05Z\n---\n",true,[],new,0]}
     "##);
     Ok(())
 }
@@ -2672,19 +2631,10 @@ fn a_conflict_scan_answers_as_v1_does() -> TestResult {
     Ok(())
 }
 
-/// Checks that the checks of one file answer as v1's do, under CPython
-/// 3.14.6: a page with a nested and a dangling region, a diff, a desc a
-/// comment cut, a missing title, a stamp that does not read and the two
-/// wrap mangles, one in the desc's lines; an index whose rows lack a period
-/// and whose content below the delimiter holds controls; a quoted LaTeX
-/// desc, a title that is a list and a stamp that is one; a block a strict
-/// reader rejects; a block a line of byte order marks opens, which raises
-/// v1's `IndexError`; a text whose carriage returns alone differ from the
-/// planned text; a final newline alone; a block the planner refuses; a
-/// diff whose blank context at its end goes, a stamp that reads, one that is
-/// a list and a control with no letter of its own; a bad escape's remedy; a
-/// mapping indented as a whole, whose fields no line places; and a format
-/// v1 does not take.
+/// Checks file findings and their order against Python, including regions,
+/// page and index fields, stamps, controls, malformed YAML and differences
+/// from the plan. Repeated byte order marks must leave every finding on
+/// the affected source line.
 #[test]
 fn a_file_lint_answers_as_v1_does() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -2707,7 +2657,7 @@ fn a_file_lint_answers_as_v1_does() -> TestResult {
     {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "missing_period"], ["path", "b/_index.md"], ["target", "c"], ["label", "c"], ["text", "b/_index.md: Missing period in [[c|c]]"]]}], [{"~": "map", "items": [["severity", "note"], ["kind", "desc_missing"], ["path", "b/_index.md"], ["text", "b/_index.md: Needs desc"]]}, {"~": "map", "items": [["severity", "note"], ["kind", "content_control_character"], ["path", "b/_index.md"], ["line", 13], ["character", "U+000C"], ["count", 2], ["text", "b/_index.md: Control character in content (line 13): U+000C, the first of 2"]]}]]}
     {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "unparseable_stamp"], ["path", "c.md"], ["field", "updated"], ["value", "- 2026"], ["text", "c.md: Unparseable updated: stamp '- 2026' (expected timestamp format '%Y-%m-%dT%H:%M:%SZ'; a changed timestamp.format needs existing stamps rewritten by hand)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "control_character"], ["path", "c.md"], ["field", "desc"], ["line", 3], ["characters", ["U+000C"]], ["text", "c.md: Control character in desc (line 3): U+000C (\\f); a backslash starts an escape inside double quotes, so write LaTeX in single quotes or a block scalar, or double each backslash"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "nonscalar_field"], ["path", "c.md"], ["field", "title"], ["line", 4], ["text", "c.md: Mapping or list in title (line 4): a strict reader finds no text there, so quote the value or write it as a >- block"]]}], [{"~": "map", "items": [["severity", "note"], ["kind", "content_control_character"], ["path", "c.md"], ["line", 11], ["character", "U+000B"], ["count", 1], ["text", "c.md: Control character in content (line 11): U+000B"]]}]]}
     {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "missing_period"], ["path", "d.md"], ["text", "d.md: Missing period in desc"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "invalid_yaml"], ["path", "d.md"], ["line", 3], ["reason", "mapping values are not allowed in this context"], ["text", "d.md: Invalid YAML frontmatter (line 3): mapping values are not allowed in this context; a strict reader drops the whole block, so quote or rewrite the value"]]}], []]}
-    {"raised":"IndexError","text":"list index out of range"}
+    {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "missing_period"], ["path", "e.md"], ["text", "e.md: Missing period in desc"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "nonscalar_field"], ["path", "e.md"], ["field", "desc"], ["line", 3], ["text", "e.md: Mapping or list in desc (line 3): a strict reader finds no text there, so quote the value or write it as a >- block"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "wrapped_marker"], ["path", "e.md"], ["line", 4], ["text", "e.md: Wrapped list marker (line 4): the line reads as a list item; rejoin the wrapped line or open a real list after a blank line"]]}], []]}
     {"returned":[[], []]}
     {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "requires_update"], ["path", "g.md"], ["text", "g.md: Requires update (final newline differs)"]]}], []]}
     {"returned":[[{"~": "map", "items": [["severity", "issue"], ["kind", "malformed_frontmatter"], ["path", "h.md"], ["text", "h.md: Malformed frontmatter (its repair would break the YAML)"]]}, {"~": "map", "items": [["severity", "issue"], ["kind", "invalid_yaml"], ["path", "h.md"], ["line", 4], ["reason", "did not find expected node content"], ["text", "h.md: Invalid YAML frontmatter (line 4): did not find expected node content; a strict reader drops the whole block, so quote or rewrite the value"]]}], []]}

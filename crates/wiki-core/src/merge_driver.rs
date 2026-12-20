@@ -15,7 +15,6 @@ use std::path::PathBuf;
 
 use wiki_pytext::codec;
 use wiki_pytext::path;
-use wiki_pytext::repr;
 use wiki_pytext::text;
 
 use crate::child::RunChildError;
@@ -23,6 +22,7 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
+use crate::git;
 use crate::git::Git;
 use crate::git::Input;
 use crate::git::IrregularInput;
@@ -51,14 +51,18 @@ const ATTRIBUTES: &str = ".gitattributes";
 #[derive(Debug, thiserror::Error)]
 pub enum MergeDriverError {
     /// git cannot set a key of the driver's config.
-    #[error("git {} failed (exit {code}): {}", .args.join(" "), repr::py_repr(.stderr))]
+    #[error(
+        "git {} failed (exit {code}): {}",
+        .args.join(" "),
+        path::py_repr(Path::new(OsStr::from_bytes(.stderr)))
+    )]
     Config {
         /// The arguments of the failed call.
         args: Vec<String>,
         /// The status it exited with.
         code: i32,
         /// What it wrote on stderr, without the white space at either end.
-        stderr: String,
+        stderr: Vec<u8>,
     },
     /// git cannot be run.
     #[error(transparent)]
@@ -150,8 +154,8 @@ struct Mapped {
 
 /// Wires the merge driver for the repository that holds the wiki at `path`,
 /// as v1's `configure_git_merge_driver` does, and returns a line for each
-/// attributes file left as it stands for its uncommitted changes, which
-/// names the file and the mapping it lacks.
+/// attributes file left as it stands, naming the file, the reason and the
+/// mapping it lacks.
 ///
 /// The driver is registered in the repository's local config. The indexes
 /// are mapped in the attributes file at the repository's top, and the pages
@@ -355,11 +359,10 @@ fn set(
     match finished {
         Some(finished) if finished.status.success() => Ok(()),
         finished => {
-            let (code, stderr) = finished.map_or((-1, String::new()), |finished| {
-                let stderr = String::from_utf8_lossy(&finished.stderr);
+            let (code, stderr) = finished.map_or((-1, Vec::new()), |finished| {
                 (
                     finished.status.code().unwrap_or(-1),
-                    text::strip(&stderr).to_owned(),
+                    git::strip(&finished.stderr).to_vec(),
                 )
             });
             Err(MergeDriverError::Config {
@@ -373,14 +376,13 @@ fn set(
 
 /// Appends to the attributes file `path`, named `shown` from the wiki's
 /// root, each block of `blocks` whose mapping line it lacks, as v1's
-/// `_append_attributes` does, and returns the line that says the file was
-/// left as it stands, where it has uncommitted changes.
+/// `_append_attributes` does, and returns the warning if the file is skipped.
 ///
 /// The bytes that stand are never rewritten, whatever their encoding: each
 /// block follows the last line, set off by a blank line, in the file's own
 /// line ending, CRLF once it holds a CRLF. A file with uncommitted changes,
-/// or one git does not track, is left as it is, so the wiring never mixes
-/// with the user's pending work; the next run on a clean file writes it.
+/// one git does not track and one whose status is unknown are left as they
+/// are, so the wiring never mixes with the user's pending work.
 fn append(
     git: &Git,
     path: &Path,
@@ -402,7 +404,7 @@ fn append(
     }
     // Read without the optional index lock a plain status takes, which would
     // fail a concurrent git add or commit in the same repository, and with
-    // untracked files shown whatever the user's config hides.
+    // untracked files shown even where git ignores them.
     let folder = path.parent().unwrap_or(Path::new(""));
     let mut pathspec = b"./".to_vec();
     pathspec.extend_from_slice(path.file_name().unwrap_or_default().as_bytes());
@@ -410,22 +412,28 @@ fn append(
         OsStr::new("--no-optional-locks"),
         OsStr::new("status"),
         OsStr::new("--porcelain"),
-        OsStr::new("--untracked-files=normal"),
+        OsStr::new("--untracked-files=all"),
+        OsStr::new("--ignored"),
         OsStr::new("--"),
         OsStr::from_bytes(&pathspec),
     ];
-    if git
-        .read(folder, &args, context)?
-        .is_some_and(|status| !status.is_empty())
-    {
+    let status = git.read(folder, &args, context)?;
+    if status.as_deref() != Some(b"") {
         let mappings: Vec<String> = missing
             .iter()
             .map(|block| format!("'{}'", block[1]))
             .collect();
+        let (reason, advice) = match status {
+            None => ("git status failed", "."),
+            Some(status) if status.starts_with(b"!! ") => ("git ignores it", "."),
+            Some(_) => (
+                "it has uncommitted changes",
+                "; commit the file, then run `wiki config`",
+            ),
+        };
         return Ok(Some(format!(
-            "Skipping {}: it has uncommitted changes, so wiki did not add {}; commit the \
-            file, then run `wiki config`",
-            path::py_display(path),
+            "Skipping {}: {reason}, so wiki did not add {}{advice}",
+            path::diagnostic(path),
             mappings.join(" and ")
         )));
     }
@@ -454,23 +462,9 @@ fn append(
 /// Returns the bytes of the attributes file `path`, named `shown` from the
 /// wiki's root, empty where it is missing, as v1's `_read_attributes` does.
 ///
-/// # Errors
-///
-/// Returns the failure of [`read_regular`].
-fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
-    if fs::metadata(path).is_ok() {
-        read_regular(path, shown)
-    } else {
-        Ok(Vec::new())
-    }
-}
-
-/// Reads the attributes file `path`, as v1 reads one through its
-/// `open_regular`: the open does not wait (`O_NONBLOCK`), as an open of a
-/// FIFO waits for a writer, and the file is judged on the open handle, or
-/// as a socket where the open fails as a socket's does. `O_NONBLOCK`
-/// changes no read of a regular file, so the flag stays. The open follows
-/// no symlink at `path` (`O_NOFOLLOW`).
+/// Open without waiting for a FIFO writer (`O_NONBLOCK`) or following a
+/// symlink (`O_NOFOLLOW`). Only a missing file reads as empty. A broken
+/// symlink still occupies the name and must survive the run.
 ///
 /// # Errors
 ///
@@ -478,7 +472,7 @@ fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError
 /// [`MergeDriverError::NotFile`] for a file that is not regular, each
 /// naming the file `shown`, and [`MergeDriverError::Read`] where it cannot
 /// be opened or read.
-fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
+fn read_attributes(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
     let failed = |error| MergeDriverError::Read {
         path: path.to_path_buf(),
         error,
@@ -492,6 +486,7 @@ fn read_regular(path: &Path, shown: &str) -> Result<Vec<u8>, MergeDriverError> {
         .open(path);
     let mut file = match opened {
         Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         // A socket is never opened: its open fails, with `ENXIO` on Linux and
         // `EOPNOTSUPP` on macOS.
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {

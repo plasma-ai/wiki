@@ -190,6 +190,7 @@ fn writing_commands_refuse_a_link_where_git_cannot_answer() -> TestResult {
     let rows = [
         ("git missing", true),
         ("git failing", true),
+        ("git quoting a name", true),
         ("git failing to list the index", true),
         ("git missing", false),
     ];
@@ -207,6 +208,10 @@ fn writing_commands_refuse_a_link_where_git_cannot_answer() -> TestResult {
         let script = match git {
             "git failing" => Some(
                 "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n".to_owned(),
+            ),
+            "git quoting a name" => Some(
+                "#!/bin/sh\nprintf '\\n  fatal: \\377\\033[31m  \\nnext\\n' >&2\nexit 128\n"
+                    .to_owned(),
             ),
             "git failing to list the index" => {
                 let search = env::var_os("PATH").unwrap_or_default();
@@ -234,6 +239,7 @@ fn writing_commands_refuse_a_link_where_git_cannot_answer() -> TestResult {
             let said = match git {
                 "git missing" => "git was not found",
                 "git failing" => "fatal: detected dubious ownership",
+                "git quoting a name" => r"'fatal: \udcff\x1b[31m'",
                 _ => "fatal: index file corrupt",
             };
             assert_eq!(output.status.code(), Some(2), "{git}: {output}");

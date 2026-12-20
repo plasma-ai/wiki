@@ -38,7 +38,7 @@ use crate::config::Config;
 )]
 pub(crate) struct MapArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
-    // that is not is a usage error where v1 resolves it (D16).
+    // that is not is a usage error where v1 resolves it.
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     // An empty value is taken, so the command refuses it in v1's words.
@@ -57,8 +57,7 @@ pub(crate) struct MapArgs {
         help = "Maximum tree depth (0 means top-level only)"
     )]
     depth: Option<i64>,
-    // Each pair of flags is two options, each with the help of v1's one
-    // option for the pair; the last given wins, as in v1.
+    // Each flag has its own help. The last flag of a pair wins.
     // clap prints no default for a flag, so the default of each pair is
     // part of its first flag's help, as v1 prints it.
     #[arg(
@@ -67,11 +66,7 @@ pub(crate) struct MapArgs {
         help = "Show descriptions from parent index.  [default: desc]"
     )]
     desc: bool,
-    #[arg(
-        long,
-        overrides_with = "desc",
-        help = "Show descriptions from parent index"
-    )]
+    #[arg(long, overrides_with = "desc", help = "Hide descriptions")]
     no_desc: bool,
     #[arg(
         long,
@@ -89,13 +84,13 @@ pub(crate) struct MapArgs {
     #[arg(
         long,
         overrides_with = "no_markdown",
-        help = "Show only markdown or non-markdown entries (folders always shown)"
+        help = "Show only Markdown pages and folders"
     )]
     markdown: bool,
     #[arg(
         long,
         overrides_with = "markdown",
-        help = "Show only markdown or non-markdown entries (folders always shown)"
+        help = "Show only non-Markdown files and folders"
     )]
     no_markdown: bool,
     #[arg(
@@ -109,9 +104,7 @@ pub(crate) struct MapArgs {
     #[arg(
         long,
         overrides_with = "words",
-        help = "Show word counts -- \"(page)\" for a page, \"(page/tree)\" for a \
-            folder (its index and its whole subtree), k/m-abbreviated past a \
-            thousand; cached under .wiki/cache/"
+        help = "Hide word counts and skip the word-count cache"
     )]
     no_words: bool,
     #[arg(

@@ -12,6 +12,7 @@ use wiki_core::skill;
 use wiki_core::skill::InstalledSkill;
 use wiki_core::tracked::TrackedLinks;
 use wiki_pytext::codec;
+use wiki_pytext::path;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
@@ -85,8 +86,9 @@ pub(crate) fn run(
         }
     };
     let mut placed = |verb: &str, skill: InstalledSkill| -> Result<(), CommandError> {
-        let path = skill.path.display();
-        output.status(&format!("{verb} {} -> {path}.", skill.name))?;
+        let name = path::diagnostic(&skill.name);
+        let path = path::diagnostic(&skill.path);
+        output.status(&format!("{verb} {name} -> {path}."))?;
         Ok(())
     };
     if args.link {

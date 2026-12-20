@@ -165,19 +165,28 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     // closes once both pipes are read to their end, and a wait on it wakes
     // then or at the next check of the interrupt, whichever comes first.
     let (sender, closed) = mpsc::channel::<Infallible>();
-    let writer = child
-        .stdin
-        .take()
+    // If a pipe worker cannot start, reap the child before returning.
+    // Otherwise the child could wait forever for a reader or a writer.
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let mut worker_error = |error| {
+        let _ = abandon(&mut child);
+        RunChildError::Io(error)
+    };
+    let writer = stdin
         .zip(input)
-        .map(|(pipe, input)| thread::spawn(move || write_input(pipe, &input)));
-    let stdout = child
-        .stdout
-        .take()
-        .map(|pipe| read_output(pipe, sender.clone()));
-    let stderr = child
-        .stderr
-        .take()
-        .map(|pipe| read_output(pipe, sender.clone()));
+        .map(|(pipe, input)| thread::Builder::new().spawn(move || write_input(pipe, &input)))
+        .transpose()
+        .map_err(&mut worker_error)?;
+    let stdout = stdout
+        .map(|pipe| read_output(pipe, sender.clone()))
+        .transpose()
+        .map_err(&mut worker_error)?;
+    let stderr = stderr
+        .map(|pipe| read_output(pipe, sender.clone()))
+        .transpose()
+        .map_err(&mut worker_error)?;
     drop(sender);
     loop {
         match closed.recv_timeout(POLL) {
@@ -253,7 +262,7 @@ impl Drop for Held {
 /// beside its own failures to start the child.
 #[expect(
     unsafe_code,
-    reason = "only an `execve` of each candidate in the child searches as Python does; see AGENTS.md, Rust Workspace"
+    reason = "Python's path search must run in the child after the fork"
 )]
 fn search_in_child(command: &mut Command, exec: Exec) {
     // SAFETY: the closure runs in the child of a fork, where only calls safe
@@ -278,8 +287,8 @@ fn write_input(mut pipe: ChildStdin, input: &[u8]) -> io::Result<()> {
 fn read_output<R: Read + Send + 'static>(
     mut pipe: R,
     closed: Sender<Infallible>,
-) -> JoinHandle<io::Result<Vec<u8>>> {
-    thread::spawn(move || {
+) -> io::Result<JoinHandle<io::Result<Vec<u8>>>> {
+    thread::Builder::new().spawn(move || {
         let mut output = Vec::new();
         let read = pipe.read_to_end(&mut output);
         drop(closed);
@@ -419,7 +428,7 @@ impl Exec {
     /// that starts replaces the process and never returns.
     #[expect(
         unsafe_code,
-        reason = "only an `execve` of each candidate searches as Python does; see AGENTS.md, Rust Workspace"
+        reason = "Python's path search requires an `execve` of each candidate"
     )]
     fn search(&self) -> io::Error {
         let mut errno = libc::ENOENT;

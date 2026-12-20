@@ -8,6 +8,7 @@
 
 use std::sync::LazyLock;
 
+use wiki_pytext::path;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 
@@ -78,7 +79,10 @@ pub fn is_conflicted(text: &str) -> bool {
 /// words: a plan would read the markers as authored content and write one
 /// side of each conflict away.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("Merge conflict markers in: {}; resolve them and rerun.", .files.join(", "))]
+#[error(
+    "Merge conflict markers in: {}; resolve them and rerun.",
+    .files.iter().map(path::diagnostic).collect::<Vec<_>>().join(", ")
+)]
 pub struct ConflictedError {
     /// Every file that holds a marker, sorted by code point.
     pub files: Vec<String>,

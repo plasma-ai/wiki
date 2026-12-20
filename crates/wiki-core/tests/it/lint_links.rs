@@ -86,7 +86,7 @@ impl Sandbox {
     /// its text, with the folders they are in.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;

@@ -128,6 +128,33 @@ fn a_file_with_pending_work_is_left_as_it_stands(tracked: bool, untracked: &str)
     Ok(())
 }
 
+/// Checks that a file git ignores or cannot report on keeps its contents
+/// and the warning says why the mappings were skipped.
+#[test_case(".gitignore", ".gitattributes\n", "git ignores it" ; "ignored")]
+#[test_case(".git/index", "broken", "git status failed" ; "unreadable index")]
+fn a_file_git_cannot_confirm_is_clean_is_left_alone(
+    file: &str,
+    text: &str,
+    reason: &str,
+) -> TestResult {
+    let (_guard, top, git) = repository()?;
+    let path = top.join(".gitattributes");
+    write(&path, "*.png binary\n")?;
+    write(top.join(file), text)?;
+
+    let skipped = merge_driver::configure(&git, &top, support::running())?;
+    assert_eq!(
+        skipped,
+        [format!(
+            "Skipping {}: {reason}, so wiki did not add '**/_index.md merge=wiki' and \
+            '*.md merge=wiki'.",
+            path.display()
+        )]
+    );
+    assert_eq!(read_text(&path)?, "*.png binary\n");
+    Ok(())
+}
+
 /// Checks that a repository whose top folder's name ends in white space is
 /// wired there, and that a repository beside it, named without that white
 /// space, is left as it is.

@@ -76,9 +76,7 @@ pub struct PagePlan {
 /// The failure of [`plan_page`], where v1's `_plan_page` raises.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlanPageError {
-    /// A writer or a reader of the block met a field whose first line holds
-    /// no colon, where v1 raises `IndexError`, with Python's words: a closed
-    /// block whose body a line of three byte order marks or more opens.
+    /// A frontmatter field has no key line.
     #[error("list index out of range")]
     NoKeyLine {
         /// The key of the field.

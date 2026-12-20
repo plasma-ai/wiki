@@ -86,7 +86,7 @@ impl Sandbox {
     /// writes the plan until it changes nothing.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -886,7 +886,7 @@ fn lint_survives_folder_deleted_mid_walk() -> TestResult {
 /// Checks that a folder deleted once stage A has read its index and its
 /// pages lints as the reads found it, and that the next run flags the row
 /// its parent holds: the engine lists a folder once, where v1 lists it
-/// again after it reads the folder's index (D8).
+/// again after it reads the folder's index.
 #[test]
 fn lint_survives_folder_deleted_before_listing() -> TestResult {
     let sandbox = Sandbox::new(&[("doomed", &["gone"]), ("notes", &["alpha"])])?;
@@ -1070,7 +1070,7 @@ enum Raced {
 /// v1's measured answer for each change but three. A page that becomes a
 /// folder, a folder renamed and a page and a folder added are reported by
 /// v1 alone, which lists the tree again after its walk; for those the
-/// engine's own answer is pinned (D8).
+/// engine's own answer is pinned.
 #[test_case(Change::PageToFolder, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Broken link [[notes/alpha|alpha]]"]) ; "a page that becomes a folder (the engine)")]
 #[test_case(Change::PageToInnerLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link inside")]
 #[test_case(Change::PageToOuterLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link outside")]
@@ -1133,7 +1133,7 @@ fn lint_at_the_walk_reports_v1s_issues(change: Change, raced: Raced) -> TestResu
 /// Checks that a change of a kind v1's routed tests do not make, at each
 /// seam of a run past its walk, on one and on four threads, ends the run
 /// without a panic or a hang, with issues or with a failure that names a
-/// path (D8). A FIFO in a page's place is never read, since the read checks
+/// path. A FIFO in a page's place is never read, since the read checks
 /// the file's type first.
 #[test_case(Change::PageToFolder ; "a page that becomes a folder")]
 #[test_case(Change::PageToInnerLink ; "a page that becomes a link inside")]

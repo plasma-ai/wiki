@@ -266,8 +266,7 @@ fn a_signal_in_the_sweep_leaves_the_index_written(name: &str, killed: i32) -> Te
 
 /// Checks that a folder below another refuses a name that is not UTF-8
 /// outside its parent, with exit 2 and a message that names it, before the
-/// index is written, though the walk of the parent does not reach the name
-/// (D4).
+/// index is written, though the walk of the parent does not reach the name.
 #[cfg(target_os = "linux")]
 #[test]
 #[expect(
@@ -293,7 +292,7 @@ fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> T
     ];
     assert_snapshot!(sandbox.run(&args)?, @r"
     ------- stderr -------
-    error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    error: 'other/\udcff.md': name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert!(!root.join("notes/fresh").exists());

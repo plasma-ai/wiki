@@ -82,7 +82,7 @@ pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
 /// those folders the walk takes out, as its path, its cause and the pattern
 /// that names it, or `None`; then the paths the fence holds, in the order of
 /// their bytes; then the kind of each notice, in the order emitted. A name
-/// the walk refuses is a refusal (D4), and a folder it cannot list raises
+/// the walk refuses is a refusal, and a folder it cannot list raises
 /// Python's `OSError` of the listing.
 fn walk(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let root = arguments.text("root")?;

@@ -694,8 +694,7 @@ mod not_utf8 {
 
     /// Checks that a name the wiki would manage, and one that only an
     /// exclude pattern would take out, are refused with a message that
-    /// names the entry and the byte, and that the tree is left as it was
-    /// (D4).
+    /// names the entry and the byte, and that the tree is left as it was.
     #[test_case(b"w/refused/caf\xe9.md", &[], "refused/caf\\udce9.md", 11; "a page")]
     #[test_case(b"w/refused/dir\xff/inner.md", &[], "refused/dir\\udcff", 11; "a folder")]
     #[test_case(b"w/refused/raw-\xe9.md", &["raw-*"], "refused/raw-\\udce9.md", 12; "a page a pattern names")]
@@ -714,7 +713,7 @@ mod not_utf8 {
         assert_eq!(
             refused.map_err(|error| error.to_string()),
             Err(format!(
-                "{shown}: name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it"
+                "'{shown}': name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it"
             ))
         );
         assert!(notices.is_empty(), "{notices:?}");

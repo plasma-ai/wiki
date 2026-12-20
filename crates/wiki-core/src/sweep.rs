@@ -200,6 +200,8 @@ pub fn ensure_settings(
     refuse_legacy_layout(root)?;
     refuse_lost_settings(git, root, asked, context)?;
     let path = root.join(SETTINGS);
+    // Restore over a broken link only if it already held the name.
+    let link = path.is_symlink();
     match fs::metadata(&path) {
         Ok(_) => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -207,12 +209,19 @@ pub fn ensure_settings(
                 .parent()
                 .expect("the settings file should lie in a folder");
             filesystem::make_folders(folder).map_err(SweepError::SettingsFolder)?;
-            filesystem::write_atomic(&path, RESTORED_SETTINGS.as_bytes(), context).map_err(
-                |error| match error {
-                    WriteAtomicError::Interrupted(interrupted) => interrupted.into(),
-                    error => SweepError::SettingsWrite(error),
-                },
-            )?;
+            let bytes = RESTORED_SETTINGS.as_bytes();
+            let restored = if link {
+                filesystem::write_atomic(&path, bytes, context).map(|()| true)
+            } else {
+                filesystem::write_new(&path, bytes, context)
+            };
+            if !restored.map_err(|error| match error {
+                WriteAtomicError::Interrupted(interrupted) => interrupted.into(),
+                error => SweepError::SettingsWrite(error),
+            })? {
+                // Another writer supplied the settings.
+                return Ok(None);
+            }
             Ok(Some(Notice::SettingsRestore {
                 path: SETTINGS.to_owned(),
             }))
@@ -377,8 +386,8 @@ pub fn untrackable_rows(
                 SweepError::PatternLine(path::py_repr(Path::new(OsStr::from_bytes(line))))
             })?;
         notices.push(Notice::PathUntrackable {
-            path: path::py_display(Path::new(OsStr::from_bytes(path))),
-            source: path::py_display(Path::new(OsStr::from_bytes(source))),
+            path: path.to_vec(),
+            source: source.to_vec(),
             line,
             pattern: pattern.to_vec(),
         });

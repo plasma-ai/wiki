@@ -8,7 +8,7 @@
 //! once it is read. An error of v1's is answered as v1's `ValueError`, with
 //! its text. Input the engine refuses where v1 runs it is a refusal: a
 //! user's regex outside the gateway's set and a zone whose file no folder of
-//! the search path holds, which v1 may read from the `tzdata` package (D3),
+//! the search path holds, which v1 may read from the `tzdata` package,
 //! and a format whose stamps the gateway cannot read back.
 
 use std::any;

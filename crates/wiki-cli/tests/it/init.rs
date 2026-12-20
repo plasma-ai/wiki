@@ -301,7 +301,7 @@ fn setup_writes_new_files_at_the_modes_of_the_umask() -> TestResult {
 #[test]
 #[expect(
     clippy::disallowed_methods,
-    reason = "the test runs `mkfifo` from its own `PATH`, and writes the files of the tree it builds"
+    reason = "the test runs `mkfifo` from its own `PATH` and writes its own tree"
 )]
 fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
     for (command, fifo, shown) in [
@@ -429,7 +429,7 @@ fn init_refuses_before_its_first_write() -> TestResult {
     let deep = format!(r#"{{"x": {}{}}}"#, "[".repeat(600), "]".repeat(600));
     let digits = format!(r#"{{"x": {}}}"#, "9".repeat(5000));
     let tracked = format!("is a symlink git tracks.\nhint: {SHARE_HINT}");
-    let rows: [(&str, &str, &[u8], String); 54] = [
+    let rows: &[(&str, &str, &[u8], String)] = &[
         (
             "wiki/core/_index.md",
             "fifo",
@@ -765,8 +765,14 @@ fn init_refuses_before_its_first_write() -> TestResult {
             b"victim/settings.json",
             "Cannot read ../.gitattributes (a symlink).".to_owned(),
         ),
+        (
+            ".gitattributes",
+            "link",
+            b"missing",
+            "Cannot read ../.gitattributes (a symlink).".to_owned(),
+        ),
     ];
-    for (planted, fault, data, error) in rows {
+    for &(planted, fault, data, ref error) in rows {
         let sandbox = Sandbox::new()?;
         let work = sandbox.work();
         let bin = sandbox.home().join("bin");
@@ -1292,6 +1298,10 @@ fn config_refuses_a_tracked_link_under_another_spelling() -> TestResult {
         init.env("OFFLINE_MODE", "true");
         let output = sandbox.observe(init)?;
         assert!(output.status.success(), "{committed}: {output}");
+        if !work.join(committed).try_exists()? {
+            eprintln!("skipped: the temporary folder's volume does not fold {committed}");
+            continue;
+        }
         let victim = work.join("victim");
         fs::create_dir(&victim)?;
         fs::remove_dir_all(work.join("wiki/.obsidian"))?;
@@ -1404,6 +1414,10 @@ fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResul
     init.env("OFFLINE_MODE", "true");
     let output = sandbox.observe(init)?;
     assert!(output.status.success(), "{output}");
+    if !work.join("wiki/.OBSIDIAN").try_exists()? {
+        eprintln!("skipped: the temporary folder's volume does not fold case");
+        return Ok(());
+    }
     let victim = work.join("victim");
     fs::create_dir(&victim)?;
     // The vault as a repository of its own, with no link, made a submodule.
@@ -1452,13 +1466,11 @@ fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResul
     Ok(())
 }
 
-/// Checks that on a volume that folds case, `config` refuses a link a
-/// submodule tracks where a sibling submodule, whose name differs only in
-/// case, takes its module folder: `vault` at `.obsidian` and `VAULT` at
-/// `zz-other` share one module folder, whose settings name `zz-other` as its
-/// working tree. git reads that folder's index with `.obsidian` as the
-/// working tree, so the run refuses the link and leaves the tree as it was.
-#[cfg(target_os = "macos")]
+/// Checks that `config` refuses a link a submodule tracks. On a volume
+/// that folds case, `vault` at `.obsidian` and `VAULT` at `zz-other` share
+/// one module folder, whose settings name `zz-other` as its working tree.
+/// The sibling's commit has no link, so the shared index misses the link
+/// on disk. On a volume that keeps case, git lists the link.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -1471,10 +1483,13 @@ fn config_refuses_a_link_a_submodule_tracks_beside_a_sibling_in_another_case() -
     fs::create_dir(&vault)?;
     sandbox.git(&vault, &["init", "-q", "-b", "main"])?;
     fs::write(vault.join("app.json"), "{}\n")?;
+    sandbox.git(&vault, &["add", "-A"])?;
+    sandbox.git(&vault, &["commit", "-q", "-m", "plain"])?;
+    let plain = sandbox.git(&vault, &["rev-parse", "HEAD"])?;
     unix::fs::symlink("../../../victim", vault.join("plugins"))?;
     sandbox.git(&vault, &["add", "-A"])?;
     sandbox.git(&vault, &["commit", "-q", "-m", "vault"])?;
-    let head = sandbox.git(&vault, &["rev-parse", "HEAD"])?;
+    let linked = sandbox.git(&vault, &["rev-parse", "HEAD"])?;
     // The wiki's repository, with two submodules of the vault whose names
     // differ only in case.
     let upstream = sandbox.home().join("upstream");
@@ -1494,7 +1509,7 @@ fn config_refuses_a_link_a_submodule_tracks_beside_a_sibling_in_another_case() -
         ),
     )?;
     sandbox.git(&upstream, &["add", "-A"])?;
-    for path in ["wiki/.obsidian", "zz-other"] {
+    for (path, head) in [("wiki/.obsidian", linked), ("zz-other", plain)] {
         let entry = format!("160000,{head},{path}");
         sandbox.git(&upstream, &["update-index", "--add", "--cacheinfo", &entry])?;
     }
@@ -1520,12 +1535,16 @@ fn config_refuses_a_link_a_submodule_tracks_beside_a_sibling_in_another_case() -
     run.env("OFFLINE_MODE", "true");
     let output = sandbox.observe(run)?;
     assert_eq!(output.status.code(), Some(2), "{output}");
+    let refusal = if sandbox.home().join("VAULT").is_dir() {
+        "is a symlink, and git could not tell whether it is tracked (git names a different \
+        working tree)."
+            .to_owned()
+    } else {
+        format!("is a symlink git tracks.\nhint: {SHARE_HINT}")
+    };
     assert_eq!(
         output.stderr,
-        format!(
-            "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink git \
-            tracks.\nhint: {SHARE_HINT}\n"
-        )
+        format!("error: Cannot install the Obsidian config: .obsidian/plugins {refusal}\n")
     );
     assert_eq!(fs::read_dir(&victim)?.count(), 0);
     assert_eq!(tree(&work)?, before);

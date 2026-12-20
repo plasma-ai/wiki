@@ -482,7 +482,7 @@ fn remove(path: &Path) -> Result<(), PathError> {
 /// umask.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the installer writes each file of a skill into a folder it has just made, as v1 copies the tree"
+    reason = "the installer writes only into folders it has just created"
 )]
 fn write_tree(dir: &Dir<'_>, root: &Path) -> Result<(), PathError> {
     let path = root.join(dir.path());

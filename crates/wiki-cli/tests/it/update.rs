@@ -343,7 +343,7 @@ fn a_signal_while_the_files_are_written_leaves_each_file_whole(
 
 /// Checks that under a locale whose encoding is not UTF-8 a write writes
 /// the names it derives as UTF-8, and prints them so, where v1 on Linux
-/// decodes the file's name in the locale's encoding (D19).
+/// decodes the file's name in the locale's encoding.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -421,8 +421,7 @@ fn a_zoned_wiki_stamps_with_the_zone_tzdir_holds() -> TestResult {
 
 /// Checks that a write of one folder refuses a name that is not UTF-8
 /// outside the folder, with exit 2 and a message that names it, before it
-/// writes anything, though its walk of the folder does not reach the name
-/// (D4).
+/// writes anything, though its walk of the folder does not reach the name.
 #[cfg(target_os = "linux")]
 #[test]
 #[expect(
@@ -440,7 +439,7 @@ fn a_write_of_one_folder_refuses_a_name_that_is_not_utf8_outside_it() -> TestRes
     let path = root.display().to_string();
     assert_snapshot!(sandbox.run(&["update", "notes", "--path", &path])?, @r"
     ------- stderr -------
-    error: other/\udcff.md: name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
+    error: 'other/\udcff.md': name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
     [exit status: 2]
     ");
     assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, NOTES);

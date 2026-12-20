@@ -35,6 +35,7 @@ use rusqlite::TransactionBehavior;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 use wiki_format::ReadFieldError;
+use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
@@ -172,7 +173,7 @@ pub enum SearchError {
     #[error(transparent)]
     Read(ReadError),
     /// A field of a page's frontmatter cannot be read.
-    #[error("cannot read the frontmatter of {path}")]
+    #[error("cannot read the frontmatter of {}", path::diagnostic(.path.as_str()))]
     ReadField {
         /// The page.
         path: RelativePath,
@@ -182,7 +183,7 @@ pub enum SearchError {
     },
     /// The cache folder cannot be made, or a file of the index cannot be
     /// removed.
-    #[error("cannot prepare the search index at {}", .path.display())]
+    #[error("cannot prepare the search index at {}", path::diagnostic(.path))]
     Cache {
         /// The folder or the file.
         path: PathBuf,
@@ -198,7 +199,10 @@ pub enum SearchError {
     Index(#[source] rusqlite::Error),
     /// A page's modification time, in nanoseconds, is past the 64 bits a
     /// column of the index holds, as for a time after 2262 or before 1677.
-    #[error("cannot index {path}: its modification time is out of range")]
+    #[error(
+        "cannot index {}: its modification time is out of range",
+        path::diagnostic(.path.as_str())
+    )]
     Mtime {
         /// The page.
         path: RelativePath,

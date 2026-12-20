@@ -257,9 +257,9 @@ fn each_form_of_a_finding_is_raised_as_v1_raises_it() {
             parse,
         ),
         Finding::new(
-            "body a byte order mark opens",
+            "two byte order marks before the first key",
             "---\n\u{feff}\u{feff}name: a\nname: b\n---",
-            2,
+            3,
             "duplicate key 'name' (first at line 2)",
             IssueCause::DuplicateKey,
         ),

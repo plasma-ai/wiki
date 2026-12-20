@@ -7,8 +7,8 @@ use std::io;
 use std::io::BufRead as _;
 use std::io::BufReader;
 use std::io::Read as _;
-use std::io::Write as _;
 use std::os::fd::OwnedFd;
+use std::os::unix;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -22,7 +22,7 @@ use crate::support::TestResult;
 use crate::support::signal;
 
 /// A folder name that holds a color sequence, a title sequence, a bell, a unit
-/// separator and a delete, which v1 writes to a pipe as they are.
+/// separator and a delete.
 const SEQUENCES: &str = "\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
 
 /// The count of lines `match` finds on the page of the tests of a stalled
@@ -38,33 +38,18 @@ const PATIENCE: Duration = Duration::from_millis(300);
 #[test]
 fn a_closed_stdout_ends_the_run_silently() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let mut command = sandbox.command(&["_probe"]);
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let path = lines_wiki(&sandbox)?;
+    let mut command = sandbox.command(&["match", "needle", "--lines", "--path", &path]);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("no stdin"))?;
-    let request = r#"{"name": "py_repr", "args": {"text": "x"}}"#.to_owned() + "\n";
-    // The run ends while requests are still written to it, which then fails.
-    let writer = thread::spawn(move || -> io::Result<()> {
-        for _ in 0..100_000 {
-            stdin.write_all(request.as_bytes())?;
-        }
-        Ok(())
-    });
     let stdout = child
         .stdout
         .take()
         .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
     let mut line = String::new();
     BufReader::new(stdout).read_line(&mut line)?;
-    assert_eq!(line, "{\"returned\":\"'x'\"}\n");
+    assert_eq!(line, "lines.md:8: needle 0\n");
     let output = child.wait_with_output()?;
-    assert!(writer.join().is_ok_and(|written| written.is_err()));
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8(output.stderr)?, "");
     Ok(())
@@ -269,6 +254,7 @@ fn a_label_takes_a_color_where_it_is_asked_for() -> TestResult {
 /// Checks that a failure only the binary has, which v1 never reports, prints
 /// each of its causes on a `caused by:` line of its own: the probe's read of
 /// a stdin that is a folder.
+#[cfg(feature = "probe")]
 #[test]
 fn a_failure_of_the_binarys_own_prints_each_cause_on_its_own_line() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -283,18 +269,18 @@ fn a_failure_of_the_binarys_own_prints_each_cause_on_its_own_line() -> TestResul
     Ok(())
 }
 
-/// Checks that the bytes a command prints reach a pipe as they are, escape
-/// sequences and control characters included, whatever the environment and
-/// `--color` say of color and of the terminal: the narration of `install`
-/// on stderr names its folder byte for byte.
+/// Checks that the narration of `install` quotes its folder on stderr,
+/// whatever the environment and `--color` say of color and of the terminal.
 #[test]
-fn every_byte_reaches_a_pipe_as_it_is() -> TestResult {
+fn install_quotes_control_characters_in_its_destination() -> TestResult {
     let sandbox = Sandbox::new()?;
     let folder = sandbox.work().join(SEQUENCES);
     fs::create_dir(&folder)?;
+    let name = r"\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
     let expected = format!(
-        "Installed wiki -> {0}/.claude/skills/wiki.\nInstalled wiki -> {0}/.agents/skills/wiki.\n",
-        folder.display(),
+        "Installed wiki -> '{0}/{name}/.claude/skills/wiki'.\n\
+         Installed wiki -> '{0}/{name}/.agents/skills/wiki'.\n",
+        sandbox.work().display(),
     );
     let environments = [
         &[][..],
@@ -314,6 +300,75 @@ fn every_byte_reaches_a_pipe_as_it_is() -> TestResult {
             );
         }
     }
+    Ok(())
+}
+
+/// Checks that a path in a resolver notice cannot start a second line or
+/// reverse the warning. Its JSON text still names the original path.
+#[test]
+fn only_stderr_quotes_the_path_in_a_resolver_notice() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = bare_page_wiki(&sandbox)?;
+    let name = "odd\nerror: fake\u{202e}";
+    let inside = root.join(name);
+    fs::create_dir(&inside)?;
+    let path = inside.display().to_string();
+    let output = sandbox.run(&["lint", "--json", "--path", &path])?;
+    assert_eq!(
+        output.stderr,
+        "warning: '[ROOT]/work/w/odd\\nerror: fake\\u202e': inside the wiki at [ROOT]/work/w; using that root\n"
+    );
+    let report: serde_json::Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(
+        report["notes"][0]["text"],
+        format!("[ROOT]/work/w/{name}: inside the wiki at [ROOT]/work/w; using that root")
+    );
+    Ok(())
+}
+
+/// Checks that lint quotes a page name in a note but leaves the name
+/// alone in its report, and update quotes the same name in a check.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes a bare page before the first command runs"
+)]
+fn a_note_quotes_the_name_but_the_report_keeps_it() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = bare_page_wiki(&sandbox)?;
+    let name = "reader's\x1b[31m.md";
+    let shown = r#""reader's\x1b[31m.md""#;
+    fs::write(root.join(name), "Text.\r\n")?;
+    for args in [
+        &["lint", "--path", "w"][..],
+        &["lint", "--path", "w", "--full"],
+        &["update", "--path", "w", "--check", "--full"],
+    ] {
+        let output = sandbox.run(args)?;
+        assert_eq!(output.status.code(), Some(1), "{output}");
+        assert!(output.stderr.contains(shown), "{output}");
+        assert!(!output.stderr.contains(name), "{output}");
+        assert!(output.stdout.contains(name), "{output}");
+    }
+    Ok(())
+}
+
+/// Checks that a clone cannot forge a line of an index refusal. Each
+/// path is quoted independently, including the page an index aliases.
+#[test]
+fn an_index_refusal_quotes_both_names() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = bare_page_wiki(&sandbox)?;
+    let folder = root.join("sub\nerror: fake");
+    fs::create_dir(&folder)?;
+    fs::rename(root.join("b.md"), root.join("page\tname.md"))?;
+    unix::fs::symlink("../page\tname.md", folder.join("_index.md"))?;
+    let output = sandbox.run(&["update", "--check", "--path", "w"])?;
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        output.stderr,
+        "error: Cannot read 'sub\\nerror: fake/_index.md' (the same file as 'page\\tname.md').\n"
+    );
     Ok(())
 }
 

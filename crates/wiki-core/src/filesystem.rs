@@ -469,7 +469,7 @@ fn mode_of(made: &NamedTempFile) -> Result<u32, WriteAtomicError> {
 /// which std's drop of a file passes over.
 #[expect(
     unsafe_code,
-    reason = "std reports no failure of a close, and v1 fails a write whose close fails; see AGENTS.md, Rust Workspace"
+    reason = "std drops close errors that must fail the write"
 )]
 fn close(file: File) -> io::Result<()> {
     let descriptor = file.into_raw_fd();

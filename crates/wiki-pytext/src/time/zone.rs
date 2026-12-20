@@ -41,11 +41,7 @@ impl TzInfo {
     /// finds it, judged by [`tzif::refusal`] and then read as the TZif data
     /// it holds.
     ///
-    /// A key is a relative path that `os.path.normpath` leaves as it is and
-    /// that stays inside the folder it is joined to, as `zoneinfo` checks it:
-    /// no part of it is empty, `.` or `..`, but for a key that opens with
-    /// `../_/`, which `zoneinfo`'s check reads as leaving its own stand-in
-    /// for that folder, `_`, and coming back to it.
+    /// A key is a relative path with no empty, `.` or `..` component.
     ///
     /// The zone gives each instant the offset `zoneinfo` gives it. That is
     /// RFC 8536's for data the judge takes, but for data with no transition
@@ -56,7 +52,7 @@ impl TzInfo {
     ///
     /// # Errors
     ///
-    /// Returns [`ZoneInfoError::InvalidKey`] for a key `zoneinfo` refuses,
+    /// Returns [`ZoneInfoError::InvalidKey`] for an invalid path,
     /// [`ZoneInfoError::NotFound`] for a key no folder holds a file of,
     /// [`ZoneInfoError::Unreadable`] for a file that does not read,
     /// [`ZoneInfoError::Unusable`] for a file whose data cannot write
@@ -121,7 +117,7 @@ impl TzInfo {
 /// it, or the file it finds cannot be used.
 #[derive(Debug, thiserror::Error)]
 pub enum ZoneInfoError {
-    /// The key is no relative path `zoneinfo` takes.
+    /// The key is not a normalized relative path below a zone folder.
     #[error("no zone has the key {key:?}")]
     InvalidKey {
         /// The key.
@@ -196,18 +192,9 @@ pub fn tzpath(variable: Option<&OsStr>) -> Vec<PathBuf> {
     }
 }
 
-/// Returns whether `zoneinfo` takes `key` as the key of a zone.
+/// Checks each component before joining the key to a zone folder.
 fn is_key(key: &str) -> bool {
-    if key.starts_with('/') {
-        return false;
-    }
-    let mut parts = key.split('/');
-    // NOTE: `zoneinfo` resolves a key against a folder named `_` to see that
-    // it stays inside, so `../_/` leaves that folder and comes back to it.
-    if key.starts_with("../_/") {
-        parts.nth(1);
-    }
-    parts.all(|part| !matches!(part, "" | "." | ".."))
+    key.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 /// Returns whether the error `error` of a read is one of a path that holds

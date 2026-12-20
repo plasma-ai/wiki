@@ -6,8 +6,8 @@ use insta::assert_snapshot;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 
-/// Checks the help of the root and of every public command: v1's commands,
-/// options and sentences, each summary without its period, with `-h` and
+/// Checks the help of the root and of every public command: the commands
+/// and options, each summary without its period, with `-h` and
 /// `--help`, `-V`, the global options, `completion` and the `help` command,
 /// and without typer's `--install-completion` and `--show-completion`,
 /// which the binary does not have.
@@ -145,7 +145,7 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
               Show descriptions from parent index.  [default: desc]
 
           --no-desc
-              Show descriptions from parent index
+              Hide descriptions
 
           --desc-limit <INTEGER>
               Max characters per description (defaults to the map.desc_limit setting, else untruncated); -1 disables truncation
@@ -154,16 +154,16 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
               Comma-separated categories (empty string for uncategorized only)
 
           --markdown
-              Show only markdown or non-markdown entries (folders always shown)
+              Show only Markdown pages and folders
 
           --no-markdown
-              Show only markdown or non-markdown entries (folders always shown)
+              Show only non-Markdown files and folders
 
           --words
               Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.  [default: words]
 
           --no-words
-              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/
+              Hide word counts and skip the word-count cache
 
           --stat
               Print a one-line size summary of the rendered tree (lines, chars, words) instead of the tree itself
@@ -389,11 +389,32 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
 #[test]
 fn short_help_prints_the_long_help_page() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for command in [&[][..], &["install"], &["map"], &["read"], &["_probe"]] {
+    for command in [
+        &[][..],
+        &["install"],
+        &["map"],
+        &["read"],
+        #[cfg(feature = "probe")]
+        &["_probe"],
+    ] {
         let short = sandbox.run(&[command, &["-h"]].concat())?;
         let long = sandbox.run(&[command, &["--help"]].concat())?;
         assert_eq!(short.to_string(), long.to_string(), "{command:?}");
     }
+    Ok(())
+}
+
+/// Checks that the ordinary build rejects the differential harness command.
+#[cfg(not(feature = "probe"))]
+#[test]
+fn the_probe_is_absent_by_default() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = sandbox.run(&["_probe", "--list"])?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(
+        output.stderr.contains("unrecognized subcommand"),
+        "{output}"
+    );
     Ok(())
 }
 

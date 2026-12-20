@@ -84,7 +84,7 @@ impl Sandbox {
     /// folder: v1's `_make_wiki` of `tests/test_core/test_map.py`.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -284,6 +284,38 @@ fn map_survives_page_deleted_mid_count() -> TestResult {
     Ok(())
 }
 
+/// A map must refuse a linked index before decoding the file it points to,
+/// even when it skips the walk that counts words.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test writes an undecodable file outside its wiki"
+)]
+fn map_refuses_a_linked_index() -> TestResult {
+    let sandbox = Sandbox::new(&[("core", &["design"])])?;
+    let index = sandbox.path("core/_index.md");
+    fs::remove_file(&index)?;
+    fs::write(sandbox.path("../outside.md"), [0xff])?;
+    unix::fs::symlink("../../outside.md", index)?;
+
+    for (scope, words, filtered) in [
+        ("", true, false),
+        ("", false, false),
+        ("", false, true),
+        ("core", false, false),
+    ] {
+        let options = MapOptions {
+            words,
+            category: filtered.then(Vec::new),
+            ..plain()
+        };
+        let mapped = sandbox.map_scope(scope, &options, support::running());
+        let error = mapped.result.expect_err("map should refuse the link");
+        assert_eq!(error.to_string(), "Cannot read core/_index.md (a symlink).");
+    }
+    Ok(())
+}
+
 /// Checks that an index deleted after its parent's rows judged it there and
 /// before its own read draws its folder with no lines below it, and the
 /// rest of the tree as before, as v1's
@@ -473,7 +505,7 @@ fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) ->
 /// Python's recursion limit stops v1, in the render and in the category
 /// filter's pass, and that a depth that keeps the tree short draws it, a
 /// row that links the root with no words below it, as v1 shows it. The
-/// limit is not v1's (D14).
+/// limit is not v1's.
 #[test]
 #[expect(
     clippy::disallowed_methods,

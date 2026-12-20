@@ -200,27 +200,15 @@ fn a_wiki_with_a_hook_takes_the_text_merge() -> TestResult {
     Ok(())
 }
 
-/// Checks that a file the wiki does not manage, and a merge whose stamps
-/// cannot be read, keep their stamps as they are, so two stamps conflict:
-/// a file that is not Markdown, a name that opens with a dot, an excluded
-/// page, a page the repository ignores, and a base whose block fails a
-/// read of its fields.
-#[test_case("w/f.txt", &[], ""; "a file that is not markdown")]
-#[test_case("w/.d/p.md", &[], ""; "a name that opens with a dot")]
-#[test_case("w/x.md", &[("w/.wiki/settings.json", r#"{"exclude": {"patterns": ["x.md"]}}"#)], ""; "an excluded page")]
-#[test_case("w/ignored.md", &[(".gitignore", "ignored.md\n")], ""; "an ignored page")]
-#[test_case("w/p.md", &[], "\u{feff}\u{feff}a: b\n# c\ncreated: [x]\n"; "a base whose block fails a read")]
-fn stamps_are_left_to_the_text_merge(
-    pathname: &str,
-    files: &[(&str, &str)],
-    base_block: &str,
-) -> TestResult {
+/// Stamps on an unmanaged file are left to the text merge.
+#[test_case("w/f.txt", &[]; "a file that is not markdown")]
+#[test_case("w/.d/p.md", &[]; "a name that opens with a dot")]
+#[test_case("w/x.md", &[("w/.wiki/settings.json", r#"{"exclude": {"patterns": ["x.md"]}}"#)]; "an excluded page")]
+#[test_case("w/ignored.md", &[(".gitignore", "ignored.md\n")]; "an ignored page")]
+fn stamps_are_left_to_the_text_merge(pathname: &str, files: &[(&str, &str)]) -> TestResult {
     let sandbox = Sandbox::new()?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
-    let mut base = page("2025-01-01T00:00:00Z", &[]);
-    if !base_block.is_empty() {
-        base = base.replace("title: P\n", base_block);
-    }
+    let base = page("2025-01-01T00:00:00Z", &[]);
     let ours = page("2025-02-01T00:00:00Z", &[(0, "ours")]);
     let theirs = page("2025-03-01T00:00:00Z", &[(5, "theirs")]);
     let (run, merged) = merge(&sandbox, files, [&base, &ours, &theirs], "7", pathname)?;

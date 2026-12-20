@@ -60,12 +60,7 @@ pub enum RepairError {
     /// a repair reads, holds no colon, where v1 raises `IndexError`.
     ///
     /// The field spans no line where its key line is the last line of a
-    /// block with no closing fence. It also starts a line early in a closed
-    /// block a planner repairs, where the first line of the body opens with
-    /// two byte order marks or more, so every key line the strict reader
-    /// names is the line above it: the repair strips one mark and the reader
-    /// one more, so a repaired block keeps the shift where the line opens
-    /// with three or more.
+    /// block with no closing fence.
     #[error("the field of {0:?} holds no key line")]
     NoKeyLine(String),
 }
@@ -209,19 +204,10 @@ impl Frontmatter {
     /// ([`Self::order`]), and a blank line an open quote kept, which the move
     /// may leave a stray, goes.
     ///
-    /// A block whose body opens with a line of three byte order marks or
-    /// more still opens with one once the repair and the strict reader have
-    /// each stripped one, so the reader names every key line at the line
-    /// above it, as v1 does. Where that line holds a colon, the repair
-    /// writes over the field above the one it edits, as v1 does.
-    ///
     /// # Errors
     ///
-    /// Returns [`RepairError::NoKeyLine`] where the field of a key the
-    /// repair edits holds no colon on its first line: in a block with no
-    /// closing fence, and in a closed block whose body a line of marks
-    /// opens. A planner turns it into the `IndexError` with which v1 ends
-    /// the command, and never unwraps it.
+    /// Returns [`RepairError::NoKeyLine`] if the key of a field the repair
+    /// edits is the last line of a block with no closing fence.
     pub fn repair(
         &self,
         name: &str,
@@ -415,9 +401,7 @@ impl Frontmatter {
     /// Returns [`RepairError::NoKeyLine`] where the first line of the field
     /// of `key` holds no colon, as v1 raises `IndexError`: a field whose key
     /// line is the last line of a block with no closing fence, which spans
-    /// no line, and a field of a closed block whose body a line of byte
-    /// order marks opens ([`Self::repair`]), which a planner restamps once
-    /// it has repaired it.
+    /// no line.
     ///
     /// # Panics
     ///
@@ -575,11 +559,7 @@ pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -
 ///
 /// Returns [`RepairError::NoKeyLine`] where the check reads the field of a
 /// quoted value the tool owns whose first line holds no colon, before a
-/// value it reads earlier folds a line in, as v1 raises `IndexError`. It
-/// does so in a block no planner repairs, and in one a planner does: one
-/// whose body opens with a line of two byte order marks or more, where the
-/// strict reader names each key line of `before` at the line above it, as
-/// with a quoted `name` below a line of two marks.
+/// value it reads earlier folds a line in.
 pub fn repair_breaks_frontmatter(
     before: &Frontmatter,
     after: &Frontmatter,

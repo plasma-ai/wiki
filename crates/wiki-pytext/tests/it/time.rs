@@ -264,20 +264,21 @@ fn a_local_time_takes_the_offset_zoneinfo_gives_it(
     Ok(())
 }
 
-/// Checks that a zone is refused where `zoneinfo` finds no zone file: a key
-/// it refuses, and a key no folder holds a file of, a folder or a name too
-/// long for a file among them, each a zone v1 does not know and so with no
-/// reason; and that a file that does not read is refused with v1's reason,
-/// the platform's text for the error.
+/// Checks that a key outside the search path is invalid even if a zone file
+/// exists there. A missing zone and a file that cannot be read give distinct
+/// errors.
 #[test]
 #[expect(
     clippy::disallowed_methods,
     reason = "the test writes the files of the tree it builds, which nothing reads yet"
 )]
 fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
-    let folder = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let folder = tempfile::tempdir_in(root.path())?;
+    fs::create_dir(root.path().join("_"))?;
+    fs::write(root.path().join("_/x"), tzif(&[], &[(0, false)], None))?;
     let tzpath = [folder.path().to_owned()];
-    for key in ["/abs", "a//b", "a/./b", "../_/../x"] {
+    for key in ["/abs", "a//b", "a/./b", "../_/../x", "../_/x"] {
         let zone = TzInfo::zoneinfo(key, &tzpath);
         assert!(
             matches!(zone, Err(ZoneInfoError::InvalidKey { .. })),
@@ -285,7 +286,7 @@ fn a_zone_zoneinfo_finds_no_file_for_is_refused() -> TestResult {
         );
     }
     fs::create_dir(folder.path().join("Folder"))?;
-    for key in ["../_/x", "Folder", &"A".repeat(300)] {
+    for key in ["Folder", &"A".repeat(300)] {
         let zone = TzInfo::zoneinfo(key, &tzpath);
         let Err(error @ ZoneInfoError::NotFound { .. }) = zone else {
             panic!("{key:?} should name no zone file: {zone:?}");

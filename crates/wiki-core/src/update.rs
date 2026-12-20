@@ -10,7 +10,7 @@
 //! a walk that reaches a wiki of its own is refused, and so is an
 //! attributes file `git status` reads for the scope that is a FIFO; the
 //! clock is read. A writing run of one folder then walks the whole wiki
-//! and refuses a name that is not UTF-8 (D4) or an index that is no file
+//! and refuses a name that is not UTF-8 or an index that is no file
 //! of its own anywhere in it, which the refresh would meet only after the
 //! writes, unless the run is the sweep of `new`, whose pre-flight has
 //! refused it and walked the wiki. A writing run then restores a missing
@@ -33,7 +33,7 @@
 //! or where its bytes hold a carriage return. v1 reads each file again to
 //! tell; the engine reads none again and reports what the plan's one read
 //! found. So what it says of a file another process changes after the plan
-//! is an outcome under a concurrent edit (D8).
+//! is an outcome under a concurrent edit.
 //!
 //! `git status`, which the plan reads, is the slowest child of a run on a
 //! large wiki, so it starts beside the walk on a thread of its own. The
@@ -251,7 +251,7 @@ enum Before {
     /// ahead of its other notices.
     Nothing,
     /// The pre-flight of `new`: the settings warnings said, a name that is
-    /// not UTF-8 anywhere in the wiki refused (D4), and git asked about a
+    /// not UTF-8 anywhere in the wiki refused, and git asked about a
     /// missing settings file as this answer says.
     Preflight(Asked),
 }
@@ -486,7 +486,7 @@ fn checked(
 /// `before`, and the plan's own last of all.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the inputs of a run, what it does with its plan, what was done before it, and the notices it pushes onto"
+    reason = "update and check share planning but differ in preflight and how they use the plan"
 )]
 fn planned(
     listing: &mut Listing<'_>,
@@ -534,23 +534,24 @@ fn planned(
     // Read the files that differ from HEAD beside the walk, and give the
     // read up where the walk fails, as v1 never starts it on that path.
     let abandoned = AtomicBool::new(false);
-    let (walked, now, status) = thread::scope(|threads| {
-        let status =
-            threads.spawn(|| edited::status(git, &root, &scope, context.with_abandon(&abandoned)));
-        let walked = walk(listing, &scope, context, notices);
-        if walked.is_err() {
-            abandoned.store(true, Ordering::Release);
-        }
+    let (mut tree, now, status) = thread::scope(|threads| {
+        let read = || edited::status(git, &root, &scope, context.with_abandon(&abandoned));
+        let worker = thread::Builder::new().spawn_scoped(threads, read);
+        let tree = walk(listing, &scope, context, notices)
+            .inspect_err(|_| abandoned.store(true, Ordering::Release))?;
         // Read the clock before the wait for git, as v1 reads it before it
         // runs git, so no stamp waits on git's answer.
         let now = clock::utc_now(policy, pinned);
-        let status = status
-            .join()
-            .unwrap_or_else(|payload| panic::resume_unwind(payload));
-        (walked, now, status)
-    });
-    let mut tree = walked?;
-    // Refuse a name that is not UTF-8 (D4) or an index that is no file of its
+        // If the system cannot start a worker, read git's answer here.
+        let status = match worker {
+            Ok(worker) => worker
+                .join()
+                .unwrap_or_else(|payload| panic::resume_unwind(payload)),
+            Err(_) => read(),
+        };
+        Ok::<_, UpdateError>((tree, now, status))
+    })?;
+    // Refuse a name that is not UTF-8 or an index that is no file of its
     // own anywhere in the wiki before a write of one folder writes, which the
     // refresh of the counts would otherwise meet only after the writes, and
     // keep the walk for that refresh. The resolution of the scope has drawn

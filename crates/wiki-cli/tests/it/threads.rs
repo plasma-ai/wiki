@@ -12,10 +12,11 @@ use crate::support::TestResult;
 fn a_command_takes_a_positive_count() -> TestResult {
     let sandbox = Sandbox::new()?;
     for value in ["1", "4", ""] {
-        let mut command = sandbox.command(&["_probe"]);
+        let mut command = sandbox.command(&["completion", "bash"]);
         command.env("WIKI_THREADS", value);
         let output = sandbox.observe(command)?;
-        assert_eq!(output.to_string(), "", "{value:?}");
+        assert!(output.status.success(), "{value:?}: {output}");
+        assert!(output.stderr.is_empty(), "{value:?}: {output}");
     }
     Ok(())
 }
@@ -26,14 +27,14 @@ fn a_command_takes_a_positive_count() -> TestResult {
 #[test]
 fn a_command_refuses_a_count_that_is_not_positive() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let mut command = sandbox.command(&["_probe", "--list"]);
+    let mut command = sandbox.command(&["completion", "bash"]);
     command.env("WIKI_THREADS", "0");
     assert_snapshot!(sandbox.observe(command)?, @r#"
     ------- stderr -------
     error: WIKI_THREADS must be a positive integer up to 256, not "0"
     [exit status: 2]
     "#);
-    for args in [&["--version"][..], &["--help"], &["_probe", "--help"]] {
+    for args in [&["--version"][..], &["--help"], &["completion", "--help"]] {
         let mut command = sandbox.command(args);
         command.env("WIKI_THREADS", "0");
         let output = sandbox.observe(command)?;

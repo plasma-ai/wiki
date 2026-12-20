@@ -79,9 +79,9 @@ impl Line {
         Self { label, text }
     }
 
-    /// Returns the line that prints `notice`'s description.
+    /// Returns the diagnostic line for `notice` on stderr.
     pub(crate) fn notice(notice: &Notice) -> Self {
-        Self::of(notice, notice.description())
+        Self::of(notice, notice.diagnostic())
     }
 
     /// Returns a line of `text` with `label`.
@@ -134,11 +134,15 @@ impl Output {
     /// where v1 reports it as a failure. Where no copy can be made, the run
     /// writes through std's handle. A write that has not ended once
     /// `stop` is set is left after [`GRACE`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system's error if either writer cannot start.
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the one place that opens stdout and stderr"
     )]
-    pub(crate) fn new(stop: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(stop: Arc<AtomicBool>) -> io::Result<Self> {
         let stdout = io::stdout();
         let interactive = stdout.is_terminal();
         let stdout: Box<dyn Write + Send> = match stdout.as_fd().try_clone_to_owned() {
@@ -147,15 +151,15 @@ impl Output {
         };
         let stderr = io::stderr();
         let auto_color = AutoStream::choice(&stderr) != anstream::ColorChoice::Never;
-        Self {
+        Ok(Self {
             interactive,
             stderr_terminal: stderr.is_terminal(),
             auto_color,
             color: auto_color,
             quiet: false,
-            stdout: BufWriter::new(Stream::new(stdout, Arc::clone(&stop))),
-            stderr: Stream::new(Box::new(stderr), stop),
-        }
+            stdout: BufWriter::new(Stream::new(stdout, Arc::clone(&stop))?),
+            stderr: Stream::new(Box::new(stderr), stop)?,
+        })
     }
 
     /// Applies the global options: when labels take a color, and whether
@@ -363,22 +367,22 @@ struct Taken {
 
 impl Stream {
     /// Starts the thread that writes to `writer`.
-    fn new(mut writer: Box<dyn Write + Send>, stop: Arc<AtomicBool>) -> Self {
+    fn new(mut writer: Box<dyn Write + Send>, stop: Arc<AtomicBool>) -> io::Result<Self> {
         let (requests, received) = mpsc::sync_channel::<Vec<u8>>(0);
         let (done, outcomes) = mpsc::sync_channel(1);
-        thread::spawn(move || {
+        thread::Builder::new().spawn(move || {
             for bytes in received {
                 if done.send(Self::take(&mut writer, &bytes)).is_err() {
                     break;
                 }
             }
-        });
-        Self {
+        })?;
+        Ok(Self {
             requests,
             outcomes,
             left: false,
             stop,
-        }
+        })
     }
 
     /// Writes `bytes` to `writer` until all are taken or a write fails, as
@@ -541,7 +545,7 @@ mod tests {
     #[test]
     fn a_write_the_run_has_left_refuses_every_later_write() -> io::Result<()> {
         let (mut reader, writer) = io::pipe()?;
-        let mut stream = Stream::new(Box::new(writer), Arc::new(AtomicBool::new(true)));
+        let mut stream = Stream::new(Box::new(writer), Arc::new(AtomicBool::new(true)))?;
         // More than any pipe holds, so the write waits for the reader.
         let left = vec![b'x'; 1 << 20];
 
@@ -580,7 +584,7 @@ mod tests {
         let mut stdout = BufWriter::new(Stream::new(
             Box::new(writer),
             Arc::new(AtomicBool::new(false)),
-        ));
+        )?);
 
         stdout.write_all(b"abcdef")?;
         let error = stdout.flush().expect_err("the flush should fail");
@@ -620,22 +624,23 @@ mod tests {
     /// the bytes taken before a write that takes none, and fails the next
     /// write as one that wrote nothing.
     #[test]
-    fn a_write_that_takes_nothing_fails_once_nothing_more_is_taken() {
+    fn a_write_that_takes_nothing_fails_once_nothing_more_is_taken() -> io::Result<()> {
         let mut stream = Stream::new(
             Box::new(Stalling { calls: 0 }),
             Arc::new(AtomicBool::new(false)),
-        );
+        )?;
 
         assert_eq!(stream.write(b"abcd").ok(), Some(2));
         let error = stream.write(b"cd").expect_err("the write should fail");
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        Ok(())
     }
 
     /// Checks that a stream whose writer has panicked fails the write that
     /// panicked and each write after it.
     #[test]
-    fn a_stream_whose_writer_panicked_fails_each_write() {
-        let mut stream = Stream::new(Box::new(Panicking), Arc::new(AtomicBool::new(false)));
+    fn a_stream_whose_writer_panicked_fails_each_write() -> io::Result<()> {
+        let mut stream = Stream::new(Box::new(Panicking), Arc::new(AtomicBool::new(false)))?;
 
         for _ in 0..2 {
             let error = stream
@@ -643,5 +648,6 @@ mod tests {
                 .expect_err("the write should fail");
             assert_eq!(error.to_string(), "the writer of the stream has ended");
         }
+        Ok(())
     }
 }

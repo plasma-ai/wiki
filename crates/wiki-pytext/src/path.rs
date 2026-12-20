@@ -12,6 +12,7 @@
 //! of the path is missing and gives a name the case it has on the disk,
 //! where Python resolves what is there and keeps the rest as it is typed.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -144,6 +145,29 @@ enum Pending {
     Part(Vec<u8>),
     /// The link whose target is resolved once the parts above this are read.
     Resolved(Vec<u8>),
+}
+
+/// Returns a name for a diagnostic. Quote the whole name as Python's
+/// `repr` does if it could start a line, control the terminal or reorder
+/// the text, or if a byte would otherwise be lost.
+pub fn diagnostic<T: AsRef<OsStr> + ?Sized>(name: &T) -> Cow<'_, str> {
+    let name = name.as_ref();
+    if let Some(text) = name.to_str()
+        && !text.chars().any(|c| {
+            matches!(
+                c,
+                '\0'..='\x1f'
+                    | '\x7f'..='\u{9f}'
+                    | '\u{061c}'
+                    | '\u{200e}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+        })
+    {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(py_repr(Path::new(name)))
 }
 
 /// Returns the text Python writes on stderr for the `str` of `path`: a byte

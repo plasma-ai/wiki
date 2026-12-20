@@ -38,6 +38,7 @@ use crate::name::ResolveNameError;
 use crate::plan::Source;
 use crate::relative::RelativePath;
 use crate::run::Run;
+use crate::walk::INDEX;
 use crate::walk::Listing;
 
 /// A word of a page's body, as `read` slices the body by words: a run of
@@ -86,7 +87,7 @@ pub enum ReadEntryError {
     /// decode.
     #[error(
         "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
-        path::py_display(.path)
+        path::diagnostic(.path)
     )]
     UndecodedName {
         /// The file, below the root.
@@ -115,7 +116,10 @@ impl From<ResolveNameError> for ReadEntryError {
 pub enum ReadError {
     /// The file holds bytes that are not UTF-8, as v1's `PageDecodeError`
     /// words it.
-    #[error("{path}: not valid UTF-8 at byte {start}; re-save the file as UTF-8")]
+    #[error(
+        "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
+        path::diagnostic(.path.as_str())
+    )]
     Decode {
         /// The file.
         path: RelativePath,
@@ -134,7 +138,7 @@ pub enum ReadError {
     /// The file is not a regular file, such as a FIFO, whose read would wait
     /// for a writer, or a folder, in the words the settings file is refused
     /// in.
-    #[error("Cannot read {} (not a regular file).", path::py_display(.path))]
+    #[error("Cannot read {} (not a regular file).", path::diagnostic(.path))]
     NotFile {
         /// The file, below the wiki's root.
         path: PathBuf,
@@ -277,7 +281,7 @@ fn read_entry(
 ) -> Result<String, ReadEntryError> {
     let spelled = name::relpath(root, path);
     // A name that leads through a link to a file whose path is not UTF-8,
-    // which a managed name cannot be (D4), is read by its bytes, as v1
+    // which a managed name cannot be, is read by its bytes, as v1
     // reads any file the link leads to.
     let content = match str::from_utf8(spelled.as_bytes()) {
         // The path is spelled from a resolved file inside the root, so it
@@ -331,9 +335,15 @@ fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntry
 pub(crate) fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
     let path = root.join(relative);
     let read = || -> io::Result<Option<Vec<u8>>> {
+        // Managed indexes must be files of their own, even when map skips
+        // the counts walk. An explicit read resolves its target first.
+        let mut flags = libc::O_NONBLOCK;
+        if relative.ends_with(INDEX) {
+            flags |= libc::O_NOFOLLOW;
+        }
         let mut file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NONBLOCK)
+            .custom_flags(flags)
             .open(&path)?;
         let metadata = file.metadata()?;
         if !metadata.file_type().is_file() {

@@ -40,9 +40,8 @@ pub enum LineKey<'a> {
 /// The reason a reader of a field fails, where v1 raises.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadFieldError {
-    /// The line the composed block places as the key line of a collection
-    /// holds no colon, where v1 raises `IndexError`: in a body two byte
-    /// order marks open, each key line is placed on the line above it.
+    /// A collection's field has no key line, as when the last line of an
+    /// open block holds the whole collection.
     #[error("the field of {0:?} holds no key line")]
     NoKeyLine(String),
 }
@@ -188,10 +187,8 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`ReadFieldError::NoKeyLine`] for a collection whose key line,
-    /// as the composed block places it, holds no colon, where v1 reads the
-    /// text after that colon and raises: in a body two byte order marks open,
-    /// each key line is placed on the line above it.
+    /// Returns [`ReadFieldError::NoKeyLine`] when a collection's field
+    /// has no key line.
     ///
     /// # Panics
     ///

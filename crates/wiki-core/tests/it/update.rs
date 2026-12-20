@@ -89,7 +89,7 @@ impl Sandbox {
     /// writes the plan until it changes nothing.
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test resolves a temporary directory it has just made, and writes the files of its tree"
+        reason = "the test resolves and populates its own temporary directory"
     )]
     fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -1071,8 +1071,8 @@ fn a_path_the_users_own_excludes_ignore_is_noted() -> TestResult {
     assert_eq!(
         notices.first(),
         Some(&Notice::PathUntrackable {
-            path: "notes/secret.md".to_owned(),
-            source: excludes.display().to_string(),
+            path: b"notes/secret.md".to_vec(),
+            source: excludes.as_os_str().as_encoded_bytes().to_vec(),
             line: 2,
             pattern: b"secret.md".to_vec(),
         })
@@ -1159,8 +1159,8 @@ fn a_pattern_that_is_not_utf8_is_noted_with_surrogate_escapes() -> TestResult {
     let Run { result, notices } = sandbox.check();
     result?;
     let notice = Notice::PathUntrackable {
-        path: "notes/secret.md".to_owned(),
-        source: excludes.display().to_string(),
+        path: b"notes/secret.md".to_vec(),
+        source: excludes.as_os_str().as_encoded_bytes().to_vec(),
         line: 1,
         pattern: b"secret[.\xff]md".to_vec(),
     };
@@ -1548,7 +1548,7 @@ fn a_write_asks_git_once_whether_it_holds_a_missing_settings_file(name: &str) ->
 /// Checks that a write of one folder with a folder outside it that cannot
 /// be listed writes the files of its scope, and then fails as the refresh
 /// of the counts walks the whole wiki, in v1's words: the refusal of a name
-/// that is not UTF-8 anywhere in the wiki passes the folder over (D4).
+/// that is not UTF-8 anywhere in the wiki passes the folder over.
 #[test]
 #[expect(
     clippy::disallowed_methods,
