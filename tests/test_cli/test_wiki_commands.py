@@ -91,6 +91,8 @@ __all__ = [
     'test_install_project_follows_a_skills_folder_shared_between_the_agents',
     'test_install_project_refuses_every_other_committed_link_between_agents',
     'test_install_project_resolves_both_skills_folders_before_the_first_write',
+    'test_install_refuses_overlapping_skills',
+    'test_install_project_refuses_a_tracked_link_on_a_shared_path',
     'test_install_project_follows_a_shared_folder_the_user_linked',
     'test_install_home_follows_the_links_a_dotfiles_repository_tracks',
     'test_update_generates_child_links',
@@ -2932,13 +2934,11 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
 ) -> None:
     """``install --project`` resolves each agent's skills folder before it writes anything.
 
-    A committed ``.agents/skills -> ../.claude/skills/wiki/..``, with
-    nothing at ``.claude/skills`` or with ``.claude/skills/wiki`` a folder,
-    leads to ``.claude/skills``, so the skill lands there once, copied or
-    linked, and the link ``--link`` places there never turns the other
-    agent's folder into the package's own skills folder, whose skill is
-    left as it was. The run links a copy of the package, so a run that went
-    wrong would leave this checkout's skill alone.
+    A committed ``.agents/skills -> ../.claude/skills/wiki/..`` leads
+    to ``.claude/skills`` only if ``wiki`` exists and is a directory.
+    Where it does, install once. The link ``--link`` places there must
+    never turn the other agent's target into the package's own skills
+    folder. The run uses a copy of the package to protect the checkout.
     """
     home = tmp_path / 'home'
     home.mkdir()
@@ -2957,10 +2957,16 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
         _write(project / '.claude' / 'skills' / 'wiki' / 'SKILL.md', 'committed\n')
     assert _git(project, 'add', '-A').returncode == 0
 
+    before = _kinds(project)
     args = ('install', '--project', *(('--link',) if link else ()))
     # the copy runs unmeasured: coverage would record its files as the package's
     env = {'PYTHONPATH': str(package), 'COVERAGE_PROCESS_START': None}
     result = _wiki(project, *args, home=home, env=env)
+    if not standing:
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert not result.stdout
+        assert _kinds(project) == before
+        return
     assert result.returncode == 0, result.stdout + result.stderr
     assert len(result.stdout.splitlines()) == 1
     skill = project / '.claude' / 'skills' / 'wiki'
@@ -2970,6 +2976,79 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
         assert pathlib.Path(os.readlink(skill)).resolve() == source.resolve()
     assert not source.is_symlink()
     assert (source / 'SKILL.md').is_file()
+
+
+@pytest.mark.parametrize(
+    argnames=('target', 'project', 'link'),
+    argvalues=[
+        pytest.param('package/wiki/skills', False, False, id='source'),
+        pytest.param('package', True, True, id='parent-of-package'),
+        pytest.param('package/wiki/skills/wiki/inner', True, False, id='inside-source'),
+        pytest.param('root/.claude/skills/wiki', True, True, id='other-skill'),
+        pytest.param('root/.claude/skills/wiki', True, False, id='other-skill-link'),
+        pytest.param('root/.claude/skills/wiki/inner', False, False, id='inside-skill'),
+        pytest.param('file/..', True, False, id='file-then-parent'),
+    ],
+)
+def test_install_refuses_overlapping_skills(
+    tmp_path: pathlib.Path,
+    target: str,
+    project: bool,
+    link: bool,
+) -> None:
+    """A bad second target cannot replace the source or either agent's skill."""
+    # use a private package copy so a bad install cannot remove the checkout
+    package = tmp_path / 'package'
+    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    root = tmp_path / 'root'
+    first = root / '.claude' / 'skills' / 'wiki'
+    if (target == 'root/.claude/skills/wiki') and not link:
+        first.parent.mkdir(parents=True)
+        (tmp_path / 'shared').mkdir()
+        first.symlink_to(tmp_path / 'shared')
+    _write(first / 'SKILL.md', 'keep me\n')
+    _write(tmp_path / 'file', 'a file\n')
+    (root / '.agents').mkdir()
+    (root / '.agents' / 'skills').symlink_to(tmp_path / target)
+    home = tmp_path if project else root
+    before = _kinds(tmp_path)
+    args = ['install']
+    if project:
+        args.append('--project')
+    if link:
+        args.append('--link')
+    env = {
+        'PYTHONPATH': str(package),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'COVERAGE_PROCESS_START': None,
+    }
+    result = _wiki(root, *args, home=home, env=env)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not result.stdout
+    assert _kinds(tmp_path) == before
+
+
+@_needs_git
+def test_install_project_refuses_a_tracked_link_on_a_shared_path(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A committed link can redirect an agent's untracked skills folder."""
+    project = tmp_path / 'project'
+    (project / '.agents').mkdir(parents=True)
+    (tmp_path / 'other').mkdir()
+    _git_repo(project)
+    (project / 'shared').symlink_to('../other')
+    assert _git(project, 'add', 'shared').returncode == 0
+    (project / '.agents' / 'skills').symlink_to('../shared')
+    before = _kinds(tmp_path)
+
+    result = _wiki(project, 'install', '--project', home=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert 'shared is a symlink git tracks' in result.stderr
+    assert _kinds(tmp_path) == before
 
 
 @_needs_git

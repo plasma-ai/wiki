@@ -59,7 +59,7 @@ __all__ = [
     'enclosing_wiki_root',
     'refuse_nested_init',
     'named_paths',
-    'refuse_tracked_skill_links',
+    'skill_targets',
     'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
     'read_merge_wiring',
@@ -788,76 +788,64 @@ def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
     return named
 
 
-def refuse_tracked_skill_links(root: pathlib.Path) -> None:
-    """Refuse a symlink git tracks where ``install --project`` writes the skill through one.
+def skill_targets(
+    names: Sequence[str],
+    source: Optional[pathlib.Path],
+    *,
+    project: bool,
+) -> list[pathlib.Path]:
+    """Return the distinct agent directories where the bundled skills go.
 
-    A clone's committed ``.claude``, ``.claude/skills``, ``.agents`` or
-    ``.agents/skills`` link would have the install write, and replace, the
-    skill wherever the link leads, outside the repository, and so would a
-    committed link the shell reached the project ``root`` through, which
-    the working folder as the shell reached it shows
-    (:func:`_logical_cwd`). Each of those paths that is a symlink git
-    tracks is refused before the first write, and so is one below a
-    ``.git`` where git cannot tell (:func:`wiki.core.wiki._link_tracking`).
-    A link git does not track is the user's own, and the install follows
-    it. One committed link is followed too, whatever git says: a skills
-    folder that leads to the other agent's skills folder of the project
-    (:func:`_shares_skills`), the layout that shares one skills folder
-    between both agents, since the install writes there anyway and checks
-    that folder's own path. The skill's own folder, which the install
-    removes and writes anew, replaces a link where one stands, and is not
-    checked. A part of the
-    working folder's path and where a link leads are names a clone may
-    choose, so the refusal shows each as its ``repr``.
+    Resolve both paths before the first write. Replacing a skill removes
+    its entire tree, so neither the source nor another destination may
+    lie there. A package in an archive has no source directory on disk.
 
     Raises:
-        ValueError: If such a path is a symlink git tracks, or cannot
-            tell of.
+        ValueError: If a project link is unsafe or an install would
+            overwrite the source or an agent's skills directory.
+        RuntimeError: If the home directory cannot be determined.
+        OSError: If a path cannot be resolved.
 
     """
-    listed: wiki.core.wiki._IndexLinks = {}
-    # each part of the working folder as the shell reached it, from the top,
-    # then each agent's folder and its skills folder
-    checked = []
-    logical = _logical_cwd()
-    if logical is not None:
-        checked += [
-            (part, repr(str(part)), 'enter its folder with `cd -P`', None)
-            for part in (*reversed(logical.parents), logical)
-        ]
-    # each agent's skills folder pairs with the other's
-    for agent, other in (('.claude', '.agents'), ('.agents', '.claude')):
-        remedy = 'share the folder through a symlink git does not track'
-        checked += [
-            (root / agent, agent, remedy, None),
-            (
-                root / agent / 'skills',
-                f'{agent}/skills',
-                remedy,
-                root / other / 'skills',
-            ),
-        ]
-    for path, shown, remedy, counterpart in checked:
-        try:
-            found = os.lstat(path)
-        except OSError:
-            continue
-        if not stat.S_ISLNK(found.st_mode):
-            continue
-        if (counterpart is not None) and _shares_skills(path, counterpart, listed):
-            continue
-        tracked = wiki.core.wiki._link_tracking(path, found, listed)
-        if isinstance(tracked, str):
-            raise ValueError(
-                f'Cannot install the skill: {shown} is a symlink, and git could not'
-                f' tell whether it is tracked ({tracked}).'
-            )
-        if tracked:
-            target = os.path.realpath(path)
-            raise ValueError(
-                f'Cannot install the skill: {shown} is a symlink git tracks. This'
-                f' link leads to {target!r}; if you made it, {remedy}.'
-            )
+    listed: Optional[wiki.core.wiki._IndexLinks] = None
+    if project:
+        root = pathlib.Path.cwd()
+        listed = {}
+        # the shell may have entered the project through a committed link
+        logical = _logical_cwd()
+        if logical is not None:
+            _skill_folder(logical, listed, None, [])
+    else:
+        # an empty HOME expands to the filesystem root
+        if os.environ.get('HOME') == '':
+            raise RuntimeError('Could not determine home directory.')
+        root = pathlib.Path.home().absolute()
+    targets: list[pathlib.Path] = []
+    links: list[pathlib.Path] = []
+    for agent in ('.claude', '.agents'):
+        target = _skill_folder(root / agent / 'skills', listed, root, links)
+        if target not in targets:
+            targets.append(target)
+    # check the paths the install will replace, without following a
+    # symlink left at the skill itself by an earlier --link
+    if source is not None:
+        source = source.resolve(strict=True)
+    for target in targets:
+        for name in names:
+            dest = target / name
+            if (source is not None) and (
+                _contains_folder(source, target) or _contains_folder(dest, source)
+            ):
+                raise ValueError(
+                    f'Cannot install the skill: installing at {str(dest)!r} would'
+                    ' overwrite the source skills.'
+                )
+            if any(_contains_folder(dest, other) for other in (*targets, *links)):
+                raise ValueError(
+                    f'Cannot install the skill: installing at {str(dest)!r} would'
+                    " overwrite an agent's skills directory."
+                )
+    return targets
 
 
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
@@ -1505,6 +1493,101 @@ def _logical_cwd() -> Optional[pathlib.Path]:
     if (named.st_dev, named.st_ino) != (here.st_dev, here.st_ino):
         return None
     return pathlib.Path(pwd)
+
+
+def _skill_folder(
+    path: pathlib.Path,
+    listed: Optional[wiki.core.wiki._IndexLinks],
+    root: Optional[pathlib.Path],
+    links: list[pathlib.Path],
+) -> pathlib.Path:
+    """Resolve an agent directory or the shell's path to the current project.
+
+    In a project, check every link on the route, including those in the
+    target of an untracked link. A home install follows the user's links
+    even when a dotfiles repository tracks them.
+    """
+    # let the filesystem reject loops, but allow a new destination
+    with contextlib.suppress(FileNotFoundError):
+        path.stat()
+    pending = list(reversed(path.parts))
+    folder = pathlib.Path('/')
+    while pending:
+        part = pending.pop()
+        if part == '..':
+            # collapsing a missing folder followed by .. would direct the
+            # install to a path the link does not reach
+            (folder / '..').stat()
+            folder = folder.parent
+            continue
+        path = folder / part
+        try:
+            found = path.lstat()
+        except FileNotFoundError:
+            folder = path
+            continue
+        if not stat.S_ISLNK(found.st_mode):
+            if not stat.S_ISDIR(found.st_mode):
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path)
+                )
+            folder = path
+            continue
+        if listed is not None:
+            _check_skill_link(path, found, listed, root)
+        # replacing an installed skill must not remove a link that the
+        # other agent needs to reach its directory
+        links.append(path)
+        pending.extend(reversed(path.readlink().parts))
+    return folder
+
+
+def _check_skill_link(
+    path: pathlib.Path,
+    found: os.stat_result,
+    listed: wiki.core.wiki._IndexLinks,
+    root: Optional[pathlib.Path],
+) -> None:
+    """Refuse a committed link except one between the two skills folders."""
+    if root is None:
+        shown = repr(str(path))
+        remedy = 'enter its folder with `cd -P`'
+    else:
+        remedy = 'share the folder through a symlink git does not track'
+        shown = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+        if not shown.isprintable():
+            shown = repr(shown)
+        for agent, other in (('.claude', '.agents'), ('.agents', '.claude')):
+            if (path == root / agent / 'skills') and _shares_skills(
+                path, root / other / 'skills', listed
+            ):
+                return
+    tracked = wiki.core.wiki._link_tracking(path, found, listed)
+    if isinstance(tracked, str):
+        raise ValueError(
+            f'Cannot install the skill: {shown} is a symlink, and git could not'
+            f' tell whether it is tracked ({tracked}).'
+        )
+    if tracked:
+        target = os.path.realpath(path)
+        raise ValueError(
+            f'Cannot install the skill: {shown} is a symlink git tracks. This'
+            f' link leads to {target!r}; if you made it, {remedy}.'
+        )
+
+
+def _contains_folder(parent: pathlib.Path, child: pathlib.Path) -> bool:
+    """Check containment also where the volume folds case or normalization."""
+    if child.is_relative_to(parent):
+        return True
+    if parent.is_symlink():
+        return child.is_symlink() and os.path.samestat(parent.lstat(), child.lstat())
+    if not parent.is_dir():
+        return False
+    return any(
+        folder.is_dir() and folder.samefile(parent)
+        for folder in (child, *child.parents)
+    )
 
 
 def _shares_skills(

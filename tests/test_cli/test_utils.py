@@ -66,6 +66,7 @@ __all__ = [
     'test_trust_root_writes_over_a_blank_store',
     'test_is_trusted_ignores_malformed_store',
     'test_reused_command_honors_resolve_override',
+    'test_skill_targets_refuse_an_empty_home',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
     'test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal',
@@ -915,6 +916,20 @@ def test_reused_command_honors_resolve_override(tmp_path: pathlib.Path) -> None:
     assert result.exit_code == 0
     assert result.output == page.read_text(encoding='utf-8')
     assert calls == [None]
+
+
+def test_skill_targets_refuse_an_empty_home(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty HOME cannot direct an install to the filesystem root."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('HOME', '')
+    with pytest.raises(RuntimeError, match='Could not determine home directory'):
+        utils.skill_targets(['wiki'], None, project=False)
+    assert utils.skill_targets(['wiki'], None, project=True) == [
+        tmp_path / '.claude' / 'skills',
+        tmp_path / '.agents' / 'skills',
+    ]
 
 
 def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:

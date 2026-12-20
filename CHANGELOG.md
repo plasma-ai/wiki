@@ -152,6 +152,11 @@ may include breaking changes, each listed under a Breaking heading.
 
 ### Fixed
 
+- `wiki install` refuses destinations that would replace source skills or
+  another agent's skills directory. It checks the full path of each project link
+  and refuses an empty `HOME` for a home install.
+- `wiki update` leaves a new index alone if a symlink takes its name during the
+  update. The counts cache skips the link too.
 - A frontmatter block starting with multiple byte order marks keeps its
   description when the merge driver replaces its timestamp.
 - `wiki map --no-words` refuses a linked index before reading its contents,
