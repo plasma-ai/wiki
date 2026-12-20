@@ -190,6 +190,37 @@ destination is replaced. The command does not touch any wiki; after upgrading
 the package, run it again to refresh the copied skill. See :doc:`/skill` for
 what the skill does.
 
+With ``--project``, a symbolic link git tracks at ``.claude``,
+``.claude/skills``, ``.agents`` or ``.agents/skills`` is refused before the
+first write, with exit 2, ``Cannot install the skill: <path> is a symlink
+git tracks.`` and a ``hint:`` line that says where the link leads, quoted as
+Python's ``repr`` shows it, and, if the user made the link, that a folder can
+be shared through a symlink git does not track. So is a link git tracks on
+the current directory as the shell reached it, read from ``PWD`` as the
+wiki's commands read it (see :doc:`/guide/structure`): its path is quoted as
+its ``repr``, and its hint says, if the user made the link, to enter its
+folder with ``cd -P``. A clone's committed link there would otherwise have the
+install write, and replace, the skill wherever it leads, outside the
+repository. One committed link is followed: a skills folder that leads to the
+other agent's skills folder in the same project,
+``.claude/skills -> ../.agents/skills`` or the reverse, the layout that shares
+one folder between both agents. The link must lead to that folder itself,
+compared by device and inode, or, where the folder is not made yet, by its
+resolved path. A counterpart that is itself a link counts only where git does
+not track it, as the user's own, which its own check follows; one git tracks,
+or cannot tell of, is no shared folder. The other agent's folder and skills
+folder are checked as any are. Every other committed link is refused,
+``.claude -> .agents`` and a link to another project's skills folder among
+them. git is asked as for a wiki's own links (see
+:doc:`/guide/structure`), so a link where git cannot tell inside a
+repository is refused too, with ``Cannot install the skill: <path> is a
+symlink, and git could not tell whether it is tracked (<the line git failed
+with>).`` A link git does not track, and every link outside a repository, is
+followed. The skill's own ``wiki`` folder is removed and written anew, so a
+link there is replaced, not followed. The home install checks no link: a home
+kept as a dotfiles repository may track links of its own, such as
+``~/.claude/skills -> ../.agents/skills``.
+
 .. list-table::
    :header-rows: 1
    :widths: 20 14 66
