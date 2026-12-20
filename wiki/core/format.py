@@ -2172,6 +2172,9 @@ def _compose_block(
     # reader only at the stream start, so they go before the parse and both
     # loaders mark the same stream (a line count the marks index by)
     body = re.sub(r'^\ufeff', '', '\n'.join(lines) + '\n', flags=re.MULTILINE)
+    # libyaml excludes a leading BOM from its offsets. Strip any remaining
+    # ones from the parsing copy so each key still names its own source line.
+    body = body.lstrip('\ufeff')
     # the C loader is a build-time option of the PyYAML wheel; values and
     # styles match the pure loader's, which raises RecursionError on nesting
     # the C loader composes, while the C loader raises UnicodeEncodeError,

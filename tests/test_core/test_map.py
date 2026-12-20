@@ -43,6 +43,7 @@ __all__ = [
     'test_map_presentation_configurable',
     'test_map_rejects_malformed_settings',
     'test_map_names_undecodable_index',
+    'test_map_refuses_a_linked_index',
     'test_map_descs_unbounded_by_default',
     'test_markerless_index_warns_in_map_and_flags_in_lint',
     'test_markerless_child_index_warns_when_mapping_from_root',
@@ -529,6 +530,27 @@ def test_map_names_undecodable_index(tmp_path: pathlib.Path) -> None:
         wiki.map(words=False)
     with pytest.raises(UnicodeDecodeError, match=r'core/_index\.md'):
         wiki.map(category=['x'], words=False)
+
+
+def test_map_refuses_a_linked_index(tmp_path: pathlib.Path) -> None:
+    """Refuse a linked index before decoding it, even without the counts walk."""
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={'core': ['design']})
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    (tmp_path / 'outside.md').write_bytes(b'\xff')
+    index.symlink_to('../../outside.md')
+
+    for name, words, category in (
+        (None, True, None),
+        (None, False, None),
+        (None, False, ['x']),
+        ('core', False, None),
+    ):
+        with pytest.raises(
+            ValueError, match=r'Cannot read core/_index\.md \(a symlink\)'
+        ):
+            wiki.map(name, words=words, category=category)
 
 
 def test_map_descs_unbounded_by_default(tmp_path: pathlib.Path) -> None:
