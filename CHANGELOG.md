@@ -12,6 +12,24 @@ releases.
 
 ### Fixed
 
+- A frontmatter block starting with multiple byte order marks keeps its
+  description when the merge driver replaces its timestamp.
+- `wiki map --no-words` refuses a linked index before reading its contents,
+  including when filtering by category.
+- Search rebuilds incomplete indexes when a table is missing. A failure to open
+  a busy or inaccessible database leaves the index in place.
+- A command that would write through a symlink refuses it when Git names a
+  different working tree for the enclosing repository. This protects checkouts
+  where two submodules share a Git directory on a case-insensitive volume.
+- `wiki read folder` refuses an `_index.md` link that leads outside the wiki,
+  just as `wiki read folder/_index.md` does.
+- `timestamp.timezone` rejects a `..` path component before looking up a zone
+  file.
+- Diagnostics on stderr quote names that contain a control character, a line or
+  paragraph separator, a bidirectional control or a byte that is not UTF-8. They
+  show the whole name as Python's `repr` does, so a file in a clone cannot add a
+  line to a warning or hide part of an error. This also covers the line from git
+  in a symlink refusal. Data on stdout keeps its original spelling.
 - `wiki _merge`, the merge driver git runs where `wiki` is on the `PATH`, takes
   a file that holds a NUL byte as git's own merge takes a binary file: it exits
   1, a conflict, and leaves the current branch's copy in place. That holds for a
@@ -40,10 +58,16 @@ releases.
   wiki root also where a folder between is named with white space alone, such as
   a space, as in `Cannot read ../.gitattributes (not a regular file).` Before,
   they counted one folder too few.
-- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
-  it stands, with the `Skipping <path>: ...` line, also where git's
-  `status.showUntrackedFiles` setting hides untracked files. Before, they
-  appended the merge driver's lines to it. 1.x does the same.
+- `wiki init` refuses a new root index or settings file that another writer
+  creates after the initial checks. `wiki update` skips a new index or missing
+  settings file if another writer claims its name first. On filesystems without
+  hard links, wiki rechecks the name just before the final rename, which narrows
+  the race but cannot eliminate it.
+- `wiki init` and `wiki config` skip an untracked `.gitattributes` even when git
+  ignores it or `status.showUntrackedFiles` hides it. They also skip the file
+  when `git status` fails. The warning names the missing mappings. A symlink at
+  that path, even a broken one, stops the run before the first write. 1.x does
+  the same.
 - `wiki init` and `wiki config` refuse a symlink git tracks where the Obsidian
   install writes in a folder or reads a file, with exit 2,
   `Cannot install the Obsidian config: <path> is a symlink git tracks.` and a
@@ -377,11 +401,9 @@ releases.
   `` cannot find the home directory, because `HOME` is not set ``, and a `HOME`
   of `~` had it write the skills under a folder named `~` in the working folder.
   1.x does the same.
-- The wheels and the source distribution carry the license notices of two parts
-  of the Rust toolchain the binary links statically: compiler-builtins, a
-  library of the routines the compiler calls, which every binary links some of,
-  and musl libc, which the binary of each musl wheel links. Before, no package
-  carried them.
+- The wheels and the source distribution carry the notices for the Rust standard
+  library and compiler-builtins, which every binary links statically, and for
+  musl libc, which the binary of each musl wheel links.
 
 ## [2.0.0rc1] - 2026-12-10
 
@@ -497,8 +519,8 @@ installers still need Python 3.11 or newer. At run time it needs:
   script. Every other line goes to stderr, so `update`, `new`, `init`, `config`
   and `install` print nothing on stdout, and `update --check` prints only its
   `Would update:` lines there. A script that read the lines below reads stderr,
-  or the exit code, instead. They move from stdout to stderr with their text
-  unchanged:
+  or the exit code, instead. These lines move from stdout to stderr, where names
+  that could alter the display are quoted:
   - `Installed wiki -> <path>.` and `Linked wiki -> <path>.` of `wiki install`;
   - `Initialized wiki at: <path>` and `Wiki already initialized at: <path>` of
     `wiki init`;
@@ -523,8 +545,8 @@ installers still need Python 3.11 or newer. At run time it needs:
   `wiki match` prints for a `[[` or a doubled set operator in a pattern, and the
   Obsidian setup reminder. Progress lines and the other notices, such as the
   change counts of `wiki update` (`Added 2 new links`), keep no label. The
-  labels are colored when stderr is a terminal that takes color; no other byte
-  is colored, changed or stripped.
+  labels are colored when stderr is a terminal that takes color. Only the labels
+  take color.
 - Ctrl-C ends the process by `SIGINT`, once the command has stopped at its next
   check and removed its temporary files, with no `Interrupted.` line. A shell
   reports it as exit 130, as before, and stops a script there; a program that
@@ -649,15 +671,14 @@ commands match 1.11 apart from them and the output changes under Breaking.
   `git_fence_unavailable` notice 1.x can print while it judges a page is not
   printed.
 
-#### Setup: init, config and install
+#### Install
 
 - `wiki install` writes the installing version's own skill.
-  `wiki install --link` links to the git checkout the binary was built from. In
-  a binary installed from a wheel, or built from the source distribution, as an
-  install does where no wheel fits, it is refused with exit 2 before any write:
-  the tree such a build ran in is gone or sits in the installer's cache. A
-  binary that an installer such as uv builds from a git URL links into the
-  installer's own clone, so the links break when that clone is removed.
+  `wiki install --link` links to the git checkout the binary was built from. A
+  binary installed from a wheel or built from the source distribution has no
+  checkout to link, so the command exits 2 before any write. A binary installed
+  from a git URL links into the installer's cache. Clearing the cache breaks
+  those links, so use a binary built in a development clone.
 
 #### Other
 
