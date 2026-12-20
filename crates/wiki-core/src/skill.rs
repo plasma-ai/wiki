@@ -237,9 +237,7 @@ impl Destinations {
                 links.push(path.to_path_buf());
                 Ok::<(), E>(())
             })?;
-            if !targets.contains(&target) {
-                targets.push(target);
-            }
+            targets.push(target);
         }
         Ok(Self { targets, links })
     }
@@ -473,6 +471,7 @@ fn prepare_targets<'a>(
             fs::create_dir_all(path).with_path(path)?;
             created = true;
         }
+        // Deduplicate here, once both aliases can be resolved on disk.
         let target = fs::canonicalize(path).with_path(path)?;
         if !targets.contains(&target) {
             targets.push(target);
