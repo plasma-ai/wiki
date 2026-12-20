@@ -12,6 +12,7 @@ license-files = [
     "licenses/compiler-builtins/LICENSE.txt",
     "licenses/compiler-builtins/libm/LICENSE.txt",
     "licenses/musl/COPYRIGHT",
+    "licenses/rust/COPYRIGHT-library.html",
 ]
 authors = [
     { name = "Plasma AI", email = "eng@plasma.ai" },
