@@ -738,6 +738,15 @@ fn an_index_written_after_the_preflight_is_never_replaced(setup: &str) -> TestRe
 #[test_case("NOTES/x" ; "in another case")]
 fn a_mis_cased_target_is_judged_as_the_disk_spells_it(name: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
+    // A volume formatted to keep case, as APFS may be, finds no `NOTES`.
+    #[expect(
+        clippy::print_stderr,
+        reason = "the test says why it checks nothing on a volume that keeps case"
+    )]
+    if !sandbox.path("NOTES").exists() {
+        eprintln!("skipped: the temporary folder's volume does not fold case");
+        return Ok(());
+    }
     lay_out(&sandbox, "excluded conflict")?;
     let Run { result, .. } = sandbox.create(name, "D.", "C.");
     let refused = result

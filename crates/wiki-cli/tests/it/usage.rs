@@ -53,7 +53,7 @@ fn help_holds_the_commands_options_and_sentences() -> TestResult {
               Install the skill in cwd rather than home directory
 
           --link
-              Symlink the bundled skill instead of copying (requires the package files on disk, e.g. an editable install), so source edits apply without re-installing
+              Symlink the bundled skill instead of copying (requires the package files on disk, e.g. an editable install), so source edits apply without re-installing. A binary installed from a git URL (uv tool install git+<url>, cargo install --git <url>) links into the checkout in the installer's cache, which a cache clean removes, so use one built in a development clone
 
       -h, --help
               Show this message and exit

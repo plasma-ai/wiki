@@ -32,11 +32,16 @@ use crate::config::Config;
 pub(crate) struct InstallArgs {
     #[arg(long, help = "Install the skill in cwd rather than home directory")]
     project: bool,
+    // NOTE: The help is v1's sentence with one of the binary's own after it:
+    // a binary built in an installer's cache checkout links into that cache.
     #[arg(
         long,
         help = "Symlink the bundled skill instead of copying (requires the package \
             files on disk, e.g. an editable install), so source edits apply without \
-            re-installing"
+            re-installing. A binary installed from a git URL (uv tool install \
+            git+<url>, cargo install --git <url>) links into the checkout in the \
+            installer's cache, which a cache clean removes, so use one built in a \
+            development clone"
     )]
     link: bool,
 }
