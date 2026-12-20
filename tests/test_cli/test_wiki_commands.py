@@ -6329,11 +6329,13 @@ def test_config_judges_a_symlink_below_a_git_folder_with_no_repository(
         assert (shared / 'plugins' / 'wiki-root-links' / 'main.js').is_file()
     else:
         assert result.returncode == 2, result.stdout + result.stderr
-        error = (
-            f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
-            ' (fatal: not a git repository (or any of the parent directories): .git).'
-        )
+        # Git names a mount point when discovery stops at a filesystem boundary.
+        failure = _git(project, 'rev-parse', '--show-toplevel')
+        assert failure.returncode != 0
+        reason = failure.stderr.splitlines()[0]
+        error = f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK} ({reason}).'
         assert result.stderr.splitlines() == [f'Error: {error}']
+        assert (root / '.obsidian').readlink() == shared
 
 
 @_needs_git
