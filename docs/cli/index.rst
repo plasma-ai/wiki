@@ -206,9 +206,10 @@ what the skill does.
        instead of copying, so source edits apply without re-installing. A
        binary installed from a wheel, or built from the source distribution,
        has no checkout to link, so the option fails there with exit 2 before
-       anything is written. A binary that an installer such as uv builds
-       from a git URL links into the installer's own clone, so the links
-       break when that clone is removed.
+       anything is written. A binary installed from a git URL, as by
+       ``uv tool install git+<url>`` or ``cargo install --git <url>``, links
+       into the checkout in the installer's cache, which a cache clean
+       removes, so use one built in a development clone.
 
 .. code-block:: console
 

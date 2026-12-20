@@ -560,8 +560,9 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 - `--help` pages and usage errors use the new parser's layout. Help sentences,
   options, defaults, the stream and exit code 2 are unchanged, apart from the
-  help changes under Breaking. An error raised by wiki's own check of a
-  parameter prints only its `error: Invalid value: ...` line, without 1.x's
+  help changes under Breaking and a sentence the help of `wiki install --link`
+  adds on a binary installed from a git URL. An error raised by wiki's own check
+  of a parameter prints only its `error: Invalid value: ...` line, without 1.x's
   usage lines before it. A value of `--limit`, `--depth` or `--desc-limit` that
   is not a number is a usage error in the new parser's words, such as
   `invalid value 'x' for '--depth <INTEGER>': invalid digit found in string`.
