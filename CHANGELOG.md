@@ -531,13 +531,6 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Refused input
 
-- An `_index.md` that is a FIFO or another file that is not a regular file, that
-  is the same file as another file of the walk (a link to a page, or `_INDEX.md`
-  on a volume that folds case), or that is a symlink to any other file, such as
-  one outside the wiki, stops every command that walks the wiki with exit 2:
-  `Cannot read <index> (not a regular file).`,
-  `Cannot read <index> (the same file as <file>).` or
-  `Cannot read <index> (a symlink).` 1.x refuses each the same way.
 - `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
   outside the supported set, past the size limits, or with groups nested more
   than 20 deep is refused with a clear error, exit 2, and so is a search that
@@ -622,23 +615,6 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 #### Setup: init, config and install
 
-- `wiki init` and `wiki config` refuse a `.gitattributes` the merge driver's
-  wiring reads that is a symlink, with exit 2 and
-  `Cannot read <path> (a symlink).`, before their first write, as git reads none
-  through a link. 1.x refuses it the same way.
-- A JSON file `wiki init` or `wiki config` merges, in `.obsidian/` or
-  `.wiki/obsidian/`, that is nested more than 512 levels deep is refused with
-  exit 2 and
-  `Malformed JSON in <path>: nested more than 512 levels deep, past the engine's limit`.
-  1.x reads it as deep as the Python it runs under allows: about 990 levels on
-  3.11 and 3.12, about 10,000 on 3.13, and more on 3.14.
-- A JSON file that `wiki init` or `wiki config` parses to merge in
-  `.wiki/obsidian/` or `.obsidian/` and that holds a lone surrogate escape, one
-  no other escape pairs, such as `"\ud800"`, is refused with exit 2 before any
-  write, with an error that ends
-  `lone surrogate '\ud800' in a string, which the engine does not hold`. 1.x
-  reads the file, merges it and writes the escape back. A staged file with no
-  vault copy is copied as it stands by both versions.
 - `wiki install` writes the installing version's own skill.
   `wiki install --link` links to the git checkout the binary was built from. In
   a binary installed from a wheel, or built from the source distribution, as an
