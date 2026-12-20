@@ -469,7 +469,8 @@ pub fn check_pages(
 /// An index's failure is kept with its record, for the plan's pass.
 #[expect(
     clippy::too_many_arguments,
-    reason = "each is an input of the stage: the walk, stage A's records and the indexes' blocks, the stamp, the naming policy, the checks and the run"
+    reason = "each is an input of the stage: the walk, stage A's records and the indexes' blocks, \
+        the stamp, the naming policy, the checks and the run"
 )]
 pub fn check_folders(
     root: &Path,

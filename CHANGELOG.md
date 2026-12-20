@@ -659,6 +659,10 @@ commands match 1.11 apart from them and the output changes under Breaking.
   8 by default, and changes no output. A value that is not a positive integer up
   to 256 fails every command but the merge driver with exit 2. 1.x reads no such
   variable.
+- Every command but the merge driver fails with exit 2 where its threads cannot
+  start, such as past the user's limit on processes, with
+  `error: cannot start <N> threads` and the cause on a `caused by:` line. 1.x
+  runs on one thread.
 - 2.0 keeps its caches in files of its own, beside 1.x's `word_counts.json` and
   `search.db`: the word counts in `.wiki/cache/word_counts.v2.json` and the
   `wiki search` index in `.wiki/cache/search.v2.db`. Neither version reads or
