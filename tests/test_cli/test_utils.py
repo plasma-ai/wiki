@@ -67,6 +67,7 @@ __all__ = [
     'test_is_trusted_ignores_malformed_store',
     'test_reused_command_honors_resolve_override',
     'test_skill_targets_refuse_an_empty_home',
+    'test_skill_targets_check_every_skill_before_creating_directories',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
     'test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal',
@@ -932,6 +933,33 @@ def test_skill_targets_refuse_an_empty_home(
         tmp_path / '.claude' / 'skills',
         tmp_path / '.agents' / 'skills',
     ]
+
+
+@pytest.mark.parametrize('overlap', ['source', 'agent', 'file'])
+def test_skill_targets_check_every_skill_before_creating_directories(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, overlap: str
+) -> None:
+    """A conflict in the last skill must leave the first agent untouched."""
+    monkeypatch.setenv('HOME', str(tmp_path))
+    source = tmp_path / 'source'
+    source.mkdir()
+    first = tmp_path / '.claude' / 'skills'
+    second = tmp_path / '.agents' / 'skills'
+    second.parent.mkdir()
+    if overlap == 'file':
+        second.write_text('preserve me', encoding='utf-8')
+        with pytest.raises(NotADirectoryError):
+            utils.skill_targets(['one', 'two'], source, project=False)
+        assert second.read_text(encoding='utf-8') == 'preserve me'
+    else:
+        if overlap == 'source':
+            source = second / 'two' / 'checkout'
+            source.mkdir(parents=True)
+        else:
+            second.symlink_to(first / 'two' / 'shared')
+        with pytest.raises(ValueError, match='would overwrite'):
+            utils.skill_targets(['one', 'two'], source, project=False)
+    assert not first.parent.exists()
 
 
 def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
