@@ -219,7 +219,7 @@ jobs:
       - name: Smoke-test installed wheel on musl
         if: matrix.manylinux == 'musllinux_1_2'
         run: |
-          docker run --rm --volume "$PWD/dist:/dist" python:3.14-alpine sh -ec '
+          docker run --rm --volume "$PWD/dist:/dist" public.ecr.aws/docker/library/python:3.14-alpine sh -ec '
             pip install /dist/*.whl
             wiki --version
             cd "$(mktemp -d)"
@@ -229,7 +229,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/trace"
           if [[ "${{ matrix.manylinux }}" == musllinux_1_2 ]]; then
-            docker run --rm --volume "$PWD/dist:/dist" --volume "$RUNNER_TEMP/trace:/trace" python:3.14-alpine sh -ec '
+            docker run --rm --volume "$PWD/dist:/dist" --volume "$RUNNER_TEMP/trace:/trace" public.ecr.aws/docker/library/python:3.14-alpine sh -ec '
               pip install /dist/*.whl
               WIKI_TRACE=/trace/record wiki --version
             '
