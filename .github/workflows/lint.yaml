@@ -47,17 +47,16 @@ jobs:
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
       - name: Run pre-commit
         run: uvx pre-commit run --all-files --show-diff-on-failure --color=always
-      - name: Check that project is up-to-date with template
+      - name: Verify the template pin and report available updates
         run: |
-          template=$(jq -r .template .cruft.json)
-          commit=$(jq -r .commit .cruft.json)
-          directory=$(jq -r .directory .cruft.json)
+          template=$(jq -er .template .cruft.json)
+          commit=$(jq -er .commit .cruft.json)
+          directory=$(jq -er .directory .cruft.json)
           git clone --quiet --filter=blob:none --no-checkout "$template" "$RUNNER_TEMP/template"
-          pinned=$(git -C "$RUNNER_TEMP/template" rev-parse --quiet --verify "$commit:$directory") || true
-          latest=$(git -C "$RUNNER_TEMP/template" rev-parse --quiet --verify "HEAD:$directory") || true
-          if [[ -z "$pinned" || "$pinned" != "$latest" ]]; then
-            echo "::error::the $directory template changed after $commit: run cruft update"
-            exit 1
+          pinned=$(git -C "$RUNNER_TEMP/template" rev-parse --verify "$commit:$directory")
+          latest=$(git -C "$RUNNER_TEMP/template" rev-parse --verify "HEAD:$directory")
+          if [[ "$pinned" != "$latest" ]]; then
+            echo "::warning file=.cruft.json::Updates are available for the $directory template. Run uv run --no-sync cruft update."
           fi
       - name: Reject forbidden file patterns
         run: test -z "$(find . -name "*.rej" -print -quit)" || exit 1

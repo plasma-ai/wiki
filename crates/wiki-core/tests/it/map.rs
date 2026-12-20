@@ -15,7 +15,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::thread;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -43,9 +42,6 @@ use crate::support::TestResult;
 
 /// The flag of a run asked to stop before it begins.
 static STOPPED: AtomicBool = AtomicBool::new(true);
-
-/// The stack of the thread that follows rows to the recursion limit.
-const DEEP_STACK: usize = 64 << 20;
 
 /// The mtime of a page whose cache entry a test writes: a whole second.
 const MTIME: u64 = 1_700_000_000;
@@ -538,61 +534,63 @@ fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) ->
     Ok(())
 }
 
-/// Checks that rows that lead back to a folder above them stop the run as
-/// Python's recursion limit stops v1, in the render and in the category
-/// filter's pass, and that a depth that keeps the tree short draws it, a
-/// row that links the root with no words below it, as v1 shows it. The
-/// limit is not v1's.
+/// A folder label on a page or parent index is broken. Neither the render
+/// nor the category pass can use it to enter the same folder again.
 #[test]
-fn rows_that_lead_back_above_themselves_stop_at_the_recursion_limit() -> TestResult {
+fn map_rejects_folder_labels_on_page_and_parent() -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
-    let looped = index(
-        "core",
-        &[
-            "[[_index|..]]".to_owned(),
-            "[[core/design|design]]".to_owned(),
-            "[[_index|up/]]".to_owned(),
-        ],
-    );
-    fs::write(sandbox.path("core/_index.md"), looped)?;
-    let options = MapOptions {
-        words: false,
-        ..plain()
-    };
+    let rows = [
+        "[[_index|..]]".to_owned(),
+        "[[core/design|design]]".to_owned(),
+        "[[core/design|page/]]".to_owned(),
+        "[[_index|up/]]".to_owned(),
+    ];
+    fs::write(sandbox.path("core/_index.md"), index("core", &rows))?;
 
-    // NOTE: A test's thread has a smaller stack than the binary's main
-    // thread, and an unoptimized build's frames are larger.
-    let filtered = MapOptions {
+    for category in [None, Some(Vec::new())] {
+        let options = MapOptions {
+            category,
+            ..MapOptions::default()
+        };
+        let mapped = sandbox.map(&options, support::running()).result?;
+        assert_eq!(
+            mapped.text,
+            "core/\n  design\n  page/ (broken)\n  up/ (broken)"
+        );
+    }
+    Ok(())
+}
+
+/// A link spelling that normalizes to a listed child still opens that
+/// child, even if the spelling in the row names a symlink on disk.
+#[test_case("cafe\u{301}", "café" ; "a composed row")]
+#[test_case("café", "cafe\u{301}" ; "a decomposed row")]
+fn map_follows_listed_folder_spelling(listed: &str, target: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[(listed, &["design"])])?;
+    let row = format!("[[{target}/_index|manual/]]");
+    fs::write(sandbox.path("_index.md"), index("w", &[row]))?;
+    let alternate = sandbox.path(target);
+    // A normalizing volume already finds the listed folder by either name.
+    if !alternate.try_exists()? {
+        fs::create_dir(sandbox.path("../outside"))?;
+        fs::write(sandbox.path("../outside/_index.md"), [0xff])?;
+        unix::fs::symlink("../outside", &alternate)?;
+    }
+
+    let options = MapOptions {
         category: Some(Vec::new()),
-        ..options.clone()
+        ..MapOptions::default()
     };
-    let mapped = thread::scope(|scope| {
-        thread::Builder::new()
-            .stack_size(DEEP_STACK)
-            .spawn_scoped(scope, || {
-                (
-                    sandbox.map(&options, support::running()).result,
-                    sandbox.map(&filtered, support::running()).result,
-                )
-            })
-            .map(|deep| deep.join())
-    })?;
-    assert!(
-        matches!(
-            mapped,
-            Ok((Err(MapError::Recursion), Err(MapError::Recursion)))
-        ),
-        "{mapped:?}"
-    );
-    let short = MapOptions {
-        depth: Some(1),
-        words: true,
-        ..options
-    };
-    assert_eq!(
-        sandbox.map(&short, support::running()).result?.text,
-        "core/ (6/12): The core section.\n  design (6)\n  up/ (7/0)"
-    );
+    let mapped = sandbox.map(&options, support::running()).result?;
+    assert_eq!(mapped.text, "manual/\n  design");
+
+    // On a volume that can hold both folders the exact spelling wins.
+    if alternate.is_symlink() {
+        fs::remove_file(&alternate)?;
+        fs::create_dir(&alternate)?;
+        let mapped = sandbox.map(&options, support::running()).result?;
+        assert_eq!(mapped.text, "manual/ (unindexed)");
+    }
     Ok(())
 }
 

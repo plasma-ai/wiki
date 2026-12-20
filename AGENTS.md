@@ -100,9 +100,12 @@ Maturin packages the `wiki-cli` binary. The build embeds the skill and assets
 from `wiki/`. Check the source distribution as well as the wheels when changing
 those files. Keep the plugin manifests pointing at the same skill. Check the
 template pinned in `.cruft.json` for shared tooling changes. Review conflicts
-against the rendered template. In particular,
-[build.yaml](.github/workflows/build.yaml) sets the build ID, verifies license
-files and uses the Amazon ECR mirror for the musl smoke test.
+against the rendered template. The Rust lint workflow warns about available
+updates so they can land separately. An invalid pin or unresolved patch conflict
+fails CI.
+
+The [build workflow](.github/workflows/build.yaml) sets the build ID, verifies
+license files and uses the Amazon ECR mirror for the musl smoke test.
 
 After changing dependencies, run the supply-chain checks and regenerate the
 notices with the version of cargo-about pinned in the workflow.

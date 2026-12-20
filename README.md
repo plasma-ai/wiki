@@ -47,9 +47,9 @@ is in preview, a plain install selects 1.x. To try a published candidate,
 specify its exact version with `uv tool install`. To try a local checkout, see
 [Development](#development). Check `wiki --version` in the environment where you
 run it, since a project can pin a different version. See the
-[migration notes](https://github.com/plasma-ai/wiki/blob/main/CHANGELOG.md)
-before upgrading a script. Version 2.0 removes the Python API and changes the
-shape of `wiki search --json`.
+[migration notes](https://github.com/plasma-ai/wiki/blob/v2/CHANGELOG.md) before
+upgrading a script. Version 2.0 removes the Python API and changes the shape of
+`wiki search --json`.
 
 `wiki` 2.0 is a native binary. Wheels cover macOS on Apple silicon and Linux on
 x86-64 and ARM64 with glibc or musl. Building from source requires a Unix
@@ -216,8 +216,8 @@ environment instead and can remove packages outside the requested groups.
 ```
 
 Run `./install.sh --help` for all options. Alternatively, run
-`uv sync --group lint --group docs` and `uv run pre-commit install` to set up
-the environment manually.
+`uv sync --group lint --group docs` and `uv run --no-sync pre-commit install` to
+set up the environment manually.
 
 A binary built from the checkout can run `wiki install --link`, which symlinks
 the checkout's skill into the agent skill directories instead of copying it, so
