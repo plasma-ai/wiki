@@ -563,12 +563,13 @@ fn map_rejects_folder_labels_on_page_and_parent() -> TestResult {
 
 /// A link spelling that normalizes to a listed child still opens that
 /// child, even if the spelling in the row names a symlink on disk.
-#[test]
-fn map_follows_listed_folder_spelling() -> TestResult {
-    let sandbox = Sandbox::new(&[("cafe\u{301}", &["design"])])?;
-    let row = "[[café/_index|manual/]]".to_owned();
+#[test_case("cafe\u{301}", "café" ; "a composed row")]
+#[test_case("café", "cafe\u{301}" ; "a decomposed row")]
+fn map_follows_listed_folder_spelling(listed: &str, target: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[(listed, &["design"])])?;
+    let row = format!("[[{target}/_index|manual/]]");
     fs::write(sandbox.path("_index.md"), index("w", &[row]))?;
-    let alternate = sandbox.path("café");
+    let alternate = sandbox.path(target);
     // A normalizing volume already finds the listed folder by either name.
     if !alternate.try_exists()? {
         fs::create_dir(sandbox.path("../outside"))?;

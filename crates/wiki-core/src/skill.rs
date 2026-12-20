@@ -336,6 +336,24 @@ fn shares_skills(
 /// error of `placed`.
 pub fn install<E>(
     destinations: &Destinations,
+    placed: impl FnMut(InstalledSkill) -> Result<(), E>,
+) -> Result<(), E>
+where
+    E: From<InstallSkillsError>,
+{
+    // An installed binary may have no source tree on this machine.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "compare the physical source and destination"
+    )]
+    let source = fs::canonicalize(SOURCE_DIR).ok();
+    copy_skills(destinations, source.as_deref(), placed)
+}
+
+/// Copy the embedded skills, protecting the build checkout when present.
+fn copy_skills<E>(
+    destinations: &Destinations,
+    source: Option<&Path>,
     mut placed: impl FnMut(InstalledSkill) -> Result<(), E>,
 ) -> Result<(), E>
 where
@@ -343,18 +361,12 @@ where
 {
     let mut skills: Vec<&Dir<'_>> = SKILLS.dirs().collect();
     skills.sort_by_key(|skill| skill.path());
-    // An installed binary may have no source tree on this machine.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "compare the physical source and destination"
-    )]
-    let source = fs::canonicalize(SOURCE_DIR).ok();
-    if let Some(source) = &source {
+    if let Some(source) = source {
         source_skills(source).map_err(InstallSkillsError::PrepareDirectory)?;
     }
     let targets = prepare_targets(
         destinations,
-        source.as_deref(),
+        source,
         skills.iter().map(|skill| skill.path()),
     )
     .map_err(InstallSkillsError::PrepareDirectory)?;
@@ -641,6 +653,28 @@ fn write_tree(dir: &Dir<'_>, root: &Path) -> Result<(), PathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wheel can install without its build tree. If a checkout then links
+    /// back to that installation, copying again must preserve local edits.
+    #[test]
+    fn a_copy_protects_a_skill_linked_from_a_checkout() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let destinations = Destinations::home(home.path())?;
+        let placed = |_: InstalledSkill| Ok::<(), InstallSkillsError>(());
+        copy_skills(&destinations, None, placed)?;
+        let installed = home.path().join(".agents/skills/wiki");
+        assert!(installed.join("SKILL.md").is_file());
+        fs::File::create(installed.join("draft.md"))?;
+
+        let source = tempfile::tempdir()?;
+        unix::fs::symlink(&installed, source.path().join("wiki"))?;
+        assert!(matches!(
+            copy_skills(&destinations, Some(source.path()), placed),
+            Err(InstallSkillsError::PrepareDirectory(_))
+        ));
+        assert!(installed.join("draft.md").is_file());
+        Ok(())
+    }
 
     /// Checks that an interrupt from git becomes the check's own, and that
     /// any other failure of the run of git keeps its own variant.
