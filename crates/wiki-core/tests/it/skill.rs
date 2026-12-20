@@ -193,6 +193,25 @@ fn every_agent_directory_is_resolved_before_the_first_write() -> TestResult {
     Ok(())
 }
 
+/// An inaccessible second agent must leave an existing install intact.
+#[test]
+fn an_inaccessible_agent_prevents_a_partial_reinstall() -> TestResult {
+    let (_guard, root) = temp_root()?;
+    install(&root)?;
+    let draft = root.join(".claude/skills/wiki/draft.md");
+    fs::write(&draft, "uncommitted")?;
+    let agent = root.join(".agents");
+    fs::set_permissions(&agent, Permissions::from_mode(0o000))?;
+    let result = install(&root);
+    fs::set_permissions(&agent, Permissions::from_mode(0o755))?;
+    assert!(matches!(
+        result,
+        Err(InstallSkillsError::PrepareDirectory(_))
+    ));
+    assert_eq!(fs::read_to_string(draft)?, "uncommitted");
+    Ok(())
+}
+
 /// A second destination that cannot be traversed, or would be removed
 /// when the first skill is replaced, must stop both modes before writing.
 #[test_case("../.claude/skills/wiki/.." ; "missing directory before parent")]

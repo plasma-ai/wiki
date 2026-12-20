@@ -1264,13 +1264,19 @@ fn update_survives_root_replaced_after_walk(replacement: &str, linked_cache: boo
 /// with its notice first, and keeps both on a run that then fails: the
 /// plan's notices are dropped at the refusal of a conflict marker, and the
 /// restored file stays.
-#[test]
-fn a_restored_settings_file_and_its_notice_outlast_a_failed_run() -> TestResult {
+#[test_case(false ; "no settings folder")]
+#[test_case(true ; "a dangling settings link")]
+fn a_restored_settings_file_and_its_notice_outlast_a_failed_run(dangling: bool) -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
     let settings = sandbox.path(".wiki/settings.json");
     let alpha = sandbox.path("notes/alpha.md");
     let converged = fs::read_to_string(&alpha)?;
-    fs::remove_dir_all(sandbox.path(".wiki"))?;
+    if dangling {
+        fs::remove_file(&settings)?;
+        unix::fs::symlink("absent.json", &settings)?;
+    } else {
+        fs::remove_dir_all(sandbox.path(".wiki"))?;
+    }
     fs::write(sandbox.path("notes/bare.md"), "Text.\n")?;
     fs::write(&alpha, "<<<<<<< HEAD\n")?;
     let Run { result, notices } = sandbox.write("");
@@ -1283,6 +1289,8 @@ fn a_restored_settings_file_and_its_notice_outlast_a_failed_run() -> TestResult 
         ["Restored missing .wiki/settings.json ({} -- all defaults)"]
     );
     assert_eq!(fs::read_to_string(&settings)?, "{}\n");
+    assert!(!settings.is_symlink());
+    assert!(!sandbox.path(".wiki/absent.json").exists());
 
     // The next run finds the file and restores nothing.
     fs::write(&alpha, converged)?;

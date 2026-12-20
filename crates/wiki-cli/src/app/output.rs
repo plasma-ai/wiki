@@ -493,6 +493,22 @@ mod tests {
 
     use super::*;
 
+    impl Output {
+        /// Returns the bytes of a short diagnostic sent to a pipe.
+        pub(in crate::app) fn capture_error(error: &CommandError) -> io::Result<Vec<u8>> {
+            let (mut reader, writer) = io::pipe()?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let mut output = Self::new(Arc::clone(&stop))?;
+            output.configure(ColorChoice::Never, false);
+            output.stderr = Stream::new(Box::new(writer), stop)?;
+            output.error(error);
+            drop(output);
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }
+    }
+
     /// A writer whose every write panics, as it flushes first.
     struct Panicking;
 

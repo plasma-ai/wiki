@@ -155,31 +155,31 @@ pub(crate) struct PoolError(rayon::ThreadPoolBuildError);
 
 #[cfg(test)]
 mod tests {
-    use std::error::Error as _;
     use std::ffi::OsString;
     use std::io;
     use std::os::unix::ffi::OsStringExt as _;
 
     use super::*;
+    use crate::app::output::Output;
 
-    /// Checks that a failed spawn names the I/O error exactly once in
-    /// the chain the command prints.
+    /// Checks that a failed pool reports the requested count and prints
+    /// the I/O error just once on its own line.
     #[test]
-    fn a_failed_spawn_gives_one_cause() -> anyhow::Result<()> {
+    fn a_failed_spawn_gives_one_cause() -> io::Result<()> {
+        let threads = NonZeroUsize::new(4).expect("four should be positive");
         let error = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
+            .num_threads(threads.get())
             .spawn_handler(|_| Err(io::Error::other("no more threads")))
             .build()
             .expect_err("the spawn should fail");
         let error = ThreadsError::Pool {
-            threads: NonZeroUsize::MIN,
+            threads,
             source: PoolError(error),
         };
-        let cause = error
-            .source()
-            .ok_or_else(|| anyhow::anyhow!("missing cause"))?;
-        assert_eq!(cause.to_string(), "no more threads");
-        assert!(cause.source().is_none());
+        assert_eq!(
+            Output::capture_error(&error.into())?,
+            b"error: cannot start 4 threads\ncaused by: no more threads\n"
+        );
         Ok(())
     }
 
