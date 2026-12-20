@@ -223,8 +223,9 @@ would destroy authored content or race a concurrent editor:
 - **Concurrent edits** are checked by reading each file again before writing
   it. If the contents changed, update skips the file. Changes to an existing
   file after this last read can still be overwritten. For a new index, update
-  uses a hard link to reserve the name or, on filesystems without hard links,
-  checks the name again just before renaming the temporary file.
+  uses an exclusive rename or a hard link to claim the name. On filesystems
+  that support neither, it checks the name again before an ordinary rename.
+  Another writer can still create the file between that check and the rename.
 
 When update refuses to run
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

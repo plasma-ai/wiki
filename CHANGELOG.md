@@ -70,8 +70,8 @@ releases.
 - `wiki init` refuses a new root index or settings file that another writer
   creates after the initial checks. `wiki update` skips a new index or missing
   settings file if another writer claims its name first. On filesystems without
-  hard links, wiki rechecks the name just before the final rename, which narrows
-  the race but cannot eliminate it.
+  an exclusive rename or hard links, wiki rechecks the name just before the
+  final rename, which narrows the race but cannot eliminate it.
 - `wiki init` and `wiki config` skip an untracked `.gitattributes` even when git
   ignores it or `status.showUntrackedFiles` hides it. They also skip the file
   when `git status` fails. The warning names the missing mappings. A symlink at
