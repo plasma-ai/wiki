@@ -75,6 +75,7 @@ __all__ = [
     'test_restamp_keeps_a_quoted_stamp_whole',
     'test_restamp_keeps_the_field_above_a_stamp_after_byte_order_marks',
     'test_restamp_keeps_marked_comments_and_the_document_end',
+    'test_restamp_replaces_a_marked_stamp_under_the_line_grammar',
     'test_marked_comments_stay_out_of_field_values',
     'test_line_grammar_reads_marked_fields',
     'test_frontmatter_issues_word_a_second_document_as_a_sentence',
@@ -948,6 +949,14 @@ def test_restamp_keeps_marked_comments_and_the_document_end(ending: str) -> None
         f'{marks}...\n{marks}# Epilogue\n---'
     ).replace('\n', ending)
     assert format.restamp_updated(text, NOW) == text.replace('old', NOW)
+
+
+def test_restamp_replaces_a_marked_stamp_under_the_line_grammar() -> None:
+    """A malformed neighbor still leaves just the winning stamp after a restamp."""
+    text = '---\nname: [page\n\ufeff\ufeffupdated: 2026-01-02T00:00:00Z\n---'
+    restamped = format.restamp_updated(text, NOW)
+    assert restamped.count('updated:') == 1
+    assert format.read_frontmatter_field(restamped, 'updated') == NOW
 
 
 def test_marked_comments_stay_out_of_field_values() -> None:

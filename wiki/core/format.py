@@ -2112,7 +2112,8 @@ def _key_pattern(key: str) -> str:
     """Return the line grammar's regex for ``key``'s key line, quoted or not, up to its colon."""
     spelled = re.escape(key)
     return (
-        rf'^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
+        r'^\ufeff*(?:[&!]\S*[ \t]+)*'
+        rf'(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
     )
 
 
