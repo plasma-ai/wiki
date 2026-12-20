@@ -108,21 +108,7 @@ jobs:
       - name: Check distribution metadata
         run: uvx twine check dist/*
       - name: Check sdist ships the license files and the notices
-        run: |
-          python3 - <<'PY'
-          import pathlib, tarfile, tomllib
-
-          files = tomllib.load(open('pyproject.toml', 'rb'))['project']['license-files']
-          if 'THIRD-PARTY-NOTICES.txt' not in files:
-              raise SystemExit('::error::license-files lacks THIRD-PARTY-NOTICES.txt')
-          sdist = next(pathlib.Path('dist').glob('*.tar.gz'))
-          # the sdist nests every path under its top folder
-          names = {name.split('/', 1)[-1] for name in tarfile.open(sdist).getnames()}
-          missing = [name for name in files if name not in names]
-          if missing:
-              raise SystemExit(f'::error::sdist lacks {", ".join(missing)}')
-          print(f'The sdist ships {", ".join(files)}')
-          PY
+        run: python3 .github/check_licenses.py dist/*.tar.gz
       - name: Check sdist ships every tracked skill file
         run: |
           export LC_ALL=C
@@ -198,30 +184,7 @@ jobs:
             exit 1
           fi
       - name: Check wheel ships the license files and the notices
-        run: |
-          python3 - <<'PY'
-          import pathlib, tomllib, zipfile
-
-          files = tomllib.load(open('pyproject.toml', 'rb'))['project']['license-files']
-          # every binary links the standard library and routines of compiler-builtins statically, and a musl binary links musl libc too
-          required = (
-              'THIRD-PARTY-NOTICES.txt',
-              'licenses/compiler-builtins/LICENSE.txt',
-              'licenses/compiler-builtins/libm/LICENSE.txt',
-              'licenses/musl/COPYRIGHT',
-              'licenses/rust/COPYRIGHT-library.html',
-          )
-          for name in required:
-              if name not in files:
-                  raise SystemExit(f'::error::license-files lacks {name}')
-          wheel = next(pathlib.Path('dist').glob('*.whl'))
-          # a wheel keeps each license file's path under its dist-info licenses folder
-          names = {name.split('.dist-info/licenses/', 1)[-1] for name in zipfile.ZipFile(wheel).namelist()}
-          missing = [name for name in files if name not in names]
-          if missing:
-              raise SystemExit(f'::error::wheel lacks {", ".join(missing)}')
-          print(f'The wheel ships {", ".join(files)}')
-          PY
+        run: python3 .github/check_licenses.py dist/*.whl
       - name: Check musl's notice is that of the toolchain's musl
         if: matrix.manylinux == 'musllinux_1_2'
         run: |
