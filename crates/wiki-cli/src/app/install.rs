@@ -1,14 +1,13 @@
 //! The `install` command.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
-use std::path::PathBuf;
 
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::root::ResolveRootError;
 use wiki_core::skill;
+use wiki_core::skill::Destinations;
+use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::InstalledSkill;
 use wiki_core::tracked::TrackedLinks;
 use wiki_pytext::codec;
@@ -54,7 +53,7 @@ pub(crate) struct InstallArgs {
 ///
 /// A project's agent folders came with its repository, so with `--project`
 /// a symlink git tracks there, or on the working folder as the shell reached
-/// it, is refused before any write ([`skill::refuse_project_links`]); a
+/// it, is refused before any write ([`Destinations::project`]); a
 /// home's, which a dotfiles repository may track, are the user's own, and no
 /// link there is checked.
 pub(crate) fn run(
@@ -72,18 +71,17 @@ pub(crate) fn run(
             })
         })
     };
-    let root: PathBuf = if args.project {
-        let root = cwd()?.to_path_buf();
+    let destinations = if args.project {
         let links = TrackedLinks::new(&config.git, context);
-        skill::refuse_project_links(&links, &root, config.pwd.as_deref())?;
-        root
+        Destinations::project(&links, cwd()?, config.pwd.as_deref())?
     } else {
         let home = home(config.user_home.as_deref())?;
-        if home.is_absolute() {
+        let root = if home.is_absolute() {
             home.to_path_buf()
         } else {
             cwd()?.join(home)
-        }
+        };
+        Destinations::home(&root).map_err(InstallSkillsError::PrepareDirectory)?
     };
     let mut placed = |verb: &str, skill: InstalledSkill| -> Result<(), CommandError> {
         let name = path::diagnostic(&skill.name);
@@ -92,32 +90,20 @@ pub(crate) fn run(
         Ok(())
     };
     if args.link {
-        skill::link(Path::new(skill::CHECKOUT_DIR), &root, |skill| {
+        skill::link(Path::new(skill::CHECKOUT_DIR), &destinations, |skill| {
             placed("Linked", skill)
         })?;
     } else {
-        skill::install(&root, |skill| placed("Installed", skill))?;
+        skill::install(&destinations, |skill| placed("Installed", skill))?;
     }
     Ok(CommandOutcome::Success)
 }
 
-/// Returns the home directory `install` writes under, as `pathlib`'s
-/// `Path.home()` gives it from `user_home`: its trailing separators are
-/// dropped, an empty one is `/`, and one of `~` alone is no home.
+/// Refuses an empty home before it can turn into a write at the filesystem root.
 fn home(user_home: Option<&Path>) -> Result<&Path, CommandError> {
-    let bytes = user_home
-        .ok_or(CommandError::NoHomeDirectory)?
-        .as_os_str()
-        .as_bytes();
-    let end = bytes
-        .iter()
-        .rposition(|&byte| byte != b'/')
-        .map_or(0, |last| last + 1);
-    match &bytes[..end] {
-        b"" => Ok(Path::new("/")),
-        b"~" => Err(CommandError::NoHomeDirectory),
-        home => Ok(Path::new(OsStr::from_bytes(home))),
-    }
+    user_home
+        .filter(|home| !home.as_os_str().is_empty() && *home != Path::new("~"))
+        .ok_or(CommandError::NoHomeDirectory)
 }
 
 #[cfg(test)]
@@ -126,17 +112,16 @@ mod tests {
 
     use super::*;
 
-    /// Checks that the home `install` writes under is read as `pathlib`
-    /// reads it, and that where it finds none the command fails.
+    /// Checks which home directories the installer accepts.
     #[test_case(Some("/Users/ada"), Some("/Users/ada") ; "a home")]
-    #[test_case(Some(""), Some("/") ; "an empty home")]
+    #[test_case(Some(""), None ; "an empty home")]
     #[test_case(Some("/Users/ada//"), Some("/Users/ada") ; "a home with trailing separators")]
     #[test_case(Some("//"), Some("/") ; "a home of separators alone")]
     #[test_case(Some("~"), None ; "a tilde")]
     #[test_case(Some("~/"), None ; "a tilde with a trailing separator")]
     #[test_case(Some("~ada"), Some("~ada") ; "a home that opens with a tilde")]
     #[test_case(None, None ; "no home")]
-    fn the_home_is_read_as_pathlib_reads_it(user_home: Option<&str>, root: Option<&str>) {
+    fn the_installer_requires_a_home(user_home: Option<&str>, root: Option<&str>) {
         let found = home(user_home.map(Path::new));
         match root {
             Some(root) => assert_eq!(found.ok(), Some(Path::new(root))),
