@@ -219,8 +219,11 @@ would destroy authored content or race a concurrent editor:
   adopted, never gains a minted ``_index.md``, and never draws a parent link
   row. A wiki whose root and root ``_index.md`` both read as gitignored is
   exempt — the fence never empties a deliberately unindexed wiki.
-- **Files edited between plan and write** are skipped — writing the staged
-  content would silently revert the concurrent edit. The next run converges.
+- **Concurrent edits** are checked by reading each file again before writing
+  it. If the contents changed, update skips the file. Changes to an existing
+  file after this last read can still be overwritten. For a new index, update
+  uses a hard link to reserve the name or, on filesystems without hard links,
+  checks the name again just before renaming the temporary file.
 
 When update refuses to run
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

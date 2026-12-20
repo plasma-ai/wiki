@@ -105,16 +105,42 @@ The install is safe on a vault you already use:
   file or ``.DS_Store``, is neither read nor copied, at the top level or
   inside a staged plugin.
 - A vault file the install writes that is a symbolic link is replaced by a
-  regular file; the link's target is left as it was. A symbolic link where
-  the install writes in a folder or reads a file is refused with
-  ``Cannot install the Obsidian config: <path> is a symlink.``, before its
-  first write: ``.wiki``, ``.wiki/obsidian``, ``.obsidian``,
+  regular file; the link's target is left as it was. A symbolic link git
+  tracks where the install writes in a folder or reads a file is refused
+  with ``Cannot install the Obsidian config: <path> is a symlink git
+  tracks.``, before its first write: ``.wiki/obsidian``, ``.obsidian``,
   ``.obsidian/plugins`` and each plugin folder, each file and folder of a
   staged plugin, and each top-level ``.json`` file it reads in
-  ``.wiki/obsidian/`` or ``.obsidian/``. A clone's committed link could
-  otherwise lead the install out of the wiki, to merge the staged settings
-  into another tool's config or copy a private file into the vault, or to a
-  file git does not track, such as one in ``.git``.
+  ``.wiki/obsidian/`` or ``.obsidian/``. The wiki's folder and ``.wiki``
+  itself fall under the rule of every command that writes in the wiki, which
+  ``init`` and ``config`` apply first (see :doc:`/guide/structure`). A
+  clone's committed link could otherwise lead the install out of the wiki,
+  to merge the staged settings into another tool's config or copy a private
+  file into the vault, or to a file git does not track, such as one in
+  ``.git``. git tracks a link that the index of a repository enclosing the
+  link's folder holds, committed or added: the wiki's own repository, a
+  submodule, a repository cloned inside the wiki, and the repository around
+  a submodule. The check runs git only
+  in each folder that holds a ``.git``, from the link's folder up to a
+  ceiling of ``GIT_CEILING_DIRECTORIES``, the innermost first, so git finds
+  that ``.git`` first and never a bare repository whose files a clone
+  commits elsewhere, whatever git's version. git reads each folder's index
+  with that folder as its working tree, whatever the repository's own
+  settings name, so a submodule whose module folder another submodule's
+  settings point elsewhere is still read; a bare clone's ``.git`` file names
+  a repository that holds no index of its own, and so lists no link. The
+  link counts under any name the volume finds at the path, such as
+  ``.OBSIDIAN`` or ``Wiki/.obsidian`` for ``wiki/.obsidian`` where it folds
+  case. A symbolic link below a ``.git`` where git cannot tell whether it
+  tracks the link, as where git is missing from the ``PATH``, refuses the
+  repository for its owner, or finds no repository in a stray ``.git``
+  above the wiki, such as an empty folder, is refused too, with ``Cannot
+  install the Obsidian config: <path> is a symlink, and git could not tell
+  whether it is tracked (<the line git failed with>).`` A link git does not
+  track is followed, so an ``.obsidian`` folder shared between vaults
+  through a link that is not committed, such as one ``.gitignore`` lists,
+  takes the install where it leads. Outside a repository every link is
+  followed.
 - The install checks every folder it makes and every file it writes, and
   reads and merges every top-level ``.json`` file, before its first write. A
   path of the wrong kind is refused with ``Cannot install the Obsidian

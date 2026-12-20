@@ -255,3 +255,49 @@ process cannot write, is deleted and rebuilt, and a schema change drops
 and rebuilds the tables. Deleting the cache directory therefore also costs a
 full reindex on the next search. ``wiki map`` and ``wiki search`` recreate
 the directory silently; only ``wiki update`` announces the recreation.
+
+Symbolic links git tracks
+-------------------------
+
+A command that writes in the wiki — ``init``, ``config``, ``update``,
+``new``, ``search`` and ``map`` — refuses a symbolic link git tracks where it
+would write through one, before its first write: each link on the path it
+names the wiki by, ``.wiki``, ``.wiki/cache`` for each of them but
+``config``, which writes no cache, and the files of the search index there
+for ``search``, its rollback journal among them, which SQLite writes through
+a link. A clone's committed link there, such as a wiki folder committed as
+``wiki -> ../elsewhere``, would otherwise have the command write pages,
+indexes, settings or caches wherever the link leads, outside the repository.
+The refusal is ``Cannot write to the wiki: <path> is a symlink git
+tracks.``, with exit 2. For a link on the path that names the wiki, it goes
+on to say where the link leads and, if the user made the link, to name the
+wiki by its real path or enter its folder with ``cd -P``, either of which
+holds no link. That is for a link the user made that a repository above the
+wiki tracks, such as a home folder kept as one that tracks
+``work -> ../ext/work``; a clone's committed link leads where the clone chose,
+so check where it leads first. A clone may choose both names, so the path and
+where its link leads are quoted, as Python's ``repr`` shows them, with a line
+end or an escape sequence in them shown as text. For a link below the wiki's
+root, it says that a folder can be shared through a symlink git does not
+track. git is asked as the Obsidian install asks it (see
+:doc:`/guide/obsidian`), so a link below a ``.git`` where git cannot tell
+whether it tracks the link is refused too, with ``Cannot write to the wiki:
+<path> is a symlink, and git could not tell whether it is tracked (<the line
+git failed with>).`` A link git does not track is the user's own, such as a
+wiki folder kept elsewhere and linked into a checkout, and is followed, as is
+every link outside a repository. A file a command writes whole, such as
+``.wiki/settings.json`` or the word-counts cache, replaces a link where one
+stands, and is not checked.
+
+The path a command names the wiki by is its ``--path``, read from the current
+directory where it is relative, or, with no ``--path``, the current directory
+and, where the wiki is the ``wiki/`` folder under it, that folder. The current
+directory is read as the shell reached it, from ``PWD``, where ``PWD`` names
+the current directory: a shell that changes into ``wiki`` through a committed
+link keeps that path in ``PWD``, while the process sees only the folder the
+link leads to. A command started in a folder with no such ``PWD``, as another
+program may start it, has no path to that folder but the folder's own, so a
+link it was reached through is not checked.
+
+``update --check``, ``map --no-words``, ``lint``, ``read`` and ``match`` write
+nothing, and read through every link.

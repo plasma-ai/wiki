@@ -152,6 +152,23 @@ may include breaking changes, each listed under a Breaking heading.
 
 ### Fixed
 
+- Diagnostics on stderr quote names that contain control characters, line or
+  paragraph separators, bidirectional controls or bytes outside UTF-8. A file
+  name cannot add lines to a diagnostic or send a command to the terminal. Names
+  in command output on stdout, including JSON, stay unchanged.
+- A frontmatter block starting with multiple byte order marks keeps its
+  description when the merge driver replaces its timestamp.
+- `wiki map --no-words` refuses a linked index before reading its contents,
+  including when filtering by category.
+- Search rebuilds incomplete indexes when a table is missing. A failure to open
+  a busy or inaccessible database leaves the index in place.
+- A command that would write through a symlink refuses it when Git names a
+  different working tree for the enclosing repository. This protects checkouts
+  where two submodules share a Git directory on a case-insensitive volume.
+- `wiki read folder` refuses an `_index.md` link that leads outside the wiki,
+  just as `wiki read folder/_index.md` does.
+- `timestamp.timezone` rejects a `..` path component before looking up a zone
+  file.
 - A settings error shows the wrong value as JSON: `got null` and
   `got {"a": true}`, where it printed Python's `None` and `{'a': True}`. A value
   longer than 80 characters is cut there with `...`. An entry of
@@ -573,10 +590,15 @@ may include breaking changes, each listed under a Breaking heading.
   without it: where a folder of that shorter name beside it held a repository,
   they wrote git's merge config and the index mapping there, and else they
   stopped with exit 2, `wiki init` after it had written the wiki.
-- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
-  it stands, with the `Skipping <path>: ...` line, also where git's
-  `status.showUntrackedFiles` setting hides untracked files. Before, they
-  appended the merge driver's lines to it.
+- `wiki init` refuses a new root index or settings file that another writer
+  creates after the initial checks. `wiki update` skips a new index or missing
+  settings file if another writer claims its name first. On filesystems without
+  hard links, wiki rechecks the name just before the final rename, which narrows
+  the race but cannot eliminate it.
+- `wiki init` and `wiki config` skip an untracked `.gitattributes` even when git
+  ignores it or `status.showUntrackedFiles` hides it. They also skip the file
+  when `git status` fails. The warning names the missing mappings. A symlink at
+  that path, even a broken one, stops the run before the first write.
 - The merge driver git runs, `wiki _merge`, reads a wiki in a folder at the top
   of the repository whose name starts with `~`, such as `~`, as that folder.
   Before, it read the home folder's settings in its place, so a merge of the
@@ -616,19 +638,109 @@ may include breaking changes, each listed under a Breaking heading.
   during a write could leave a temporary `.<name>.XXXXXXXX` file beside the file
   written. A signal the command started with ignored, as `nohup` starts it with
   SIGHUP, stays ignored.
-- `wiki init` and `wiki config` refuse a symlink where the Obsidian install
-  writes in a folder or reads a file, with exit 2 and
-  `Cannot install the Obsidian config: <path> is a symlink.`, before their first
-  write: `.wiki`, `.wiki/obsidian`, `.obsidian`, `.obsidian/plugins`, a plugin's
-  folder, a file or folder of a staged plugin, and a top-level `.json` file of
-  `.wiki/obsidian/` or `.obsidian/` that the install reads. A link that stays
-  inside the wiki is refused too, as it can lead to a file git does not track,
-  such as one in `.git`. Before, they followed each link: a clone's committed
+- `wiki init` and `wiki config` refuse a symlink git tracks where the Obsidian
+  install writes in a folder or reads a file, with exit 2 and
+  `Cannot install the Obsidian config: <path> is a symlink git tracks.`, which
+  goes on to say a folder or file can be shared through a symlink git does not
+  track, before their first write: `.wiki/obsidian`, `.obsidian`,
+  `.obsidian/plugins`, a plugin's folder, a file or folder of a staged plugin,
+  and a top-level `.json` file of `.wiki/obsidian/` or `.obsidian/` that the
+  install reads, as the wiki's folder and `.wiki` fall under the rule of every
+  command that writes in the wiki (below). git tracks a link that the index of a
+  repository enclosing the link's folder holds, one a clone checked out or one
+  the user added: the wiki's own repository, a submodule, a repository cloned
+  inside the wiki, and the repository around a submodule. They run git only in
+  each folder that holds a `.git`, from the link's folder up, the innermost
+  first, so git finds that `.git` first and never a bare repository whose files
+  a clone commits elsewhere, whatever git's version. git reads each folder's
+  index with that folder as its working tree, whatever the repository's own
+  settings name, so a submodule whose module folder another submodule's settings
+  point elsewhere is still read; a bare clone's `.git` file names a repository
+  that holds no index of its own, and so lists no link. The link counts under
+  any name the volume finds at the path, such as `.OBSIDIAN` or `Wiki/.obsidian`
+  for `wiki/.obsidian` where it folds case. A tracked link that stays inside the
+  wiki is refused too, as it can lead to a file git does not track, such as one
+  in `.git`. A link below a `.git` where git cannot tell whether it tracks the
+  link, as where git is missing from the `PATH`, refuses the repository for its
+  owner, or finds no repository in a stray `.git` above the wiki, is refused the
+  same way, with
+  `Cannot install the Obsidian config: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, such as an `.obsidian` folder
+  shared between vaults, and they follow it, as they follow every link in a wiki
+  outside a repository. Before, they followed each link: a clone's committed
   `.obsidian` link to a folder outside the wiki had `wiki config` merge the
   staged JSON into the files there, such as a tool's settings, and a committed
   link to a private file had its text copied into the vault, where the next
   commit takes it. A file the install copies that stands in the vault as a
   symlink is still replaced with a regular file.
+- `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki search` and
+  `wiki map` refuse a symlink git tracks where they would write through one,
+  before their first write, with exit 2 and
+  `Cannot write to the wiki: <path> is a symlink git tracks.`: each link on the
+  path the command names the wiki by, `.wiki`, `.wiki/cache` for each of them
+  but `wiki config`, which writes no cache, and the files of the search index
+  there for `wiki search`, its rollback journal among them, which SQLite writes
+  through a link. For a link on the path that names the wiki, the refusal goes
+  on to say where the link leads and, if the user made it, to name the wiki by
+  its real path or enter its folder with `cd -P`, as where a home folder kept as
+  a repository tracks the user's own `work -> ../ext/work`, with the path and
+  where its link leads quoted as Python's `repr` shows them, so a line end or an
+  escape sequence a clone puts in either prints as text; for one below the
+  wiki's root, it says a folder can be shared through a symlink git does not
+  track. The path a command names the wiki by is its `--path`, read from the
+  current directory where it is relative, or the current directory and, where
+  the wiki is the `wiki/` folder under it, that folder. The current directory is
+  read as the shell reached it, from `PWD` where `PWD` names it, so a shell that
+  changes into a wiki through a committed link has the link refused; a command
+  started in a folder with no such `PWD` sees only the folder the link leads to.
+  git is asked as for the Obsidian install, and a link below a `.git` where git
+  cannot tell whether it tracks the link is refused the same way, with
+  `Cannot write to the wiki: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, such as a wiki folder kept
+  elsewhere and linked into a checkout, and they follow it, as they follow every
+  link outside a repository; `wiki update --check`, `wiki map --no-words`,
+  `wiki lint`, `wiki read` and `wiki match` write nothing and follow every link.
+  A file a command writes whole, such as `.wiki/settings.json`, still replaces a
+  link. Before, a clone that committed its wiki folder, `.wiki` or `.wiki/cache`
+  as a link to a folder outside the repository had each of these commands write
+  pages, indexes, settings or caches there.
+- `wiki install --project` refuses a symlink git tracks at `.claude`,
+  `.claude/skills`, `.agents` or `.agents/skills`, with or without `--link`,
+  before its first write, with exit 2 and
+  `Cannot install the skill: <path> is a symlink git tracks.`, which goes on to
+  say where the link leads, quoted as Python's `repr` shows it, and, if the user
+  made the link, that a folder can be shared through a symlink git does not
+  track. So is a link git tracks on the current directory as the shell reached
+  it, read from `PWD` as the wiki's commands read it, so a shell that changes
+  into a project through a committed link has the link refused, its path quoted
+  as its `repr` and, if the user made it, the advice to enter its folder with
+  `cd -P`. A link below a `.git` where git cannot tell whether it tracks the
+  link is refused the same way, with
+  `Cannot install the skill: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, and the install follows it, as it
+  follows every link outside a repository. One committed link is followed too: a
+  skills folder that leads to the other agent's skills folder in the same
+  project, `.claude/skills -> ../.agents/skills` or the reverse, so both agents
+  share one folder. Its target must be that folder itself, compared by device
+  and inode, or, where the folder is not made yet, by its resolved path. A
+  counterpart that is itself a link counts only where git does not track it, as
+  the user's own, which its own check follows; one git tracks, or cannot tell
+  of, is no shared folder. The other agent's folders are checked as any are.
+  Every other committed link is refused, `.claude -> .agents` and a link to
+  another project's skills folder among them. The skill's own `wiki` folder is
+  removed and written anew, so a link there is still replaced. The home install,
+  without `--project`, checks no link, as a home kept as a dotfiles repository
+  may track its own, such as `~/.claude/skills -> ../.agents/skills`. Before, a
+  clone that committed `.claude` or `.agents`, or a skills folder in either, as
+  a link had `wiki install --project` remove and write `skills/wiki` wherever
+  the link led.
+- Every command that runs git passes it `safe.bareRepository=explicit`, so where
+  a clone commits the files git reads as a bare repository at the wiki root,
+  whose config names a command, such as `core.fsmonitor`, git 2.38 or later
+  refuses that repository and runs no command, and `wiki update`, `wiki lint`
+  and the other commands go on as where git gives no answer. Before, git read
+  that repository and ran the command. git before 2.38 ignores the setting and
+  still runs it.
 - `wiki init` and `wiki config` refuse a `.gitattributes` the merge driver's
   wiring reads that is a symlink, with exit 2 and
   `Cannot read <path> (a symlink).`, before their first write, as git reads none

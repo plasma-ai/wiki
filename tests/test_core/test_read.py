@@ -20,6 +20,7 @@ __all__ = [
     'test_read_line_slicing',
     'test_read_lines_break_on_newline_alone',
     'test_operations_refuse_paths_outside_root',
+    'test_read_checks_the_target_of_a_folders_index',
     'test_read_root_without_index_never_escapes',
     'test_read_slice_units',
     'test_read_suggests_unique_leaf_match',
@@ -155,6 +156,24 @@ def test_operations_refuse_paths_outside_root(
         calls[operation]()
     # ... and the outside file is untouched
     assert secret.read_text(encoding='utf-8') == 'Secret content.\n'
+
+
+def test_read_checks_the_target_of_a_folders_index(tmp_path: pathlib.Path) -> None:
+    """A folder's index may link to a page inside the wiki but never outside it."""
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={'core': ['design']})
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    (tmp_path / 'outside.md').write_text('Outside.\n', encoding='utf-8')
+    index.symlink_to('../../outside.md')
+    for name in ('core', 'core/_index.md'):
+        with pytest.raises(ValueError, match='outside wiki root'):
+            wiki.read(name)
+
+    # the same read follows a link to a page inside the wiki
+    index.unlink()
+    index.symlink_to('design.md')
+    assert wiki.read('core') == wiki.read('core/design')
 
 
 def test_read_root_without_index_never_escapes(tmp_path: pathlib.Path) -> None:

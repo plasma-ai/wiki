@@ -29,7 +29,9 @@ __all__ = [
     'test_update_check_reports_without_writing',
     'test_new_file_created_equals_updated',
     'test_update_preserves_concurrent_edit',
+    'test_update_preserves_a_link_made_after_the_plan',
     'test_init_keeps_a_root_file_made_mid_run',
+    'test_init_preserves_a_root_index_made_after_preflight',
     'test_init_seeds_over_a_settings_link_that_stood_before_it',
     'test_update_writes_are_atomic_for_concurrent_readers',
     'test_update_preserves_file_mode',
@@ -145,6 +147,22 @@ def test_update_preserves_concurrent_edit(
     assert Wiki(tmp_path).update() == []
 
 
+def test_update_preserves_a_link_made_after_the_plan(tmp_path: pathlib.Path) -> None:
+    """A dangling link reads as missing but holds the new index's name."""
+    wiki = _make_wiki(tmp_path)
+    notices = _capture_notices(wiki)
+    index = tmp_path / 'fresh' / '_index.md'
+    index.parent.mkdir()
+    index.symlink_to('nowhere.md')
+    written = wiki._apply_plan({index: '# Fresh\n'}, {index: None}, wiki._utc_now())
+    assert written == []
+    assert os.readlink(index) == 'nowhere.md'
+    assert not (index.parent / 'nowhere.md').exists()
+    assert any(
+        'fresh/_index.md: changed during update' in e.description for e in notices
+    )
+
+
 @pytest.mark.parametrize(
     argnames=('made', 'made_paths'),
     argvalues=[
@@ -195,6 +213,29 @@ def test_init_keeps_a_root_file_made_mid_run(
     }
     assert (root / made).read_text(encoding='utf-8') == '{}\n'
     assert page.read_text(encoding='utf-8') == '# Readme\n\nBody.\n'
+
+
+def test_init_preserves_a_root_index_made_after_preflight(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A writer may claim the index after init starts writing the wiki."""
+    root = tmp_path / 'wiki'
+    index = root / '_index.md'
+
+    class _RacingWiki(Wiki):
+        """Wiki with a concurrent writer between the settings and the index."""
+
+        def _warn_settings(self: _RacingWiki) -> None:
+            """Write the index after the settings file exists."""
+            super()._warn_settings()
+            index.write_text('# Mine\n', encoding='utf-8')
+
+    with pytest.raises(
+        ValueError, match=r'^Cannot initialize: _index[.]md was made during init[.]$'
+    ):
+        _RacingWiki(root).init()
+    assert index.read_text(encoding='utf-8') == '# Mine\n'
+    assert (root / '.wiki' / 'settings.json').is_file()
 
 
 def test_init_seeds_over_a_settings_link_that_stood_before_it(

@@ -39,6 +39,8 @@ __all__ = [
     'test_search_retries_indexed_pages_after_a_transient_read_failure',
     'test_search_skips_a_page_swapped_for_a_fifo_after_the_walk',
     'test_search_rebuilds_a_corrupt_index',
+    'test_search_keeps_an_index_it_cannot_open',
+    'test_search_rebuilds_an_incomplete_index',
     'test_search_heals_a_readonly_index_family',
     'test_search_raises_once_for_a_readonly_cache_dir',
     'test_search_rebuilds_an_outdated_schema_cache',
@@ -541,6 +543,48 @@ def test_search_rebuilds_a_corrupt_index(
         # drop the WAL companions so recovery cannot mask the flipped pages
         _drop_companions(cache)
     assert wiki.search('corrupttoken')[0][0] == 'core/page.md'
+
+
+def test_search_keeps_an_index_it_cannot_open(tmp_path: pathlib.Path) -> None:
+    """A temporary failure to open a healthy index leaves its contents intact."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')[0][0] == 'core/page.md'
+
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    original = cache.read_bytes()
+    os.chmod(cache, 0o000)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            wiki.search('content')
+    finally:
+        os.chmod(cache, 0o644)
+    assert cache.read_bytes() == original
+    assert wiki.search('content')[0][0] == 'core/page.md'
+
+
+@pytest.mark.parametrize('missing', ['full-text', 'signatures', 'version'])
+def test_search_rebuilds_an_incomplete_index(
+    tmp_path: pathlib.Path,
+    missing: str,
+) -> None:
+    """A partial index rebuilds with exactly one hit for each unchanged page."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')[0][0] == 'core/page.md'
+
+    connection = sqlite3.connect(tmp_path / '.wiki' / 'cache' / 'search.db')
+    with connection:
+        if missing == 'full-text':
+            connection.execute('DROP TABLE notes_fts')
+        elif missing == 'signatures':
+            connection.execute('DROP TABLE files')
+        else:
+            connection.execute('DELETE FROM meta')
+            connection.execute('DELETE FROM notes_fts')
+    connection.close()
+    assert [path for path, *_ in wiki.search('content')] == ['core/page.md']
+    (tmp_path / 'core' / 'page.md').write_text('Editedtoken.\n', encoding='utf-8')
+    assert not wiki.search('content')
+    assert wiki.search('editedtoken')[0][0] == 'core/page.md'
 
 
 @pytest.mark.parametrize('member', ['index', 'companions'])

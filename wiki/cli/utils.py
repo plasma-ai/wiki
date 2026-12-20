@@ -40,6 +40,7 @@ from wiki.core.event import Event
 from wiki.core.wiki import Wiki
 from wiki.exceptions import _NotRegularFileError, _SymlinkError, _Terminated
 from wiki.util.git import GitInputs
+from wiki.util.str import diagnostic
 
 __all__ = [
     'command',
@@ -58,6 +59,8 @@ __all__ = [
     'resolve_wiki_root',
     'enclosing_wiki_root',
     'refuse_nested_init',
+    'named_paths',
+    'refuse_tracked_skill_links',
     'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
     'read_merge_wiring',
@@ -432,7 +435,7 @@ def trust_root(root: pathlib.Path) -> pathlib.Path:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
                         f'Timed out waiting for the trust-store lock:'
-                        f' {lock_path} (another `wiki trust` holds it;'
+                        f' {diagnostic(lock_path)} (another `wiki trust` holds it;'
                         f' remove the lock if none does).'
                     ) from None
                 time.sleep(_LOCK_POLL)
@@ -471,7 +474,7 @@ def load_wiki_class(
         return default
     if not is_trusted(root):
         raise PermissionError(
-            f'Refusing to run untrusted wiki hook: {config_path}\n'
+            f'Refusing to run untrusted wiki hook: {diagnostic(config_path)}\n'
             f'This wiki defines a {WIKI_DIR}/wiki.py that runs code with your'
             f' privileges.\nIf you trust this wiki, run `wiki trust`.'
         )
@@ -482,7 +485,7 @@ def load_wiki_class(
     try:
         spec.loader.exec_module(module)
     except Exception as e:
-        raise RuntimeError(f'Failed to load {config_path}: {e}') from e
+        raise RuntimeError(f'Failed to load {diagnostic(config_path)}: {e}') from e
     # the module's sole __all__ entry names the Wiki subclass to use
     names = getattr(module, '__all__', None)
     valid = isinstance(names, (list, tuple)) and len(names) == 1
@@ -526,10 +529,11 @@ def resolve_wiki(
     # from lint --json instead of scraping the prose
     diagnostics: list[str] = []
 
-    def _say(text: str) -> None:
-        """Record a diagnostic and stream it to stderr."""
-        diagnostics.append(text)
-        typer.echo(text, err=True)
+    def _say(template: str, *paths: pathlib.Path) -> None:
+        """Keep literal paths for lint --json and quote unsafe ones on stderr."""
+        diagnostics.append(template.format(*paths))
+        line = template.format(*(diagnostic(path) for path in paths))
+        typer.echo(line, err=True)
 
     # a path inside an existing wiki is never itself a root: the command
     # would grow a second root index and rewrite name: paths relative to the
@@ -541,7 +545,7 @@ def resolve_wiki(
     if enclosing is not None:
         if inside == 'refuse':
             raise _inside_wiki_error(enclosing)
-        _say(f'{wiki_root}: inside the wiki at {enclosing}; using that root')
+        _say('{}: inside the wiki at {}; using that root', wiki_root, enclosing)
         wiki_root = enclosing
     declared = (wiki_root / WIKI_SETTINGS).is_file()
     # an undeclared enclosing wiki leaves no marker for the resolution
@@ -572,7 +576,7 @@ def resolve_wiki(
                 enclosing = enclosing.parent
             if inside == 'refuse':
                 raise _inside_wiki_error(enclosing)
-            _say(f'{wiki_root}: inside the wiki at {enclosing}; using that root')
+            _say('{}: inside the wiki at {}; using that root', wiki_root, enclosing)
             wiki_root = enclosing
     # the root is declared by its settings marker; a bare index tree is
     # tolerated with a notice, and anything less is not a wiki
@@ -601,21 +605,25 @@ def resolve_wiki(
             os.stat(wiki_root / WIKI_SETTINGS)
         except FileNotFoundError:
             _say(
-                f'{wiki_root}: {WIKI_SETTINGS} missing; restore it from git, or'
-                f' run `wiki update` to recreate it with default settings'
+                f'{{}}: {WIKI_SETTINGS} missing; restore it from git, or'
+                ' run `wiki update` to recreate it with default settings',
+                wiki_root,
             )
         except OSError:
             pass
     elif not has_index:
         _say(
-            f'{wiki_root}: wiki root is missing its {WIKI_INDEX};'
-            f' restore it from git or run `wiki update` to rebuild it'
+            f'{{}}: wiki root is missing its {WIKI_INDEX};'
+            ' restore it from git or run `wiki update` to rebuild it',
+            wiki_root,
         )
     if declared and (wiki_root.parent / WIKI_INDEX).is_file():
         _say(
-            f'{wiki_root.parent / WIKI_INDEX} extends above the wiki root at'
-            f' {wiki_root} (a foreign or damaged outer index; the root is'
-            f' declared by {WIKI_SETTINGS})'
+            '{} extends above the wiki root at'
+            ' {} (a foreign or damaged outer index; the root is'
+            f' declared by {WIKI_SETTINGS})',
+            wiki_root.parent / WIKI_INDEX,
+            wiki_root,
         )
     cls = load_wiki_class(wiki_root, default=default)
     result = cls(wiki_root)
@@ -734,7 +742,7 @@ def refuse_nested_init(path: pathlib.Path) -> None:
     # refuse home directory
     if path.resolve() == pathlib.Path.home().resolve():
         raise ValueError(
-            f'Cannot initialize a wiki at the home directory: {path}'
+            f'Cannot initialize a wiki at the home directory: {diagnostic(path)}'
             f' ({WIKI_SETTINGS} there is the user-global trust store).'
         )
     # nested wikis have no boundary -- the outer update would rewrite the
@@ -753,9 +761,109 @@ def refuse_nested_init(path: pathlib.Path) -> None:
                 break
     if enclosing is not None:
         raise ValueError(
-            f'Cannot initialize inside the wiki at: {enclosing}'
+            f'Cannot initialize inside the wiki at: {diagnostic(enclosing)}'
             f' (nested wikis are not supported).'
         )
+
+
+def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
+    """Return each path a command names the wiki at ``root`` by, absolute.
+
+    A writing command checks each symlink on these paths before its first
+    write (:meth:`Wiki._check_links`). An explicit ``path`` names the
+    wiki, read from the working folder where it is relative; with none,
+    the working folder names it, and so does its ``wiki`` folder where
+    that leads to ``root`` (:func:`resolve_wiki_root`). Wherever the
+    working folder is read, the path the shell reached it by counts too
+    (:func:`_logical_cwd`), since the process sees only the folder a link
+    on that path leads to.
+    """
+    named = []
+    if path:
+        given = pathlib.Path(path).expanduser()
+        if given.is_absolute():
+            return [given]
+        named.append(pathlib.Path.cwd() / given)
+    else:
+        fallback = pathlib.Path.cwd() / DEFAULT_WIKI_NAME
+        if pathlib.Path(os.path.realpath(fallback)) == root:
+            named.append(fallback)
+    logical = _logical_cwd()
+    if logical is not None:
+        named.insert(0, logical)
+    return named
+
+
+def refuse_tracked_skill_links(root: pathlib.Path) -> None:
+    """Refuse a symlink git tracks where ``install --project`` writes the skill through one.
+
+    A clone's committed ``.claude``, ``.claude/skills``, ``.agents`` or
+    ``.agents/skills`` link would have the install write, and replace, the
+    skill wherever the link leads, outside the repository, and so would a
+    committed link the shell reached the project ``root`` through, which
+    the working folder as the shell reached it shows
+    (:func:`_logical_cwd`). Each of those paths that is a symlink git
+    tracks is refused before the first write, and so is one below a
+    ``.git`` where git cannot tell (:func:`wiki.core.wiki._link_tracking`).
+    A link git does not track is the user's own, and the install follows
+    it. One committed link is followed too, whatever git says: a skills
+    folder that leads to the other agent's skills folder of the project
+    (:func:`_shares_skills`), the layout that shares one skills folder
+    between both agents, since the install writes there anyway and checks
+    that folder's own path. The skill's own folder, which the install
+    removes and writes anew, replaces a link where one stands, and is not
+    checked. A part of the
+    working folder's path and where a link leads are names a clone may
+    choose, so the refusal shows each as its ``repr``.
+
+    Raises:
+        ValueError: If such a path is a symlink git tracks, or cannot
+            tell of.
+
+    """
+    listed: wiki.core.wiki._IndexLinks = {}
+    # each part of the working folder as the shell reached it, from the top,
+    # then each agent's folder and its skills folder
+    checked = []
+    logical = _logical_cwd()
+    if logical is not None:
+        checked += [
+            (part, repr(str(part)), 'enter its folder with `cd -P`', None)
+            for part in (*reversed(logical.parents), logical)
+        ]
+    # each agent's skills folder pairs with the other's
+    for agent, other in (('.claude', '.agents'), ('.agents', '.claude')):
+        remedy = 'share the folder through a symlink git does not track'
+        checked += [
+            (root / agent, agent, remedy, None),
+            (
+                root / agent / 'skills',
+                f'{agent}/skills',
+                remedy,
+                root / other / 'skills',
+            ),
+        ]
+    for path, shown, remedy, counterpart in checked:
+        try:
+            found = os.lstat(path)
+        except OSError:
+            continue
+        if not stat.S_ISLNK(found.st_mode):
+            continue
+        if (counterpart is not None) and _shares_skills(path, counterpart, listed):
+            continue
+        tracked = wiki.core.wiki._link_tracking(path, found, listed)
+        if isinstance(tracked, str):
+            raise ValueError(
+                f'Cannot install the skill: {shown} is a symlink, and git could not'
+                f' tell whether it is tracked ({tracked}).'
+            )
+        if tracked:
+            target = os.path.realpath(path)
+            raise ValueError(
+                f'Cannot install the skill: {shown} is a symlink git tracks. This'
+                f' link leads to {target!r}; if you made it, {remedy}.'
+            )
 
 
 def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
@@ -792,8 +900,8 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
         path: The wiki root (also used to find the enclosing repo).
 
     Returns:
-        One line for each ``.gitattributes`` left as it stands for its
-        uncommitted changes, naming the file and the mapping it lacks.
+        One line for each ``.gitattributes`` left as it stands, naming
+        the file, the reason and the mapping it lacks.
 
     """
     return write_merge_wiring(read_merge_wiring(path))
@@ -868,8 +976,8 @@ def write_merge_wiring(wiring: Optional[_MergeWiring]) -> list[str]:
         wiring: The wiring read, ``None`` outside a git repo.
 
     Returns:
-        One line for each ``.gitattributes`` left as it stands for its
-        uncommitted changes, naming the file and the mapping it lacks.
+        One line for each ``.gitattributes`` left as it stands, naming
+        the file, the reason and the mapping it lacks.
 
     """
     # outside a git repo there is nothing to wire
@@ -1049,10 +1157,9 @@ def _append_attributes(
 
     Existing bytes are never rewritten: each block follows the file's last
     line, set off by a blank line, in the file's own line ending (CRLF once
-    it holds a CRLF line). A file with uncommitted changes, an untracked
-    one included, is left untouched -- the merge config still applies, and
-    the next clean run writes it -- so the wiring never entangles with the
-    user's pending work.
+    it holds a CRLF line). A file with uncommitted changes, one git does
+    not track and one whose status is unknown are left untouched so the
+    wiring never entangles with the user's pending work.
 
     Args:
         path: The ``.gitattributes`` file to append to.
@@ -1074,21 +1181,27 @@ def _append_attributes(
         return None
     # read without the optional index lock a plain status takes, which would
     # fail a concurrent git add or commit in the same repository; an untracked
-    # file counts as pending work also where status.showUntrackedFiles hides it
+    # file counts as pending work even where git ignores it
     cmd = [
         '--no-optional-locks',
         'status',
         '--porcelain',
-        '--untracked-files=normal',
+        '--untracked-files=all',
+        '--ignored',
         '--',
         f'./{path.name}',
     ]
-    if wiki.util.git._git(cmd, cwd=path.parent, check=False):
+    status = wiki.util.git._git(cmd, cwd=path.parent, check=False)
+    if status != '':
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
-        return (
-            f'Skipping {path}: it has uncommitted changes, so wiki did not add'
-            f' {mappings}; commit the file, then run `wiki config`'
-        )
+        if status is None:
+            reason, advice = 'git status failed', '.'
+        elif status.startswith('!! '):
+            reason, advice = 'git ignores it', '.'
+        else:
+            reason = 'it has uncommitted changes'
+            advice = '; commit the file, then run `wiki config`'
+        return f'Skipping {diagnostic(path)}: {reason}, so wiki did not add {mappings}{advice}'
     eol = '\r\n' if '\r\n' in current else '\n'
     text = current
     for block in missing:
@@ -1114,10 +1227,10 @@ def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
     and the wiring would copy the link's target into the file it writes
     in the link's place.
     """
-    if not path.exists():
-        return b''
     try:
         return wiki.util.fs.read_regular(path, follow=False)
+    except FileNotFoundError:
+        return b''
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(shown) from None
     except _SymlinkError:
@@ -1178,7 +1291,7 @@ def _open_config_home() -> int:
     enclosing = _wiki_holding(home)
     if enclosing is not None:
         raise PermissionError(
-            f'Refusing config home inside the wiki at: {enclosing};'
+            f'Refusing config home inside the wiki at: {diagnostic(enclosing)};'
             f' the trust store must live outside every wiki (point'
             f' {WIKI_CONFIG_DIR} elsewhere), or a wiki can vouch for itself.'
         )
@@ -1187,7 +1300,7 @@ def _open_config_home() -> int:
     except OSError as e:
         if e.errno in (errno.ELOOP, errno.ENOTDIR):
             raise PermissionError(
-                f'Refusing symlinked config home: {home}'
+                f'Refusing symlinked config home: {diagnostic(home)}'
                 f' (point {WIKI_CONFIG_DIR} at the real directory).'
             ) from e
         raise
@@ -1245,10 +1358,12 @@ def _open_store(path: pathlib.Path) -> Optional[int]:
         return None
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise PermissionError(f'Refusing symlinked trust store: {path}') from e
+            raise PermissionError(
+                f'Refusing symlinked trust store: {diagnostic(path)}'
+            ) from e
         if e.errno == errno.EACCES:
             raise PermissionError(
-                f'Cannot read the trust store: {path} (check its permissions).'
+                f'Cannot read the trust store: {diagnostic(path)} (check its permissions).'
             ) from e
         raise
     finally:
@@ -1257,14 +1372,16 @@ def _open_store(path: pathlib.Path) -> Optional[int]:
         status = os.fstat(fd)
         if not stat.S_ISREG(status.st_mode):
             raise PermissionError(
-                f'Trust store is not a regular file: {path};'
+                f'Trust store is not a regular file: {diagnostic(path)};'
                 f' remove it and re-run `wiki trust`.'
             )
         if status.st_nlink > 1:
-            raise PermissionError(f'Refusing hard-linked trust store: {path}')
+            raise PermissionError(
+                f'Refusing hard-linked trust store: {diagnostic(path)}'
+            )
         if status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise PermissionError(
-                f'Refusing group- or world-writable trust store: {path}'
+                f'Refusing group- or world-writable trust store: {diagnostic(path)}'
                 f' (mode {stat.S_IMODE(status.st_mode):04o});'
                 f' remove it and re-run `wiki trust`.'
             )
@@ -1289,7 +1406,7 @@ def _open_lock(path: pathlib.Path) -> int:
     writable descriptor on a foreign inode is one more thing to lose.
     """
     unusable = (
-        f'Trust-store lock is not a regular file: {path};'
+        f'Trust-store lock is not a regular file: {diagnostic(path)};'
         f' remove it and re-run `wiki trust`.'
     )
     try:
@@ -1300,7 +1417,9 @@ def _open_lock(path: pathlib.Path) -> int:
         )
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise PermissionError(f'Refusing symlinked trust-store lock: {path}') from e
+            raise PermissionError(
+                f'Refusing symlinked trust-store lock: {diagnostic(path)}'
+            ) from e
         # a directory refuses the O_CREAT open outright on Linux, and opens
         # for the S_ISREG probe below on macOS: name it the same way on both
         if e.errno == errno.EISDIR:
@@ -1311,7 +1430,9 @@ def _open_lock(path: pathlib.Path) -> int:
         if not stat.S_ISREG(status.st_mode):
             raise PermissionError(unusable)
         if status.st_nlink > 1:
-            raise PermissionError(f'Refusing hard-linked trust-store lock: {path}')
+            raise PermissionError(
+                f'Refusing hard-linked trust-store lock: {diagnostic(path)}'
+            )
     except BaseException:
         os.close(fd)
         raise
@@ -1359,22 +1480,84 @@ def _read_global_settings(*, strict: bool = False) -> dict:
                 else:
                     reason = e
                 raise ValueError(
-                    f'Trust store is corrupt: {path} ({reason});{stakes}'
+                    f'Trust store is corrupt: {diagnostic(path)} ({reason});{stakes}'
                 ) from e
             return {}
     if not isinstance(result, dict):
         if strict:
             raise ValueError(
-                f'Trust store is corrupt: {path} (top level is not an object);{stakes}'
+                f'Trust store is corrupt: {diagnostic(path)}'
+                f' (top level is not an object);{stakes}'
             )
         return {}
     # a wrong-shaped 'trusted' is the one the rewrite would silently discard,
     # so strict refuses it exactly as it refuses a wrong-shaped top level
     if strict and not isinstance(result.get('trusted', {}), dict):
         raise ValueError(
-            f'Trust store is corrupt: {path} (trusted is not an object);{stakes}'
+            f'Trust store is corrupt: {diagnostic(path)}'
+            f' (trusted is not an object);{stakes}'
         )
     return result
+
+
+def _logical_cwd() -> Optional[pathlib.Path]:
+    """Return the working folder as the shell reached it, from ``PWD``, or ``None``.
+
+    A shell keeps in ``PWD`` the path it reached the working folder by,
+    which may pass through a symlink the folder's own path does not show.
+    ``PWD`` counts only where it is absolute, holds no ``.`` or ``..``
+    part and names the working folder, as ``pwd -L`` reads it; a process
+    started in a folder with no such ``PWD`` has no path but the folder's
+    own.
+    """
+    pwd = os.environ.get('PWD', '')
+    if not os.path.isabs(pwd) or ({'.', '..'} & set(pwd.split('/'))):
+        return None
+    try:
+        named = os.stat(pwd)
+        here = os.stat('.')
+    except OSError:
+        return None
+    if (named.st_dev, named.st_ino) != (here.st_dev, here.st_ino):
+        return None
+    return pathlib.Path(pwd)
+
+
+def _shares_skills(
+    link: pathlib.Path,
+    counterpart: pathlib.Path,
+    listed: wiki.core.wiki._IndexLinks,
+) -> bool:
+    """Return ``True`` if the skills folder ``link`` leads to ``counterpart``, the other agent's.
+
+    Where the counterpart stands, the two are compared by device and inode,
+    so a link that leads there by any route counts, and one that leads to
+    another folder, such as the other agent's own folder or a look-alike
+    in another project, does not. A counterpart that is itself a link
+    counts as the project's own only where git does not track it, as its
+    own check then follows it as the user's; one git tracks, or cannot
+    tell of, is no folder of the project's own, as two skills folders
+    committed as links to one folder outside it show, so the pair is
+    judged as any links are. Where nothing stands there yet, as the
+    install makes it, the link's resolved path must be the counterpart's,
+    whose parent is then the project's real folder of the other agent.
+    """
+    try:
+        there = os.lstat(counterpart)
+    except OSError:
+        return os.path.realpath(link) == os.path.realpath(counterpart)
+    if stat.S_ISLNK(there.st_mode):
+        if wiki.core.wiki._link_tracking(counterpart, there, listed) is not False:
+            return False
+        try:
+            there = os.stat(counterpart)
+        except OSError:
+            return os.path.realpath(link) == os.path.realpath(counterpart)
+    try:
+        here = os.stat(link)
+    except OSError:
+        return False
+    return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
 
 
 def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:
@@ -1390,8 +1573,8 @@ def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:
     result = [ancestor for ancestor in chain if _is_wiki_root(ancestor)]
     if len(result) > 1:
         raise ValueError(
-            f'Ambiguous wiki root: {result[0]} is nested inside the wiki at'
-            f' {result[-1]} (two {WIKI_SETTINGS} markers on one path).'
+            f'Ambiguous wiki root: {diagnostic(result[0])} is nested inside the wiki at'
+            f' {diagnostic(result[-1])} (two {WIKI_SETTINGS} markers on one path).'
         )
     return result
 
@@ -1425,16 +1608,16 @@ def _is_wiki_root(path: pathlib.Path) -> bool:
 def _inside_wiki_error(enclosing: pathlib.Path) -> ValueError:
     """Build the inside-an-enclosing-wiki error, naming the enclosing root."""
     return ValueError(
-        f'Path is inside the wiki at: {enclosing};'
-        f' pass --path {enclosing} and the root-relative name.'
+        f'Path is inside the wiki at: {diagnostic(enclosing)};'
+        f' pass --path {diagnostic(enclosing)} and the root-relative name.'
     )
 
 
 def _islands_wiki_error(island: pathlib.Path) -> ValueError:
     """Build the encloses-an-islanded-wiki error, naming the island."""
     return ValueError(
-        f'Path encloses the wiki at: {island}, islanded from this tree by an'
-        f' unindexed folder; run the command with --path {island}, or index'
+        f'Path encloses the wiki at: {diagnostic(island)}, islanded from this tree by an'
+        f' unindexed folder; run the command with --path {diagnostic(island)}, or index'
         f' the folder between them to make it part of this wiki.'
     )
 
@@ -1442,7 +1625,7 @@ def _islands_wiki_error(island: pathlib.Path) -> ValueError:
 def _no_wiki_error(root: pathlib.Path) -> NotADirectoryError:
     """Build the no-wiki-at-root error, naming the missing markers."""
     return NotADirectoryError(
-        f'No wiki at: {root} (missing {WIKI_SETTINGS} and {WIKI_INDEX}).'
+        f'No wiki at: {diagnostic(root)} (missing {WIKI_SETTINGS} and {WIKI_INDEX}).'
     )
 
 
