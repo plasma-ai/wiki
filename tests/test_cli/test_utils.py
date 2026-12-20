@@ -81,6 +81,7 @@ __all__ = [
     'test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki',
     'test_merge_driver_skips_dirty_gitattributes',
     'test_merge_driver_names_each_gitattributes_it_skips',
+    'test_merge_driver_leaves_a_file_git_cannot_confirm_is_clean',
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
     'test_merge_driver_tolerates_undecodable_git_output',
     'test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki',
@@ -1768,6 +1769,35 @@ def test_merge_driver_skips_an_untracked_gitattributes_git_status_hides(
     assert skipped == [
         f'Skipping {attributes}: it has uncommitted changes, so wiki did not add'
         " '**/_index.md merge=wiki'; commit the file, then run `wiki config`"
+    ]
+    assert attributes.read_bytes() == b'*.png binary\n'
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    ('file', 'text', 'reason'),
+    [
+        ('.gitignore', '.gitattributes\n', 'git ignores it'),
+        ('.git/index', 'broken', 'git status failed'),
+    ],
+    ids=['ignored', 'unreadable-index'],
+)
+def test_merge_driver_leaves_a_file_git_cannot_confirm_is_clean(
+    tmp_path: pathlib.Path,
+    file: str,
+    text: str,
+    reason: str,
+) -> None:
+    """An ignored file and one git cannot report on each keep their contents."""
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_bytes(b'*.png binary\n')
+    (tmp_path / file).write_text(text, encoding='utf-8')
+
+    skipped = configure_git_merge_driver(tmp_path)
+    assert skipped == [
+        f'Skipping {attributes}: {reason}, so wiki did not add'
+        " '**/_index.md merge=wiki' and '*.md merge=wiki'."
     ]
     assert attributes.read_bytes() == b'*.png binary\n'
 

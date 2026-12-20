@@ -72,6 +72,7 @@ __all__ = [
     'test_repair_keeps_a_keep_chomping_item_blank',
     'test_repair_keeps_the_name_tail_comment',
     'test_restamp_keeps_a_quoted_stamp_whole',
+    'test_restamp_keeps_the_field_above_a_stamp_after_byte_order_marks',
     'test_frontmatter_issues_word_a_second_document_as_a_sentence',
     'test_frontmatter_issues_locate_an_unclosed_flow_collection',
     'test_frontmatter_issues_name_a_nested_duplicate_key',
@@ -897,6 +898,15 @@ def test_restamp_keeps_a_quoted_stamp_whole() -> None:
     assert (
         format.restamp_updated(text, NOW) == f'---\nname: x\nupdated: !!str {NOW}\n---'
     )
+
+
+@pytest.mark.parametrize('marks', ['\ufeff', '\ufeff\ufeff', '\ufeff\ufeff\ufeff'])
+def test_restamp_keeps_the_field_above_a_stamp_after_byte_order_marks(
+    marks: str,
+) -> None:
+    """Byte order marks in the block must not shift a write onto the preceding field."""
+    text = f'---\n{marks}\nname: page\ndesc: Keep \ufeffthis.\nupdated: old\n---'
+    assert format.restamp_updated(text, NOW) == text.replace('old', NOW)
 
 
 def test_frontmatter_issues_word_a_second_document_as_a_sentence() -> None:

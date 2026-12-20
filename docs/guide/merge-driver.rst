@@ -52,8 +52,10 @@ mapping line it lacks:
 
    Skipping /repo/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
 
-The command still exits 0 and still registers the driver config. Until the
-line is added, the files it would map merge as plain text.
+The command also skips an ignored file or one whose status git cannot
+report. It still exits 0 and registers the driver config. Until the line
+is added, the files it would map merge as plain text. A symlink at
+``.gitattributes``, even a broken one, stops setup before the first write.
 
 **The driver is per-clone.** The committed ``.gitattributes`` only names the
 driver; its definition lives in each clone's local git config. Every

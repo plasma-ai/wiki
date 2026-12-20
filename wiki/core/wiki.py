@@ -41,6 +41,7 @@ from wiki.exceptions import (
     PageDecodeError,
     _NotRegularFileError,
     _PluginChecksumError,
+    _SymlinkError,
 )
 from wiki.typing import Link, PathLike
 from wiki.util.git import GitInputs
@@ -1567,9 +1568,9 @@ class Wiki:
 
         Creates the wiki root directory and scaffolds the
         root index. Updates all index files after scaffolding.
-        Every file the run reads is read before its first write -- the
-        tree it sweeps and the counts cache -- so a refused init leaves
-        the tree as it was.
+        The tree is checked before the first write. If another writer
+        claims a new file after that check, the run refuses to replace
+        it and leaves earlier writes in place.
 
         Args:
             name: Display name for the root ``_index.md``.
@@ -1680,13 +1681,26 @@ class Wiki:
             if (pending is not None) and (not stood) and os.path.lexists(path):
                 shown = path.relative_to(self._root)
                 raise ValueError(f'Cannot initialize: {shown} was made during init.')
+
+        def write_seed(path: pathlib.Path, text: str, stood: bool) -> None:
+            """Preserve an entry made after the preflight too."""
+            if stood:
+                wiki.util.fs.write_atomic(path, text)
+                return
+            try:
+                wiki.util.fs.write_new(path, text)
+            except FileExistsError:
+                shown = path.relative_to(self._root)
+                message = f'Cannot initialize: {shown} was made during init.'
+                raise ValueError(message) from None
+
         # initialize wiki root
         self._root.mkdir(parents=True, exist_ok=True)
         # seed .wiki/settings.json -- the declared-root marker
         if seed is not None:
             settings_path.parent.mkdir(parents=True, exist_ok=True)
             content = json.dumps(seed, indent=2)
-            wiki.util.fs.write_atomic(settings_path, content + '\n')
+            write_seed(settings_path, content + '\n', settings_stood)
         # the settings file stands now, so its warnings name a file on disk
         self._warn_settings()
         for event in held:
@@ -1695,7 +1709,7 @@ class Wiki:
         _obsidian.seed_template(self._root)
         # create root index
         if root_text is not None:
-            wiki.util.fs.write_atomic(root_index, root_text)
+            write_seed(root_index, root_text, root_stood)
         # update all indexes (reuse this run's timestamp); a root this run made
         # is planned now, with nothing in it to refuse
         if plan is None:
@@ -4206,13 +4220,22 @@ class Wiki:
         # a settings file git still holds is never swept past on defaults
         self._refuse_lost_settings()
         path = self._root / WIKI_SETTINGS
+        # Restore over a broken link only if it already held the name.
+        link = os.path.islink(path)
         # NOTE: only an absent file is restored -- a write through a path the
         #   filesystem cannot reach fails without naming the settings file
         try:
             os.stat(path)
         except FileNotFoundError:
             path.parent.mkdir(parents=True, exist_ok=True)
-            wiki.util.fs.write_atomic(path, '{}\n')
+            if link:
+                wiki.util.fs.write_atomic(path, '{}\n')
+            else:
+                try:
+                    wiki.util.fs.write_new(path, '{}\n')
+                except FileExistsError:
+                    # Another writer supplied the settings.
+                    return []
             return [SettingsRestoreEvent(path=WIKI_SETTINGS)]
         except OSError as e:
             raise _unreadable_settings_error(e.strerror) from e
@@ -4454,7 +4477,10 @@ class Wiki:
         if not path.is_relative_to(self._root):
             raise self._outside_root(name)
         if path.is_dir():
-            index = path / WIKI_INDEX
+            # the directory is inside the wiki, but its index can be a link
+            index = pathlib.Path(os.path.realpath(path / WIKI_INDEX))
+            if not index.is_relative_to(self._root):
+                raise self._outside_root(name)
             if index.is_file():
                 return index
         if path.is_file():
@@ -5388,10 +5414,16 @@ class Wiki:
         ``ValueError`` names it by its path from the wiki root, as
         ``Cannot read <path> (not a regular file).``
         """
+        # managed indexes must be files of their own, even when map skips
+        # the counts walk. An explicit read resolves its target first
         try:
-            return wiki.util.fs.read_regular(path, encoding=encoding)
+            return wiki.util.fs.read_regular(
+                path, encoding=encoding, follow=path.name != WIKI_INDEX
+            )
         except _NotRegularFileError:
             raise self._not_regular_error(path) from None
+        except _SymlinkError:
+            raise _unreadable_index_error(self._relpath(path), 'a symlink') from None
 
     def _not_regular_error(self: Wiki, path: pathlib.Path) -> ValueError:
         """Build the not-a-regular-file error, naming ``path`` from the root."""
@@ -6167,7 +6199,15 @@ class Wiki:
             # delete) leaves the write nowhere to land, so drop the file and let
             # the next run converge; a failure with the folder present propagates
             try:
-                wiki.util.fs.write_atomic(path, content)
+                if current is None:
+                    # The name may have been taken since the last read.
+                    try:
+                        wiki.util.fs.write_new(path, content)
+                    except FileExistsError:
+                        self.on_write_skip(path=str(path.relative_to(self._root)))
+                        continue
+                else:
+                    wiki.util.fs.write_atomic(path, content)
             except FileNotFoundError:
                 continue
             except OSError:
@@ -8372,6 +8412,9 @@ def _timestamp_zone(key: str) -> zoneinfo.ZoneInfo:
 
     """
     unknown = f'Unknown timestamp.timezone {key!r} in {WIKI_SETTINGS}.'
+    # zoneinfo can accept ../_/ as a prefix, which leaves the zone folder
+    if '..' in key.split('/'):
+        raise ValueError(unknown)
     # NOTE: zoneinfo finds a key's file on its search path and then in the
     #   tzdata package, through these two functions alone, and exposes no
     #   public way to find it, so the file judged is the one ZoneInfo reads
@@ -8647,18 +8690,32 @@ def _git_folders(path: pathlib.Path) -> Iterator[pathlib.Path]:
 def _index_links(folder: pathlib.Path) -> Union[frozenset[tuple[int, int]], str]:
     """Return each symlink an index holds below ``folder``, by device and inode, or why git cannot tell.
 
-    git runs in ``folder``, which holds a ``.git``, with ``folder`` as its
-    working tree whatever the repository's own settings name: another
-    submodule's settings can point the module folder of a submodule at
-    another path, and its index still holds the submodule's links. git
-    still finds the repository from ``folder``, so its check of the
-    repository's owner holds. A bare repository a ``.git`` file names
-    lists only what an index of its own holds, mostly nothing. An entry
+    Two submodules can share a git directory on a volume that folds case.
+    Its index can then describe the other checkout and miss a committed
+    link in ``folder``. Trust the index only where git names ``folder`` as
+    its working tree. A ``.git`` file can also name a bare repository,
+    which has no working tree and usually no index. An entry
     git lists with a symlink's mode counts where the working tree holds a
     link at its path, which git names from ``folder``. Where git is
     missing or fails, the answer is the line it failed with
     (:func:`_git_failure`).
     """
+    cmd = ['rev-parse', '--show-toplevel']
+    result = wiki.util.git._git(cmd, cwd=folder, raw=True)
+    if (result is None) or (result.returncode != 0):
+        cmd = ['rev-parse', '--is-bare-repository']
+        if wiki.util.git._git(cmd, cwd=folder, check=False) != 'true':
+            return _git_failure(result)
+    else:
+        # only git's line break goes: the folder's name may end in white space
+        top = os.fsdecode(result.stdout.removesuffix(b'\n'))
+        try:
+            same = folder.samefile(top)
+        except OSError:
+            same = False
+        if not same:
+            return 'git names a different working tree'
+    # list from folder even for a bare repository, which has no working tree
     cmd = ['--no-optional-locks', f'--work-tree={folder}', 'ls-files', '-z', '--stage']
     result = wiki.util.git._git(cmd, cwd=folder, raw=True)
     if (result is None) or (result.returncode != 0):

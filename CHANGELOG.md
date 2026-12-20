@@ -156,6 +156,20 @@ may include breaking changes, each listed under a Breaking heading.
   paragraph separators, bidirectional controls or bytes outside UTF-8. A file
   name cannot add lines to a diagnostic or send a command to the terminal. Names
   in command output on stdout, including JSON, stay unchanged.
+- A frontmatter block starting with multiple byte order marks keeps its
+  description when the merge driver replaces its timestamp.
+- `wiki map --no-words` refuses a linked index before reading its contents,
+  including when filtering by category.
+- Search rebuilds incomplete indexes when a table is missing. A failure to open
+  a busy or inaccessible database leaves the index in place.
+- A command that would write through a symlink refuses it when Git names a
+  different working tree for the enclosing repository. This protects checkouts
+  where two submodules share a Git directory on a case-insensitive volume.
+- `wiki read folder` refuses an `_index.md` link that leads outside the wiki,
+  just as `wiki read folder/_index.md` does. `wiki map --no-words` refuses
+  symlinked indexes just as `wiki map` does.
+- `timestamp.timezone` rejects a `..` path component before looking up a zone
+  file.
 - A settings error shows the wrong value as JSON: `got null` and
   `got {"a": true}`, where it printed Python's `None` and `{'a': True}`. A value
   longer than 80 characters is cut there with `...`. An entry of
@@ -577,10 +591,15 @@ may include breaking changes, each listed under a Breaking heading.
   without it: where a folder of that shorter name beside it held a repository,
   they wrote git's merge config and the index mapping there, and else they
   stopped with exit 2, `wiki init` after it had written the wiki.
-- `wiki init` and `wiki config` leave a `.gitattributes` git does not track as
-  it stands, with the `Skipping <path>: ...` line, also where git's
-  `status.showUntrackedFiles` setting hides untracked files. Before, they
-  appended the merge driver's lines to it.
+- `wiki init` refuses a new root index or settings file that another writer
+  creates after the initial checks. `wiki update` skips a new index or missing
+  settings file if another writer claims its name first. On filesystems without
+  hard links, wiki rechecks the name just before the final rename, which narrows
+  the race but cannot eliminate it.
+- `wiki init` and `wiki config` skip an untracked `.gitattributes` even when git
+  ignores it or `status.showUntrackedFiles` hides it. They also skip the file
+  when `git status` fails. The warning names the missing mappings. A symlink at
+  that path, even a broken one, stops the run before the first write.
 - The merge driver git runs, `wiki _merge`, reads a wiki in a folder at the top
   of the repository whose name starts with `~`, such as `~`, as that folder.
   Before, it read the home folder's settings in its place, so a merge of the

@@ -1533,6 +1533,13 @@ _TRACKED_PATH_LINK = (
             'Cannot read ../.gitattributes (a symlink).',
             id='repository-attributes-symlink',
         ),
+        pytest.param(
+            '.gitattributes',
+            'symlink',
+            'missing',
+            'Cannot read ../.gitattributes (a symlink).',
+            id='repository-attributes-broken-symlink',
+        ),
     ],
 )
 def test_init_refuses_before_its_first_write(
@@ -2732,6 +2739,7 @@ def test_install_project_follows_a_symlink_git_does_not_track(
     argvalues=[
         pytest.param('missing', True, id='git-missing'),
         pytest.param('failing', True, id='git-failing'),
+        pytest.param('missing working tree', True, id='missing-working-tree'),
         pytest.param('missing', False, id='outside-a-repository'),
     ],
 )
@@ -2742,11 +2750,10 @@ def test_install_project_refuses_a_symlink_where_git_cannot_answer(
 ) -> None:
     """``install --project`` refuses a link in a repository where git cannot tell of it.
 
-    git may be missing from the ``PATH`` or fail, as in a repository it
-    refuses for its owner: the run says git could not tell, with the line
-    git failed with, exits 2 and leaves the tree as it was. Outside a
-    repository, where git tracks nothing, the link is followed without
-    git.
+    git may be missing from the ``PATH``, fail, or name a working tree
+    that is gone. The run says why git could not tell, exits 2 and
+    leaves the tree as it was. Outside a repository, where git tracks
+    nothing, the link is followed without git.
     """
     home = tmp_path / 'home'
     home.mkdir()
@@ -2757,16 +2764,17 @@ def test_install_project_refuses_a_symlink_where_git_cannot_answer(
     shared = tmp_path / 'shared'
     shared.mkdir()
     (project / '.claude').symlink_to(os.path.join('..', 'shared'))
-    # a PATH with no git, or with a git that fails as git fails in a
-    # repository it refuses
+    # a PATH with no git, or one that refuses the repository or names
+    # a missing working tree
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
-    if git == 'failing':
+    scripts = {
+        'failing': "echo 'fatal: detected dubious ownership' >&2\nexit 128\n",
+        'missing working tree': 'echo "$PWD/gone"\n',
+    }
+    if git in scripts:
         stand_in = bin_dir / 'git'
-        stand_in.write_text(
-            "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
-            encoding='utf-8',
-        )
+        stand_in.write_text(f'#!/bin/sh\n{scripts[git]}', encoding='utf-8')
         stand_in.chmod(0o755)
     before = _kinds(tmp_path)
 
@@ -2778,6 +2786,7 @@ def test_install_project_refuses_a_symlink_where_git_cannot_answer(
         said = {
             'missing': 'git was not found',
             'failing': 'fatal: detected dubious ownership',
+            'missing working tree': 'git names a different working tree',
         }
         error = f'Cannot install the skill: .claude {_UNCHECKED_LINK} ({said[git]}).'
         assert result.stderr.splitlines() == [f'Error: {error}']
@@ -6376,19 +6385,22 @@ def test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another
     On a volume that folds case, two submodules whose names differ only in
     case, ``vault`` at ``.obsidian`` and ``VAULT`` at ``zz-other``, share
     one module folder, whose settings name ``zz-other`` as its working
-    tree. git reads that folder's index with ``.obsidian`` as the working
-    tree, so the run refuses the link and leaves the tree as it was.
+    tree. The sibling's commit has no link, so the shared index misses
+    the link on disk. On a volume that keeps case, each submodule has
+    its own index and git lists the link.
     """
-    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
     # the vault's repository, which commits plugins as a link out of the wiki
     vault = tmp_path / 'vault'
     vault.mkdir()
     _git_repo(vault)
     _write(vault / 'app.json', '{}\n')
+    assert _git(vault, 'add', '-A').returncode == 0
+    assert _git(vault, 'commit', '-q', '-m', 'plain').returncode == 0
+    plain = _git(vault, 'rev-parse', 'HEAD').stdout.strip()
     (vault / 'plugins').symlink_to('../../../victim')
     assert _git(vault, 'add', '-A').returncode == 0
     assert _git(vault, 'commit', '-q', '-m', 'vault').returncode == 0
-    head = _git(vault, 'rev-parse', 'HEAD').stdout.strip()
+    linked = _git(vault, 'rev-parse', 'HEAD').stdout.strip()
     # the wiki's repository, with two submodules of the vault whose names
     # differ only in case
     upstream = tmp_path / 'upstream'
@@ -6402,7 +6414,7 @@ def test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another
         f'[submodule "VAULT"]\n\tpath = zz-other\n\turl = {vault}\n',
     )
     assert _git(upstream, 'add', '-A').returncode == 0
-    for path in ('wiki/.obsidian', 'zz-other'):
+    for path, head in (('wiki/.obsidian', linked), ('zz-other', plain)):
         entry = f'160000,{head},{path}'
         assert (
             _git(upstream, 'update-index', '--add', '--cacheinfo', entry).returncode
@@ -6420,7 +6432,10 @@ def test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another
 
     result = _wiki(root, 'config', '--path', str(root))
     assert result.returncode == 2, result.stdout + result.stderr
-    error = f'Cannot install the Obsidian config: .obsidian/plugins {_TRACKED_LINK}'
+    refusal = _TRACKED_LINK
+    if (tmp_path / 'VAULT').is_dir():
+        refusal = f'{_UNCHECKED_LINK} (git names a different working tree).'
+    error = f'Cannot install the Obsidian config: .obsidian/plugins {refusal}'
     assert result.stderr.splitlines() == [f'Error: {error}']
     assert not any(victim.iterdir())
     assert _kinds(work) == before

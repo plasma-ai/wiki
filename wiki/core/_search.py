@@ -222,13 +222,9 @@ def _open(root: pathlib.Path) -> sqlite3.Connection:
         if companion.is_file() and not os.access(companion, os.W_OK):
             _discard(cache)
             break
-    try:
-        return _connect(cache / _CACHE_NAME)
-    except sqlite3.DatabaseError:
-        # a corrupt index is derived state: discard it and rebuild once,
-        # the same contract the word-counts cache honors
-        _discard(cache)
-        return _connect(cache / _CACHE_NAME)
+    # search applies the same corruption retry to the open and the query,
+    # so locking and I/O errors leave the database in place
+    return _connect(cache / _CACHE_NAME)
 
 
 def _discard(cache: pathlib.Path) -> None:
@@ -241,10 +237,10 @@ def _connect(path: pathlib.Path) -> sqlite3.Connection:
     """Open the index database and apply its connection pragmas."""
     connection = sqlite3.connect(path)
     # close the handle when a pragma rejects the file (corruption), so
-    # _open's discard-and-rebuild path never unlinks under an open handle
+    # search's discard-and-rebuild path never unlinks under an open handle
     try:
-        connection.execute('PRAGMA journal_mode=WAL')
         connection.execute(f'PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}')
+        connection.execute('PRAGMA journal_mode=WAL')
     except sqlite3.DatabaseError:
         connection.close()
         raise
@@ -352,7 +348,7 @@ def _refresh(
 
 
 def _ensure_schema(connection: sqlite3.Connection) -> None:
-    """Create the FTS schema, rebuilding derived rows after a version change."""
+    """Rebuild the signature and FTS tables together if either is missing or stale."""
     # read the recorded schema version (creating meta on first contact)
     connection.execute(
         'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)'
@@ -360,8 +356,12 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
     cursor = connection.execute("SELECT value FROM meta WHERE key = 'schema_version'")
     rows = cursor.fetchall()
     version = rows[0][0] if rows else None
-    # a version change invalidates every derived row: drop and rebuild
-    if (version is not None) and (version != _SCHEMA_VERSION):
+    # the signatures and full-text rows must describe the same pages
+    tables = connection.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' "
+        "AND name IN ('files', 'notes_fts')"
+    ).fetchone()[0]
+    if (version != _SCHEMA_VERSION) or (tables != 2):
         connection.execute('DROP TABLE IF EXISTS notes_fts')
         connection.execute('DROP TABLE IF EXISTS files')
     # create the signature and FTS tables, then stamp the running version

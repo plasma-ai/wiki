@@ -900,8 +900,8 @@ def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
         path: The wiki root (also used to find the enclosing repo).
 
     Returns:
-        One line for each ``.gitattributes`` left as it stands for its
-        uncommitted changes, naming the file and the mapping it lacks.
+        One line for each ``.gitattributes`` left as it stands, naming
+        the file, the reason and the mapping it lacks.
 
     """
     return write_merge_wiring(read_merge_wiring(path))
@@ -976,8 +976,8 @@ def write_merge_wiring(wiring: Optional[_MergeWiring]) -> list[str]:
         wiring: The wiring read, ``None`` outside a git repo.
 
     Returns:
-        One line for each ``.gitattributes`` left as it stands for its
-        uncommitted changes, naming the file and the mapping it lacks.
+        One line for each ``.gitattributes`` left as it stands, naming
+        the file, the reason and the mapping it lacks.
 
     """
     # outside a git repo there is nothing to wire
@@ -1157,10 +1157,9 @@ def _append_attributes(
 
     Existing bytes are never rewritten: each block follows the file's last
     line, set off by a blank line, in the file's own line ending (CRLF once
-    it holds a CRLF line). A file with uncommitted changes, an untracked
-    one included, is left untouched -- the merge config still applies, and
-    the next clean run writes it -- so the wiring never entangles with the
-    user's pending work.
+    it holds a CRLF line). A file with uncommitted changes, one git does
+    not track and one whose status is unknown are left untouched so the
+    wiring never entangles with the user's pending work.
 
     Args:
         path: The ``.gitattributes`` file to append to.
@@ -1182,21 +1181,27 @@ def _append_attributes(
         return None
     # read without the optional index lock a plain status takes, which would
     # fail a concurrent git add or commit in the same repository; an untracked
-    # file counts as pending work also where status.showUntrackedFiles hides it
+    # file counts as pending work even where git ignores it
     cmd = [
         '--no-optional-locks',
         'status',
         '--porcelain',
-        '--untracked-files=normal',
+        '--untracked-files=all',
+        '--ignored',
         '--',
         f'./{path.name}',
     ]
-    if wiki.util.git._git(cmd, cwd=path.parent, check=False):
+    status = wiki.util.git._git(cmd, cwd=path.parent, check=False)
+    if status != '':
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
-        return (
-            f'Skipping {diagnostic(path)}: it has uncommitted changes, so wiki did'
-            f' not add {mappings}; commit the file, then run `wiki config`'
-        )
+        if status is None:
+            reason, advice = 'git status failed', '.'
+        elif status.startswith('!! '):
+            reason, advice = 'git ignores it', '.'
+        else:
+            reason = 'it has uncommitted changes'
+            advice = '; commit the file, then run `wiki config`'
+        return f'Skipping {diagnostic(path)}: {reason}, so wiki did not add {mappings}{advice}'
     eol = '\r\n' if '\r\n' in current else '\n'
     text = current
     for block in missing:
@@ -1222,10 +1227,10 @@ def _read_attributes(path: pathlib.Path, *, shown: str) -> bytes:
     and the wiring would copy the link's target into the file it writes
     in the link's place.
     """
-    if not path.exists():
-        return b''
     try:
         return wiki.util.fs.read_regular(path, follow=False)
+    except FileNotFoundError:
+        return b''
     except _NotRegularFileError:
         raise wiki.util.fs._not_regular_error(shown) from None
     except _SymlinkError:
