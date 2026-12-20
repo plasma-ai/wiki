@@ -412,7 +412,7 @@ fn a_page_is_found_by_each_field(text: &str, prefix: bool) -> TestResult {
 /// Checks each failure of a search: a scope that names no folder, an
 /// interrupt met as the scope resolves and as the walk lists, a folder the
 /// walk cannot list, a field that cannot be read, a cache folder that
-/// cannot be made or written, and an index that cannot be removed.
+/// cannot be made or written, and an index that cannot be opened.
 #[test]
 fn each_failure_of_a_search_is_its_own() -> TestResult {
     let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("shut/b.md", b"walrus\n")])?;
@@ -479,12 +479,14 @@ fn each_failure_of_a_search_is_its_own() -> TestResult {
         "{unwritten:?}"
     );
 
-    fs::create_dir(cache.join("search.v2.db"))?;
-    let unremoved = sandbox.search("walrus", "", None).err();
+    let directory = cache.join("search.v2.db");
+    fs::create_dir(&directory)?;
+    let unopened = sandbox.search("walrus", "", None).err();
     assert!(
-        matches!(unremoved, Some(SearchError::Cache { .. })),
-        "{unremoved:?}"
+        matches!(unopened, Some(SearchError::Index(_))),
+        "{unopened:?}"
     );
+    assert!(directory.is_dir());
     Ok(())
 }
 

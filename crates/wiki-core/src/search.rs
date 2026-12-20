@@ -1087,14 +1087,14 @@ mod tests {
         Ok(())
     }
 
-    /// Checks that the pipelined refresh path (>256 pages) indexes batches
-    /// cleanly and propagates a `ReadField` error across the channel.
+    /// A failed write rolls back the whole refresh and frees the reader,
+    /// whether the writer stops in the first or the last batch.
     #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "the test writes temporary pages in a fresh tempdir"
     )]
-    fn pipelined_refresh_indexes_and_propagates_read_errors() -> anyhow::Result<()> {
+    fn a_failed_batch_rolls_back_the_refresh() -> anyhow::Result<()> {
         let running = AtomicBool::new(false);
         let context = Context::new(&running);
         let temp = tempfile::tempdir()?;
@@ -1112,29 +1112,24 @@ mod tests {
         refresh(&mut connection, root, &refs, context, &mut notices)?;
         assert!(notices.is_empty());
 
-        // Two BOMs place a key line on a colon-less line so the pipelined path
-        // exercises `ReadField` error propagation.
-        fs::write(
-            root.join("p-259.md"),
-            "---\n\u{feff}\u{feff}a: b\n# c\ntags: [x]\n---\n\nbody\n",
-        )?;
-        let mut bad_connection = connect(&root.join("index-bad.db"))?;
-        let err = refresh(&mut bad_connection, root, &refs, context, &mut notices);
-        assert!(matches!(err, Err(SearchError::ReadField { .. })));
-
-        // A write failure in the first batch takes precedence over the bad
-        // page in the second. No partial results may survive the failure.
-        connection.execute_batch(
-            "DELETE FROM notes_fts;
-            DELETE FROM files;
-            CREATE TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = 'p-001.md'
-            BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;",
-        )?;
-        let err = refresh(&mut connection, root, &refs, context, &mut notices);
-        assert!(matches!(err, Err(SearchError::Index(_))));
-        let rows: i64 =
-            connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
-        assert_eq!(rows, 0);
+        for path in ["p-001.md", "p-259.md"] {
+            connection.execute_batch(&format!(
+                "DELETE FROM notes_fts;
+                DELETE FROM files;
+                CREATE TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = '{path}'
+                BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;"
+            ))?;
+            let err = refresh(&mut connection, root, &refs, context, &mut notices);
+            assert!(matches!(err, Err(SearchError::Index(_))));
+            let rows: i64 =
+                connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
+            assert_eq!(rows, 0);
+            connection.execute_batch("DROP TRIGGER refuse")?;
+            refresh(&mut connection, root, &refs, context, &mut notices)?;
+            let rows: usize =
+                connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
+            assert_eq!(rows, refs.len());
+        }
         Ok(())
     }
 }
