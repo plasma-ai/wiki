@@ -80,6 +80,9 @@ struct Shared {
     text: Box<str>,
     /// What a strict reader composes from the text, once it has been read.
     block: OnceLock<Block>,
+    /// Byte offset of the start of each `\n`-delimited line, computed lazily
+    /// once per immutable block.
+    line_starts: OnceLock<Box<[usize]>>,
 }
 
 impl Frontmatter {
@@ -89,6 +92,7 @@ impl Frontmatter {
             shared: Arc::new(Shared {
                 text: text.into(),
                 block: OnceLock::new(),
+                line_starts: OnceLock::new(),
             }),
         }
     }
@@ -96,6 +100,26 @@ impl Frontmatter {
     /// Returns the text of the block.
     pub fn as_str(&self) -> &str {
         &self.shared.text
+    }
+
+    /// Returns the cached byte offsets of every `\n`-separated line in this
+    /// block.
+    fn line_starts(&self) -> &[usize] {
+        self.shared.line_starts.get_or_init(|| {
+            let breaks = self.as_str().match_indices('\n').map(|(at, _)| at + 1);
+            [0].into_iter().chain(breaks).collect()
+        })
+    }
+
+    /// Finds the end of the fields without splitting the whole block again.
+    fn end_line_index(&self) -> usize {
+        let starts = self.line_starts();
+        grammar::end_line_by(starts.len(), |index| {
+            let end = starts
+                .get(index + 1)
+                .map_or(self.as_str().len(), |&next| next - 1);
+            &self.as_str()[starts[index]..end]
+        })
     }
 
     /// Returns what a strict reader composes from the block.
@@ -145,18 +169,28 @@ impl Eq for Frontmatter {}
 /// breaks, and the block line after its closing fence, which is the count of
 /// its lines and the index in `lines` of the first line of the body.
 pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
-    let first = lines.first()?;
-    if text::strip(text::lstrip_chars(first, "\u{feff}")) != "---" {
-        return None;
-    }
-    let closing = lines[1..]
-        .iter()
-        .position(|line| text::rstrip(line) == "---")?;
-    let line_number = closing + 2;
+    let (line_number, _) = block_size(lines.iter().copied())?;
     Some((
         Frontmatter::new(lines[..line_number].join("\n")),
         line_number,
     ))
+}
+
+/// Returns the line and byte counts through the closing fence, excluding
+/// the newline that separates it from the body.
+pub(crate) fn block_size<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<(usize, usize)> {
+    let first = lines.next()?;
+    if text::strip(text::lstrip_chars(first, "\u{feff}")) != "---" {
+        return None;
+    }
+    let mut bytes = first.len();
+    for (index, line) in lines.enumerate() {
+        bytes += 1 + line.len();
+        if text::rstrip(line) == "---" {
+            return Some((index + 2, bytes));
+        }
+    }
+    None
 }
 
 #[cfg(test)]

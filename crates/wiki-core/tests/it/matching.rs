@@ -22,6 +22,7 @@ use wiki_core::git::Git;
 use wiki_core::matching;
 use wiki_core::matching::Hit;
 use wiki_core::matching::MatchError;
+use wiki_core::matching::MatchMode;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
@@ -388,9 +389,26 @@ fn a_run_asked_to_stop_in_the_middle_of_a_search_stops(
 fn a_search_that_runs_out_of_its_stack_names_the_file() -> TestResult {
     // The line holds the `b` the line filter asks for, so the pattern
     // itself runs, a round of its repeat for each `a`.
-    let page = format!("{}b\n", "a".repeat(1_000_001));
+    // A path search must still report this error after its first hit.
+    let page = format!("b\n{}b\n", "a".repeat(1_000_001));
     let sandbox = Sandbox::new(&[("deep.md", &page)])?;
-    let result = sandbox.match_lines("(?:(?=a)a)*b", support::running());
+    let settings = Settings::new(sandbox.root.clone(), Vec::new());
+    let search = matching::compile(&settings, "(?:(?=a)a)*b", false)?;
+    let mut listing = Listing::new(
+        sandbox.root.clone(),
+        PatternSource::Settings(&settings),
+        &sandbox.git,
+    );
+    let result = matching::match_mode(
+        &mut listing,
+        &search,
+        "",
+        None,
+        false,
+        MatchMode::Paths,
+        support::running(),
+    )
+    .result;
     let Err(error @ MatchError::Search { .. }) = result else {
         anyhow::bail!("not a search error: {result:?}");
     };

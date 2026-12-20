@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 use crate::re::pattern::Engine;
 use crate::re::pattern::Pattern;
 use crate::re::pattern::SearchError;
+use crate::re::pattern::TextFilter;
 
 /// The power of two that is the count of backtracks the first round of a
 /// search may take, some milliseconds of work; each later round may take
@@ -32,6 +33,7 @@ const FIRST_ROUND: u32 = 20;
 pub struct LineSearch {
     pattern: Pattern,
     filter: Option<Engine>,
+    text_filter: Option<TextFilter>,
     /// The pattern's form for any text on the backtracking engine, by
     /// round: round `k` gives up past `2^(FIRST_ROUND + k)` backtracks. A
     /// round is compiled when a search first reaches it.
@@ -39,13 +41,15 @@ pub struct LineSearch {
 }
 
 impl LineSearch {
-    /// Builds the search of `pattern`, with its line filter where it has
-    /// one.
+    /// Builds the search of `pattern`, with its line and whole-text filters
+    /// where it has them.
     pub fn new(pattern: Pattern) -> Self {
         let filter = pattern.line_filter();
+        let text_filter = pattern.text_filter(filter.as_ref());
         Self {
             pattern,
             filter,
+            text_filter,
             rounds: (FIRST_ROUND..usize::BITS - 1)
                 .map(|_| OnceLock::new())
                 .collect(),
@@ -55,6 +59,26 @@ impl LineSearch {
     /// Returns the pattern searched for.
     pub fn pattern(&self) -> &Pattern {
         &self.pattern
+    }
+
+    /// Returns whether any line of `text` matches, or `None` if the caller
+    /// must check the lines individually. Only `\n` ends a line, as in
+    /// [`crate::text::split_lines`].
+    pub fn text_match(&self, text: &str) -> Option<bool> {
+        match self.text_filter.as_ref()? {
+            TextFilter::Exact => Some(self.pattern.is_match(text)),
+            TextFilter::Candidates(filter) => match filter.is_match(text) {
+                Ok(false) => Some(false),
+                Ok(true) | Err(_) => None,
+            },
+        }
+    }
+
+    /// Returns whether every line of `text` runs on the infallible automaton,
+    /// so a paths-only caller can stop at the first matching line without
+    /// risking hiding a later backtracking failure.
+    pub fn is_infallible_for_text(&self, text: &str) -> bool {
+        self.pattern.is_automaton_for_lines(text)
     }
 
     /// Returns whether the pattern finds a match in `line`, as

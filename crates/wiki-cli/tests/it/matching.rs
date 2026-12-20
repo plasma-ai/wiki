@@ -101,6 +101,43 @@ fn each_form_prints_the_lines_in_the_walks_order() -> TestResult {
     Ok(())
 }
 
+/// Checks that every output mode counts physical lines through a block
+/// containing a Unicode separator. The field search matches the decoded
+/// value but prints its spelling in the file.
+#[test]
+fn a_separator_in_a_field_does_not_change_line_numbers() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let page = "---\ntitle: Alpha\u{2028}Beta\ndesc: \"\\u004eeedle field\"\n---\n\
+                Body needle line\nSecond needle\n";
+    let path = wiki(&sandbox, &[("note.md", page.as_bytes())])?
+        .display()
+        .to_string();
+    let run = |args: &[&str]| {
+        let mut argv = vec!["match", "needle", "-i", "--path", &path];
+        argv.extend(args);
+        sandbox.run(&argv)
+    };
+    assert_snapshot!(run(&[])?, @"note.md");
+    assert_snapshot!(run(&["--lineno"])?, @"
+    note.md:5
+    note.md:6
+    ");
+    assert_snapshot!(run(&["--lines"])?, @"
+    note.md:5: Body needle line
+    note.md:6: Second needle
+    ");
+    assert_snapshot!(run(&["-f", "desc"])?, @"note.md");
+    assert_snapshot!(run(&["-f", "desc", "--lineno"])?, @"note.md:3");
+    assert_snapshot!(run(&["-f", "desc", "--lines"])?, @r#"note.md:3: desc: "\u004eeedle field""#);
+    // A hit confined to the block or spanning a newline is no body hit.
+    for pattern in ["Alpha", r"line\sSecond"] {
+        let output = sandbox.run(&["match", pattern, "--path", &path])?;
+        assert_eq!(output.status.code(), Some(1), "{output}");
+        assert_eq!(output.stdout, "");
+    }
+    Ok(())
+}
+
 /// Checks that no match is the answer no: `No matches found.` on stderr
 /// and exit 1, with nothing on stdout.
 #[test]

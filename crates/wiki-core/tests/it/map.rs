@@ -273,7 +273,7 @@ fn map_survives_page_deleted_mid_count() -> TestResult {
     let cache = counts::read_cache(&sandbox.root);
     let survey = counts::survey(&mut listing, context).result?;
     fs::remove_file(sandbox.path("core/doomed.md"))?;
-    let counted = counts::count(&sandbox.root, survey, &cache, context)?;
+    let counted = counts::count(&sandbox.root, survey, cache, context)?;
     assert!(!counted.counts().contains_key("core/doomed.md"));
     assert_eq!(counted.counts().get("core/design.md"), Some(&6));
     let rendered = sandbox.render(&mut Indexes::new(), &plain(), counted.counts())?;
@@ -408,8 +408,8 @@ fn a_write_of_the_counts_that_fails_or_stops_leaves_no_temp_file() -> TestResult
     let context = support::running();
     let cache = counts::read_cache(&sandbox.root);
     let survey = counts::survey(&mut listing, context).result?;
-    let counted = counts::count(&sandbox.root, survey, &cache, context)?;
-    let stored = counts::store(&sandbox.root, &cache, &counted, Context::new(&STOPPED));
+    let counted = counts::count(&sandbox.root, survey, cache, context)?;
+    let stored = counts::store(&sandbox.root, &counted, Context::new(&STOPPED));
     assert!(stored.is_err());
     assert!(sandbox.cached()?.is_empty(), "{:?}", sandbox.cached()?);
     Ok(())
@@ -440,6 +440,59 @@ fn a_run_asked_to_stop_ends_the_map() -> TestResult {
     Ok(())
 }
 
+/// Two paths with one NFC key can occur only on some file systems. Supply
+/// the survey directly so every host checks that the last file wins, even
+/// when it was fresh and an earlier file with its key had to be read again.
+#[test_case(""; "a cache written by the tool")]
+#[test_case("    \"extra\": [\n      true\n    ],\n"; "a fresh entry with extra fields")]
+fn a_cache_rewrite_keeps_the_last_file_with_each_key(extra: &str) -> TestResult {
+    let sandbox = Sandbox::with_files(&[("cafe\u{301}.md", "one two three\n"), ("z.md", "one\n")])?;
+    let path = sandbox.path(counts::CACHE).join(counts::COUNTS);
+    fs::create_dir_all(sandbox.path(counts::CACHE))?;
+    let fresh = format!(
+        "  \"caf\\u00e9.md\": {{\n{extra}    \"mtime\": 200.0,\n    \"size\": 11,\n    \"words\": 2\n  }}"
+    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes the cache before the first read"
+    )]
+    fs::write(&path, format!("{{\n{fresh}\n}}\n"))?;
+    let survey = counts::Survey {
+        files: vec![
+            counts::Surveyed {
+                path: RelativePath::new("cafe\u{301}.md")?,
+                key: "café.md".to_owned(),
+                mtime: 100.0,
+                size: 14,
+            },
+            counts::Surveyed {
+                path: RelativePath::new("café.md")?,
+                key: "café.md".to_owned(),
+                mtime: 200.0,
+                size: 11,
+            },
+            counts::Surveyed {
+                path: RelativePath::new("z.md")?,
+                key: "z.md".to_owned(),
+                mtime: 300.0,
+                size: 4,
+            },
+        ],
+        stopped: None,
+    };
+    let context = support::running();
+    let cache = counts::read_cache(&sandbox.root);
+    let counted = counts::count(&sandbox.root, survey, cache, context)?;
+    assert_eq!(counted.counts().get("café.md"), Some(&2));
+    counts::store(&sandbox.root, &counted, context)?;
+    let added = "  \"z.md\": {\n    \"mtime\": 300.0,\n    \"size\": 4,\n    \"words\": 1\n  }";
+    assert_eq!(
+        fs::read(path)?,
+        format!("{{\n{fresh},\n{added}\n}}\n").as_bytes()
+    );
+    Ok(())
+}
+
 /// Checks which entries of the cache are fresh, as Python compares their
 /// numbers with the file's: an integer mtime and a float size among them,
 /// and a count as large as the file. A `bool` or a value of another type,
@@ -464,6 +517,14 @@ fn a_run_asked_to_stop_ends_the_map() -> TestResult {
 #[test_case("{", "6"; "a cache that is no JSON")]
 #[test_case("[]", "6"; "a cache that is no mapping")]
 #[test_case("{\"core/design.md\": <ff>}", "6"; "a cache that is not UTF-8")]
+#[test_case(
+    "{\n  \"core/design.md\": {\n    \"mtime\": MTIME.0,\n    \"size\": SIZE,\n    \"words\": 05\n  }\n}\n",
+    "6"; "a leading zero in an otherwise well-formed entry"
+)]
+#[test_case(
+    "{\n  \"core/design.md\": {\n    \"mtime\": MTIME.0,\n    \"size\": SIZE,\n    \"words\": 5\n  },\n}\n",
+    "6"; "a trailing comma after a fresh entry"
+)]
 fn a_cached_count_is_shown_where_its_entry_is_fresh(cache: &str, words: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("core", &["design"])])?;
     let page = sandbox.path("core/design.md");
@@ -666,6 +727,7 @@ fn a_scope_with_no_index_is_one_line_that_says_so() -> TestResult {
 /// it does not, and whole where it fits or there is no limit; and that the
 /// placeholder shows nothing.
 #[test_case(None, "core/: The core section.\n  design\n  notes: Notes that"; "the setting's limit")]
+#[test_case(Some(DescLimit::At(0)), "core/\n  design\n  notes"; "zero limit")]
 #[test_case(Some(DescLimit::At(3)), "core/: The\n  design\n  notes: Not"; "no room for the mark")]
 #[test_case(Some(DescLimit::At(4)), "core/: T...\n  design\n  notes: N..."; "room for one character")]
 #[test_case(Some(DescLimit::At(12)), "core/: The core ...\n  design\n  notes: Notes that"; "a cut")]
@@ -784,7 +846,7 @@ fn a_survey_passes_by_what_left_the_tree_since_its_listing() -> TestResult {
     assert_eq!(keys, ["_index.md", "core/_index.md", "core/design.md"]);
     assert!(survey.stopped.is_none());
     let cache = counts::read_cache(&sandbox.root);
-    let counted = counts::count(&sandbox.root, survey, &cache, context)?;
+    let counted = counts::count(&sandbox.root, survey, cache, context)?;
     assert_eq!(counted.counts().get("core/design.md"), Some(&0));
 
     let link = sandbox.root.with_file_name("link");

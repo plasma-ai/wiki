@@ -13,7 +13,9 @@ use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::matching;
+use wiki_core::matching::FileMatch;
 use wiki_core::matching::MatchError;
+use wiki_core::matching::MatchMode;
 use wiki_core::notice::Level;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
@@ -127,12 +129,20 @@ pub(crate) fn run(
         &config.git,
     );
     let name = args.name.as_deref().unwrap_or_default();
-    let Run { result, notices } = matching::match_lines(
+    let mode = if args.lines {
+        MatchMode::Lines
+    } else if args.lineno {
+        MatchMode::LineNumbers
+    } else {
+        MatchMode::Paths
+    };
+    let Run { result, notices } = matching::match_mode(
         &mut listing,
         &search,
         name,
         fields.as_deref(),
         args.all,
+        mode,
         context,
     );
     for notice in notices {
@@ -140,23 +150,30 @@ pub(crate) fn run(
             output.event(&notice)?;
         }
     }
-    let hits = result?;
+    let matched = result?;
     // grep's convention: no match is the answer no, told on stderr.
-    if hits.is_empty() {
+    if matched.is_empty() {
         output.notice("No matches found.")?;
         return Ok(CommandOutcome::Negative);
     }
-    let mut last = None;
-    for hit in &hits {
-        context.check_interrupt()?;
-        if args.lines {
-            output.data(&format!("{}:{}: {}", hit.path, hit.line_number, hit.line))?;
-        } else if args.lineno {
-            output.data(&format!("{}:{}", hit.path, hit.line_number))?;
-        } else if last != Some(&hit.path) {
-            // A file's lines are found together, so each file prints once.
-            output.data(hit.path.as_str())?;
-            last = Some(&hit.path);
+    for file in &matched {
+        match file {
+            FileMatch::Path(path) => {
+                context.check_interrupt()?;
+                output.data(path.as_str())?;
+            }
+            FileMatch::LineNumbers { path, lines } => {
+                for &line_number in lines {
+                    context.check_interrupt()?;
+                    output.data(&format!("{path}:{line_number}"))?;
+                }
+            }
+            FileMatch::Lines { path, lines } => {
+                for (line_number, line) in lines {
+                    context.check_interrupt()?;
+                    output.data(&format!("{path}:{line_number}: {line}"))?;
+                }
+            }
         }
     }
     Ok(CommandOutcome::Success)

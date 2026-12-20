@@ -8,10 +8,11 @@
 //! it. A message names the file so, and a plan's staged text is found under
 //! that spelling.
 //!
-//! Every read of a file goes through one opener, `read_regular`, which
+//! Every read of a file goes through one opener, `ReadBuffer::read_regular`, which
 //! refuses a file that is not regular, such as a FIFO standing as an index
 //! or raced into a page's place, whose read would wait for a writer.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io;
@@ -157,12 +158,10 @@ pub enum ReadError {
 /// among them.
 pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
     let bytes = read_regular(root, Path::new(relative.as_str()))?;
-    codec::read_text(&bytes)
-        .map(|text| text.into_owned())
-        .map_err(|error| ReadError::Decode {
-            path: relative.clone(),
-            start: error.start(),
-        })
+    codec::read_text_owned(bytes).map_err(|error| ReadError::Decode {
+        path: relative.clone(),
+        start: error.start(),
+    })
 }
 
 /// Returns whether the file `relative` below the wiki's root `root` holds a
@@ -229,13 +228,13 @@ pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source
         }
         Err(error) => return Err(error),
     };
-    let text = codec::read_text(&bytes).map_err(|error| ReadError::Decode {
+    let (text, crlf) = codec::read_text_with_crlf(bytes).map_err(|error| ReadError::Decode {
         path: relative.clone(),
         start: error.start(),
     })?;
     Ok(Source {
-        text: Some(text.into_owned()),
-        crlf: bytes.contains(&b'\r'),
+        text: Some(text),
+        crlf,
     })
 }
 
@@ -319,13 +318,79 @@ fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntry
         })
 }
 
-/// Reads the bytes of the file `relative` below the wiki's root `root`, the
-/// one opener of every read of a page, an index or the word-count cache,
-/// as v1's `_open_file` opens one: the open does not wait (`O_NONBLOCK`),
-/// as an open of a FIFO waits for a writer, and the file is judged on the
-/// open handle, which no later swap of its name changes. A regular file is
-/// read on that handle: `O_NONBLOCK` changes no read of a regular file, so
-/// the flag stays.
+/// The path and bytes a worker reuses across reads.
+#[derive(Debug, Default)]
+pub(crate) struct ReadBuffer {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl ReadBuffer {
+    /// Reads a file as [`read_text`] does, borrowing its text until the next
+    /// read unless its line ends need normalizing.
+    pub(crate) fn read_text(
+        &mut self,
+        root: &Path,
+        relative: &RelativePath,
+    ) -> Result<Cow<'_, str>, ReadError> {
+        self.read_regular(root, Path::new(relative.as_str()))?;
+        codec::read_text(&self.bytes).map_err(|error| ReadError::Decode {
+            path: relative.clone(),
+            start: error.start(),
+        })
+    }
+
+    /// Opens a page, an index or the word-count cache as v1's `_open_file`
+    /// does. The open does not wait (`O_NONBLOCK`), as an open of a FIFO
+    /// waits for a writer, and the file is judged on the open handle, which
+    /// no later swap of its name changes. A regular file is read on that
+    /// handle: `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+    fn read_regular(&mut self, root: &Path, relative: &Path) -> Result<(), ReadError> {
+        // A single large file should not set the buffer size for the rest
+        // of the walk.
+        const MAX_REUSED_BYTES: usize = 256 * 1024;
+        if self.bytes.capacity() > MAX_REUSED_BYTES {
+            self.bytes = Vec::new();
+        } else {
+            self.bytes.clear();
+        }
+        self.path.clear();
+        self.path.push(root);
+        self.path.push(relative);
+        let mut read = || -> io::Result<bool> {
+            // A managed index must be a file of its own, even when map
+            // skips the counts walk. An explicit read resolves links first.
+            let mut flags = libc::O_NONBLOCK;
+            if relative.ends_with(INDEX) {
+                flags |= libc::O_NOFOLLOW;
+            }
+            let mut file = OpenOptions::new()
+                .read(true)
+                .custom_flags(flags)
+                .open(&self.path)?;
+            if !file.metadata()?.is_file() {
+                return Ok(false);
+            }
+            // The read reserves the file's size with a reservation that can
+            // fail, so a size past what memory holds fails the read, not the
+            // process.
+            file.read_to_end(&mut self.bytes)?;
+            Ok(true)
+        };
+        match read() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ReadError::NotFile {
+                path: relative.to_path_buf(),
+            }),
+            Err(error) => Err(ReadError::Os {
+                path: self.path.clone(),
+                error,
+            }),
+        }
+    }
+}
+
+/// Reads the bytes of the file `relative` below the wiki's root `root`.
 ///
 /// # Errors
 ///
@@ -333,36 +398,9 @@ fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntry
 /// [`ReadError::Os`] where the file cannot be opened or read, a file that
 /// is gone and one larger than memory holds among them.
 pub(crate) fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
-    let path = root.join(relative);
-    let read = || -> io::Result<Option<Vec<u8>>> {
-        // Managed indexes must be files of their own, even when map skips
-        // the counts walk. An explicit read resolves its target first.
-        let mut flags = libc::O_NONBLOCK;
-        if relative.ends_with(INDEX) {
-            flags |= libc::O_NOFOLLOW;
-        }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(flags)
-            .open(&path)?;
-        let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() {
-            return Ok(None);
-        }
-        // The read reserves the file's size with a reservation that can
-        // fail, so a size past what memory holds fails the read, not the
-        // process.
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(Some(bytes))
-    };
-    match read() {
-        Ok(Some(bytes)) => Ok(bytes),
-        Ok(None) => Err(ReadError::NotFile {
-            path: relative.to_path_buf(),
-        }),
-        Err(error) => Err(ReadError::Os { path, error }),
-    }
+    let mut buffer = ReadBuffer::default();
+    buffer.read_regular(root, relative)?;
+    Ok(buffer.bytes)
 }
 
 /// Returns the part of `content`, the text of the file `path`, that `slice`

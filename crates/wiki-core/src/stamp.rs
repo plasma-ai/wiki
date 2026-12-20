@@ -96,8 +96,7 @@ pub fn updated_stamp(text: Option<&str>) -> Result<Option<String>, StampError> {
     let Some(text) = text else {
         return Ok(None);
     };
-    let lines: Vec<&str> = text.split('\n').collect();
-    let Some((block, _)) = wiki_format::extract_frontmatter(&lines) else {
+    let (Some(block), _) = wiki_format::parse_page(text) else {
         return Ok(None);
     };
     Ok(block.read_field("updated")?.map(|stamp| stamp.into_owned()))
@@ -135,10 +134,7 @@ pub fn settle_stamps(
     theirs: &str,
     policy: &TimestampPolicy,
 ) -> Result<(String, String), StampError> {
-    let block = |text: &str| {
-        let lines: Vec<&str> = text.split('\n').collect();
-        wiki_format::extract_frontmatter(&lines).map(|(block, _)| block)
-    };
+    let block = |text: &str| wiki_format::parse_page(text).0;
     let read = |block: Option<&Frontmatter>, key: &str| -> Result<Option<String>, StampError> {
         let Some(block) = block else {
             return Ok(None);

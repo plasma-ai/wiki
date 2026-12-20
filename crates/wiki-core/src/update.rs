@@ -628,8 +628,8 @@ fn planned(
             .kept_mut(position)
             .expect("the plan should keep the text of a file it found edited");
         let text = kept.text();
-        let lines: Vec<&str> = text.split('\n').collect();
-        let (block, _) = wiki_format::extract_frontmatter(&lines)
+        let block = wiki_format::parse_page(text)
+            .0
             .expect("a file edited since its stamp should hold a stamped block");
         let restamped = block.restamp_updated(&now).map_err(StampError::from)?;
         let text = format!("{}{}", restamped.as_str(), &text[block.as_str().len()..]);

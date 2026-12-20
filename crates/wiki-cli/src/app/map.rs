@@ -20,7 +20,6 @@ use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
-use wiki_pytext::text;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
@@ -192,15 +191,21 @@ pub(crate) fn run(
         &config.git,
     );
     let name = args.name.as_deref().unwrap_or_default();
+    if args.stat {
+        let Run { result, notices } =
+            map::map_stat(&mut listing, &settings, name, &options, context);
+        for notice in &notices {
+            output.event(notice)?;
+        }
+        let stat = result?;
+        output.data(&format_summary(stat.lines, stat.chars, stat.words))?;
+        return Ok(CommandOutcome::Success);
+    }
     let Run { result, notices } = map::map(&mut listing, &settings, name, &options, context);
     for notice in &notices {
         output.event(notice)?;
     }
     let map = result?;
-    if args.stat {
-        output.data(&summary(&map.text))?;
-        return Ok(CommandOutcome::Success);
-    }
     if !map.text.is_empty() {
         output.data(&map.text)?;
         return Ok(CommandOutcome::Success);
@@ -227,12 +232,9 @@ fn flag(yes: bool, no: bool) -> Option<bool> {
     }
 }
 
-/// Returns v1's one-line size of the tree `text`: its lines, its characters
-/// and its words, each with the plural where it is not one.
-fn summary(text: &str) -> String {
-    let lines = text::splitlines(text).count();
-    let chars = text::len(text);
-    let words = text::split(text).count();
+/// Returns v1's one-line size of the tree: its lines, its characters and its
+/// words, each with the plural where it is not one.
+fn format_summary(lines: usize, chars: usize, words: usize) -> String {
     let plural = |count: usize| if count == 1 { "" } else { "s" };
     format!(
         "{lines} line{}, {chars} char{}, {words} word{}",

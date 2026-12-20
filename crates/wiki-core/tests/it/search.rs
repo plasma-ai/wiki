@@ -287,6 +287,24 @@ fn a_corrupt_index_is_made_anew() -> TestResult {
     Ok(())
 }
 
+/// Checks that a temporary failure to open a healthy index leaves it in
+/// place for the next search.
+#[test]
+fn an_index_that_cannot_be_opened_is_kept() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
+    let original = fs::read(&database)?;
+    let permissions = fs::metadata(&database)?.permissions();
+    fs::set_permissions(&database, fs::Permissions::from_mode(0o000))?;
+    let result = sandbox.search("walrus", "", None);
+    fs::set_permissions(&database, permissions)?;
+    assert!(matches!(result, Err(SearchError::Index(_))));
+    assert_eq!(fs::read(database)?, original);
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    Ok(())
+}
+
 /// Checks that an index SQLite cannot write, one beside a write-ahead log
 /// another user left, and one of another version are each filled again.
 #[test]
@@ -315,6 +333,48 @@ fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
     )?;
     drop(connection);
     assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
+    Ok(())
+}
+
+/// Checks that a partial index is rebuilt as a whole, so each unchanged
+/// page is found once and the next edit replaces its original row.
+#[test_case("DROP TABLE notes_fts" ; "missing full text table")]
+#[test_case("DROP TABLE files" ; "missing signatures")]
+#[test_case("DELETE FROM meta; DELETE FROM notes_fts" ; "missing version")]
+fn an_incomplete_index_is_filled_again(damage: &str) -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
+    let connection = rusqlite::Connection::open(database)?;
+    connection.execute_batch(damage)?;
+    drop(connection);
+
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    sandbox.write("a.md", b"beluga whale\n")?;
+    assert!(sandbox.paths("walrus")?.is_empty());
+    assert_eq!(sandbox.paths("beluga")?, ["a.md"]);
+    Ok(())
+}
+
+/// Checks that editing and removing pages replaces or drops their indexed
+/// full-text rows cleanly without leaving stale hits or orphan rows behind.
+#[test]
+fn edits_and_removals_leave_no_stale_fts_rows() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"narwhal\n"), ("b.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("narwhal")?, ["a.md"]);
+    assert_eq!(sandbox.paths("walrus")?, ["b.md"]);
+
+    sandbox.write("a.md", b"beluga\n")?;
+    fs::remove_file(sandbox.root.join("b.md"))?;
+    assert!(sandbox.paths("narwhal")?.is_empty());
+    assert!(sandbox.paths("walrus")?.is_empty());
+    assert_eq!(sandbox.paths("beluga")?, ["a.md"]);
+
+    let db = rusqlite::Connection::open(sandbox.root.join(".wiki/cache/search.v2.db"))?;
+    let fts_count: i64 = db.query_row("SELECT COUNT(*) FROM notes_fts", (), |r| r.get(0))?;
+    let files_count: i64 = db.query_row("SELECT COUNT(*) FROM files", (), |r| r.get(0))?;
+    assert_eq!(fts_count, 1);
+    assert_eq!(files_count, 1);
     Ok(())
 }
 
@@ -353,7 +413,7 @@ fn a_page_is_found_by_each_field(text: &str, prefix: bool) -> TestResult {
 /// Checks each failure of a search: a scope that names no folder, an
 /// interrupt met as the scope resolves and as the walk lists, a folder the
 /// walk cannot list, a cache folder that cannot be made or written, and
-/// an index that cannot be removed.
+/// an index that cannot be opened.
 #[test]
 fn each_failure_of_a_search_is_its_own() -> TestResult {
     let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("shut/b.md", b"walrus\n")])?;
@@ -407,12 +467,14 @@ fn each_failure_of_a_search_is_its_own() -> TestResult {
         "{unwritten:?}"
     );
 
-    fs::create_dir(cache.join("search.v2.db"))?;
-    let unremoved = sandbox.search("walrus", "", None).err();
+    let directory = cache.join("search.v2.db");
+    fs::create_dir(&directory)?;
+    let unopened = sandbox.search("walrus", "", None).err();
     assert!(
-        matches!(unremoved, Some(SearchError::Cache { .. })),
-        "{unremoved:?}"
+        matches!(unopened, Some(SearchError::Index(_))),
+        "{unopened:?}"
     );
+    assert!(directory.is_dir());
     Ok(())
 }
 

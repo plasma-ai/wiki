@@ -33,6 +33,9 @@ wiki-format = { workspace = true, optional = true }
 wiki-pytext.workspace = true
 wiki-yaml = { workspace = true, optional = true }
 
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc.workspace = true
+
 [dev-dependencies]
 anyhow.workspace = true
 insta.workspace = true

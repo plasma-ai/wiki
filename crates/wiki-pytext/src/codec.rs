@@ -101,23 +101,7 @@ pub struct OSError {
 ///
 /// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
 pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
-    str::from_utf8(bytes).map_err(|error| {
-        let start = error.valid_up_to();
-        let byte = bytes[start];
-        let (end, reason) = match error.error_len() {
-            None => (bytes.len(), DecodeReason::UnexpectedEndOfData),
-            Some(length) if matches!(byte, 0xC2..=0xF4) => {
-                (start + length, DecodeReason::InvalidContinuationByte)
-            }
-            Some(length) => (start + length, DecodeReason::InvalidStartByte),
-        };
-        UnicodeDecodeError {
-            start,
-            end,
-            byte,
-            reason,
-        }
-    })
+    str::from_utf8(bytes).map_err(|error| utf8_decode_error(bytes, error))
 }
 
 /// Returns the text a read of `bytes` in text mode returns, as v1 reads a
@@ -129,6 +113,53 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
 /// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
 pub fn read_text(bytes: &[u8]) -> Result<Cow<'_, str>, UnicodeDecodeError> {
     decode_utf8(bytes).map(text::universal_newlines)
+}
+
+/// Consumes `bytes`, validates UTF-8, normalizes `\r\n` and `\r` to `\n`, and
+/// returns the decoded [`String`] alongside whether `bytes` contained any
+/// carriage return. Reuses `bytes`'s allocation without copying when `bytes`
+/// is already valid LF-only UTF-8.
+///
+/// # Errors
+///
+/// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
+pub fn read_text_with_crlf(bytes: Vec<u8>) -> Result<(String, bool), UnicodeDecodeError> {
+    let crlf = bytes.contains(&b'\r');
+    let text = String::from_utf8(bytes)
+        .map_err(|error| utf8_decode_error(error.as_bytes(), error.utf8_error()))?;
+    if !crlf {
+        return Ok((text, false));
+    }
+    Ok((text::universal_newlines(&text).into_owned(), true))
+}
+
+/// Consumes `bytes` and returns decoded text with universal newlines, reusing
+/// `bytes`'s allocation without copying for LF-only UTF-8.
+///
+/// # Errors
+///
+/// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
+pub fn read_text_owned(bytes: Vec<u8>) -> Result<String, UnicodeDecodeError> {
+    read_text_with_crlf(bytes).map(|(text, _)| text)
+}
+
+/// Builds a Python-compatible [`UnicodeDecodeError`] from a [`str::Utf8Error`].
+fn utf8_decode_error(bytes: &[u8], error: str::Utf8Error) -> UnicodeDecodeError {
+    let start = error.valid_up_to();
+    let byte = bytes[start];
+    let (end, reason) = match error.error_len() {
+        None => (bytes.len(), DecodeReason::UnexpectedEndOfData),
+        Some(length) if matches!(byte, 0xC2..=0xF4) => {
+            (start + length, DecodeReason::InvalidContinuationByte)
+        }
+        Some(length) => (start + length, DecodeReason::InvalidStartByte),
+    };
+    UnicodeDecodeError {
+        start,
+        end,
+        byte,
+        reason,
+    }
 }
 
 /// Returns the code points of the `str` Python decodes `bytes` to with the

@@ -186,7 +186,7 @@ impl<'a> Checks<'a> {
         }
         // A block that never closes is kept as it is written; any other page
         // with no block is adopted.
-        let (_, content) = wiki_format::parse_page(file.text);
+        let (_, content) = wiki_format::split_page(file.text);
         let first_line = file.text.split('\n').next().unwrap_or_default();
         let first_line = text::lstrip_chars(first_line, "\u{feff}");
         match file.block {

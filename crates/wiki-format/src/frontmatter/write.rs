@@ -82,10 +82,14 @@ impl Frontmatter {
     /// kept is written as it was.
     #[must_use = "a writer returns the block it writes and leaves this one as it is"]
     pub fn strip_blank_lines(&self) -> Self {
-        let lines: Vec<&str> = self.as_str().split('\n').collect();
-        if lines.iter().all(|line| !text::strip(line).is_empty()) {
+        if self
+            .as_str()
+            .split('\n')
+            .all(|line| !text::strip(line).is_empty())
+        {
             return self.clone();
         }
+        let lines: Vec<&str> = self.as_str().split('\n').collect();
         let mut result = Vec::with_capacity(lines.len());
         // Blank lines are held until the line after them shows what they are.
         let mut pending = Vec::new();
@@ -214,8 +218,12 @@ impl Frontmatter {
         now: &str,
         options: RepairOptions,
     ) -> Result<Self, RepairError> {
-        let unmarked = patterns::LINE_BOM.sub_with(self.as_str(), |_| "");
-        let mut block = self.rewritten(&unmarked).strip_blank_lines();
+        let mut block = if self.as_str().contains('\u{feff}') {
+            let unmarked = patterns::LINE_BOM.sub_with(self.as_str(), |_| "");
+            self.rewritten(&unmarked).strip_blank_lines()
+        } else {
+            self.strip_blank_lines()
+        };
         // The name is written again with its whole field, so no line of the
         // stale value is left behind it.
         let (span, fresh) = if let Some(span) = block.field_span("name") {
@@ -302,11 +310,25 @@ impl Frontmatter {
     /// of one line is that line twice, as v1 writes it.
     #[must_use = "a writer returns the block it writes and leaves this one as it is"]
     pub fn order(&self) -> Self {
-        if self.block().aliased {
+        let block = self.block();
+        if block.aliased {
             return self.clone();
         }
+        let end = self.end_line_index();
+        if end > 0 && block.kind == BlockKind::Mapping && !block.keys.is_empty() {
+            // A block already in order needs no field buffers or sort.
+            let slots = block
+                .keys
+                .iter()
+                .filter(|line| (1..end).contains(&line.line))
+                .filter_map(|line| line.key.as_deref())
+                .filter(|key| patterns::GRAMMAR_KEY.fullmatch(key).is_some())
+                .map(slot);
+            if slots.is_sorted() {
+                return self.clone();
+            }
+        }
         let lines: Vec<&str> = self.as_str().split('\n').collect();
-        let end = grammar::end_line(&lines);
         let key_at = self.key_at();
         let mut fields: Vec<(&str, Vec<&str>)> = Vec::new();
         let mut preamble = Vec::new();
