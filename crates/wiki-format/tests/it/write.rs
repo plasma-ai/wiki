@@ -286,6 +286,17 @@ fn a_restamp_keeps_marked_comments_and_the_document_end(ending: &str) -> anyhow:
     Ok(())
 }
 
+/// Checks that a malformed neighbor still leaves just the winning stamp after a restamp.
+#[test]
+fn a_restamp_replaces_a_marked_stamp_under_the_line_grammar() -> anyhow::Result<()> {
+    let text = "---\nname: [page\n\u{feff}\u{feff}updated: 2026-01-02T00:00:00Z\n---";
+    let now = "2026-01-03T00:00:00Z";
+    let restamped = Frontmatter::new(text).restamp_updated(now)?;
+    assert_eq!(restamped.as_str().matches("updated:").count(), 1);
+    assert_eq!(restamped.read_field("updated")?.as_deref(), Some(now));
+    Ok(())
+}
+
 /// An open block's last line has no field span for either stamp writer.
 #[test]
 fn a_field_whose_key_line_holds_no_colon_fails_a_stamp() {

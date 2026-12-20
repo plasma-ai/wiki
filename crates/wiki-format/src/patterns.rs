@@ -318,7 +318,7 @@ pub fn key_pattern(key: &str) -> String {
 /// for a key starts with.
 fn key_colon(key: &str) -> String {
     let spelled = re::escape(key);
-    format!(r#"^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)
+    format!(r#"^\ufeff*(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)
 }
 
 /// Returns the pattern of the key line of `key`, with the rest of the line
