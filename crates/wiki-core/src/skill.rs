@@ -425,9 +425,18 @@ where
     Ok(())
 }
 
-/// A packaged binary can outlive its build directory. A dangling link in
-/// the checkout still needs protection from replacement.
+/// A packaged binary can outlive its build directory or come from a
+/// private build machine. A visible checkout still needs protection,
+/// even if a link to its skills or package directory has gone stale.
 fn build_source(source: &Path) -> Result<Option<Source>, PathError> {
+    // If we cannot even reach the package entry, an install cannot
+    // replace it. Fail on errors inside a reachable package.
+    if let Some(package) = source.parent()
+        && fs::symlink_metadata(package)
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+    {
+        return Ok(None);
+    }
     match fs::symlink_metadata(source) {
         Ok(_) => source_skills(source).map(Some),
         Err(error)
@@ -720,8 +729,31 @@ mod tests {
 
     use super::*;
 
-    /// A package or skills link can outlive its target. Only a missing
-    /// build tree lets a packaged copy skip the source check.
+    /// Embedded skills can be installed by another user who cannot
+    /// traverse the build account's home directory.
+    #[test]
+    fn a_packaged_copy_works_without_access_to_the_build_account() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("builder");
+        let source = home.join("checkout").join(CHECKOUT_SKILLS);
+        fs::create_dir(&home)?;
+        let destinations = Destinations::home(root.path())?;
+        fs::set_permissions(&home, Permissions::from_mode(0o000))?;
+        let result = copy_skills::<InstallSkillsError>(&destinations, &source, |_| Ok(()));
+        fs::set_permissions(&home, Permissions::from_mode(0o700))?;
+        result?;
+        for agent in [".agents", ".claude"] {
+            assert!(
+                root.path()
+                    .join(agent)
+                    .join("skills/wiki/SKILL.md")
+                    .is_file()
+            );
+        }
+        Ok(())
+    }
+
+    /// A package or skills link can outlive its target.
     #[test]
     fn a_dangling_source_link_survives_a_copy() -> anyhow::Result<()> {
         for part in ["wiki", CHECKOUT_SKILLS] {

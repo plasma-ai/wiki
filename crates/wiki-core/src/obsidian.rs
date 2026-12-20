@@ -147,6 +147,7 @@ impl StagedConfig<'_> {
         plugins: &Path,
         online: bool,
         links: &TrackedLinks<'_>,
+        folders: &mut PluginFolders,
     ) -> Result<(), ConfigError> {
         match self {
             Self::Folder(folder) => {
@@ -164,24 +165,22 @@ impl StagedConfig<'_> {
                         Err(error) => Err(naming(path)(error)),
                     }
                 };
+                folders.record_source(root, folder)?;
                 let source = folder.join("plugins");
                 if !is_folder(&source)? {
                     return Ok(());
                 }
-                let mut folders = PluginFolders::default();
-                folders.record(root, folder, &root.join(VAULT))?;
-                folders.record(root, &source, plugins)?;
+                folders.record_source(root, &source)?;
                 for name in sorted_names(&source)? {
                     let from = source.join(&name);
                     if is_folder(&from)? {
                         let target = plugins.join(&name);
-                        refuse_copy_kinds(root, &from, &target, links, &mut folders)?;
+                        refuse_copy_kinds(root, &from, &target, links, folders)?;
                         if online {
                             refuse_download_kinds(root, &name, &target, Some(&from))?;
                         }
                     }
                 }
-                folders.refuse_overlap()?;
             }
             Self::Template => {
                 let source = asset::OBSIDIAN
@@ -582,7 +581,8 @@ pub fn check_vault(
 ) -> Result<(), ConfigError> {
     let online = !is_offline(offline)?;
     let staged = root.join(STAGED);
-    let plugins = root.join(VAULT).join("plugins");
+    let vault = root.join(VAULT);
+    let plugins = vault.join("plugins");
     // The folders the install makes, then the files it writes in each
     // plugin's folder, in the order it makes them.
     refuse_link(root, &root.join(WIKI_DIR), links)?;
@@ -592,17 +592,24 @@ pub fn check_vault(
     } else {
         StagedConfig::Template
     };
-    refuse_not_folder(root, &root.join(VAULT), links)?;
+    refuse_not_folder(root, &vault, links)?;
     refuse_not_folder(root, &plugins, links)?;
-    source.refuse_plugin_kinds(root, &plugins, online, links)?;
+    // The vault and bundled plugins are written even when the staged
+    // config holds no plugins of its own.
+    let mut folders = PluginFolders::default();
+    folders.record_target(&vault)?;
+    folders.record_target(&plugins)?;
+    source.refuse_plugin_kinds(root, &plugins, online, links, &mut folders)?;
     for id in BUNDLED {
         let target = plugins.join(id);
         refuse_not_folder(root, &target, links)?;
+        folders.record_target(&target)?;
         let staged = staged.join("plugins").join(id);
         for name in BUNDLED_ASSETS {
             refuse_asset_folder(root, &target, Some(&staged), name)?;
         }
     }
+    folders.refuse_overlap()?;
     // The top-level JSON files the install reads and merges.
     vault_texts(root, &source, Some(links))?;
     Ok(())
@@ -950,10 +957,14 @@ struct PluginFolders {
 }
 
 impl PluginFolders {
-    fn record(&mut self, root: &Path, source: &Path, target: &Path) -> Result<(), ConfigError> {
+    fn record_source(&mut self, root: &Path, source: &Path) -> Result<(), ConfigError> {
         let from = fs::metadata(source).map_err(naming(source))?;
         self.sources
             .push((below(root, source), (from.dev(), from.ino())));
+        Ok(())
+    }
+
+    fn record_target(&mut self, target: &Path) -> Result<(), ConfigError> {
         match fs::metadata(target) {
             Ok(to) => {
                 self.targets.insert((to.dev(), to.ino()));
@@ -988,7 +999,8 @@ fn refuse_copy_kinds(
 ) -> Result<(), ConfigError> {
     refuse_link(root, source, links)?;
     refuse_not_folder(root, target, links)?;
-    folders.record(root, source, target)?;
+    folders.record_source(root, source)?;
+    folders.record_target(target)?;
     for name in sorted_names(source)? {
         let from = source.join(&name);
         let to = target.join(&name);

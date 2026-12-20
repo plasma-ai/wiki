@@ -182,6 +182,26 @@ fn update_refuses_a_missing_folder_before_a_parent_component() -> TestResult {
     Ok(())
 }
 
+/// A loop on the vault's JSON path is an error before any plugin is installed.
+#[test]
+fn config_refuses_a_loop_in_a_vault_setting() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let wiki = work.join("wiki");
+    fs::create_dir_all(wiki.join(".wiki"))?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+    fs::create_dir(wiki.join(".obsidian"))?;
+    unix::fs::symlink("app.json", wiki.join(".obsidian/app.json"))?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(output.stderr.contains("app.json"), "{output}");
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
 /// The bundled plugin can supply the target of a dangling link between
 /// the vault check and the JSON merge. Neither step may read through it.
 #[test]
@@ -276,6 +296,38 @@ fn config_refuses_to_copy_a_plugin_from_an_install_destination(exists: bool) -> 
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert!(
         output.stderr.contains(".wiki/obsidian/plugins/z"),
+        "{output}"
+    );
+    assert_eq!(tree(&work)?, before);
+    Ok(())
+}
+
+/// A vault or bundled plugin linked to the staged root can overwrite the
+/// user's manifest even when the staged config holds no plugins.
+#[test_case(".obsidian" ; "vault")]
+#[test_case(".obsidian/plugins" ; "plugins")]
+#[test_case(".obsidian/plugins/wiki-root-links" ; "bundled plugin")]
+fn config_refuses_to_install_into_the_staged_root(destination: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let wiki = work.join("wiki");
+    let staged = wiki.join(".wiki/obsidian");
+    fs::create_dir_all(&staged)?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+    fs::write(staged.join("manifest.json"), r#"{"name": "Draft"}"#)?;
+    let link = wiki.join(destination);
+    let parent = link.parent().expect("the destination lies inside the wiki");
+    fs::create_dir_all(parent)?;
+    unix::fs::symlink(&staged, &link)?;
+    let before = tree(&work)?;
+    let mut run = sandbox.command(&["config", "--path", "wiki"]);
+    run.env("OFFLINE_MODE", "true");
+    let output = sandbox.observe(run)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(
+        output
+            .stderr
+            .contains(".wiki/obsidian is also a folder the install writes in"),
         "{output}"
     );
     assert_eq!(tree(&work)?, before);
