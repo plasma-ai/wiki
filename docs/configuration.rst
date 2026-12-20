@@ -758,10 +758,10 @@ it holds:
    The SQLite FTS5 index behind ``wiki search``, built on the first query
    and refreshed before each one by comparing every page's path, mtime, and
    size. It shares the cache directory's ``.gitignore``. SQLite may leave
-   transient ``search.v2.db-wal``/``search.v2.db-shm`` journal files beside
-   it while a query holds the database open. Safe to delete at any time; a
-   missing, corrupt, or read-only database, or one whose journal file the
-   process cannot write, is discarded and rebuilt on the next search.
+   transient ``search.v2.db-wal`` and ``search.v2.db-shm`` files beside the
+   database. To relocate the cache, move the folder and link the folder
+   as a unit. Search refuses links to individual files, leaves unrelated
+   SQLite databases intact and preserves the index if it cannot open it.
 
 ``.wiki/cache/word_counts.json`` and ``.wiki/cache/search.db``
    The word-count cache and ``wiki search`` index of wiki 1.x, present only

@@ -12,21 +12,26 @@ releases.
 
 ### Fixed
 
-- `wiki install` refuses destinations that would replace source skills or
-  another agent's skills directory. It checks the full path of each project link
-  and refuses an empty `HOME` for a home install. A checkout's source skills
-  must be real directories. A symlink there could point to the only copy in an
-  agent's installation.
+- `wiki install` checks both agents' paths before replacing a skill. It refuses
+  overlapping source and destination paths, links inside source skills and an
+  empty `HOME` for a home install. Empty source directories are skipped.
+- `wiki init`, `wiki new` and `wiki update` recheck settings before writing. If
+  another writer saves a different policy, rerun the command.
 - `wiki update` leaves a new index alone if a symlink takes its name during the
   update. The counts cache skips the link too.
-- A frontmatter block starting with multiple byte order marks keeps its
-  description when the merge driver replaces its timestamp.
-- `wiki map --no-words` refuses a linked index before reading its contents,
-  including when filtering by category. Map follows only listed child folders. A
-  folder label on a page or parent link shows as broken. Equivalent Unicode
-  spellings cannot redirect a child link to an unlisted directory.
-- Search rebuilds incomplete indexes when a table is missing. A failure to open
-  a busy or inaccessible database leaves the index in place.
+- Repeated leading byte order marks in frontmatter no longer shift fields during
+  a timestamp rewrite or require a second update.
+- `wiki map` checks linked indexes even on a word-count cache hit and follows
+  only listed child folders. A folder label on a page or parent link shows as
+  broken. Equivalent Unicode spellings cannot redirect a child link to an
+  unlisted directory.
+- Search rebuilds a damaged wiki index and leaves unrelated SQLite databases
+  intact. It refuses links to individual database or journal files. To move the
+  index, link the whole cache directory. A busy database stays in place.
+- Commands check indirect links on the path to a wiki, its configuration and its
+  caches. A missing directory before `..` stops a write.
+- Git setup skips existing attributes files whose tracking or local edits Git
+  cannot confirm. Regex and search diagnostics escape control characters.
 - A command that would write through a symlink refuses it when Git names a
   different working tree for the enclosing repository. This protects checkouts
   where two submodules share a Git directory on a case-insensitive volume.
@@ -39,17 +44,9 @@ releases.
   show the whole name as Python's `repr` does, so a file in a clone cannot add a
   line to a warning or hide part of an error. This also covers the line from git
   in a symlink refusal. Data on stdout keeps its original spelling.
-- `wiki _merge`, the merge driver git runs where `wiki` is on the `PATH`, takes
-  a file that holds a NUL byte as git's own merge takes a binary file: it exits
-  1, a conflict, and leaves the current branch's copy in place. That holds for a
-  page or other file git's text merge refuses, and for an `_index.md` any side
-  of which holds the byte, which now prints git's
-  `error: Cannot merge binary files:` line naming that side's file. Before, a
-  page or other file ended the driver with 255, which git reads as a failed
-  driver, so `git merge` stopped with `Merge with strategy ort failed.` and
-  merged nothing; an `_index.md` stopped the index merge on an unbound variable,
-  which macOS's `/bin/bash` 3.2 ends with exit 0, so git recorded a clean merge
-  that dropped the other branch's edits. 1.x does the same.
+- `wiki _merge` checks all three original inputs before settling timestamps. A
+  NUL byte causes a conflict and leaves the current branch's file intact. An I/O
+  failure stops the merge.
 - `wiki config` reads the merge driver's `.gitattributes` files before its first
   write, so one it cannot read, such as a folder or a file it may not read,
   stops it with exit 2 and the vault as it was, naming the file from the wiki
@@ -136,14 +133,8 @@ releases.
   a `.git` where git cannot tell whether it tracks the link is refused the same
   way, with
   `Cannot write to the wiki: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
-  A link git does not track is the user's own, such as a wiki folder kept
-  elsewhere and linked into a checkout, and they follow it, as they follow every
-  link outside a repository; `wiki update --check`, `wiki map --no-words`,
-  `wiki lint`, `wiki read` and `wiki match` write nothing and follow every link.
-  A file a command writes whole, such as `.wiki/settings.json`, still replaces a
-  link. Before, a clone that committed its wiki folder, `.wiki` or `.wiki/cache`
-  as a link to a folder outside the repository had each of these commands write
-  pages, indexes, settings or caches there. 1.x does the same.
+  A local link to a folder can still point to a wiki kept elsewhere. Read-only
+  commands enforce their own traversal and index rules.
 - `wiki install --project` refuses a symlink git tracks at `.claude`,
   `.claude/skills`, `.agents` or `.agents/skills`, with or without `--link`,
   before its first write, with exit 2,
