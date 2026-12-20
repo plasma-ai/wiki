@@ -162,8 +162,7 @@ may include breaking changes, each listed under a Breaking heading.
   different working tree for the enclosing repository. This protects checkouts
   where two submodules share a Git directory on a case-insensitive volume.
 - `wiki read folder` refuses an `_index.md` link that leads outside the wiki,
-  just as `wiki read folder/_index.md` does. `wiki map --no-words` refuses
-  symlinked indexes just as `wiki map` does.
+  just as `wiki read folder/_index.md` does.
 - `timestamp.timezone` rejects a `..` path component before looking up a zone
   file.
 - A settings error shows the wrong value as JSON: `got null` and
