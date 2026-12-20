@@ -15,6 +15,7 @@ import typing
 from typing import Optional, Union
 
 from wiki.exceptions import _NotRegularFileError, _SymlinkError
+from wiki.util.str import diagnostic
 
 __all__ = []
 
@@ -241,7 +242,7 @@ def _create(path: pathlib.Path, mode: int, staged: list[pathlib.Path]) -> int:
 
 def _not_regular_error(shown: str) -> ValueError:
     """Build the not-a-regular-file error, naming the file as ``shown``."""
-    return ValueError(f'Cannot read {shown} (not a regular file).')
+    return ValueError(f'Cannot read {diagnostic(shown)} (not a regular file).')
 
 
 def _write(fd: int, text: Union[str, bytes]) -> None:

@@ -152,6 +152,10 @@ may include breaking changes, each listed under a Breaking heading.
 
 ### Fixed
 
+- Diagnostics on stderr quote names that contain control characters, line or
+  paragraph separators, bidirectional controls or bytes outside UTF-8. A file
+  name cannot add lines to a diagnostic or send a command to the terminal. Names
+  in command output on stdout, including JSON, stay unchanged.
 - A settings error shows the wrong value as JSON: `got null` and
   `got {"a": true}`, where it printed Python's `None` and `{'a': True}`. A value
   longer than 80 characters is cut there with `...`. An entry of

@@ -2,7 +2,24 @@
 
 from __future__ import annotations
 
+import re
+
+from wiki.typing import PathLike
+
 __all__ = []
+
+# Controls, line and paragraph separators, Bidi_Control and undecodable bytes
+# must not split a diagnostic or change how a terminal displays it.
+_UNSAFE = re.compile(
+    r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e'
+    r'\u2066-\u2069\ud800-\udfff]'
+)
+
+
+def diagnostic(name: PathLike, /) -> str:
+    """Show a name on stderr, quoting it only when it can disrupt the line."""
+    text = str(name)
+    return repr(text) if _UNSAFE.search(text) else text
 
 
 def format_words(count: int, /) -> str:

@@ -8,6 +8,7 @@ from typing import Union
 
 import wiki.util
 from wiki.constants import WIKI_DIR
+from wiki.util.str import diagnostic
 
 __all__ = []
 
@@ -111,7 +112,8 @@ def merge_settings(
     if isinstance(source_data, dict) and isinstance(target_data, dict):
         return wiki.util.dict.merge(target_data, source_data)
     # handle invalid type
+    shown = diagnostic(f'.obsidian/{name}')
     raise TypeError(
         f'Cannot merge {type(source_data).__name__} into'
-        f' {type(target_data).__name__}: .obsidian/{name}'
+        f' {type(target_data).__name__}: {shown}'
     )

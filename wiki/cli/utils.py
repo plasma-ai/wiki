@@ -40,6 +40,7 @@ from wiki.core.event import Event
 from wiki.core.wiki import Wiki
 from wiki.exceptions import _NotRegularFileError, _SymlinkError, _Terminated
 from wiki.util.git import GitInputs
+from wiki.util.str import diagnostic
 
 __all__ = [
     'command',
@@ -434,7 +435,7 @@ def trust_root(root: pathlib.Path) -> pathlib.Path:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
                         f'Timed out waiting for the trust-store lock:'
-                        f' {lock_path} (another `wiki trust` holds it;'
+                        f' {diagnostic(lock_path)} (another `wiki trust` holds it;'
                         f' remove the lock if none does).'
                     ) from None
                 time.sleep(_LOCK_POLL)
@@ -473,7 +474,7 @@ def load_wiki_class(
         return default
     if not is_trusted(root):
         raise PermissionError(
-            f'Refusing to run untrusted wiki hook: {config_path}\n'
+            f'Refusing to run untrusted wiki hook: {diagnostic(config_path)}\n'
             f'This wiki defines a {WIKI_DIR}/wiki.py that runs code with your'
             f' privileges.\nIf you trust this wiki, run `wiki trust`.'
         )
@@ -484,7 +485,7 @@ def load_wiki_class(
     try:
         spec.loader.exec_module(module)
     except Exception as e:
-        raise RuntimeError(f'Failed to load {config_path}: {e}') from e
+        raise RuntimeError(f'Failed to load {diagnostic(config_path)}: {e}') from e
     # the module's sole __all__ entry names the Wiki subclass to use
     names = getattr(module, '__all__', None)
     valid = isinstance(names, (list, tuple)) and len(names) == 1
@@ -528,10 +529,11 @@ def resolve_wiki(
     # from lint --json instead of scraping the prose
     diagnostics: list[str] = []
 
-    def _say(text: str) -> None:
-        """Record a diagnostic and stream it to stderr."""
-        diagnostics.append(text)
-        typer.echo(text, err=True)
+    def _say(template: str, *paths: pathlib.Path) -> None:
+        """Keep literal paths for lint --json and quote unsafe ones on stderr."""
+        diagnostics.append(template.format(*paths))
+        line = template.format(*(diagnostic(path) for path in paths))
+        typer.echo(line, err=True)
 
     # a path inside an existing wiki is never itself a root: the command
     # would grow a second root index and rewrite name: paths relative to the
@@ -543,7 +545,7 @@ def resolve_wiki(
     if enclosing is not None:
         if inside == 'refuse':
             raise _inside_wiki_error(enclosing)
-        _say(f'{wiki_root}: inside the wiki at {enclosing}; using that root')
+        _say('{}: inside the wiki at {}; using that root', wiki_root, enclosing)
         wiki_root = enclosing
     declared = (wiki_root / WIKI_SETTINGS).is_file()
     # an undeclared enclosing wiki leaves no marker for the resolution
@@ -574,7 +576,7 @@ def resolve_wiki(
                 enclosing = enclosing.parent
             if inside == 'refuse':
                 raise _inside_wiki_error(enclosing)
-            _say(f'{wiki_root}: inside the wiki at {enclosing}; using that root')
+            _say('{}: inside the wiki at {}; using that root', wiki_root, enclosing)
             wiki_root = enclosing
     # the root is declared by its settings marker; a bare index tree is
     # tolerated with a notice, and anything less is not a wiki
@@ -603,21 +605,25 @@ def resolve_wiki(
             os.stat(wiki_root / WIKI_SETTINGS)
         except FileNotFoundError:
             _say(
-                f'{wiki_root}: {WIKI_SETTINGS} missing; restore it from git, or'
-                f' run `wiki update` to recreate it with default settings'
+                f'{{}}: {WIKI_SETTINGS} missing; restore it from git, or'
+                ' run `wiki update` to recreate it with default settings',
+                wiki_root,
             )
         except OSError:
             pass
     elif not has_index:
         _say(
-            f'{wiki_root}: wiki root is missing its {WIKI_INDEX};'
-            f' restore it from git or run `wiki update` to rebuild it'
+            f'{{}}: wiki root is missing its {WIKI_INDEX};'
+            ' restore it from git or run `wiki update` to rebuild it',
+            wiki_root,
         )
     if declared and (wiki_root.parent / WIKI_INDEX).is_file():
         _say(
-            f'{wiki_root.parent / WIKI_INDEX} extends above the wiki root at'
-            f' {wiki_root} (a foreign or damaged outer index; the root is'
-            f' declared by {WIKI_SETTINGS})'
+            '{} extends above the wiki root at'
+            ' {} (a foreign or damaged outer index; the root is'
+            f' declared by {WIKI_SETTINGS})',
+            wiki_root.parent / WIKI_INDEX,
+            wiki_root,
         )
     cls = load_wiki_class(wiki_root, default=default)
     result = cls(wiki_root)
@@ -736,7 +742,7 @@ def refuse_nested_init(path: pathlib.Path) -> None:
     # refuse home directory
     if path.resolve() == pathlib.Path.home().resolve():
         raise ValueError(
-            f'Cannot initialize a wiki at the home directory: {path}'
+            f'Cannot initialize a wiki at the home directory: {diagnostic(path)}'
             f' ({WIKI_SETTINGS} there is the user-global trust store).'
         )
     # nested wikis have no boundary -- the outer update would rewrite the
@@ -755,7 +761,7 @@ def refuse_nested_init(path: pathlib.Path) -> None:
                 break
     if enclosing is not None:
         raise ValueError(
-            f'Cannot initialize inside the wiki at: {enclosing}'
+            f'Cannot initialize inside the wiki at: {diagnostic(enclosing)}'
             f' (nested wikis are not supported).'
         )
 
@@ -1188,8 +1194,8 @@ def _append_attributes(
     if wiki.util.git._git(cmd, cwd=path.parent, check=False):
         mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
         return (
-            f'Skipping {path}: it has uncommitted changes, so wiki did not add'
-            f' {mappings}; commit the file, then run `wiki config`'
+            f'Skipping {diagnostic(path)}: it has uncommitted changes, so wiki did'
+            f' not add {mappings}; commit the file, then run `wiki config`'
         )
     eol = '\r\n' if '\r\n' in current else '\n'
     text = current
@@ -1280,7 +1286,7 @@ def _open_config_home() -> int:
     enclosing = _wiki_holding(home)
     if enclosing is not None:
         raise PermissionError(
-            f'Refusing config home inside the wiki at: {enclosing};'
+            f'Refusing config home inside the wiki at: {diagnostic(enclosing)};'
             f' the trust store must live outside every wiki (point'
             f' {WIKI_CONFIG_DIR} elsewhere), or a wiki can vouch for itself.'
         )
@@ -1289,7 +1295,7 @@ def _open_config_home() -> int:
     except OSError as e:
         if e.errno in (errno.ELOOP, errno.ENOTDIR):
             raise PermissionError(
-                f'Refusing symlinked config home: {home}'
+                f'Refusing symlinked config home: {diagnostic(home)}'
                 f' (point {WIKI_CONFIG_DIR} at the real directory).'
             ) from e
         raise
@@ -1347,10 +1353,12 @@ def _open_store(path: pathlib.Path) -> Optional[int]:
         return None
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise PermissionError(f'Refusing symlinked trust store: {path}') from e
+            raise PermissionError(
+                f'Refusing symlinked trust store: {diagnostic(path)}'
+            ) from e
         if e.errno == errno.EACCES:
             raise PermissionError(
-                f'Cannot read the trust store: {path} (check its permissions).'
+                f'Cannot read the trust store: {diagnostic(path)} (check its permissions).'
             ) from e
         raise
     finally:
@@ -1359,14 +1367,16 @@ def _open_store(path: pathlib.Path) -> Optional[int]:
         status = os.fstat(fd)
         if not stat.S_ISREG(status.st_mode):
             raise PermissionError(
-                f'Trust store is not a regular file: {path};'
+                f'Trust store is not a regular file: {diagnostic(path)};'
                 f' remove it and re-run `wiki trust`.'
             )
         if status.st_nlink > 1:
-            raise PermissionError(f'Refusing hard-linked trust store: {path}')
+            raise PermissionError(
+                f'Refusing hard-linked trust store: {diagnostic(path)}'
+            )
         if status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise PermissionError(
-                f'Refusing group- or world-writable trust store: {path}'
+                f'Refusing group- or world-writable trust store: {diagnostic(path)}'
                 f' (mode {stat.S_IMODE(status.st_mode):04o});'
                 f' remove it and re-run `wiki trust`.'
             )
@@ -1391,7 +1401,7 @@ def _open_lock(path: pathlib.Path) -> int:
     writable descriptor on a foreign inode is one more thing to lose.
     """
     unusable = (
-        f'Trust-store lock is not a regular file: {path};'
+        f'Trust-store lock is not a regular file: {diagnostic(path)};'
         f' remove it and re-run `wiki trust`.'
     )
     try:
@@ -1402,7 +1412,9 @@ def _open_lock(path: pathlib.Path) -> int:
         )
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise PermissionError(f'Refusing symlinked trust-store lock: {path}') from e
+            raise PermissionError(
+                f'Refusing symlinked trust-store lock: {diagnostic(path)}'
+            ) from e
         # a directory refuses the O_CREAT open outright on Linux, and opens
         # for the S_ISREG probe below on macOS: name it the same way on both
         if e.errno == errno.EISDIR:
@@ -1413,7 +1425,9 @@ def _open_lock(path: pathlib.Path) -> int:
         if not stat.S_ISREG(status.st_mode):
             raise PermissionError(unusable)
         if status.st_nlink > 1:
-            raise PermissionError(f'Refusing hard-linked trust-store lock: {path}')
+            raise PermissionError(
+                f'Refusing hard-linked trust-store lock: {diagnostic(path)}'
+            )
     except BaseException:
         os.close(fd)
         raise
@@ -1461,20 +1475,22 @@ def _read_global_settings(*, strict: bool = False) -> dict:
                 else:
                     reason = e
                 raise ValueError(
-                    f'Trust store is corrupt: {path} ({reason});{stakes}'
+                    f'Trust store is corrupt: {diagnostic(path)} ({reason});{stakes}'
                 ) from e
             return {}
     if not isinstance(result, dict):
         if strict:
             raise ValueError(
-                f'Trust store is corrupt: {path} (top level is not an object);{stakes}'
+                f'Trust store is corrupt: {diagnostic(path)}'
+                f' (top level is not an object);{stakes}'
             )
         return {}
     # a wrong-shaped 'trusted' is the one the rewrite would silently discard,
     # so strict refuses it exactly as it refuses a wrong-shaped top level
     if strict and not isinstance(result.get('trusted', {}), dict):
         raise ValueError(
-            f'Trust store is corrupt: {path} (trusted is not an object);{stakes}'
+            f'Trust store is corrupt: {diagnostic(path)}'
+            f' (trusted is not an object);{stakes}'
         )
     return result
 
@@ -1552,8 +1568,8 @@ def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:
     result = [ancestor for ancestor in chain if _is_wiki_root(ancestor)]
     if len(result) > 1:
         raise ValueError(
-            f'Ambiguous wiki root: {result[0]} is nested inside the wiki at'
-            f' {result[-1]} (two {WIKI_SETTINGS} markers on one path).'
+            f'Ambiguous wiki root: {diagnostic(result[0])} is nested inside the wiki at'
+            f' {diagnostic(result[-1])} (two {WIKI_SETTINGS} markers on one path).'
         )
     return result
 
@@ -1587,16 +1603,16 @@ def _is_wiki_root(path: pathlib.Path) -> bool:
 def _inside_wiki_error(enclosing: pathlib.Path) -> ValueError:
     """Build the inside-an-enclosing-wiki error, naming the enclosing root."""
     return ValueError(
-        f'Path is inside the wiki at: {enclosing};'
-        f' pass --path {enclosing} and the root-relative name.'
+        f'Path is inside the wiki at: {diagnostic(enclosing)};'
+        f' pass --path {diagnostic(enclosing)} and the root-relative name.'
     )
 
 
 def _islands_wiki_error(island: pathlib.Path) -> ValueError:
     """Build the encloses-an-islanded-wiki error, naming the island."""
     return ValueError(
-        f'Path encloses the wiki at: {island}, islanded from this tree by an'
-        f' unindexed folder; run the command with --path {island}, or index'
+        f'Path encloses the wiki at: {diagnostic(island)}, islanded from this tree by an'
+        f' unindexed folder; run the command with --path {diagnostic(island)}, or index'
         f' the folder between them to make it part of this wiki.'
     )
 
@@ -1604,7 +1620,7 @@ def _islands_wiki_error(island: pathlib.Path) -> ValueError:
 def _no_wiki_error(root: pathlib.Path) -> NotADirectoryError:
     """Build the no-wiki-at-root error, naming the missing markers."""
     return NotADirectoryError(
-        f'No wiki at: {root} (missing {WIKI_SETTINGS} and {WIKI_INDEX}).'
+        f'No wiki at: {diagnostic(root)} (missing {WIKI_SETTINGS} and {WIKI_INDEX}).'
     )
 
 

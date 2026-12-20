@@ -6,6 +6,8 @@ import functools
 import pathlib
 from typing import Any
 
+from wiki.util.str import diagnostic
+
 __all__ = ['PageDecodeError']
 
 
@@ -43,7 +45,9 @@ class PageDecodeError(UnicodeDecodeError):
 
     def __str__(self: PageDecodeError) -> str:
         """Return the error line: the path, the byte and the remedy."""
-        return f'{self.path}: {_invalid_utf8(self)}; re-save the file as UTF-8'
+        return (
+            f'{diagnostic(self.path)}: {_invalid_utf8(self)}; re-save the file as UTF-8'
+        )
 
 
 # ------ helper classes
@@ -60,7 +64,7 @@ class _NotRegularFileError(OSError):
 
     def __init__(self: _NotRegularFileError, *, path: pathlib.Path) -> None:
         """Bind the file's ``path`` and name it in the message."""
-        super().__init__(f'Not a regular file: {path}')
+        super().__init__(f'Not a regular file: {diagnostic(path)}')
         self.path = path
 
 
@@ -75,7 +79,7 @@ class _SymlinkError(OSError):
 
     def __init__(self: _SymlinkError, *, path: pathlib.Path) -> None:
         """Bind the link's ``path`` and name it in the message."""
-        super().__init__(f'A symlink: {path}')
+        super().__init__(f'A symlink: {diagnostic(path)}')
         self.path = path
 
 

@@ -44,6 +44,7 @@ from wiki.exceptions import (
 )
 from wiki.typing import Link, PathLike
 from wiki.util.git import GitInputs
+from wiki.util.str import diagnostic
 
 from . import _obsidian, _search, _tzif, format
 from ._obsidian import (
@@ -2190,7 +2191,7 @@ class Wiki:
                 break
             if (ancestor / WIKI_SETTINGS).is_file():
                 raise ValueError(
-                    f'Path is inside the wiki at: {ancestor};'
+                    f'Path is inside the wiki at: {diagnostic(ancestor)};'
                     f' nested wikis are not supported.'
                 )
 
@@ -2577,7 +2578,7 @@ class Wiki:
         # any entry at the index's name counts as one, a dangling link too
         index_path = folder / WIKI_INDEX
         index_exists = (
-            f'Index already exists: {index_path.relative_to(self._root)}'
+            f'Index already exists: {diagnostic(index_path.relative_to(self._root))}'
             f' (edit it; the generator never overwrites).'
         )
         if os.path.lexists(index_path):
@@ -4505,7 +4506,7 @@ class Wiki:
         """Build the entry not-found error, naming any suggested read key."""
         message = f'Wiki entry not found: {name!r}'
         if suggestion is not None:
-            message += f' (did you mean {suggestion}?)'
+            message += f' (did you mean {diagnostic(suggestion)}?)'
         return FileNotFoundError(message)
 
     def _outside_root(self: Wiki, name: str) -> ValueError:
@@ -4581,13 +4582,16 @@ class Wiki:
                 return 'a scope is a folder and this is a page in the wiki root'
             folder = str(requested.parent)
             if self._is_scope(folder):
-                return f'a scope is a folder and this is a page; did you mean {folder}?'
+                return (
+                    'a scope is a folder and this is a page;'
+                    f' did you mean {diagnostic(folder)}?'
+                )
             return None
         # the root's own folder name, then a folder below the root
         if (len(requested.parts) > 1) and (requested.parts[0] == self._root.name):
             rest = str(pathlib.PurePosixPath(*requested.parts[1:]))
             if self._is_scope(rest):
-                return f'did you mean {rest}?'
+                return f'did you mean {diagnostic(rest)}?'
         return None
 
     def _is_scope(self: Wiki, path: str) -> bool:
@@ -5303,7 +5307,7 @@ class Wiki:
                     continue
                 index = aliased.get((status.st_dev, status.st_ino))
                 if index is not None:
-                    reason = f'the same file as {self._relpath(page)}'
+                    reason = f'the same file as {diagnostic(self._relpath(page))}'
                     raise _unreadable_index_error(self._relpath(index), reason)
         # then the first index that is a symlink to a file the walk does not keep
         if links:
@@ -6198,7 +6202,7 @@ class Wiki:
             if any(n not in suppressed for n in markers):
                 conflicted.append(str(path.relative_to(self._root)))
         if conflicted:
-            names = ', '.join(sorted(conflicted))
+            names = ', '.join(diagnostic(name) for name in sorted(conflicted))
             raise ValueError(
                 f'Merge conflict markers in: {names}; resolve them and rerun.'
             )
@@ -8420,7 +8424,8 @@ def _encloses_wiki_error(nested: pathlib.Path) -> ValueError:
     ``Path encloses the wiki at``, so a change to it is a breaking change.
     """
     return ValueError(
-        f'Path encloses the wiki at: {nested}; run the command from that declared root.'
+        f'Path encloses the wiki at: {diagnostic(nested)};'
+        ' run the command from that declared root.'
     )
 
 
@@ -8431,7 +8436,7 @@ def _malformed_json_error(name: str, e: Exception) -> ValueError:
         reason = wiki.exceptions._invalid_utf8(e)
     else:
         reason = e
-    return ValueError(f'Malformed JSON in {name}: {reason}')
+    return ValueError(f'Malformed JSON in {diagnostic(name)}: {reason}')
 
 
 def _unreadable_settings_error(reason: str) -> ValueError:
@@ -8441,7 +8446,7 @@ def _unreadable_settings_error(reason: str) -> ValueError:
 
 def _unreadable_index_error(index: str, reason: str) -> ValueError:
     """Build the unreadable-index error, naming the index and the cause."""
-    return ValueError(f'Cannot read {index} ({reason}).')
+    return ValueError(f'Cannot read {diagnostic(index)} ({reason}).')
 
 
 def _is_broken_link(path: pathlib.Path, error: OSError) -> bool:
@@ -8464,7 +8469,9 @@ def _link_folder_error(folder: str, reason: str) -> ValueError:
 
 def _vault_install_error(shown: str, reason: str) -> ValueError:
     """Build the Obsidian install error, naming the path and the cause."""
-    return ValueError(f'Cannot install the Obsidian config: {shown} {reason}.')
+    return ValueError(
+        f'Cannot install the Obsidian config: {diagnostic(shown)} {reason}.'
+    )
 
 
 def _wiki_write_error(shown: str, reason: str) -> ValueError:
@@ -8676,9 +8683,11 @@ def _git_failure(result: Optional[subprocess.CompletedProcess[bytes]]) -> str:
     """Return the line git failed with, or what stopped it, for a refusal to show."""
     if result is None:
         return 'git was not found'
-    lines = result.stderr.decode('utf-8', 'replace').splitlines()
+    lines = os.fsdecode(result.stderr).splitlines()
     first = next((line.strip() for line in lines if line.strip()), None)
-    return first or f'git ended with exit status: {result.returncode}'
+    if first is None:
+        return f'git ended with exit status: {result.returncode}'
+    return diagnostic(first)
 
 
 def _encloses_repository(path: pathlib.Path) -> bool:

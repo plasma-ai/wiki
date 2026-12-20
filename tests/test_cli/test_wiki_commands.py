@@ -52,6 +52,8 @@ __all__ = [
     'test_json_file_that_is_not_utf8_is_malformed_at_the_byte',
     'test_index_that_is_no_regular_file_stops_every_policy_command',
     'test_index_that_is_a_page_of_the_walk_stops_every_walking_command',
+    'test_index_refusal_quotes_an_unsafe_name',
+    'test_notices_quote_names_only_on_stderr',
     'test_map_without_counts_refuses_a_root_index_that_is_no_regular_file',
     'test_init_creates_root_index',
     'test_init_guards_existing_wiki',
@@ -850,6 +852,70 @@ def test_index_that_is_a_page_of_the_walk_stops_every_walking_command(
         assert result.returncode == 2, (args, result.stdout + result.stderr)
         assert result.stderr.splitlines() == [f'Error: {error}'], args
         assert _tree(root) == before, args
+
+
+@pytest.mark.parametrize(
+    argnames=('name', 'quoted'),
+    argvalues=[
+        pytest.param("reader's notes", False, id='printable'),
+        pytest.param('no\xa0break', False, id='nonbreaking-space'),
+        pytest.param('next\nline', True, id='line-break'),
+        pytest.param('color\x1b[31m', True, id='terminal-color'),
+        pytest.param('delete\x7f', True, id='delete'),
+        pytest.param('next\x85line', True, id='next-line'),
+        pytest.param('line\u2028break', True, id='line-separator'),
+        pytest.param('paragraph\u2029break', True, id='paragraph-separator'),
+        pytest.param('direction\u061c', True, id='arabic-letter-mark'),
+        pytest.param('mark\u200f', True, id='direction-mark'),
+        pytest.param('override\u202e', True, id='direction-override'),
+        pytest.param('isolate\u2066', True, id='direction-isolate'),
+    ],
+)
+def test_index_refusal_quotes_an_unsafe_name(
+    tmp_path: pathlib.Path,
+    name: str,
+    quoted: bool,
+) -> None:
+    """A folder name cannot add a line or change the terminal's display."""
+    root = tmp_path / 'wiki'
+    _write(root / '.wiki' / 'settings.json', '{}')
+    _write(root / '_index.md', '# Root\n')
+    folder = root / name
+    folder.mkdir()
+    index = folder / '_index.md'
+    index.symlink_to('gone.md')
+
+    result = _wiki(root, 'update')
+    assert result.returncode == 2, result.stdout + result.stderr
+    path = f'{name}/_index.md'
+    shown = repr(path) if quoted else path
+    assert result.stderr == f'Error: Cannot read {shown} (a broken link).\n'
+
+
+def test_notices_quote_names_only_on_stderr(tmp_path: pathlib.Path) -> None:
+    """Names stay literal in the report, even where stderr must escape them."""
+    root = tmp_path / 'wiki\nroot'
+    _write(root / '_index.md', '---\nname: Root\n---\n\n# Root\n\n***\n')
+    name = "reader's\x1b[31m.md"
+    _write(root / name, 'Text.\r\n')
+
+    prose = _wiki(root, 'lint', '--full')
+    assert prose.returncode == 1, prose.stdout + prose.stderr
+    assert f'{name!r}: CRLF line endings' in prose.stderr
+    assert name in prose.stdout
+    result = _wiki(root, 'lint', '--json')
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stderr.startswith(f'{str(root)!r}: .wiki/settings.json missing')
+    document = json.loads(result.stdout)
+    assert any(row['text'].startswith(f'{root}:') for row in document['notes'])
+    assert any(row.get('path') == name for row in document['issues'])
+    assert any(row['text'].startswith(f'{name}:') for row in document['notes'])
+
+    for args in (('--check', '--full'), ()):
+        result = _wiki(root, 'update', *args)
+        assert result.returncode in (0, 1), result.stdout + result.stderr
+        assert f'Skipping {name!r}: invalid name' in result.stderr
+        assert name not in result.stderr
 
 
 def test_map_without_counts_refuses_a_root_index_that_is_no_regular_file(
@@ -6481,6 +6547,7 @@ def test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone(
         pytest.param('failing', True, id='git-failing'),
         pytest.param('failing to list the index', True, id='git-failing-to-list'),
         pytest.param('failing silently', True, id='git-failing-silently'),
+        pytest.param('failing with bytes', True, id='git-non-utf8'),
         pytest.param('missing', False, id='outside-a-repository'),
     ],
 )
@@ -6511,6 +6578,7 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
     scripts = {
         'failing': "echo 'fatal: detected dubious ownership' >&2\nexit 128\n",
         'failing silently': 'exit 128\n',
+        'failing with bytes': "printf 'fatal: \\377\\033[31m\\n' >&2\nexit 128\n",
         'failing to list the index': (
             "case \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' >&2;"
             f' exit 128;; esac\nexec {GIT} "$@"\n'
@@ -6530,6 +6598,7 @@ def test_config_refuses_a_symlink_where_git_cannot_answer(
             'failing': 'fatal: detected dubious ownership',
             'failing to list the index': 'fatal: index file corrupt',
             'failing silently': 'git ended with exit status: 128',
+            'failing with bytes': repr('fatal: \udcff\x1b[31m'),
         }
         error = (
             f'Cannot install the Obsidian config: .obsidian {_UNCHECKED_LINK}'
@@ -9771,15 +9840,17 @@ def test_trust_refuses_a_store_that_is_not_utf8_naming_the_byte(
     root = tmp_path / 'wiki'
     assert _wiki(tmp_path, 'init', '--path', str(root)).returncode == 0
     # a trusted path spelled with a Latin-1 e-acute
-    store = pathlib.Path(os.environ[WIKI_CONFIG_DIR]) / 'settings.json'
+    home = tmp_path / 'config\nhome'
+    home.mkdir()
+    store = home / 'settings.json'
     valid = b'{"trusted": {"/caf'
     corrupt = valid + b'\xe9": "2000-01-01T00:00:00Z"}}\n'
     store.write_bytes(corrupt)
 
-    result = _wiki(root, 'trust', '--path', str(root))
+    result = _wiki(root, 'trust', '--path', str(root), env={WIKI_CONFIG_DIR: str(home)})
     assert result.returncode == 2, result.stdout + result.stderr
     reason = f'not valid UTF-8 at byte {len(valid)}'
-    assert f'Error: Trust store is corrupt: {store} ({reason});' in result.stderr
+    assert f'Error: Trust store is corrupt: {str(store)!r} ({reason});' in result.stderr
     assert 'codec' not in result.stdout + result.stderr
     assert store.read_bytes() == corrupt
 
