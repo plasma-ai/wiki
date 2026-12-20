@@ -212,21 +212,24 @@ jobs:
       - name: Smoke-test installed wheel on musl
         if: matrix.manylinux == 'musllinux_1_2'
         run: |
-          docker run --rm --volume "$PWD/dist:/dist" public.ecr.aws/docker/library/python:3.14-alpine sh -ec '
+          mkdir "$RUNNER_TEMP/trace"
+          # Anonymous pulls can be rate limited on shared runners. Only the
+          # image download may fall back to Docker Hub.
+          image=python:3.14-alpine
+          mirror="public.ecr.aws/docker/library/$image"
+          if docker pull "$mirror"; then
+            image="$mirror"
+          fi
+          docker run --rm --volume "$PWD/dist:/dist" --volume "$RUNNER_TEMP/trace:/trace" "$image" sh -ec '
             pip install /dist/*.whl
-            wiki --version
+            WIKI_TRACE=/trace/record wiki --version
             cd "$(mktemp -d)"
             wiki install --project
           '
       - name: Check binary's build id is the workflow's commit
         run: |
-          mkdir "$RUNNER_TEMP/trace"
-          if [[ "${{ matrix.manylinux }}" == musllinux_1_2 ]]; then
-            docker run --rm --volume "$PWD/dist:/dist" --volume "$RUNNER_TEMP/trace:/trace" public.ecr.aws/docker/library/python:3.14-alpine sh -ec '
-              pip install /dist/*.whl
-              WIKI_TRACE=/trace/record wiki --version
-            '
-          else
+          if [[ "${{ matrix.manylinux }}" != musllinux_1_2 ]]; then
+            mkdir "$RUNNER_TEMP/trace"
             WIKI_TRACE="$RUNNER_TEMP/trace/record" smoke/bin/wiki --version
           fi
           build=$(jq -r .build "$RUNNER_TEMP/trace/record")
