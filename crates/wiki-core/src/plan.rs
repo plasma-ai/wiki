@@ -431,29 +431,33 @@ pub enum ReadChildError {
 /// system may take it for the same file, and its reader reads the file
 /// from the disk, as v1 does.
 #[derive(Debug, Default)]
-pub struct Children {
-    /// Each file's position and fields, by its path.
-    files: HashMap<RelativePath, (Position, ChildFields)>,
+pub struct Children<'a> {
+    /// Stage A owns the paths and fields until every index is built.
+    files: HashMap<&'a RelativePath, (Position, &'a ChildFields)>,
 }
 
-impl Children {
-    /// Adds the fields of the file at `path`, which stands at `position`.
-    pub fn insert(&mut self, path: RelativePath, position: Position, fields: ChildFields) {
+impl<'a> Children<'a> {
+    /// Creates an empty lookup pre-sized for `capacity` entries.
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self {
+            files: HashMap::with_capacity(capacity),
+        }
+    }
+
+    /// Inserts a borrowed reference to the file at `path` and its fields.
+    pub fn insert(&mut self, path: &'a RelativePath, position: Position, fields: &'a ChildFields) {
         self.files.insert(path, (position, fields));
     }
 
-    /// Returns the fields of `file` as the plan of the index at `reader`
-    /// sees them: those of a file v1 plans before that index, and `None`
-    /// for any other, whose planned text v1 has not staged by then.
-    pub fn seen_from(&self, reader: Position, file: &RelativePath) -> Option<&ChildFields> {
-        let (position, fields) = self.files.get(file)?;
-        (*position < reader).then_some(fields)
+    /// An index sees only fields from files planned before it.
+    pub fn seen_from(&self, reader: Position, file: &RelativePath) -> Option<&'a ChildFields> {
+        let &(position, fields) = self.files.get(file)?;
+        (position < reader).then_some(fields)
     }
 
-    /// Returns the fields of `file` as a reader of the whole plan sees
-    /// them, as `lint` does.
-    pub fn get(&self, file: &RelativePath) -> Option<&ChildFields> {
-        self.files.get(file).map(|(_, fields)| fields)
+    /// Lint sees the whole plan, regardless of the order of the files.
+    pub fn get(&self, file: &RelativePath) -> Option<&'a ChildFields> {
+        self.files.get(file).map(|&(_, fields)| fields)
     }
 }
 

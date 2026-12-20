@@ -14,7 +14,7 @@
 //! opens this one, so a search by either version leaves the other's index
 //! as it was.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fs;
@@ -26,6 +26,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -59,7 +60,6 @@ use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 use crate::timing::Stage;
-use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::WalkError;
 
@@ -73,7 +73,7 @@ pub(crate) const DATABASE: &str = "search.v2.db";
 /// The version of the index's tables and of what fills them. A change to the
 /// columns, the tokenizer or the fields of a page changes it, so an index of
 /// another version is dropped and filled again on the next search.
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 
 /// The weights BM25 gives the fields, in the order of the table's columns:
 /// title, desc, headings, tags and body. A page's name and description name
@@ -337,6 +337,22 @@ struct Signature {
     size: i64,
 }
 
+/// A page present on disk, paired with its database reconciliation state
+/// during [`refresh`].
+#[derive(Debug, Clone, Copy)]
+struct Present<'a> {
+    /// The walked path relative to the wiki root.
+    file: &'a RelativePath,
+    /// Its current mtime and size on disk.
+    signature: Signature,
+    /// Whether this path already exists in the `files` table.
+    in_db: bool,
+    /// Whether the `files` row already matches `signature`.
+    unchanged: bool,
+    /// The existing `notes_fts` rowid when `in_db` is true.
+    fts_rowid: Option<i64>,
+}
+
 /// The fields of a page, the columns of its row.
 struct Fields {
     /// Its stem, and its frontmatter's name and title where each differs
@@ -348,8 +364,18 @@ struct Fields {
     headings: String,
     /// Its frontmatter's `tags` field, as written.
     tags: String,
-    /// Its body.
-    body: String,
+    /// Full decoded page text, sliced at `body_start` to avoid a second full
+    /// body copy during FTS5 ingestion.
+    source: String,
+    /// Byte offset where the body begins inside `source`.
+    body_start: usize,
+}
+
+impl Fields {
+    /// Returns the page's body slice.
+    fn body(&self) -> &str {
+        &self.source[self.body_start..]
+    }
 }
 
 /// What a read of a page found.
@@ -396,11 +422,8 @@ fn searched(
         || listing.walk(&RelativePath::root(), context),
     );
     notices.extend(walked);
-    let files: Vec<RelativePath> = result?
-        .search_files(false)
-        .into_iter()
-        .filter(|path| PurePath::new(path.as_str()).name() != INDEX)
-        .collect();
+    let tree = result?;
+    let files = tree.markdown_pages();
     let expression = match_expression(query)?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT);
     let root = listing.root();
@@ -481,7 +504,7 @@ fn is_curable(error: &rusqlite::Error) -> bool {
 /// `limit` of them.
 fn rank(
     root: &Path,
-    files: &[RelativePath],
+    files: &[&RelativePath],
     expression: &str,
     scope: &RelativePath,
     limit: NonZeroU64,
@@ -554,9 +577,9 @@ fn rank(
 /// A file of the write-ahead log that cannot be written is left by another
 /// user, and SQLite builds differ in how they fail on one, so the index is
 /// removed first. The test opens each file for writing without waiting
-/// (`O_NONBLOCK`), as an open of a FIFO waits for a reader, and a failed
-/// open counts only where the file is regular. An index that cannot be
-/// opened is removed and made anew, once.
+/// (`O_NONBLOCK`), as an open of a FIFO waits for a reader. Only a regular
+/// file that denies the write counts. A lock or I/O error at open leaves
+/// the index in place, as it does during the query.
 fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
     let cache = root.join(CACHE);
     fs::create_dir_all(&cache).map_err(|error| SearchError::Cache {
@@ -578,20 +601,13 @@ fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&companion)
-            .is_err()
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
             && companion.is_file()
     });
     if stale {
         discard(&cache)?;
     }
-    let path = cache.join(DATABASE);
-    match connect(&path) {
-        Ok(connection) => Ok(connection),
-        Err(_) => {
-            discard(&cache)?;
-            Ok(connect(&path)?)
-        }
-    }
+    Ok(connect(&cache.join(DATABASE))?)
 }
 
 /// Removes the index in the cache folder `cache`, with the files of its
@@ -614,192 +630,371 @@ fn discard(cache: &Path) -> Result<(), SearchError> {
 /// here, before any row is read.
 fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
     let connection = Connection::open(path)?;
-    connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.execute_batch("PRAGMA page_size=8192;")?;
+    connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
+    connection.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
     Ok(connection)
+}
+
+/// Returns whether the index has all three tables and the right version.
+/// A missing table invalidates the other two: the signatures and the
+/// full-text rows must describe the same pages.
+fn schema_matches(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    let complete: bool = connection.query_row(
+        "SELECT count(*) = 3 FROM sqlite_schema WHERE type = 'table' \
+        AND name IN ('meta', 'files', 'notes_fts')",
+        (),
+        |row| row.get(0),
+    )?;
+    if !complete {
+        return Ok(false);
+    }
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key = 'schema_version' AND value = ?)",
+        (SCHEMA_VERSION,),
+        |row| row.get(0),
+    )
+}
+
+/// Returns whether the index holds exactly the paths and signatures in
+/// `present`, without taking a write lock.
+fn is_current(
+    connection: &Connection,
+    present: &HashMap<Cow<'_, str>, Present<'_>>,
+    context: Context<'_>,
+) -> Result<bool, SearchError> {
+    context.check_interrupt()?;
+    if !schema_matches(connection)? {
+        return Ok(false);
+    }
+    let mut statement = connection.prepare("SELECT path, mtime_ns, size FROM files")?;
+    let mut rows = statement.query(())?;
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        context.check_interrupt()?;
+        let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        let signature = Signature {
+            mtime_ns: row.get(1)?,
+            size: row.get(2)?,
+        };
+        if present.get(path).map(|entry| entry.signature) != Some(signature) {
+            return Ok(false);
+        }
+        count += 1;
+    }
+    Ok(count == present.len())
 }
 
 /// Brings the index level with `files`, below the wiki's root `root`: the
 /// rows of pages gone are dropped, and each page whose size or modification
 /// time changed is read again, in path order.
 ///
-/// The write lock is taken first, so two searches that refresh at once take
-/// turns. A page that cannot be read keeps the row it had, with a
-/// read-skip notice. One never indexed that is not UTF-8 or not a regular
-/// file is recorded with no row, so it is not read again until it changes;
-/// one whose read failed otherwise is not recorded, so the next search
-/// reads it again, since a mode or a limit can change with no change to
-/// its time or size. A page larger than memory holds fails the refresh.
+/// Warm queries whose files match the index return after a read-only check
+/// without taking a write lock. Otherwise the write lock is taken first, so
+/// two searches that refresh at once take turns. A page that cannot be read
+/// keeps the row it had, with a read-skip notice. One never indexed that is
+/// not UTF-8 or not a regular file is recorded with no row, so it is not
+/// read again until it changes; one whose read failed otherwise is not
+/// recorded, so the next search reads it again, since a mode or a limit can
+/// change with no change to its time or size. A page larger than memory
+/// holds fails the refresh.
 fn refresh(
     connection: &mut Connection,
     root: &Path,
-    files: &[RelativePath],
+    files: &[&RelativePath],
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<(), SearchError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    ensure_schema(&transaction)?;
-    // Stat each page, in Python's order of paths, so that of two paths of
-    // one name in NFC the last is kept, as in v1.
-    let mut sorted: Vec<&RelativePath> = files.iter().collect();
-    sorted.sort_by(|left, right| left.as_str().split('/').cmp(right.as_str().split('/')));
+    // Stat each page in parallel, then insert in Python's order of paths so
+    // that of two paths of one name in NFC the last is kept, as in v1.
+    let mut sorted: Vec<&RelativePath> = files.to_vec();
+    sorted.sort_unstable_by(|left, right| left.as_str().split('/').cmp(right.as_str().split('/')));
     sorted.dedup();
-    let mut present: BTreeMap<String, (&RelativePath, Signature)> = BTreeMap::new();
-    for path in sorted {
-        context.check_interrupt()?;
+    let stats = parallel::map(&sorted, context, |path| {
         let Ok(metadata) = fs::metadata(root.join(path.as_str())) else {
-            continue;
+            return Ok::<_, SearchError>(None);
         };
         let signature = Signature {
-            mtime_ns: mtime_ns(metadata.mtime(), metadata.mtime_nsec())
-                .ok_or_else(|| SearchError::Mtime { path: path.clone() })?,
+            mtime_ns: mtime_ns(metadata.mtime(), metadata.mtime_nsec()).ok_or_else(|| {
+                SearchError::Mtime {
+                    path: (*path).clone(),
+                }
+            })?,
             size: i64::try_from(metadata.size()).expect("a file's size should fit an i64"),
         };
-        present.insert(unicode::nfc(path.as_str()).into_owned(), (path, signature));
+        let key = unicode::nfc(path.as_str());
+        Ok(Some((key, *path, signature)))
+    })?;
+    let mut present: HashMap<Cow<'_, str>, Present<'_>> = HashMap::with_capacity(stats.len());
+    for entry in stats.into_iter().flatten() {
+        let (key, file, signature) = entry;
+        present.insert(
+            key,
+            Present {
+                file,
+                signature,
+                in_db: false,
+                unchanged: false,
+                fts_rowid: None,
+            },
+        );
     }
-    let indexed: HashMap<String, Signature> = transaction
-        .prepare("SELECT path, mtime_ns, size FROM files")?
-        .query_map((), |row| {
-            Ok((
-                row.get(0)?,
-                Signature {
-                    mtime_ns: row.get(1)?,
-                    size: row.get(2)?,
-                },
-            ))
-        })?
-        .collect::<Result<_, _>>()?;
-    let removed: BTreeSet<&String> = indexed
-        .keys()
-        .filter(|path| !present.contains_key(*path))
-        .collect();
-    let changed: Vec<&String> = present
-        .iter()
-        .filter(|(path, (_, signature))| indexed.get(*path) != Some(signature))
-        .map(|(path, _)| path)
-        .collect();
-    // The path is no column FTS5 indexes, so one scan finds the rows of
-    // every page removed or changed; only a page with a signature has one.
-    let stale: BTreeSet<&String> = changed
-        .iter()
-        .copied()
-        .filter(|path| indexed.contains_key(*path))
-        .chain(removed.iter().copied())
-        .collect();
-    let mut rowids = HashMap::new();
-    if !stale.is_empty() {
-        let mut statement = transaction.prepare("SELECT rowid, path FROM notes_fts")?;
+
+    // Read the schema and the signatures from one snapshot. If a writer
+    // is needed, check both again under its lock.
+    let snapshot = connection.transaction()?;
+    if is_current(&snapshot, &present, context)? {
+        return Ok(());
+    }
+    drop(snapshot);
+
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    ensure_schema(&transaction)?;
+    let mut removed: Vec<(String, Option<i64>)> = Vec::new();
+    let mut existing_rows = 0_usize;
+    {
+        let mut statement =
+            transaction.prepare("SELECT path, mtime_ns, size, fts_rowid FROM files")?;
         let mut rows = statement.query(())?;
         while let Some(row) = rows.next()? {
-            let path: String = row.get(1)?;
-            if stale.contains(&path) {
-                rowids.insert(path, row.get::<_, i64>(0)?);
-            }
-        }
-    }
-    for path in &removed {
-        if let Some(rowid) = rowids.get(*path) {
-            transaction.execute("DELETE FROM notes_fts WHERE rowid = ?", (rowid,))?;
-        }
-        transaction.execute("DELETE FROM files WHERE path = ?", (path,))?;
-    }
-    // The pages are read in parallel, and their rows written in path order,
-    // so the rows and the notices come out the same on every run.
-    let reads = context.time(
-        || Stage::Read,
-        || {
-            parallel::map(&changed, context, |path| {
-                let (file, _) = present[*path];
-                match read::read_text(root, file) {
-                    Ok(text) => fields(file, &text).map(Read::Fields).map_err(|error| {
-                        SearchError::ReadField {
-                            path: file.clone(),
-                            error,
-                        }
-                    }),
-                    Err(ReadError::Os { path, error })
-                        if error.kind() == io::ErrorKind::OutOfMemory =>
-                    {
-                        Err(SearchError::Read(ReadError::Os { path, error }))
-                    }
-                    Err(ReadError::Decode { .. } | ReadError::NotFile { .. }) => {
-                        Ok(Read::Unreadable)
-                    }
-                    Err(ReadError::Os { .. }) => Ok(Read::Failed),
+            context.check_interrupt()?;
+            existing_rows += 1;
+            let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let signature = Signature {
+                mtime_ns: row.get(1)?,
+                size: row.get(2)?,
+            };
+            let fts_rowid: Option<i64> = row.get(3)?;
+            if let Some(entry) = present.get_mut(path) {
+                entry.in_db = true;
+                entry.fts_rowid = fts_rowid;
+                if entry.signature == signature {
+                    entry.unchanged = true;
                 }
-            })
-        },
-    )?;
-    for (path, read) in changed.into_iter().zip(reads) {
-        let (_, signature) = present[path];
-        let Read::Fields(fields) = read else {
-            notices.push(Notice::ReadSkip { path: path.clone() });
-            if matches!(read, Read::Unreadable) && !indexed.contains_key(path) {
-                transaction.execute(
-                    "INSERT INTO files(path, mtime_ns, size) VALUES (?, ?, ?)",
-                    (path, signature.mtime_ns, signature.size),
-                )?;
+            } else {
+                removed.push((path.to_owned(), fts_rowid));
             }
-            continue;
-        };
-        let folder = PurePath::new(path).parent().to_string();
-        if let Some(rowid) = rowids.get(path) {
-            transaction.execute("DELETE FROM notes_fts WHERE rowid = ?", (rowid,))?;
         }
+    }
+    let mut changed: Vec<&str> = present
+        .iter()
+        .filter(|(_, entry)| !entry.unchanged)
+        .map(|(path, _)| path.as_ref())
+        .collect();
+    changed.sort_unstable();
+
+    let changed_bytes: u64 = changed.iter().fold(0_u64, |acc, path| {
+        acc.saturating_add(u64::try_from(present[*path].signature.size).unwrap_or(0))
+    });
+    let (cache_kib, hashsize_bytes, batch_size, queue_depth) = if changed_bytes >= 128 * 1024 * 1024
+    {
+        (Some(32_768_u32), Some(33_554_432_u32), 512_usize, 2_usize)
+    } else if changed_bytes >= 32 * 1024 * 1024 {
+        (Some(16_384_u32), Some(16_777_216_u32), 512_usize, 2_usize)
+    } else if changed_bytes >= 8 * 1024 * 1024 {
+        (Some(4_096_u32), Some(4_194_304_u32), 256_usize, 1_usize)
+    } else {
+        (None, None, 256_usize, 1_usize)
+    };
+    if let Some(kib) = cache_kib {
+        transaction.execute_batch(&format!("PRAGMA cache_size=-{kib};"))?;
+    }
+    if existing_rows == 0 || hashsize_bytes.is_some() {
+        let hashsize = hashsize_bytes.unwrap_or(1_048_576);
         transaction.execute(
-            "INSERT INTO files(path, mtime_ns, size) VALUES (?, ?, ?) \
-            ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, size=excluded.size",
-            (path, signature.mtime_ns, signature.size),
-        )?;
-        transaction.execute(
-            "INSERT INTO notes_fts(title, desc, headings, tags, body, path, folder) \
-            VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                fields.title,
-                fields.desc,
-                fields.headings,
-                fields.tags,
-                fields.body,
-                path,
-                folder,
-            ),
+            "INSERT INTO notes_fts(notes_fts, rank) VALUES('hashsize', ?)",
+            (i64::from(hashsize),),
         )?;
     }
+
+    if !removed.is_empty() {
+        removed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut delete_fts = transaction.prepare("DELETE FROM notes_fts WHERE rowid = ?")?;
+        let mut delete_file = transaction.prepare("DELETE FROM files WHERE path = ?")?;
+        for (path, rowid) in &removed {
+            context.check_interrupt()?;
+            if let Some(rowid) = rowid {
+                delete_fts.execute((*rowid,))?;
+            }
+            delete_file.execute((path.as_str(),))?;
+        }
+    }
+
+    // The pages are read in parallel, and their rows written in path order,
+    // so the rows and the notices come out the same on every run. For large
+    // refreshes, pipeline bounded batches from Rayon into the single SQLite
+    // writer to cap peak RSS and overlap extraction with FTS5 indexing.
+    let mut pending_notices: Vec<Notice> = Vec::new();
+    let read_one = |path: &&str| -> Result<Read, SearchError> {
+        let entry = present[*path];
+        match read::read_text(root, entry.file) {
+            Ok(text) => {
+                fields(entry.file, text)
+                    .map(Read::Fields)
+                    .map_err(|error| SearchError::ReadField {
+                        path: entry.file.clone(),
+                        error,
+                    })
+            }
+            Err(ReadError::Os { path, error }) if error.kind() == io::ErrorKind::OutOfMemory => {
+                Err(SearchError::Read(ReadError::Os { path, error }))
+            }
+            Err(ReadError::Decode { .. } | ReadError::NotFile { .. }) => Ok(Read::Unreadable),
+            Err(ReadError::Os { .. }) => Ok(Read::Failed),
+        }
+    };
+
+    if !changed.is_empty() {
+        let mut statements = WriteStatements::prepare(&transaction)?;
+        let read = |paths: &[&str]| {
+            context.time(|| Stage::Read, || parallel::map(paths, context, read_one))
+        };
+        let mut write = |paths: &[&str], reads| {
+            context.check_interrupt()?;
+            write_batch_stmts(
+                &transaction,
+                &mut statements,
+                &present,
+                paths,
+                reads,
+                &mut pending_notices,
+            )
+        };
+        let batches = changed.chunks(batch_size);
+        // The writer must never block a pool worker waiting for another
+        // worker in the same pool. A single batch needs no channel either.
+        if batches.len() == 1 || rayon::current_thread_index().is_some() {
+            for paths in batches {
+                write(paths, read(paths)?)?;
+            }
+        } else {
+            rayon::in_place_scope(|scope| {
+                let (sender, receiver) = mpsc::sync_channel(queue_depth);
+                scope.spawn(move |_| {
+                    for paths in batches {
+                        let reads = read(paths);
+                        let failed = reads.is_err();
+                        if sender.send((paths, reads)).is_err() || failed {
+                            break;
+                        }
+                    }
+                });
+                // Returning drops the receiver before the scope joins the
+                // reader, so a failed write wakes a reader blocked in send.
+                for (paths, reads) in receiver {
+                    write(paths, reads?)?;
+                }
+                Ok::<_, SearchError>(())
+            })?;
+        }
+    }
+
     transaction.commit()?;
+    notices.extend(pending_notices);
     Ok(())
 }
 
-/// Makes the index's tables where they are missing, and drops those of
-/// another version first, so they are filled again.
-fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
-    transaction.execute(
-        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)",
-        (),
-    )?;
-    let version: Option<String> = transaction
-        .prepare("SELECT value FROM meta WHERE key = 'schema_version'")?
-        .query_map((), |row| row.get::<_, Option<String>>(0))?
-        .next()
-        .transpose()?
-        .flatten();
-    if version.is_some_and(|version| version != SCHEMA_VERSION) {
-        transaction.execute("DROP TABLE IF EXISTS notes_fts", ())?;
-        transaction.execute("DROP TABLE IF EXISTS files", ())?;
+/// Prepared SQLite statements reused across batched FTS5 writes.
+struct WriteStatements<'tx> {
+    /// Deletes an existing `notes_fts` row by rowid.
+    delete_fts: rusqlite::Statement<'tx>,
+    /// Inserts or updates a row in `files`.
+    upsert_file: rusqlite::Statement<'tx>,
+    /// Inserts a row into `notes_fts`.
+    insert_fts: rusqlite::Statement<'tx>,
+}
+
+impl<'tx> WriteStatements<'tx> {
+    /// Prepares the SQLite statements needed to write page batches.
+    fn prepare(transaction: &'tx Transaction<'_>) -> Result<Self, rusqlite::Error> {
+        Ok(Self {
+            delete_fts: transaction.prepare("DELETE FROM notes_fts WHERE rowid = ?")?,
+            upsert_file: transaction.prepare(
+                "INSERT INTO files(path, mtime_ns, size, fts_rowid) VALUES (?, ?, ?, ?) \
+                ON CONFLICT(path) DO UPDATE SET mtime_ns=excluded.mtime_ns, \
+                size=excluded.size, fts_rowid=excluded.fts_rowid",
+            )?,
+            insert_fts: transaction.prepare(
+                "INSERT INTO notes_fts(title, desc, headings, tags, body, path, folder) \
+                VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )?,
+        })
     }
-    transaction.execute(
-        "CREATE TABLE IF NOT EXISTS files (\
-        path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL)",
-        (),
+}
+
+/// Inserts or updates a batch of read pages using already-prepared SQLite
+/// statements.
+fn write_batch_stmts(
+    transaction: &Transaction<'_>,
+    statements: &mut WriteStatements<'_>,
+    present: &HashMap<Cow<'_, str>, Present<'_>>,
+    paths: &[&str],
+    reads: Vec<Read>,
+    notices: &mut Vec<Notice>,
+) -> Result<(), SearchError> {
+    for (&path, read) in paths.iter().zip(reads) {
+        let entry = present[path];
+        let Read::Fields(fields) = read else {
+            notices.push(Notice::ReadSkip {
+                path: path.to_owned(),
+            });
+            if matches!(read, Read::Unreadable) && !entry.in_db {
+                statements.upsert_file.execute((
+                    path,
+                    entry.signature.mtime_ns,
+                    entry.signature.size,
+                    None::<i64>,
+                ))?;
+            }
+            continue;
+        };
+        let folder = PurePath::parent_of(path);
+        if let Some(rowid) = entry.fts_rowid {
+            statements.delete_fts.execute((rowid,))?;
+        }
+        statements.insert_fts.execute((
+            &fields.title,
+            &fields.desc,
+            &fields.headings,
+            &fields.tags,
+            fields.body(),
+            path,
+            folder,
+        ))?;
+        let fts_rowid = transaction.last_insert_rowid();
+        statements.upsert_file.execute((
+            path,
+            entry.signature.mtime_ns,
+            entry.signature.size,
+            Some(fts_rowid),
+        ))?;
+    }
+    Ok(())
+}
+
+/// Rebuilds all the index tables together if one is missing or their
+/// version differs.
+fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), rusqlite::Error> {
+    if schema_matches(transaction)? {
+        return Ok(());
+    }
+    transaction.execute_batch(
+        "DROP TABLE IF EXISTS notes_fts;
+        DROP TABLE IF EXISTS files;
+        DROP TABLE IF EXISTS meta;
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE files (
+            path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
+            fts_rowid INTEGER
+        );
+        CREATE VIRTUAL TABLE notes_fts USING fts5(
+            title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED,
+            tokenize=\"unicode61 remove_diacritics 2\", prefix=\"2 3\"
+        );",
     )?;
     transaction.execute(
-        "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(\
-        title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED, \
-        tokenize=\"unicode61 remove_diacritics 2\", prefix=\"2 3\")",
-        (),
-    )?;
-    transaction.execute(
-        "INSERT INTO meta(key, value) VALUES('schema_version', ?) \
-        ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
         (SCHEMA_VERSION,),
     )?;
     Ok(())
@@ -815,9 +1010,11 @@ fn mtime_ns(seconds: i64, nanoseconds: i64) -> Option<i64> {
 /// Returns the fields of the page `path` whose text is `text`, as v1's
 /// `_read_fields` reads them: the title is the page's stem, then its name
 /// and its title where each is set and differs from those before it.
-fn fields(path: &RelativePath, text: &str) -> Result<Fields, ReadFieldError> {
-    let (frontmatter, body) = wiki_format::parse_page(text);
-    let mut titles = vec![PurePath::new(path.as_str()).stem().to_owned()];
+fn fields(path: &RelativePath, text: String) -> Result<Fields, ReadFieldError> {
+    let (frontmatter, body) = wiki_format::parse_page(&text);
+    let body_start = text.len() - body.len();
+    debug_assert_eq!(&text[body_start..], body);
+    let mut titles = vec![PurePath::stem_of(path.as_str()).to_owned()];
     let (desc, tags) = match frontmatter {
         Some(frontmatter) => {
             let name = frontmatter.name()?;
@@ -836,17 +1033,21 @@ fn fields(path: &RelativePath, text: &str) -> Result<Fields, ReadFieldError> {
         }
         None => (String::new(), String::new()),
     };
+    let headings = HEADING.findall(body).join(" ");
     Ok(Fields {
         title: titles.join(" "),
         desc,
-        headings: HEADING.findall(body).join(" "),
+        headings,
         tags,
-        body: body.to_owned(),
+        source: text,
+        body_start,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
 
     /// Checks that a modification time is the signature's nanoseconds up to
@@ -859,5 +1060,76 @@ mod tests {
         assert_eq!(mtime_ns(9_223_372_036, 854_775_808), None);
         assert_eq!(mtime_ns(-9_223_372_037, 145_224_192), Some(i64::MIN));
         assert_eq!(mtime_ns(-9_223_372_037, 145_224_191), None);
+    }
+
+    /// Checks that `is_current` returns `false` whenever `meta`, `notes_fts`,
+    /// or `files` is missing or incomplete so `refresh` rebuilds the schema.
+    #[test]
+    fn is_current_rejects_missing_or_incomplete_tables() -> Result<(), Box<dyn std::error::Error>> {
+        let running = AtomicBool::new(false);
+        let context = Context::new(&running);
+        let present = HashMap::new();
+
+        let connection = Connection::open_in_memory()?;
+        assert!(!is_current(&connection, &present, context)?);
+
+        connection.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)", ())?;
+        assert!(!is_current(&connection, &present, context)?);
+
+        connection.execute(
+            "INSERT INTO meta(key, value) VALUES ('schema_version', ?)",
+            (SCHEMA_VERSION,),
+        )?;
+        assert!(!is_current(&connection, &present, context)?);
+
+        connection.execute("CREATE VIRTUAL TABLE notes_fts USING fts5(body)", ())?;
+        assert!(!is_current(&connection, &present, context)?);
+        Ok(())
+    }
+
+    /// A failed write rolls back the whole refresh and frees the reader,
+    /// whether the writer stops in the first or the last batch.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes temporary pages in a fresh tempdir"
+    )]
+    fn a_failed_batch_rolls_back_the_refresh() -> anyhow::Result<()> {
+        let running = AtomicBool::new(false);
+        let context = Context::new(&running);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+
+        let mut owned = Vec::with_capacity(260);
+        for index in 0..260 {
+            let rel = format!("p-{index:03}.md");
+            fs::write(root.join(&rel), format!("# Page {index}\n\nbody {index}\n"))?;
+            owned.push(RelativePath::walked(rel));
+        }
+        let refs: Vec<&RelativePath> = owned.iter().collect();
+        let mut connection = connect(&root.join("index.db"))?;
+        let mut notices = Vec::new();
+        refresh(&mut connection, root, &refs, context, &mut notices)?;
+        assert!(notices.is_empty());
+
+        for path in ["p-001.md", "p-259.md"] {
+            connection.execute_batch(&format!(
+                "DELETE FROM notes_fts;
+                DELETE FROM files;
+                CREATE TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = '{path}'
+                BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;"
+            ))?;
+            let err = refresh(&mut connection, root, &refs, context, &mut notices);
+            assert!(matches!(err, Err(SearchError::Index(_))));
+            let rows: i64 =
+                connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
+            assert_eq!(rows, 0);
+            connection.execute_batch("DROP TRIGGER refuse")?;
+            refresh(&mut connection, root, &refs, context, &mut notices)?;
+            let rows: i64 =
+                connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
+            assert_eq!(rows, i64::try_from(refs.len())?);
+        }
+        Ok(())
     }
 }

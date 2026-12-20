@@ -34,11 +34,14 @@ use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::child::Finished;
 use wiki_core::child::RunChildError;
+use wiki_core::exclusion::Exclusions;
 use wiki_core::git;
 use wiki_core::git::FolderFence;
 use wiki_core::git::Git;
 use wiki_core::git::IgnoreProbe;
 use wiki_core::git::InputError;
+use wiki_core::walk::Listing;
+use wiki_core::walk::PatternSource;
 
 use crate::support;
 use crate::support::TestResult;
@@ -220,16 +223,15 @@ fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestRes
     ];
     let git = sandbox.stand_in(&script, &vars)?;
     let root = sandbox.path("wiki");
-    fs::create_dir(&root)?;
+    fs::create_dir_all(root.join("b"))?;
+    fs::File::create(root.join("a.md"))?;
+    fs::File::create(root.join("b/c.md"))?;
+    let exclusions = Exclusions::new(Vec::new());
+    let mut listing = Listing::new(root.clone(), PatternSource::Patterns(&exclusions), &git);
+    let probe = listing.fence(support::running());
 
-    let probe = git::gitignore_matches(
-        &git,
-        &root,
-        [b"a.md".as_slice(), b"b/c.md"],
-        support::running(),
-    )?;
-
-    assert_eq!(probe, IgnoreProbe::Matched(HashSet::new()));
+    assert!(probe.result?.is_empty());
+    assert!(probe.notices.is_empty());
     let argv = fs::read(record.join("argv"))?;
     let mut expected = Vec::new();
     for arg in [
@@ -251,7 +253,7 @@ fn the_fence_runs_git_with_v1s_arguments_and_a_scrubbed_environment() -> TestRes
     assert_eq!(argv, expected);
     assert_eq!(
         fs::read(record.join("stdin"))?,
-        b"./.\0./_index.md\0./a.md\0./b/c.md\0"
+        b"./.\0./_index.md\0./a.md\0./b\0./b/c.md\0"
     );
     let recorded = String::from_utf8(fs::read(record.join("env"))?)?;
     let names: BTreeSet<&str> = recorded
@@ -400,7 +402,7 @@ fn a_probe_without_an_answer_applies_no_fence(
         Failure::Broken => sandbox.git(&[]),
     };
 
-    let probe = git::gitignore_matches(&git, &root, [b"page.md"], support::running())?;
+    let probe = git::check_ignore(&git, &root, [b"page.md"], support::running())?;
 
     assert_eq!(probe, expected);
     assert!(expected.into_fence().is_empty());
@@ -414,7 +416,7 @@ fn outside_a_repository_no_fence_applies() -> TestResult {
     let top = sandbox.top.to_string_lossy();
     let git = sandbox.git(&[("GIT_CEILING_DIRECTORIES", &top)]);
 
-    let probe = git::gitignore_matches(&git, &sandbox.top, [b"page.md"], support::running())?;
+    let probe = git::check_ignore(&git, &sandbox.top, [b"page.md"], support::running())?;
 
     assert_eq!(probe, IgnoreProbe::NoRepository);
     Ok(())
@@ -437,18 +439,21 @@ fn the_fence_holds_what_the_rules_match_below_a_wiki_they_do_not_ignore(
     )]
     fs::write(root.join(".gitignore"), rules)?;
     fs::create_dir(root.join("build"))?;
-    let listing: [&[u8]; 5] = [
-        b"_index.md",
-        b"build",
-        b"build/out.md",
-        b"a.log",
-        b"page.md",
-    ];
-
-    let probe = git::gitignore_matches(&sandbox.git(&[]), &root, listing, support::running())?;
-
-    assert_eq!(probe.ignores_wiki(), ignores_wiki);
-    assert_eq!(probe.into_fence(), paths(fence.iter().copied()));
+    for file in ["_index.md", "build/out.md", "a.log", "page.md"] {
+        fs::File::create(root.join(file))?;
+    }
+    let git = sandbox.git(&[]);
+    let exclusions = Exclusions::new(Vec::new());
+    let mut listing = Listing::new(root, PatternSource::Patterns(&exclusions), &git);
+    let context = support::running();
+    assert_eq!(
+        listing.ignores_wiki(context, &mut Vec::new())?,
+        ignores_wiki
+    );
+    assert_eq!(
+        listing.fence(context).result?,
+        &paths(fence.iter().copied())
+    );
     Ok(())
 }
 
@@ -727,7 +732,7 @@ enum Call {
     Run,
     /// `Git::read`.
     Read,
-    /// `git::gitignore_matches`.
+    /// `git::check_ignore`.
     Fence,
 }
 
@@ -755,7 +760,7 @@ fn a_git_that_ends_after_an_interrupt_is_the_interrupt(call: Call, script: &str)
     let ran = match call {
         Call::Run => git.run(&sandbox.top, &["status"], None, context).map(drop),
         Call::Read => git.read(&sandbox.top, &["status"], context).map(drop),
-        Call::Fence => match git::gitignore_matches(&git, &sandbox.top, [b"page.md"], context) {
+        Call::Fence => match git::check_ignore(&git, &sandbox.top, [b"page.md"], context) {
             Ok(_) => Ok(()),
             Err(InputError::Git(error)) => Err(error),
             Err(error) => return Err(error.into()),

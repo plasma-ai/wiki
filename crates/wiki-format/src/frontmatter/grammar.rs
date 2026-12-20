@@ -368,16 +368,20 @@ pub fn field_comments(indicator: &str, body: &str) -> (String, String) {
 /// Panics where `lines` is empty: a text split at its newlines is one line
 /// at least.
 pub fn end_line(lines: &[&str]) -> usize {
-    let end = lines
-        .len()
+    end_line_by(lines.len(), |index| lines[index])
+}
+
+/// Finds the closing fence or document end in split lines or an indexed block.
+pub(super) fn end_line_by<'a>(count: usize, line: impl Fn(usize) -> &'a str) -> usize {
+    let end = count
         .checked_sub(1)
         .expect("a text split at its newlines should be one line at least");
     // The walk stops at the first line, so a block of one line starts there.
     let mut index = end.saturating_sub(1);
-    while index > 0 && patterns::COMMENT_LINE.match_start(lines[index]).is_some() {
+    while index > 0 && patterns::COMMENT_LINE.match_start(line(index)).is_some() {
         index -= 1;
     }
-    if index > 0 && patterns::DOCUMENT_END.fullmatch(lines[index]).is_some() {
+    if index > 0 && patterns::DOCUMENT_END.fullmatch(line(index)).is_some() {
         return index;
     }
     end

@@ -241,8 +241,8 @@ pub(crate) fn stage_checked_pages<T: Send>(
     check: &(impl Fn(&CheckedFile<'_>) -> T + Sync),
     context: Context<'_>,
 ) -> Result<Vec<Option<(PageStage, T)>>, PlanError> {
-    let numbered: Vec<(usize, &RelativePath)> = pages(tree).into_iter().enumerate().collect();
-    parallel::map(&numbered, context, |&(number, path)| {
+    let pages = pages(tree);
+    parallel::map_indexed(&pages, context, |number, &path| {
         stage_page(
             root,
             path,
@@ -261,7 +261,7 @@ pub(super) fn pages(tree: &Tree) -> Vec<&RelativePath> {
     tree.folders
         .iter()
         .flat_map(|folder| &folder.files)
-        .filter(|file| PurePath::new(file.as_str()).suffix() == PAGE_SUFFIX)
+        .filter(|file| PurePath::suffix_of(file.as_str()) == PAGE_SUFFIX)
         .collect()
 }
 
@@ -337,8 +337,7 @@ fn stage_page<T>(
 /// opened, and [`ReadError::Os`] for a file there that cannot be read.
 fn read_page(root: &Path, path: &RelativePath) -> Result<Option<(String, bool)>, ReadError> {
     let file = root.join(path.as_str());
-    let is_link = fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_symlink());
-    if is_link || !fs::metadata(&file).is_ok_and(|meta| meta.is_file()) {
+    if !fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_file()) {
         return Ok(None);
     }
     let Source { text, crlf } = read::read_source(root, path)?;
@@ -498,10 +497,10 @@ pub(super) fn child_fields(
     written: Option<&Frontmatter>,
     now: &str,
 ) -> ChildFields {
-    let (cut, _) = wiki_format::parse_page(text);
+    let (cut, _) = wiki_format::split_page(text);
     // A text with no block reads no category and no desc, as written or as
     // it stands.
-    let Some(cut) = cut else {
+    let Some((cut, _)) = cut else {
         return ChildFields {
             category: Ok(String::new()),
             desc: Ok(None),
@@ -509,8 +508,8 @@ pub(super) fn child_fields(
         };
     };
     let (block, written) = match planned {
-        Some(planned) if *planned == cut => (planned.clone(), written.cloned()),
-        _ => (cut, None),
+        Some(planned) if planned.as_str() == cut => (planned.clone(), written.cloned()),
+        _ => (Frontmatter::new(cut), None),
     };
     let written = match written {
         Some(written) => Ok(written),

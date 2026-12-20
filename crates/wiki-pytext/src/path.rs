@@ -230,8 +230,38 @@ impl PurePath {
     /// dot, unless that dot is among the dots that open it. A name that ends
     /// in a dot has the suffix `.`.
     pub fn suffix(&self) -> &str {
-        let name = self.name().trim_start_matches('.');
+        Self::suffix_of(self.tail())
+    }
+
+    /// Returns the last component of a normalized relative path string without
+    /// allocating a [`PurePath`], matching [`Self::name`].
+    pub fn name_of(path: &str) -> &str {
+        path.rsplit_once(SEP).map_or(path, |(_, name)| name)
+    }
+
+    /// Returns the suffix of a normalized relative path string without
+    /// allocating a [`PurePath`], matching [`Self::suffix`].
+    pub fn suffix_of(path: &str) -> &str {
+        let name = Self::name_of(path);
+        let name = name.trim_start_matches('.');
         name.rfind('.').map_or("", |dot| &name[dot..])
+    }
+
+    /// Returns the stem of a normalized relative path string without
+    /// allocating a [`PurePath`], matching [`Self::stem`].
+    pub fn stem_of(path: &str) -> &str {
+        let name = path.rsplit_once(SEP).map_or(path, |(_, name)| name);
+        match name.rfind('.') {
+            Some(dot) if !name[..dot].trim_start_matches('.').is_empty() => &name[..dot],
+            _ => name,
+        }
+    }
+
+    /// Returns the parent directory text of a normalized relative path string
+    /// without allocating a [`PurePath`], matching [`Self::parent`]'s string
+    /// representation (`"."` for a single-component path).
+    pub fn parent_of(path: &str) -> &str {
+        path.rsplit_once(SEP).map_or(".", |(parent, _)| parent)
     }
 
     /// Returns the path less its last name, as `parent` does: the path

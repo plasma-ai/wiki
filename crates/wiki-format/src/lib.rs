@@ -78,6 +78,7 @@ pub use crate::page::body_words;
 pub use crate::page::parse_page;
 pub use crate::page::render_page;
 pub use crate::page::replace_heading;
+pub use crate::page::split_page;
 pub use crate::scan::ControlCharacter;
 pub use crate::scan::Region;
 pub use crate::scan::RegionError;

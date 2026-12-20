@@ -80,6 +80,29 @@ pub(super) fn filter(tree: &Tree) -> String {
     write(tree, ZeroWidth::Filter)
 }
 
+/// Returns whether a match neither consumes a newline nor depends on its
+/// surroundings. The caller separately checks that it consumes some text.
+pub(super) fn within_line(node: &Node) -> bool {
+    let newline = u32::from('\n');
+    match node {
+        // A newline has no case variants.
+        Node::Literal { code, negated, .. } => (*code == newline) == *negated,
+        Node::Any { dot_all } => !dot_all,
+        Node::Class(class) => !members(class).contains(newline),
+        Node::Group(node) | Node::Repeat { node, .. } => within_line(node),
+        Node::Concat(nodes) | Node::Branch(nodes) => nodes.iter().all(within_line),
+        Node::At(_) | Node::Look { .. } | Node::Backreference(_) => false,
+        Node::Failure => true,
+    }
+}
+
+/// Returns a whole-text prefilter of `tree` for the automaton: every
+/// zero-width assertion (anchors, word boundaries and lookarounds) is left
+/// out so the filter matches any text holding a line `tree` matches.
+pub(super) fn text_filter(tree: &Tree) -> String {
+    write(tree, ZeroWidth::TextFilter)
+}
+
 fn write(tree: &Tree, zero_width: ZeroWidth) -> String {
     let mut writer = Writer {
         text: String::new(),
@@ -99,6 +122,9 @@ enum ZeroWidth {
     /// Leaves out `\b`, `\B` and each lookaround, and writes an anchor as
     /// for a text that does not end in a newline.
     Filter,
+    /// Leaves out every anchor, boundary and lookaround, for a whole-text
+    /// prefilter run before splitting into lines.
+    TextFilter,
 }
 
 struct Writer {
@@ -128,7 +154,8 @@ impl Writer {
             Node::Class(class) => members(class).write(&mut self.text),
             Node::At(place) => match (self.zero_width, place) {
                 (ZeroWidth::Written { boundary, dollar }, _) => self.at(*place, boundary, dollar),
-                (ZeroWidth::Filter, At::Boundary | At::NotBoundary) => {}
+                (ZeroWidth::Filter, At::Boundary | At::NotBoundary)
+                | (ZeroWidth::TextFilter, _) => {}
                 (ZeroWidth::Filter, _) => self.at(*place, Boundary::Spelled, Dollar::End),
             },
             Node::Group(node) => {
@@ -157,7 +184,8 @@ impl Writer {
                 lazy,
                 node,
             } => self.repeat(*min, *max, *lazy, node),
-            Node::Look { .. } if matches!(self.zero_width, ZeroWidth::Filter) => {}
+            Node::Look { .. }
+                if matches!(self.zero_width, ZeroWidth::Filter | ZeroWidth::TextFilter) => {}
             Node::Look {
                 behind,
                 negated,

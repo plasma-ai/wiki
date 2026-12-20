@@ -496,6 +496,41 @@ impl Pattern {
         .ok()
     }
 
+    /// Returns a filter for the whole file. A pattern that consumes no
+    /// newline and needs no assertions can use its own compiled form.
+    /// Otherwise a match of the filter still needs a line search.
+    pub(super) fn text_filter(&self, line_filter: Option<&Engine>) -> Option<TextFilter> {
+        let uses = self.tree.uses;
+        if uses.backreference || self.tree.width.lo == 0 {
+            return None;
+        }
+        if translate::within_line(&self.tree.root) {
+            return Some(TextFilter::Exact);
+        }
+        // If the line filter did not compile, a miss on a line that needs
+        // backtracking could still report a search error.
+        if line_filter.is_none() && (uses.boundary || !self.is_automaton_for_lines("")) {
+            return None;
+        }
+        let engine = compile(
+            &translate::text_filter(&self.tree),
+            Native::Automaton,
+            SIZE_LIMIT,
+        )
+        .ok()?;
+        Some(TextFilter::Candidates(engine))
+    }
+
+    /// Returns whether every line runs on the automaton. Each line has no
+    /// newline, so it fits the same form as the empty string unless a word
+    /// boundary needs the spelling for non-ASCII words.
+    pub(super) fn is_automaton_for_lines(&self, text: &str) -> bool {
+        let uses = self.tree.uses;
+        !uses.backtracking
+            && (!uses.boundary || text.is_ascii())
+            && matches!(self.search_engine(""), Engine::Automaton(_))
+    }
+
     /// Returns the compiled form a search of `text` runs. One on the
     /// backtracking engine is the form for any text, the one
     /// [`Self::bounded`] compiles: a form fitted to a text runs on the
@@ -776,6 +811,15 @@ enum Native {
         not_empty: bool,
         backtrack_limit: usize,
     },
+}
+
+/// What the whole file can tell a search of its lines.
+#[derive(Debug)]
+pub(super) enum TextFilter {
+    /// The pattern itself decides whether a line matches.
+    Exact,
+    /// Only a miss of the filter rules out every line.
+    Candidates(Engine),
 }
 
 /// A compiled native pattern.
