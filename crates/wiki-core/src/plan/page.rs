@@ -11,6 +11,8 @@
 use std::fs;
 use std::path::Path;
 
+use rayon::iter::IndexedParallelIterator as _;
+use rayon::iter::IntoParallelIterator as _;
 use wiki_format::Frontmatter;
 use wiki_format::ReadFieldError;
 use wiki_format::RepairError;
@@ -239,8 +241,8 @@ pub(crate) fn stage_checked_pages<T: Send>(
     check: &(impl Fn(&CheckedFile<'_>) -> T + Sync),
     context: Context<'_>,
 ) -> Result<Vec<Option<(PageStage, T)>>, PlanError> {
-    let pages = pages(tree);
-    parallel::map_indexed(&pages, context, |number, &path| {
+    let pages = pages(tree).into_par_iter().enumerate();
+    parallel::map(pages, context, |(number, path)| {
         stage_page(
             root,
             path,

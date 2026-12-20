@@ -27,6 +27,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
+use rayon::iter::IndexedParallelIterator as _;
+use rayon::iter::IntoParallelRefIterator as _;
 use wiki_format::Frontmatter;
 use wiki_format::Link;
 use wiki_format::ReadFieldError;
@@ -364,8 +366,8 @@ fn stage_blocks(
     root_text: Option<&str>,
     context: Context<'_>,
 ) -> Result<Vec<Result<IndexDraft, PlanError>>, Interrupted> {
-    let numbered: Vec<(usize, &Folder)> = tree.folders.iter().rev().enumerate().collect();
-    parallel::map(&numbered, context, |&(number, folder)| {
+    let numbered = tree.folders.par_iter().rev().enumerate();
+    parallel::map(numbered, context, |(number, folder)| {
         let held = root_text.filter(|_| folder.path.is_root());
         Ok(draft_index(
             root,
@@ -471,9 +473,8 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
     for draft in drafts.iter().flatten() {
         children.insert(&draft.path, draft.position, &draft.fields);
     }
-    let items: Vec<(&Folder, &Result<IndexDraft, PlanError>)> =
-        tree.folders.iter().rev().zip(&drafts).collect();
-    let built = parallel::map(&items, context, |&(folder, draft)| {
+    let items = tree.folders.par_iter().rev().zip(&drafts);
+    let built = parallel::map(items, context, |(folder, draft)| {
         Ok::<_, Interrupted>(draft.as_ref().ok().map(|draft| {
             // List the folder as the walk did, less the pages gone since.
             let files: Vec<&RelativePath> = folder

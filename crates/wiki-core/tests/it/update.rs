@@ -1124,6 +1124,47 @@ fn a_sweep_refuses_the_legacy_layout_and_lost_settings() -> TestResult {
     Ok(())
 }
 
+/// Another writer claims a new index after planning. The write and the
+/// refresh leave the link alone, even when its target is a readable file.
+#[test_case(false ; "dangling")]
+#[test_case(true ; "live")]
+fn update_preserves_a_link_made_after_the_plan(live: bool) -> TestResult {
+    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
+    fs::create_dir(sandbox.path("fresh"))?;
+    let tree = sandbox.walk()?;
+    let plan = sandbox.plan(tree.clone())?;
+    assert_eq!(changed(&plan), ["fresh/_index.md", "_index.md"]);
+    let index = sandbox.path("fresh/_index.md");
+    let target = sandbox.top.join("outside.md");
+    if live {
+        fs::write(&target, [0xff])?;
+    }
+    unix::fs::symlink(&target, &index)?;
+
+    let Run { result, notices } = apply::apply(&sandbox.root, &plan, support::running());
+    assert_eq!(texts(&result?), ["_index.md"]);
+    assert_eq!(
+        lines(&notices),
+        ["Skipping fresh/_index.md: changed during update; re-run `wiki update`"]
+    );
+    let settings = sandbox.settings();
+    let counts = update::refresh(
+        &mut sandbox.listing(&settings),
+        Some(&tree),
+        support::running(),
+    )
+    .result?;
+    assert!(counts.contains_key("_index.md"));
+    assert!(!counts.contains_key("fresh/_index.md"));
+    assert!(!sandbox.cache()?.contains("fresh/_index.md"));
+    assert_eq!(fs::read_link(index)?, target);
+    assert_eq!(target.exists(), live);
+    if live {
+        assert_eq!(fs::read(target)?, [0xff]);
+    }
+    Ok(())
+}
+
 /// Checks that a walked folder made unreadable once the writes are made, as
 /// the counts are refreshed from the run's own walk, drops out of the cache
 /// as a deleted folder would, and that the next run counts it again: the

@@ -844,7 +844,9 @@ fn refresh(
             Err(ReadError::Os { path, error }) if error.kind() == io::ErrorKind::OutOfMemory => {
                 Err(SearchError::Read(ReadError::Os { path, error }))
             }
-            Err(ReadError::Decode { .. } | ReadError::NotFile { .. }) => Ok(Read::Unreadable),
+            Err(
+                ReadError::Decode { .. } | ReadError::NotFile { .. } | ReadError::IndexLink { .. },
+            ) => Ok(Read::Unreadable),
             Err(ReadError::Os { .. }) => Ok(Read::Failed),
         }
     };

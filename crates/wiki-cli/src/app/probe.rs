@@ -197,7 +197,7 @@ impl PythonException {
         match error {
             ReadError::Decode { .. } => Self::PageDecodeError,
             ReadError::Os { error, .. } => Self::of_os_error(error),
-            ReadError::NotFile { .. } => Self::ValueError,
+            ReadError::NotFile { .. } | ReadError::IndexLink { .. } => Self::ValueError,
         }
     }
 }

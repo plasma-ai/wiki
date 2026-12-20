@@ -1035,10 +1035,10 @@ enum Raced {
 
 /// Checks what a lint reports of a change of a kind v1's routed tests do not
 /// make, made once its walk has listed the tree, on one thread and on four:
-/// v1's measured answer for each change but three. A page that becomes a
+/// v1's measured answer for each change but four. A page that becomes a
 /// folder, a folder renamed and a page and a folder added are reported by
-/// v1 alone, which lists the tree again after its walk; for those the
-/// engine's own answer is pinned.
+/// v1 alone, which lists the tree again after its walk. A link that takes
+/// an index's place after the walk is refused at open.
 #[test_case(Change::PageToFolder, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Broken link [[notes/alpha|alpha]]"]) ; "a page that becomes a folder (the engine)")]
 #[test_case(Change::PageToInnerLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link inside")]
 #[test_case(Change::PageToOuterLink, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Link [[notes/alpha|alpha]] targets a symlink; symlinked files are not indexed"]) ; "a page that becomes a link outside")]
@@ -1052,7 +1052,7 @@ enum Raced {
 #[test_case(Change::FolderToInnerLink, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder that becomes a link inside")]
 #[test_case(Change::FolderToOuterLink, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder that becomes a link outside")]
 #[test_case(Change::FolderRenamed, Raced::Issues(&["_index.md: Requires update", "_index.md: Broken link [[notes/_index|notes/]]"]) ; "a folder renamed (the engine)")]
-#[test_case(Change::IndexToLink, Raced::Issues(&["_index.md: Requires update", "notes/_index.md: Requires update", "notes/_index.md: Broken link [[other/gamma|gamma]]"]) ; "an index that becomes a link")]
+#[test_case(Change::IndexToLink, Raced::Failure("Cannot read notes/_index.md (a symlink).") ; "an index that becomes a link")]
 #[test_case(Change::IndexToFolder, Raced::Failure("Cannot read notes/_index.md (not a regular file).") ; "an index that becomes a folder")]
 #[test_case(Change::IndexUndelimited, Raced::Issues(&["notes/_index.md: Requires update", "notes/_index.md: Index missing *** delimiter"]) ; "an index with no delimiter")]
 #[test_case(Change::Added, Raced::Issues(&[]) ; "a page and a folder added (the engine)")]

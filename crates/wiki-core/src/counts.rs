@@ -254,7 +254,7 @@ pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, Co
             continue;
         };
         stack.extend(found.folders.iter().rev().cloned());
-        candidates.push(&root, &found.path, found.files);
+        candidates.push(&root, &found.path, found.files, true);
     }
     let result = candidates.ask(&root, stopped, context);
     Run { result, notices }
@@ -262,9 +262,9 @@ pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, Co
 
 /// Asks each Markdown file of `tree`, a walk of the whole wiki at `root`,
 /// for its mtime and size, as v1's `_load_counts` asks those of the walk a
-/// writing `update` hands it: each folder's index, read through a link as
-/// a plan reads it, and then its pages, less a page that has become a link
-/// since the walk.
+/// writing `update` hands it. The plan has already checked the indexes.
+/// A link now at an index or page belongs to another writer, so the
+/// refresh skips it without consulting its target.
 ///
 /// Each folder is judged again: one that is gone, or has become a link or a
 /// file since the walk, is passed by with every folder below it, and so is
@@ -279,7 +279,7 @@ pub fn survey_walk(root: &Path, tree: &Tree, context: Context<'_>) -> Result<Sur
     let mut candidates = Candidates::default();
     for folder in &tree.folders {
         context.check_interrupt()?;
-        candidates.push(root, &folder.path, folder.files.iter().cloned());
+        candidates.push(root, &folder.path, folder.files.iter().cloned(), false);
     }
     candidates.ask(root, None, context)
 }
@@ -558,7 +558,7 @@ impl Cache {
 /// dropped so far.
 #[derive(Default)]
 struct Candidates {
-    /// Each file, and whether it is a folder's index.
+    /// Each file, and whether to follow a link when checking its metadata.
     files: Vec<(RelativePath, bool)>,
     /// The folders dropped, with every folder below them.
     dropped: HashSet<String>,
@@ -574,6 +574,7 @@ impl Candidates {
         root: &Path,
         folder: &RelativePath,
         files: impl IntoIterator<Item = RelativePath>,
+        follow_index: bool,
     ) {
         let above = walk::parent(folder.as_str().as_bytes());
         let above = str::from_utf8(above).expect("the folder of a walked path should be text");
@@ -588,7 +589,7 @@ impl Candidates {
         } else {
             format!("{folder}/{INDEX}")
         };
-        self.files.push((RelativePath::walked(index), true));
+        self.files.push((RelativePath::walked(index), follow_index));
         self.files.extend(
             files
                 .into_iter()
@@ -606,8 +607,8 @@ impl Candidates {
         stopped: Option<WalkError>,
         context: Context<'_>,
     ) -> Result<Survey, CountsError> {
-        let asked = parallel::map_owned(self.files, context, |(path, index)| {
-            Ok::<_, Interrupted>(surveyed(root, path, index))
+        let asked = parallel::map(self.files, context, |(path, follow)| {
+            Ok::<_, Interrupted>(surveyed(root, path, follow))
         })?;
         Ok(Survey {
             files: asked.into_iter().flatten().collect(),
@@ -627,11 +628,11 @@ enum Recount {
 }
 
 /// Returns the file `path` below `root` with its mtime and size, as a
-/// survey asks for it: an index through a link, and a page only where it
-/// is no link. `None` where it is gone or is no file.
-fn surveyed(root: &Path, path: RelativePath, index: bool) -> Option<Surveyed> {
+/// survey asks for it. Only a fresh walk probes a linked index, so the
+/// reader can report the link. `None` where it is gone or is no file.
+fn surveyed(root: &Path, path: RelativePath, follow: bool) -> Option<Surveyed> {
     let absolute = root.join(path.as_str());
-    let metadata = if index {
+    let metadata = if follow {
         fs::metadata(&absolute)
     } else {
         fs::symlink_metadata(&absolute)

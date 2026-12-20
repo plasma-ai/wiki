@@ -139,7 +139,12 @@ pub fn write_file(
     let Source {
         text: current,
         crlf,
-    } = read::read_source(root, path)?;
+    } = match read::read_source(root, path) {
+        // A link that took an index's name after planning is a concurrent
+        // edit. Leave it in place without reading its target.
+        Err(ReadError::IndexLink { .. }) => return Ok(WriteOutcome::Skipped),
+        result => result?,
+    };
     let unchanged = current.as_deref() == Some(planned);
     // This check comes before the next, so a file another process has
     // already given the planned text is left without a notice.

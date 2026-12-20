@@ -25,6 +25,7 @@ pub(crate) struct Config {
     /// The folders a named zone's file is looked for in: the one `TZDIR`
     /// names, or the system's.
     pub(crate) tzpath: Vec<PathBuf>,
+    #[cfg(feature = "probe")]
     /// The folder for temporary files, which `TMPDIR` names.
     pub(crate) temp: PathBuf,
     /// The working folder, which a relative path is read from, or the error
@@ -76,6 +77,7 @@ impl Config {
                 .filter(|trace| !trace.is_empty())
                 .map(PathBuf::from),
             tzpath: time::tzpath(env::var_os("TZDIR").as_deref()),
+            #[cfg(feature = "probe")]
             temp: env::temp_dir(),
             cwd: env::current_dir(),
             pwd: logical_cwd(env::var_os("PWD")),

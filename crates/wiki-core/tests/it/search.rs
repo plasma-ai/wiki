@@ -441,7 +441,7 @@ fn each_failure_of_a_search_is_its_own() -> TestResult {
     );
 
     let cache = sandbox.root.join(".wiki/cache");
-    fs::remove_dir_all(&cache)?;
+    assert!(!cache.try_exists()?);
     sandbox.write(".wiki/cache", b"")?;
     let unmade = sandbox.search("walrus", "", None).err();
     assert!(

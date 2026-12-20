@@ -1096,15 +1096,7 @@ fn parse(root: &Path, folder: &str, entries: Option<&Folder>) -> Result<Option<P
 fn read_index(root: &Path, folder: &str) -> Result<Option<String>, MapError> {
     let index = RelativePath::new(index_of(folder))
         .expect("the index of a folder below the root should be a path below it");
-    match read::current_text(root, &index, None) {
-        Err(ReadError::Os { error, .. }) if error.raw_os_error() == Some(libc::ELOOP) => {
-            Err(WalkError::IndexLink {
-                path: index.as_str().into(),
-            }
-            .into())
-        }
-        result => result.map_err(MapError::Read),
-    }
+    read::current_text(root, &index, None).map_err(MapError::Read)
 }
 
 /// Reads `text`, the index of the folder `folder` below `root`, listed as

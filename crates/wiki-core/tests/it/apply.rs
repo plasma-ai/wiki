@@ -583,7 +583,7 @@ fn a_file_swapped_for_a_dangling_link_is_left_as_it_is() -> TestResult {
     Ok(())
 }
 
-/// A dangling link reads as missing, but it holds the name the plan needs.
+/// A dangling link takes the new index's name even though its target is missing.
 #[test]
 fn a_new_index_preserves_a_link_made_after_the_plan() -> TestResult {
     let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
