@@ -2,10 +2,44 @@
 
 #![forbid(unsafe_code)]
 
-fn main() {
+use std::fs;
+use std::io;
+use std::path::Path;
+
+fn main() -> io::Result<()> {
+    const SKILLS: &str = "../../wiki/skills";
     // Cargo tracks each embedded file, but not the directory that holds them:
     // without this line a file added there is left out of the next build.
-    println!("cargo::rerun-if-changed=../../wiki/skills");
+    println!("cargo::rerun-if-changed={SKILLS}");
     // The same holds for the folders the `asset` module embeds.
     println!("cargo::rerun-if-changed=../../wiki/_assets");
+    check_skills(Path::new(SKILLS))
+}
+
+/// `include_dir` replaces invalid UTF-8 and turns backslashes into slashes.
+/// Reject any name that would change before the installer sees it.
+fn check_skills(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            return Err(io::Error::other(format!(
+                "cannot embed a symlink: {path:?}"
+            )));
+        }
+        if entry
+            .file_name()
+            .to_str()
+            .is_none_or(|name| name.contains('\\'))
+        {
+            return Err(io::Error::other(format!(
+                "cannot embed {path:?}: use a UTF-8 name without backslashes"
+            )));
+        }
+        if kind.is_dir() {
+            check_skills(&path)?;
+        }
+    }
+    Ok(())
 }

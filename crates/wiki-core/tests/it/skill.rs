@@ -164,27 +164,35 @@ fn link_takes_the_skills_of_a_checkout_alone(skills: bool, git: bool) -> TestRes
     Ok(())
 }
 
-/// A path through an existing skill must be resolved before replacing
-/// that skill with a link changes where `..` leads.
-#[test]
-fn every_agent_directory_is_resolved_before_the_first_write() -> TestResult {
+/// A directory traversed before `..` must survive the install. Replacing
+/// it with a link would redirect the agent to the checkout.
+#[test_case("../.claude/skills/wiki/.." ; "through the skill")]
+#[test_case("../.claude/skills/wiki/stale/../../../shared" ; "through a subfolder")]
+fn replacing_a_skill_preserves_directories_the_other_agent_needs(target: &str) -> TestResult {
     let (_guard, top) = temp_root()?;
     let root = top.join("project");
     let skill = root.join(".claude/skills/wiki");
-    fs::create_dir_all(&skill)?;
+    fs::create_dir_all(skill.join("stale"))?;
+    fs::write(skill.join("draft.md"), "only copy")?;
     fs::create_dir(root.join(".agents"))?;
-    unix::fs::symlink("../.claude/skills/wiki/..", root.join(".agents/skills"))?;
+    unix::fs::symlink(target, root.join(".agents/skills"))?;
     let tree = top.join("tree");
     let source = tree.join("wiki/skills/wiki");
     fs::create_dir_all(&source)?;
     fs::create_dir(tree.join(".git"))?;
     fs::write(source.join("SKILL.md"), "the checkout's skill\n")?;
 
-    let installed = install(&root)?;
-    assert_eq!(installed.len(), 1);
-    assert_eq!(installed[0].path, skill);
-    assert_eq!(link(&tree, &root)?, installed);
-    assert_eq!(fs::read_link(&skill)?, source);
+    assert!(matches!(
+        install(&root),
+        Err(InstallSkillsError::PrepareDirectory(_))
+    ));
+    assert!(matches!(
+        link(&tree, &root),
+        Err(LinkSkillsError::PrepareDirectory(_))
+    ));
+    assert!(skill.join("stale").is_dir());
+    assert_eq!(fs::read(skill.join("draft.md"))?, b"only copy");
+    assert!(!root.join(".claude/shared").exists());
     assert!(!source.is_symlink());
     assert_eq!(
         fs::read(source.join("SKILL.md"))?,
