@@ -83,6 +83,7 @@ __all__ = [
     'test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki',
     'test_merge_driver_skips_dirty_gitattributes',
     'test_merge_driver_names_each_gitattributes_it_skips',
+    'test_merge_driver_preserves_a_save_during_git_status',
     'test_merge_driver_requires_git_to_check_the_existing_file',
     'test_merge_driver_leaves_a_file_git_cannot_confirm_is_clean',
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
@@ -1793,6 +1794,40 @@ def test_merge_driver_names_each_gitattributes_it_skips(
     ]
     written = {name: (tmp_path / name).read_bytes().decode('utf-8') for name in pending}
     assert written == pending
+
+
+@_needs_git
+@pytest.mark.parametrize('existing', [True, False], ids=['edited', 'created'])
+def test_merge_driver_preserves_a_save_during_git_status(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
+) -> None:
+    """A clean status can be out of date by the time the wiring is ready."""
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    if existing:
+        attributes.write_bytes(b'*.png binary\n')
+        _git(tmp_path, 'add', '.gitattributes')
+        _git(tmp_path, 'commit', '-m', 'attributes')
+    # save just after the real git reads the file and before it returns
+    stub_dir = tmp_path / 'bin'
+    stub_dir.mkdir()
+    stub = stub_dir / 'git'
+    stub.write_text(
+        '#!/bin/sh\n'
+        'PATH=${PATH#*:}\n'
+        'git "$@" || exit $?\n'
+        'case " $* " in *" status "*) echo \'*.svg binary\' > "$(dirname "$0")/../.gitattributes" ;; esac\n',
+        encoding='utf-8',
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv('PATH', str(stub_dir), prepend=os.pathsep)
+
+    skipped = configure_git_merge_driver(tmp_path)
+    assert len(skipped) == 1
+    assert 'changed during setup' in skipped[0]
+    assert attributes.read_bytes() == b'*.svg binary\n'
 
 
 @_needs_git

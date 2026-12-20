@@ -45,6 +45,7 @@ __all__ = [
     'test_search_leaves_an_unrelated_write_ahead_log_in_place',
     'test_search_preserves_other_data_in_an_index',
     'test_search_rechecks_the_index_under_the_write_lock',
+    'test_search_preserves_unknown_bytes_in_a_shared_folder',
     'test_search_preserves_a_link_to_an_unrecognized_file',
     'test_search_preserves_an_unrecognized_journal',
     'test_search_keeps_an_index_it_cannot_open',
@@ -697,6 +698,25 @@ def test_search_rechecks_the_index_under_the_write_lock(
     connection = original_connect(cache)
     assert connection.execute('SELECT draft FROM files').fetchall() == [('keep',)]
     connection.close()
+
+
+@pytest.mark.parametrize('folder', ['.wiki', '.wiki/cache'])
+def test_search_preserves_unknown_bytes_in_a_shared_folder(
+    tmp_path: pathlib.Path,
+    folder: str,
+) -> None:
+    """A draft behind a directory link is not a corrupt local index."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    draft = tmp_path / '.wiki' / 'cache' / 'search.db'
+    draft.write_bytes(b'private draft')
+    link = tmp_path / folder
+    shared = tmp_path / 'shared'
+    link.rename(shared)
+    link.symlink_to(shared, target_is_directory=True)
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert link.is_symlink()
+    assert draft.read_bytes() == b'private draft'
 
 
 @pytest.mark.parametrize('suffix', ['', '-wal', '-shm', '-journal'])

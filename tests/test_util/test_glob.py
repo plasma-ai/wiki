@@ -96,6 +96,9 @@ assert not translate(pattern).match(candidate)
         ('**/a/**/b/**/c', 'x/b/y/a/z/c', False),
         ('a/**/a/**/b', 'a/a/b', True),
         ('a/**/a/**/b', 'a/b', False),
+        ('**/a/**/b/**', 'x/a/y/b/z/c', True),
+        ('**/a/**/b/**', 'a/b/', False),
+        ('**/a/**/b/**', 'a/b/one\ntwo', False),
     ],
     ids=[
         'floating-root',
@@ -154,6 +157,9 @@ assert not translate(pattern).match(candidate)
         'folders-out-of-order',
         'folders-overlapping-segments',
         'folders-too-shallow',
+        'folders-with-a-trailing-subtree',
+        'empty-trailing-subtree',
+        'newline-in-trailing-subtree',
     ],
 )
 def test_translate_matching(pattern: str, candidate: str, matches: bool) -> None:
