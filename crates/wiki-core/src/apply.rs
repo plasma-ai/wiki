@@ -256,6 +256,26 @@ mod tests {
     /// The stamp of the tests' writes.
     const NOW: &str = "2026-01-02T03:04:05Z";
 
+    /// Two writers both planned a new index. Only the first may claim it.
+    #[test]
+    fn a_second_create_leaves_the_first_index_intact() -> anyhow::Result<()> {
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        let top = TempDir::new()?;
+        let path = top.path().join("_index.md");
+        assert_eq!(
+            land(&path, b"# Mine\n", true, context)?,
+            WriteOutcome::Written
+        );
+        assert_eq!(
+            land(&path, b"# Other\n", true, context)?,
+            WriteOutcome::Skipped
+        );
+        assert_eq!(fs::read(path)?, b"# Mine\n");
+        assert_eq!(fs::read_dir(top.path())?.count(), 1);
+        Ok(())
+    }
+
     /// Checks that a failed write is dropped once the file's folder is no
     /// folder, whatever the failure, and ends the run while the folder is
     /// there, as a write asked to stop does, and that none leaves a

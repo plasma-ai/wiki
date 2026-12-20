@@ -1621,12 +1621,16 @@ fn config_judges_a_link_below_a_git_folder_with_no_repository() -> TestResult {
             assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
         } else {
             assert_eq!(output.status.code(), Some(2), "{output}");
-            assert_eq!(
-                output.stderr,
-                "error: Cannot install the Obsidian config: .obsidian is a symlink, and git could \
-                not tell whether it is tracked (fatal: not a git repository (or any of the parent \
-                directories): .git).\n"
+            // Git can name a mount point or the parent directories it inspected.
+            assert!(
+                output.stderr.starts_with(
+                    "error: Cannot install the Obsidian config: .obsidian is a symlink, and git could \
+                    not tell whether it is tracked (fatal: not a git repository"
+                ),
+                "{output}"
             );
+            assert_eq!(output.stderr.lines().count(), 1);
+            assert_eq!(fs::read_link(vault)?, shared);
         }
     }
     Ok(())
