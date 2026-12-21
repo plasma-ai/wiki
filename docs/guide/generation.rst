@@ -219,8 +219,11 @@ would destroy authored content or race a concurrent editor:
   adopted, never gains a minted ``_index.md``, and never draws a parent link
   row. A wiki whose root and root ``_index.md`` both read as gitignored is
   exempt — the fence never empties a deliberately unindexed wiki.
-- **Files edited between plan and write** are skipped — writing the staged
-  content would silently revert the concurrent edit. The next run converges.
+- **Concurrent edits** are checked by reading each file again before writing
+  it. If the contents changed, update skips the file. Changes to an existing
+  file after this last read can still be overwritten. For a new index, update
+  uses a hard link to reserve the name or, on filesystems without hard links,
+  checks the name again just before renaming the temporary file.
 
 When update refuses to run
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -858,7 +861,11 @@ Both commands are safe to run at any time, as often as you like:
   date-only format — and a file last modified within its stamp's period, or
   within a minute after the stamp, counts as stamped: a write in that period
   leaves the same stamp, and a run takes its stamp as it starts, its writes
-  landing moments later. A
+  landing moments later. A file whose bytes hold a carriage return and whose
+  text differs from HEAD is an edit however soon after its stamp it was
+  modified, since update never writes a carriage return, and the run that
+  rewrites its line ends stamps it. A file whose frontmatter update reports as
+  malformed is never re-stamped: update leaves its block as written. A
   stamp that already moved stands, so the first run after an edit sets it
   and later runs leave it until the next commit. Untracked files and files
   the wiki does not index are never judged, and a file with no ``updated:``

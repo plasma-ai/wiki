@@ -21,6 +21,7 @@ __all__ = [
     '_needs_git',
     '_env',
     '_git',
+    '_require_folding',
     '_tzif',
 ]
 
@@ -96,6 +97,21 @@ def _git(
         text=True,
         env=_env(overlay=env),
     )
+
+
+def _require_folding(folder: pathlib.Path, stored: str, typed: str) -> None:
+    """Skip the test unless ``folder``'s filesystem finds ``stored`` as ``typed``.
+
+    Case and normalization folding depend on the filesystem, not the
+    platform, so a folder made as ``stored`` is looked up as ``typed``,
+    then removed.
+    """
+    probe = folder / stored
+    probe.mkdir()
+    folds = (folder / typed).exists()
+    probe.rmdir()
+    if not folds:
+        pytest.skip(f'requires a filesystem that finds {stored!r} as {typed!r}')
 
 
 def _tzif(

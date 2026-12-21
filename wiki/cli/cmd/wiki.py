@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import functools
 import importlib.resources
 import json
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import typing
@@ -19,18 +21,22 @@ import wiki
 from wiki.cli.utils import (
     _no_wiki_error,
     command,
-    configure_git_merge_driver,
     load_wiki_class,
+    named_paths,
     parse_int,
     parse_settings,
     parse_slice,
     pattern_hints,
+    read_merge_wiring,
     refuse_empty_path,
+    refuse_irregular_git_inputs,
     refuse_nested_init,
     require_utf8,
     resolve_wiki,
     resolve_wiki_root,
+    skill_targets,
     trust_root,
+    write_merge_wiring,
 )
 from wiki.constants import (
     DEFAULT_SEARCH_LIMIT,
@@ -61,7 +67,10 @@ from wiki.core.wiki import (
     RestampEvent,
     Wiki,
     WriteSkipEvent,
+    _IndexLinks,
 )
+from wiki.util.git import _GIT_OPTIONS
+from wiki.util.str import diagnostic
 
 __all__ = [
     'version',
@@ -256,22 +265,30 @@ def install(app: typer.Typer) -> typer.Typer:
         skill instead of copying it, for an editable install, where source
         edits apply without re-installing.
         """
-        # resolve install directory
-        if project:
-            root = pathlib.Path.cwd()
-        else:
-            root = pathlib.Path.home()
-        # resolve agent skill directories through any links, so a folder
-        # linked to the other, or to a shared one, is installed once and
-        # reported where the skill lands
-        targets = [
-            (root / '.claude' / 'skills').resolve(),
-            (root / '.agents' / 'skills').resolve(),
-        ]
-        targets = list(dict.fromkeys(targets))
         # collect skills
         skills_dir = importlib.resources.files('wiki').joinpath('skills')
-        skills = [path for path in skills_dir.iterdir() if path.is_dir()]
+        skills = []
+        for skill in skills_dir.iterdir():
+            # A link anywhere in the source can point into a tree the
+            # install removes. Check every entry, even after finding a file.
+            pending = [skill]
+            populated = False
+            while pending:
+                path = pending.pop()
+                # is_symlink() can hide a permission error.
+                if isinstance(path, pathlib.Path) and stat.S_ISLNK(
+                    path.lstat().st_mode
+                ):
+                    raise ValueError(
+                        f'Cannot install the skill: source {str(path)!r} is a symlink.'
+                    )
+                if path.is_dir():
+                    pending.extend(path.iterdir())
+                elif path != skill and path.is_file():
+                    populated = True
+            # an empty tree cannot replace a user's skill of the same name
+            if populated:
+                skills.append(skill)
         # a symlink needs a real directory to point at; only an on-disk
         # package (an editable install, not a zipped one) provides it
         if link and not isinstance(skills_dir, pathlib.Path):
@@ -280,11 +297,23 @@ def install(app: typer.Typer) -> typer.Typer:
                 ' (an editable install); a zipped install cannot install'
                 ' the skill from the CLI.'
             )
+        if not skills:
+            return
+        # resolve both agents' directories before replacing any skill
+        source = skills_dir if isinstance(skills_dir, pathlib.Path) else None
+        targets = skill_targets(
+            [skill.name for skill in skills], source, project=project
+        )
         # copy or link each skill into every target (replaces any prior install)
         for skill in sorted(skills, key=lambda path: path.name):
             for target in targets:
                 dest = target / skill.name
-                dest.parent.mkdir(parents=True, exist_ok=True)
+                # a new link can also be found under another spelling on a
+                # volume that folds case
+                if target.resolve() != target:
+                    raise ValueError(
+                        f'Cannot install the skill: {str(target)!r} changed during installation.'
+                    )
                 if dest.is_symlink() or dest.is_file():
                     dest.unlink()
                 elif dest.is_dir():
@@ -341,12 +370,15 @@ def init(app: typer.Typer) -> typer.Typer:
         """
         # an empty --path is a usage error, never the default root
         refuse_empty_path(path)
-        # resolve wiki root and display name
+        # resolve wiki root and display name, keeping the path as given for
+        # the check of the symlinks on it
+        given = path
         if path:
             path = resolve_wiki_root(path)
             name = name or path.name
         else:
-            path = pathlib.Path.cwd() / DEFAULT_WIKI_NAME
+            given = DEFAULT_WIKI_NAME
+            path = resolve_wiki_root(given)
             name = name or pathlib.Path.cwd().name
         # a name byte no UTF-8 decodes is refused before any work starts
         require_utf8('NAME', name)
@@ -360,14 +392,27 @@ def init(app: typer.Typer) -> typer.Typer:
                 typer.echo(f'Wiki already initialized at: {path}')
             _echo_unapplied_settings(path, settings)
             return
-        # initialize wiki, streaming its notices to stderr
+        # refuse a git file the merge driver's wiring would wait on
+        refuse_irregular_git_inputs(path)
+        # read the merge driver's wiring before anything is written, so an
+        # attributes file it cannot read leaves the tree as it was
+        wiring = read_merge_wiring(path)
+        # initialize wiki, streaming its notices to stderr; the symlinks the
+        # run writes through and what the install of the staged config writes
+        # are checked first, on one listing of each repository's links, so a
+        # run they would refuse leaves the tree as it was
         wiki = Wiki(path)
         wiki.on_notice = _echo_notice
+        listed: _IndexLinks = {}
+        wiki._check_links(
+            named_paths(given, wiki._named_root), writes='cache', listed=listed
+        )
+        wiki._check_vault(listed)
         wiki.init(name, settings=settings)
         # materialize Obsidian config (plugins, new-link format seed)
         warnings = wiki.update_config()
         # configure git merge driver
-        skipped = configure_git_merge_driver(path)
+        skipped = write_merge_wiring(wiring)
         if not quiet:
             typer.echo(f'Initialized wiki at: {path}')
         # a settings file that stood before the root index was kept
@@ -424,10 +469,24 @@ def config(
         """
         # an empty --path is a usage error, never the default root
         refuse_empty_path(path)
-        # merge Obsidian config, streaming notices (the restored-marker
-        # line the help text documents) to stderr
+        # resolve the wiki
         wiki = resolve(path)
+        # refuse a git file the merge driver's wiring would wait on
+        refuse_irregular_git_inputs(wiki._root)
+        # read the merge driver's wiring before anything is written, so an
+        # attributes file it cannot read leaves the tree as it was
+        wiring = read_merge_wiring(wiki._root)
+        # merge Obsidian config, streaming notices (the restored-marker
+        # line the help text documents) to stderr; the symlinks the run
+        # writes through and what the install writes are checked first, on
+        # one listing of each repository's links, so a vault they would
+        # refuse is left as it was
         wiki.on_notice = _echo_notice
+        listed: _IndexLinks = {}
+        wiki._check_links(
+            named_paths(path, wiki._named_root), writes='settings', listed=listed
+        )
+        wiki._check_vault(listed)
         warnings = wiki.update_config()
         if warnings:
             for warning in warnings:
@@ -441,7 +500,7 @@ def config(
                 typer.echo(_OBSIDIAN_SETUP_HINT, err=True)
         # (re)configure git merge driver, naming each .gitattributes left as
         # it stands for its uncommitted changes
-        skipped = configure_git_merge_driver(wiki._root)
+        skipped = write_merge_wiring(wiring)
         for line in skipped:
             typer.echo(line, err=True)
 
@@ -634,6 +693,11 @@ def search(
         # subtree, a refused or broken hook -- is the triple's error leg,
         # which the command wrapper renders and exits 2 on
         wiki = resolve(path)
+        # the index refresh writes through no symlink git tracks
+        wiki._check_links(
+            named_paths(path, wiki._named_root), writes='index', listed={}
+        )
+        wiki.on_notice = _echo_notice
         matches = wiki.search(
             query,
             name=name,
@@ -728,6 +792,7 @@ def match(
         hints = pattern_hints(pattern)
         for hint in hints:
             typer.echo(hint, err=True)
+        wiki.on_notice = _echo_notice
         matches = wiki.match(
             pattern=pattern,
             name=name,
@@ -812,6 +877,12 @@ def update(
         if full and count:
             raise typer.BadParameter('--full and --count are mutually exclusive.')
         wiki = resolve(path)
+        # a writing run writes through no symlink git tracks; a dry run
+        # writes nothing
+        if not check:
+            wiki._check_links(
+                named_paths(path, wiki._named_root), writes='cache', listed={}
+            )
         # update narrations are a side report (the diff is the record), so
         # they default to condensed; --full restores the per-line narration
         notices: list[Event] = []
@@ -821,7 +892,7 @@ def update(
             notices.append(event)
             if full:
                 # a dry run words a change as pending, never as done
-                line = _check_line(event) if check else event.description
+                line = _notice_line(event, check=check)
                 typer.echo(line, err=True)
             return event
 
@@ -910,6 +981,10 @@ def new(
         for option, value in (('NAME', name), ('--desc', desc), ('--content', content)):
             require_utf8(option, value)
         wiki = resolve(path)
+        # the run writes through no symlink git tracks
+        wiki._check_links(
+            named_paths(path, wiki._named_root), writes='cache', listed={}
+        )
         # the scoped sweep narrates like update's condensed default
         notices: list[Event] = []
 
@@ -1006,7 +1081,8 @@ def lint(
             """Capture a notice; stream it in --full mode (order preserved)."""
             notices.append(event)
             if full:
-                typer.echo(event.description, err=True)
+                line = _notice_line(event)
+                typer.echo(line, err=True)
             return event
 
         # every failure here -- an unresolvable wiki or subtree, a refused
@@ -1151,6 +1227,12 @@ def map(
             category_filter = [c for c in category.split(',') if c]
         # stream map's notices (the markerless-index warning) to stderr
         wiki = resolve(path)
+        # a run that counts words writes the counts cache through no symlink
+        # git tracks; one that counts none writes nothing
+        if words:
+            wiki._check_links(
+                named_paths(path, wiki._named_root), writes='cache', listed={}
+            )
         wiki.on_notice = _echo_notice
         result = wiki.map(
             name=name,
@@ -1234,9 +1316,13 @@ def merge(app: typer.Typer) -> typer.Typer:
         index merge, a page the wiki manages a text merge over settled
         stamps, and everything else a plain text merge. Both wiki merges keep
         the later ``updated`` stamp, and a clean index merge gets the H1 and
-        row order ``wiki update`` writes; every conflict is labeled ours,
-        base and theirs.
+        row order ``wiki update`` writes. Text conflicts are labeled ours,
+        base and theirs. A NUL byte in any input leaves ours untouched
+        and reports a conflict.
         """
+        # settlement can replace the very line that holds a NUL byte
+        for side in (ours, base, theirs):
+            _check_merge_side(pathlib.Path(side))
         # dispatch on the real pathname: an _index.md below a declared wiki
         # root -> field-aware index merge (git runs merge drivers at the
         # worktree toplevel, so the repo-relative %P resolves from the cwd)
@@ -1244,7 +1330,9 @@ def merge(app: typer.Typer) -> typer.Typer:
         root = None
         for ancestor in (folder, *folder.parents):
             if (ancestor / WIKI_SETTINGS).is_file():
-                root = ancestor
+                # joined to the cwd, a root in a folder named ~ is never read
+                # as the home folder
+                root = ancestor.absolute()
                 break
         index = pathlib.PurePosixPath(pathname).name == WIKI_INDEX
         if index and (root is not None):
@@ -1263,7 +1351,10 @@ def merge(app: typer.Typer) -> typer.Typer:
         # a page the wiki manages: settle both sides' stamps first, so a
         # merge whose sides differ in them alone comes out clean, then the
         # text merge, labeled as the index merge labels its conflicts
-        elif (root is not None) and _is_managed_page(root, pathlib.Path(pathname)):
+        elif (root is not None) and _is_managed_page(
+            root,
+            pathlib.Path(pathname).absolute(),
+        ):
             _merge_stamps(
                 root=root,
                 base=pathlib.Path(base),
@@ -1272,7 +1363,16 @@ def merge(app: typer.Typer) -> typer.Typer:
             )
             size = f'--marker-size={marker_size}'
             labels = ['-L', 'ours', '-L', 'base', '-L', 'theirs']
-            cmd = ['git', 'merge-file', size, *labels, ours, base, theirs]
+            cmd = [
+                'git',
+                *_GIT_OPTIONS,
+                'merge-file',
+                size,
+                *labels,
+                ours,
+                base,
+                theirs,
+            ]
             wiki = None
         # any other file class: a three-way text merge, labeled the same way
         # -- an _index.md outside every declared wiki (a site generator's
@@ -1281,11 +1381,28 @@ def merge(app: typer.Typer) -> typer.Typer:
         else:
             size = f'--marker-size={marker_size}'
             labels = ['-L', 'ours', '-L', 'base', '-L', 'theirs']
-            cmd = ['git', 'merge-file', size, *labels, ours, base, theirs]
+            cmd = [
+                'git',
+                *_GIT_OPTIONS,
+                'merge-file',
+                size,
+                *labels,
+                ours,
+                base,
+                theirs,
+            ]
             wiki = None
-        # pass the exit code through (nonzero tells git the merge left
-        # conflicts); the best-effort rewrite below never changes it
-        result = subprocess.run(cmd)
+        # Git only stops the merge for a driver exit above 128, even
+        # when the merge program could not start.
+        try:
+            result = subprocess.run(cmd)
+        except OSError as e:
+            line = f'{type(e).__name__}: {e}'
+            typer.echo(line, err=True)
+            raise SystemExit(255) from None
+        # git merge-file counts conflicts up to 127. Exit 128 is a failure.
+        if result.returncode == 128:
+            raise SystemExit(255)
         # bring a clean index merge's H1 and row order to update's form --
         # the script keeps ours' H1 and appends each row only theirs carries
         # below ours' (a conflicted merge is resolved by hand, then updated)
@@ -1364,7 +1481,7 @@ def _condense(
     ``_UPDATE_NOTE_CATEGORIES``) aggregates the same way from two
     notices up, and a closing ``pointer`` line then says how to list
     them; its lone notice, and every event with no row (one-time restore
-    lines), passes through as its description verbatim in place.
+    lines), keeps its own line in place.
 
     Args:
         notices: Captured update events, in emission order.
@@ -1390,7 +1507,7 @@ def _condense(
             counts[event_class] = counts.get(event_class, 0) + 1
             first_seen.setdefault(event_class, (position, event))
         else:
-            lines.append((position, event.description))
+            lines.append((position, _notice_line(event)))
     # render one line per category at its first-seen position: a change
     # category is always a count line, a lone note keeps its own
     for event_class, (position, event) in first_seen.items():
@@ -1401,7 +1518,7 @@ def _condense(
                 one, many = check_one, check_many
             line = one if n == 1 else many.format(n=n)
         elif n == 1:
-            line = event.description
+            line = _notice_line(event)
         else:
             line = notes[event_class].format(n=n)
         lines.append((position, line))
@@ -1410,6 +1527,26 @@ def _condense(
     if any(counts.get(event_class, 0) > 1 for event_class in listed):
         lines.append((len(notices), pointer))
     return [line for _position, line in sorted(lines)]
+
+
+def _notice_line(event: Event, *, check: bool = False) -> str:
+    """Quote unsafe names on stderr without changing the event or lint --json."""
+    # The event descriptions already quote patterns and folder settings.
+    names = {}
+    for field in ('path', 'target', 'label', 'page', 'source', 'canonical'):
+        value = vars(event).get(field)
+        if isinstance(value, str):
+            shown = diagnostic(value)
+            if shown != value:
+                names[field] = shown
+    # an overwrite built without its page names the target plus the
+    # .md it strips, as its description does
+    if isinstance(event, DescOverwriteEvent) and not event.page:
+        names['page'] = diagnostic(f'{event.target}.md')
+    if names:
+        event = copy.copy(event)
+        vars(event).update(names)
+    return _check_line(event) if check else event.description
 
 
 def _check_line(event: Event) -> str:
@@ -1429,12 +1566,7 @@ def _check_line(event: Event) -> str:
     """
     for event_class, *_counts, check_line in _UPDATE_CATEGORIES:
         if type(event) is event_class:
-            fields = dict(vars(event))
-            # an overwrite built without its page names the target plus the
-            # .md it strips, as its description does
-            if isinstance(event, DescOverwriteEvent):
-                fields['page'] = event.page or f'{event.target}.md'
-            result = check_line.format(**fields)
+            result = check_line.format(**vars(event))
             # an adoption says when the page's H1 would seed its title, as
             # the applied line does
             if isinstance(event, PageAdoptEvent) and event.title:
@@ -1449,8 +1581,8 @@ def _condense_notes(notices: list[Event]) -> list[str]:
     Each kind in ``_LINT_NOTE_CATEGORIES`` with two or more notes
     aggregates into a single count line standing at its first
     occurrence, and a closing line names ``--full`` for the detail; a
-    kind's lone note, and every note of a kind with no row, prints its
-    description verbatim in place.
+    kind's lone note, and every note of a kind with no row, keeps its
+    own line in place.
 
     Args:
         notices: Captured lint notes, in emission order.
@@ -1470,12 +1602,12 @@ def _condense_notes(notices: list[Event]) -> list[str]:
                 first_seen.setdefault(index, (position, event))
                 break
         else:
-            lines.append((position, event.description))
+            lines.append((position, _notice_line(event)))
     # a lone note keeps its line; a repeated kind becomes one count line
     for index, (position, event) in first_seen.items():
         _event_class, many = _LINT_NOTE_CATEGORIES[index]
         n = counts[index]
-        line = event.description if n == 1 else many.format(n=n)
+        line = _notice_line(event) if n == 1 else many.format(n=n)
         lines.append((position, line))
     # name the flag that lists what the count lines stand for
     if any(n > 1 for n in counts.values()):
@@ -1487,7 +1619,7 @@ def _echo_notice(event: Event, **kwargs: Any) -> Event:
     """Stream a notice event to stderr.
 
     The ``on_notice`` sink for commands with no capture or condensed
-    mode (init, config, map), so their notices print as they fire.
+    mode (init, config, map, match, search), so notices print as they fire.
 
     Args:
         event: The notice event to stream.
@@ -1497,7 +1629,8 @@ def _echo_notice(event: Event, **kwargs: Any) -> Event:
         The event, unchanged.
 
     """
-    typer.echo(event.description, err=True)
+    line = _notice_line(event)
+    typer.echo(line, err=True)
     return event
 
 
@@ -1529,9 +1662,30 @@ def _echo_unapplied_settings(root: pathlib.Path, settings: Optional[dict]) -> No
     if held != json.dumps(settings, sort_keys=True):
         line = (
             '--settings was not applied: init leaves the settings of the wiki at'
-            f' {root} as they are.'
+            f' {diagnostic(root)} as they are.'
         )
         typer.echo(line, err=True)
+
+
+def _check_merge_side(path: pathlib.Path) -> None:
+    """Report a binary side as a conflict, a read failure as a failed driver.
+
+    Git's text merge exits 255 on both. Git reads a driver's exit above
+    128 as a failure and stops the whole merge.
+
+    Args:
+        path: One of the three files git hands the driver.
+
+    """
+    try:
+        data = wiki.util.fs.read_regular(path)
+    except OSError as e:
+        typer.echo(f'error: {e}', err=True)
+        raise SystemExit(255) from None
+    if b'\0' in data:
+        line = f'error: Cannot merge binary files: {diagnostic(path)}'
+        typer.echo(line, err=True)
+        raise SystemExit(1)
 
 
 def _index_canonicalizer(root: pathlib.Path, path: pathlib.Path) -> Optional[Wiki]:
@@ -1638,7 +1792,7 @@ def _is_managed_page(root: pathlib.Path, path: pathlib.Path) -> bool:
 
     Args:
         root: Wiki root the page sits under.
-        path: The page's repo-relative pathname (%P).
+        path: The page's pathname (%P), joined to the cwd as ``root`` is.
 
     Returns:
         Whether the page takes the merge over settled stamps.

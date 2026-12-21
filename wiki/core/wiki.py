@@ -15,15 +15,16 @@ import operator
 import os
 import pathlib
 import re
-import shutil
-import tempfile
+import stat
+import subprocess
+import typing
 import unicodedata
 import urllib.request
 import zoneinfo
 import zoneinfo._common
 import zoneinfo._tzpath
 from collections.abc import Iterable, Iterator
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 
 import wiki.exceptions
 import wiki.util
@@ -36,8 +37,17 @@ from wiki.constants import (
     WIKI_INDEX,
     WIKI_SETTINGS,
 )
-from wiki.exceptions import PageDecodeError, _PluginChecksumError
+from wiki.exceptions import (
+    PageDecodeError,
+    _IndexLinkError,
+    _NotRegularFileError,
+    _PluginChecksumError,
+    _SymlinkError,
+)
 from wiki.typing import Link, PathLike
+from wiki.util.filesystem import LinkIdentity
+from wiki.util.git import GitInputs
+from wiki.util.str import diagnostic
 
 from . import _obsidian, _search, _tzif, format
 from ._obsidian import (
@@ -47,6 +57,7 @@ from ._obsidian import (
     _BUNDLED_PLUGINS,
     _OBSIDIAN_PLUGIN_DIGESTS,
     _OBSIDIAN_PLUGINS,
+    _TEMPLATE_DIR,
 )
 from .event import Event
 
@@ -121,6 +132,22 @@ _Listing = tuple[list[pathlib.Path], list[pathlib.Path]]
 
 # one step of a walk: a non-excluded folder with the non-excluded files it holds
 _WalkStep = tuple[pathlib.Path, list[pathlib.Path]]
+
+# the symlinks each repository's index holds below a folder that holds a .git,
+# by the folder, each link by its device and inode; or the line git failed with
+_IndexLinks = dict[pathlib.Path, Union[frozenset[tuple[int, int]], str]]
+
+# the remedy a refused link on a path that names the wiki ends with, {target}
+# where the link leads: a clone's committed link leads where the clone chose,
+# and the user's own is passed by the wiki's real path, or by a working folder
+# entered by it, which holds no link; the target is the clone's text, so its
+# repr shows a line end or an escape sequence in it as text
+_REAL_PATH_REMEDY = (
+    'This link leads to {target!r}; if you made it, name the wiki by its real'
+    ' path, or enter its folder with `cd -P`'
+)
+# the remedy a refused link below the wiki's root ends with
+_SHARE_REMEDY = 'Share a folder through a symlink git does not track'
 
 # the malformed-frontmatter reasons the planners keep a page as written for:
 # a body that is valid YAML but not a key: value mapping (a bare sentence, a
@@ -222,7 +249,9 @@ class Wiki:
             path: Path to the wiki root directory.
 
         """
-        self._root = pathlib.Path(path).expanduser().resolve()
+        # keep the path the resolver selected for the check of its symlinks
+        self._named_root = pathlib.Path(path).expanduser().absolute()
+        self._root = self._named_root.resolve()
         #: diagnostics the host's resolver recorded before handing the
         #: instance out -- typed notes a machine consumer (``lint --json``)
         #: folds into its report beside the engine's own
@@ -230,27 +259,40 @@ class Wiki:
         # the verdict on each folder the link scan has climbed through: the
         # wiki rooted there, or None for a plain folder, judged once per instance
         self._link_wikis: dict[pathlib.Path, Optional[Wiki]] = {}
-        # whether an enclosing operation has said the settings warnings, so
-        # the operation it runs inside repeats none
+        # whether an enclosing operation has said the settings warnings and
+        # settled the marker, so the operation it runs inside repeats neither
         self._settings_warned = False
+        # whether an enclosing operation has refused an index the walk of the
+        # root refuses, so the operation it runs inside walks for none
+        self._unwalkable_refused = False
+        # the root's walk that refusal took, for the counts refresh of the
+        # operation it runs inside; None when the walk failed
+        self._unwalkable_walk: Optional[list[_WalkStep]] = None
+        # the notices of a walk taken before the run may say them, held for
+        # it to say later; None says each as it comes
+        self._held_notices: Optional[list[Event]] = None
 
     @functools.cached_property
     def _root_name(self: Wiki) -> str:
         """Return the root display name from frontmatter.
 
         Falls back to the root folder name if the root index does not
-        exist yet (e.g. during init). Caching is safe because every
-        flow reads this only after the root index holds its final name:
-        init writes the root index before its first ``_path_to_name``
-        call, and an update run's plan reads disk before apply rewrites
-        it -- were a read to land before the root index exists, the
-        cache would silently pin the folder-name fallback.
+        exist yet. Caching is safe because every flow reads this only
+        once the root index holds its final name: init primes the cache
+        from the root index it holds in memory before its walk and plan
+        read it, and an update run's plan reads disk before apply
+        rewrites it -- were a read to land before the root index exists,
+        the cache would silently pin the folder-name fallback.
         """
         root_index = self._root / WIKI_INDEX
         if root_index.exists():
             text = self._read_text(root_index)
         else:
             return self._root.name
+        return self._root_name_in(text)
+
+    def _root_name_in(self: Wiki, text: str) -> str:
+        """Return the root display name the root index text ``text`` gives."""
         frontmatter, _, _ = format.parse_index(text, delimiter=self.index_delimiter)
         if result := format.read_frontmatter_name(frontmatter):
             return result
@@ -266,23 +308,20 @@ class Wiki:
         since the file is user-editable input that should fail loudly
         rather than be ignored.
         """
+        return self._read_settings() or {}
+
+    def _read_settings(self: Wiki) -> Optional[dict]:
+        """Read the settings from disk, returning None for an absent file."""
         path = self._root / WIKI_SETTINGS
         # NOTE: only a path that holds nothing is an absent file -- one the
         #   filesystem cannot reach (a symlink loop, an unsearchable folder)
         #   is unreadable, never read as all defaults
         try:
-            os.stat(path)
+            text = wiki.util.fs.read_regular(path, encoding='utf-8')
         except FileNotFoundError:
-            return {}
-        except OSError as e:
-            raise _unreadable_settings_error(e.strerror) from e
-        # NOTE: a FIFO blocks its reader until a writer comes, so only a
-        #   regular file is opened
-        if not path.is_file():
-            raise _unreadable_settings_error('not a regular file')
-        # read the text, naming the cause of a file that yields none
-        try:
-            text = path.read_text(encoding='utf-8')
+            return None
+        except _NotRegularFileError as e:
+            raise _unreadable_settings_error('not a regular file') from e
         except OSError as e:
             raise _unreadable_settings_error(e.strerror) from e
         except UnicodeDecodeError as e:
@@ -299,6 +338,21 @@ class Wiki:
         if not isinstance(result, dict):
             raise ValueError(f'{WIKI_SETTINGS} must be a JSON object.')
         return result
+
+    def _refuse_changed_settings(self: Wiki) -> None:
+        """Refuse to write a plan under settings another writer has changed."""
+        # A restore's {} and init's explicit naming defaults agree. Compare
+        # JSON with sorted keys so key order is immaterial and a boolean
+        # and a number such as 1 stay distinct.
+        current = self._read_settings()
+        defaults = {'naming': _NAMING_DEFAULTS}
+        if (current is None) or (
+            json.dumps(defaults | current, sort_keys=True)
+            != json.dumps(defaults | self._settings, sort_keys=True)
+        ):
+            raise ValueError(
+                f'{WIKI_SETTINGS} changed during the run. Rerun the command.'
+            )
 
     @functools.cached_property
     def _naming_policy(self: Wiki) -> dict:
@@ -409,7 +463,7 @@ class Wiki:
                 pattern = wiki.util.re.quiet_compile(pattern)
             except (re.error, OverflowError, RecursionError) as e:
                 raise ValueError(
-                    f'naming.pattern in {WIKI_SETTINGS} is not a valid regex: {e}'
+                    f'naming.pattern in {WIKI_SETTINGS} is not a valid regex: {diagnostic(str(e))}'
                 ) from e
         return {
             'validate': validate,
@@ -608,7 +662,7 @@ class Wiki:
         return strict
 
     @functools.cached_property
-    def _exclude_policy(self: Wiki) -> list[tuple[str, re.Pattern[str]]]:
+    def _exclude_policy(self: Wiki) -> list[tuple[str, wiki.util.glob.Glob]]:
         """Return the compiled ``exclude.patterns`` from ``settings.json``.
 
         Validates the per-wiki ``exclude`` block (``patterns`` -- a list
@@ -616,7 +670,7 @@ class Wiki:
         for the grammar) so a bad value fails loudly with a file+key
         message rather than leaking a raw exception from deep inside a
         walk (settings.json is user input). Each entry pairs the pattern
-        as written with its compiled regex, so a match can name its
+        as written with its compiled glob, so a match can name its
         cause.
         """
         # overlay the settings.json exclude block onto the default
@@ -664,13 +718,13 @@ class Wiki:
                     f'Invalid exclude.patterns pattern {pattern!r}: {reason}'
                     f' in {WIKI_SETTINGS}.'
                 )
-            result.append((pattern, re.compile(wiki.util.glob.translate(pattern))))
+            result.append((pattern, wiki.util.glob.translate(pattern)))
         return result
 
     @functools.cached_property
     def _exclude_lookup(
         self: Wiki,
-    ) -> tuple[dict[str, int], dict[str, int], list[tuple[int, re.Pattern[str]]]]:
+    ) -> tuple[dict[str, int], dict[str, int], list[tuple[int, wiki.util.glob.Glob]]]:
         """Return the ``exclude.patterns`` policy keyed for matching.
 
         Splits :attr:`_exclude_policy` three ways, each entry carrying
@@ -678,7 +732,7 @@ class Wiki:
         pattern in list order: the anchored wildcard-free patterns by
         their text, the floating ones (bare names) by their name -- see
         :func:`wiki.util.glob.literal` -- and the patterns holding a
-        wildcard with their compiled regex, in list order. A text listed
+        wildcard with their compiled glob, in list order. A text listed
         twice keeps its first position.
         """
         anchored: dict[str, int] = {}
@@ -864,9 +918,18 @@ class Wiki:
         asks git once for both: the root reads as ``.``. ``None`` where
         no fence applies (see :meth:`_check_ignore`).
         """
-        # enumerate the candidates one batch probe covers: the root and its
-        # index (together probing the fence-disable case) and every non-dot
-        # entry below it (dot paths and symlinked dirs are excluded either way)
+        matched = self._check_ignore(self._fence_candidates())
+        if matched is None:
+            return None
+        return frozenset(matched)
+
+    def _fence_candidates(self: Wiki) -> list[str]:
+        """Return the root-relative POSIX paths the fence's batch probe covers.
+
+        The root and its index (together probing the fence-disable case)
+        and every non-dot entry below it: dot paths and symlinked folders
+        are excluded either way.
+        """
         candidates = ['.', WIKI_INDEX]
         for dirpath, dirnames, filenames in os.walk(self._root):
             dirnames[:] = [d for d in dirnames if not d.startswith('.')]
@@ -877,10 +940,7 @@ class Wiki:
                 if name.startswith('.'):
                     continue
                 candidates.append(prefix + name)
-        matched = self._check_ignore(candidates)
-        if matched is None:
-            return None
-        return frozenset(matched)
+        return candidates
 
     @property
     def _gitignored_wiki(self: Wiki) -> bool:
@@ -934,8 +994,13 @@ class Wiki:
         repository encloses the root, since indexing then adopts what
         that repository fences). Each candidate is probed as ``./<path>``,
         which git reads literally -- a bare name opening on ``:`` reads as
-        pathspec magic -- and the prefix git echoes back is dropped.
+        pathspec magic -- and the prefix git echoes back is dropped. An
+        ignore file the probe reads that is a FIFO is refused first
+        (:meth:`_refuse_irregular_ignores`).
         """
+        # an ignore file the probe reads that is a FIFO would hold it until a
+        # writer came
+        self._refuse_irregular_ignores(candidates, personal=False)
         payload = b''.join(os.fsencode(f'./{entry}') + b'\0' for entry in candidates)
         cmd = [
             '--no-optional-locks',
@@ -954,7 +1019,10 @@ class Wiki:
             # not an unfenced tree: indexing is about to adopt files that
             # repository keeps untracked, so say so rather than degrade mute
             if self._in_repository():
-                self.on_git_fence_unavailable()
+                if self._held_notices is None:
+                    self.on_git_fence_unavailable()
+                else:
+                    self._held_notices.append(GitFenceUnavailableEvent())
             return None
         return {
             os.fsdecode(entry).removeprefix('./')
@@ -990,30 +1058,7 @@ class Wiki:
         repository a caller's ceiling hides from the wiki's git calls
         reads as none here too.
         """
-        # git checks the root itself whatever the ceiling
-        if (self._root / '.git').exists():
-            return True
-        # the ceilings git honors: absolute entries, each resolved unless an
-        # empty entry precedes it
-        ceilings = set()
-        resolve = True
-        for entry in os.environ.get('GIT_CEILING_DIRECTORIES', '').split(os.pathsep):
-            if not entry:
-                resolve = False
-                continue
-            ceiling = pathlib.Path(entry)
-            if not ceiling.is_absolute():
-                continue
-            if resolve:
-                ceiling = ceiling.resolve()
-            ceilings.add(ceiling)
-        # walk up to the nearest ceiling, which git never checks
-        for ancestor in self._root.parents:
-            if ancestor in ceilings:
-                return False
-            if (ancestor / '.git').exists():
-                return True
-        return False
+        return _encloses_repository(self._root)
 
     @functools.cached_property
     def _settings_in_git(self: Wiki) -> bool:
@@ -1072,7 +1117,9 @@ class Wiki:
         visible where it is created; the fence itself stays pinned, so
         what gets indexed never varies by machine. The caller gates on
         the enclosing repository (no repository, no divergence to warn
-        about) and hands in the scope's walk.
+        about) and hands in the scope's walk. An ignore file the probes
+        read that is a FIFO is refused first
+        (:meth:`_refuse_irregular_ignores`).
         """
         # the paths this wiki writes or links: each folder's index, plus
         # every page indexed under it
@@ -1084,6 +1131,9 @@ class Wiki:
                 candidates.append(self._relpath(page))
         if not candidates:
             return
+        # an ignore file the probes read that is a FIFO would hold them until
+        # a writer came; they read the personal one too
+        self._refuse_irregular_ignores(candidates)
         # each path is probed as ./<path>, as the fence probes, so a leading
         # ':' never reads as pathspec magic
         payload = b''.join(os.fsencode(f'./{entry}') + b'\0' for entry in candidates)
@@ -1135,11 +1185,14 @@ class Wiki:
         the period, or within the stamp grace (``_STAMP_GRACE``) after
         the stamp (a run takes its stamp as it starts, and its writes
         land after), counts as stamped: only a later modification is an
-        edit. Only the plan's files are judged, so a path the walk skips
-        (excluded, gitignored, under a dot folder) never is, nor is a
-        file HEAD does not hold or one with no ``updated:`` on either
-        side. Outside a repository, or before its first commit, nothing
-        is; a fresh clone matches HEAD, so nothing is there either.
+        edit. A file whose bytes hold a carriage return is an edit
+        whenever it was modified, since no tool write leaves one, and the
+        run rewrites it for its line ends anyway. Only the plan's files
+        are judged, so a path the walk skips (excluded, gitignored,
+        under a dot folder) never is, nor is a file HEAD does not hold or
+        one with no ``updated:`` on either side. Outside a repository, or
+        before its first commit, nothing is; a fresh clone matches HEAD,
+        so nothing is there either.
         """
         if not self._in_repository():
             return []
@@ -1220,6 +1273,12 @@ class Wiki:
                 mtime = path.stat().st_mtime
             except OSError:
                 continue
+            # no tool write leaves a carriage return, so a file holding one
+            # was edited whenever it was modified, and this run rewrites it
+            # for its line ends anyway: the write stamps it, once
+            if self._has_crlf(path):
+                result.append(path)
+                continue
             # a file last modified within its stamp's period, or within the
             # grace after the stamp, is the write that stamped it
             modified = dt.datetime.fromtimestamp(mtime, policy['zone'])
@@ -1292,8 +1351,13 @@ class Wiki:
         all is unwired by choice, and one the repository ignores merges
         nothing, so neither draws a note. The repository's own rules
         decide what is ignored, as for the fence, so the note reads the
-        same on every clone.
+        same on every clone. An attributes file git would read for the
+        root that is a FIFO is refused first
+        (:class:`wiki.util.git.GitInputs`).
         """
+        # an attributes file git reads for the root that is a FIFO would hold
+        # check-attr until a writer came
+        self._git_inputs.refuse('attributes')
         cmd = [
             '--no-optional-locks',
             'check-attr',
@@ -1520,6 +1584,9 @@ class Wiki:
 
         Creates the wiki root directory and scaffolds the
         root index. Updates all index files after scaffolding.
+        The tree is checked before the first write. If another writer
+        claims a new file after that check, the run refuses to replace
+        it and leaves earlier writes in place.
 
         Args:
             name: Display name for the root ``_index.md``.
@@ -1543,6 +1610,8 @@ class Wiki:
         # policy rather than caching {} from the not-yet-written file
         settings_path = self._root / WIKI_SETTINGS
         seed = None
+        # Only a link that stays broken may give way to the seed.
+        settings_link = wiki.util.fs.broken_link(settings_path)
         # NOTE: only a path that holds nothing is an absent file -- one the
         #   filesystem cannot reach is unreadable, never seeded over
         try:
@@ -1564,40 +1633,104 @@ class Wiki:
         violation = self._name_violation(name)
         if violation is not None:
             raise ValueError(f'Invalid wiki name {name!r}: {violation}')
+        # an ignore file the fence's probe reads that is a FIFO would hold it
+        # until a writer came: refuse it before the first write, rather than
+        # at the sweep's probe
+        self._refuse_irregular_ignores(self._fence_candidates(), personal=False)
         # alias current timestamp
         now = self._utc_now()
-        # initialize wiki root
-        self._root.mkdir(parents=True, exist_ok=True)
-        # seed .wiki/settings.json -- the declared-root marker
-        if seed is not None:
-            settings_path.parent.mkdir(parents=True, exist_ok=True)
-            content = json.dumps(seed, indent=2)
-            wiki.util.fs.write_atomic(settings_path, content + '\n')
-        # the settings file stands now, so its warnings name a file on disk
-        self._warn_settings()
-        # seed .wiki/obsidian from stock template
-        _obsidian.seed_template(self._root)
-        # create root index
+        # the root index a new wiki gets, held in memory until the writes
         root_index = self._root / WIKI_INDEX
+        root_text = None
+        root_link = wiki.util.fs.broken_link(root_index)
         if not root_index.exists():
             frontmatter = format.build_frontmatter(
                 name=name,
                 created=now,
                 updated=now,
             )
-            text = format.render_index(
+            root_text = format.render_index(
                 heading=name,
                 frontmatter=frontmatter,
                 links=[],
                 user_content='',
                 delimiter=self.index_delimiter,
             )
-            wiki.util.fs.write_atomic(root_index, text)
-        # update all indexes (reuse this run's timestamp); a re-init sweeps
-        # an existing tree like update, so it refuses over merge conflict
-        # markers rather than bake one conflict side into the rewrite
-        overlay, baseline, _ = self._plan(self._root, now=now)
-        self._refuse_conflicted(baseline)
+            # NOTE: the priming assignment shadows the _root_name
+            #   cached_property, as the settings seed's does, so the walk
+            #   and the plan name the root as the index not yet written does
+            self._root_name = self._root_name_in(root_text)
+        # walk and plan the tree before the first write, so a tree the sweep
+        # refuses leaves the tree as it was; a root not made yet holds no tree
+        plan = None
+        # hold the notice of a fence the walk cannot draw for the settings
+        # warnings, which lead
+        held = self._held_notices = []
+        try:
+            if self._root.is_dir():
+                walk = self._walk(self._root)
+                # an index that is a folder passes the walk, but the plan reads
+                # the index of every folder walked, so it is refused here in
+                # the walk's words
+                for folder, _ in walk:
+                    index = folder / WIKI_INDEX
+                    if index.is_dir():
+                        raise self._not_regular_error(index)
+                # the plan reads the root index from memory
+                plan = self._plan(self._root, now=now, walk=walk, root_text=root_text)
+                # a re-init sweeps an existing tree like update, so it refuses
+                # over merge conflict markers rather than bake one conflict
+                # side into the rewrite
+                self._refuse_conflicted(plan[1])
+        finally:
+            self._held_notices = None
+        # a root index or settings file made while the run read the tree is
+        # the user's, never written over: the plan holds the scaffold as the
+        # root index, so the concurrent-edit check cannot see one
+        probes = (
+            (root_text, root_link, root_index),
+            (seed, settings_link, settings_path),
+        )
+        for pending, link, path in probes:
+            if (pending is not None) and not wiki.util.fs.can_seed(path, link):
+                shown = path.relative_to(self._root)
+                raise ValueError(f'Cannot initialize: {shown} was made during init.')
+        if seed is None:
+            self._refuse_changed_settings()
+
+        def write_seed(
+            path: pathlib.Path, text: str, link: Optional[LinkIdentity]
+        ) -> None:
+            """Preserve an entry made after the preflight too."""
+            try:
+                wiki.util.fs.write_new(path, text, link=link)
+            except FileExistsError:
+                shown = path.relative_to(self._root)
+                message = f'Cannot initialize: {shown} was made during init.'
+                raise ValueError(message) from None
+
+        # initialize wiki root
+        self._root.mkdir(parents=True, exist_ok=True)
+        # seed .wiki/settings.json -- the declared-root marker
+        if seed is not None:
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            content = json.dumps(seed, indent=2)
+            write_seed(settings_path, content + '\n', settings_link)
+        # the settings file stands now, so its warnings name a file on disk
+        self._warn_settings()
+        for event in held:
+            self._dispatch_notice(event)
+        # seed .wiki/obsidian from stock template
+        _obsidian.seed_template(self._root)
+        # create root index
+        if root_text is not None:
+            self._refuse_changed_settings()
+            write_seed(root_index, root_text, root_link)
+        # update all indexes (reuse this run's timestamp); a root this run made
+        # is planned now, with nothing in it to refuse
+        if plan is None:
+            plan = self._plan(self._root, now=now)
+        overlay, baseline, _ = plan
         self._apply_plan(overlay, baseline, now)
         # materialize the self-ignoring counts cache
         self._load_counts()
@@ -1619,10 +1752,18 @@ class Wiki:
         form lint reads -- and leaves a value the vault already carries
         alone. Other installed plugins are left untouched. A missing
         ``.wiki/obsidian/`` is seeded from the stock template first, so
-        an adopted tree gets the full setup. Also guarantees the
+        an adopted tree gets the full setup. A dot-named entry of the
+        staged config, such as an AppleDouble file, is passed over, and a
+        file the run makes takes the mode a new file gets in its folder
+        (:func:`_obsidian.copy_folder`). Also guarantees the
         declared-root marker: a missing ``.wiki/settings.json`` is
         restored as ``{}`` with a notice, unless git still holds it
         (:meth:`_refuse_lost_settings`).
+
+        ``wiki init`` and ``wiki config`` run :meth:`_check_vault` first,
+        which checks every folder this method makes and every file it
+        writes, so a step added here gets its check there in the same
+        change.
 
         Returns:
             List of warning messages (e.g. when a plugin download
@@ -1636,7 +1777,8 @@ class Wiki:
         # restore the declared-root marker before touching anything else;
         # a restoration is informational, so it rides the notice channel
         # rather than the returned warnings (which mean setup is unfinished)
-        for event in self._ensure_settings():
+        settings_link = wiki.util.fs.broken_link(self._root / WIKI_SETTINGS)
+        for event in self._ensure_settings(settings_link):
             self._dispatch_notice(event)
         # seed a missing .wiki/obsidian from the stock template, so an
         # adopted tree (or one whose .wiki/ was lost) gets the full setup
@@ -1649,11 +1791,16 @@ class Wiki:
         plugins_dir = config_dir / 'plugins'
         if plugins_dir.is_dir():
             for source in sorted(plugins_dir.iterdir()):
-                if not source.is_dir():
+                # a dot-named entry, such as an AppleDouble file, is no plugin
+                if source.name.startswith('.') or (not source.is_dir()):
                     continue
-                # copy curated settings into the vault
+                # copy curated settings into the vault; a file that is not
+                # regular is named as a page read names one
                 target = obsidian_dir / 'plugins' / source.name
-                shutil.copytree(source, target, dirs_exist_ok=True)
+                try:
+                    _obsidian.copy_folder(source, target)
+                except _NotRegularFileError as e:
+                    raise self._not_regular_error(e.path) from None
                 # download pinned plugin code from its release, unless offline
                 release_url = _OBSIDIAN_PLUGINS.get(source.name)
                 if release_url and offline:
@@ -1666,14 +1813,18 @@ class Wiki:
                     # place only after every fetch succeeds, so a mid-fetch
                     # failure never leaves a skewed main.js/manifest.json pair
                     digests = _OBSIDIAN_PLUGIN_DIGESTS[source.name]
+                    # each temp file's name goes into made before the file is
+                    # created, so an interrupt at any step finds it to discard
+                    made: list[pathlib.Path] = []
                     staged = []
                     try:
                         for asset in digests:
                             url = release_url.format(asset=asset)
-                            fd, tmp = tempfile.mkstemp(dir=target, suffix=asset)
+                            dest = target / asset
+                            fd, mode = wiki.util.fs.create_temp(dest, made)
                             os.close(fd)
-                            tmp = pathlib.Path(tmp)
-                            staged.append((tmp, target / asset))
+                            tmp = made[-1]
+                            staged.append((tmp, dest, mode))
                             self._download(url, tmp)
                             # verify the pinned digest before anything installs:
                             # release assets are mutable upstream, so a swapped
@@ -1688,7 +1839,7 @@ class Wiki:
                     except _PluginChecksumError as e:
                         # discard everything: a failed digest is a refusal,
                         # not a retryable network hiccup
-                        for tmp, _ in staged:
+                        for tmp in made:
                             tmp.unlink(missing_ok=True)
                         warnings.append(
                             f'Refused {source.name}: {e}. The published asset'
@@ -1697,7 +1848,7 @@ class Wiki:
                         )
                     except (OSError, http.client.HTTPException) as e:
                         # discard the partial download, leaving existing files
-                        for tmp, _ in staged:
+                        for tmp in made:
                             tmp.unlink(missing_ok=True)
                         warnings.append(
                             f'Could not download {source.name} ({e}).'
@@ -1706,22 +1857,20 @@ class Wiki:
                     except BaseException:
                         # a Ctrl-C (or any other interrupt) mid-fetch must not
                         # strand random-named temps in the plugin directory
-                        for tmp, _ in staged:
+                        for tmp in made:
                             tmp.unlink(missing_ok=True)
                         raise
                     else:
-                        for tmp, dest in staged:
-                            # mkstemp creates the temp 0600 and os.replace
-                            # carries that mode onto the target: preserve the
-                            # existing mode, or honor the umask for a fresh
-                            # asset (mirrors write_atomic)
-                            try:
-                                os.chmod(tmp, dest.stat().st_mode & 0o777)
-                            except FileNotFoundError:
-                                umask = os.umask(0)
-                                os.umask(umask)
-                                os.chmod(tmp, 0o666 & ~umask)
-                            os.replace(tmp, dest)
+                        # each asset keeps its mode, or takes a new file's, as
+                        # write_atomic gives it; an interrupt between the
+                        # swaps discards the temps not yet in place
+                        try:
+                            for tmp, dest, mode in staged:
+                                wiki.util.fs.replace_temp(tmp, dest, mode, made)
+                        except BaseException:
+                            for tmp in made:
+                                tmp.unlink(missing_ok=True)
+                            raise
         # copy each bundled plugin from the package into the vault: shipped
         # beside the modules, so no staged tree, download, or network is needed
         for plugin_id in _BUNDLED_PLUGINS:
@@ -1734,49 +1883,280 @@ class Wiki:
                 bundled = _BUNDLED_PLUGIN_DIR.joinpath(plugin_id, asset)
                 text = bundled.read_text(encoding='utf-8')
                 wiki.util.fs.write_atomic(target / asset, text)
-        # create or merge each top-level json file
-        for source in sorted(config_dir.glob('*.json')):
-            target = obsidian_dir / source.name
-            # a staged file that is not UTF-8 is named, as a vault file is
+        # create or merge each top-level json file, every one read and merged
+        # before any is written (atomically, so a crash mid-write never leaves
+        # a torn file the next merge rejects); the check has refused each
+        # symlink git tracks, so the install follows every link
+        for target, text in self._plan_vault(config_dir, None).items():
+            wiki.util.fs.write_atomic(target, text)
+        return warnings
+
+    def _check_links(
+        self: Wiki,
+        named: Iterable[pathlib.Path],
+        *,
+        writes: Literal['settings', 'cache', 'index'],
+        listed: _IndexLinks,
+    ) -> None:
+        """Check the symlinks a writing command reaches its writes through, writing nothing.
+
+        A command that writes in the wiki runs this check before its first
+        write: a clone's committed link at the wiki's folder, at ``.wiki``
+        or at ``.wiki/cache`` would have it write pages, indexes, settings
+        or caches wherever the link leads, outside the repository. Each
+        part of each path in ``named``, the paths the command names the
+        wiki by, absolute, is checked where it is a symlink, and so is
+        each path below the root the command writes in or through:
+        ``.wiki``, where ``writes`` is ``'settings'``; ``.wiki/cache``
+        too, where it is ``'cache'``; and the search index's files there
+        where it is ``'index'``: the index, its write-ahead log's two files,
+        and the rollback journal SQLite opens at setup. A file the command
+        writes whole, such as the settings file, replaces a link and is
+        not checked. A symlink git tracks is refused, and so is one below
+        a ``.git`` where git cannot tell (:func:`_link_tracking`); one git
+        does not track is the user's own, and the command follows it
+        except at the individual files of the search index. The
+        refusal of a link on a path that names the wiki says where the link
+        leads and, for a link the user made, to name the wiki by its real
+        path, which holds no link: a repository above the wiki, such as a
+        home folder kept as one, may track a link the user made, while a
+        clone's committed link leads where the clone chose. A path on the
+        way to the wiki, and where its link leads, are names a clone may
+        choose, so the refusal shows each as its ``repr``: a line end or an
+        escape sequence in one prints as text. ``listed`` keeps each
+        repository's links for the run.
+
+        Raises:
+            ValueError: If such a path is a symlink git tracks, or cannot
+                tell of.
+            OSError: If a path cannot be followed, such as a missing
+                folder before ``..``.
+
+        """
+        # each symlink on a path the command names the wiki by, from the top
+        for path in named:
+            _refuse_wiki_link(path, listed)
+        # the paths below the root the command writes in or through
+        if writes == 'settings':
+            written = [self._root / WIKI_DIR]
+        elif writes == 'cache':
+            written = [self._root / WIKI_CACHE]
+        else:
+            written = [
+                self._root / WIKI_CACHE / f'{_search._CACHE_NAME}{suffix}'
+                for suffix in ('', '-wal', '-shm', '-journal')
+            ]
+        for path in written:
             try:
-                text = source.read_text(encoding='utf-8')
+                _refuse_wiki_link(path, listed, root=self._root)
+            except NotADirectoryError as e:
+                # a file in place of .wiki blocks the settings read first
+                if not (self._root / WIKI_DIR).is_dir():
+                    raise _unreadable_settings_error(e.strerror) from e
+                raise
+
+    def _check_vault(self: Wiki, listed: _IndexLinks) -> None:
+        """Check what the install of the staged config writes, writing nothing.
+
+        ``wiki init`` and ``wiki config`` check before their first write,
+        so an install (:meth:`update_config`) that would stop part way is
+        refused with the tree as it was: each folder the install makes
+        must be absent or a folder, each file it writes must be no folder,
+        and each vault file it merges must read and merge
+        (:meth:`_plan_vault`). Each file of a staged plugin it copies must
+        be a regular file it can read. A bundled asset or one a pinned
+        plugin's download writes must be no folder, in the vault or staged.
+        A dot-named entry of the staged config, which the install
+        passes over, is passed over here too. Where no staged config
+        stands, the stock template the install seeds is read in its place.
+        No folder the install writes in, and no file or folder it reads,
+        may be a symlink git tracks (:func:`_link_tracking`), ``.wiki``
+        among them: a clone's committed link would have the install write
+        a file outside the wiki, such as a tool's settings, or copy one
+        into the vault, such as a private key, and a link that stays in
+        the wiki can lead to a file git does not track, such as one in
+        ``.git``. A link git does not track is the user's own, such as an
+        ``.obsidian`` folder shared between vaults, and the install
+        follows it. A link in a repository where git cannot tell is
+        refused too. A file the install writes that is a symlink is
+        replaced, never followed. ``listed`` keeps each repository's
+        links for the run, which :meth:`_check_links` shares.
+
+        Raises:
+            ValueError: If ``OFFLINE_MODE`` holds an invalid value, a path
+                the install makes is of the wrong kind or a symlink git
+                tracks, or cannot tell of, where it writes in a folder or
+                reads a file, a staged plugin's file cannot be read, or a
+                staged or vault file is malformed JSON.
+            TypeError: If a staged value and the vault's cannot merge.
+
+        """
+        offline = _is_offline()
+        config_dir = self._root / WIKI_DIR / 'obsidian'
+        plugins_dir = self._root / '.obsidian' / 'plugins'
+        # the folders the install makes, then the files it writes in each
+        # plugin's folder, in the order it makes them
+        _refuse_link(self._root, self._root / WIKI_DIR, listed)
+        _refuse_wrong_kind(self._root, config_dir, folder=True, listed=listed)
+        source = config_dir if config_dir.exists() else _TEMPLATE_DIR
+        _refuse_wrong_kind(self._root, plugins_dir.parent, folder=True, listed=listed)
+        _refuse_wrong_kind(self._root, plugins_dir, folder=True, listed=listed)
+        # a staged folder the run may not search holds no plugins folder it
+        # can reach; the listing in _plan_vault, run last, refuses it
+        staged = source / 'plugins'
+        folders = {source: plugins_dir.parent, staged: plugins_dir}
+        _refuse_plugin_link(self._root, staged, listed)
+        if os.path.isdir(staged):
+            for plugin in sorted(staged.iterdir()):
+                # a dot-named entry, such as an AppleDouble file, is no plugin
+                if plugin.name.startswith('.'):
+                    continue
+                # a file is no plugin
+                _refuse_plugin_link(self._root, plugin, listed)
+                if not plugin.is_dir():
+                    continue
+                target = plugins_dir / plugin.name
+                _refuse_wrong_kinds(self._root, plugin, target, listed, folders)
+                # the code a run online downloads beside the plugin's copy,
+                # where the copy makes a folder of a staged one (or a link
+                # to one) as it stands
+                if (plugin.name in _OBSIDIAN_PLUGINS) and not offline:
+                    for asset in _OBSIDIAN_PLUGIN_DIGESTS[plugin.name]:
+                        _refuse_wrong_kind(
+                            self._root, target / asset, folder=False, listed=listed
+                        )
+                        if (plugin / asset).is_dir():
+                            shown = str((plugin / asset).relative_to(self._root))
+                            raise _vault_install_error(shown, 'is a folder')
+        targets = set(folders.values())
+        for plugin_id in _BUNDLED_PLUGINS:
+            target = plugins_dir / plugin_id
+            targets.add(target)
+            _refuse_wrong_kind(self._root, target, folder=True, listed=listed)
+            for asset in _BUNDLED_PLUGIN_ASSETS:
+                _refuse_wrong_kind(
+                    self._root, target / asset, folder=False, listed=listed
+                )
+                # the staged copy runs first and would create a folder
+                # where the bundled file goes
+                path = staged / plugin_id / asset
+                if os.path.isdir(path):
+                    shown = str(path.relative_to(self._root))
+                    raise _vault_install_error(shown, 'is a folder')
+        # a copy must not add unchecked entries to another plugin's source
+        written = set()
+        for path in targets:
+            if path.is_dir():
+                found = path.stat()
+                written.add((found.st_dev, found.st_ino))
+        for path in folders:
+            if path.is_relative_to(self._root) and os.path.isdir(path):
+                found = path.stat()
+                if (found.st_dev, found.st_ino) in written:
+                    shown = str(path.relative_to(self._root))
+                    raise _vault_install_error(
+                        shown, 'is also a folder the install writes in'
+                    )
+        # the top-level json files the install reads and merges
+        self._plan_vault(source, listed)
+
+    def _plan_vault(
+        self: Wiki,
+        config_dir: pathlib.Path,
+        listed: Optional[_IndexLinks],
+    ) -> dict[pathlib.Path, str]:
+        """Return the text of each top-level ``.obsidian/`` file the install writes.
+
+        Each top-level ``.json`` file of the staged config ``config_dir``
+        is created from source when the vault has none, else merged into
+        the vault's (:func:`_obsidian.merge_settings`); the bundled plugins
+        are then enabled, and the ``app.json`` keys the vault has no value
+        for seeded. A later step reads the text an earlier one plans, so
+        every file is read and merged before the install writes one, and a
+        file that does not read or merge is refused with the vault as it
+        stood. A file it reads that is a symlink git tracks, or cannot tell
+        of, is refused before the read (:func:`_refuse_link`); ``listed``
+        is the check's listings, and ``None`` for the install, which
+        follows every link.
+
+        Raises:
+            ValueError: If a staged or vault file is malformed JSON, or a
+                symlink git tracks or cannot tell of.
+            TypeError: If a staged value and the vault's cannot merge.
+
+        """
+        obsidian_dir = self._root / '.obsidian'
+        texts: dict[pathlib.Path, str] = {}
+        # the targets whose planned text is a staged file's as it stands
+        staged: set[pathlib.Path] = set()
+        # a staged folder the run may not list is refused, never taken for
+        # one with no files; one that is absent, or a file, holds none
+        try:
+            entries = sorted(config_dir.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            entries = []
+        for source in entries:
+            # a dot-named file, such as the ._<name> AppleDouble file macOS
+            # keeps on an exFAT or SMB volume, is no part of the config
+            if source.name.startswith('.'):
+                continue
+            # only the top-level json files are the config
+            if not source.name.endswith('.json'):
+                continue
+            target = obsidian_dir / source.name
+            # a staged file that is not UTF-8 is named, as a vault file is;
+            # one that is not regular, such as a FIFO, is refused before the
+            # read, which would wait for a writer, and so is a symlink git
+            # tracks, whose target the install would copy into the vault
+            _refuse_link(self._root, source, listed)
+            try:
+                text = self._read_file(source, encoding='utf-8')
             except UnicodeDecodeError as e:
                 name = f'{WIKI_DIR}/obsidian/{source.name}'
                 raise _malformed_json_error(name, e) from e
-            # create from source when the target is absent (atomically, so a
-            # crash mid-create never leaves a torn file the merge rejects)
+            # a dangling link can reach an asset once the install writes it
+            _refuse_link(self._root, target, listed)
+            # create from source when the target is absent
             if not target.exists():
-                wiki.util.fs.write_atomic(target, text)
+                texts[target] = text
+                staged.add(target)
                 continue
-            # load source and target for merge; the target is user-editable, so
-            # name the file on bad JSON instead of a bare, undiagnosable error
-            source_data = json.loads(text)
-            target_data = _read_vault_json(target)
+            # load source and target for merge; both are user-editable, so
+            # name the file on bad JSON instead of a bare, undiagnosable error,
+            # one nested past the bound or holding a lone surrogate included
+            try:
+                source_data = wiki.util.json.bounded_loads(text)
+            except json.JSONDecodeError as e:
+                name = f'{WIKI_DIR}/obsidian/{source.name}'
+                raise _malformed_json_error(name, e) from e
+            target_data = _read_vault_json(target, texts, staged=staged)
             # merge per the install policy (arrays union, dicts deep)
             merged = _obsidian.merge_settings(
                 target_data=target_data,
                 source_data=source_data,
                 name=source.name,
             )
-            result = json.dumps(merged, indent=2)
-            wiki.util.fs.write_atomic(target, result + '\n')
-        # enable the bundled plugins in a separate write: the merge above runs
+            texts[target] = json.dumps(merged, indent=2) + '\n'
+        # enable the bundled plugins in a separate step: the merge above runs
         # only for staged files, and the staged community-plugins.json lists
         # only the pinned downloads
         target = obsidian_dir / 'community-plugins.json'
-        target_data = _read_vault_json(target) if target.exists() else []
+        _refuse_link(self._root, target, listed)
+        exists = (target in texts) or target.exists()
+        target_data = _read_vault_json(target, texts, staged=staged) if exists else []
         merged = _obsidian.merge_settings(
             target_data=target_data,
             source_data=list(_BUNDLED_PLUGINS),
             name=target.name,
         )
-        result = json.dumps(merged, indent=2)
-        wiki.util.fs.write_atomic(target, result + '\n')
+        texts[target] = json.dumps(merged, indent=2) + '\n'
         # seed the app.json keys the vault has no value for, in a separate
-        # write: the staged merge lets the staged side win on every run, and a
+        # step: the staged merge lets the staged side win on every run, and a
         # default must yield to the choice a user has made
         target = obsidian_dir / 'app.json'
-        target_data = _read_vault_json(target) if target.exists() else {}
+        _refuse_link(self._root, target, listed)
+        exists = (target in texts) or target.exists()
+        target_data = _read_vault_json(target, texts, staged=staged) if exists else {}
         # a file holding no object has no keys to keep; the merge names it
         chosen = target_data.keys() if isinstance(target_data, dict) else ()
         missing = {
@@ -1788,9 +2168,64 @@ class Wiki:
                 source_data=missing,
                 name=target.name,
             )
-            result = json.dumps(merged, indent=2)
-            wiki.util.fs.write_atomic(target, result + '\n')
-        return warnings
+            texts[target] = json.dumps(merged, indent=2) + '\n'
+        return texts
+
+    @functools.cached_property
+    def _git_inputs(self: Wiki) -> GitInputs:
+        """Return the files git reads the root's attributes and ignore rules from."""
+        return GitInputs(self._root)
+
+    def _refuse_irregular_ignores(
+        self: Wiki,
+        candidates: Iterable[str],
+        *,
+        personal: bool = True,
+    ) -> None:
+        """Refuse an ignore file a ``git check-ignore`` of ``candidates`` reads.
+
+        git reads the ``.gitignore`` from the repository's top level down
+        to the folder of each probed path, the repository's
+        ``info/exclude`` and, unless ``personal`` is false for a probe
+        that pins it out, the user's global file; its read of one that
+        is a FIFO waits for a writer, so the probe would hang
+        (:class:`wiki.util.git.GitInputs`).
+        """
+        parents = (candidate.rpartition('/')[0] for candidate in candidates)
+        folders = [self._root / name for name in _enclosing_folders(parents)]
+        self._git_inputs.refuse('ignores', folders=folders, personal=personal)
+
+    def _refuse_irregular_status_inputs(self: Wiki, folder: pathlib.Path) -> None:
+        """Refuse a file ``git status`` reads for ``folder``'s scope that is a FIFO.
+
+        git reads the ``.gitattributes`` from the repository's top level
+        down to the folder of each tracked file of the scope it looks
+        into, the repository's ``info/attributes``, ``info/exclude`` and
+        the user's global files of both kinds, and its read of one that
+        is a FIFO waits for a writer, so the read of the edits would
+        hang (:class:`wiki.util.git.GitInputs`).
+        The tracked files come from the index, which ``git ls-files``
+        reads without a look at any attributes, so a folder the walk
+        takes out -- excluded, gitignored or a dot folder -- is judged
+        too, as is each folder between the scope and a tracked file.
+        Outside a repository nothing is judged.
+        """
+        if not self._in_repository():
+            return
+        # the scope goes as ./<path>, as the status read takes it
+        scope = f'./{self._relpath(folder)}'
+        cmd = ['--no-optional-locks', 'ls-files', '-z', '--', scope]
+        result = wiki.util.git._git(cmd, cwd=self._root, raw=True)
+        # the folders from the root down to the scope, then those holding the
+        # scope's tracked files
+        names = [self._relpath(folder)]
+        if (result is not None) and (result.returncode == 0):
+            for entry in result.stdout.split(b'\0'):
+                if entry:
+                    names.append(os.fsdecode(entry).rpartition('/')[0])
+        folders = [self._root / name for name in _enclosing_folders(names)]
+        self._git_inputs.refuse('attributes', folders=folders)
+        self._git_inputs.refuse('ignores')
 
     def _refuse_enclosing_wiki(self: Wiki, folder: pathlib.Path) -> None:
         """Refuse a scope strictly inside a nested declared wiki.
@@ -1810,7 +2245,7 @@ class Wiki:
                 break
             if (ancestor / WIKI_SETTINGS).is_file():
                 raise ValueError(
-                    f'Path is inside the wiki at: {ancestor};'
+                    f'Path is inside the wiki at: {diagnostic(ancestor)};'
                     f' nested wikis are not supported.'
                 )
 
@@ -1903,6 +2338,16 @@ class Wiki:
             ValueError: If ``.wiki/settings.json`` is missing while git
                 still holds it -- the sweep would run on defaults, so
                 the write and the dry run refuse alike.
+            ValueError: If an attributes or ignore file that ``git``
+                reads for the scope is a FIFO
+                (:meth:`_refuse_irregular_ignores`,
+                :meth:`_refuse_irregular_status_inputs`).
+            ValueError: If an index in the scope is not a plain file of
+                its own -- neither a file nor a folder, a broken link, the
+                same file as a file the walk keeps, or a symlink to any
+                other file -- so the write and the dry run refuse alike,
+                naming it, before any write; a write of one folder refuses
+                such an index anywhere in the wiki (:meth:`_walk_root`).
 
         Note:
             A scoped update (``name`` set) does not refresh the parent
@@ -1912,6 +2357,7 @@ class Wiki:
         """
         # check every settings block before anything else, then say what
         # the file holds to no effect
+        settings_link = wiki.util.fs.broken_link(self._root / WIKI_SETTINGS)
         self._validate_settings()
         self._warn_settings()
         # resolve the scope first, so a bad entry fails before the write
@@ -1946,12 +2392,28 @@ class Wiki:
         for nested, _ in walk:
             if (nested != self._root) and (nested / WIKI_SETTINGS).is_file():
                 raise _encloses_wiki_error(nested)
+        # a file git status reads for the scope that is a FIFO would hold the
+        # read of the edits until a writer came
+        self._refuse_irregular_status_inputs(folder)
+        # the root's walk the counts refresh takes, when the run has made one
+        counts_walk = None
         # a dry run reports without mutating, so the marker guarantee
         # applies only to a writing run
         if not check:
-            # restore the declared-root marker before reading policy from it
-            for event in self._ensure_settings():
-                self._dispatch_notice(event)
+            # refuse, before the writes, an index the counts refresh would
+            # refuse after them, and hand that refresh the walk
+            if folder != self._root:
+                # the sweep `new` runs inside takes the walk `new` took
+                if self._unwalkable_refused:
+                    counts_walk = self._unwalkable_walk
+                else:
+                    counts_walk = self._walk_root()
+            # The sweep inside new must not restore over a link that lost
+            # its target after the pre-flight.
+            if not self._settings_warned:
+                for event in self._ensure_settings(settings_link):
+                    self._dispatch_notice(event)
+            self._refuse_changed_settings()
             # a root the marker restore just created walked as absent: walk it now
             if not walk:
                 walk = self._walk(folder)
@@ -1963,8 +2425,17 @@ class Wiki:
         self._refuse_conflicted(baseline)
         # restamp a file edited since its stamp, as a tool write would: the
         # overlay carries each file's original stamp, so the plan alone
-        # leaves a hand edit's stamp behind it
+        # leaves a hand edit's stamp behind it; a block the plan reports as
+        # malformed is left as the plan left it, since a stamp written into
+        # it can leave a block the next run repairs and writes again
+        malformed = {
+            event.path
+            for event in notices
+            if isinstance(event, FrontmatterMalformedEvent)
+        }
         for path in self._edited_since_stamp(folder, baseline):
+            if str(path.relative_to(self._root)) in malformed:
+                continue
             content = overlay[path]
             block, _ = format.extract_frontmatter(content.split('\n'))
             overlay[path] = format.restamp_updated(block, now) + content[len(block) :]
@@ -1986,9 +2457,9 @@ class Wiki:
         result = self._apply_plan(overlay, baseline, now)
         # refresh the counts cache, announcing a recreated .wiki/cache/ rather
         # than restoring a deleted directory silently; the counts cover the
-        # whole wiki, which only an unscoped run's walk has listed
+        # whole wiki, which an unscoped run's walk or a scoped write's
+        # refusal has listed
         recreated = not (self._root / WIKI_CACHE).exists()
-        counts_walk = None
         if folder == self._root:
             counts_walk = walk
         self._load_counts(walk=counts_walk)
@@ -2045,16 +2516,22 @@ class Wiki:
                 symlinked segment, excluded from indexing (a pattern or
                 the repo's gitignore fence), already a file or an
                 indexed folder, or named blank, with white space at an
-                end, or against the naming policy.
+                end, or against the naming policy, or an index from the
+                root down to its parent is neither a regular file nor a
+                folder, or one down to the target is a broken link.
             ValueError: If the wiring sweep would refuse -- merge
                 conflict markers in the authored input or the parent
-                scope, a nested declared wiki within it, or a missing
-                ``.wiki/settings.json`` git still holds -- each checked
-                before the write, with nothing created.
+                scope, an index in the wiki that is not a plain file of
+                its own, a nested declared wiki within it, a missing
+                ``.wiki/settings.json`` git still holds, or an attributes
+                or ignore file its ``git`` calls read that is not a
+                regular file -- each checked before the write, with
+                nothing created.
 
         """
         # check every settings block before anything else, then say what
         # the file holds to no effect
+        settings_link = wiki.util.fs.broken_link(self._root / WIKI_SETTINGS)
         self._validate_settings()
         self._warn_settings()
         # the authored inputs are the point: refuse placeholders outright,
@@ -2071,12 +2548,19 @@ class Wiki:
                 ' never stubbed).'
             )
         # contain the target to the root lexically (user input)
-        joined = os.path.normpath(self._root / name)
+        literal = pathlib.Path(name)
+        joined = os.path.normpath(self._root / literal)
         folder = pathlib.Path(joined)
         if folder == self._root:
             raise ValueError('The root index belongs to `wiki init`.')
         if not folder.is_relative_to(self._root):
             raise self._outside_root(name)
+        # bring the part of the target that exists to its on-disk casing, so
+        # the checks below, the pre-flight and the sweep judge one spelling
+        existing = folder
+        while not existing.is_dir():
+            existing = existing.parent
+        folder = self._true_case(existing) / folder.relative_to(existing)
         self._refuse_enclosing_wiki(folder)
         # refuse names the policy rejects and paths indexing cannot reach --
         # an index written there would be junk no later walk sees or repairs;
@@ -2118,11 +2602,17 @@ class Wiki:
         if folder.is_file():
             raise ValueError(f'A file already stands at: {name!r}')
         # each level carries its own authored index, so the parent must
-        # exist -- creating it here would mint placeholder ancestors
+        # exist -- creating it here would mint placeholder ancestors.
+        # Check the typed parent too where normpath can hide a missing
+        # folder before '..'
+        missing = None
         if not folder.parent.is_dir():
-            parent_name = folder.parent.relative_to(self._root).as_posix()
+            missing = folder.parent.relative_to(self._root)
+        elif ('..' in literal.parts) and not (self._root / literal.parent).is_dir():
+            missing = literal.parent
+        if missing is not None:
             raise ValueError(
-                f'Parent folder does not exist: {parent_name!r};'
+                f'Parent folder does not exist: {missing.as_posix()!r};'
                 f' create it first (each level carries its own index).'
             )
         # an unindexed non-root parent is refused the same way: the scoped
@@ -2135,13 +2625,30 @@ class Wiki:
                 f' run `wiki new` on it first (each level carries its'
                 f' own authored index).'
             )
+        # refuse, before the write, an index from the root to the parent that
+        # is neither a file nor a folder (a FIFO), or one to the target that is
+        # a link we cannot follow -- the sweep would refuse it after writing
+        levels = folder.relative_to(self._root).parts
+        for end in range(len(levels) + 1):
+            index = self._root.joinpath(*levels[:end], WIKI_INDEX)
+            try:
+                status = os.stat(index)
+            except OSError as e:
+                if reason := _index_link_reason(index, e):
+                    shown = self._relpath(index)
+                    raise _unreadable_index_error(shown, reason) from e
+                continue
+            mode = status.st_mode
+            if (end < len(levels)) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                raise self._not_regular_error(index)
+        # any entry at the index's name counts as one, a dangling link too
         index_path = folder / WIKI_INDEX
-        if index_path.exists():
-            relpath = index_path.relative_to(self._root)
-            raise ValueError(
-                f'Index already exists: {relpath} (edit it;'
-                f' the generator never overwrites).'
-            )
+        index_exists = (
+            f'Index already exists: {diagnostic(index_path.relative_to(self._root))}'
+            f' (edit it; the generator never overwrites).'
+        )
+        if os.path.lexists(index_path):
+            raise ValueError(index_exists)
         # render the index up front: authored input whose marker-shaped
         # lines would refuse the sweep is caught at the boundary, before
         # anything lands on disk
@@ -2181,22 +2688,49 @@ class Wiki:
         for nested, _ in walk:
             if (nested != self._root) and (nested / WIKI_SETTINGS).is_file():
                 raise _encloses_wiki_error(nested)
+        self._refuse_irregular_status_inputs(parent)
+        # the sweep of a folder below the root refuses an index beside its
+        # scope only as it refreshes the counts, after the write; the walk
+        # serves that refresh
+        root_walk = None
+        if parent != self._root:
+            root_walk = self._walk_root()
         _, baseline, _ = self._plan(parent, now=now, walk=walk)
         self._refuse_conflicted(baseline)
         # free the pre-flight's walk and baseline before the sweep below walks and
-        # plans the scope again, so one copy of the scope sits in memory at a time
+        # plans the scope again, so one plan of the scope sits in memory at a
+        # time; the root's walk, which holds paths alone, stays for the refresh
         del walk, baseline
-        # write the index, links left to the sweep below
+        # Settle the marker before the index: a competing save can exclude
+        # the very folder the index would adopt.
+        for event in self._ensure_settings(settings_link):
+            self._dispatch_notice(event)
+        self._refuse_changed_settings()
+        # write the index, links left to the sweep below, with a step that
+        # fails on a name taken since the check above, by another run or an
+        # editor, so that index is never replaced
+        made = not folder.exists()
         folder.mkdir(exist_ok=True)
-        wiki.util.fs.write_atomic(index_path, text)
+        try:
+            wiki.util.fs.write_new(index_path, text)
+        except FileExistsError:
+            raise ValueError(index_exists) from None
+        # the root's walk lists a folder that stood; one made here joins it
+        if made and (root_walk is not None):
+            root_walk.append((folder, []))
         # the scoped sweep adds the folder's own rows and the parent's new
         # row, propagating the desc, so the adoption lands converged; the
-        # settings warnings are out already
+        # settings warnings are out already, and so is the refusal of an
+        # index the walk refuses
         self._settings_warned = True
+        self._unwalkable_refused = True
+        self._unwalkable_walk = root_walk
         try:
             self.update(name=scope)
         finally:
             self._settings_warned = False
+            self._unwalkable_refused = False
+            self._unwalkable_walk = None
         return str(index_path.relative_to(self._root))
 
     @format.run_scoped
@@ -2915,7 +3449,7 @@ class Wiki:
         try:
             regex = wiki.util.re.quiet_compile(pattern, flags=flags)
         except (re.error, OverflowError, RecursionError) as e:
-            raise ValueError(f'Invalid regex {pattern!r}: {e}') from e
+            raise ValueError(f'Invalid regex {pattern!r}: {diagnostic(str(e))}') from e
         # resolve folder scope
         if name:
             folder = self._resolve_folder(name)
@@ -2937,7 +3471,7 @@ class Wiki:
             # vanishing between the walk and the read (a concurrent delete)
             # matches as absent from the walk
             try:
-                text = path.read_text(encoding='utf-8')
+                text = self._read_text(path)
             except FileNotFoundError:
                 continue
             except UnicodeDecodeError:
@@ -3717,7 +4251,7 @@ class Wiki:
         """Dispatch a pre-built notice event through its per-kind hook."""
         return getattr(self, _NOTICE_HOOKS[type(event)])(event=event)
 
-    def _ensure_settings(self: Wiki) -> list[Event]:
+    def _ensure_settings(self: Wiki, link: Optional[LinkIdentity]) -> list[Event]:
         """Materialize a missing ``.wiki/settings.json`` as ``{}``.
 
         The settings file is the declared-root marker: ``init`` writes it
@@ -3749,7 +4283,11 @@ class Wiki:
             os.stat(path)
         except FileNotFoundError:
             path.parent.mkdir(parents=True, exist_ok=True)
-            wiki.util.fs.write_atomic(path, '{}\n')
+            try:
+                wiki.util.fs.write_new(path, '{}\n', link=link)
+            except FileExistsError:
+                # Another writer supplied the settings.
+                return []
             return [SettingsRestoreEvent(path=WIKI_SETTINGS)]
         except OSError as e:
             raise _unreadable_settings_error(e.strerror) from e
@@ -3987,14 +4525,18 @@ class Wiki:
         """
         if not name.strip():
             raise self._entry_not_found(name)
-        path = (self._root / name).resolve()
+        # check containment on each resolved target, but probe the literal
+        # path: realpath can collapse a missing folder before '..' in a link
+        literal = self._root / name
+        path = literal.resolve()
         if not path.is_relative_to(self._root):
             raise self._outside_root(name)
-        if path.is_dir():
-            index = path / WIKI_INDEX
-            if index.is_file():
-                return index
-        if path.is_file():
+        if literal.is_dir() and (path / WIKI_INDEX).is_file():
+            index = pathlib.Path(os.path.realpath(path / WIKI_INDEX))
+            if not index.is_relative_to(self._root):
+                raise self._outside_root(name)
+            return index
+        if literal.is_file():
             return path
         # append (not with_suffix, which would replace a dotted name's last
         # segment -- 'app.config' -> 'app.md') so a page whose name contains a
@@ -4005,8 +4547,9 @@ class Wiki:
         # trailing slash (a page name typed shell-style would otherwise probe
         # '<name>/.md'), and must stay contained before it is probed
         requested = name.rstrip('/')
-        result = (self._root / f'{requested}.md').resolve()
-        if result.is_relative_to(self._root) and result.is_file():
+        page = self._root / f'{requested}.md'
+        result = page.resolve()
+        if result.is_relative_to(self._root) and page.is_file():
             return result
         # the literal path missed; a bare leaf ('oncall') for a nested page
         # ('team/eng/oncall') is a common miss -- when exactly one page's stem
@@ -4026,8 +4569,8 @@ class Wiki:
         # match on the final component of the requested name
         leaf = pathlib.Path(name).name
         matches = []
-        for folder in self._find_dirs(self._root):
-            for page in self._find_pages(folder):
+        for _, pages in self._walk(self._root):
+            for page in pages:
                 if (page.suffix == '.md') and (page.stem == leaf):
                     matches.append(self._path_to_name(page))
         # only suggest when the match is unambiguous
@@ -4043,7 +4586,7 @@ class Wiki:
         """Build the entry not-found error, naming any suggested read key."""
         message = f'Wiki entry not found: {name!r}'
         if suggestion is not None:
-            message += f' (did you mean {suggestion}?)'
+            message += f' (did you mean {diagnostic(suggestion)}?)'
         return FileNotFoundError(message)
 
     def _outside_root(self: Wiki, name: str) -> ValueError:
@@ -4061,11 +4604,10 @@ class Wiki:
             ValueError: If the resolved path is outside the wiki root.
 
         """
-        resolved = pathlib.Path(path)
-        if not resolved.is_absolute():
-            resolved = self._root / resolved
-        resolved = resolved.resolve()
-        if resolved.is_dir():
+        # a missing folder before '..' must not turn a scope into a root sweep
+        literal = self._root / path
+        resolved = literal.resolve()
+        if literal.is_dir():
             if not resolved.is_relative_to(self._root):
                 raise self._outside_root(path)
             # canonicalize casing before the exclusion probes below, so
@@ -4113,26 +4655,28 @@ class Wiki:
         page = self._root / requested
         if page.suffix != '.md':
             page = self._root / f'{requested}.md'
-        page = page.resolve()
-        if page.is_relative_to(self._root) and page.is_file():
+        if page.resolve().is_relative_to(self._root) and page.is_file():
             if len(requested.parts) == 1:
                 return 'a scope is a folder and this is a page in the wiki root'
             folder = str(requested.parent)
             if self._is_scope(folder):
-                return f'a scope is a folder and this is a page; did you mean {folder}?'
+                return (
+                    'a scope is a folder and this is a page;'
+                    f' did you mean {diagnostic(folder)}?'
+                )
             return None
         # the root's own folder name, then a folder below the root
         if (len(requested.parts) > 1) and (requested.parts[0] == self._root.name):
             rest = str(pathlib.PurePosixPath(*requested.parts[1:]))
             if self._is_scope(rest):
-                return f'did you mean {rest}?'
+                return f'did you mean {diagnostic(rest)}?'
         return None
 
     def _is_scope(self: Wiki, path: str) -> bool:
         """Return ``True`` if ``path`` resolves as a folder scope."""
         # a miss is answered here: resolving it would look for a hint of
         # its own, one level deeper for each leading root name
-        if not (self._root / path).resolve().is_dir():
+        if not (self._root / path).is_dir():
             return False
         try:
             self._resolve_folder(path)
@@ -4150,7 +4694,9 @@ class Wiki:
         spelling. Each component found exact-case in its parent skips
         the case-insensitive lookup, so a case-sensitive filesystem's
         scopes -- where an existing component is exact-case by
-        construction -- pass through unchanged.
+        construction -- pass through unchanged. The lookup compares
+        canonical caseless forms, since a filesystem that folds case
+        (APFS) also takes a composed and a decomposed accent as one name.
         """
         current = self._root
         for part in resolved.relative_to(self._root).parts:
@@ -4159,8 +4705,8 @@ class Wiki:
             # only a unique match substitutes
             entries = os.listdir(current)
             if part not in entries:
-                folded = part.casefold()
-                matches = [entry for entry in entries if entry.casefold() == folded]
+                folded = _caseless(part)
+                matches = [entry for entry in entries if _caseless(entry) == folded]
                 if len(matches) == 1:
                     part = matches[0]
             current = current / part
@@ -4264,9 +4810,9 @@ class Wiki:
                 first = min(first, anchored[relative])
             parent, sep, name = relative.rpartition('/')
             if name in floating:
-                # NOTE: a bare name's regex reaches below the root through
-                #   the directory run '.+', which is never empty and never
-                #   spans a newline, so the name counts only under such a parent
+                # NOTE: a bare name's glob reaches below the root through
+                #   a run of folders, which is never empty and never spans a
+                #   newline, so the name counts only under such a parent
                 if (not sep) or (parent and ('\n' not in parent)):
                     first = min(first, floating[name])
             relative = parent
@@ -4726,16 +5272,35 @@ class Wiki:
         entry against the exclusions once between them. A folder
         vanishing before the listing (a concurrent delete) raises
         ``FileNotFoundError``; each caller answers it as an empty
-        listing or an absent folder.
+        listing or an absent folder. An index that is there and is
+        neither a file nor a folder, such as a FIFO, or that is a link
+        we cannot follow raises ``ValueError`` naming it before any read.
         """
         children = []
         pages = []
         for path in sorted(folder.iterdir()):
+            # The index probe below judges a link even when its target
+            # cannot be reached. is_dir() can raise before that probe.
+            if (path.name.casefold() == WIKI_INDEX) and path.is_symlink():
+                continue
             if path.is_dir():
                 if not self._is_excluded_dir(path):
                     children.append(path)
             elif path.is_file() and not self._is_excluded_file(path):
                 pages.append(path)
+        # NOTE: a read of a FIFO waits for a writer, so the index is judged by
+        #   the file it is, behind a symlink or a case variant of its name; a
+        #   link we cannot follow is refused before any write
+        index = folder / WIKI_INDEX
+        try:
+            status = os.stat(index)
+        except OSError as e:
+            if reason := _index_link_reason(index, e):
+                shown = self._relpath(index)
+                raise _unreadable_index_error(shown, reason) from e
+            return children, pages
+        if not (stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode)):
+            raise self._not_regular_error(index)
         return children, pages
 
     def _walk(self: Wiki, folder: pathlib.Path) -> list[_WalkStep]:
@@ -4748,9 +5313,13 @@ class Wiki:
         a page or folder created after the walk (a concurrent create)
         stays absent from every pass it serves; the next run converges.
         A single pass over the tree streams :meth:`_iter_walk` instead of
-        holding every folder's listing at once.
+        holding every folder's listing at once. An index that is the same
+        file as a file the walk keeps, or a symlink to any other file, is
+        refused (:meth:`_refuse_shared_index`).
         """
-        return list(self._iter_walk(folder))
+        walk = list(self._iter_walk(folder))
+        self._refuse_shared_index(walk)
+        return walk
 
     def _iter_walk(self: Wiki, folder: pathlib.Path) -> Iterator[_WalkStep]:
         """Yield every non-excluded folder under ``folder``, pre-order, with files.
@@ -4760,7 +5329,9 @@ class Wiki:
         ancestor's frame holding its listing until its children are
         walked, so a pass that reads the tree once holds a depth's worth
         of listings where :meth:`_walk`'s list holds every folder's for
-        a run of several passes.
+        a run of several passes. Only the whole walk can find an index
+        that is the same file as a file it keeps, so the stream refuses
+        none.
         """
         try:
             children, pages = self._find_entries(folder)
@@ -4770,6 +5341,81 @@ class Wiki:
         for child in children:
             for step in self._iter_walk(child):
                 yield step
+
+    def _refuse_shared_index(self: Wiki, walk: list[_WalkStep]) -> None:
+        """Refuse an index of ``walk`` that is the same file as a file it keeps.
+
+        Through a symlink, a write would replace the link with an index
+        built from the file's text, so the folder's index would take that
+        page's ``desc`` and body; under a case variant of its name, the
+        index and the page would overwrite each other on alternate runs,
+        so no run would converge. Only an index found through a symlink,
+        or through a case variant of its name on a case-insensitive
+        filesystem, can be one, so a walk that finds none stats nothing
+        more. The ``ValueError`` names the first file in walk order that
+        such an index is. An index that is a symlink to any other file is
+        refused next, the first in walk order: a write would copy the text
+        of the file the link reaches, such as one outside the wiki or in
+        ``.git``, into the regular index it writes in the link's place.
+        """
+        # key each index found through a symlink or a case variant of its
+        # name by the file it is; a path that reaches no file is no index
+        aliased: dict[tuple[int, int], pathlib.Path] = {}
+        links: list[pathlib.Path] = []
+        for folder, pages in walk:
+            index = folder / WIKI_INDEX
+            variant = any(page.name.casefold() == WIKI_INDEX for page in pages)
+            link = os.path.islink(index)
+            if not (variant or link):
+                continue
+            try:
+                status = os.stat(index)
+            except OSError:
+                continue
+            if stat.S_ISREG(status.st_mode):
+                aliased.setdefault((status.st_dev, status.st_ino), index)
+                if link:
+                    links.append(index)
+        if not aliased:
+            return
+        # name the first kept file that is such an index; a file vanishing
+        # since the walk listed it (a concurrent delete) is no file it is
+        for _, pages in walk:
+            for page in pages:
+                try:
+                    status = os.stat(page)
+                except OSError:
+                    continue
+                index = aliased.get((status.st_dev, status.st_ino))
+                if index is not None:
+                    reason = f'the same file as {diagnostic(self._relpath(page))}'
+                    raise _unreadable_index_error(self._relpath(index), reason)
+        # then the first index that is a symlink to a file the walk does not keep
+        if links:
+            raise _unreadable_index_error(self._relpath(links[0]), 'a symlink')
+
+    def _walk_root(self: Wiki) -> Optional[list[_WalkStep]]:
+        """Return the root's walk, or ``None`` when it fails without refusing an index.
+
+        A run that writes one folder below the root walks the whole wiki
+        only when it refreshes the counts, after the writes, so it walks
+        the root here first: an index that is no file of its own raises the
+        walk's ``ValueError`` before anything is written. Any other failure
+        of the walk is left to the refresh, where the run meets it.
+
+        Returns:
+            The root's walk, for the refresh of the counts, or ``None``
+            when the walk failed.
+
+        Raises:
+            ValueError: If an index in the wiki is not a plain file of its
+                own (the walk's refusal).
+
+        """
+        try:
+            return self._walk(self._root)
+        except OSError:
+            return None
 
     def _search_files(
         self: Wiki,
@@ -4789,24 +5435,65 @@ class Wiki:
 
         """
         result = []
-        for directory in self._find_dirs(folder):
+        for directory, pages in self._walk(folder):
             index = directory / WIKI_INDEX
             if index.is_file():
                 result.append(index)
-            for page in self._find_pages(directory):
+            for page in pages:
                 if all_files or (page.suffix == '.md'):
                     result.append(page)
         return result
+
+    @typing.overload
+    def _read_file(
+        self: Wiki,
+        path: pathlib.Path,
+        *,
+        encoding: None = None,
+    ) -> bytes: ...
+
+    @typing.overload
+    def _read_file(self: Wiki, path: pathlib.Path, *, encoding: str) -> str: ...
+
+    def _read_file(
+        self: Wiki,
+        path: pathlib.Path,
+        *,
+        encoding: Optional[str] = None,
+    ) -> Union[str, bytes]:
+        """Read ``path`` as :func:`wiki.util.fs.read_regular` reads it.
+
+        A read of a FIFO -- one standing as an index, or raced into a
+        page's place since the walk -- would hold the run until a writer
+        came, so a file that is not regular is refused, and the
+        ``ValueError`` names it by its path from the wiki root, as
+        ``Cannot read <path> (not a regular file).``
+        """
+        # managed indexes must be files of their own, even when map skips
+        # the counts walk. An explicit read resolves its target first
+        try:
+            return wiki.util.fs.read_regular(
+                path, encoding=encoding, follow=path.name != WIKI_INDEX
+            )
+        except _NotRegularFileError:
+            raise self._not_regular_error(path) from None
+        except _SymlinkError:
+            raise _unreadable_index_error(self._relpath(path), 'a symlink') from None
+
+    def _not_regular_error(self: Wiki, path: pathlib.Path) -> ValueError:
+        """Build the not-a-regular-file error, naming ``path`` from the root."""
+        return wiki.util.fs._not_regular_error(str(path.relative_to(self._root)))
 
     def _read_text(self: Wiki, path: pathlib.Path) -> str:
         """Read ``path`` as UTF-8, naming the file on undecodable bytes.
 
         A bare ``UnicodeDecodeError`` carries only a byte offset --
         unactionable on a tree of thousands of files -- so the re-raise
-        leads with the offending file's relative path.
+        leads with the offending file's relative path. A file that is not
+        regular is refused (:meth:`_read_file`).
         """
         try:
-            return path.read_text(encoding='utf-8')
+            return self._read_file(path, encoding='utf-8')
         except UnicodeDecodeError as e:
             relpath = str(path.relative_to(self._root))
             raise PageDecodeError(
@@ -4824,12 +5511,13 @@ class Wiki:
         Universal-newline reads translate ``\r\n`` (and a lone ``\r``) to
         ``\n``, so a CRLF file reads -- and plans -- as identical to its
         normalized form; this byte probe is what makes the drift visible
-        to update and lint.
+        to update and lint. A file that is not regular is refused
+        (:meth:`_read_file`).
         """
         # a file vanishing between its read and the probe (a concurrent
         # delete) has no drift left to normalize
         try:
-            return b'\r' in path.read_bytes()
+            return b'\r' in self._read_file(path)
         except FileNotFoundError:
             return False
 
@@ -4878,12 +5566,10 @@ class Wiki:
         entries for files that are gone, and rewrites the cache when anything
         changed. An entry whose count no file of its size can hold (below
         0, or more words than bytes) is recomputed too. A corrupt or
-        unreadable cache, one nested past the bound or holding a lone
-        surrogate included (see :func:`wiki.util.json.bounded_loads`), is
-        discarded and fully recomputed, and a failed cache write is
-        swallowed. Only a cache holding an integer past the interpreter's
-        digit limit breaks a command, with the ``ValueError`` its parse
-        raises.
+        unreadable cache, one nested past the bound, holding a lone
+        surrogate (see :func:`wiki.util.json.bounded_loads`) or holding an
+        integer past the interpreter's digit limit included, is discarded
+        and fully recomputed, and a failed cache write is swallowed.
         ``update`` calls this after writing, so the cache tracks the tree.
 
         Args:
@@ -4906,18 +5592,12 @@ class Wiki:
         if os.path.islink(self._root):
             return {}
         # load the existing cache, tolerating absence or corruption
-        cache_path = self._root / WIKI_CACHE / 'word_counts.json'
-        try:
-            text = cache_path.read_text(encoding='utf-8')
-            cached = wiki.util.json.bounded_loads(text)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            cached = {}
-        if not isinstance(cached, dict):
-            cached = {}
+        cached = self._read_counts_cache()
         # walk the wiki, reusing fresh entries and recomputing stale ones; a
         # caller's pre-write walk lists the same folders and pages, since
         # update creates no page or folder (only an index, which the loop
         # probes per folder), and every path is re-judged below
+        refreshing = walk is not None
         if walk is None:
             walk = self._iter_walk(self._root)
         result = {}
@@ -4934,15 +5614,16 @@ class Wiki:
             if (folder.parent in dropped) or not plain:
                 dropped.add(folder)
                 continue
-            # a walked page since swapped for a symlink would be
-            # counted through the link; the index is composed, not
-            # listed, and reads through a link as the plan reads it
-            paths = [
-                folder / WIKI_INDEX,
-                *(page for page in pages if not os.path.islink(page)),
-            ]
-            for path in paths:
-                if (path.suffix != '.md') or not os.path.isfile(path):
+            # a page swapped for a symlink since the walk is not ours to
+            # count. A refresh has already checked each index too, so a
+            # link now at its name belongs to another writer
+            index = folder / WIKI_INDEX
+            for path in [index, *pages]:
+                if path.suffix != '.md':
+                    continue
+                if (refreshing or path != index) and os.path.islink(path):
+                    continue
+                if not os.path.isfile(path):
                     continue
                 # keys are composed to NFC, the form index-derived lookups use
                 relative = str(path.relative_to(self._root))
@@ -4969,6 +5650,10 @@ class Wiki:
                         # words than bytes: a count outside that range is one
                         # no run wrote
                         fresh = 0 <= count <= stat.st_size
+                # a link to the original index has the same mtime and size;
+                # let the reader refuse it as it would with an empty cache
+                if fresh and (path == index):
+                    fresh = not os.path.islink(path)
                 if not fresh:
                     # an undecodable page has no countable body; one vanishing
                     # before the read (a concurrent delete) drops out of the
@@ -4997,6 +5682,24 @@ class Wiki:
             except OSError:
                 pass
         return result
+
+    def _read_counts_cache(self: Wiki) -> dict:
+        """Return the entries of the counts cache, as :meth:`_load_counts` reads them.
+
+        A missing, unreadable, or corrupt cache holds no entry, nor does a
+        file that is not regular, such as a FIFO.
+        """
+        cache_path = self._root / WIKI_CACHE / 'word_counts.json'
+        # an integer past the interpreter's digit limit raises a plain
+        # ValueError, which no run writes, so it reads as corrupt too
+        try:
+            text = wiki.util.fs.read_regular(cache_path, encoding='utf-8')
+            cached = wiki.util.json.bounded_loads(text)
+        except (OSError, ValueError):
+            cached = {}
+        if not isinstance(cached, dict):
+            cached = {}
+        return cached
 
     def _write_counts(self: Wiki, entries: dict) -> None:
         """Write the counts cache, materializing a self-ignoring ``.wiki/cache/``.
@@ -5384,6 +6087,7 @@ class Wiki:
         *,
         now: str,
         walk: Optional[Iterable[_WalkStep]] = None,
+        root_text: Optional[str] = None,
     ) -> tuple[
         dict[pathlib.Path, str],
         dict[pathlib.Path, Optional[str]],
@@ -5404,7 +6108,9 @@ class Wiki:
                 missing fields; :meth:`_apply_plan` reuses it to
                 re-stamp ``updated:``).
             walk: The scope's walk, when the caller took it already;
-                streamed here otherwise.
+                taken here otherwise.
+            root_text: The root index's text, when the caller writes it
+                between the plan and its writes; read from disk otherwise.
 
         Returns:
             Tuple of ``(overlay, baseline, notices)`` where ``baseline``
@@ -5416,11 +6122,11 @@ class Wiki:
             across all indexes and pages.
 
         """
-        # stream the scope's walk unless the caller handed one in: the judge
-        # below is the one pass over it, and its list serves the page pass
-        # and, reversed, orders the index pass, which lists each folder afresh
+        # walk the scope unless the caller handed a walk in: the judge below
+        # is the one pass over it, and its list serves the page pass and,
+        # reversed, orders the index pass, which lists each folder afresh
         if walk is None:
-            walk = self._iter_walk(folder)
+            walk = self._walk(folder)
         # re-judge each walked folder before planning from it, its walked
         # subtree with it (each descendant probes as a plain directory through
         # a swap; the walk is pre-order, so a dropped parent is known by then);
@@ -5472,7 +6178,10 @@ class Wiki:
             # the plan reads the same snapshot, so plan input and the
             # concurrent-edit compare agree by construction
             index_path = folder / WIKI_INDEX
-            baseline[index_path] = self._current_text(index_path)
+            if (folder == self._root) and (root_text is not None):
+                baseline[index_path] = root_text
+            else:
+                baseline[index_path] = self._current_text(index_path)
             content, index_notices = self._plan_index(
                 folder=folder,
                 now=now,
@@ -5511,13 +6220,21 @@ class Wiki:
             List of relative paths of written files.
 
         """
+        if overlay:
+            self._refuse_changed_settings()
         result = []
         for path, content in overlay.items():
             # skip files already correct (ignores updated:-only churn); the
             # byte probe forces the rewrite that normalizes a CRLF file to LF
-            current = self._current_text(path)
-            unchanged = (current is not None) and (content == current)
-            if unchanged and not self._has_crlf(path):
+            try:
+                current = self._current_text(path)
+                unchanged = (current is not None) and (content == current)
+                if unchanged and not self._has_crlf(path):
+                    continue
+            except _IndexLinkError:
+                # a link made since the plan holds the index's name, even
+                # if it points nowhere. Neither read follows it
+                self.on_write_skip(path=str(path.relative_to(self._root)))
                 continue
             # skip a file that changed since the plan read it: writing would
             # revert the concurrent edit; the next run converges
@@ -5528,7 +6245,9 @@ class Wiki:
             # re-stamp updated: only on a real content change; a write forced
             # solely to normalize CRLF->LF (content == disk) must not re-stamp
             # -- on a verbatim passthrough of an unclosed-frontmatter page the
-            # re.sub would rewrite an authored body line the parse left as body
+            # re.sub would rewrite an authored body line the parse left as body;
+            # neither the plan nor update's restamp changes a block the plan
+            # reports as malformed, so only a well-formed block is stamped
             if (current is None) or (content != current):
                 # the stamp lives in the frontmatter block alone, so a body
                 # line spelled like one is never touched, and a passthrough
@@ -5549,7 +6268,15 @@ class Wiki:
             # delete) leaves the write nowhere to land, so drop the file and let
             # the next run converge; a failure with the folder present propagates
             try:
-                wiki.util.fs.write_atomic(path, content)
+                if current is None:
+                    # The name may have been taken since the last read.
+                    try:
+                        wiki.util.fs.write_new(path, content)
+                    except FileExistsError:
+                        self.on_write_skip(path=str(path.relative_to(self._root)))
+                        continue
+                else:
+                    wiki.util.fs.write_atomic(path, content)
             except FileNotFoundError:
                 continue
             except OSError:
@@ -5584,7 +6311,7 @@ class Wiki:
             if any(n not in suppressed for n in markers):
                 conflicted.append(str(path.relative_to(self._root)))
         if conflicted:
-            names = ', '.join(sorted(conflicted))
+            names = ', '.join(diagnostic(name) for name in sorted(conflicted))
             raise ValueError(
                 f'Merge conflict markers in: {names}; resolve them and rerun.'
             )
@@ -5978,6 +6705,29 @@ class Wiki:
         result = format.render_page(frontmatter, content)
         return result, notices
 
+    def _map_targets(
+        self: Wiki,
+        folder: pathlib.Path,
+    ) -> tuple[set[str], dict[str, pathlib.Path]]:
+        """Return expected targets and the listed child folders map may enter.
+
+        Page rows use the same NFC identity as update and lint. A folder
+        row must name a child directory, never a page or the parent index.
+        Descend by the listing's spelling: an equivalent spelling in the
+        index can name an excluded symlink on a normalization-sensitive disk.
+        """
+        expected = set()
+        children = {}
+        for target, label in self._build_expected_links(folder):
+            normalized = unicodedata.normalize('NFC', target)
+            expected.add(normalized)
+            if label.endswith('/'):
+                child = (self._root / target).parent
+                # exact spellings win over aliases in either listing order
+                children[target] = child
+                children.setdefault(normalized, child)
+        return expected, children
+
     def _category_matches(
         self: Wiki,
         folder: pathlib.Path,
@@ -6007,12 +6757,8 @@ class Wiki:
         except FileNotFoundError:
             return False
         _, links, _ = format.parse_index(text, delimiter=self.index_delimiter)
-        # broken-ness is the renderer's normalized-target identity (see
-        # _map_folder), so the two traversals agree link for link
-        expected_targets = {
-            unicodedata.normalize('NFC', target)
-            for target, _ in self._build_expected_links(folder)
-        }
+        # follow the same listed children as the renderer
+        _, children = self._map_targets(folder)
         found = False
         for target, label, _ in links:
             # skip parent link
@@ -6036,11 +6782,12 @@ class Wiki:
                 continue
             # a matching folder renders its own line; a healthy child is
             # recursed either way so deeper folders join the match set
-            child_folder = (self._root / target).parent
-            broken = unicodedata.normalize('NFC', target) not in expected_targets
+            child_folder = children.get(target) or children.get(
+                unicodedata.normalize('NFC', target)
+            )
             if matches_category:
                 found = True
-            if not broken:
+            if child_folder is not None:
                 child_matches = self._category_matches(
                     folder=child_folder,
                     category=category,
@@ -6104,14 +6851,9 @@ class Wiki:
         else:
             # unindexed child reached during recursion: nothing to add
             return result
-        # broken-ness is string identity against the same expected targets
-        # update and lint compare -- a bare filesystem probe would pass a
-        # case-only (or normalization-only) mismatch on an insensitive volume,
-        # rendering a stale row live here while lint calls it broken
-        expected_targets = {
-            unicodedata.normalize('NFC', target)
-            for target, _ in self._build_expected_links(folder)
-        }
+        # a bare filesystem probe would pass a case-only mismatch on an
+        # insensitive volume, rendering a stale row live while lint calls it broken
+        expected_targets, children = self._map_targets(folder)
         # iterate non-parent links
         for target, label, description in links:
             # skip parent link
@@ -6132,33 +6874,28 @@ class Wiki:
             if not is_folder and not matches_category:
                 continue
             # resolve the child path from the link target, never the display
-            # label (a dangling row pending prune keeps a live sibling's label);
-            # markdown-ness resolves like read (_target_page), since a
-            # '.'-in-target test misfires on a dotted stem like my.notes and
-            # a raw file's row must not render a same-named sidecar's count
-            child_folder = (self._root / target).parent
-            child_page = self._target_page(target)
+            # label (a dangling row pending prune keeps a live sibling's label)
+            normalized = unicodedata.normalize('NFC', target)
+            child_folder = None
+            unindexed = False
             if is_folder:
-                child_path = child_folder / WIKI_INDEX
-                is_markdown = False
-            elif child_page is not None:
-                child_path = child_page
-                is_markdown = True
+                child_folder = children.get(target) or children.get(normalized)
+                broken = child_folder is None
+                child_path = child_folder / WIKI_INDEX if child_folder else None
+                unindexed = child_path is not None and not child_path.is_file()
             else:
-                child_path = self._root / target
-                is_markdown = False
-            # a link resolving outside this folder (or to a missing file) is a dangling
-            # row (pending prune): annotate it, never recurse into another subtree
-            broken = unicodedata.normalize('NFC', target) not in expected_targets
-            # apply markdown filter (pages only)
-            if not is_folder and (markdown is not None) and (markdown != is_markdown):
-                continue
-            # detect unindexed folder (folder present, no _index.md)
-            unindexed = is_folder and not broken and not child_path.is_file()
+                # markdown-ness resolves like read (_target_page), since a
+                # '.'-in-target test misfires on a dotted stem like my.notes and
+                # a raw file's row must not render a same-named sidecar's count
+                child_page = self._target_page(target)
+                if (markdown is not None) and (markdown != (child_page is not None)):
+                    continue
+                child_path = child_page or self._root / target
+                broken = normalized not in expected_targets
             # recurse into a child folder first so a category filter can prune
             # folders whose subtree contributes nothing
             child_lines = []
-            if is_folder and not unindexed and not broken:
+            if child_folder is not None and not unindexed:
                 if (depth is None) or (current_depth < depth):
                     # warn on a damaged child index before it maps silently
                     # from the reclaimed parse (map() warns the scope root)
@@ -6188,12 +6925,12 @@ class Wiki:
             # read word counts from the cache; always render a count (0 for a
             # non-markdown file); unindexed/broken entries show their marker
             word_label = None
-            if words and not unindexed and not broken:
+            if words and child_path is not None and not unindexed and not broken:
                 # count keys are NFC-composed, matching the cache's
                 relative = str(child_path.relative_to(self._root))
                 count_key = unicodedata.normalize('NFC', relative)
                 count = counts.get(count_key, 0)
-                if is_folder:
+                if child_folder is not None:
                     relative = str(child_folder.relative_to(self._root))
                     tree_key = unicodedata.normalize('NFC', relative)
                     tree = folder_words.get(tree_key, 0)
@@ -7629,6 +8366,16 @@ def _updated_stamp(text: Optional[str]) -> Optional[str]:
     return format.read_frontmatter_field(block, 'updated')
 
 
+def _caseless(name: str) -> str:
+    """Return ``name``'s canonical caseless form, ``NFD(casefold(NFD(name)))``.
+
+    Two names with equal forms differ only in case and in how their
+    accents are composed.
+    """
+    decomposed = unicodedata.normalize('NFD', name)
+    return unicodedata.normalize('NFD', decomposed.casefold())
+
+
 def _conflict_marker_lines(text: str) -> list[int]:
     """Return 1-based line numbers of git merge conflict markers.
 
@@ -7744,6 +8491,9 @@ def _timestamp_zone(key: str) -> zoneinfo.ZoneInfo:
 
     """
     unknown = f'Unknown timestamp.timezone {key!r} in {WIKI_SETTINGS}.'
+    # zoneinfo can accept ../_/ as a prefix, which leaves the zone folder
+    if '..' in key.split('/'):
+        raise ValueError(unknown)
     # NOTE: zoneinfo finds a key's file on its search path and then in the
     #   tzdata package, through these two functions alone, and exposes no
     #   public way to find it, so the file judged is the one ZoneInfo reads
@@ -7775,6 +8525,20 @@ def _timestamp_zone(key: str) -> zoneinfo.ZoneInfo:
         raise ValueError(unknown) from e
 
 
+def _enclosing_folders(names: Iterable[str]) -> list[str]:
+    """Return each root-relative folder of ``names`` with every folder above it.
+
+    Each name is a root-relative POSIX folder (``''`` for the root, which
+    is left out); the folders come back sorted, each one once.
+    """
+    folders: set[str] = set()
+    for name in names:
+        while name and (name not in folders):
+            folders.add(name)
+            name = name.rpartition('/')[0]
+    return sorted(folders)
+
+
 def _encloses_wiki_error(nested: pathlib.Path) -> ValueError:
     """Build the path-encloses-a-wiki error, naming the nested root.
 
@@ -7782,7 +8546,8 @@ def _encloses_wiki_error(nested: pathlib.Path) -> ValueError:
     ``Path encloses the wiki at``, so a change to it is a breaking change.
     """
     return ValueError(
-        f'Path encloses the wiki at: {nested}; run the command from that declared root.'
+        f'Path encloses the wiki at: {diagnostic(nested)};'
+        ' run the command from that declared root.'
     )
 
 
@@ -7793,7 +8558,7 @@ def _malformed_json_error(name: str, e: Exception) -> ValueError:
         reason = wiki.exceptions._invalid_utf8(e)
     else:
         reason = e
-    return ValueError(f'Malformed JSON in {name}: {reason}')
+    return ValueError(f'Malformed JSON in {diagnostic(name)}: {reason}')
 
 
 def _unreadable_settings_error(reason: str) -> ValueError:
@@ -7801,11 +8566,42 @@ def _unreadable_settings_error(reason: str) -> ValueError:
     return ValueError(f'Cannot read {WIKI_SETTINGS} ({reason}).')
 
 
+def _unreadable_index_error(index: str, reason: str) -> _IndexLinkError:
+    """Build the unreadable-index error, naming the index and the cause."""
+    return _IndexLinkError(f'Cannot read {diagnostic(index)} ({reason}).')
+
+
+def _index_link_reason(path: pathlib.Path, error: OSError) -> Optional[str]:
+    """Return the refusal reason if an index whose ``os.stat`` failed is a link.
+
+    A broken link is a symlink that reaches no file: its target is missing,
+    it loops, or its path runs through a file. A symlink the run may not
+    follow is no broken link.
+    """
+    if not os.path.islink(path):
+        return None
+    if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+        return 'a broken link'
+    return 'a symlink'
+
+
 def _link_folder_error(folder: str, reason: str) -> ValueError:
     """Build the invalid ``links.external`` folder error, naming the folder."""
     return ValueError(
         f'Invalid links.external folder {folder!r}: {reason} in {WIKI_SETTINGS}.'
     )
+
+
+def _vault_install_error(shown: str, reason: str) -> ValueError:
+    """Build the Obsidian install error, naming the path and the cause."""
+    return ValueError(
+        f'Cannot install the Obsidian config: {diagnostic(shown)} {reason}.'
+    )
+
+
+def _wiki_write_error(shown: str, reason: str) -> ValueError:
+    """Build the refusal of a path a command writes in the wiki through, naming it and the cause."""
+    return ValueError(f'Cannot write to the wiki: {shown} {reason}.')
 
 
 def _as_json(value: Any) -> str:
@@ -7820,11 +8616,406 @@ def _as_json(value: Any) -> str:
     return text
 
 
-def _read_vault_json(target: pathlib.Path) -> Any:
-    """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON."""
+def _refuse_plugin_link(
+    root: pathlib.Path,
+    path: pathlib.Path,
+    listed: _IndexLinks,
+) -> None:
+    """Check a staged plugin link before deciding whether to copy the folder.
+
+    A dangling link can become a folder when the install creates the
+    vault or copies an earlier plugin. Its destination would then get
+    a copy the check never saw.
+    """
+    if path.is_relative_to(root) and os.path.islink(path):
+        _refuse_link(root, path, listed)
+        if not path.exists():
+            shown = str(path.relative_to(root))
+            raise _vault_install_error(shown, 'is a broken link')
+
+
+def _refuse_wrong_kind(
+    root: pathlib.Path,
+    path: pathlib.Path,
+    *,
+    folder: bool,
+    listed: _IndexLinks,
+) -> None:
+    """Refuse ``path``, which the install of the staged config makes, if the wrong kind.
+
+    A folder the install makes must be absent or a folder, and no symlink
+    git tracks or cannot tell of (:func:`_refuse_link`); a file it writes
+    replaces a symlink, so it must only be no folder of its own.
+    """
+    if folder:
+        wrong = os.path.lexists(path) and not path.is_dir()
+    else:
+        wrong = path.is_dir() and not path.is_symlink()
+    if wrong:
+        kind = 'not a folder' if folder else 'a folder'
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, f'is {kind}')
+    if folder:
+        _refuse_link(root, path, listed)
+
+
+def _refuse_link(
+    root: pathlib.Path,
+    path: pathlib.Path,
+    listed: Optional[_IndexLinks],
+) -> None:
+    """Refuse ``path``, where the install of the staged config writes or reads, if a tracked link.
+
+    A clone's committed link would have the install write or read where it
+    leads, which may be outside the wiki or a file git does not track,
+    such as one in ``.git``, so a symlink git tracks is refused, and so is
+    one below a ``.git`` where git cannot tell (:func:`_link_tracking`). A
+    link git does not track is the user's own, such as a folder shared
+    between vaults, and the install follows it. ``listed`` keeps each
+    repository's links for the run; it is ``None`` for the install, which
+    follows every link, as its check has refused the ones git tracks.
+    """
+    # the stock template the package ships is trusted, and an installer may
+    # link its files in from a cache below a repository
+    if (listed is None) or not path.is_relative_to(root):
+        return
+    for link, found in _path_links(path):
+        tracked = _link_tracking(link, found, listed)
+        if tracked is False:
+            continue
+        shown = str(link.relative_to(root)) if link.is_relative_to(root) else str(link)
+        if isinstance(tracked, str):
+            raise _vault_install_error(
+                shown,
+                f'is a symlink, and git could not tell whether it is tracked ({tracked})',
+            )
+        raise _vault_install_error(
+            shown,
+            'is a symlink git tracks. Share a folder or file through a symlink'
+            ' git does not track',
+        )
+
+
+def _refuse_wiki_link(
+    path: pathlib.Path,
+    listed: _IndexLinks,
+    *,
+    root: Optional[pathlib.Path] = None,
+) -> None:
+    """Refuse a tracked link on ``path``, through which a command writes in the wiki.
+
+    A symlink git tracks is refused, and so is one below a ``.git`` where
+    git cannot tell (:func:`_link_tracking`). A path inside the wiki is
+    shown relative to ``root``; on the way to the wiki, the refusal names
+    the link and where it leads in full.
+    """
+    for link, found in _path_links(path):
+        tracked = _link_tracking(link, found, listed)
+        if tracked is False:
+            continue
+        shown = repr(str(link))
+        if (root is not None) and link.is_relative_to(root):
+            shown = diagnostic(link.relative_to(root))
+        if isinstance(tracked, str):
+            raise _wiki_write_error(
+                shown,
+                f'is a symlink, and git could not tell whether it is tracked ({tracked})',
+            )
+        remedy = _SHARE_REMEDY
+        if root is None:
+            remedy = _REAL_PATH_REMEDY.format(target=os.path.realpath(link))
+        raise _wiki_write_error(shown, f'is a symlink git tracks. {remedy}')
+
+
+def _path_links(path: pathlib.Path) -> Iterator[tuple[pathlib.Path, os.stat_result]]:
+    """Yield every link on the way to ``path``, including those in a link's target.
+
+    The run can create a missing tail. A folder before ``..`` must
+    already exist, and each link must be resolved before the next part
+    so ``..`` climbs from the folder the link actually reached.
+    """
+    pending = list(reversed(path.parts))
+    folder = pathlib.Path('/')
+    while pending:
+        part = pending.pop()
+        if part == '..':
+            (folder / '..').stat()
+            folder = folder.parent
+            continue
+        path = folder / part
+        try:
+            found = path.lstat()
+        except FileNotFoundError:
+            if '..' in pending:
+                raise
+            return
+        if not stat.S_ISLNK(found.st_mode):
+            folder = path
+            continue
+        yield path, found
+        # let the filesystem refuse loops even on a link to a new path
+        try:
+            path.stat()
+        except FileNotFoundError:
+            pass
+        pending.extend(reversed(path.readlink().parts))
+
+
+def _link_tracking(
+    path: pathlib.Path,
+    found: os.stat_result,
+    listed: _IndexLinks,
+) -> Union[bool, str]:
+    """Return whether git tracks ``path``, the symlink ``found`` describes, or why git cannot tell.
+
+    git runs only in a folder that holds a ``.git``, each such folder from
+    the link's folder up, the innermost first (:func:`_git_folders`): the
+    wiki's own repository, a submodule, a repository cloned inside the
+    wiki, and the repository around a submodule. A clone can commit no
+    ``.git``, so git there finds that one first and never a bare
+    repository a clone commits, whatever git's version. Every symlink an
+    index holds below the folder is compared with the link by device and
+    inode (:func:`_index_links`), so a link committed under a name that a
+    volume that folds case finds at ``path``, such as ``.OBSIDIAN`` or
+    ``Wiki/.obsidian`` for ``wiki/.obsidian``, is the same link.
+    ``listed`` keeps each folder's links for the run. Where git is missing
+    or fails in such a folder, as in a repository it refuses for its owner
+    or below a ``.git`` that holds no repository, git cannot tell, and the
+    answer is the line git failed with.
+    """
+    # git finds a repository from the folder's real path, so the walk
+    # starts there too
+    for folder in _git_folders(pathlib.Path(os.path.realpath(path.parent))):
+        if folder not in listed:
+            listed[folder] = _index_links(folder)
+        links = listed[folder]
+        if isinstance(links, str):
+            return links
+        if (found.st_dev, found.st_ino) in links:
+            return True
+    return False
+
+
+def _git_folders(path: pathlib.Path) -> Iterator[pathlib.Path]:
+    """Yield each folder from ``path`` up that holds a ``.git``, the innermost first.
+
+    The walk stops at the nearest ``GIT_CEILING_DIRECTORIES`` entry above
+    ``path``, as git's own search does, but not where the file system
+    changes: git run in a folder that holds a ``.git`` finds that one
+    first, so it never crosses a mount point to find it.
+    """
+    # git checks the folder itself whatever the ceiling
+    if (path / '.git').exists():
+        yield path
+    ceilings = _ceilings()
+    for ancestor in path.parents:
+        if ancestor in ceilings:
+            return
+        if (ancestor / '.git').exists():
+            yield ancestor
+
+
+def _index_links(folder: pathlib.Path) -> Union[frozenset[tuple[int, int]], str]:
+    """Return each symlink an index holds below ``folder``, by device and inode, or why git cannot tell.
+
+    Two submodules can share a git directory on a volume that folds case.
+    Its index can then describe the other checkout and miss a committed
+    link in ``folder``. Trust the index only where git names ``folder`` as
+    its working tree. A ``.git`` file can also name a bare repository,
+    which has no working tree and usually no index. An entry
+    git lists with a symlink's mode counts where the working tree holds a
+    link at its path, which git names from ``folder``. Where git is
+    missing or fails, the answer is the line it failed with
+    (:func:`_git_failure`).
+    """
+    cmd = ['rev-parse', '--show-toplevel']
+    result = wiki.util.git._git(cmd, cwd=folder, raw=True)
+    if (result is None) or (result.returncode != 0):
+        cmd = ['rev-parse', '--is-bare-repository']
+        if wiki.util.git._git(cmd, cwd=folder, check=False) != 'true':
+            return _git_failure(result)
+    else:
+        # only git's line break goes: the folder's name may end in white space
+        top = os.fsdecode(result.stdout.removesuffix(b'\n'))
+        try:
+            same = folder.samefile(top)
+        except OSError:
+            same = False
+        if not same:
+            return 'git names a different working tree'
+    # list from folder even for a bare repository, which has no working tree
+    cmd = ['--no-optional-locks', f'--work-tree={folder}', 'ls-files', '-z', '--stage']
+    result = wiki.util.git._git(cmd, cwd=folder, raw=True)
+    if (result is None) or (result.returncode != 0):
+        return _git_failure(result)
+    links = set()
+    # each entry is '<mode> <object> <stage>\t<path>', and a symlink's
+    # mode is 120000
+    for entry in result.stdout.split(b'\0'):
+        fields, _, name = entry.partition(b'\t')
+        if not fields.startswith(b'120000 '):
+            continue
+        try:
+            found = os.lstat(folder / os.fsdecode(name))
+        except OSError:
+            continue
+        if stat.S_ISLNK(found.st_mode):
+            links.add((found.st_dev, found.st_ino))
+    return frozenset(links)
+
+
+def _git_failure(result: Optional[subprocess.CompletedProcess[bytes]]) -> str:
+    """Return the line git failed with, or what stopped it, for a refusal to show."""
+    if result is None:
+        return 'git was not found'
+    lines = os.fsdecode(result.stderr).splitlines()
+    first = next((line.strip() for line in lines if line.strip()), None)
+    if first is None:
+        return f'git ended with exit status: {result.returncode}'
+    return diagnostic(first)
+
+
+def _encloses_repository(path: pathlib.Path) -> bool:
+    """Return ``True`` if a git repository encloses ``path``, from the file system alone.
+
+    The search stops where git's own discovery stops, below the nearest
+    ``GIT_CEILING_DIRECTORIES`` entry above ``path`` and where the file
+    system changes, so a repository a caller's ceiling or a mount point
+    hides from the wiki's git calls reads as none here too. Those calls
+    never see ``GIT_DISCOVERY_ACROSS_FILESYSTEM`` (:func:`wiki.util.git._git`),
+    so the search does not take it either.
+    """
+    # git checks the folder itself whatever the ceiling
+    if (path / '.git').exists():
+        return True
+    # the file system of the folder, or of the nearest one above it that
+    # stands, as the folder may not be made yet
+    device = next(filter(None, map(_device, (path, *path.parents))), None)
+    ceilings = _ceilings()
+    # walk up to the nearest ceiling or the edge of the file system, which
+    # git never passes
+    for ancestor in path.parents:
+        if (ancestor in ceilings) or (_device(ancestor) not in (device, None)):
+            return False
+        if (ancestor / '.git').exists():
+            return True
+    return False
+
+
+def _ceilings() -> set[pathlib.Path]:
+    """Return the ceilings of ``GIT_CEILING_DIRECTORIES`` git honors.
+
+    Each absolute entry counts, resolved unless an empty entry comes
+    before it.
+    """
+    ceilings = set()
+    resolve = True
+    for entry in os.environ.get('GIT_CEILING_DIRECTORIES', '').split(os.pathsep):
+        if not entry:
+            resolve = False
+            continue
+        ceiling = pathlib.Path(entry)
+        if not ceiling.is_absolute():
+            continue
+        if resolve:
+            ceiling = ceiling.resolve()
+        ceilings.add(ceiling)
+    return ceilings
+
+
+def _device(path: pathlib.Path) -> Optional[int]:
+    """Return the device of the file system ``path`` is on, or ``None`` where it stands nowhere."""
     try:
-        text = target.read_text(encoding='utf-8')
-        return json.loads(text)
+        return os.stat(path).st_dev
+    except OSError:
+        return None
+
+
+def _refuse_wrong_kinds(
+    root: pathlib.Path,
+    source: pathlib.Path,
+    target: pathlib.Path,
+    listed: _IndexLinks,
+    folders: dict[pathlib.Path, pathlib.Path],
+) -> None:
+    """Refuse what stops the copy of ``source`` to ``target`` part way.
+
+    A path the copy writes may be of the wrong kind, or a file of
+    ``source`` it reads may be no regular file or not readable, and a
+    folder or file of ``source`` may be a symlink git tracks or cannot tell
+    of (:func:`_refuse_link`). A dot-named entry, which the copy passes over
+    (:func:`_obsidian.copy_folder`), is passed over here too. Each folder
+    joins ``folders`` for the check that the install leaves its sources alone.
+    """
+    _refuse_link(root, source, listed)
+    _refuse_wrong_kind(root, target, folder=True, listed=listed)
+    folders[source] = target
+    for entry in sorted(source.iterdir()):
+        if entry.name.startswith('.'):
+            continue
+        if entry.is_dir():
+            _refuse_wrong_kinds(root, entry, target / entry.name, listed, folders)
+        else:
+            _refuse_unreadable(root, entry, listed)
+            _refuse_wrong_kind(root, target / entry.name, folder=False, listed=listed)
+
+
+def _refuse_unreadable(
+    root: pathlib.Path,
+    path: pathlib.Path,
+    listed: _IndexLinks,
+) -> None:
+    """Refuse ``path``, a staged file the install copies, if no readable regular file.
+
+    A symlink git tracks or cannot tell of is refused first
+    (:func:`_refuse_link`). The open does not wait (``O_NONBLOCK``), as an
+    open of a FIFO waits for a writer.
+    """
+    _refuse_link(root, path, listed)
+    try:
+        regular = stat.S_ISREG(os.stat(path).st_mode)
+        if regular:
+            os.close(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+    except OSError as e:
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, f'cannot be read ({e.strerror})') from e
+    if not regular:
+        shown = str(path.relative_to(root))
+        raise _vault_install_error(shown, 'is not a regular file')
+
+
+def _read_vault_json(
+    target: pathlib.Path,
+    texts: dict[pathlib.Path, str],
+    *,
+    staged: set[pathlib.Path],
+) -> Any:
+    """Return a user-editable ``.obsidian/`` file's JSON, naming it on bad JSON.
+
+    The text an earlier step of the install planned for ``target`` in
+    ``texts`` is read in place of the file's; for a target in ``staged``,
+    that text is the staged file's as it stands, and the staged file is
+    named. A file that is not regular, such as a FIFO, is refused before
+    the read, which would wait for a writer. The check has already
+    refused a symlink git tracks or cannot tell of (:func:`_refuse_link`).
+    """
+    if target in staged:
+        name = f'{WIKI_DIR}/obsidian/{target.name}'
+    else:
+        name = f'.obsidian/{target.name}'
+    try:
+        if target in texts:
+            text = texts[target]
+        else:
+            text = wiki.util.fs.read_regular(target, encoding='utf-8')
+    except _NotRegularFileError:
+        raise wiki.util.fs._not_regular_error(name) from None
     # undecodable bytes are corruption too, and escape json's own error
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise _malformed_json_error(f'.obsidian/{target.name}', e) from e
+    except UnicodeDecodeError as e:
+        raise _malformed_json_error(name, e) from e
+    # a file nested past the bound or holding a lone surrogate is malformed
+    # too (wiki.util.json.bounded_loads), whatever the interpreter's stack
+    try:
+        return wiki.util.json.bounded_loads(text)
+    except json.JSONDecodeError as e:
+        raise _malformed_json_error(name, e) from e

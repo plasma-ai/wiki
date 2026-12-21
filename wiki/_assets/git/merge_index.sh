@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+
+# git reads a driver's exit from 1 to 128 as a conflict. A failed command,
+# such as a write to a read-only destination, must stop the merge.
+trap 'exit 255' ERR
 
 # Custom git merge driver for _index.md files
 # -------------------------------------------
@@ -58,9 +62,26 @@ export LC_ALL=C
 # a literal carriage return for grep bracket expressions, where \r is the
 # two characters backslash and r
 CR=$'\r'
+BOM=$'\xef\xbb\xbf'
 
 # keys wiki update owns, normalized to ours before the frontmatter merge
 REGENERATED_KEYS=(name updated)
+
+merge_region() {
+    local RESULT="$4"
+    # merge-file counts conflicts up to 127, and a conflict always writes
+    # markers. The shell's 126 and 127 when git cannot run leave the
+    # redirection empty, with no region to recombine.
+    REGION_EXIT=0
+    git -c safe.bareRepository=explicit merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
+        "$1" "$2" "$3" >"$RESULT" || REGION_EXIT=$?
+    if [[ "$REGION_EXIT" -gt 128 ]]; then
+        exit "$REGION_EXIT"
+    fi
+    if [[ "$REGION_EXIT" -eq 128 ]] || [[ "$REGION_EXIT" -ne 0 && ! -s "$RESULT" ]]; then
+        exit 255
+    fi
+}
 
 split_at_separator() {
     local FILE="$1"
@@ -68,13 +89,14 @@ split_at_separator() {
     local BELOW="$3"
     # skip a leading YAML frontmatter block (--- ... ---) before searching, so a
     # bare *** inside a multi-line block scalar (e.g. a desc) is not mistaken for
-    # the links/content separator and split inside the frontmatter; tolerate a
-    # UTF-8 BOM on the opening line (the Python parser does, and update
-    # preserves it) -- a BOM-blind match would misread the frontmatter region
+    # the links/content separator and split inside the frontmatter; tolerate
+    # leading UTF-8 BOMs on the opening line as the Python parser does
     local SCAN_FROM=1
     local FIRST
     FIRST="$(head -1 "$FILE")"
-    FIRST="${FIRST#$'\xef\xbb\xbf'}"
+    while [[ "$FIRST" == "$BOM"* ]]; do
+        FIRST="${FIRST#"$BOM"}"
+    done
     if [[ "$FIRST" =~ ^[[:space:]]*---[[:space:]]*$ ]]; then
         local FM_END
         FM_END=$(tail -n +2 "$FILE" | grep -n '^---[[:space:]]*$' \
@@ -110,7 +132,9 @@ split_frontmatter() {
     # (H1 and generated links, up to and including ***) is everything after it
     local FIRST
     FIRST="$(head -1 "$FILE")"
-    FIRST="${FIRST#$'\xef\xbb\xbf'}"
+    while [[ "$FIRST" == "$BOM"* ]]; do
+        FIRST="${FIRST#"$BOM"}"
+    done
     if [[ "$FIRST" =~ ^[[:space:]]*---[[:space:]]*$ ]]; then
         local FM_END
         FM_END=$(tail -n +2 "$FILE" | grep -n '^---[[:space:]]*$' \
@@ -131,6 +155,20 @@ split_frontmatter() {
     cp "$FILE" "$LINKS"
 }
 
+# ------ leave a binary side to git
+# The script can also run directly, without the driver's input checks.
+# a side that holds a NUL byte is binary to the tools below, which read lines:
+# grep answers "Binary file ... matches" where a line number belongs, and awk
+# cuts a line at the byte -- keep ours as it is and report a conflict in git's
+# words, as git's own merge does for a binary file
+for FILE in "$OURS" "$BASE" "$THEIRS"; do
+    NULS=$(tr -cd '\000' <"$FILE" | wc -c)
+    if [[ "$NULS" -ne 0 ]]; then
+        echo "error: Cannot merge binary files: $FILE" >&2
+        exit 1
+    fi
+done
+
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -148,8 +186,7 @@ split_at_separator "$THEIRS" "$WORK/theirs_above" "$WORK/theirs_below"
 for SIDE in ours theirs; do
     if [[ -s "$WORK/base_above" && ! -s "$WORK/${SIDE}_above" ]] \
         && [[ -s "$WORK/${SIDE}_below" ]]; then
-        git merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
-            "$OURS" /dev/null "$THEIRS" >"$WORK/result_conflict" || true
+        merge_region "$OURS" /dev/null "$THEIRS" "$WORK/result_conflict"
         HINT='<!-- index *** separator missing on one side: likely'
         HINT+=' formatter damage; restore the *** line (wiki update'
         HINT+=' repairs it), redo the merge, and delete this line when'
@@ -185,13 +222,17 @@ for SIDE in ours theirs; do
 done
 
 # ------ normalize regenerated keys
+# The frontmatter reader skips leading byte order marks on every line.
+# Match the same text, but emit the original lines, including comments.
+FIELD_START="^($BOM)*"
+
 # a base without a created: stamp (an empty add/add base, a hand-written or
 # imported index, a bare or quoted-empty created: key): both sides seed
 # created: from their own wiki update runs, so the stamps are churn, not
 # authorship -- normalize it too, in the canonical order, so a side gaining
 # both stamps takes them as ours lays them out; a stamp is a plain token or a
 # non-empty quoted scalar after the colon
-grep -Eq "^created[[:blank:]]*:[[:blank:]]+([^[:space:]#\"']|\"[^\"$CR]|'[^'$CR])" \
+grep -Eq "${FIELD_START}created[[:blank:]]*:[[:blank:]]+([^[:space:]#\"']|\"[^\"$CR]|'[^'$CR])" \
     "$WORK/base_fm" || REGENERATED_KEYS=(name created updated)
 
 # normalize the regenerated keys to ours' values on all three inputs, so the
@@ -217,22 +258,23 @@ for KEY in "${REGENERATED_KEYS[@]}"; do
     # `name :` is `name:` while a `name:core` typo is text, and a CRLF bare
     # key still matches; the extent travels through a file, as the
     # environment caps a value's size
-    awk -v key="$KEY" '
+    awk -v key="$KEY" -v prefix="$FIELD_START" '
         BEGIN {
             header = "^" key "[[:blank:]]*:[[:blank:]]*" \
                 "([&!][^[:blank:]]*[[:blank:]]+)*[|>]"
         }
-        found && /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
-        found && !block && /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
-        found && /^[[:space:]]/ {
+        { field = $0; sub(prefix, "", field) }
+        found && field ~ /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
+        found && !block && field ~ /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
+        found && field ~ /^[[:space:]]/ {
             printf "%s", pending
             pending = ""
             print
             next
         }
         found { exit }
-        $0 ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
-            block = ($0 ~ header)
+        field ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
+            block = (field ~ header)
             print
             found = 1
         }
@@ -252,16 +294,17 @@ for KEY in "${REGENERATED_KEYS[@]}"; do
         # closing one -- so the other side adding the key is no change to
         # merge; the extent path travels through the environment, as awk -v
         # would decode a backslash in it
-        HAS_KEY=$(grep -Ec "^${KEY}[[:blank:]]*:([[:blank:]$CR]|$)" "$FM" || true)
+        HAS_KEY=$(grep -Ec "${FIELD_START}${KEY}[[:blank:]]*:([[:blank:]$CR]|$)" "$FM" || true)
         EXTENT="$WORK/extent" awk -v key="$KEY" -v have_extent="$HAVE_EXTENT" \
-            -v has_key="$HAS_KEY" '
+            -v has_key="$HAS_KEY" -v prefix="$FIELD_START" '
             BEGIN {
                 header = "^" key "[[:blank:]]*:[[:blank:]]*" \
                     "([&!][^[:blank:]]*[[:blank:]]+)*[|>]"
             }
-            skipping && /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
-            skipping && !block && /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
-            skipping && /^[[:space:]]/ {
+            { field = $0; sub(prefix, "", field) }
+            skipping && field ~ /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
+            skipping && !block && field ~ /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
+            skipping && field ~ /^[[:space:]]/ {
                 pending = ""
                 next
             }
@@ -280,8 +323,8 @@ for KEY in "${REGENERATED_KEYS[@]}"; do
                 while ((getline line < ENVIRON["EXTENT"]) > 0) print line
                 close(ENVIRON["EXTENT"])
             }
-            $0 ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
-                block = ($0 ~ header)
+            field ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
+                block = (field ~ header)
                 while ((getline line < ENVIRON["EXTENT"]) > 0) print line
                 close(ENVIRON["EXTENT"])
                 skipping = 1
@@ -296,10 +339,8 @@ done
 
 # ------ merge the three regions
 # frontmatter: three-way merge of the authored keys (may produce conflicts)
-MERGE_EXIT=0
-git merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
-    "$WORK/ours_fm" "$WORK/base_fm" "$WORK/theirs_fm" \
-    >"$WORK/result_fm" || MERGE_EXIT=$?
+merge_region "$WORK/ours_fm" "$WORK/base_fm" "$WORK/theirs_fm" "$WORK/result_fm"
+MERGE_EXIT=$REGION_EXIT
 
 # link block: union both sides' rows -- ours' layout wins, and each row
 # present only in theirs rides over with its desc continuations, so the
@@ -442,16 +483,13 @@ else
 fi
 
 # below ***: three-way merge (may produce conflict markers)
-BELOW_EXIT=0
-git merge-file --marker-size="$MARKER_SIZE" -p -L ours -L base -L theirs \
-    "$WORK/ours_below" "$WORK/base_below" "$WORK/theirs_below" \
-    >"$WORK/result_below" || BELOW_EXIT=$?
-[[ "$BELOW_EXIT" -ne 0 ]] && MERGE_EXIT=$BELOW_EXIT
+merge_region "$WORK/ours_below" "$WORK/base_below" "$WORK/theirs_below" "$WORK/result_below"
+[[ "$REGION_EXIT" -ne 0 ]] && MERGE_EXIT=$REGION_EXIT
 
 # an add/add body conflict (empty base) is sibling branches authoring the
 # same new directory's index concurrently: plant the convention hint above
 # the markers (removed on hand-resolution; renders invisibly if left behind)
-if [[ "$BELOW_EXIT" -ne 0 && ! -s "$BASE" ]]; then
+if [[ "$REGION_EXIT" -ne 0 && ! -s "$BASE" ]]; then
     HINT='<!-- add/add index conflict: sibling branches authored this'
     HINT+=' body concurrently; leave new-directory index bodies empty'
     HINT+=' until the branches have merged, and delete this line when'

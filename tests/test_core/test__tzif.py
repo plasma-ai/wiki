@@ -645,16 +645,17 @@ def test_zone_file_that_does_not_read_is_a_settings_error(
 
 @pytest.mark.parametrize(
     argnames='key',
-    argvalues=['America', 'A' * 300],
-    ids=['a-folder', 'a-name-too-long-for-a-file'],
+    argvalues=['America', 'A' * 300, f'../_/{_KEY}'],
+    ids=['a-folder', 'a-name-too-long-for-a-file', 'outside-the-zone-folder'],
 )
 def test_key_that_names_no_zone_file_is_an_unknown_zone(
     tmp_path: pathlib.Path,
     zone_folder: pathlib.Path,
     key: str,
 ) -> None:
-    """A key that names a folder of the tzdata package, or a name too long for a file, is an unknown zone, not a file that cannot be read."""
+    """Only a zone file on the search path counts, even if the key names a file outside it."""
     root = tmp_path / 'wiki'
+    _write_zone(zone_folder.parent / '_', _CLEAN)
     _zoned_wiki(root, {'timezone': key})
     message = f'Unknown timestamp.timezone {key!r} in .wiki/settings.json.'
     with pytest.raises(ValueError) as excinfo:

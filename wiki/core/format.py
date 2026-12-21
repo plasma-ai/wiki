@@ -42,6 +42,9 @@ _BULLET = re.compile(r'[-+*] ')
 _THEMATIC_BREAK = re.compile(r'\*{3,}|-{3,}|_{3,}')
 _SCALAR_HEADER = re.compile(r'\w+:\s*[|>][-+0-9]*')
 
+# the reader and the repair ignore the same run of marks on each frontmatter line
+_LINE_BOM = re.compile(r'^\ufeff+', re.MULTILINE)
+
 # canonical frontmatter field order: the known head keys, then any
 # unrecognized authored keys, then the tool-owned timestamp tail
 _FRONTMATTER_HEAD = (
@@ -676,7 +679,7 @@ def repair_frontmatter(
     # line, and the line tests below would read a `# comment` behind one as
     # content -- so it goes, as a file BOM goes on adoption, rather than ride
     # on a key line the order pass may move
-    frontmatter = re.sub(r'^\ufeff', '', frontmatter, flags=re.MULTILINE)
+    frontmatter = _LINE_BOM.sub('', frontmatter)
     # a blank line is never frontmatter structure -- drop strays before
     # any field surgery (block-scalar bodies keep theirs)
     frontmatter = strip_blank_lines(frontmatter)
@@ -1035,7 +1038,7 @@ def comment_cuts_desc(frontmatter: str) -> bool:
         return False
     text = field_text(frontmatter, 'desc') or ''
     # only a comment start after value text on a value line cuts anything
-    lines = [line for line in text.split('\n') if not line.lstrip().startswith('#')]
+    lines = [line for line in text.split('\n') if not _is_comment_line(line)]
     return re.search(r'\S[ \t]+#', '\n'.join(lines)) is not None
 
 
@@ -1188,7 +1191,8 @@ def read_frontmatter_category(frontmatter: str) -> str:
 def field_value(line: str, *, key: Optional[str] = None) -> str:
     """Extract one frontmatter line's value for per-line matching.
 
-    Strips a ``key:`` prefix and surrounding YAML quotes
+    Skips leading byte order marks as the composer does. Strips a
+    ``key:`` prefix and surrounding YAML quotes
     (:func:`unquote`), else returns the stripped line -- search's
     per-line field-mode extraction, kept beside the quoting rules it
     inverts. Unlike :func:`read_frontmatter_field`, which resolves the
@@ -1200,6 +1204,7 @@ def field_value(line: str, *, key: Optional[str] = None) -> str:
     scalar's continuation, whatever its shape), so nothing strips; ``None``
     leaves the line grammar's key shape to strip.
     """
+    line = line.lstrip('\ufeff')
     if key == '':
         return line.strip()
     if key is None:
@@ -1274,7 +1279,7 @@ def field_line_ranges(
     key_at = _key_at(frontmatter)
     current_field = None
     for index in range(1, end):
-        line = lines[index]
+        line = lines[index].lstrip('\ufeff')
         lineno = index + 1
         # check for field key
         if key_at is not None:
@@ -1897,7 +1902,7 @@ def _collection_text(text: str) -> Optional[str]:
     kept = []
     quote = None
     for line in (value, *body.split('\n')):
-        if (quote is None) and line.lstrip().startswith('#'):
+        if (quote is None) and _is_comment_line(line):
             continue
         kept.append(_uncommented(line, quote))
         _, quote = _flow_depth(line, 0, quote)
@@ -1948,6 +1953,14 @@ def _is_valueless(indicator: str, body: str, *, nulls: tuple[str, ...]) -> bool:
     return folded in nulls
 
 
+def _is_comment_line(line: str, *, indented: bool = True) -> bool:
+    """Classify the line as the composer sees it, keeping the original for writes."""
+    line = line.lstrip('\ufeff')
+    if indented:
+        line = line.lstrip()
+    return line.startswith('#')
+
+
 def _comment_lines(body: str, *, indented: bool = True) -> str:
     """Return the comment lines of a field body, newline-terminated and in order.
 
@@ -1958,9 +1971,7 @@ def _comment_lines(body: str, *, indented: bool = True) -> str:
     comment is comment text.
     """
     lines = body.split('\n')
-    comments = [line for line in lines if line.lstrip().startswith('#')]
-    if not indented:
-        comments = [line for line in comments if line.startswith('#')]
+    comments = [line for line in lines if _is_comment_line(line, indented=indented)]
     return ''.join(f'{line}\n' for line in comments)
 
 
@@ -2039,9 +2050,10 @@ def _end_line(lines: list[str]) -> int:
     """
     end = len(lines) - 1
     index = end - 1
-    while (index > 0) and re.match(r'[ \t]*#', lines[index]):
+    while (index > 0) and re.match(r'[ \t]*#', lines[index].lstrip('\ufeff')):
         index -= 1
-    if (index > 0) and re.fullmatch(r'\.\.\.(?:[ \t]+#.*)?[ \t]*', lines[index]):
+    marker = lines[index].lstrip('\ufeff').removesuffix('\r')
+    if (index > 0) and re.fullmatch(r'\.\.\.(?:[ \t]+#.*)?[ \t]*', marker):
         return index
     return end
 
@@ -2100,7 +2112,8 @@ def _key_pattern(key: str) -> str:
     """Return the line grammar's regex for ``key``'s key line, quoted or not, up to its colon."""
     spelled = re.escape(key)
     return (
-        rf'^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
+        r'^\ufeff*(?:[&!]\S*[ \t]+)*'
+        rf'(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
     )
 
 
@@ -2168,10 +2181,11 @@ def _compose_block(
         offset = 1
     if lines and (lines[-1].rstrip() == '---'):
         lines = lines[:-1]
-    # a BOM at column 0 is skipped by the C loader on any line but by the pure
-    # reader only at the stream start, so they go before the parse and both
-    # loaders mark the same stream (a line count the marks index by)
-    body = re.sub(r'^\ufeff', '', '\n'.join(lines) + '\n', flags=re.MULTILINE)
+    # the C loader skips a BOM at column 0 on any line, the pure reader
+    # only at the stream start. libyaml excludes a leading BOM from its
+    # offsets, so strip the whole prefix before the parse to keep each key
+    # on its own source line with either loader
+    body = _LINE_BOM.sub('', '\n'.join(lines) + '\n')
     # the C loader is a build-time option of the PyYAML wheel; values and
     # styles match the pure loader's, which raises RecursionError on nesting
     # the C loader composes, while the C loader raises UnicodeEncodeError,
@@ -2453,6 +2467,7 @@ def _read_field_lines(frontmatter: str, key: str) -> Optional[str]:
     """
     # the key line: its colon followed by a space or the line end, as the
     # whole line grammar has it
+    frontmatter = _LINE_BOM.sub('', frontmatter)
     key_line = _key_pattern(key)
     match = re.search(rf'{key_line}[^\S\n]*(.*)$', frontmatter, re.MULTILINE)
     if match is None:
@@ -2655,7 +2670,7 @@ def _is_unset_field(frontmatter: str, key: str) -> bool:
         value, style, tag = entry
         # plain and resolved as null: an explicit !!str tag makes it text
         return (value == 'null') and (style is None) and tag.endswith(':null')
-    text = field_text(frontmatter, key)
+    text = field_text(_LINE_BOM.sub('', frontmatter), key)
     if text is None:
         return True
     indicator, _, body = text.partition('\n')
