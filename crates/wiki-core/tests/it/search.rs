@@ -98,6 +98,7 @@ impl Wiki {
 
 /// Checks that rebuilding a partial index restores unchanged pages once and later edits replace them.
 #[test_case("DROP TABLE notes_fts"; "full text")]
+#[test_case("DROP TABLE notes_fts; UPDATE meta SET value = '5'"; "previous full text")]
 #[test_case("DROP TABLE files"; "signatures")]
 #[test_case("DROP TABLE meta; DELETE FROM notes_fts"; "metadata")]
 #[test_case("DELETE FROM meta; DELETE FROM notes_fts"; "schema version")]
@@ -153,6 +154,35 @@ fn only_identifiable_damage_allows_replacement(header: bool) -> TestResult {
     fs::write(wiki.root.join("ice.md"), "a seal\n")?;
     assert_eq!(wiki.paths("seal")?, ["ice.md"]);
     assert!(wiki.paths("walrus")?.is_empty());
+    Ok(())
+}
+
+/// Checks that recovery never unlinks a read-only file through a writable parent.
+#[test]
+fn a_damaged_read_only_index_is_rebuilt_privately() -> TestResult {
+    let wiki = Wiki::new()?;
+    let damaged = [0xff; 512];
+    fs::write(&wiki.database, damaged)?;
+    fs::set_permissions(&wiki.database, fs::Permissions::from_mode(0o444))?;
+    if access(&wiki.database, Access::WRITE_OK).is_ok() {
+        return Ok(());
+    }
+    let inode = fs::metadata(&wiki.database)?.ino();
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    assert_eq!(fs::metadata(&wiki.database)?.ino(), inode);
+    assert_eq!(fs::read(&wiki.database)?, damaged);
+    Ok(())
+}
+
+/// Checks that a corrupt header cannot leave the rollback journal orphaned.
+#[test]
+fn recovery_keeps_a_rollback_journal_with_its_database() -> TestResult {
+    let wiki = Wiki::new()?;
+    let journal = wiki.database.with_extension("db-journal");
+    fs::write(&wiki.database, [0xff; 512])?;
+    fs::write(&journal, b"\0keep")?;
+    wiki.assert_preserved()?;
+    assert_eq!(fs::read(journal)?, b"\0keep");
     Ok(())
 }
 
@@ -302,9 +332,10 @@ fn an_open_failure_does_not_trigger_corruption_recovery() -> TestResult {
     Ok(())
 }
 
-/// Checks that a page swapped for a FIFO after listing cannot block its readable sibling.
-#[test]
-fn a_fifo_substituted_after_listing_is_skipped() -> TestResult {
+/// Checks that replacing a listed page cannot block a read or index an outside file.
+#[test_case(false; "fifo")]
+#[test_case(true; "symlink")]
+fn a_non_file_substituted_after_listing_is_skipped(link: bool) -> TestResult {
     let wiki = Wiki::new()?;
     let swapped = wiki.root.join("swapped.md");
     fs::write(&swapped, "walrus\n")?;
@@ -312,13 +343,43 @@ fn a_fifo_substituted_after_listing_is_skipped() -> TestResult {
     let context = support::running();
     listing.walk(&RelativePath::root(), context).result?;
     fs::remove_file(&swapped)?;
-    support::fifo(&swapped)?;
+    if link {
+        let outside = wiki.root.with_file_name("elsewhere.md");
+        fs::write(&outside, "walrus\n")?;
+        unix::fs::symlink(outside, &swapped)?;
+    } else {
+        support::fifo(&swapped)?;
+    }
 
     let run = search::search(&mut listing, &wiki.settings, &WALRUS, "", None, context);
     let found = run.result?;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].path, "ice.md");
     assert!(matches!(run.notices.as_slice(), [Notice::ReadSkip { path }] if path == "swapped.md"));
+    Ok(())
+}
+
+/// Checks that a failed stat after the walk preserves the last readable text.
+#[test]
+fn a_page_that_cannot_be_statted_keeps_its_hit() -> TestResult {
+    let wiki = Wiki::new()?;
+    let folder = wiki.root.join("notes");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("seal.md"), "walrus\n")?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md", "notes/seal.md"]);
+    let mut listing = wiki.listing();
+    let context = support::running();
+    listing.walk(&RelativePath::root(), context).result?;
+    // A component that stopped being a directory makes stat fail with
+    // ENOTDIR even when the test runs as root.
+    fs::rename(&folder, wiki.root.join(".moved"))?;
+    fs::write(&folder, b"")?;
+    let run = search::search(&mut listing, &wiki.settings, &WALRUS, "", None, context);
+    assert_eq!(run.result?.len(), 2);
+    assert!(
+        matches!(run.notices.as_slice(), [Notice::ReadSkip { path }] if path == "notes/seal.md")
+    );
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
     Ok(())
 }
 

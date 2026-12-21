@@ -35,10 +35,10 @@ use crate::config::Config;
 #[command(
     about = "Search wiki pages through ranked full-text retrieval",
     long_about = "Search wiki pages through ranked full-text retrieval\n\n\
-        The derived FTS5 index refreshes incrementally before each query. Follows \
-        the grep convention: a match exits 0, no match prints a notice on stderr \
-        and exits 1, and an error (invalid query, no resolvable wiki) exits 2, so \
-        scripts should branch on the exit code rather than parse the output."
+        The search index refreshes before each query. A match exits 0, no match exits 1, \
+        and a command error exits 2.\n\n\
+        Use --json in scripts. The document contains a results array and summary.results. \
+        No match returns an empty array. An error writes no report."
 )]
 pub(crate) struct SearchArgs {
     // The query, the name and the tag are taken as UTF-8, as SQLite and the

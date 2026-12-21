@@ -173,6 +173,61 @@ fn query_modes_select_only_matching_pages(args: &[&str], expected: &[&str]) -> T
     Ok(())
 }
 
+/// Checks that a tag cannot close an unbalanced raw query or filter only one branch.
+#[test]
+fn a_tag_cannot_repair_invalid_raw_syntax() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("fruit.md"), "apple\n")?;
+    let output = sandbox.run(&[
+        "search",
+        "apple) OR (pear",
+        "--raw",
+        "--tag",
+        "red",
+        "--json",
+    ])?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(output.stdout.is_empty(), "{output}");
+    assert!(
+        output
+            .stderr
+            .contains("Invalid FTS5 query 'apple) OR (pear'"),
+        "{output}"
+    );
+    Ok(())
+}
+
+/// Checks that search returns readable paths and distinguishes folders whose
+/// accents are composed differently where the file system distinguishes them.
+#[test]
+fn search_keeps_the_spelling_of_each_walked_path() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    let first = "e\u{301}";
+    let second = "é";
+    fs::create_dir(root.join(first))?;
+    fs::write(root.join(first).join("ice.md"), "walrus one\n")?;
+    let mut folders = vec![(first, "walrus one\n")];
+    if !root.join(second).try_exists()? {
+        fs::create_dir(root.join(second))?;
+        fs::write(root.join(second).join("ice.md"), "walrus two\n")?;
+        folders.push((second, "walrus two\n"));
+    }
+    let paths: Vec<_> = folders
+        .iter()
+        .map(|(folder, _)| format!("{folder}/ice.md"))
+        .collect();
+    let expected: Vec<_> = paths.iter().map(String::as_str).collect();
+    search(&sandbox, &["walrus"], &expected)?;
+    for ((folder, body), path) in folders.into_iter().zip(expected) {
+        let hits = search(&sandbox, &["walrus", folder], &[path])?;
+        let output = sandbox.run(&["read", hits[0]["path"].as_str().expect("path")])?;
+        assert!(output.status.success(), "{output}");
+        assert_eq!(output.stdout, body);
+    }
+    Ok(())
+}
+
 /// Checks that either a size or a time change invalidates a hit, even in a mixed refresh.
 #[test]
 fn one_refresh_picks_up_edits_additions_deletions_and_moves() -> TestResult {
