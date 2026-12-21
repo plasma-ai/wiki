@@ -17,12 +17,14 @@ usage() {
     cat <<USAGE
 Usage: $(basename "$0") [options]
 
-Install the project (editable) plus requested extras and dependency groups.
+Install the project (editable), requested extras and groups, and pre-commit hooks.
+With an active virtual environment, sync it in place. This can remove packages
+outside the requested groups. Deactivate it to use the project environment.
 
 Options:
     --all-extras         Install all optional dependency extras
     --extras=<extras>    Comma-separated optional dependency extras
-    --groups=<groups>    Comma-separated dependency groups (e.g. test,lint)
+    --groups=<groups>    Comma-separated dependency groups (e.g. lint,docs)
     --help|-h            Show this help message
 USAGE
     exit "${1:-0}"
@@ -92,17 +94,16 @@ if ! command -v uv &>/dev/null; then
     exit 1
 fi
 
-# detect an active environment (e.g. pyenv) and its interpreter;
-# the extras/groups flags below are shared by both install paths
+# with an env active, sync into it pinned to the env's own interpreter
+# so uv installs in place instead of recreating it on a version mismatch
+# (a genuinely incompatible interpreter errors instead)
 ARGS=()
-VENV_ACTIVE=false
-VENV_PYTHON=""
-if [[ -n "${VIRTUAL_ENV:-}" ]]; then
-    VENV_ACTIVE=true
-    VENV_PYTHON="$VIRTUAL_ENV/bin/python"
-elif [[ -n "${PYENV_VIRTUAL_ENV:-}" ]]; then
-    VENV_ACTIVE=true
-    VENV_PYTHON="$PYENV_VIRTUAL_ENV/bin/python"
+VENV="${VIRTUAL_ENV:-${PYENV_VIRTUAL_ENV:-}}"
+if [[ -n "$VENV" ]]; then
+    export VIRTUAL_ENV="$VENV"
+    ARGS+=(--active --python "$VENV/bin/python")
+else
+    VENV="${UV_PROJECT_ENVIRONMENT:-.venv}"
 fi
 if [[ "$ALL_EXTRAS" == true ]]; then
     ARGS+=(--all-extras)
@@ -118,29 +119,14 @@ if [[ ${#INSTALL_GROUPS[@]} -gt 0 ]]; then
     done
 fi
 
-# with an env active, sync into it pinned to the env's own interpreter
-# so uv installs in place instead of recreating it on a version mismatch
-# (a genuinely incompatible interpreter errors instead); otherwise let uv
-# create and manage a local .venv
-if [[ "$VENV_ACTIVE" == true ]]; then
-    if [[ ${#ARGS[@]} -gt 0 ]]; then
-        uv sync --active --python "$VENV_PYTHON" "${ARGS[@]}"
-    else
-        uv sync --active --python "$VENV_PYTHON"
-    fi
+if [[ ${#ARGS[@]} -gt 0 ]]; then
+    uv sync "${ARGS[@]}"
 else
-    if [[ ${#ARGS[@]} -gt 0 ]]; then
-        uv sync "${ARGS[@]}"
-    else
-        uv sync
-    fi
-    # activate the freshly-created .venv so the pre-commit step can find it
-    # shellcheck disable=SC1091
-    source .venv/bin/activate
+    uv sync
 fi
 
-# install and enable pre-commit (so the hooks can't be skipped)
-uv pip install pre-commit
+# install and enable pre-commit from the environment just synced
+uv pip install --python "$VENV/bin/python" pre-commit
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    pre-commit install
+    "$VENV/bin/pre-commit" install
 fi

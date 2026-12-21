@@ -21,10 +21,12 @@ use wiki_core::tracked::Writes;
 use crate::support;
 use crate::support::TestResult;
 
-/// Checks that only a checkout can supply editable skills and that empty
-/// source directories never replace an installed skill on retry.
-#[test]
-fn link_installs_nonempty_skills_from_a_checkout_in_name_order() -> TestResult {
+/// Checks that only a checkout can supply editable skills and that a
+/// directory without its own SKILL.md never replaces an installed skill.
+#[test_case(None ; "empty folder")]
+#[test_case(Some(".DS_Store") ; "desktop metadata")]
+#[test_case(Some("docs/SKILL.md") ; "nested example")]
+fn link_installs_only_skills_from_a_checkout_in_name_order(extra: Option<&str>) -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let checkout = root.join("checkout");
@@ -36,10 +38,14 @@ fn link_installs_nonempty_skills_from_a_checkout_in_name_order() -> TestResult {
 
     for archive in [false, true] {
         if archive {
-            fs::create_dir_all(skills.join("personal/empty"))?;
+            fs::create_dir_all(skills.join("personal/docs"))?;
+            if let Some(extra) = extra {
+                fs::write(skills.join("personal").join(extra), "unrelated")?;
+            }
             fs::create_dir_all(skills.join("zebra"))?;
             fs::write(skills.join("zebra/SKILL.md"), "zebra")?;
             fs::create_dir_all(skills.join("ant/docs"))?;
+            fs::write(skills.join("ant/SKILL.md"), "ant")?;
             fs::write(skills.join("ant/docs/guide.md"), "ant")?;
         }
         let result = skill::link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
@@ -65,6 +71,7 @@ fn link_installs_nonempty_skills_from_a_checkout_in_name_order() -> TestResult {
             expected.push(InstalledSkill {
                 name: name.to_owned(),
                 path,
+                warning: None,
             });
         }
     }
@@ -110,6 +117,7 @@ fn a_new_destination_cannot_alias_the_first_skill() -> TestResult {
     let source = checkout.join("wiki/skills/wiki/extra/wiki");
     fs::create_dir_all(&source)?;
     fs::create_dir(checkout.join(".git"))?;
+    fs::write(checkout.join("wiki/skills/wiki/SKILL.md"), "wiki")?;
     fs::write(source.join("draft"), "local edits")?;
     fs::create_dir(root.join(".agents"))?;
     unix::fs::symlink("../.claude/skills/WIKI/extra", root.join(".agents/skills"))?;
@@ -158,16 +166,36 @@ fn a_failed_report_stops_after_the_first_placement(link: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that a write failure identifies the skill even when the destination
-/// disappears after the first successful placement.
-#[test_case(false ; "copy")]
-#[test_case(true ; "link")]
-fn a_late_failure_names_the_unplaced_skill(link: bool) -> TestResult {
+#[derive(Clone, Copy)]
+enum Change {
+    Removed,
+    Redirected,
+    Replaced,
+}
+
+/// Checks that the second installation only touches the directory that
+/// was checked before the first successful placement.
+#[test_case(false, Change::Removed ; "copy")]
+#[test_case(true, Change::Removed ; "link")]
+#[test_case(false, Change::Redirected ; "redirected copy")]
+#[test_case(true, Change::Redirected ; "redirected link")]
+#[test_case(false, Change::Replaced ; "replaced copy directory")]
+#[test_case(true, Change::Replaced ; "replaced link directory")]
+fn a_late_failure_names_the_unplaced_skill(link: bool, change: Change) -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
+    let other = root.join("other");
+    let second = root.join(".agents/skills");
+    fs::create_dir_all(other.join("wiki"))?;
+    fs::write(other.join("wiki/SKILL.md"), "only copy")?;
     let destinations = Destinations::home(root)?;
     let remove_second = |_: InstalledSkill| -> TestResult {
-        fs::remove_dir(root.join(".agents/skills"))?;
+        fs::remove_dir(&second)?;
+        match change {
+            Change::Removed => {}
+            Change::Redirected => unix::fs::symlink(&other, &second)?,
+            Change::Replaced => fs::rename(&other, &second)?,
+        }
         Ok(())
     };
     if link {
@@ -186,6 +214,12 @@ fn a_late_failure_names_the_unplaced_skill(link: bool) -> TestResult {
         );
     }
     assert!(root.join(".claude/skills/wiki/SKILL.md").is_file());
+    let folder = if matches!(change, Change::Replaced) {
+        second
+    } else {
+        other
+    };
+    assert_eq!(fs::read(folder.join("wiki/SKILL.md"))?, b"only copy");
     Ok(())
 }
 

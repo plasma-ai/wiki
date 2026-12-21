@@ -29,8 +29,7 @@ fn main() {
         .ancestors()
         .nth(2)
         .expect("the crate should sit two levels below the workspace root");
-    let checkout = git_dir(&root.join(".git")).map(|git_dir| Checkout::read(&git_dir));
-    let checkout = checkout.unwrap_or_default();
+    let checkout = Checkout::read(root);
     for path in &checkout.watched {
         println!("cargo::rerun-if-changed={}", path.display());
     }
@@ -42,27 +41,32 @@ fn main() {
 struct Checkout {
     /// The commit `HEAD` names, or nothing when the folder names none.
     commit: String,
-    /// The paths whose change can change the commit, all inside the git
-    /// folder and all present.
+    /// The files and folders whose change can change the commit.
     watched: Vec<PathBuf>,
 }
 
 impl Checkout {
-    /// Reads the commit `HEAD` names in `git_dir`, the folder that holds it.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "git's files are read as git writes them, and no rule of a wiki covers them"
-    )]
-    fn read(git_dir: &Path) -> Self {
-        let head_file = git_dir.join("HEAD");
-        let Ok(head) = fs::read_to_string(&head_file) else {
-            return Self::default();
+    /// Reads the commit `HEAD` names in the checkout at `root`.
+    fn read(root: &Path) -> Self {
+        let mut checkout = Self::default();
+        // In a linked worktree `.git` is a file that names the worktree's
+        // own git folder. It can change without a change to the old `HEAD`.
+        let dot_git = root.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else {
+            let Some(pointer) = checkout.read_file(dot_git) else {
+                return checkout;
+            };
+            let Some(target) = first_line(&pointer).strip_prefix("gitdir: ") else {
+                return checkout;
+            };
+            root.join(target)
+        };
+        let Some(head) = checkout.read_file(git_dir.join("HEAD")) else {
+            return checkout;
         };
         let head = first_line(&head);
-        let mut checkout = Self {
-            commit: String::new(),
-            watched: vec![head_file],
-        };
         let Some(name) = head.strip_prefix("ref: ") else {
             // A detached `HEAD` holds the commit itself.
             checkout.commit = commit(head);
@@ -71,20 +75,22 @@ impl Checkout {
         if !name.starts_with("refs/") {
             return checkout;
         }
-        let common_dir = common_dir(git_dir);
+        // The git folder of a linked worktree names the shared folder in
+        // its `commondir` file. Elsewhere it is the git folder itself.
+        let common_dir = match checkout.read_file(git_dir.join("commondir")) {
+            Some(pointer) => git_dir.join(first_line(&pointer)),
+            None => git_dir,
+        };
         let ref_file = common_dir.join(name);
         // NOTE: The ref's own file is read first, and the packed file only
         // when it is missing: once a later commit writes the ref's file, the
         // packed file still holds the old value.
-        if let Ok(value) = fs::read_to_string(&ref_file) {
+        if let Some(value) = checkout.read_file(ref_file.clone()) {
             checkout.commit = commit(first_line(&value));
-            checkout.watched.push(ref_file);
             return checkout;
         }
-        let packed_file = common_dir.join(PACKED_REFS);
-        if let Ok(packed) = fs::read_to_string(&packed_file) {
+        if let Some(packed) = checkout.read_file(common_dir.join(PACKED_REFS)) {
             checkout.commit = packed_commit(&packed, name);
-            checkout.watched.push(packed_file);
         }
         // NOTE: Cargo reruns a script on every build while a path it names is
         // missing, so the ref's missing file is never named. The nearest
@@ -95,37 +101,16 @@ impl Checkout {
         }
         checkout
     }
-}
 
-/// Returns the git folder that `dot_git` stands for, when there is one.
-///
-/// In a linked worktree `.git` is a file that names the worktree's own git
-/// folder.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "git's files are read as git writes them, and no rule of a wiki covers them"
-)]
-fn git_dir(dot_git: &Path) -> Option<PathBuf> {
-    if dot_git.is_dir() {
-        return Some(dot_git.to_path_buf());
-    }
-    let pointer = fs::read_to_string(dot_git).ok()?;
-    let target = first_line(&pointer).strip_prefix("gitdir: ")?;
-    Some(dot_git.parent()?.join(target))
-}
-
-/// Returns the folder that holds the refs every worktree shares.
-///
-/// The git folder of a linked worktree names it in its `commondir` file;
-/// elsewhere it is the git folder itself.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "git's files are read as git writes them, and no rule of a wiki covers them"
-)]
-fn common_dir(git_dir: &Path) -> PathBuf {
-    match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(pointer) => git_dir.join(first_line(&pointer)),
-        Err(_) => git_dir.to_path_buf(),
+    /// Asks cargo to rerun the script when any file it read changes.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "git's files are read as git writes them, and no rule of a wiki covers them"
+    )]
+    fn read_file(&mut self, path: PathBuf) -> Option<String> {
+        let value = fs::read_to_string(&path).ok()?;
+        self.watched.push(path);
+        Some(value)
     }
 }
 

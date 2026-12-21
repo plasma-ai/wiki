@@ -1,5 +1,6 @@
 //! The runner of the crate's build script.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::hash::DefaultHasher;
 use std::hash::Hash as _;
@@ -27,14 +28,17 @@ impl Sandbox {
             String::from_utf8_lossy(&output.stderr)
         );
         let mut build_id = None;
-        let mut watched = Vec::new();
+        let mut watched = BTreeSet::new();
         for line in String::from_utf8(output.stdout)?.lines() {
             if let Some(id) = line.strip_prefix("cargo::rustc-env=WIKI_BUILD_ID=") {
                 build_id = Some(id.to_owned());
             } else if let Some(path) = line.strip_prefix("cargo::rerun-if-changed=") {
                 // A linked worktree points to the shared folder with `..`,
                 // and a path the script names must exist.
-                watched.push(Path::new(path).canonicalize()?);
+                anyhow::ensure!(
+                    watched.insert(Path::new(path).canonicalize()?),
+                    "the build script should watch {path} once"
+                );
             } else {
                 anyhow::bail!("the build script should print no other line: {line:?}");
             }
@@ -52,7 +56,7 @@ impl Sandbox {
 #[must_use]
 pub(crate) struct BuildScriptOutput {
     pub(crate) build_id: String,
-    pub(crate) watched: Vec<PathBuf>,
+    pub(crate) watched: BTreeSet<PathBuf>,
 }
 
 /// Compiles the crate's build script as a program and returns its path.

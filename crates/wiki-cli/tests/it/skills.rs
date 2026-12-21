@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix;
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use test_case::test_case;
@@ -99,6 +100,80 @@ fn a_home_refresh_replaces_only_the_bundled_skill() -> TestResult {
     );
     let policy = fs::read_to_string(home.join(CODEX).join("agents/openai.yaml"))?;
     assert!(policy.contains("policy:\n  allow_implicit_invocation: false\n"));
+    Ok(())
+}
+
+/// Checks that failure to create a replacement leaves the working skill
+/// intact, even when its contents can be deleted.
+#[test_case(false ; "copy")]
+#[test_case(true ; "link")]
+fn a_failed_refresh_preserves_the_installed_skill(link: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let home = sandbox.home();
+    let first = home.join(".claude/skills");
+    for agent in [CLAUDE, CODEX] {
+        let installed = home.join(agent);
+        fs::create_dir_all(&installed)?;
+        fs::write(installed.join("SKILL.md"), "working copy")?;
+    }
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o555))?;
+    if fs::File::create(first.join("probe")).is_ok() {
+        fs::set_permissions(&first, fs::Permissions::from_mode(0o755))?;
+        return Ok(());
+    }
+    let mut command = sandbox.command(&["install"]);
+    if link {
+        command.arg("--link");
+    }
+    let result = sandbox.assert_refused(command, &["Permission denied"]);
+    fs::set_permissions(&first, fs::Permissions::from_mode(0o755))?;
+    result
+}
+
+/// Checks that a leftover backup warns without undoing a completed
+/// placement or skipping the next agent.
+#[test_case(false ; "copy")]
+#[test_case(true ; "link")]
+fn a_cleanup_warning_keeps_both_installs(link: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let home = sandbox.home();
+    let locked = home.join(CLAUDE).join("locked");
+    fs::create_dir_all(&locked)?;
+    fs::write(locked.join("draft"), "old")?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
+    if fs::File::create(locked.join("probe")).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+        return Ok(());
+    }
+    let mut command = sandbox.command(&["install"]);
+    if link {
+        command.arg("--link");
+    }
+    let output = sandbox.observe(command)?;
+    let (backup, _) = tree(&home)?
+        .into_iter()
+        .find(|(path, _)| path.ends_with("locked"))
+        .expect("the old skill could not be removed");
+    fs::set_permissions(home.join(&backup), fs::Permissions::from_mode(0o755))?;
+    assert!(output.status.success(), "{output}");
+    assert!(output.stdout.is_empty(), "{output}");
+    assert!(
+        output.stderr.contains("warning: Could not clean up"),
+        "{output}"
+    );
+    assert!(output.stderr.contains("Permission denied"), "{output}");
+    assert_eq!(fs::read(home.join(backup).join("draft"))?, b"old");
+    for agent in [CLAUDE, CODEX] {
+        assert!(
+            output
+                .stderr
+                .contains(&format!("wiki -> [ROOT]/home/{agent}.")),
+            "{output}"
+        );
+        let skill = home.join(agent);
+        assert_eq!(skill.is_symlink(), link);
+        assert!(skill.join("SKILL.md").is_file());
+    }
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! Tests for the build script, which reads the build id from git's files.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -7,8 +8,8 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// Checks that a build in a linked worktree takes the commit of the worktree's
-/// own branch: its `HEAD` is in the worktree's git folder, and its branch in
-/// the folder every worktree shares.
+/// own branch and watches both pointers that lead to it. Redirecting either
+/// leaves the old `HEAD` and branch unchanged.
 #[test]
 fn a_linked_worktree_takes_the_commit_of_its_own_branch() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -22,10 +23,12 @@ fn a_linked_worktree_takes_the_commit_of_its_own_branch() -> TestResult {
     assert_eq!(script.build_id, commit);
     assert_eq!(
         script.watched,
-        [
+        BTreeSet::from([
+            linked.join(".git"),
             main.join(".git/worktrees/linked/HEAD"),
+            main.join(".git/worktrees/linked/commondir"),
             main.join(".git/refs/heads/session"),
-        ]
+        ])
     );
     Ok(())
 }
@@ -41,7 +44,7 @@ fn a_detached_head_gives_the_commit_it_holds() -> TestResult {
 
     let script = sandbox.run_build_script(&root)?;
     assert_eq!(script.build_id, commit);
-    assert_eq!(script.watched, [root.join(".git/HEAD")]);
+    assert_eq!(script.watched, BTreeSet::from([root.join(".git/HEAD")]));
     Ok(())
 }
 
@@ -60,11 +63,11 @@ fn a_new_commit_shadows_the_packed_branch() -> TestResult {
     assert_eq!(script.build_id, packed);
     assert_eq!(
         script.watched,
-        [
+        BTreeSet::from([
             root.join(".git/HEAD"),
             root.join(".git/packed-refs"),
             root.join(".git/refs/heads"),
-        ]
+        ])
     );
 
     let later = commit(&sandbox, &root)?;
@@ -73,10 +76,10 @@ fn a_new_commit_shadows_the_packed_branch() -> TestResult {
     assert_eq!(script.build_id, later);
     assert_eq!(
         script.watched,
-        [
+        BTreeSet::from([
             root.join(".git/HEAD"),
-            root.join(".git/refs/heads/topic/deep")
-        ]
+            root.join(".git/refs/heads/topic/deep"),
+        ])
     );
     Ok(())
 }
@@ -94,7 +97,7 @@ fn a_reftable_repository_has_no_build_id() -> TestResult {
     assert_eq!(script.build_id, "");
     assert_eq!(
         script.watched,
-        [root.join(".git/HEAD"), root.join(".git/refs")]
+        BTreeSet::from([root.join(".git/HEAD"), root.join(".git/refs")])
     );
     Ok(())
 }

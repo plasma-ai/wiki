@@ -2,10 +2,15 @@
 
 #![forbid(unsafe_code)]
 
+use std::env;
 use std::fs;
 use std::io;
 use std::path::Path;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a build script takes its inputs from the build environment"
+)]
 fn main() -> io::Result<()> {
     const SKILLS: &str = "../../wiki/skills";
     // A branch switch can leave the skills in place without the crate.
@@ -13,7 +18,14 @@ fn main() -> io::Result<()> {
         .ancestors()
         .nth(2)
         .expect("the crate should sit two levels below the workspace root");
-    println!("cargo::rustc-env=SKILL_CHECKOUT_DIR={}", checkout.display());
+    // A wheel's build path can name an unrelated checkout on the user's
+    // machine. A source distribution has no checkout to link to either.
+    println!("cargo::rerun-if-env-changed=WIKI_BUILD_WHEEL");
+    if env::var_os("WIKI_BUILD_WHEEL").is_none() && checkout.join(".git").exists() {
+        println!("cargo::rustc-env=SKILL_CHECKOUT_DIR={}", checkout.display());
+    } else {
+        println!("cargo::rustc-env=SKILL_CHECKOUT_DIR=");
+    }
     // Cargo tracks each embedded file, but not the directory that holds them:
     // without this line a file added there is left out of the next build.
     println!("cargo::rerun-if-changed={SKILLS}");

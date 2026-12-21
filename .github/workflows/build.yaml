@@ -127,12 +127,22 @@ jobs:
       - name: Smoke-test installed sdist
         env:
           CARGO_BUILD_WARNINGS: warn
+          CHECK_SKILLS: &check-skills |
+            cd "$(mktemp -d)"
+            status=0
+            "$WIKI" install --project --link 2>error || status=$?
+            test "$status" -eq 2
+            grep -F 'this binary has no development checkout' error
+            test ! -e .claude
+            test ! -e .agents
+            "$WIKI" install --project
+            diff -r "$SKILLS" .claude/skills
+            diff -r "$SKILLS" .agents/skills
         run: |
           uv venv smoke
           uv pip install --python smoke/bin/python dist/*.tar.gz
           smoke/bin/wiki --version
-          cd "$(mktemp -d)"
-          "$GITHUB_WORKSPACE/smoke/bin/wiki" install --project
+          WIKI="$PWD/smoke/bin/wiki" SKILLS="$PWD/wiki/skills" sh -ec "$CHECK_SKILLS"
       - uses: actions/upload-artifact@v7
         with:
           name: dist-sdist
@@ -169,10 +179,13 @@ jobs:
         run: rustup toolchain install
       - name: Build wheel
         uses: PyO3/maturin-action@v1
+        env:
+          WIKI_BUILD_WHEEL: "1"
         with:
           maturin-version: v1.16.0
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
+          docker-options: -e WIKI_BUILD_WHEEL
           args: --release --locked --out dist
       - name: Check distribution metadata
         run: uvx twine check dist/*
@@ -203,14 +216,18 @@ jobs:
           echo "The toolchain links musl $release, whose COPYRIGHT licenses/musl/ holds"
       - name: Smoke-test installed wheel
         if: matrix.manylinux != 'musllinux_1_2'
+        env:
+          CHECK_SKILLS: *check-skills
         run: |
           uv venv smoke
           uv pip install --python smoke/bin/python dist/*.whl
-          smoke/bin/wiki --version
-          cd "$(mktemp -d)"
-          "$GITHUB_WORKSPACE/smoke/bin/wiki" install --project
+          mkdir "$RUNNER_TEMP/trace"
+          WIKI_TRACE="$RUNNER_TEMP/trace/record" smoke/bin/wiki --version
+          WIKI="$PWD/smoke/bin/wiki" SKILLS="$PWD/wiki/skills" sh -ec "$CHECK_SKILLS"
       - name: Smoke-test installed wheel on musl
         if: matrix.manylinux == 'musllinux_1_2'
+        env:
+          CHECK_SKILLS: *check-skills
         run: |
           mkdir "$RUNNER_TEMP/trace"
           # Anonymous pulls can be rate limited on shared runners. Only the
@@ -220,18 +237,14 @@ jobs:
           if docker pull "$mirror"; then
             image="$mirror"
           fi
-          docker run --rm --volume "$PWD/dist:/dist" --volume "$RUNNER_TEMP/trace:/trace" "$image" sh -ec '
+          docker run --rm --volume "$PWD/dist:/dist" --volume "$RUNNER_TEMP/trace:/trace" \
+            --volume "$PWD/wiki/skills:/skills:ro" --env CHECK_SKILLS "$image" sh -ec '
             pip install /dist/*.whl
             WIKI_TRACE=/trace/record wiki --version
-            cd "$(mktemp -d)"
-            wiki install --project
+            WIKI=wiki SKILLS=/skills sh -ec "$CHECK_SKILLS"
           '
       - name: Check binary's build id is the workflow's commit
         run: |
-          if [[ "${{ matrix.manylinux }}" != musllinux_1_2 ]]; then
-            mkdir "$RUNNER_TEMP/trace"
-            WIKI_TRACE="$RUNNER_TEMP/trace/record" smoke/bin/wiki --version
-          fi
           build=$(jq -r .build "$RUNNER_TEMP/trace/record")
           if [[ "$build" != "$GITHUB_SHA" ]]; then
             echo "::error::build id is '$build', expected $GITHUB_SHA"
