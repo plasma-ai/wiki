@@ -1072,7 +1072,23 @@ fn refresh_changes<'a>(
     context: Context<'_>,
     skipped: &mut BTreeSet<&'a str>,
 ) -> Result<(), SearchError> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A writer may hold the lock for an entire rebuild. Give SQLite short
+    // waits so an interrupt can stop the refresh before the full timeout.
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    connection.busy_timeout(Duration::from_millis(50))?;
+    let transaction = loop {
+        context.check_interrupt()?;
+        match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                continue;
+            }
+            result => break result?,
+        }
+    };
+    transaction.busy_timeout(BUSY_TIMEOUT)?;
     ensure_schema(&transaction)?;
     let mut removed: Vec<(String, Option<i64>)> = Vec::new();
     let mut existing_rows = 0_usize;

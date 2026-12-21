@@ -7,6 +7,10 @@ use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use rusqlite::Connection;
 use rustix::fs::Access;
@@ -277,6 +281,48 @@ fn a_linked_cache_protects_an_unknown_header() -> TestResult {
     wiki.assert_preserved()?;
     fs::write(&wiki.database, b"")?;
     assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that cancellation can break a wait for a live writer without
+/// rolling it back or losing a pending edit on the next refresh.
+#[test]
+fn a_locked_refresh_is_interruptible() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    let writer = Connection::open(&wiki.database)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    fs::write(wiki.root.join("ice.md"), "beluga whale\n")?;
+
+    let stop = AtomicBool::new(false);
+    let (send, receive) = mpsc::channel();
+    let result = thread::scope(|scope| {
+        scope.spawn(|| {
+            let run = search::search(
+                &mut wiki.listing(),
+                &wiki.settings,
+                &WALRUS,
+                "",
+                None,
+                Context::new(&stop),
+            );
+            let _ = send.send(run.result);
+        });
+        let blocked = receive.recv_timeout(Duration::from_millis(200));
+        stop.store(true, Ordering::Release);
+        let result = receive.recv_timeout(Duration::from_secs(3));
+        writer.execute_batch("ROLLBACK")?;
+        assert!(
+            matches!(blocked, Err(mpsc::RecvTimeoutError::Timeout)),
+            "{blocked:?}"
+        );
+        Ok::<_, rusqlite::Error>(result)
+    })??;
+    assert!(
+        matches!(result, Err(SearchError::Interrupted(_))),
+        "{result:?}"
+    );
+    assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
     Ok(())
 }
 
