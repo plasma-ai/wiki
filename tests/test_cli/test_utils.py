@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
 import errno
 import fcntl
 import json
 import os
 import pathlib
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -79,12 +81,14 @@ __all__ = [
     'test_command_that_loses_its_stdout_fails_on_one_line',
     'test_pattern_hints_depend_on_the_pattern_alone',
     'test_merge_driver_wiring_ignores_ambient_git_dir',
+    'test_merge_driver_wires_a_top_whose_name_ends_in_white_space',
     'test_merge_driver_wiring_sets_the_driver_and_glob_without_committing',
     'test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki',
     'test_merge_driver_skips_dirty_gitattributes',
     'test_merge_driver_names_each_gitattributes_it_skips',
     'test_merge_driver_preserves_a_save_during_git_status',
     'test_merge_driver_requires_git_to_check_the_existing_file',
+    'test_merge_driver_skips_an_untracked_gitattributes_git_status_hides',
     'test_merge_driver_leaves_a_file_git_cannot_confirm_is_clean',
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
     'test_merge_driver_tolerates_undecodable_git_output',
@@ -1145,29 +1149,37 @@ def test_a_terminal_that_hangs_up_mid_write_ends_the_run_by_sighup(
     Wiki(tmp_path).init()
     page = tmp_path / 'page.md'
     page.write_text('# page\n\nBody.\n', encoding='utf-8')
-    master, terminal = os.openpty()
-    reader, writer = os.pipe()
-    try:
-        process = subprocess.Popen(
-            [sys.executable, '-c', _HUNG_UP, str(tmp_path), str(writer)],
-            stdin=terminal,
-            stdout=terminal,
-            stderr=terminal,
-            pass_fds=(writer,),
-            start_new_session=True,
-            env=_env(),
-        )
-    finally:
-        os.close(terminal)
-        os.close(writer)
-    try:
-        # the run reports its first write, or closes the pipe as it exits
-        ready = os.read(reader, 1)
-    finally:
-        os.close(reader)
-        # the terminal hangs up
-        os.close(master)
-    code = process.wait(timeout=60)
+    with contextlib.ExitStack() as stack:
+        master, terminal = os.openpty()
+        stack.callback(os.close, master)
+        reader, writer = os.pipe()
+        stack.callback(os.close, reader)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, '-c', _HUNG_UP, str(tmp_path), str(writer)],
+                stdin=terminal,
+                stdout=terminal,
+                stderr=terminal,
+                pass_fds=(writer,),
+                start_new_session=True,
+                env=_env(),
+            )
+        finally:
+            os.close(terminal)
+            os.close(writer)
+        try:
+            # the run reports its first write, or closes the pipe as it exits
+            readable, _, _ = select.select([reader], [], [], 60)
+            assert readable, 'Timed out waiting for the first write.'
+            ready = os.read(reader, 1)
+            # closing the master hangs up the terminal
+            stack.close()
+            code = process.wait(timeout=60)
+        finally:
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
     assert ready == b'.'
     assert code == -signal.SIGHUP
     assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'

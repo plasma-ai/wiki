@@ -195,8 +195,8 @@ __all__ = [
     'test_config_installs_where_a_tracked_symlink_no_longer_stands',
     'test_config_follows_symlinks_git_does_not_track_beside_links_it_tracks',
     'test_config_refuses_a_tracked_symlink_under_another_spelling',
-    'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
     'test_config_judges_a_symlink_below_a_git_folder_with_no_repository',
+    'test_config_refuses_a_symlink_a_repository_inside_the_wiki_tracks',
     'test_config_refuses_a_symlink_the_repository_around_a_submodule_tracks',
     'test_config_refuses_a_symlink_a_submodule_tracks_beside_a_sibling_in_another_case',
     'test_config_refuses_a_symlink_beside_a_bare_repository_a_clone_commits',
@@ -3069,11 +3069,7 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
     """
     home = tmp_path / 'home'
     home.mkdir()
-    package = tmp_path / 'package'
-    source_package = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
-    shutil.copytree(
-        source_package, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
-    )
+    _, env = _private_package(tmp_path)
     project = tmp_path / 'project'
     (project / '.agents').mkdir(parents=True)
     _git_repo(project)
@@ -3086,12 +3082,6 @@ def test_install_project_resolves_both_skills_folders_before_the_first_write(
 
     before = _kinds(tmp_path)
     args = ('install', '--project', *(('--link',) if link else ()))
-    # the copy runs unmeasured: coverage would record its files as the package's
-    env = {
-        'PYTHONPATH': str(package),
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'COVERAGE_PROCESS_START': None,
-    }
     result = _wiki(project, *args, home=home, env=env)
     assert result.returncode == 2, result.stdout + result.stderr
     assert not result.stdout
@@ -3129,11 +3119,7 @@ def test_install_refuses_overlapping_skills(
 ) -> None:
     """A bad second target cannot replace the source or either agent's skill."""
     # use a private package copy so a bad install cannot remove the checkout
-    package = tmp_path / 'package'
-    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
-    shutil.copytree(
-        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
-    )
+    _, env = _private_package(tmp_path)
     root = tmp_path / 'root'
     first = root / '.claude' / 'skills' / 'wiki'
     if (target == 'root/.claude/skills/wiki') and not link:
@@ -3152,11 +3138,6 @@ def test_install_refuses_overlapping_skills(
         args.append('--project')
     if link:
         args.append('--link')
-    env = {
-        'PYTHONPATH': str(package),
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'COVERAGE_PROCESS_START': None,
-    }
     result = _wiki(root, *args, home=home, env=env)
     assert result.returncode == 2, result.stdout + result.stderr
     assert not result.stdout
@@ -3181,11 +3162,7 @@ def test_install_refuses_a_symlink_in_the_source_skills(
     name: str,
 ) -> None:
     """Replacing a skill cannot delete the source of this or another skill."""
-    package = tmp_path / 'package'
-    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
-    shutil.copytree(
-        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
-    )
+    package, env = _private_package(tmp_path)
     home = tmp_path / 'home'
     installed = home / '.agents' / 'skills' / 'wiki'
     bundled = package / 'wiki' / 'skills' / name
@@ -3204,11 +3181,6 @@ def test_install_refuses_a_symlink_in_the_source_skills(
     before = _kinds(tmp_path)
 
     args = ('install', *(('--link',) if link else ()))
-    env = {
-        'PYTHONPATH': str(package),
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'COVERAGE_PROCESS_START': None,
-    }
     if name == 'wiki/private/draft':
         # The directory lists its entries but does not allow checking them.
         mode = bundled.parent.stat().st_mode
@@ -3234,11 +3206,7 @@ def test_install_preserves_the_path_to_the_source_skills(
     route: str,
 ) -> None:
     """The bundled skills can depend on a path inside an installed skill."""
-    package = tmp_path / 'package'
-    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
-    shutil.copytree(
-        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
-    )
+    package, env = _private_package(tmp_path)
     home = tmp_path / 'home'
     installed = home / '.agents' / 'skills' / 'wiki'
     _write(installed / 'SKILL.md', 'only copy\n')
@@ -3248,7 +3216,7 @@ def test_install_preserves_the_path_to_the_source_skills(
     step = installed / 'checkout'
     if route == 'package':
         step.symlink_to(package)
-        package = step
+        env['PYTHONPATH'] = str(step)
         bundled.symlink_to(shared)
     elif route == 'link':
         step.symlink_to(shared)
@@ -3259,11 +3227,6 @@ def test_install_preserves_the_path_to_the_source_skills(
     before = _kinds(tmp_path)
 
     args = ('install', *(('--link',) if link else ()))
-    env = {
-        'PYTHONPATH': str(package),
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'COVERAGE_PROCESS_START': None,
-    }
     result = _wiki(tmp_path, *args, home=home, env=env)
     assert result.returncode == 2, result.stdout + result.stderr
     assert not result.stdout
@@ -3277,11 +3240,7 @@ def test_install_leaves_unrelated_skills_untouched_on_retry(
     link: bool,
 ) -> None:
     """An empty folder under the bundled skills cannot replace a user's draft."""
-    package = tmp_path / 'package'
-    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
-    shutil.copytree(
-        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
-    )
+    package, env = _private_package(tmp_path)
     bundled = package / 'wiki' / 'skills'
     _write(bundled / 'extra' / 'docs' / 'guide.md', 'guide\n')
     home = tmp_path / 'home'
@@ -3292,11 +3251,6 @@ def test_install_leaves_unrelated_skills_untouched_on_retry(
     _write(draft, 'only copy\n')
     before = _kinds(tmp_path)
     args = ('install', *(('--link',) if link else ()))
-    env = {
-        'PYTHONPATH': str(package),
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'COVERAGE_PROCESS_START': None,
-    }
     result = _wiki(tmp_path, *args, home=home, env=env)
     assert result.returncode == 2, result.stdout + result.stderr
     assert not result.stdout
@@ -3322,22 +3276,13 @@ def test_install_checks_missing_skill_directories_for_aliases(
     """A missing directory may alias the skill the other agent will replace."""
     # use a private package so following a newly installed link cannot
     # write into this checkout
-    package = tmp_path / 'package'
-    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
-    shutil.copytree(
-        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
-    )
+    package, env = _private_package(tmp_path)
     project = tmp_path / 'project'
     other = '.agents' if agent == '.claude' else '.claude'
     (project / agent).mkdir(parents=True)
     (project / agent / 'skills').symlink_to(f'../{other}/skills/WIKI/nested')
     before = _kinds(package)
     args = ('install', '--project', *(('--link',) if link else ()))
-    env = {
-        'PYTHONPATH': str(package),
-        'PYTHONDONTWRITEBYTECODE': '1',
-        'COVERAGE_PROCESS_START': None,
-    }
     result = _wiki(project, *args, home=tmp_path, env=env)
     assert _kinds(package) == before
     if (project / agent.upper()).is_dir():
@@ -7027,21 +6972,23 @@ def test_config_refuses_a_tracked_symlink_on_a_volume_inside_its_clone(
     assert _git(tmp_path, 'add', '-A').returncode == 0
     assert _git(tmp_path, 'commit', '-q', '-m', 'wiki').returncode == 0
     image = tmp_path / 'volume.dmg'
-    made = subprocess.run(
+    subprocess.run(
         ['hdiutil', 'create', '-quiet', '-size', '20m', '-fs', 'APFS', str(image)],
-        check=False,
+        check=True,
+        timeout=60,
     )
-    assert made.returncode == 0
     shutil.rmtree(root)
     root.mkdir()
     attach = ['hdiutil', 'attach', '-quiet', '-nobrowse', '-mountpoint', str(root)]
-    assert subprocess.run([*attach, str(image)], check=False).returncode == 0
     try:
+        subprocess.run([*attach, str(image)], check=True, timeout=60)
+        assert root.is_mount()
         assert _git(tmp_path, 'checkout', '-q', '--', 'wiki').returncode == 0
         result = _wiki(root, 'config', '--path', str(root))
     finally:
-        detach = ['hdiutil', 'detach', '-quiet', '-force', str(root)]
-        subprocess.run(detach, check=False)
+        if root.is_mount():
+            detach = ['hdiutil', 'detach', '-quiet', '-force', str(root)]
+            subprocess.run(detach, check=True, timeout=60)
     assert result.returncode == 2, result.stdout + result.stderr
     error = f'Cannot install the Obsidian config: .obsidian {_TRACKED_LINK}'
     assert result.stderr.splitlines() == [f'Error: {error}']
@@ -10996,6 +10943,24 @@ def _kinds(base: pathlib.Path) -> dict[str, tuple[str, int, bytes]]:
             entry = ('other', mode, b'')
         result[relative] = entry
     return result
+
+
+def _private_package(
+    base: pathlib.Path,
+) -> tuple[pathlib.Path, dict[str, Optional[str]]]:
+    """Copy the package under ``base`` and return its import path and environment."""
+    package = base / 'package'
+    source = pathlib.Path(__file__).resolve().parents[2] / 'wiki'
+    shutil.copytree(
+        source, package / 'wiki', ignore=shutil.ignore_patterns('__pycache__')
+    )
+    # the copy runs unmeasured: coverage would record its files as the package's
+    env = {
+        'PYTHONPATH': str(package),
+        'PYTHONDONTWRITEBYTECODE': '1',
+        'COVERAGE_PROCESS_START': None,
+    }
+    return package, env
 
 
 def _plant_bare_repository(base: pathlib.Path, folder: pathlib.Path) -> pathlib.Path:

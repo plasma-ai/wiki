@@ -50,6 +50,15 @@ may include breaking changes, each listed under a Breaking heading.
   `re.error`, or `OverflowError` or `RecursionError` for a repeat count or a
   nesting past the parser's limits. A caller that catches `re.error` catches
   `ValueError` instead. The `wiki match` command still exits 2.
+- Commands that write through a symlink tracked by Git refuse the write. Use the
+  real wiki path or a local link outside the Git index. Keep `_index.md` and
+  files inside bundled skills as regular files. If a package installer symlinked
+  the skill files, reinstall the package in copy mode.
+- Python callers of `wiki.cli.utils.guard_sigterm()` should use
+  `guard_stop_signals()`. It also handles SIGHUP and SIGQUIT.
+- `wiki.util.glob.translate(pattern)` returns a compiled glob. Call
+  `translate(pattern).match(path)` to get a boolean. Passing the result of
+  `translate` to `re.compile` no longer works.
 
 ### Added
 
@@ -161,17 +170,19 @@ may include breaking changes, each listed under a Breaking heading.
   empty `HOME` for a home install. Empty source directories are skipped.
 - `wiki init`, `wiki new` and `wiki update` recheck settings before writing. If
   another writer saves a different policy, rerun the command.
-- `wiki update` leaves a new index alone if a symlink takes its name during the
+- `wiki update` leaves an index alone if a symlink takes its name during the
   update. The counts cache skips the link too.
 - Repeated leading byte order marks in frontmatter no longer shift fields during
-  a timestamp rewrite or require a second update.
+  a timestamp rewrite, duplicate a stamp during a merge or require a second
+  update.
 - `wiki map` checks linked indexes even on a word-count cache hit and follows
   only listed child folders. A folder label on a page or parent link shows as
   broken. Equivalent Unicode spellings cannot redirect a child link to an
   unlisted directory.
 - Search rebuilds a damaged wiki index and leaves unrelated SQLite databases
-  intact. It refuses links to individual database or journal files. To move the
-  index, link the whole cache directory. A busy database stays in place.
+  intact. It refuses links and special files at database and journal paths. To
+  move the index, link the whole cache directory. A read-only index or log
+  triggers a temporary rebuild for that query. A busy database stays in place.
 - Commands check indirect links on the path to a wiki, its configuration and its
   caches. A missing directory before `..` stops a write.
 - Git setup skips existing attributes files whose tracking or local edits Git
@@ -620,7 +631,7 @@ may include breaking changes, each listed under a Breaking heading.
   two sides whose zoned `updated:` stamps differed conflicted on the stamp.
 - `wiki _merge` checks all three original inputs before settling timestamps. A
   NUL byte causes a conflict and leaves the current branch's file intact. An I/O
-  failure stops the merge.
+  failure or a failure to start Git or Bash stops the merge (exit 255).
 - Every command that writes a file writes one whose name is within 10 characters
   of the longest a folder takes, such as a page of 82 CJK characters on Linux,
   where a name is at most 255 bytes. The temporary file of a write adds 10
