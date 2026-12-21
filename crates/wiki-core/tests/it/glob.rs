@@ -8,6 +8,7 @@
 //! the pattern a plain scan of the list in its order names.
 
 use proptest::prelude::*;
+use test_case::test_case;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::glob;
 
@@ -86,6 +87,31 @@ fn scanned<'a>(patterns: &'a [String], relative: &str) -> Option<&'a str> {
             candidates.iter().any(|candidate| glob.is_match(candidate))
         })
         .map(String::as_str)
+}
+
+/// Checks that a run of folders spans no newline, may be absent and
+/// otherwise needs at least one character, which can itself be a slash.
+#[test_case("**/a/**/b", "a/b", true; "no folders")]
+#[test_case("**/a/**/b", "a//b", false; "empty folder")]
+#[test_case("**/a/**/b", "a///b", true; "slash between empty folders")]
+#[test_case("**/a/**/b", "a/x\ny/b", false; "newline in a folder")]
+#[test_case("**/*/**/b", "x/\n/y/b", true; "folders after a newline")]
+#[test_case("**/a/**/b/**", "a/b/", false; "empty rest")]
+#[test_case("**/a/**/b/**", "a/b//", true; "slash in the rest")]
+#[test_case("**/a/**", "x/a/b\nc", false; "newline in the rest")]
+#[test_case("**/a/**/*/**", "a/x/\n/y", true; "rest after a newline")]
+fn folder_runs_match_whole_segments(pattern: &str, path: &str, matches: bool) {
+    assert_eq!(glob::translate(pattern).is_match(path), matches);
+}
+
+/// Checks that many runs can start at many places on a deep path.
+/// The final segment matches even where the preceding one is missing.
+#[test]
+fn folder_runs_on_a_deep_path() {
+    let path = "a/".repeat(10_000) + "c";
+    let runs = "**/a/".repeat(14);
+    assert!(!glob::translate(&format!("{runs}b/c")).is_match(&path));
+    assert!(glob::translate(&format!("{runs}**")).is_match(&path));
 }
 
 proptest! {

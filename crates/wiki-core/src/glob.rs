@@ -188,39 +188,38 @@ impl Glob {
         places.fill(false);
         places[0] = true;
         for part in &self.parts {
-            next.fill(false);
-            for start in (0..count).filter(|&start| places[start]) {
-                match part {
-                    Part::Folders => {
-                        next[start] = true;
-                        for end in start..count - 1 {
-                            if texts[end].1 {
-                                break;
-                            }
-                            if (end > start) || !texts[start].0.is_empty() {
-                                next[end + 1] = true;
-                            }
+            match part {
+                Part::Folders | Part::Rest => {
+                    // Folders can match nothing, or end after the slash
+                    // that follows a run. Rest ends at the segment itself.
+                    let ends = if matches!(part, Part::Folders) {
+                        next.copy_from_slice(places);
+                        &mut next[1..]
+                    } else {
+                        next.fill(false);
+                        &mut next[..]
+                    };
+                    // Any earlier start since the last newline reaches
+                    // this end. Even between empty segments the slash
+                    // supplies the one character the run needs.
+                    let mut earlier = false;
+                    for (end, reached) in ends.iter_mut().enumerate() {
+                        let (text, newline) = texts[end];
+                        if newline {
+                            earlier = false;
+                            continue;
                         }
+                        *reached |= earlier || (places[end] && !text.is_empty());
+                        earlier |= places[end];
                     }
-                    Part::Rest => {
-                        for end in start..count {
-                            if texts[end].1 {
-                                break;
-                            }
-                            if (end > start) || !texts[start].0.is_empty() {
-                                next[end] = true;
-                            }
-                        }
-                    }
-                    Part::Separator => {
-                        if start + 1 < count {
-                            next[start + 1] = true;
-                        }
-                    }
-                    Part::Segment(segment) => {
-                        if segment.fills(texts[start].0) {
-                            next[start] = true;
-                        }
+                }
+                Part::Separator => {
+                    next[0] = false;
+                    next[1..].copy_from_slice(&places[..count - 1]);
+                }
+                Part::Segment(segment) => {
+                    for start in 0..count {
+                        next[start] = places[start] && segment.fills(texts[start].0);
                     }
                 }
             }
