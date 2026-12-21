@@ -26,7 +26,9 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::OnceLock;
 use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use rusqlite::Connection;
 use rusqlite::ErrorCode;
@@ -646,6 +648,31 @@ fn rank(
     })
 }
 
+/// Two first searches switching SQLite to WAL can both hold read locks.
+/// SQLite then fails the upgrade without waiting. Serialize only creation,
+/// before a peer can see a journal beside an empty file.
+fn lock_creation(cache: &Path, context: Context<'_>) -> Result<Option<fs::File>, SearchError> {
+    if fs::symlink_metadata(cache.join(DATABASE)).is_ok_and(|file| file.len() > 0) {
+        return Ok(None);
+    }
+    let failure = |error| SearchError::Cache {
+        path: cache.to_path_buf(),
+        error,
+    };
+    let directory = fs::File::open(cache).map_err(failure)?;
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        context.check_interrupt()?;
+        match directory.try_lock() {
+            Ok(()) => return Ok(Some(directory)),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(failure(error.into())),
+        }
+    }
+}
+
 /// Opens the index of the wiki at `root`, in its cache folder, which is
 /// made with its `.gitignore` where it is missing.
 ///
@@ -657,6 +684,7 @@ fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
         path: cache.clone(),
         error,
     })?;
+    let _creation = lock_creation(&cache, context)?;
     let files = check_files(&cache)?;
     if files.pending || (files.readonly && files.database.is_some()) {
         // Closing the last writable handle can copy a pending log back

@@ -11,7 +11,9 @@ use std::os::unix;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::sync::Barrier;
 use std::sync::atomic::AtomicBool;
+use std::thread;
 
 use tempfile::TempDir;
 use test_case::test_case;
@@ -266,6 +268,29 @@ fn a_page_swapped_for_a_fifo_after_the_walk_is_skipped() -> TestResult {
         notices,
         ["Skipping core/swapped.md: unreadable, or not valid UTF-8"]
     );
+    Ok(())
+}
+
+/// Every reader arriving at an empty cache sees the first index.
+#[test]
+fn concurrent_first_searches_share_the_index() -> TestResult {
+    const READERS: usize = 4;
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    let start = Barrier::new(READERS);
+    let search = || {
+        start.wait();
+        sandbox.paths("walrus")
+    };
+    thread::scope(|threads| -> TestResult {
+        let readers: [_; READERS] = std::array::from_fn(|_| threads.spawn(search));
+        for reader in readers {
+            assert_eq!(reader.join().expect("the search should finish")?, ["a.md"]);
+        }
+        Ok(())
+    })?;
+    sandbox.write("a.md", b"seal\n")?;
+    assert!(sandbox.paths("walrus")?.is_empty());
+    assert_eq!(sandbox.paths("seal")?, ["a.md"]);
     Ok(())
 }
 
