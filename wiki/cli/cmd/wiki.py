@@ -1392,9 +1392,15 @@ def merge(app: typer.Typer) -> typer.Typer:
                 theirs,
             ]
             wiki = None
-        # git merge-file counts conflicts up to 127. Exit 128 is a failure,
-        # but git only stops the merge for a driver exit above 128.
-        result = subprocess.run(cmd)
+        # Git only stops the merge for a driver exit above 128, even
+        # when the merge program could not start.
+        try:
+            result = subprocess.run(cmd)
+        except OSError as e:
+            line = f'{type(e).__name__}: {e}'
+            typer.echo(line, err=True)
+            raise SystemExit(255) from None
+        # git merge-file counts conflicts up to 127. Exit 128 is a failure.
         if result.returncode == 128:
             raise SystemExit(255)
         # bring a clean index merge's H1 and row order to update's form --

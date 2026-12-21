@@ -232,6 +232,7 @@ __all__ = [
     'test_merge_driver_takes_the_other_sides_row_edit',
     'test_merge_driver_normalizes_created_over_a_stampless_base',
     'test_merge_driver_keeps_the_later_updated_stamp',
+    'test_merge_driver_reads_a_wiki_in_a_folder_named_tilde',
     'test_merge_driver_keeps_the_earlier_created_over_a_stampless_base',
     'test_merge_driver_keeps_a_row_edit_on_a_crlf_index',
     'test_merge_driver_unions_rows_of_an_add_add_merge',
@@ -250,11 +251,13 @@ __all__ = [
     'test_merge_reads_an_escaped_sides_rows',
     'test_merge_keeps_frontmatter_when_side_is_mangled',
     'test_merge_keeps_an_edit_after_repeated_byte_order_marks',
+    'test_merge_settles_marked_index_fields',
     'test_merge_dispatches_on_pathname',
     'test_merge_driver_takes_no_help_option',
     'test_merge_settles_the_stamps_of_a_managed_page',
     'test_merge_driver_takes_a_side_with_a_nul_byte_as_a_conflict',
     'test_merge_driver_fails_on_a_missing_input',
+    'test_merge_driver_fails_when_the_merge_program_cannot_start',
     'test_merge_driver_fails_on_a_read_only_destination',
     'test_merge_driver_fails_when_git_produces_no_merge',
     'test_merge_of_a_restamped_page_is_clean',
@@ -9748,6 +9751,34 @@ def test_merge_keeps_an_edit_after_repeated_byte_order_marks(
 
 
 @_needs_git
+def test_merge_settles_marked_index_fields(tmp_path: pathlib.Path) -> None:
+    """Keep an authored correction to created and just one copy of the later stamp."""
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    marks = '\ufeff\ufeff'
+    base = (
+        f'---\nname: wiki\n{marks}created: 2026-01-02T00:00:00Z\n'
+        'updated: 2026-01-03T00:00:00Z\n---\n\n# wiki\n\n***\n\nNotes.\n'
+    )
+    ours = base.replace('Notes.', 'Our notes.')
+    theirs = (
+        f'---\nname: |-\n{marks}  wiki\ncreated: 2026-01-01T00:00:00Z\n'
+        f'{marks}updated: 2026-01-04T00:00:00Z\n---\n\n# wiki\n\n***\n\nNotes.\n'
+    )
+    _write(tmp_path / 'base', base)
+    _write(tmp_path / 'ours', ours)
+    _write(tmp_path / 'theirs', theirs)
+
+    args = ['base', 'ours', 'theirs', '7', 'wiki/_index.md']
+    result = _wiki(tmp_path, '_merge', *args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    expected = (
+        '---\nname: wiki\ncreated: 2026-01-01T00:00:00Z\n'
+        'updated: 2026-01-04T00:00:00Z\n---\n\n# wiki\n\n***\n\nOur notes.\n'
+    )
+    assert (tmp_path / 'ours').read_bytes() == expected.encode()
+
+
+@_needs_git
 def test_merge_dispatches_on_pathname(tmp_path: pathlib.Path) -> None:
     """The kindless ``_merge`` driver routes by the real pathname (%P).
 
@@ -10011,6 +10042,26 @@ def test_merge_driver_fails_on_a_missing_input(tmp_path: pathlib.Path) -> None:
     result = _wiki(tmp_path, '_merge', 'base', 'ours', 'theirs', '7', 'wiki/notes.md')
     assert result.returncode == 255, result.stdout + result.stderr
     assert 'theirs' in result.stderr
+    assert (tmp_path / 'ours').read_bytes() == b'ours\n'
+
+
+@pytest.mark.parametrize(
+    argnames=('pathname', 'program'),
+    argvalues=[('wiki/notes.md', 'git'), ('wiki/_index.md', 'bash')],
+)
+def test_merge_driver_fails_when_the_merge_program_cannot_start(
+    tmp_path: pathlib.Path,
+    pathname: str,
+    program: str,
+) -> None:
+    """Git must stop the merge if no program could produce a result."""
+    _write(tmp_path / 'wiki' / '.wiki' / 'settings.json', '{}')
+    for side in ('base', 'ours', 'theirs'):
+        _write(tmp_path / side, f'{side}\n')
+    args = ['base', 'ours', 'theirs', '7', pathname]
+    result = _wiki(tmp_path, '_merge', *args, env={'PATH': str(tmp_path)})
+    assert result.returncode == 255, result.stdout + result.stderr
+    assert repr(program) in result.stderr
     assert (tmp_path / 'ours').read_bytes() == b'ours\n'
 
 
