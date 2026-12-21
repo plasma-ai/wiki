@@ -8,6 +8,7 @@
 
 pub mod apply;
 pub mod asset;
+mod cache;
 pub mod child;
 pub mod clock;
 pub mod conflict;

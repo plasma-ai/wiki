@@ -487,10 +487,10 @@ is refused as an invalid slice, as any other malformed one is.
 Returns relevant Markdown pages from a local SQLite FTS5 index. The index lives
 at ``.wiki/cache/search.v2.db``, where the cache's own ``.gitignore`` keeps all
 derived state out of commits. Search refreshes the whole wiki before ranking
-results, comparing path, mtime, and size to update only added, changed or
-removed pages. A subtree limits only the results. Both text and JSON keep
-paths as spelled on disk, so filenames that differ only in Unicode
-normalization stay distinct where the filesystem allows it.
+results. It checks file identity, size, modification time and change time
+to find added, changed and removed pages. A subtree limits only the results.
+Text and JSON preserve paths as spelled on disk. Filenames that differ
+only in Unicode normalization stay distinct where the filesystem allows it.
 
 Ordinary queries quote each whitespace-separated term and combine the terms
 with AND, so FTS5 operators in user text are not executed. ``--prefix`` turns
@@ -511,11 +511,9 @@ The exit code follows the grep convention: matches exit 0; no match prints
 ``No matches found.`` on stderr and exits 1; an invalid FTS5 query, an
 unresolved wiki, or an index that cannot be used exits 2. The last prints
 ``cannot use the search index`` with SQLite's reason, such as a database
-another process holds locked for more than 30 seconds. A page larger than
-memory holds exits 2 too, and so does a page modified after April 2262 or
-before September 1677, whose time in nanoseconds the index cannot hold
-(``cannot index <path>: its modification time is out of range``). If search
-cannot inspect, read or decode a page for another reason, it warns and
+another process holds locked for more than 30 seconds. A page too large
+to fit in memory also causes search to exit 2. If search cannot inspect, read
+or decode a page for another reason, it warns and
 keeps any previous entry, so results can include a stale match. The binary
 carries its own SQLite, built with FTS5. With ``--json``, no match still
 prints an object on stdout with an empty ``results`` list.

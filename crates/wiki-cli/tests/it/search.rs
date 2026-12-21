@@ -271,6 +271,45 @@ fn one_refresh_picks_up_edits_additions_deletions_and_moves() -> TestResult {
     Ok(())
 }
 
+/// Checks that restoring a page's length and mtime still refreshes its hits.
+#[test_case(false; "in-place edit")]
+#[test_case(true; "atomic replacement")]
+fn restoring_the_modification_time_refreshes_search(replace: bool) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let page = sandbox.work().join("ice.md");
+    fs::write(&page, "red fox\n")?;
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&page)?
+        .set_modified(modified)?;
+    let before = fs::metadata(&page)?;
+    search(&sandbox, &["fox"], &["ice.md"])?;
+
+    let target = if replace {
+        page.with_file_name("temp")
+    } else {
+        page.clone()
+    };
+    fs::write(&target, "sparrow\n")?;
+    fs::File::options()
+        .write(true)
+        .open(&target)?
+        .set_modified(modified)?;
+    if replace {
+        fs::rename(target, &page)?;
+    }
+    let after = fs::metadata(&page)?;
+    assert_eq!(before.modified()?, after.modified()?);
+    // A coarse clock may leave an in-place edit with no observable change.
+    if !replace && before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec() {
+        return Ok(());
+    }
+    search(&sandbox, &["fox"], &[])?;
+    search(&sandbox, &["sparrow"], &["ice.md"])?;
+    Ok(())
+}
+
 /// Checks that a decode failure preserves an old hit but a direct scan skips the bad page.
 #[test]
 fn an_unreadable_page_keeps_its_last_searchable_text_until_repaired() -> TestResult {
@@ -434,24 +473,19 @@ fn a_fifo_at_the_rollback_journal_is_refused(warm: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that a timestamp SQLite cannot represent names the offending page and exits 2.
+/// Checks that search accepts a modification time beyond signed 64-bit nanoseconds.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_page_modified_after_2262_fails_search() -> TestResult {
+fn a_page_modified_after_2262_is_searchable() -> TestResult {
     let sandbox = Sandbox::wiki()?;
-    let page = fs::File::create(sandbox.work().join("future.md"))?;
+    let path = sandbox.work().join("future.md");
+    fs::write(&path, "walrus\n")?;
+    let page = fs::File::options().write(true).open(path)?;
     let late = SystemTime::UNIX_EPOCH + Duration::from_secs(10_413_792_000);
     page.set_modified(late)?;
     // Some filesystems clamp a modification time to 2038.
     if page.metadata()?.modified()? == late {
-        let output = sandbox.run(&["search", "walrus"])?;
-        assert_eq!(output.status.code(), Some(2), "{output}");
-        assert!(
-            output
-                .stderr
-                .contains("cannot index future.md: its modification time is out of range"),
-            "{output}"
-        );
+        search(&sandbox, &["walrus"], &["future.md"])?;
     }
     Ok(())
 }

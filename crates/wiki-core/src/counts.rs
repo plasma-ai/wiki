@@ -1,40 +1,26 @@
-//! The word counts of a wiki's Markdown files, and the cache that keeps them
-//! between runs, as v1's `_load_counts`, `_write_counts` and `_folder_words`
-//! read, refresh and sum them.
+//! Word counts for Markdown files, cached by path as spelled on disk.
+//! The cache lives beside v1's `word_counts.json`, which this module never
+//! reads or replaces.
 //!
-//! The cache is a file of 2.0's own below `.wiki/cache/`, which holds what
-//! v1's `word_counts.json` holds: an entry of each file's mtime, size and
-//! word count under its path, written as v1 writes the file. The engine
-//! never opens v1's file, and v1 never opens this one, so a run of either
-//! version leaves the other's cache as it was.
-//!
-//! A refresh is three stages, each a function a test can run by itself:
-//! [`survey`] walks the wiki and asks each Markdown file for its mtime and
-//! size, or [`survey_walk`] asks the files of a walk already made, [`count`]
-//! reads the files whose entry is stale, and [`store`] writes the cache
-//! where an entry changed. [`load_counts`] runs them in that order. Every
-//! file is asked for its mtime and size before any is read, so a file that
-//! changes between the two is cached with its old mtime and counted again
-//! by the next run, never cached with a new mtime and an old count.
+//! [`load_counts`] first collects file signatures with [`survey`] or, for a
+//! walk already made, [`survey_walk`]. Then [`count`] reads only stale files
+//! and [`store`] replaces the cache if anything changed. A file edited during
+//! the read keeps its earlier signature so the next run can detect the edit.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::fs::Metadata;
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::str;
 
-use wiki_pytext::codec;
-use wiki_pytext::float;
-use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
-use wiki_pytext::json::Value;
+use serde::Deserialize;
+use serde::Serialize;
 use wiki_pytext::path::PurePath;
-use wiki_pytext::unicode;
 
+use crate::cache::Signature;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::filesystem;
@@ -44,7 +30,6 @@ use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::run::Run;
-use crate::stamp;
 use crate::timing::Stage;
 use crate::walk;
 use crate::walk::INDEX;
@@ -80,26 +65,26 @@ pub enum CountsError {
     Interrupted(#[from] Interrupted),
 }
 
-/// What the cache file held when the run read it: each entry by its key,
-/// as Python's `json.loads` reads the file, and nothing for a file that is
-/// gone, cannot be read or holds no JSON object.
+/// The cache before the walk. Entries are ordered by path for writing.
 #[derive(Debug, Default)]
 pub struct Cache {
-    /// The entries by key, the last where the file holds a key twice, as
-    /// Python's reader keeps it.
-    entries: HashMap<String, CachedEntry>,
+    entries: BTreeMap<String, CachedEntry>,
 }
 
-/// A Markdown file a survey reached, with what the file system answered
-/// for it.
+/// The word count and the file signature it was computed from.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CachedEntry {
+    signature: Signature,
+    words: u64,
+}
+
+/// A Markdown file a survey reached, with its signature before the read.
 #[derive(Debug, Clone)]
 pub struct Surveyed {
     /// The file, below the root, as the walk spells it.
     pub path: RelativePath,
-    /// Its mtime, as Python's `st_mtime` holds it.
-    pub mtime: f64,
-    /// Its size in bytes.
-    pub size: u64,
+    signature: Signature,
 }
 
 /// What [`survey`] found: the Markdown files of each folder the walk
@@ -118,7 +103,7 @@ pub struct Survey {
 #[derive(Debug, Default)]
 pub struct Counted {
     /// Each file's entry by its key, as the cache is to hold it.
-    entries: HashMap<String, CachedEntry>,
+    entries: BTreeMap<String, CachedEntry>,
     /// Each file's count by its key.
     counts: Counts,
     /// Whether an entry was added, updated or removed.
@@ -184,35 +169,19 @@ pub fn load_counts(
 
 /// Reads the cache of the wiki at `root`, before the walk.
 ///
-/// The cache only saves work, so a file that cannot be read, or holds no
-/// JSON object Python's reader takes, holds no entry, and every file is
-/// counted again. It is opened as a page is, without waiting, and judged on
-/// the open handle, so a FIFO at the path, there from the start or swapped
-/// in, holds no run in its open.
+/// An unreadable, damaged or incompatible cache leaves every file to be
+/// counted again. The reader checks the open handle without waiting, so
+/// even a FIFO swapped in at the cache path cannot block the run.
 pub fn read_cache(root: &Path) -> Cache {
     let Ok(bytes) = read::read_regular(root, &Path::new(CACHE).join(COUNTS)) else {
         return Cache::default();
     };
-    let Ok(text) = codec::read_text(&bytes) else {
-        return Cache::default();
-    };
-    if let Some(entries) = read_entries(&text) {
-        return Cache { entries };
-    }
-    let Ok(Value::Dict(pairs)) = json::loads(&text) else {
-        return Cache::default();
-    };
     Cache {
-        entries: pairs
-            .into_iter()
-            .map(|(key, value)| (key, CachedEntry::Raw(value)))
-            .collect(),
+        entries: serde_json::from_slice(&bytes).unwrap_or_default(),
     }
 }
 
-/// Walks the wiki `listing` lists from its root, as v1's `_load_counts`
-/// walks it, and asks each Markdown file it reaches for its mtime and size,
-/// as [`survey_walk`] asks those of a walk.
+/// Walks the wiki from its root and collects each Markdown file's signature.
 ///
 /// A folder the walk cannot list ends the walk there, and the survey holds
 /// the failure, which v1 meets once it has counted the files before it.
@@ -254,9 +223,8 @@ pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, Co
     Run { result, notices }
 }
 
-/// Asks each Markdown file of `tree`, a walk of the whole wiki at `root`,
-/// for its mtime and size, as v1's `_load_counts` asks those of the walk a
-/// writing `update` hands it. The plan has already checked the indexes.
+/// Collects the file signatures of a whole-wiki walk after a writing
+/// `update`. The plan has already checked the indexes.
 /// A link now at an index or page belongs to another writer, so the
 /// refresh skips it without consulting its target.
 ///
@@ -278,13 +246,9 @@ pub fn survey_walk(root: &Path, tree: &Tree, context: Context<'_>) -> Result<Sur
     candidates.ask(root, None, context)
 }
 
-/// Returns the count of each file of `survey` in the wiki at `root`, as v1
-/// gives it: the cache's where the entry in `cache` is fresh, and else the
-/// words of the file's body, read again; 0 for a body that is not UTF-8,
-/// and no count for a file that is gone before its read.
-///
-/// An entry is fresh where its mtime and size equal the file's, as Python
-/// compares the numbers, and its count is an integer.
+/// Reuses a count when its file signature matches and it fits in the
+/// file's byte length. Otherwise counts the words of the body, taking 0
+/// for invalid UTF-8 and omitting a file gone before its read.
 ///
 /// # Errors
 ///
@@ -294,33 +258,19 @@ pub fn survey_walk(root: &Path, tree: &Tree, context: Context<'_>) -> Result<Sur
 pub fn count(
     root: &Path,
     survey: Survey,
-    mut cache: Cache,
+    cache: Cache,
     context: Context<'_>,
 ) -> Result<Counted, CountsError> {
-    // An NFC-only cache can hold the count of either spelling under the
-    // composed key. If the missing spelling fits that entry, recount both.
-    let mut dirty = false;
-    if !cache.entries.is_empty() {
-        for file in &survey.files {
-            let path = file.path.as_str();
-            if path.is_ascii() || cache.entries.contains_key(path) {
-                continue;
-            }
-            let key = unicode::nfc(path);
-            if key != path && cache.fresh(&key, file).is_some() {
-                cache.entries.remove(key.as_ref());
-                dirty = true;
-            }
-        }
-    }
     let recounted = parallel::map(&survey.files, context, |file| {
-        // A link to the original index has the same mtime and size. Let
-        // the reader refuse it as it would with an empty cache.
+        // A link to the original index has its signature. Let the reader
+        // refuse it as it would with an empty cache.
         let path = Path::new(file.path.as_str());
-        if let Some(words) = cache.fresh(file.path.as_str(), file)
+        if let Some(entry) = cache.entries.get(file.path.as_str())
+            && entry.signature == file.signature
+            && entry.words <= file.signature.size
             && (!path.ends_with(INDEX) || !root.join(path).is_symlink())
         {
-            return Ok(Recount::Fresh(words));
+            return Ok(Recount::Fresh(entry.words));
         }
         match read::read_text(root, &file.path) {
             Ok(text) => Ok(Recount::Counted(
@@ -337,6 +287,7 @@ pub fn count(
     if let Some(stopped) = survey.stopped {
         return Err(CountsError::Walk(stopped));
     }
+    let mut dirty = false;
     let mut entries = cache.entries;
     let mut counts = Counts::with_capacity(survey.files.len());
     for (file, recount) in survey.files.into_iter().zip(recounted) {
@@ -347,9 +298,8 @@ pub fn count(
                 dirty = true;
                 entries.insert(
                     key.to_owned(),
-                    CachedEntry::Page {
-                        mtime: file.mtime,
-                        size: file.size,
+                    CachedEntry {
+                        signature: file.signature,
                         words,
                     },
                 );
@@ -371,8 +321,7 @@ pub fn count(
     })
 }
 
-/// Writes the cache of the wiki at `root` with the entries of `counted`,
-/// as v1's `_write_counts` does, where an entry changed or was removed.
+/// Writes the cache when an entry changed or was removed.
 /// Creates the cache folder and its `.gitignore` first, where missing.
 ///
 /// The cache only saves work, so a write that fails is passed over, and
@@ -396,8 +345,10 @@ pub fn store(root: &Path, counted: &Counted, context: Context<'_>) -> Result<(),
         if !gitignore.exists() {
             filesystem::write_atomic(&gitignore, GITIGNORE.as_bytes(), context)?;
         }
-        let text = format_cache_json(&counted.entries);
-        filesystem::write_atomic(&folder.join(COUNTS), text.as_bytes(), context)
+        let mut bytes = serde_json::to_vec(&counted.entries)
+            .expect("string keys and integer fields should serialize to JSON");
+        bytes.push(b'\n');
+        filesystem::write_atomic(&folder.join(COUNTS), &bytes, context)
     })();
     match written {
         Err(WriteAtomicError::Interrupted(interrupted)) => Err(interrupted),
@@ -430,138 +381,6 @@ pub(crate) fn folder_words(counts: &Counts) -> HashMap<String, u64> {
         }
     }
     sums
-}
-
-/// A cache entry as written by [`store`], or a value the JSON reader
-/// accepted in a different form. Fresh entries retain any extra fields.
-#[derive(Debug)]
-enum CachedEntry {
-    Page { mtime: f64, size: u64, words: u64 },
-    Raw(Value),
-}
-
-/// Reads the five lines per page that [`store`] writes without building
-/// a JSON object per page. The JSON reader still decodes every scalar.
-/// Any other layout or type goes through the full reader in [`read_cache`].
-fn read_entries(text: &str) -> Option<HashMap<String, CachedEntry>> {
-    let mut lines = text.strip_prefix("{\n")?.strip_suffix("\n}\n")?.split('\n');
-    let mut entries = HashMap::new();
-    loop {
-        let key = lines.next()?.strip_prefix("  ")?.strip_suffix(": {")?;
-        let mtime = lines
-            .next()?
-            .strip_prefix("    \"mtime\": ")?
-            .strip_suffix(',')?;
-        let size = lines
-            .next()?
-            .strip_prefix("    \"size\": ")?
-            .strip_suffix(',')?;
-        let words = lines.next()?.strip_prefix("    \"words\": ")?;
-        let Value::Str(key) = json::loads(key).ok()? else {
-            return None;
-        };
-        let Value::Float(mtime) = json::loads(mtime).ok()? else {
-            return None;
-        };
-        let entry = CachedEntry::Page {
-            mtime,
-            size: unsigned(size)?,
-            words: unsigned(words)?,
-        };
-        entries.insert(key, entry);
-        match lines.next()? {
-            "  }," => {}
-            "  }" if lines.next().is_none() => return Some(entries),
-            _ => return None,
-        }
-    }
-}
-
-/// Reads a cache size or count, which must fit a `u64`.
-fn unsigned(text: &str) -> Option<u64> {
-    let Value::Int(integer) = json::loads(text).ok()? else {
-        return None;
-    };
-    integer.as_str().parse().ok()
-}
-
-/// Writes entries as Python's `json.dumps` does with sorted keys and a
-/// two-space indent, without copying the cache into a tree of JSON values.
-fn format_cache_json(entries: &HashMap<String, CachedEntry>) -> String {
-    if entries.is_empty() {
-        return "{}\n".to_owned();
-    }
-    let mut ordered: Vec<_> = entries.iter().collect();
-    ordered.sort_unstable_by_key(|(key, _)| *key);
-    let mut out = String::from("{\n");
-    for (index, (key, entry)) in ordered.into_iter().enumerate() {
-        if index > 0 {
-            out.push_str(",\n");
-        }
-        out.push_str("  ");
-        out.push_str(&json::dumps(
-            &Value::Str(key.clone()),
-            DumpOptions::default(),
-        ));
-        out.push_str(": ");
-        match entry {
-            CachedEntry::Page { mtime, size, words } => {
-                let mtime = float::py_float_repr(*mtime);
-                // A write to a String cannot fail.
-                let _ = write!(
-                    out,
-                    "{{\n    \"mtime\": {mtime},\n    \"size\": {size},\n    \"words\": {words}\n  }}"
-                );
-            }
-            CachedEntry::Raw(value) => {
-                let options = DumpOptions {
-                    indent: Some(2),
-                    sort_keys: true,
-                    ..DumpOptions::default()
-                };
-                out.push_str(&json::dumps(value, options).replace('\n', "\n  "));
-            }
-        }
-    }
-    out.push_str("\n}\n");
-    out
-}
-
-impl Cache {
-    /// Returns the count the cache holds for `file` where its entry is
-    /// fresh: a mapping whose `mtime` and `size` equal the file's, as
-    /// Python compares a number of JSON with one of the file system, and
-    /// whose `words` is an integer that is no `bool`.
-    ///
-    /// A count below 0 or past the file's size in bytes is stale and
-    /// counted again: a word takes a byte at least, so only a cache written
-    /// by hand holds one, and the sums of the counts stay below the size of
-    /// the tree.
-    fn fresh(&self, key: &str, file: &Surveyed) -> Option<u64> {
-        match self.entries.get(key)? {
-            CachedEntry::Page { mtime, size, words } => {
-                (*mtime == file.mtime && *size == file.size && *words <= file.size)
-                    .then_some(*words)
-            }
-            CachedEntry::Raw(Value::Dict(fields)) => {
-                let field = |name: &str| {
-                    fields
-                        .iter()
-                        .find(|(key, _)| key == name)
-                        .map(|(_, value)| value)
-                };
-                let same_mtime =
-                    field("mtime").is_some_and(|value| equals_float(value, file.mtime));
-                let same_size = field("size").is_some_and(|value| equals_integer(value, file.size));
-                let words = match field("words") {
-                    Some(Value::Int(words)) => words.as_str().parse().ok(),
-                    _ => None,
-                };
-                words.filter(|&words| same_mtime && same_size && (words <= file.size))
-            }
-            CachedEntry::Raw(_) => None,
-        }
-    }
 }
 
 /// The files a survey asks, in the walk's order, and the folders it has
@@ -608,7 +427,7 @@ impl Candidates {
         );
     }
 
-    /// Asks each file below `root` for its mtime and size, and returns the
+    /// Asks each file below `root` for its signature, and returns the
     /// survey of those that are files, which holds `stopped`, the failure
     /// that ended the walk, if one did.
     fn ask(
@@ -637,7 +456,7 @@ enum Recount {
     Gone,
 }
 
-/// Returns the file `path` below `root` with its mtime and size, as a
+/// Returns the file `path` below `root` with its signature, as a
 /// survey asks for it. Only a fresh walk probes a linked index, so the
 /// reader can report the link. `None` where it is gone or is no file.
 fn surveyed(root: &Path, path: RelativePath, follow: bool) -> Option<Surveyed> {
@@ -651,49 +470,6 @@ fn surveyed(root: &Path, path: RelativePath, follow: bool) -> Option<Surveyed> {
     .filter(Metadata::is_file)?;
     Some(Surveyed {
         path,
-        mtime: st_mtime(&metadata),
-        size: metadata.size(),
+        signature: Signature::from_metadata(&metadata),
     })
-}
-
-/// Returns the mtime of `metadata` as Python's `st_mtime` holds it
-/// ([`stamp::st_mtime`]).
-fn st_mtime(metadata: &Metadata) -> f64 {
-    stamp::st_mtime(metadata.mtime() as f64, metadata.mtime_nsec() as f64)
-}
-
-/// Returns whether `value` equals the double `number` as Python compares
-/// them: a float by its value, an integer or a `bool` where the double is
-/// that whole number.
-fn equals_float(value: &Value, number: f64) -> bool {
-    match value {
-        Value::Float(float) => *float == number,
-        Value::Int(int) => integral(number).is_some_and(|whole| whole == int.as_str()),
-        Value::Bool(flag) => number == f64::from(u8::from(*flag)),
-        Value::Null | Value::Str(_) | Value::List(_) | Value::Dict(_) => false,
-    }
-}
-
-/// Returns whether `value` equals the integer `number` as Python compares
-/// them: an integer by its value, a float where it is that whole number,
-/// and a `bool` as 0 or 1.
-fn equals_integer(value: &Value, number: u64) -> bool {
-    match value {
-        Value::Int(int) => int.as_str() == number.to_string(),
-        Value::Float(float) => integral(*float).is_some_and(|whole| whole == number.to_string()),
-        Value::Bool(flag) => number == u64::from(*flag),
-        Value::Null | Value::Str(_) | Value::List(_) | Value::Dict(_) => false,
-    }
-}
-
-/// Returns the decimal text of `number` where it is a whole number, as
-/// Python's `int` of it writes it.
-fn integral(number: f64) -> Option<String> {
-    if !number.is_finite() || (number.fract() != 0.0) {
-        return None;
-    }
-    // A finite whole double is written in full by the fixed form, which
-    // never writes a fraction of one.
-    let text = format!("{number:.0}");
-    Some(if text == "-0" { "0".to_owned() } else { text })
 }

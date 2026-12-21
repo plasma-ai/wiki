@@ -227,25 +227,25 @@ The cache
 ---------
 
 ``wiki map`` shows word counts — ``(N)`` per page, ``(page/tree)`` per folder.
-The counts are derived state, cached in ``.wiki/cache/word_counts.v2.json`` as
-one entry per markdown file keyed by root-relative path, each carrying the
-file's mtime, size, and word count. Counts cover the body only — everything
-below the frontmatter, including the H1 and an index's link block — matching
-the region the ``wiki read`` slice options select and ``wiki match`` scans
-(an unsliced read also returns the frontmatter).
+Counts cover the body only, including the H1 and an index's link block. This
+is the region the ``wiki read`` slice options select and ``wiki match`` scans.
+An unsliced read also returns the frontmatter.
 
-The cache maintains itself: entries whose mtime or size no longer match are
-recomputed lazily, and so is an entry whose count its file cannot hold (below
-zero, or more words than the file has bytes). A corrupt cache is discarded
-and rebuilt, one nested more than 512 levels deep, holding a lone surrogate
-escape or holding an integer of more than 4,300 digits included, and a failed
-cache write never fails a command. The cache directory carries its own
-``.gitignore`` (containing ``*``) so it never needs host-repo ignore
-configuration, and you can delete the word-count cache while Wiki is idle.
+Map and search check each file's path, size, modification time, change time,
+device and inode. This catches replacements and edits that restore a file's
+modification time. A filesystem with coarse timestamps can hide a same-size
+edit made within one clock tick if all these values stay the same.
 
-Each search refreshes ``.wiki/cache/search.v2.db`` for pages added, changed
-or removed since the last query. Wiki compares paths, modification times
-and sizes. Reserve that path for the index. Wiki rebuilds damaged tables
+The word counts live in ``.wiki/cache/word_counts.v2.json``, keyed by
+root-relative path. Wiki recalculates stale counts and rejects counts below
+zero or greater than the number of bytes in the file. It rebuilds a damaged
+or incompatible cache on demand. A failed cache write leaves the command's
+result intact. The cache directory carries its own ``.gitignore``. You can
+delete the word-count cache while Wiki is idle.
+
+Search refreshes ``.wiki/cache/search.v2.db`` before each query and ranks
+pages using the same snapshot it checked. Reserve that path for the index.
+Wiki rebuilds damaged tables
 it recognizes and treats an unreadable SQLite header at the local cache
 path as corruption. If the index or its write-ahead log is read-only,
 Wiki builds a temporary index for the query. Restore write access to

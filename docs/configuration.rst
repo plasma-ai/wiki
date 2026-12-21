@@ -759,9 +759,9 @@ it holds:
 
 ``.wiki/cache/search.v2.db``
    The SQLite FTS5 index behind ``wiki search``, built on the first query
-   and refreshed before each one by comparing every page's path, mtime, and
-   size. Search rebuilds an outdated index automatically. It shares the cache
-   directory's ``.gitignore``. SQLite may leave transient ``search.v2.db-wal``,
+   and refreshed before each one. Search rebuilds an outdated index
+   automatically. It shares the cache directory's ``.gitignore``.
+   SQLite may leave transient ``search.v2.db-wal``,
    ``search.v2.db-shm`` and ``search.v2.db-journal`` files beside the
    database. To relocate the cache, move the folder and link the folder
    as a unit. To reset the index, stop all searches and move the database

@@ -102,8 +102,9 @@ impl Wiki {
 
 /// Checks that rebuilding a partial index restores unchanged pages once and later edits replace them.
 #[test_case("DROP TABLE notes_fts"; "full text")]
-#[test_case("DROP TABLE notes_fts; UPDATE meta SET value = '5'"; "previous full text")]
 #[test_case("DROP TABLE files"; "signatures")]
+#[test_case("DELETE FROM files"; "missing signature row")]
+#[test_case("DELETE FROM notes_fts"; "missing full text row")]
 #[test_case("DROP TABLE meta; DELETE FROM notes_fts"; "metadata")]
 #[test_case("DELETE FROM meta; DELETE FROM notes_fts"; "schema version")]
 #[test_case("DROP TABLE notes_fts_config"; "configuration")]
@@ -113,7 +114,6 @@ impl Wiki {
 #[test_case("DROP TABLE notes_fts_data"; "data")]
 #[test_case("DROP TABLE notes_fts_idx"; "postings")]
 #[test_case("DROP TABLE notes_fts_docsize"; "document sizes")]
-#[test_case("ALTER TABLE files DROP COLUMN fts_rowid; UPDATE meta SET value = '3'; DELETE FROM notes_fts"; "legacy signatures")]
 fn incomplete_indexes_are_rebuilt_as_a_whole(damage: &str) -> TestResult {
     let wiki = Wiki::new()?;
     assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
@@ -125,18 +125,47 @@ fn incomplete_indexes_are_rebuilt_as_a_whole(damage: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that upgrading an old index restores descriptions it missed after byte order marks.
-#[test]
-fn a_version_four_index_rereads_unchanged_frontmatter() -> TestResult {
+/// Checks that upgrading old signatures restores descriptions missed after byte order marks.
+#[test_case("3", true; "signatures without row IDs")]
+#[test_case("4", false; "unchanged frontmatter")]
+#[test_case("5", true; "missing full text table")]
+#[test_case("6", false; "previous signatures")]
+#[test_case("6", true; "previous signatures without full text")]
+fn a_legacy_index_rereads_unchanged_frontmatter(version: &str, missing: bool) -> TestResult {
     let wiki = Wiki::new()?;
     fs::write(
         wiki.root.join("ice.md"),
         "---\nname: ice\n\u{feff}\u{feff}\u{feff}desc: orbit\n---\nbody\n",
     )?;
     assert_eq!(wiki.paths("orbit")?, ["ice.md"]);
-    Connection::open(&wiki.database)?.execute_batch(
-        "UPDATE notes_fts SET desc = ''; UPDATE meta SET value = '4' WHERE key = 'schema_version';",
+    let index = Connection::open(&wiki.database)?;
+    index.execute_batch(
+        "DROP TABLE files;
+        CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);
+        UPDATE notes_fts SET desc = '';",
     )?;
+    let page = fs::metadata(wiki.root.join("ice.md"))?;
+    index.execute(
+        "INSERT INTO files VALUES ('ice.md', ?, ?)",
+        (
+            page.mtime() * 1_000_000_000 + page.mtime_nsec(),
+            i64::try_from(page.size())?,
+        ),
+    )?;
+    if version != "3" {
+        index.execute_batch(
+            "ALTER TABLE files ADD COLUMN fts_rowid INTEGER;
+            UPDATE files SET fts_rowid = (SELECT rowid FROM notes_fts);",
+        )?;
+    }
+    if missing {
+        index.execute_batch("DROP TABLE notes_fts")?;
+    }
+    index.execute(
+        "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+        (version,),
+    )?;
+    drop(index);
     assert_eq!(wiki.paths("orbit")?, ["ice.md"]);
     Ok(())
 }
@@ -210,6 +239,9 @@ fn an_unreadable_catalog_prevents_replacement() -> TestResult {
 #[test_case(false, "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
     INSERT INTO meta VALUES ('schema_version', 'external')"; "another tracker")]
+#[test_case(false, "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, fts_rowid INTEGER);
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO meta VALUES ('schema_version', '7')"; "mismatched signature version")]
 #[test_case(false, "PRAGMA application_id = 42"; "another application")]
 #[test_case(true, "INSERT INTO meta VALUES ('author', 'Ada')"; "foreign metadata")]
 #[test_case(true, "CREATE TABLE drafts (body TEXT)"; "foreign table")]
@@ -285,14 +317,19 @@ fn a_linked_cache_protects_an_unknown_header() -> TestResult {
     Ok(())
 }
 
-/// Checks that cancellation stops a wait for creation or refresh without
+/// Checks that cancellation stops a wait for creation, recovery or refresh without
 /// publishing a new index, rolling back a writer or losing a pending edit.
-#[test_case(false; "creation")]
-#[test_case(true; "refresh")]
-fn a_locked_refresh_is_interruptible(warm: bool) -> TestResult {
+#[test_case(false, false; "creation")]
+#[test_case(true, false; "refresh")]
+#[test_case(true, true; "recovery while another search holds the index")]
+fn a_locked_refresh_is_interruptible(warm: bool, damaged: bool) -> TestResult {
     let wiki = Wiki::new()?;
     let cache = fs::File::open(wiki.root.join(".wiki/cache"))?;
-    let writer = if warm {
+    let writer = if damaged {
+        fs::write(&wiki.database, [0xff; 512])?;
+        cache.lock_shared()?;
+        None
+    } else if warm {
         assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
         let writer = Connection::open(&wiki.database)?;
         writer.execute_batch("BEGIN IMMEDIATE")?;
@@ -335,6 +372,9 @@ fn a_locked_refresh_is_interruptible(warm: bool) -> TestResult {
         "{result:?}"
     );
     assert_eq!(wiki.database.try_exists()?, warm);
+    if damaged {
+        assert_eq!(fs::read(&wiki.database)?, [0xff; 512]);
+    }
     assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
     Ok(())
 }
@@ -433,7 +473,12 @@ fn a_page_that_cannot_be_statted_keeps_its_hit() -> TestResult {
     // ENOTDIR even when the test runs as root.
     fs::rename(&folder, wiki.root.join(".moved"))?;
     fs::write(&folder, b"")?;
+    // The page keeps its entry, so even a writer holding the lock need
+    // not delay the result.
+    let writer = Connection::open(&wiki.database)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
     let run = search::search(&mut listing, &wiki.settings, &WALRUS, "", None, context);
+    writer.execute_batch("ROLLBACK")?;
     assert_eq!(run.result?.len(), 2);
     assert!(
         matches!(run.notices.as_slice(), [Notice::ReadSkip { path }] if path == "notes/seal.md")

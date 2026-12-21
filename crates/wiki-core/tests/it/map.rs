@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::os::unix;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -10,6 +11,7 @@ use std::time::SystemTime;
 
 use rustix::fs::Access;
 use rustix::fs::access;
+use serde_json::Value;
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
@@ -17,8 +19,6 @@ use wiki_core::RelativePath;
 use wiki_core::counts;
 use wiki_core::counts::Counts;
 use wiki_core::counts::CountsError;
-use wiki_core::counts::Survey;
-use wiki_core::counts::Surveyed;
 use wiki_core::git::Git;
 use wiki_core::map;
 use wiki_core::map::DescLimit;
@@ -493,109 +493,90 @@ fn description_limits_use_the_configured_ellipsis(
     Ok(())
 }
 
-/// Checks that stale or impossible counts are recounted while fresh numeric equivalents are kept.
-#[test_case("100", "8.0", "3", 3; "integer time and integral float size")]
-#[test_case("100.0", "8", "8", 8; "count at byte bound")]
-#[test_case("99.0", "8", "3", 2; "stale time")]
-#[test_case("100.0", "7", "3", 2; "stale size")]
-#[test_case("null", "8", "3", 2; "missing timestamp")]
-#[test_case("false", "8", "3", 2; "boolean timestamp")]
-#[test_case("100.0", "true", "3", 2; "boolean size")]
-#[test_case("100.0", r#""8""#, "3", 2; "quoted size")]
-#[test_case("100.0", "8.5", "3", 2; "fractional size")]
-#[test_case("100.0", "8", "true", 2; "boolean count")]
-#[test_case("100.0", "8", "-1", 2; "negative count")]
-#[test_case("100.0", "8", "9", 2; "more words than bytes")]
-#[test_case("100.0", "8", "18446744073709551616", 2; "integer overflow")]
-#[test_case("100.0", "8", "03", 2; "invalid leading zero")]
-fn only_plausible_counts_with_matching_signatures_are_reused(
-    mtime: &str,
-    size: &str,
-    words: &str,
-    expected: u64,
-) -> TestResult {
+/// Checks that a same-size edit with a restored or barely changed mtime refreshes the page and its folder.
+#[test_case(true, 0; "replaced file with restored mtime")]
+#[test_case(false, 0; "in-place edit with restored mtime")]
+#[test_case(false, 1; "one nanosecond later")]
+fn same_size_edits_refresh_word_counts(replace: bool, nanos: u64) -> TestResult {
     let wiki = Wiki::new()?;
-    let page = fs::File::options()
+    let page = wiki.root.join("notes/live.md");
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
         .write(true)
-        .open(wiki.root.join("notes/live.md"))?;
-    page.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))?;
-    let cache = format!(
-        "{{\n  \"notes/live.md\": {{\n    \"mtime\": {mtime},\n    \"size\": {size},\n    \"words\": {words}\n  }}\n}}\n"
-    );
-    support::files(&wiki.root, &[(CACHE, &cache)])?;
-    assert_eq!(wiki.counts()?.get("notes/live.md"), Some(&expected));
-    Ok(())
-}
-
-/// Checks that an invalid document invalidates even an otherwise plausible entry.
-#[test]
-fn malformed_cache_documents_are_discarded_in_full() -> TestResult {
-    let wiki = Wiki::new()?;
-    let page = fs::File::options()
-        .write(true)
-        .open(wiki.root.join("notes/live.md"))?;
-    page.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))?;
-    let fresh = r#""notes/live.md":{"mtime":100,"size":8,"words":3}"#;
-    for suffix in [
-        String::new(),
-        r#""\ud800":1"#.to_owned(),
-        format!("\"x\":{}", "9".repeat(4_301)),
-        format!("\"x\":{}{}", "[".repeat(513), "]".repeat(513)),
-    ] {
-        let cache = format!("{{{fresh},{suffix}}}");
-        support::files(&wiki.root, &[(CACHE, &cache)])?;
-        assert_eq!(wiki.counts()?.get("notes/live.md"), Some(&2), "{suffix}");
-    }
-    fs::write(wiki.root.join(CACHE), [0xff])?;
-    assert_eq!(wiki.counts()?.get("notes/live.md"), Some(&2));
-    Ok(())
-}
-
-/// Checks that recounting one spelling preserves a distinct fresh entry and its extra fields.
-#[test]
-fn a_fresh_unicode_entry_survives_a_cache_rewrite() -> TestResult {
-    let wiki = Wiki::new()?;
-    support::files(
-        &wiki.root,
-        &[
-            ("cafe\u{301}.md", "one two three\n"),
-            (
-                CACHE,
-                r#"{"café.md":{"mtime":200,"size":11,"words":2,"extra":"keep"}}"#,
-            ),
-        ],
-    )?;
-    // Supply both spellings even on filesystems that normalize their names.
-    let survey = || -> TestResult<Survey> {
-        let files = vec![
-            Surveyed {
-                path: RelativePath::new("cafe\u{301}.md")?,
-                mtime: 100.0,
-                size: 14,
-            },
-            Surveyed {
-                path: RelativePath::new("café.md")?,
-                mtime: 200.0,
-                size: 11,
-            },
-        ];
-        Ok(Survey {
-            files,
-            stopped: None,
-        })
+        .open(&page)?
+        .set_modified(modified)?;
+    let before = fs::metadata(&page)?;
+    let options = MapOptions {
+        words: true,
+        ..MapOptions::default()
     };
-    for _ in 0..2 {
-        let counted = counts::count(
-            &wiki.root,
-            survey()?,
-            counts::read_cache(&wiki.root),
-            running(),
-        )?;
-        assert_eq!(counted.counts().get("café.md"), Some(&2));
-        assert_eq!(counted.counts().get("cafe\u{301}.md"), Some(&3));
-        counts::store(&wiki.root, &counted, running())?;
+    assert_eq!(
+        wiki.map("", &options)?,
+        "notes/ (5/8)\n  live (2)\n  gone (1)\nkeep (1)"
+    );
+
+    let target = if replace {
+        page.with_file_name("temp")
+    } else {
+        page.clone()
+    };
+    fs::write(&target, "sparrow\n")?;
+    fs::File::options()
+        .write(true)
+        .open(&target)?
+        .set_modified(modified + Duration::from_nanos(nanos))?;
+    if replace {
+        fs::rename(target, &page)?;
     }
-    assert!(fs::read_to_string(wiki.root.join(CACHE))?.contains("keep"));
+    let after = fs::metadata(&page)?;
+    // A coarse clock may leave an in-place edit with no observable change.
+    if !replace
+        && before.modified()? == after.modified()?
+        && before.ctime() == after.ctime()
+        && before.ctime_nsec() == after.ctime_nsec()
+    {
+        return Ok(());
+    }
+    let warm = wiki.map("", &options)?;
+    assert_eq!(warm, "notes/ (5/7)\n  live (1)\n  gone (1)\nkeep (1)");
+    fs::remove_file(wiki.root.join(CACHE))?;
+    assert_eq!(wiki.map("", &options)?, warm);
+    Ok(())
+}
+
+/// Checks that an impossible count is repaired and an unchanged cache stays in place.
+#[test_case(-1; "negative")]
+#[test_case(9; "more words than bytes")]
+fn invalid_word_counts_are_recomputed(words: i64) -> TestResult {
+    let wiki = Wiki::new()?;
+    let expected = wiki.counts()?;
+    let cache = wiki.root.join(CACHE);
+    let mut entries: Value = serde_json::from_slice(&fs::read(&cache)?)?;
+    entries["notes/live.md"]["words"] = Value::from(words);
+    fs::write(&cache, serde_json::to_vec(&entries)?)?;
+    assert_eq!(wiki.counts()?, expected);
+    let repaired = fs::File::open(&cache)?;
+    assert_eq!(wiki.counts()?, expected);
+    assert_eq!(fs::metadata(cache)?.ino(), repaired.metadata()?.ino());
+    Ok(())
+}
+
+/// Checks that a stale format or a damaged document is replaced in full.
+#[test_case(br#"{"notes/live.md":{"mtime":100,"size":8,"words":3}}"#; "legacy entry")]
+#[test_case(b"{"; "truncated JSON")]
+#[test_case(b"\xff"; "invalid UTF-8")]
+fn unreadable_caches_are_rebuilt(bytes: &[u8]) -> TestResult {
+    let wiki = Wiki::new()?;
+    let page = fs::File::options()
+        .write(true)
+        .open(wiki.root.join("notes/live.md"))?;
+    page.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))?;
+    let expected = wiki.counts()?;
+    let cache = wiki.root.join(CACHE);
+    let original = fs::read(&cache)?;
+    fs::write(&cache, bytes)?;
+    assert_eq!(wiki.counts()?, expected);
+    assert_eq!(fs::read(cache)?, original);
     Ok(())
 }
 
