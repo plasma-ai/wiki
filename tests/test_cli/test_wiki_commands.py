@@ -166,6 +166,7 @@ __all__ = [
     'test_match_all_skips_undecodable_files',
     'test_match_names_a_page_it_cannot_decode',
     'test_search_ranked_and_json_output',
+    'test_search_refuses_a_fifo_at_the_rollback_journal',
     'test_search_no_match_exits_nonzero',
     'test_search_json_prints_an_empty_list_for_no_match',
     'test_search_invalid_query_reports_error',
@@ -5678,6 +5679,29 @@ def test_search_ranked_and_json_output(wiki: pathlib.Path) -> None:
     score = results[0]['score']
     rendered_score = text_mode.stdout.split()[0]
     assert rendered_score == f'{score:.3f}'
+
+
+@pytest.mark.parametrize('warm', [False, True], ids=['empty', 'populated'])
+def test_search_refuses_a_fifo_at_the_rollback_journal(
+    tmp_path: pathlib.Path,
+    warm: bool,
+) -> None:
+    """SQLite can remove a FIFO beside an empty index or wait on it beside a full one."""
+    _write(tmp_path / '.wiki' / 'settings.json', '{}\n')
+    _write(tmp_path / '_index.md', _index('Root', 'Wiki.', 'Text.'))
+    _write(tmp_path / 'page.md', 'widget\n')
+    cache = tmp_path / '.wiki' / 'cache'
+    args = ('search', 'widget', '--path', str(tmp_path))
+    if warm:
+        assert _wiki(tmp_path, *args).returncode == 0
+    else:
+        _write(cache / 'search.db', '')
+    journal = cache / 'search.db-journal'
+    os.mkfifo(journal)
+    result = _wiki(tmp_path, *args)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert 'not a regular file' in result.stderr
+    assert journal.is_fifo()
 
 
 def test_search_no_match_exits_nonzero(wiki: pathlib.Path) -> None:

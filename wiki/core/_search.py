@@ -27,7 +27,10 @@ _CACHE_NAME = 'search.db'
 # any change to the notes_fts columns, tokenizer, or field extraction
 # must bump this so stale indexes drop and rebuild on the next query
 _SCHEMA_VERSION = '4'
-_UNRECOGNIZED = 'Refusing to modify an unrecognized search database.'
+_UNRECOGNIZED = (
+    f'Refusing to modify an unrecognized search database at {WIKI_CACHE}/{_CACHE_NAME}.'
+    ' Stop searches and move the database and its journals aside to rebuild.'
+)
 # ATX headings at any depth, harvested into the weighted headings field
 _HEADING = re.compile(r'^#{1,6}\s+(.*)$', re.MULTILINE)
 # BM25 weights for (title, desc, headings, tags, body): curated metadata
@@ -96,6 +99,11 @@ def search(
     # refresh the index, then rank matches within the scope, snapshotting
     # files once so a corruption retry walks the same pages
     files = list(files)
+    cache = root / WIKI_CACHE
+    try:
+        original = (cache / _CACHE_NAME).lstat()
+    except FileNotFoundError:
+        original = None
     try:
         rows = _rank(
             root=root,
@@ -106,16 +114,13 @@ def search(
             on_unreadable=on_unreadable,
         )
     except sqlite3.DatabaseError as e:
-        # one rebuild can cure a corrupt or read-only index, but never
+        # one rebuild can cure a corrupt index, but never
         # contention or an I/O fault; the low byte is the primary code
         code = getattr(e, 'sqlite_errorcode', 0) & 0xFF
-        if code not in (
-            sqlite3.SQLITE_CORRUPT,
-            sqlite3.SQLITE_NOTADB,
-            sqlite3.SQLITE_READONLY,
-        ):
+        if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             raise
-        _discard(root / WIKI_CACHE)
+        if original is not None:
+            _discard(cache, original)
         rows = _rank(
             root=root,
             files=files,
@@ -222,37 +227,36 @@ def _open(root: pathlib.Path) -> sqlite3.Connection:
     gitignore = cache / '.gitignore'
     if not gitignore.exists():
         wiki.util.fs.write_atomic(gitignore, '*\n')
-    # a read-only index may pass an unchanged refresh, and a stale
-    # read-only WAL companion can raise SQLITE_BUSY on Apple's system
-    # library, indistinguishable from contention
-    for suffix, found in members.items():
-        if (suffix == '-journal') or not stat.S_ISREG(found.st_mode):
-            continue
+    # A read-only WAL can still have a live writer. SQLite builds differ
+    # in whether they report it as read-only or busy. Use a private
+    # temporary database for this query rather than unlinking the index.
+    # A peer closing its connection can remove both WAL files.
+    readonly = False
+    for suffix in members:
         member = cache / (_CACHE_NAME + suffix)
-        if os.access(member, os.W_OK):
-            continue
-        # a peer closing its index removes both WAL files
-        try:
-            current = member.lstat()
-        except FileNotFoundError:
-            continue
-        if os.path.samestat(found, current):
-            _discard(cache)
+        if (
+            (suffix != '-journal')
+            and not os.access(member, os.W_OK)
+            and member.exists()
+        ):
+            readonly = True
             break
-    # a writable connection can replay a journal or checkpoint a WAL
-    # into the database even if it only reads the catalog before closing
+    # A writable connection can replay a journal or checkpoint a WAL
+    # into the database even if it only reads the catalog before closing.
     path = cache / _CACHE_NAME
-    if path.exists() and any(
-        (cache / (_CACHE_NAME + suffix)).exists() for suffix in ('-wal', '-journal')
-    ):
+    if '' in members and (readonly or '-wal' in members or '-journal' in members):
         _check_existing(path)
+    if readonly:
+        return sqlite3.connect('')
     return _connect(path)
 
 
 def _check_files(cache: pathlib.Path) -> dict[str, os.stat_result]:
     """SQLite must open all members of one index together in the cache folder."""
     members = {}
-    for suffix in ('', '-wal', '-shm', '-journal'):
+    # sample the database last: a peer creating it can publish a journal
+    # between probes of an absent database and its companions
+    for suffix in ('-journal', '-shm', '-wal', ''):
         try:
             found = (cache / (_CACHE_NAME + suffix)).lstat()
         except FileNotFoundError:
@@ -260,7 +264,12 @@ def _check_files(cache: pathlib.Path) -> dict[str, os.stat_result]:
         if stat.S_ISLNK(found.st_mode) or (
             stat.S_ISREG(found.st_mode) and (found.st_nlink > 1)
         ):
-            raise ValueError('Refusing to modify a linked search database or journal.')
+            raise ValueError(
+                f'Refusing to modify a linked search database or journal at'
+                f' {WIKI_CACHE}/{_CACHE_NAME}{suffix}. Link the cache folder instead.'
+            )
+        if not stat.S_ISREG(found.st_mode):
+            raise ValueError(f'Cannot use {_CACHE_NAME}{suffix}: not a regular file.')
         members[suffix] = found
     # SQLite can delete a journal when the main file is empty, even
     # during a read. A journal alone cannot identify a wiki index.
@@ -286,7 +295,10 @@ def _check_existing(
     except sqlite3.DatabaseError as e:
         # a destroyed header leaves no schema to check; recover only a
         # local cache file, never an unknown file through a folder link
-        if not discard or (e.sqlite_errorcode & 0xFF) != sqlite3.SQLITE_NOTADB:
+        code = e.sqlite_errorcode & 0xFF
+        if code == sqlite3.SQLITE_CORRUPT:
+            raise ValueError(_UNRECOGNIZED) from e
+        if not discard or code != sqlite3.SQLITE_NOTADB:
             raise
         if path.parent.is_symlink() or path.parent.parent.is_symlink():
             raise ValueError(_UNRECOGNIZED) from e
@@ -298,11 +310,15 @@ def _check_existing(
     return members
 
 
-def _discard(cache: pathlib.Path) -> None:
-    """Recheck ownership before removing a corrupt or read-only index."""
-    members = _check_files(cache)
-    if '' in members:
-        members = _check_existing(cache / _CACHE_NAME, discard=True)
+def _discard(cache: pathlib.Path, original: os.stat_result) -> None:
+    """Recheck ownership before removing a corrupt index."""
+    # A peer may already have rebuilt the database we failed to read.
+    current = _check_files(cache).get('')
+    if (current is None) or not os.path.samestat(original, current):
+        return
+    members = _check_existing(cache / _CACHE_NAME, discard=True)
+    if not os.path.samestat(original, members['']):
+        return
     for suffix in ('-wal', '-shm', ''):
         if suffix in members:
             (cache / (_CACHE_NAME + suffix)).unlink(missing_ok=True)
@@ -481,16 +497,23 @@ def _check_schema(
 def _ensure_schema(connection: sqlite3.Connection) -> None:
     """Rebuild the signature and FTS tables together if either is missing or stale."""
     tables, current = _check_schema(connection)
-    if current:
-        return
     # DROP must open the virtual table first. Give it SQLite's own format
-    # row when the backing table that holds that row is missing.
-    if ('notes_fts' in tables) and ('notes_fts_config' not in tables):
+    # row only where absent. SQLite decides which versions it can read.
+    if ('notes_fts' in tables) and (
+        ('notes_fts_config' not in tables)
+        or not connection.execute(
+            "SELECT 1 FROM notes_fts_config WHERE k = 'version' COLLATE NOCASE"
+        ).fetchone()
+    ):
         connection.execute('CREATE VIRTUAL TABLE temp.blank USING fts5(body)')
+        connection.execute('CREATE TABLE IF NOT EXISTS notes_fts_config (k, v)')
         connection.execute(
-            'CREATE TABLE notes_fts_config AS SELECT * FROM temp.blank_config'
+            'INSERT INTO notes_fts_config '
+            "SELECT * FROM temp.blank_config WHERE k = 'version'"
         )
         connection.execute('DROP TABLE temp.blank')
+    elif current:
+        return
     connection.execute('DROP TABLE IF EXISTS notes_fts')
     connection.execute('DROP TABLE IF EXISTS files')
     _create_schema(connection)

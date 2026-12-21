@@ -754,8 +754,8 @@ it holds:
    size. It shares the cache directory's ``.gitignore``. SQLite may leave
    transient ``search.db-wal`` and ``search.db-shm`` files beside the
    database. To relocate the cache, move the folder and link the folder
-   as a unit. Search refuses links to individual files, leaves unrelated
-   SQLite databases intact and preserves the index if it cannot open it.
+   as a unit. To reset the index, stop all searches and move the database
+   and its journals aside together. See :doc:`/guide/structure` for recovery.
 
 ``.wiki/obsidian/``
    The staged Obsidian configuration template that ``wiki init`` and
