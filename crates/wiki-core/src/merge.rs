@@ -3,7 +3,7 @@
 //! `init` and `config` register a driver that runs `wiki _merge %O %A %B %L
 //! %P`, and the real pathname (`%P`) picks the merge: an `_index.md` below a
 //! declared wiki root takes the index merge, the embedded script
-//! [`INDEX_MERGE`] run as v1 runs it; a page the wiki manages takes git's text
+//! [`INDEX_MERGE`] run by Bash; a page the wiki manages takes git's text
 //! merge over settled stamps; and every other file takes git's text merge.
 //! Both wiki merges keep the later `updated` stamp, and a clean index merge
 //! gets the H1 and the row order `update` writes. The merge's exit code is
@@ -24,6 +24,7 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
+use wiki_format::Index;
 use wiki_format::Link;
 use wiki_format::ReadFieldError;
 use wiki_format::patterns::H1_LINE;
@@ -40,6 +41,7 @@ use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
 use crate::git::Git;
+use crate::git::IgnoreProbe;
 use crate::git::InputError;
 use crate::marker::DELIMITER;
 use crate::plan;
@@ -49,8 +51,7 @@ use crate::settings::Settings;
 use crate::stamp;
 use crate::walk::INDEX;
 
-/// The index merge, v1's `_assets/git/merge_index.sh`, run by `bash` with
-/// v1's fixed arguments so that it merges as v1's does.
+/// The index merge, run by Bash with the boundaries read by the index parser.
 pub static INDEX_MERGE: &str = include_str!("../../../wiki/_assets/git/merge_index.sh");
 
 /// The name the index merge runs under, its `$0`.
@@ -121,10 +122,15 @@ pub fn merge(
     // Settlement can replace the very line that holds a NUL byte. Git's
     // text merge exits 255 for both a binary file and a failed read, but
     // only the latter should stop the whole merge.
-    for side in [files.ours, files.base, files.theirs] {
+    let paths = [files.ours, files.base, files.theirs];
+    let mut sides: [Vec<u8>; 3] = Default::default();
+    for (side, contents) in paths.into_iter().zip(&mut sides) {
         context.check_interrupt()?;
         let (code, message) = match read::read_regular(Path::new(""), side) {
-            Ok(bytes) if !bytes.contains(&0) => continue,
+            Ok(bytes) if !bytes.contains(&0) => {
+                *contents = bytes;
+                continue;
+            }
             Ok(_) => (
                 1,
                 format!("Cannot merge binary files: {}", path::diagnostic(side)),
@@ -141,52 +147,73 @@ pub fn merge(
     // work tree, so the pathname resolves from the working folder
     let parts = parts(files.pathname);
     let found = wiki_root(&parts);
-    let index = parts.last().is_some_and(|name| name == INDEX);
-    let size = flag("--marker-size=", files.marker_size);
-    let text_merge = || -> Vec<OsString> {
-        let mut args: Vec<OsString> = git::OPTIONS.iter().map(OsString::from).collect();
-        args.extend([OsString::from("merge-file"), size.clone()]);
-        args.extend(LABELS.iter().map(OsString::from));
-        args.extend([files.ours, files.base, files.theirs].map(OsString::from));
-        args
-    };
+    let index = found.is_some() && parts.last().is_some_and(|name| name == INDEX);
     let mut canonicalize = false;
-    let (program, args) = match found {
-        Some((root, _)) if index => {
-            let engine = engine(&root, environment.cwd);
-            // judge ours' index before the script writes the merge over it
-            canonicalize = engine.is_some() && keeps_form(files.ours);
-            // restamp ours first: the script resolves the stamps to ours'
-            merge_stamps(engine.as_deref(), files, environment, context)?;
-            let mut args = vec![
-                OsString::from("-c"),
-                OsString::from(INDEX_MERGE),
-                OsString::from(INDEX_MERGE_NAME),
-            ];
-            args.extend([files.ours, files.base, files.theirs].map(OsString::from));
-            args.push(files.marker_size.to_owned());
-            ("bash", args)
-        }
-        Some((root, depth)) => {
-            let engine = engine(&root, environment.cwd);
-            let relative = relative_text(&parts[depth..]);
-            let managed = match (&engine, relative) {
-                (Some(engine), Some(relative)) => {
-                    manages_page(engine, &relative, environment, context)?
-                }
-                _ => false,
+    let mut keys = None;
+    if let Some((root, depth)) = found {
+        keys = generated_keys(&sides);
+        if keys.is_some()
+            && let Some(root) = engine(&root, environment.cwd)
+        {
+            let settings = Settings::new(root.clone(), environment.tzpath.to_vec());
+            // Judge ours before settling the stamps or merging the index.
+            canonicalize = index && str::from_utf8(&sides[0]).is_ok_and(keeps_form);
+            let managed = if index {
+                true
+            } else if let Some(relative) = relative_text(&parts[depth..]) {
+                manages_page(&root, &relative, &settings, environment.git, context)?
+            } else {
+                false
             };
-            // settle both sides' stamps first, so a merge whose sides differ
-            // in them alone comes out clean
             if managed {
-                merge_stamps(engine.as_deref(), files, environment, context)?;
+                merge_stamps(&settings, paths, &mut sides, context)?;
             }
-            ("git", text_merge())
         }
-        // an _index.md outside every declared wiki is not the tool's, and
-        // takes the text merge too
-        None => ("git", text_merge()),
+    }
+    let (program, args) = if index {
+        let mut args = vec![
+            OsString::from("-c"),
+            OsString::from(INDEX_MERGE),
+            OsString::from(INDEX_MERGE_NAME),
+        ];
+        args.extend(paths.map(OsString::from));
+        args.push(files.marker_size.to_owned());
+        // The script copies raw bytes. Even in undecodable prose the line
+        // numbers agree with those of the text used to locate the fences.
+        for side in &sides {
+            let text = String::from_utf8_lossy(side);
+            let (block, body) = wiki_format::split_page(&text);
+            let start = block.map_or(0, |(_, count)| count);
+            let lines: Vec<&str> = body.split('\n').collect();
+            let end = Index::delimiter_line(&lines, DELIMITER).map_or(0, |i| start + i + 1);
+            args.push(start.to_string().into());
+            args.push(end.to_string().into());
+        }
+        // Byte-oriented awk needs whole UTF-8 sequences as alternatives.
+        // The newline already separates records.
+        let spaces = unicode::WHITESPACE
+            .ranges()
+            .iter()
+            .cloned()
+            .flatten()
+            .filter(|&c| c != '\n')
+            .map(String::from)
+            .collect::<Vec<_>>()
+            .join("|");
+        args.push(spaces.into());
+        args.extend(keys.unwrap_or_default().into_iter().map(OsString::from));
+        ("bash", args)
+    } else {
+        let mut args: Vec<OsString> = git::OPTIONS.iter().map(OsString::from).collect();
+        args.extend([
+            OsString::from("merge-file"),
+            flag("--marker-size=", files.marker_size),
+        ]);
+        args.extend(LABELS.iter().map(OsString::from));
+        args.extend(paths.map(OsString::from));
+        ("git", args)
     };
+    drop(sides);
     let finished = child::run(program, &args, environment.env, None, context)?;
     // git merge-file counts conflicts up to 127. Exit 128 is a failure,
     // but git only stops the merge for a driver exit above 128. A process
@@ -233,8 +260,7 @@ pub fn canonicalize_index(text: &str) -> Result<Cow<'_, str>, ReadFieldError> {
         None => (None, 0),
     };
     // find the first delimiter after the block, where the rows end
-    let Some(end) = (start..borrowed.len()).find(|&i| text::rstrip(borrowed[i]) == DELIMITER)
-    else {
+    let Some(end) = Index::delimiter_line(&borrowed[start..], DELIMITER).map(|i| start + i) else {
         return Ok(Cow::Borrowed(text));
     };
     // find the first row above it; the H1 sits before that
@@ -345,15 +371,45 @@ fn engine(root: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
     path::realpath(root, cwd?).ok()
 }
 
-/// Returns whether the index at `ours`, read before the merge, is in the
-/// form [`canonicalize_index`] gives, as v1's `_index_canonicalizer` asks:
-/// an index another class wrote stays as merged. A file that cannot be read
-/// as UTF-8, and a block that cannot be read, leave it as merged too.
-fn keeps_form(ours: &Path) -> bool {
-    let Some(text) = read_text(ours) else {
-        return false;
-    };
-    canonicalize_index(&text).is_ok_and(|canonical| canonical == text)
+/// Keys whose values can be settled before merging. A flow or indented
+/// mapping can be read, but inserting column-zero keys would break it.
+/// A creation stamp continued below its key is an authored value too.
+fn generated_keys(sides: &[Vec<u8>; 3]) -> Option<Vec<&'static str>> {
+    let blocks = sides
+        .each_ref()
+        .map(|side| wiki_format::parse_page(&String::from_utf8_lossy(side)).0);
+    if blocks
+        .iter()
+        .flatten()
+        .any(|block| block.is_unaddressable() || block.is_nonmapping())
+    {
+        return None;
+    }
+    let [_, base, _] = &blocks;
+    let mut keys = vec!["name"];
+    if base.as_ref().is_none_or(|block| {
+        block
+            .read_field("created")
+            .is_ok_and(|value| value.is_none_or(|stamp| stamp.is_empty()))
+    }) {
+        keys.push("created");
+    }
+    keys.push("updated");
+    // The script only recognizes bare keys. A quoted or tagged key must
+    // participate in the text merge or the script can insert a second copy.
+    keys.retain(|&key| {
+        blocks.iter().flatten().all(|block| {
+            block
+                .field_text(key)
+                .is_none_or(|field| text::lstrip_chars(field, "\u{feff}").starts_with(key))
+        })
+    });
+    Some(keys)
+}
+
+/// Returns whether our index already has the form `update` writes.
+fn keeps_form(text: &str) -> bool {
+    canonicalize_index(text).is_ok_and(|canonical| canonical == text)
 }
 
 /// Rewrites the merged index at `ours` in the form [`canonicalize_index`]
@@ -392,37 +448,29 @@ fn canonicalize_file(ours: &Path, context: Context<'_>) -> Result<(), RunChildEr
 /// Returns [`RunChildError::Interrupted`] where `context` asks the run to
 /// stop before a side is replaced.
 fn merge_stamps(
-    engine: Option<&Path>,
-    files: MergeFiles<'_>,
-    environment: MergeEnvironment<'_>,
+    settings: &Settings,
+    paths: [&Path; 3],
+    sides: &mut [Vec<u8>; 3],
     context: Context<'_>,
 ) -> Result<(), RunChildError> {
-    let (Some(base), Some(ours), Some(theirs)) = (
-        read_text(files.base),
-        read_text(files.ours),
-        read_text(files.theirs),
-    ) else {
+    let [Ok(ours), Ok(base), Ok(theirs)] = sides.each_ref().map(|side| str::from_utf8(side)) else {
         return Ok(());
     };
-    let Some(root) = engine else {
-        return Ok(());
-    };
-    let settings = Settings::new(root.to_path_buf(), environment.tzpath.to_vec());
     let Ok(policy) = settings.timestamp() else {
         return Ok(());
     };
-    let Ok((ours_settled, theirs_settled)) = stamp::settle_stamps(&base, &ours, &theirs, policy)
+    let Ok((ours_settled, theirs_settled)) = stamp::settle_stamps(base, ours, theirs, policy)
     else {
         return Ok(());
     };
-    // write each side its settled text changed
-    let sides = [
-        (files.ours, ours, ours_settled),
-        (files.theirs, theirs, theirs_settled),
-    ];
-    for (path, text, settled) in sides {
-        if (settled != text) && !write(path, &settled, context)? {
-            break;
+    // A multiline stamp can move the end of the block. Keep the text
+    // whose boundaries the script will use in sync with each written side.
+    for (side, settled) in [(0, ours_settled), (2, theirs_settled)] {
+        if settled.as_bytes() != sides[side] {
+            if !write(paths[side], &settled, context)? {
+                break;
+            }
+            sides[side] = settled.into_bytes();
         }
     }
     Ok(())
@@ -441,7 +489,8 @@ fn merge_stamps(
 fn manages_page(
     root: &Path,
     relative: &str,
-    environment: MergeEnvironment<'_>,
+    settings: &Settings,
+    git: &Git,
     context: Context<'_>,
 ) -> Result<bool, RunChildError> {
     let page = PurePath::new(relative);
@@ -451,13 +500,13 @@ fn manages_page(
     if relative.split('/').any(|part| part.starts_with('.')) {
         return Ok(false);
     }
-    let settings = Settings::new(root.to_path_buf(), environment.tzpath.to_vec());
     match settings.exclude() {
         Ok(exclude) if exclude.exclusions.excluded_by(relative).is_none() => {}
         _ => return Ok(false),
     }
     let candidates = [".", INDEX, relative];
-    match git::check_ignore(environment.git, root, candidates, context) {
+    match git::check_ignore(git, root, candidates, context) {
+        Ok(IgnoreProbe::Unavailable) => Ok(false),
         Ok(probe) => Ok(!probe.fences(relative.as_bytes())),
         Err(InputError::Git(RunChildError::Interrupted(interrupted))) => Err(interrupted.into()),
         Err(_) => Ok(false),

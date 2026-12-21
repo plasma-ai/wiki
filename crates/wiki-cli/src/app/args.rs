@@ -101,9 +101,8 @@ impl Cli {
 /// The global options that take their value in the next argument.
 const VALUED_GLOBALS: &[&str] = &["--color"];
 
-/// Returns the command line `args` with every argument of `_merge` read as
-/// a value, as v1's parser reads it: the first `--` after the command is
-/// dropped, and one is put before the arguments.
+/// Treats all five merge operands as values. When an extra separator is
+/// present, consume it. With exactly five operands, even `--` is a name.
 ///
 /// `_merge` has no option, and v1's parser keeps an option it does not know
 /// as a value, so a pathname that opens with a dash, `-h` among them, is a
@@ -126,7 +125,10 @@ fn merge_values(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
         };
     }
     if let Some(at) = command.filter(|&at| args[at] == "_merge") {
-        if let Some(end) = args[at + 1..].iter().position(|arg| arg == "--") {
+        let operands = &args[at + 1..];
+        if operands.len() == 6
+            && let Some(end) = operands.iter().position(|arg| arg == "--")
+        {
             args.remove(at + 1 + end);
         }
         args.insert(at + 1, OsString::from("--"));

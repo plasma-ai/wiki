@@ -407,9 +407,34 @@ fn only_managed_pages_settle_stamps(
     Ok(())
 }
 
+/// Checks that a timestamp read from a flow or indented mapping cannot
+/// cause a second, column-zero timestamp to be written beside it.
+#[test_case("notes.md", "{updated: 'DATE'}"; "page flow mapping")]
+#[test_case("_index.md", "  updated: DATE"; "indented index mapping")]
+fn unaddressable_stamps_stay_in_the_text_merge(path: &str, field: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let sides = [BASE, OURS, THEIRS].map(|stamp| {
+        format!(
+            "---\n{}\n---\n\n# Guide\n\n***\n",
+            field.replace("DATE", stamp)
+        )
+    });
+    let result = merge(&sandbox, path, sides.each_ref().map(String::as_str), 1)?;
+    assert_eq!(
+        result,
+        format!(
+            "---\n<<<<<<<<<<< ours\n{}\n===========\n{}\n>>>>>>>>>>> theirs\n---\n\n# Guide\n\n***\n",
+            field.replace("DATE", OURS),
+            field.replace("DATE", THEIRS)
+        )
+    );
+    Ok(())
+}
+
 /// Checks that help-like paths reach git even with global options and
 /// invalid public-command settings, which would otherwise stop the run.
 #[test_case(&["_merge"], "-h.md"; "leading dash")]
+#[test_case(&["_merge"], "--"; "a literal separator as a filename")]
 #[test_case(&["--color", "never", "_merge"], "--help"; "after a valued option")]
 #[test_case(&["-q", "_merge", "--"], "-h"; "after the separator")]
 fn a_help_like_path_is_merged(prefix: &[&str], path: &str) -> TestResult {
@@ -452,6 +477,21 @@ fn an_excluded_index_still_merges_whole_rows() -> TestResult {
     Ok(())
 }
 
+/// Checks that both independently added assets survive, including a
+/// multiline description on an incoming row indented with Unicode space.
+#[test_case("\u{a0}"; "nonbreaking space")]
+#[test_case(" \u{3000}\t"; "mixed indentation")]
+fn an_indented_asset_row_survives_a_merge(space: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = "# w\n\n***\n";
+    let ours = "# w\n\n[[a.png|a.png]]: First.\n\n***\n";
+    let row = format!("{space}[[b.png|b.png]]: Second\nimage.\n\n");
+    let theirs = base.replace("***", &format!("{row}***"));
+    let result = merge(&sandbox, "_index.md", [base, ours, &theirs], 0)?;
+    assert_eq!(result, ours.replace("***", &format!("{row}***")));
+    Ok(())
+}
+
 /// Checks that a damaged block contributes only its prose, and a block
 /// behind repeated byte order marks still contributes its authored fields.
 #[test_case("\u{feff}\u{feff}---", "Their description.", "[[b|b]]: Added.\n\n"; "marked opener")]
@@ -470,6 +510,27 @@ fn only_a_readable_block_contributes_rows(opener: &str, desc: &str, row: &str) -
             "---\nname: w\ndesc: {desc}\n---\n\n# w\n\n[[a|a]]: Ours.\n\n{row}***\n\nNew notes.\n"
         )
     );
+    Ok(())
+}
+
+/// Checks that an incoming title and creation-date correction survive a
+/// body edit, even with a quoted key or Unicode space at the closing fence.
+#[test_case("name", ""; "plain fence")]
+#[test_case("name", "\u{a0}"; "nonbreaking space")]
+#[test_case("'name'", ""; "quoted key")]
+fn an_index_preserves_authored_fields_across_a_prose_edit(key: &str, space: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = format!(
+        "---\nname: w\ntitle: Guide\ncreated:\n  {BASE}\n---\n\n# Guide\n\n***\n\nNotes.\n"
+    );
+    let ours = base.replace("Notes.", "Our notes.");
+    let theirs = base
+        .replace("name:", &format!("{key}:"))
+        .replace("Guide", "Manual")
+        .replace(BASE, THEIRS)
+        .replace("\n---\n", &format!("\n---{space}\n"));
+    let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 0)?;
+    assert_eq!(result, theirs.replace("Notes.", "Our notes."));
     Ok(())
 }
 
@@ -533,6 +594,36 @@ fn the_index_keeps_what_cannot_be_settled(
         fs::read(sandbox.work().join(".A"))?,
         index(OURS, order, body)
     );
+    Ok(())
+}
+
+/// Checks that a short conflict-marker-size still protects unresolved text.
+#[test]
+fn short_markers_stop_an_update() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    for (file, text) in [(".O", "base\n"), ("page.md", "ours\n"), (".B", "theirs\n")] {
+        fs::write(root.join(file), text)?;
+    }
+    let merged = sandbox.run(&["_merge", ".O", "page.md", ".B", "4", "page.md"])?;
+    assert_eq!(merged.status.code(), Some(1), "{merged}");
+    let page = root.join("page.md");
+    let conflict = "<<<< ours\nours\n====\ntheirs\n>>>> theirs\n";
+    assert_eq!(fs::read_to_string(&page)?, conflict);
+
+    let lint = sandbox.run(&["lint", "--json"])?;
+    let report: Value = serde_json::from_str(&lint.stdout)?;
+    assert!(
+        report["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|issue| issue["kind"] == "conflict_markers" && issue["path"] == "page.md"),
+        "{report}"
+    );
+    let update = sandbox.run(&["update"])?;
+    assert_eq!(update.status.code(), Some(2), "{update}");
+    assert_eq!(fs::read_to_string(&page)?, conflict);
     Ok(())
 }
 
@@ -614,6 +705,59 @@ fn a_lost_delimiter_makes_a_whole_file_conflict() -> TestResult {
         after,
         "[[a|a]]: A.\n\n***\n\nOurs.\n===========\n[[b|b]]: B.\n\n---\n\nTheirs.\n>>>>>>>>>>> theirs\n"
     );
+    Ok(())
+}
+
+/// Checks that truncating an index cannot silently erase the prose on
+/// a branch that only edited its header.
+#[test_case(true; "ours truncated")]
+#[test_case(false; "theirs truncated")]
+fn an_empty_index_requires_resolution(ours_empty: bool) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = "---\nname: w\ndesc: Base.\n---\n\n# w\n\n***\n\nKeep these notes.\n";
+    let edited = base.replace("Base.", "Edited.");
+    let (ours, theirs) = if ours_empty {
+        ("", edited.as_str())
+    } else {
+        (edited.as_str(), "")
+    };
+    let result = merge(&sandbox, "_index.md", [base, ours, theirs], 1)?;
+    assert!(result.contains("restore the *** line"), "{result}");
+    assert!(
+        result.ends_with(&format!(
+            "<<<<<<<<<<< ours\n{ours}===========\n{theirs}>>>>>>>>>>> theirs\n"
+        )),
+        "{result}"
+    );
+    Ok(())
+}
+
+/// Checks that a formatter's thematic break cannot turn authored content
+/// before a later prose delimiter into a generated row's description.
+#[test_case("[[a|a]]: A.\n\n"; "existing row")]
+#[test_case(""; "no rows")]
+fn a_prose_break_cannot_replace_a_damaged_delimiter(rows: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = format!("# w\n\n{rows}***\n\nIntroduction.\n\n***\n\nNotes.\n");
+    let ours = "# w\n\n[[a|a]]: Our description.\n\n***\n\nIntroduction.\n\n***\n\nNotes.\n";
+    let theirs = base.replace("***\n\nIntroduction.", "---\n\nTheir introduction.");
+    let result = merge(&sandbox, "_index.md", [&base, ours, &theirs], 1)?;
+    assert!(result.contains("restore the *** line"), "{result}");
+    assert!(result.contains("Their introduction."), "{result}");
+    assert!(result.contains("Our description."), "{result}");
+    Ok(())
+}
+
+/// Checks that a thematic break in an asset description cannot hide the
+/// following row when both branches add an entry to the same index.
+#[test]
+fn an_asset_description_can_hold_a_thematic_break() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = "# w\n\n[[a|a]]: First.\n\n---\n\nSecond.\n\n[[b|b]]: B.\n\n***\n\nBody.\n";
+    let ours = base.replace("***", "[[c|c]]: C.\n\n***");
+    let theirs = base.replace("***", "[[d|d]]: D.\n\n***");
+    let result = merge(&sandbox, "_index.md", [base, &ours, &theirs], 0)?;
+    assert_eq!(result, ours.replace("***", "[[d|d]]: D.\n\n***"));
     Ok(())
 }
 
@@ -724,6 +868,40 @@ fn substitute(sandbox: &Sandbox, command: &mut Command, script: &str) -> TestRes
     fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
     fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
     command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    Ok(())
+}
+
+/// Checks that a failed ignore probe cannot authorize a restamp and
+/// replacing the settings during the probe cannot change the date format.
+#[test_case("exit 128", "%Y-%m-%d"; "unavailable ignore rules")]
+#[test_case("mv replacement .wiki/settings.json", "%Y-%m-%dT%H:%M:%SZ"; "changed settings")]
+fn page_eligibility_and_stamps_use_one_policy(action: &str, format: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    sandbox.git(&root, &["init", "-q"])?;
+    fs::write(
+        root.join(".wiki/settings.json"),
+        format!(r#"{{"timestamp":{{"format":"{format}"}}}}"#),
+    )?;
+    fs::write(
+        root.join("replacement"),
+        r#"{"exclude":{"patterns":["notes.md"]},"timestamp":{"format":"%Y-%m-%d"}}"#,
+    )?;
+    let sides = ["2001-01-01", "2001-02-01", "2001-03-01"]
+        .map(|stamp| format!("---\nupdated: {stamp}\n---\n"));
+    let mut command = driver(&sandbox, "notes.md", sides)?;
+    let script = format!(
+        r#"case " $* " in *" check-ignore "*) {action} ;; esac
+exec "$REAL_GIT" "$@""#
+    );
+    substitute(&sandbox, &mut command, &script)?;
+    command.env("REAL_GIT", git::real_git()?);
+    let run = sandbox.observe(command)?;
+    assert_eq!(run.status.code(), Some(1), "{run}");
+    assert_eq!(
+        fs::read_to_string(root.join(".A"))?,
+        "---\n<<<<<<<<<<< ours\nupdated: 2001-02-01\n===========\nupdated: 2001-03-01\n>>>>>>>>>>> theirs\n---\n"
+    );
     Ok(())
 }
 
