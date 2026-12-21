@@ -486,7 +486,7 @@ mod not_utf8 {
         } else {
             fs::write(wiki.root.join(relative), "")?;
         }
-        let error = wiki.walk().result.unwrap_err();
+        let error = wiki.walk().result.expect_err("undecodable name");
         assert!(
             matches!(&error, WalkError::NotUtf8 { path, at: 9 } if path == relative),
             "{error}"
