@@ -105,7 +105,7 @@
 ["literal",{"pattern":"/a/b/"},{"returned":{"items":["a/b",false],"~":"tuple"}}]
 ["literal",{"pattern":"vendor/"},{"returned":{"items":["vendor",true],"~":"tuple"}}]
 ["literal",{"pattern":"*.tmp"},{"returned":null}]
-["exclusion_verdict",{"patterns":["*.md","a","a/b","a"],"paths":["a/b/c","x\ny/a/z","q.md","","z"]},{"returned":["a",null,"*.md",null,null]}]
+["exclusion_verdict",{"patterns":["*.md","a","a/b","a"],"paths":["a/b/c","x\ny/a/z","q.md","","z"]},{"returned":["a","a","*.md",null,null]}]
 ["exclusion_verdict",{"patterns":[],"paths":["a"]},{"returned":[null]}]
 ["exclusion_verdict",{"patterns":"a","paths":["a"]},{"invalid":"the argument for `patterns` is not a list of strings"}]
 ["GLOB_STAR_RUN",{"text":"a***b**"},{"returned":{"finditer":[[[[1,4]],[]],[[[5,7]],[]]]}}]

@@ -14,6 +14,9 @@ use wiki_core::glob;
 #[test_case(&["vendor/"], "src/vendor/lib/a", Some("vendor/"); "trailing slash floats")]
 #[test_case(&["vendor/**"], "vendor", None; "keeps the folder")]
 #[test_case(&["vendor/**"], "vendor/a/b", Some("vendor/**"); "drops its contents")]
+#[test_case(&["vendor/**"], "vendor/a\nb.md", Some("vendor/**"); "newline in a page")]
+#[test_case(&["vendor", "*.md"], "a\nb/vendor/p.md", Some("vendor"); "floating literal below a newline")]
+#[test_case(&["*.md"], "a\nb/page.md", Some("*.md"); "floating wildcard below a newline")]
 #[test_case(&["a/**/b"], "a/b", Some("a/**/b"); "zero folders")]
 #[test_case(&["a/**/b"], "a/x/y/b", Some("a/**/b"); "many folders")]
 #[test_case(&["a**b"], "a/x/b", None; "embedded stars stay in one segment")]
@@ -40,19 +43,19 @@ fn first_exclusion(patterns: &[&str], path: &str, expected: Option<&str>) {
 #[test_case("[b-a!-z]", "-", false; "hyphen after dropping a reversed range")]
 #[test_case("a*b*c", "ab", false; "missing suffix")]
 #[test_case("a*b*c*d", "axbcyd", true; "empty middle run")]
-#[test_case("x", "a\nb/x", false; "newline in parent")]
+#[test_case("x", "a\nb/x", true; "newline in parent")]
 fn segment_boundaries(pattern: &str, path: &str, matches: bool) {
     assert_eq!(glob::translate(pattern).is_match(path), matches);
 }
 
-/// Checks that a double star spans a nonempty run without a newline or skips it entirely.
+/// Checks that a double star spans a nonempty run, including newlines, or skips it entirely.
 #[test_case("**/a/**/b", "a//b", false; "empty folder")]
 #[test_case("**/a/**/b", "a///b", true; "slash between empty folders")]
-#[test_case("**/a/**/b", "a/x\ny/b", false; "newline in a folder")]
+#[test_case("**/a/**/b", "a/x\ny/b", true; "newline in a folder")]
 #[test_case("**/*/**/b", "x/\n/y/b", true; "folders after a newline")]
 #[test_case("**/a/**/b/**", "a/b/", false; "empty rest")]
 #[test_case("**/a/**/b/**", "a/b//", true; "slash in the rest")]
-#[test_case("**/a/**", "x/a/b\nc", false; "newline in the rest")]
+#[test_case("**/a/**", "x/a/b\nc", true; "newline in the rest")]
 #[test_case("**/a/**/*/**", "a/x/\n/y", true; "rest after a newline")]
 fn double_star_boundaries(pattern: &str, path: &str, matches: bool) {
     assert_eq!(glob::translate(pattern).is_match(path), matches);

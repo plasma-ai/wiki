@@ -1,10 +1,7 @@
-//! Gitignore-style glob patterns, as v1's `wiki.util.glob` reads them.
+//! Gitignore-style glob patterns for root-relative paths.
 //!
-//! v1 translates a glob into the text of a regex and matches a root-relative
-//! path with `re`. [`translate`] takes v1's steps in v1's order and builds a
-//! [`Glob`] in place of that text: the parts of the regex, each of which
-//! matches what `re` matches with it. So a glob is read once, and matching a
-//! path compiles and runs no regex.
+//! [`translate`] builds a [`Glob`] once. Matching works on path segments,
+//! so only `/` separates names and a newline is an ordinary character.
 
 use std::iter::Peekable;
 use std::mem;
@@ -25,22 +22,19 @@ pub static SET_OPERATOR: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"([&~|])", Flags::default()).expect("the gateway should compile the set operator")
 });
 
-/// A glob, as the regex v1 translates it to: what that regex matches, from
-/// the start of a text to its end.
+/// A glob that matches a path from its start to its end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Glob {
-    /// The parts of the regex, in its order.
+    /// The parts of the glob, in order.
     parts: Vec<Part>,
 }
 
-/// One part of the regex v1 writes for a glob.
+/// One part of a glob.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Part {
-    /// `(?:.+/)?`: nothing, or one or more characters other than a newline
-    /// and the `/` after them.
+    /// Nothing, or a nonempty run followed by `/`.
     Folders,
-    /// `.+`, which only ends a regex: one or more characters other than a
-    /// newline.
+    /// A nonempty run at the end of the path.
     Rest,
     /// `/`.
     Separator,
@@ -115,18 +109,16 @@ enum Member {
 pub struct Literal<'a> {
     /// The glob without its one trailing `/` and its leading `/`.
     pub text: &'a str,
-    /// Whether it floats: it matches a path whose last segment is its text,
-    /// at the root or below a parent path that holds no newline. A glob
-    /// that does not float matches the path equal to its text.
+    /// A floating glob matches the last segment at any depth. An anchored
+    /// glob matches the entire path.
     pub floating: bool,
 }
 
 /// The segments of a path, which a glob's parts match, with room for the
 /// places a glob reaches in them, which each glob put to the path reuses.
 pub(crate) struct Segments<'a> {
-    /// The text between each two `/`, as `str.split('/')` gives it, and
-    /// whether it holds a newline, which `.` does not match.
-    texts: Vec<(&'a str, bool)>,
+    /// The names between separators.
+    texts: Vec<&'a str>,
     /// The places a glob stands at between two of its parts, by segment.
     places: Vec<bool>,
     /// The places it stands at after the next part.
@@ -136,10 +128,7 @@ pub(crate) struct Segments<'a> {
 impl<'a> Segments<'a> {
     /// Splits `path` at each `/`.
     pub(crate) fn new(path: &'a str) -> Self {
-        let texts: Vec<(&str, bool)> = path
-            .split('/')
-            .map(|text| (text, text.contains('\n')))
-            .collect();
+        let texts: Vec<&str> = path.split('/').collect();
         let count = texts.len();
         Self {
             texts,
@@ -150,8 +139,7 @@ impl<'a> Segments<'a> {
 }
 
 impl Glob {
-    /// Returns whether the glob matches `candidate`, as v1's regex does:
-    /// `re.match` of a regex anchored at both ends.
+    /// Returns whether the glob matches all of `candidate`.
     pub fn is_match(&self, candidate: &str) -> bool {
         let mut segments = Segments::new(candidate);
         let reached = self.reach(&mut segments);
@@ -162,7 +150,7 @@ impl Glob {
     /// its ancestors: each text the path holds before a `/` that is not
     /// empty, as v1's loop over a path and its parents tests them.
     pub(crate) fn is_match_within(&self, segments: &mut Segments<'_>) -> bool {
-        let empty = segments.texts[0].0.is_empty();
+        let empty = segments.texts[0].is_empty();
         let reached = self.reach(segments);
         reached
             .iter()
@@ -170,14 +158,12 @@ impl Glob {
             .any(|(end, &matched)| matched && ((end > 0) || !empty))
     }
 
-    /// Returns, for each segment of `segments`, whether the regex matches
+    /// Returns, for each segment of `segments`, whether the glob matches
     /// the text from the path's start to that segment's end.
     ///
-    /// The regex is run part by part over the places it may stand at
-    /// between the parts: the start of a segment before a part that opens
-    /// one, and the end of a segment before a `/` and at the regex's end.
-    /// No part of the regex but a [`Part::Separator`] and the `/` of
-    /// [`Part::Folders`] matches `/`, so those are the only places.
+    /// Each part starts and ends on a segment boundary. Track all the
+    /// boundaries reachable after each part so that overlapping runs of
+    /// folders never require backtracking.
     fn reach<'s>(&self, segments: &'s mut Segments<'_>) -> &'s [bool] {
         let Segments {
             texts,
@@ -199,17 +185,11 @@ impl Glob {
                         next.fill(false);
                         &mut next[..]
                     };
-                    // Any earlier start since the last newline reaches
-                    // this end. Even between empty segments the slash
-                    // supplies the one character the run needs.
+                    // Any earlier start reaches this end. Even between empty
+                    // segments the slash supplies the one character the run needs.
                     let mut earlier = false;
                     for (end, reached) in ends.iter_mut().enumerate() {
-                        let (text, newline) = texts[end];
-                        if newline {
-                            earlier = false;
-                            continue;
-                        }
-                        *reached |= earlier || (places[end] && !text.is_empty());
+                        *reached |= earlier || (places[end] && !texts[end].is_empty());
                         earlier |= places[end];
                     }
                 }
@@ -219,7 +199,7 @@ impl Glob {
                 }
                 Part::Segment(segment) => {
                     for start in 0..count {
-                        next[start] = places[start] && segment.fills(texts[start].0);
+                        next[start] = places[start] && segment.fills(texts[start]);
                     }
                 }
             }
@@ -382,8 +362,7 @@ impl Atom {
     }
 }
 
-/// Translates the gitignore-style glob `pattern` into the regex v1 matches a
-/// root-relative path with, as v1's `translate` does.
+/// Translates the gitignore-style glob `pattern` to match a root-relative path.
 ///
 /// One trailing `/` is stripped first. A leading `/` is stripped and anchors
 /// the glob at the root; any other glob that holds a `/` is anchored too, and

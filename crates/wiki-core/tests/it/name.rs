@@ -84,6 +84,20 @@ fn broken_link_does_not_shadow_a_page(target: &str, repaired: &str) -> TestResul
     Ok(())
 }
 
+/// Checks that an escaping page link gives the same refusal with either read key.
+#[test_case("page"; "implicit suffix")]
+#[test_case("page.md"; "explicit suffix")]
+fn page_links_cannot_leave_the_wiki(key: &str) -> TestResult {
+    let wiki = Wiki::new(&[])?;
+    fs::write(wiki.root.with_file_name("outside.md"), "Outside.")?;
+    unix::fs::symlink("../outside.md", wiki.root.join("page.md"))?;
+    assert!(matches!(
+        wiki.page(key),
+        Err(ResolveNameError::OutsideRoot { name }) if name == key
+    ));
+    Ok(())
+}
+
 /// Checks that a broken directory index only fails reads that need the index.
 #[test]
 fn broken_index_leaves_the_key_to_the_page() -> TestResult {
@@ -161,6 +175,30 @@ fn read_suggests_only_a_unique_visible_page() -> TestResult {
     assert_eq!(miss(" "), None);
     support::files(&wiki.root, &[("sdk/guide.md", "")])?;
     assert_eq!(miss("guide"), None);
+    Ok(())
+}
+
+/// Checks that each suggested key reads the matching page under its on-disk spelling.
+#[test]
+fn read_hints_survive_collisions_and_decomposed_names() -> TestResult {
+    let wiki = Wiki::new(&[
+        ("api/tool", "Attachment."),
+        ("api/tool.md", "Page."),
+        ("api/guide/_index.md", "Folder."),
+        ("api/guide.md", "Page."),
+        ("cafe\u{301}/menu.md", "Page."),
+    ])?;
+    for key in ["tool", "guide", "menu"] {
+        let error = wiki.page(key).unwrap_err();
+        let ResolveNameError::EntryNotFound {
+            suggestion: Some(hint),
+            ..
+        } = error
+        else {
+            panic!("{key}: {error}");
+        };
+        assert_eq!(fs::read_to_string(wiki.page(&hint)?)?, "Page.", "{hint}");
+    }
     Ok(())
 }
 
@@ -268,6 +306,33 @@ fn scope_uses_the_destination_of_a_link() -> TestResult {
         if name == "draft/api" && pattern == "drafts/")
     );
     assert_eq!(wiki.scope("docs/api")?.as_str(), "public/api");
+    Ok(())
+}
+
+/// Checks that a newline cannot expose an excluded subtree to a scope or walk.
+#[test]
+fn exclusions_cover_newlines_in_scopes_and_walks() -> TestResult {
+    let wiki = Wiki::new(&[
+        (
+            ".wiki/settings.json",
+            r#"{"exclude":{"patterns":["vendor/**"]}}"#,
+        ),
+        ("vendor/a\nb/.wiki/settings.json", "{}"),
+        ("vendor/a\nb/page.md", ""),
+    ])?;
+    assert!(matches!(
+        wiki.scope("vendor/a\nb"),
+        Err(ResolveNameError::ExcludedByPattern { pattern, .. }) if pattern == "vendor/**"
+    ));
+    let tree = wiki
+        .listing()
+        .walk(&RelativePath::root(), support::running())
+        .result?;
+    name::refuse_enclosed_wiki(&wiki.root, &tree)?;
+    assert_eq!(
+        wiki.page("vendor/a\nb/page")?,
+        wiki.root.join("vendor/a\nb/page.md")
+    );
     Ok(())
 }
 

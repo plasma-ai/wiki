@@ -433,7 +433,12 @@ fn resolved_path(
     }
     let requested = text::rstrip_chars(name, "/");
     let (page, result) = resolved(&root, &format!("{requested}.md"))?;
-    if inside_root(&root, &result) && is_file(&page) {
+    if !inside_root(&root, &result) {
+        return Err(ResolveNameError::OutsideRoot {
+            name: name.to_owned(),
+        });
+    }
+    if is_file(&page) {
         return Ok(result);
     }
     let suggestion = suggest_leaf_match(listing, name, context, notices)?;
@@ -469,10 +474,16 @@ fn suggest_leaf_match(
             let path = page.as_str();
             (PurePath::suffix_of(path) == ".md") && (PurePath::stem_of(path) == leaf)
         });
-    match (matches.next(), matches.next()) {
-        (Some(page), None) => Ok(Some(entry_name(listing.root(), page))),
-        _ => Ok(None),
+    let (Some(page), None) = (matches.next(), matches.next()) else {
+        return Ok(None);
+    };
+    // A hint must read this page. Keep its on-disk spelling and include
+    // the suffix where the bare stem could resolve to another entry.
+    let stem = link_target(page).expect("a page should be below the root");
+    if fs::symlink_metadata(listing.root().join(&stem)).is_ok() {
+        return Ok(Some(page.as_str().to_owned()));
     }
+    Ok(Some(stem))
 }
 
 /// Resolves `name` as [`resolve_folder`] does, and pushes the notices of
