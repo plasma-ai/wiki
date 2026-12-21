@@ -108,7 +108,7 @@ jobs:
       - name: Check distribution metadata
         run: uvx twine check dist/*
       - name: Check sdist ships the license files and the notices
-        run: python3 .github/check_licenses.py dist/*.tar.gz
+        run: uv run --no-project --python '>=3.11' .github/check_licenses.py dist/*.tar.gz
       - name: Check sdist ships every tracked skill file
         run: |
           export LC_ALL=C
@@ -184,7 +184,7 @@ jobs:
             exit 1
           fi
       - name: Check wheel ships the license files and the notices
-        run: python3 .github/check_licenses.py dist/*.whl
+        run: uv run --no-project --python '>=3.11' .github/check_licenses.py dist/*.whl
       - name: Check musl's notice is that of the toolchain's musl
         if: matrix.manylinux == 'musllinux_1_2'
         run: |

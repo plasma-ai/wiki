@@ -31,10 +31,10 @@ static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../wiki/skills");
 /// it does. It is the checkout [`link`] is given, which refuses a tree that
 /// is no checkout, such as the one an installer unpacks a source archive
 /// into and may delete later.
-pub const CHECKOUT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+pub const CHECKOUT_DIR: &str = env!("SKILL_CHECKOUT_DIR");
 
 /// The skills folder of the source tree this crate was built in.
-pub const SOURCE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wiki/skills");
+pub const SOURCE_DIR: &str = concat!(env!("SKILL_CHECKOUT_DIR"), "/wiki/skills");
 
 /// The skills folder of a checkout, relative to its root.
 const CHECKOUT_SKILLS: &str = "wiki/skills";
@@ -750,6 +750,34 @@ mod tests {
                     .is_file()
             );
         }
+        Ok(())
+    }
+
+    /// A branch switch can remove the crate but keep the checkout's skills.
+    #[test]
+    fn a_copy_protects_the_source_after_the_crate_moves() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let skills = root.path().join(CHECKOUT_SKILLS);
+        let skill = skills.join("wiki");
+        fs::create_dir_all(&skill)?;
+        let draft = skill.join("SKILL.md");
+        fs::File::create(&draft)?.write_all(b"local edits")?;
+        fs::create_dir(root.path().join(".agents"))?;
+        unix::fs::symlink(&skills, root.path().join(".agents/skills"))?;
+
+        // Replay the binary's source path in a checkout with no crates.
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let checkout = manifest.ancestors().nth(2).unwrap();
+        let source = root
+            .path()
+            .join(Path::new(SOURCE_DIR).strip_prefix(checkout)?);
+        let destinations = Destinations::home(root.path())?;
+        assert!(matches!(
+            copy_skills::<InstallSkillsError>(&destinations, &source, |_| Ok(())),
+            Err(InstallSkillsError::PrepareDirectory(_))
+        ));
+        assert!(!root.path().join(".claude").exists());
+        assert_eq!(fs::read(draft)?, b"local edits");
         Ok(())
     }
 

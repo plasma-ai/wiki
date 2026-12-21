@@ -8,6 +8,12 @@ use std::path::Path;
 
 fn main() -> io::Result<()> {
     const SKILLS: &str = "../../wiki/skills";
+    // A branch switch can leave the skills in place without the crate.
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the crate should sit two levels below the workspace root");
+    println!("cargo::rustc-env=SKILL_CHECKOUT_DIR={}", checkout.display());
     // Cargo tracks each embedded file, but not the directory that holds them:
     // without this line a file added there is left out of the next build.
     println!("cargo::rerun-if-changed={SKILLS}");
