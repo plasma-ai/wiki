@@ -1,131 +1,99 @@
-//! Tests for the check the fuzz target runs: that no bytes make an entry
-//! point of the crate panic, on the stable toolchain and with every change.
-//!
-//! The property test drives the check with drawn bytes, as the fuzz target
-//! does with the fuzzer's.
+//! Stable runs of the format fuzz target and invariants on damaged pages.
 
 use proptest::prelude::*;
 use test_case::test_case;
-use wiki_format::fuzz::LONGEST;
+use wiki_format::Frontmatter;
+use wiki_format::fuzz;
+use wiki_pytext::text;
 
-/// Returns the pieces a drawn text is made of: fences, keys of the schema,
-/// quotes, flow brackets, indicators and node properties, index rows and the
-/// delimiter, Markdown's fences, code spans, comments and headings, byte
-/// order marks, line breaks of every kind, characters of every width in
-/// UTF-8 and a combining mark beside them, and whatever else a text holds.
-fn text() -> impl Strategy<Value = Vec<u8>> {
-    let marks = vec![
-        "---",
-        "---",
-        "\n",
-        "\n",
-        "\n",
-        "\r\n",
-        "\r",
-        "\u{85}",
-        "\u{2028}",
-        "\u{feff}",
-        " ",
-        "\t",
-        "name: ",
-        "desc: ",
-        "title: ",
-        "created: ",
-        "updated: ",
-        "tags: ",
-        "- ",
-        "? ",
-        ": ",
-        "\"",
-        "'",
-        "[",
-        "]",
-        "{",
-        "}",
-        ", ",
-        "#",
-        " #",
-        "&a ",
-        "*a",
-        "!t ",
-        "|",
-        ">",
-        "|+",
-        ">-2",
-        "null",
-        "...",
-        "[[a|b]]: ",
-        "\\[[",
-        "***",
-        "```",
-        "~~~",
-        "`",
-        "    ",
-        "<!--",
-        "-->",
-        "<!-- start: no-lint -->",
-        "<!-- end: no-lint -->",
-        "\"k\\nk\": ",
-        "# ",
-        "\u{1f}",
-        "\u{1b}[31m",
-        "12:30",
-        "1e999",
-        "0x1",
-    ];
-    let others = vec![
-        "a",
-        "\u{e9}",
-        "\u{4e2d}",
-        "\u{1f600}",
-        "\u{3000}",
-        "\u{fffd}",
-        "\u{301}",
-        "\u{2029}",
-        "\u{b}",
-        "\u{c}",
-        "\u{1d}",
-    ];
+/// Draws short fields, interrupted values, Markdown and arbitrary Unicode in the same input.
+fn page() -> impl Strategy<Value = String> {
     let piece = prop_oneof![
-        8 => prop::sample::select(marks).prop_map(str::to_owned),
-        2 => prop::sample::select(others).prop_map(str::to_owned),
+        8 => prop::sample::select(vec![
+            "---\n", "...", "\n", "\n\n", "\n  ", "\r\n", "\r", "\t", "\u{85}", "\u{2028}",
+            "\u{feff}\u{feff}", "\u{1f}", "😀", "茶", "é", " ", "\nname: ", "\ndesc: ",
+            "\ntitle: ", "\ncategory: ", "\ncreated: ", "\nupdated: ", "\ntags: ", "\n- ",
+            "? ", ": ", " # ", "\"", "'", "\\", "[", "]", "{", "}", ", ", "&a ", "*a",
+            "!!str ", "!<%C0%80> ", "|+", ">-2", "null", "\"k\\nk\": ", "12:30",
+            "[[tea|leaf]]: ", "\\[[", "***", "```", "~~~", "`", "    ", "# ",
+            "<!-- start: no-lint -->", "<!-- end: no-lint -->",
+        ]).prop_map(str::to_owned),
         1 => any::<char>().prop_map(String::from),
     ];
-    let pieces =
-        prop::collection::vec(piece, 0..64).prop_map(|pieces| pieces.concat().into_bytes());
-    prop_oneof![
-        4 => pieces,
-        1 => prop::collection::vec(any::<u8>(), 0..256),
-    ]
+    prop::collection::vec(piece, 0..48).prop_map(|pieces| pieces.concat())
 }
 
 proptest! {
-    /// Checks that no bytes make an entry point panic: the bytes of drawn
-    /// texts and bytes that are no UTF-8.
+    /// Checks that both arbitrary bytes and structured texts pass through the bounded fuzz target.
     #[test]
-    fn no_bytes_panic_an_entry_point(data in text()) {
-        wiki_format::fuzz::check(&data);
+    fn the_format_entry_points_accept_bounded_input(
+        data in prop::collection::vec(any::<u8>(), 0..256),
+        text in page(),
+    ) {
+        prop_assert_eq!(fuzz::check(&data), str::from_utf8(&data).is_ok());
+        prop_assert!(fuzz::check(text.as_bytes()));
+    }
+
+    /// Checks that writers move complete lines and never discard nonblank lines during cleanup.
+    #[test]
+    fn sorting_and_blank_line_removal_keep_the_authored_lines(text in page()) {
+        let block = Frontmatter::new(format!("---\n{text}\n---"));
+        let sorted = block.order();
+        let mut original: Vec<_> = block.as_str().split('\n').collect();
+        let mut moved: Vec<_> = sorted.as_str().split('\n').collect();
+        original.sort_unstable();
+        moved.sort_unstable();
+        prop_assert_eq!(moved, original);
+
+        let stripped = block.strip_blank_lines();
+        let nonblank = |line: &&str| !text::strip(line).is_empty();
+        prop_assert!(stripped.as_str().split('\n').filter(nonblank)
+            .eq(block.as_str().split('\n').filter(nonblank)));
+    }
+
+    /// Checks that source locations are ordered, spans cover whole lines and stamps stay inside them.
+    #[test]
+    fn edits_stay_inside_their_field(text in page()) {
+        let block = Frontmatter::new(text.as_str());
+        let lines = text.split('\n').count();
+        prop_assert!(block.issues().is_sorted_by_key(|issue| issue.line));
+        for issue in block.issues() {
+            prop_assert!((1..=lines + 1).contains(&issue.line), "{issue:?}");
+        }
+        for key in ["name", "desc", "created", "updated"] {
+            let Some(span) = block.field_span(key) else {
+                continue;
+            };
+            let before = &text[..span.start];
+            let after = &text[span.end..];
+            for offset in [span.start, span.end] {
+                prop_assert!(offset == 0 || offset == text.len() || text[..offset].ends_with('\n'));
+            }
+            prop_assert_eq!(block.field_text(key), Some(&text[span]));
+            prop_assert_eq!(block.field_line(key), Some(before.matches('\n').count() + 1));
+            if matches!(key, "created" | "updated") && let Ok(edited) = block.restamp(key, "# now") {
+                prop_assert!(edited.as_str().starts_with(before));
+                prop_assert!(edited.as_str().ends_with(after));
+            }
+        }
     }
 }
 
-/// Checks that the check reads a text up to its bound, a block the line
-/// grammar reads whose first key holds a line break among them, a block
-/// with repeated byte order marks and an invalid block scalar, and neither
-/// a text past the bound nor bytes that are no UTF-8.
-#[test_case("a".repeat(LONGEST).as_bytes(), true; "a text of the bound")]
+/// Checks that malformed keys and repeated marks cannot panic a reader or writer.
+#[test_case("---\n\"k\\nk\": v\n[a]: b\nc: \"\nk\nk: x\"\n---\n"; "key with a line break")]
 #[test_case(
-    "---\n\"k\\nk\": v\n[a]: b\nc: \"\nk\nk: x\"\n---\n".as_bytes(),
-    true;
-    "a first key with a line break the line grammar reads"
+    "---\n\u{feff}\u{feff}\u{feff}\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\ntitle: |0\n---\nn\n";
+    "marked block with an invalid scalar"
 )]
-#[test_case(
-    "---\n\u{feff}\u{feff}\u{feff}\nname: n\ndesc: d\ncreated: c\n  more\nupdated: u\ntitle: |0\n---\nn\n"
-        .as_bytes(),
-    true;
-    "a stamp below a multiline field and repeated byte order marks"
-)]
-#[test_case("a".repeat(LONGEST + 1).as_bytes(), false; "a text past the bound")]
-#[test_case(&[b'-', 0xff, b'\n'], false; "bytes that are no UTF-8")]
-fn the_check_reads_utf8_up_to_its_bound(data: &[u8], read: bool) {
-    assert_eq!(wiki_format::fuzz::check(data), read);
+fn damaged_pages_reach_every_entry_point(page: &str) {
+    assert!(fuzz::check(page.as_bytes()));
+}
+
+/// Checks that the size limit counts bytes and includes the last allowed byte.
+#[test]
+fn the_fuzz_target_stops_at_its_byte_limit() {
+    let mut page = "é".repeat(fuzz::LONGEST / 2);
+    assert!(fuzz::check(page.as_bytes()));
+    page.push('x');
+    assert!(!fuzz::check(page.as_bytes()));
 }

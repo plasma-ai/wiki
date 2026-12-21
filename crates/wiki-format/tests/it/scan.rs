@@ -1,101 +1,127 @@
-//! Tests for the scans `lint` runs over the lines of a page: what the
-//! function differential cannot show.
-//!
-//! The differential holds each scan to v1 on drawn pages and on every index
-//! of the corpora, so these tests pin the rest: that no text makes a scan
-//! panic, a raw text with fewer lines than its masked one included, which no
-//! caller gives, and that every line a scan names is a line of its text.
+//! Positional rules over the original page and its Markdown masks.
 
-use proptest::prelude::*;
+use std::collections::BTreeSet;
 
-/// Returns the pieces a drawn page is made of: the directives of a region,
-/// well and badly formed, escaped wikilinks, hyphens and the words after
-/// them, list markers and the lines a bullet may stand under, control
-/// characters, line breaks, characters of every width in UTF-8, and whatever
-/// else a text holds.
-fn page() -> impl Strategy<Value = String> {
-    let marks = vec![
-        "<!-- start: no-lint -->",
-        "<!-- end: no-lint -->",
-        "<!-- start: a -->",
-        "<!-- end: a -->",
-        "<!-- start:",
-        " -->",
-        "\\[\\[",
-        "\\[[",
-        "[",
-        "-",
-        "and ",
-        "x",
-        "- ",
-        "* ",
-        "1. ",
-        "#",
-        "> ",
-        "|",
-        "***",
-        "k: |",
-        "\u{c}",
-        "\u{1}",
-        "\u{7f}",
-        "\t",
-        "\n",
-        "\n",
-        "\n",
-        " ",
-        "\r",
-    ];
-    let others = vec![
-        "a",
-        "\u{e9}",
-        "\u{b2}",
-        "\u{4e2d}",
-        "\u{1f600}",
-        "\u{3000}",
-        "\u{661}",
-    ];
-    let piece = prop_oneof![
-        6 => prop::sample::select(marks).prop_map(str::to_owned),
-        2 => prop::sample::select(others).prop_map(str::to_owned),
-        1 => any::<char>().prop_map(String::from),
-    ];
-    prop::collection::vec(piece, 0..48).prop_map(|pieces| pieces.concat())
+use wiki_format::ControlCharacter;
+use wiki_format::Region;
+use wiki_format::RegionError;
+use wiki_format::mask_code;
+use wiki_format::parse_regions;
+
+/// Checks that a nested start spoils only its own pair and later directives can still match.
+#[test]
+fn regions_pair_by_directive_and_recover_after_an_error() {
+    let page = concat!(
+        "`<!-- start: no-lint -->`\n",
+        "<!-- start: no-lint -->\n",
+        "<!-- start: note -->\n",
+        "<!-- start: no-lint -->\n",
+        "<!-- end: no-lint -->\n",
+        "<!-- end: no-lint -->\n",
+        "<!-- start: no-lint -->\n",
+        "<!-- end: note -->\n",
+        "<!-- end: no-lint -->\n",
+        "<!-- start: note -->\n",
+    );
+    let masked = mask_code(page);
+    let found = parse_regions(&masked);
+    assert_eq!(
+        found.regions,
+        [
+            Region {
+                directive: "note",
+                lines: 3..=8
+            },
+            Region {
+                directive: "no-lint",
+                lines: 7..=9
+            },
+        ]
+    );
+    assert_eq!(
+        found.errors,
+        [
+            RegionError::NestedStart {
+                directive: "no-lint".to_owned(),
+                line: 4
+            },
+            RegionError::DanglingEnd {
+                directive: "no-lint".to_owned(),
+                line: 6
+            },
+            RegionError::DanglingStart {
+                directive: "note".to_owned(),
+                line: 10
+            },
+        ]
+    );
+    assert_eq!(
+        wiki_format::no_lint_lines(&masked),
+        BTreeSet::from([7, 8, 9])
+    );
 }
 
-/// Returns whether each of `found` is a line of a text of `count` lines,
-/// in order, none twice.
-fn lines_in_order(found: &[usize], count: usize) -> bool {
-    found.windows(2).all(|pair| pair[0] < pair[1])
-        && found.iter().all(|line| (1..=count).contains(line))
+/// Checks that both formatter escapes are damage and an escaped index continuation is safe.
+#[test]
+fn escaped_wikilinks_are_reported_once_per_damaged_line() {
+    let text = "茶 \\[[a]] \\[[b]]\n[\\[ok]]\n\\[\\[escaped]]\n`\\[[sample]]`";
+    assert_eq!(
+        wiki_format::escaped_wikilink_lines(&mask_code(text)),
+        [1, 3]
+    );
 }
 
-proptest! {
-    /// Checks that every line a scan names is a line of its text, that a
-    /// region runs forward, and that a control character is neither a tab
-    /// nor a line feed.
-    #[test]
-    fn a_scan_names_lines_of_its_text(masked in page(), text in page()) {
-        let count = masked.split('\n').count();
-        let regions = wiki_format::parse_regions(&masked);
-        for region in &regions.regions {
-            prop_assert!(region.lines.start() < region.lines.end(), "{region:?}");
-            prop_assert!(*region.lines.end() <= count, "{region:?}");
-        }
-        let no_lint = wiki_format::no_lint_lines(&masked);
-        prop_assert!(no_lint.iter().all(|line| (1..=count).contains(line)));
-        let escaped = wiki_format::escaped_wikilink_lines(&masked);
-        prop_assert!(lines_in_order(&escaped, count), "{escaped:?}");
-        let dangles = wiki_format::hyphen_dangle_lines(&masked);
-        prop_assert!(lines_in_order(&dangles, count.saturating_sub(1)), "{dangles:?}");
-        let markers = wiki_format::wrapped_marker_lines(&masked, &masked);
-        prop_assert!(lines_in_order(&markers, count), "{markers:?}");
-        let markers = wiki_format::wrapped_marker_lines(&masked, &text);
-        prop_assert!(lines_in_order(&markers, count), "{markers:?}");
-        let controls = wiki_format::control_characters(&masked);
-        prop_assert!(controls.windows(2).all(|pair| pair[0].line <= pair[1].line));
-        for control in controls {
-            prop_assert!((1..=count).contains(&control.line), "{control:?}");
-            prop_assert!(!matches!(control.character, '\t' | '\n'), "{control:?}");
-        }
-    }
+/// Checks that a split word reports its first line while a suspended hyphen stays valid.
+#[test]
+fn word_breaks_respect_suspended_hyphens() {
+    let text =
+        "café- \n  noir\nshort-\nand long-term\nleft-\nor right-\nnor bottom\nword-\n# heading";
+    assert_eq!(wiki_format::hyphen_dangle_lines(text), [1]);
+}
+
+/// Checks that a bullet breaking a paragraph is flagged only when it begins the source line.
+#[test]
+fn wrapped_markers_consider_the_unmasked_page() {
+    let text = concat!(
+        "Paragraph\n",
+        "`x` - inline\n",
+        "Next paragraph\n",
+        "- first item\n",
+        "  `code`\n",
+        "  wrapped item\n",
+        "  * nested\n",
+        "\n",
+        "New paragraph\n",
+        "+ broken\n",
+        "\n",
+        "desc: |-\n",
+        "  - example\n",
+    );
+    assert_eq!(
+        wiki_format::wrapped_marker_lines(&mask_code(text), text),
+        [4, 10]
+    );
+}
+
+/// Checks that controls in code retain file lines and a form feed never advances the line.
+#[test]
+fn controls_follow_raw_source_order() {
+    let text = "a\tb\n`\x0crac\x7f`\n\x0c";
+    assert_eq!(
+        wiki_format::control_characters(text),
+        [
+            ControlCharacter {
+                line: 2,
+                character: '\x0c'
+            },
+            ControlCharacter {
+                line: 2,
+                character: '\x7f'
+            },
+            ControlCharacter {
+                line: 3,
+                character: '\x0c'
+            },
+        ]
+    );
 }

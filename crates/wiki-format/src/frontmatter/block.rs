@@ -6,8 +6,6 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering;
 
 use wiki_pytext::repr;
 use wiki_pytext::text;
@@ -67,9 +65,6 @@ const SPELT_WORD: &str = "hexadecimal";
 /// item, and the markers of a document.
 const SCALAR_BREAKS: [&str; 4] = ["#", "-", "---", "..."];
 
-/// How many times [`Block::compose`] has run in this process.
-static COMPOSES: AtomicU64 = AtomicU64::new(0);
-
 /// A frontmatter block as a strict YAML reader composes it.
 ///
 /// The node graph is composed and never constructed, so a value is the text
@@ -104,7 +99,6 @@ impl Block {
     /// [`Frontmatter::block`](crate::Frontmatter::block), which keeps what
     /// this returns with the text.
     pub fn compose(frontmatter: &str) -> Self {
-        COMPOSES.fetch_add(1, Ordering::Relaxed);
         // The body between the fences.
         let lines: Vec<&str> = frontmatter.split('\n').collect();
         let mut lines = lines.as_slice();
@@ -258,14 +252,6 @@ impl Block {
             keys: if addressable { keys } else { Vec::new() },
             aliased,
         }
-    }
-
-    /// Returns how many times [`Block::compose`] has run in this process.
-    ///
-    /// A block is composed once for each distinct text, so the count shows a
-    /// text that is composed again where a value should have been passed on.
-    pub fn compose_count() -> u64 {
-        COMPOSES.load(Ordering::Relaxed)
     }
 
     /// Returns the value of the field `key`, or `None` when the block has no
