@@ -33,8 +33,8 @@ install can replace existing skill links. A project install writes under the
 current directory.
 
 Use behavior tests for file contents, command output, failure order and exit
-status. Include the case that would have failed before a fix. Review changed
-snapshots with `cargo insta review`. Keep generated fixtures reproducible. The
+status. Include the case that would have failed before a fix. Check JSON as data
+and compare file contents and command streams without trimming whitespace. The
 integration test binaries use standard library calls to create fixtures and run
 children. Their Clippy exception applies only to those binaries. Production code
 uses the wrappers named in `clippy.toml`.
