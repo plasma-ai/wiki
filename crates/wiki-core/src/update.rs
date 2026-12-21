@@ -681,7 +681,7 @@ fn planned(
     {
         notices.extend(sweep::restore_settings(git, &root, asked, link, context)?);
     }
-    notices.extend(plan.notices().iter().cloned());
+    notices.extend(plan.take_notices());
     Ok(Planned { plan, walked })
 }
 

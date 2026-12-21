@@ -201,6 +201,12 @@ impl Plan {
         &self.notices
     }
 
+    /// Moves the completed plan's notices into the command result. The
+    /// writer still needs the files, but no longer needs the messages.
+    pub(crate) fn take_notices(&mut self) -> Vec<Notice> {
+        mem::take(&mut self.notices)
+    }
+
     /// Adds a notice after the notices the plan holds, as a step that reads
     /// the plan emits one of its own.
     pub fn emit(&mut self, notice: Notice) {
