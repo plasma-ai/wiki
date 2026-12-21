@@ -45,6 +45,15 @@ function isDotLink(linktext) {
   return target.split('/').some((segment) => segment === '.' || segment === '..');
 }
 
+// A directory can also end in .md. Only hand regular files to Obsidian.
+function isFile(target) {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
 // The span a wikilink's text sits in: Obsidian's token mark, present in
 // source mode and Live Preview on every text node of a wikilink however a
 // highlight splits it. The underline mark is built by Live Preview alone and
@@ -242,11 +251,11 @@ module.exports = class WikiRootLinks extends Plugin {
     const prefix = base.endsWith(path.sep) ? base : base + path.sep;
     if (target === base || target.startsWith(prefix)) {
       let form = path.relative(base, target).split(path.sep).join('/') || '_index';
-      const paged = fs.existsSync(target + '.md');
+      const paged = isFile(target + '.md');
       // a folder `wiki update` indexes links by its index page, as lint's fix
       // does; the _index.md update mints marks such a folder, so one made
       // since the last update keeps its bare form until then
-      if (target !== base && !paged && fs.existsSync(path.join(target, '_index.md'))) {
+      if (target !== base && !paged && isFile(path.join(target, '_index.md'))) {
         form += '/_index';
       }
       const found = paged || fs.existsSync(target);
@@ -257,8 +266,8 @@ module.exports = class WikiRootLinks extends Plugin {
     // it, so a trailing slash never names a page; or its explicit .md name
     let page = null;
     const pageForm = path.resolve(root, spelled + '.md');
-    if (fs.existsSync(pageForm)) page = pageForm;
-    else if (target.endsWith('.md') && fs.existsSync(target)) page = target;
+    if (isFile(pageForm)) page = pageForm;
+    else if (target.endsWith('.md') && isFile(target)) page = target;
     if (page !== null) {
       const vaults = registeredVaults();
       // an unreadable registry leaves the lookup to Obsidian, whose "Vault
