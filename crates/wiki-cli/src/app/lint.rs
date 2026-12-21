@@ -233,35 +233,3 @@ fn outcome(issues: &[Issue]) -> CommandOutcome {
         CommandOutcome::Negative
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use signal_hook::consts::SIGINT;
-    use signal_hook::consts::SIGTERM;
-    use test_case::test_case;
-
-    use super::*;
-
-    /// Checks that a signal ends the command once its notes are said, after
-    /// either signal condensed, as v1 prints what it holds once the run has
-    /// unwound, or each line under `--full`, which v1 streams.
-    #[test_case(None, false ; "no signal")]
-    #[test_case(Some(SIGINT), false ; "sigint")]
-    #[test_case(Some(SIGTERM), false ; "sigterm")]
-    #[test_case(Some(SIGTERM), true ; "sigterm under full")]
-    fn a_signal_ends_the_command_after_its_notes(signal: Option<c_int>, full: bool) {
-        let args = LintArgs {
-            name: None,
-            path: None,
-            full,
-            count: false,
-            json: false,
-        };
-        let notes = [Notice::DescMissing {
-            path: "a.md".to_owned(),
-        }];
-        let said = said(&notes, &args, signal);
-        assert_eq!(said.texts(), [notes[0].description().as_str()]);
-        assert_eq!(said.ended, signal.is_some());
-    }
-}

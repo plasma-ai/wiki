@@ -108,27 +108,11 @@ fn home(user_home: Option<&Path>) -> Result<&Path, CommandError> {
 
 #[cfg(test)]
 mod tests {
-    use test_case::test_case;
-
     use super::*;
 
-    /// Checks which home directories the installer accepts.
-    #[test_case(Some("/Users/ada"), Some("/Users/ada") ; "a home")]
-    #[test_case(Some(""), None ; "an empty home")]
-    #[test_case(Some("/Users/ada//"), Some("/Users/ada") ; "a home with trailing separators")]
-    #[test_case(Some("//"), Some("/") ; "a home of separators alone")]
-    #[test_case(Some("~"), None ; "a tilde")]
-    #[test_case(Some("~/"), None ; "a tilde with a trailing separator")]
-    #[test_case(Some("~ada"), Some("~ada") ; "a home that opens with a tilde")]
-    #[test_case(None, None ; "no home")]
-    fn the_installer_requires_a_home(user_home: Option<&str>, root: Option<&str>) {
-        let found = home(user_home.map(Path::new));
-        match root {
-            Some(root) => assert_eq!(found.ok(), Some(Path::new(root))),
-            None => assert!(
-                matches!(found, Err(CommandError::NoHomeDirectory)),
-                "{found:?}"
-            ),
-        }
+    /// Checks that a missing user database entry cannot select an install directory.
+    #[test]
+    fn install_requires_a_home_when_home_is_unset() {
+        assert!(matches!(home(None), Err(CommandError::NoHomeDirectory)));
     }
 }

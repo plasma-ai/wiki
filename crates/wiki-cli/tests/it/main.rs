@@ -10,7 +10,6 @@ mod build_script;
 mod clock;
 mod completion;
 mod init;
-#[cfg(feature = "probe")]
 mod interrupt;
 mod links;
 mod lint;

@@ -140,30 +140,22 @@ fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
-
     use super::*;
 
-    /// Checks that the panic hook lets a panic unwind past it: the panic
-    /// reaches the code that catches it, and the destructors on its way run.
+    /// Checks that reporting a panic still lets a temporary file clean itself up.
     #[test]
-    fn the_panic_hook_lets_the_unwind_continue() {
-        static DROPPED: AtomicBool = AtomicBool::new(false);
-        struct Guard;
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                DROPPED.store(true, Ordering::Relaxed);
-            }
-        }
+    fn a_panic_unwinds_through_the_reporter() -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let path = file.path().to_path_buf();
+        let previous = panic::take_hook();
         install_panic_hook();
-        let caught = panic::catch_unwind(|| {
-            let _guard = Guard;
-            panic!("a panic the test raises");
+        let result = panic::catch_unwind(move || {
+            let _draft = file;
+            panic!("interrupted write");
         });
-        // The default hook comes back, for whatever runs next in the process.
-        let _ = panic::take_hook();
-        assert!(caught.is_err());
-        assert!(DROPPED.load(Ordering::Relaxed));
+        panic::set_hook(previous);
+        assert!(result.is_err());
+        assert!(!path.try_exists()?);
+        Ok(())
     }
 }

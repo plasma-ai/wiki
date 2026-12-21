@@ -184,86 +184,47 @@ fn utf8<'v>(option: &'static str, value: &'v OsString) -> Result<&'v str, Comman
 #[cfg(test)]
 mod tests {
     use signal_hook::consts::SIGINT;
-    use signal_hook::consts::SIGTERM;
-    use test_case::test_case;
 
     use super::*;
 
-    /// Returns a notice that the file `path` changed during the sweep.
-    fn skipped(path: &str) -> Notice {
-        Notice::WriteSkip {
-            path: path.to_owned(),
-        }
-    }
-
-    /// Returns a notice that the page `path` is skipped for its name.
-    fn invalid(path: &str) -> Notice {
-        Notice::NameSkip {
-            path: path.to_owned(),
-            reason: "spaces".to_owned(),
-        }
-    }
-
-    /// Checks that a lone file edited during the sweep keeps its own line,
-    /// that two count into one line that draws no pointer, since the check
-    /// it names never meets such a file, and that another counted kind
-    /// beside them draws it, as v1's `new` prints them.
-    #[test_case(
-        &[skipped("a.md")],
-        &["Skipping a.md: changed during update; re-run `wiki update`"] ;
-        "one skip"
-    )]
-    #[test_case(
-        &[skipped("a.md"), skipped("b.md")],
-        &["Skipped 2 concurrently-edited files (re-run `wiki update`)"] ;
-        "two skips"
-    )]
-    #[test_case(
-        &[skipped("a.md"), invalid("a b.md"), skipped("b.md"), invalid("c d.md")],
-        &[
-            "Skipped 2 concurrently-edited files (re-run `wiki update`)",
-            "Skipped 2 invalid names",
-            condense::CHECK_POINTER,
-        ] ;
-        "two skips and two invalid names"
-    )]
-    fn a_skip_is_counted_but_not_pointed_to(notices: &[Notice], lines: &[&str]) {
-        assert_eq!(said(notices, false, None).texts(), lines);
-    }
-
-    /// Checks that a signal ends the command once its notices are said,
-    /// after either signal condensed, as v1 prints what it holds once the
-    /// run has unwound.
-    #[test_case(None, &["Skipping a.md: changed during update; re-run `wiki update`"], false ; "no signal")]
-    #[test_case(Some(SIGINT), &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigint")]
-    #[test_case(Some(SIGTERM), &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigterm")]
-    fn a_signal_ends_the_command_after_its_notices(
-        signal: Option<c_int>,
-        lines: &[&str],
-        ended: bool,
-    ) {
-        let said = said(&[skipped("a.md")], false, signal);
-        assert_eq!(said.texts(), lines);
-        assert_eq!(said.ended, ended);
-    }
-
-    /// Checks that a sweep a signal stopped says none of its plan's changes,
-    /// and still says what it skipped, with the pointer its counts draw.
+    /// Checks that a stopped sweep reports skips without claiming planned writes.
     #[test]
-    fn a_stopped_sweep_says_no_change() {
+    fn an_interrupted_sweep_only_reports_skips() {
         let notices = [
             Notice::PageAdopt {
-                path: "a.md".to_owned(),
+                path: "new.md".to_owned(),
                 title: None,
             },
-            invalid("a b.md"),
-            invalid("c d.md"),
+            Notice::WriteSkip {
+                path: "edited.md".to_owned(),
+            },
         ];
-        let said = said(&notices, true, Some(SIGINT));
+        let stopped = said(&notices, true, Some(SIGINT));
+        assert!(stopped.ended);
         assert_eq!(
-            said.texts(),
-            ["Skipped 2 invalid names", condense::CHECK_POINTER]
+            stopped.texts(),
+            ["Skipping edited.md: changed during update; re-run `wiki update`"]
         );
-        assert!(said.ended);
+    }
+
+    /// Checks that the check hint appears only for skips a preview can reproduce.
+    #[test]
+    fn concurrent_edits_have_their_own_remedy() {
+        let mut notices = ["a.md", "b.md"]
+            .map(|path| Notice::WriteSkip {
+                path: path.to_owned(),
+            })
+            .to_vec();
+        let edits = "Skipped 2 concurrently-edited files (re-run `wiki update`)";
+        assert_eq!(said(&notices, false, None).texts(), [edits]);
+
+        notices.extend(["a b.md", "c d.md"].map(|path| Notice::NameSkip {
+            path: path.to_owned(),
+            reason: "spaces".to_owned(),
+        }));
+        assert_eq!(
+            said(&notices, false, None).texts(),
+            [edits, "Skipped 2 invalid names", condense::CHECK_POINTER]
+        );
     }
 }

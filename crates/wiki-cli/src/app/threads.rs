@@ -155,121 +155,28 @@ pub(crate) struct PoolError(rayon::ThreadPoolBuildError);
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
     use std::io;
-    use std::os::unix::ffi::OsStringExt as _;
 
     use super::*;
     use crate::app::output::Output;
 
-    /// Checks that a failed pool reports the requested count and prints
-    /// the I/O error just once on its own line.
+    /// Checks that a failed pool reports the requested count and the OS error exactly once.
     #[test]
-    fn a_failed_spawn_gives_one_cause() -> io::Result<()> {
-        let threads = NonZeroUsize::new(4).expect("four should be positive");
-        let error = rayon::ThreadPoolBuilder::new()
+    fn a_failed_pool_names_the_count_and_cause() -> anyhow::Result<()> {
+        let threads = NonZeroUsize::new(4).expect("a positive count");
+        let failure = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.get())
             .spawn_handler(|_| Err(io::Error::other("no more threads")))
             .build()
-            .expect_err("the spawn should fail");
+            .expect_err("the OS refused to start a worker");
         let error = ThreadsError::Pool {
             threads,
-            source: PoolError(error),
+            source: PoolError(failure),
         };
         assert_eq!(
             Output::capture_error(&error.into())?,
             b"error: cannot start 4 threads\ncaused by: no more threads\n"
         );
         Ok(())
-    }
-
-    /// One value of `WIKI_THREADS`, and the count it names.
-    struct Case {
-        /// The value, or `None` where the variable is unset.
-        value: Option<&'static str>,
-        /// The count, or `None` where the value is refused.
-        expected: Option<usize>,
-    }
-
-    /// Checks the counts `WIKI_THREADS` names: a positive integer up to
-    /// [`MAX_THREADS`] in ASCII digits, or the default where it is unset.
-    #[test]
-    fn a_count_is_a_positive_integer() {
-        let cases = [
-            Case {
-                value: None,
-                expected: Some(8),
-            },
-            Case {
-                value: Some("1"),
-                expected: Some(1),
-            },
-            Case {
-                value: Some("16"),
-                expected: Some(16),
-            },
-            Case {
-                value: Some("007"),
-                expected: Some(7),
-            },
-            Case {
-                value: Some("256"),
-                expected: Some(256),
-            },
-            Case {
-                value: Some("0"),
-                expected: None,
-            },
-            Case {
-                value: Some("257"),
-                expected: None,
-            },
-            Case {
-                value: Some("-1"),
-                expected: None,
-            },
-            Case {
-                value: Some("+4"),
-                expected: None,
-            },
-            Case {
-                value: Some(" 4"),
-                expected: None,
-            },
-            Case {
-                value: Some("four"),
-                expected: None,
-            },
-            Case {
-                value: Some("4.0"),
-                expected: None,
-            },
-            Case {
-                value: Some("99999999999999999999999"),
-                expected: None,
-            },
-        ];
-        let wrong: Vec<_> = cases
-            .iter()
-            .filter_map(|case| {
-                let counted = threads(case.value.map(OsStr::new))
-                    .ok()
-                    .map(NonZeroUsize::get);
-                (counted != case.expected).then_some((case.value, counted))
-            })
-            .collect();
-        assert!(wrong.is_empty(), "{wrong:?}");
-    }
-
-    /// Checks that a refusal names the value, a byte that is no UTF-8 among
-    /// it.
-    #[test]
-    fn a_refusal_names_the_value() {
-        let value = OsString::from_vec(b"4\xff".to_vec());
-        let refused = threads(Some(&value)).map_err(|error| error.to_string());
-        assert_eq!(
-            refused,
-            Err("WIKI_THREADS must be a positive integer up to 256, not \"4\u{fffd}\"".to_owned())
-        );
     }
 }

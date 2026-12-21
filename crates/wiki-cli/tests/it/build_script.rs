@@ -45,16 +45,27 @@ fn a_detached_head_gives_the_commit_it_holds() -> TestResult {
     Ok(())
 }
 
-/// Checks that a packed ref gives its commit, and that the ref's own file
-/// wins once a later commit writes it, since the packed file then still holds
-/// the earlier commit.
+/// Checks that a packed ref is watched through the packed file and the
+/// nearest folder that exists above the ref's missing file, where the next
+/// commit writes it.
 #[test]
-fn a_packed_ref_gives_its_commit_until_the_ref_has_a_file() -> TestResult {
+fn a_new_commit_shadows_the_packed_branch() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = sandbox.work();
-    let packed = init(&sandbox, &root, "main")?;
+    let packed = init(&sandbox, &root, "topic/deep")?;
     sandbox.git(&root, &["pack-refs", "--all"])?;
-    assert_eq!(sandbox.run_build_script(&root)?.build_id, packed);
+    assert!(!root.join(".git/refs/heads/topic").exists());
+
+    let script = sandbox.run_build_script(&root)?;
+    assert_eq!(script.build_id, packed);
+    assert_eq!(
+        script.watched,
+        [
+            root.join(".git/HEAD"),
+            root.join(".git/packed-refs"),
+            root.join(".git/refs/heads"),
+        ]
+    );
 
     let later = commit(&sandbox, &root)?;
     assert_ne!(later, packed);
@@ -62,29 +73,9 @@ fn a_packed_ref_gives_its_commit_until_the_ref_has_a_file() -> TestResult {
     assert_eq!(script.build_id, later);
     assert_eq!(
         script.watched,
-        [root.join(".git/HEAD"), root.join(".git/refs/heads/main")]
-    );
-    Ok(())
-}
-
-/// Checks that a packed ref is watched through the packed file and the
-/// nearest folder that exists above the ref's missing file, where the next
-/// commit writes it.
-#[test]
-fn a_packed_ref_is_watched_through_the_folder_its_file_will_appear_in() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = sandbox.work();
-    init(&sandbox, &root, "topic/deep")?;
-    sandbox.git(&root, &["pack-refs", "--all"])?;
-    assert!(!root.join(".git/refs/heads/topic").exists());
-
-    let script = sandbox.run_build_script(&root)?;
-    assert_eq!(
-        script.watched,
         [
             root.join(".git/HEAD"),
-            root.join(".git/packed-refs"),
-            root.join(".git/refs/heads"),
+            root.join(".git/refs/heads/topic/deep")
         ]
     );
     Ok(())

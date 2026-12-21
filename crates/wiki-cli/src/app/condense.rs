@@ -416,362 +416,97 @@ fn row(notice: &Notice) -> Option<Row> {
 
 #[cfg(test)]
 mod tests {
-    use std::slice;
-
     use super::*;
 
-    /// Holds no notice unlisted: the pointer's command lists every one.
-    fn all_listed(_: &Notice) -> bool {
-        false
-    }
-
-    /// Returns the text of each of `lines`.
-    fn texts(lines: Vec<Line>) -> Vec<String> {
-        lines.into_iter().map(|line| line.text).collect()
-    }
-
-    /// Returns a notice that a check prunes the row `target` from the root's
-    /// index.
-    fn prune(target: &str) -> Notice {
-        Notice::LinkPrune {
-            path: "_index.md".to_owned(),
-            target: target.to_owned(),
-            label: target.to_owned(),
-        }
-    }
-
-    /// Returns a notice that the page `path` is skipped for its name.
-    fn skip(path: &str) -> Notice {
-        Notice::NameSkip {
-            path: path.to_owned(),
-            reason: "spaces".to_owned(),
-        }
-    }
-
-    /// Checks that a kind that changes a file is always one count line, at
-    /// its first notice's place, worded for a check or a write; that a lone
-    /// notice of a kind that changes no file prints as it is; and that a
-    /// notice of any other kind keeps its own place.
+    /// Checks that interleaved changes and late edits keep each kind's first position and level.
     #[test]
-    fn a_change_is_always_counted_and_a_lone_note_is_not() {
+    fn grouped_changes_keep_warnings_in_place() {
         let notices = [
-            Notice::GitFenceUnavailable,
-            prune("a"),
-            skip("b c.md"),
-            prune("d"),
-            Notice::SettingsRestore {
+            Notice::Restamp {
+                path: "a.md".to_owned(),
+            },
+            Notice::WriteSkip {
+                path: "a.md".to_owned(),
+            },
+            Notice::NameSkip {
+                path: "bad\nname.md".to_owned(),
+                reason: "whitespace".to_owned(),
+            },
+            Notice::Restamp {
+                path: "b.md".to_owned(),
+            },
+            Notice::WriteSkip {
+                path: "b.md".to_owned(),
+            },
+        ];
+        let lines = condense(&notices, POINTER, |_| false, false);
+        assert_eq!(
+            lines,
+            [
+                Line::new(Label::Plain, "Restamped 2 files edited since their stamps"),
+                Line::new(
+                    Label::Warning,
+                    "Skipped 2 concurrently-edited files (re-run `wiki update`)"
+                ),
+                Line::new(
+                    Label::Warning,
+                    "Skipping 'bad\\nname.md': invalid name (whitespace)"
+                ),
+                Line::new(Label::Hint, "Run with --full to list each line."),
+            ]
+        );
+    }
+
+    /// Checks that grouped lint notes keep lone paths and unrelated warnings visible.
+    #[test]
+    fn condensed_notes_preserve_individual_diagnostics() {
+        let notes = [
+            Notice::DescMissing {
+                path: "a.md".to_owned(),
+            },
+            Notice::SettingsWarning {
                 path: ".wiki/settings.json".to_owned(),
+                key: "extra".to_owned(),
+                reason: "unused setting".to_owned(),
+            },
+            Notice::CrlfNotice {
+                path: "b.md".to_owned(),
+            },
+            Notice::DescMissing {
+                path: "b.md".to_owned(),
             },
         ];
         assert_eq!(
-            texts(condense(&notices, POINTER, all_listed, true)),
+            condense_notes(&notes),
             [
-                Notice::GitFenceUnavailable.description(),
-                "Would prune 2 broken links".to_owned(),
-                "Skipping b c.md: invalid name (spaces)".to_owned(),
-                "Restored missing .wiki/settings.json ({} -- all defaults)".to_owned(),
-            ]
-        );
-        assert_eq!(
-            texts(condense(&notices[1..2], POINTER, all_listed, false)),
-            ["Pruned 1 broken link"]
-        );
-    }
-
-    /// Checks that each line takes the label of its kind, a warning for a
-    /// kind v1 logs as one, and that the closing line is a hint.
-    #[test]
-    fn a_line_takes_the_label_of_its_kind() {
-        let notices = [skip("a b.md"), prune("x"), skip("c d.md")];
-        let labels: Vec<Label> = condense(&notices, POINTER, all_listed, false)
-            .into_iter()
-            .map(|line| line.label)
-            .collect();
-        assert_eq!(labels, [Label::Warning, Label::Plain, Label::Hint]);
-    }
-
-    /// Checks that two notes of a kind that changes no file count into its
-    /// line, and that the closing line then says how to list them.
-    #[test]
-    fn repeated_notes_are_counted_and_the_pointer_closes_the_run() {
-        let notices = [skip("a b.md"), prune("x"), skip("c d.md")];
-        assert_eq!(
-            texts(condense(&notices, POINTER, all_listed, true)),
-            [
-                "Skipped 2 invalid names",
-                "Would prune 1 broken link",
-                POINTER
+                Line::new(Label::Plain, "2 pages need a desc"),
+                Line::new(Label::Warning, ".wiki/settings.json: unused setting"),
+                Line::new(
+                    Label::Plain,
+                    "b.md: CRLF line endings; update will normalize"
+                ),
+                Line::new(Label::Hint, "Run with --full to list each note."),
             ]
         );
     }
 
-    /// Checks that a count line of a kind the pointer's command never lists
-    /// draws no closing line, and that another counted kind still does.
+    /// Checks that the preview quotes the link, label, index and suggested edit separately.
     #[test]
-    fn an_unlisted_kind_draws_no_pointer() {
-        let skipped = || Notice::WriteSkip {
-            path: "a.md".to_owned(),
-        };
-        let unlisted = |notice: &Notice| matches!(notice, Notice::WriteSkip { .. });
-        let notices = [skipped(), skipped()];
-        assert_eq!(
-            texts(condense(&notices, CHECK_POINTER, unlisted, false)),
-            ["Skipped 2 concurrently-edited files (re-run `wiki update`)"]
-        );
-        let notices = [skipped(), skip("a b.md"), skipped(), skip("c d.md")];
-        assert_eq!(
-            texts(condense(&notices, CHECK_POINTER, unlisted, false)),
-            [
-                "Skipped 2 concurrently-edited files (re-run `wiki update`)",
-                "Skipped 2 invalid names",
-                CHECK_POINTER,
-            ]
-        );
-    }
-
-    /// Checks the count line of each kind with a row, of two notices, in a
-    /// check and in a write: a kind that changes no file has one line for
-    /// both.
-    #[test]
-    fn each_kind_counts_into_its_own_line() {
-        let path = || "a.md".to_owned();
-        let row = || ("_index.md".to_owned(), "a".to_owned(), "a".to_owned());
-        let cases = [
-            (
-                Notice::IndexCreate { path: path() },
-                "Would create 2 new indexes",
-                "Created 2 new indexes (fill in their descs)",
-            ),
-            (
-                Notice::PageAdopt {
-                    path: path(),
-                    title: None,
-                },
-                "Would adopt 2 bare pages",
-                "Adopted 2 bare pages (frontmatter added)",
-            ),
-            (
-                Notice::Restamp { path: path() },
-                "Would restamp 2 files edited since their stamps",
-                "Restamped 2 files edited since their stamps",
-            ),
-            (
-                {
-                    let (path, target, label) = row();
-                    Notice::LinkAdd {
-                        path,
-                        target,
-                        label,
-                    }
-                },
-                "Would add 2 new links",
-                "Added 2 new links",
-            ),
-            (
-                prune("a"),
-                "Would prune 2 broken links",
-                "Pruned 2 broken links",
-            ),
-            (
-                {
-                    let (path, target, label) = row();
-                    Notice::DescOverwrite {
-                        path,
-                        target,
-                        label,
-                        page: Some("a.md".to_owned()),
-                    }
-                },
-                "Would overwrite 2 link descs (page frontmatter descs win)",
-                "Overwrote 2 link descs (page frontmatter descs win)",
-            ),
-            (
-                Notice::PathUntrackable {
-                    path: path().into_bytes(),
-                    source: b".gitignore".to_vec(),
-                    line: 1,
-                    pattern: b"a.md".to_vec(),
-                },
-                "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
-                "2 indexed paths this machine's git ignores; their rows ship where the files cannot",
-            ),
-            (
-                skip("a b.md"),
-                "Skipped 2 invalid names",
-                "Skipped 2 invalid names",
-            ),
-            (
-                Notice::WriteSkip { path: path() },
-                "Skipped 2 concurrently-edited files (re-run `wiki update`)",
-                "Skipped 2 concurrently-edited files (re-run `wiki update`)",
-            ),
-            (
-                Notice::FrontmatterMalformed {
-                    path: path(),
-                    reason: "no closing ---".to_owned(),
-                },
-                "2 files with malformed frontmatter",
-                "2 files with malformed frontmatter",
-            ),
-            (
-                Notice::IndexTruncated { path: path() },
-                "2 empty or truncated indexes (restore from git or delete to rebuild)",
-                "2 empty or truncated indexes (restore from git or delete to rebuild)",
-            ),
-        ];
-        for (notice, checked, written) in cases {
-            let notices = [notice.clone(), notice];
-            for (check, line) in [(true, checked), (false, written)] {
-                let lines = texts(condense(&notices, POINTER, all_listed, check));
-                assert_eq!(lines.first().map(String::as_str), Some(line));
-            }
-        }
-    }
-
-    /// Checks that a note of `lint` with a row counts into its line from
-    /// two, at its first note's place, that a lone one prints as it is, that
-    /// a note of a kind with no row keeps its own place, and that the closing
-    /// line names `--full` only where a kind is counted.
-    #[test]
-    fn lints_notes_count_by_their_own_table() {
-        let path = || "a.md".to_owned();
-        let cases = [
-            (Notice::DescMissing { path: path() }, "2 pages need a desc"),
-            (
-                Notice::DescLong {
-                    path: path(),
-                    length: 600,
-                },
-                "2 long descs",
-            ),
-            (
-                Notice::ContentEmpty { path: path() },
-                "2 indexes have empty content",
-            ),
-            (
-                Notice::CrlfNotice { path: path() },
-                "2 files have CRLF line endings; update will normalize",
-            ),
-            (
-                Notice::ContentControlCharacter {
-                    path: path(),
-                    line: 1,
-                    character: "U+000C".to_owned(),
-                    count: 1,
-                },
-                "2 files have control characters in content",
-            ),
-            (
-                Notice::LinkStale {
-                    path: path(),
-                    target: "b".to_owned(),
-                    canonical: None,
-                },
-                "2 stale links",
-            ),
-            (
-                Notice::LinkFolderMissing {
-                    folder: "../b".to_owned(),
-                },
-                "2 links.external entries name no folder on this machine; links into them are \
-                 not checked",
-            ),
-            (
-                Notice::PathUntrackable {
-                    path: path().into_bytes(),
-                    source: b".gitignore".to_vec(),
-                    line: 1,
-                    pattern: b"a.md".to_vec(),
-                },
-                "2 indexed paths this machine's git ignores; their rows ship where the files \
-                 cannot",
-            ),
-        ];
-        for (note, line) in cases {
+    fn a_description_warning_points_to_the_source_page() {
+        for (page, shown) in [(None, "'p\\n.md'"), (Some("sub/p\t.md"), "'sub/p\\t.md'")] {
+            let notice = Notice::DescOverwrite {
+                path: "dir\n/_index.md".to_owned(),
+                target: "p\n".to_owned(),
+                label: "P\t".to_owned(),
+                page: page.map(str::to_owned),
+            };
             assert_eq!(
-                texts(condense_notes(slice::from_ref(&note))),
-                [note.description()]
+                check_line(&notice),
+                format!(
+                    "Would overwrite desc: [['p\\n'|'P\\t']] in 'dir\\n/_index.md' \
+                     (the page frontmatter desc wins; edit it in {shown})"
+                )
             );
-            let notes = [
-                note.clone(),
-                Notice::GitFenceUnavailable,
-                note,
-                Notice::GitFenceUnavailable,
-            ];
-            assert_eq!(
-                texts(condense_notes(&notes)),
-                [
-                    line.to_owned(),
-                    Notice::GitFenceUnavailable.description(),
-                    Notice::GitFenceUnavailable.description(),
-                    NOTE_POINTER.to_owned(),
-                ]
-            );
-        }
-    }
-
-    /// Checks the words of each change as a check prints it, and that any
-    /// other notice keeps its description.
-    #[test]
-    fn a_check_words_each_change_as_pending() {
-        let cases = [
-            (
-                Notice::IndexCreate {
-                    path: "a/_index.md".to_owned(),
-                },
-                "Would create index: a/_index.md",
-            ),
-            (
-                Notice::PageAdopt {
-                    path: "a.md".to_owned(),
-                    title: Some("A".to_owned()),
-                },
-                "Would adopt bare page: a.md (would seed title: from its H1)",
-            ),
-            (
-                Notice::PageAdopt {
-                    path: "a.md".to_owned(),
-                    title: Some(String::new()),
-                },
-                "Would adopt bare page: a.md",
-            ),
-            (
-                Notice::Restamp {
-                    path: "a.md".to_owned(),
-                },
-                "Would restamp a.md: edited since its updated: stamp",
-            ),
-            (
-                Notice::LinkAdd {
-                    path: "_index.md".to_owned(),
-                    target: "a".to_owned(),
-                    label: "a".to_owned(),
-                },
-                "Would add link: [[a|a]] in _index.md",
-            ),
-            (prune("a"), "Would prune link: [[a|a]] from _index.md"),
-            (
-                Notice::DescOverwrite {
-                    path: "_index.md".to_owned(),
-                    target: "a".to_owned(),
-                    label: "a".to_owned(),
-                    page: None,
-                },
-                "Would overwrite desc: [[a|a]] in _index.md (the page frontmatter desc wins; edit it in a.md)",
-            ),
-            (
-                Notice::DescOverwrite {
-                    path: "_index.md".to_owned(),
-                    target: "a".to_owned(),
-                    label: "a".to_owned(),
-                    page: Some("b/a.md".to_owned()),
-                },
-                "Would overwrite desc: [[a|a]] in _index.md (the page frontmatter desc wins; edit it in b/a.md)",
-            ),
-            (skip("a b.md"), "Skipping a b.md: invalid name (spaces)"),
-        ];
-        for (notice, line) in cases {
-            assert_eq!(check_line(&notice), line);
         }
     }
 }

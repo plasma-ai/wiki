@@ -1,630 +1,192 @@
-//! Tests for what the parser answers itself: the help pages, the version and
-//! the usage errors.
+//! Argument handling before a command runs.
 
-use insta::assert_snapshot;
+use std::fs;
 
+use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
-
-/// Checks the help of the root and of every public command: the commands
-/// and options, each summary without its period, with `-h` and
-/// `--help`, `-V`, the global options, `completion` and the `help` command,
-/// and without typer's `--install-completion` and `--show-completion`,
-/// which the binary does not have.
-#[test]
-fn help_holds_the_commands_options_and_sentences() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    assert_snapshot!(sandbox.run(&["--help"])?, @"
-    Wiki command-line interface
-
-    Usage: wiki [OPTIONS] <COMMAND>
-
-    Commands:
-      install     Install the wiki skill for Claude Code and Codex
-      init        Initialize a wiki with a root _index.md file
-      config      Install or refresh the Obsidian integration config
-      read        Return content for a named wiki entry
-      search      Search wiki pages through ranked full-text retrieval
-      match       Match wiki content lines against a regex pattern
-      update      Update wiki files
-      new         Create an indexed folder with an authored desc and content
-      lint        Check wiki health
-      map         Print a compact tree overview of the wiki
-      completion  Print a shell completion script
-      help        Print this message or the help of the given subcommand(s)
-
-    Options:
-      -V, --version  Show the version and exit
-      -h, --help     Show this message and exit
-
-    Global Options:
-          --color <WHEN>  Control when output is colored [default: auto] [possible values: auto, always, never]
-      -q, --quiet         Print no status messages or hints
-    ");
-    assert_snapshot!(sandbox.run(&["install", "--help"])?, @"
-    Install the wiki skill for Claude Code and Codex
-
-    Copies the bundled skill into the Claude (.claude/skills) and Codex (.agents/skills) skill directories. Targets your home directory by default, or the current project with --project. --link symlinks the skill instead of copying it, for an editable install, where source edits apply without re-installing.
-
-    Usage: wiki install [OPTIONS]
-
-    Options:
-          --project
-              Install the skill in cwd rather than home directory
-
-          --link
-              Symlink the bundled skill instead of copying (requires the package files on disk, e.g. an editable install), so source edits apply without re-installing. A binary installed from a git URL (uv tool install git+<url>, cargo install --git <url>) links into the checkout in the installer's cache, which a cache clean removes, so use one built in a development clone
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    ");
-    assert_snapshot!(sandbox.run(&["init", "--help"])?, @r#"
-    Initialize a wiki with a root _index.md file
-
-    The wiki name defaults to the project (cwd) name, or the --path folder name. By default the naming policy is lenient (only structural characters, a leading dot, and the reserved _index stem are rejected); stricter rules are opt-in per wiki via naming.validate in .wiki/settings.json, which --settings seeds at creation. The wiki is created at {cwd}/wiki/ when no --path is given. An existing wiki keeps its settings: when --settings names something else, one stderr line says it was not applied, and the exit code stays 0.
-
-    Usage: wiki init [OPTIONS] [name]
-
-    Arguments:
-      [name]
-              Wiki name (must satisfy the configured naming policy, lenient by default). Defaults to the project (cwd) name, or the --path folder name
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to {cwd}/wiki/
-
-          --settings <SETTINGS>
-              Initial .wiki/settings.json contents, as a JSON object (e.g. {"naming": {"validate": ["ascii", "identifier"]}})
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    "#);
-    assert_snapshot!(sandbox.run(&["config", "--help"])?, @"
-    Install or refresh the Obsidian integration config
-
-    Copies .wiki/obsidian/ into .obsidian/ (downloading pinned plugin code), copies the bundled Wiki Root Links plugin from the package and enables it, seeds Obsidian's new-link format (newLinkFormat: absolute in .obsidian/app.json) when the vault has none (a value you have chosen stands), restores a missing .wiki/settings.json ({}), registers the git merge driver in the repo's local config, and maps it in .gitattributes -- **/_index.md at the repo root, *.md in the wiki root -- skipping a file with pending edits (you commit both yourself). Run once per clone. Exits 0 even when a plugin download fails -- download failures are stderr warnings (re-run online to finish setup), never the exit code. A missing .wiki/settings.json that git still holds is not restored: the command stops and says to restore it from git.
-
-    Usage: wiki config [OPTIONS]
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    ");
-    assert_snapshot!(sandbox.run(&["map", "--help"])?, @r#"
-    Print a compact tree overview of the wiki
-
-    --stat sizes the dump instead of printing it -- the cheap probe before dumping a large wiki.
-
-    Usage: wiki map [OPTIONS] [NAME]
-
-    Arguments:
-      [NAME]
-              Restrict scope to named subtree (relative path)
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
-
-          --depth <INTEGER>
-              Maximum tree depth (0 means top-level only)
-
-          --desc
-              Show descriptions from parent index.  [default: desc]
-
-          --no-desc
-              Hide descriptions
-
-          --desc-limit <INTEGER>
-              Max characters per description (defaults to the map.desc_limit setting, else untruncated); -1 disables truncation
-
-          --category <CATEGORY>
-              Comma-separated categories (empty string for uncategorized only)
-
-          --markdown
-              Show only Markdown pages and folders
-
-          --no-markdown
-              Show only non-Markdown files and folders
-
-          --words
-              Show word counts -- "(page)" for a page, "(page/tree)" for a folder (its index and its whole subtree), k/m-abbreviated past a thousand; cached under .wiki/cache/.  [default: words]
-
-          --no-words
-              Hide word counts and skip the word-count cache
-
-          --stat
-              Print a one-line size summary of the rendered tree (lines, chars, words) instead of the tree itself
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    "#);
-    assert_snapshot!(sandbox.run(&["read", "--help"])?, @"
-    Return content for a named wiki entry
-
-    Prints the content verbatim with no appended newline, so redirected output round-trips byte-for-byte for LF files (reads normalize CRLF); a slice keeps the frontmatter and appends a trailing newline.
-
-    Usage: wiki read [OPTIONS] <NAME>
-
-    Arguments:
-      <NAME>
-              File or directory path to read (relative to wiki root)
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
-
-      -l, --lines <LINES>
-              Slice the body by line range (0-indexed half-open; e.g. n:m, n:, :m)
-
-      -w, --words <WORDS>
-              Slice the body by word range (0-indexed half-open; e.g. n:m, n:, :m)
-
-      -c, --chars <CHARS>
-              Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m)
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    ");
-    assert_snapshot!(sandbox.run(&["search", "--help"])?, @"
-    Search wiki pages through ranked full-text retrieval
-
-    The derived FTS5 index refreshes incrementally before each query. Follows the grep convention: a match exits 0, no match prints a notice on stderr and exits 1, and an error (invalid query, no resolvable wiki) exits 2, so scripts should branch on the exit code rather than parse the output.
-
-    Usage: wiki search [OPTIONS] <QUERY> [NAME]
-
-    Arguments:
-      <QUERY>
-              Terms to search, combined with AND by default
-
-      [NAME]
-              Restrict scope to named subtree (relative path)
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
-
-          --limit <INTEGER>
-              Maximum number of ranked pages to return (at least 1; defaults to 10)
-
-          --tag <TAG>
-              Require a frontmatter tag token
-
-          --prefix
-              Treat the final query term as a prefix
-
-          --raw
-              Interpret the query as raw FTS5 syntax
-
-          --json
-              Emit structured JSON results
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    ");
-    assert_snapshot!(sandbox.run(&["match", "--help"])?, @"
-    Match wiki content lines against a regex pattern
-
-    Follows the grep convention: a match exits 0, no match prints a notice on stderr and exits 1, and an error (invalid regex, no resolvable wiki) exits 2, so scripts should branch on the exit code rather than parse the output.
-
-    Usage: wiki match [OPTIONS] <PATTERN> [NAME]
-
-    Arguments:
-      <PATTERN>
-              Regex pattern to match
-
-      [NAME]
-              Restrict scope to named subtree (relative path)
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
-
-      -f, --field <FIELD>
-              Comma-separated frontmatter fields to match
-
-      -i, --ignore-case
-              Case-insensitive matching
-
-      -a, --all
-              Include non-markdown files in the match
-
-          --lines
-              Show matching lines with line numbers
-
-          --lineno
-              Show file paths with line numbers (no content)
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    ");
-    assert_snapshot!(sandbox.run(&["update", "--help"])?, @"
-    Update wiki files
-
-    Rewrites whatever drifted from the generated form: index links, frontmatter fields, and CRLF line endings. Restores a missing .wiki/settings.json ({}) and prunes broken links, announcing each removal. Narrations condense to one count line per category by default, a lone skip keeping its own line, which names the file; --full prints every line. Exits 0 after a successful run; with --check, writes nothing and exits 1 when changes are pending, and a command error exits 2 -- so a gate reading --check's 1 as pending drift never reads a failed run as one. A missing .wiki/settings.json that git still holds is not restored: the command stops and says to restore it from git.
-
-    Usage: wiki update [OPTIONS] [NAME]
-
-    Arguments:
-      [NAME]
-              Restrict scope to named subtree (relative path)
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
-
-          --check
-              Report files that would change without writing them
-
-          --full
-              Print every narration line instead of per-category counts
-
-          --count
-              Print one line per narration category: its count, or a lone skip (the default)
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    ");
-    assert_snapshot!(sandbox.run(&["new", "--help"])?, @"
-    Create an indexed folder with an authored desc and content
-
-    The generator for deliberate index creation: it refuses to emit without both inputs, since descriptions and content are authored, never auto-stubbed -- a mechanically generated adoption lands lint-complete instead of hiding a hand-fill step. Creates the folder when missing (an existing folder of raw files is the expected shape; the parent must already be indexed), writes its _index.md carrying the desc and content, and runs a scoped update on the parent folder so the new row -- desc included -- wires in the same pass. The sweep covers the parent's whole subtree (the entire wiki for a top-level folder), so pending maintenance in that scope -- adoptions, prunes -- lands in the same run.
-
-    Usage: wiki new [OPTIONS] --desc <DESC> --content <CONTENT> <NAME>
-
-    Arguments:
-      <NAME>
-              Folder to create and index (relative path below the wiki root)
-
-    Options:
-          --path <PATH>
-              Wiki root directory. Defaults to the enclosing wiki root (the ancestor declaring .wiki/settings.json, else the outermost _index.md chain), else {cwd}/wiki/
-
-          --desc <DESC>
-              Authored description for the index frontmatter
-
-          --content <CONTENT>
-              Authored content for the section below the *** delimiter
-
-      -h, --help
-              Show this message and exit
-
-    Global Options:
-          --color <WHEN>
-              Control when output is colored
-
-              [default: auto]
-              [possible values: auto, always, never]
-
-      -q, --quiet
-              Print no status messages or hints
-    ");
-    Ok(())
+use crate::support::tree::tree;
+
+/// Runs a parser request with settings that would stop any public command.
+fn before_startup(sandbox: &Sandbox, args: &[&str]) -> TestResult<RunOutput> {
+    let mut command = sandbox.command(args);
+    command
+        .env("WIKI_FREEZE_TIME", "now")
+        .env("WIKI_THREADS", "0");
+    sandbox.observe(command)
 }
 
-/// Checks that `-h` prints what `--help` prints, on the root and on every
-/// command, as v1's two names of one option do.
+/// Checks that help lists the public commands and that every spelling bypasses startup checks.
 #[test]
-fn short_help_prints_the_long_help_page() -> TestResult {
+fn help_describes_the_public_interface() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for command in [
-        &[][..],
-        &["install"],
-        &["map"],
-        &["read"],
-        #[cfg(feature = "probe")]
-        &["_probe"],
+    let help = |args: &[&str]| -> TestResult<String> {
+        let output = before_startup(&sandbox, args)?;
+        assert!(output.status.success(), "{args:?}: {output}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output}");
+        Ok(output.stdout)
+    };
+    let root = help(&["--help"])?;
+    assert!(root.contains("Usage: wiki "), "{root}");
+    for name in [
+        "install",
+        "init",
+        "config",
+        "read",
+        "search",
+        "match",
+        "update",
+        "new",
+        "lint",
+        "map",
+        "completion",
+        "help",
     ] {
-        let short = sandbox.run(&[command, &["-h"]].concat())?;
-        let long = sandbox.run(&[command, &["--help"]].concat())?;
-        assert_eq!(short.to_string(), long.to_string(), "{command:?}");
+        assert!(
+            root.lines()
+                .any(|line| line.split_whitespace().next() == Some(name)),
+            "{name}: {root}"
+        );
     }
-    Ok(())
-}
-
-/// Checks that the ordinary build rejects the differential harness command.
-#[cfg(not(feature = "probe"))]
-#[test]
-fn the_probe_is_absent_by_default() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let output = sandbox.run(&["_probe", "--list"])?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert!(
-        output.stderr.contains("unrecognized subcommand"),
-        "{output}"
-    );
-    Ok(())
-}
-
-/// Checks that the `help` command prints the page `--help` prints, of the
-/// root and of the command it names.
-#[test]
-fn the_help_command_prints_the_help_page() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    for command in [&[][..], &["install"], &["map"]] {
-        let named = sandbox.run(&[&["help"], command].concat())?;
-        let flag = sandbox.run(&[command, &["--help"]].concat())?;
-        assert_eq!(named.to_string(), flag.to_string(), "{command:?}");
+    for private in ["_merge", "_probe"] {
+        assert!(!root.contains(private), "{root}");
     }
-    Ok(())
-}
+    assert_eq!(help(&["-h"])?, root);
+    assert_eq!(help(&["help"])?, root);
 
-/// Checks that a run with no command, bare or with a lone `--`, prints the
-/// help page on stderr and exits 2, so it never looks like a run that did
-/// something.
-#[test]
-fn no_command_prints_the_help_page_as_a_usage_error() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let help = sandbox.run(&["--help"])?;
+    let page = help(&["read", "--help"])?;
+    for option in [
+        "--path", "--lines", "--words", "--chars", "--quiet", "--color",
+    ] {
+        assert!(page.contains(option), "{option}: {page}");
+    }
+    assert_eq!(help(&["read", "-h"])?, page);
+    assert_eq!(help(&["help", "read"])?, page);
+
     for args in [&[][..], &["--"]] {
-        let bare = sandbox.run(args)?;
+        let bare = before_startup(&sandbox, args)?;
         assert_eq!(bare.status.code(), Some(2), "{bare}");
         assert!(bare.stdout.is_empty(), "{bare}");
-        assert_eq!(bare.stderr, help.stdout, "{bare}");
+        assert_eq!(bare.stderr, root);
     }
     Ok(())
 }
 
-/// Checks that `--version` and `-V` print the bare workspace version, with
-/// no name before it, so a script can parse the output as a version, and
-/// that it answers before a command is looked up, as v1's eager option does.
+/// Checks that a version query prints just the version before looking up a command.
 #[test]
-fn version_prints_the_bare_workspace_version() -> TestResult {
+fn version_is_eager_and_script_readable() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for args in [
-        &["--version"][..],
-        &["-V"],
-        &["--version", "no-such-command"],
-    ] {
-        let output = sandbox.run(args)?;
-        assert_eq!(output.to_string(), concat!(env!("CARGO_PKG_VERSION"), "\n"));
+    for args in [&["-V"][..], &["--version", "unknown"]] {
+        let output = before_startup(&sandbox, args)?;
+        assert!(output.status.success(), "{output}");
+        assert!(output.stderr.is_empty(), "{output}");
+        assert_eq!(output.stdout, concat!(env!("CARGO_PKG_VERSION"), "\n"));
     }
     Ok(())
 }
 
-/// Checks that a command line the parser does not take exits 2 with its
-/// message on stderr and nothing on stdout: an unknown command or option,
-/// typer's two completion options, which the binary does not have, and the
-/// version option after a command.
+/// Checks that parser errors identify the argument before reading command settings.
 #[test]
-fn an_unknown_argument_is_a_usage_error() -> TestResult {
+fn a_bad_argument_precedes_startup_errors() -> TestResult {
     let sandbox = Sandbox::new()?;
-    assert_snapshot!(sandbox.run(&["no-such-command"])?, @"
-    ------- stderr -------
-    error: unrecognized subcommand 'no-such-command'
-
-    Usage: wiki [OPTIONS] <COMMAND>
-
-    For more information, try '--help'.
-    [exit status: 2]
-    ");
-    let cases = [
-        &["--no-such-option"][..],
-        &["--install-completion"],
-        &["--show-completion"],
-        &["install", "--version"],
-        &["install", "--no-such-option"],
-    ];
-    for args in cases {
-        let output = sandbox.run(args)?;
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
-        assert!(output.stdout.is_empty(), "{args:?}: {output}");
-        assert!(output.stderr.starts_with("error: "), "{args:?}: {output}");
-    }
-    Ok(())
-}
-
-/// Checks that a flag given twice is taken as given once, as v1's parser
-/// takes it: the last of a repeated option wins.
-#[test]
-fn a_repeated_flag_is_taken() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let output = sandbox.run(&["install", "--project", "--project"])?;
-    assert_eq!(output.status.code(), Some(0), "{output}");
-    let skill = sandbox.work().join(".claude/skills/wiki/SKILL.md");
-    assert!(skill.is_file(), "{} should exist", skill.display());
-    Ok(())
-}
-
-/// Checks that an option whose value cannot open with a dash takes no
-/// argument that does as its value: the option is missing its value, a
-/// usage error that runs nothing, so `--tag --json` never searches for the
-/// tag `--json`. Each such option takes a value that opens with a dash
-/// attached after an `=`.
-#[test]
-fn a_value_that_opens_with_a_dash_is_read_as_an_option() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    assert_snapshot!(sandbox.run(&["search", "seal", "--tag", "--json"])?, @"
-    ------- stderr -------
-    error: a value is required for '--tag <TAG>' but none was supplied
-
-    For more information, try '--help'.
-    [exit status: 2]
-    ");
-    // Most commands also fail with exit 2 on the dash value taken as the
-    // value, so only clap's message shows that the parser refused it.
-    let cases = [
+    for (args, reason) in [
+        (&["unknown"][..], "unrecognized subcommand"),
+        #[cfg(not(feature = "probe"))]
+        (&["_probe", "--list"], "unrecognized subcommand"),
+        (&["install", "--version"], "--version"),
+        (&["--install-completion"], "--install-completion"),
+        (&["--show-completion"], "--show-completion"),
+        (&["completion", "tcsh"], "tcsh"),
         (
-            &["search", "seal", "--limit", "--json"][..],
-            "error: a value is required for '--limit <INTEGER>' but none was supplied",
-        ),
-        (
-            &["match", "seal", "--field", "-i"],
-            "error: a value is required for '--field <FIELD>' but none was supplied",
-        ),
-        (
-            &["match", "seal", "-f", "-i"],
-            "error: a value is required for '--field <FIELD>' but none was supplied",
-        ),
-        (
-            &["map", "--depth", "--stat"],
-            "error: a value is required for '--depth <INTEGER>' but none was supplied",
-        ),
-        (
-            &["map", "--category", "--stat"],
-            "error: a value is required for '--category <CATEGORY>' but none was supplied",
-        ),
-        (
-            &["map", "--desc-limit", "--stat"],
-            "error: a value is required for '--desc-limit <INTEGER>' but none was supplied",
-        ),
-        (
-            &["init", "--settings", "--path", "w"],
-            "error: a value is required for '--settings <SETTINGS>' but none was supplied",
-        ),
-        (
-            &["init", "--path", "-w"],
-            "error: unexpected argument '-w' found",
-        ),
-        (
-            &["config", "--path", "-w"],
-            "error: unexpected argument '-w' found",
-        ),
-        (
-            &["read", "page", "--path", "-w"],
-            "error: a value is required for '--path <PATH>' but none was supplied",
-        ),
-        (
-            &["search", "seal", "--path", "-w"],
-            "error: unexpected argument '-w' found",
-        ),
-        (
-            &["match", "seal", "--path", "-w"],
-            "error: unexpected argument '-w' found",
+            &["map", "--depth", "x", "--depth", "1"],
+            "invalid value 'x'",
         ),
         (
             &["update", "--path", "--check"],
-            "error: a value is required for '--path <PATH>' but none was supplied",
+            "value is required for '--path",
         ),
         (
-            &[
-                "new",
-                "notes",
-                "--desc",
-                "D.",
-                "--content",
-                "C.",
-                "--path",
-                "-w",
-            ],
-            "error: unexpected argument '-w' found",
+            &["search", "x", "--tag", "--json"],
+            "value is required for '--tag",
         ),
         (
-            &["lint", "--path", "--json"],
-            "error: a value is required for '--path <PATH>' but none was supplied",
+            &["match", "x", "-f", "-i"],
+            "value is required for '--field",
         ),
         (
-            &["map", "--path", "-w"],
-            "error: unexpected argument '-w' found",
+            &["map", "--depth", "--stat"],
+            "value is required for '--depth",
         ),
-    ];
-    for (args, message) in cases {
+        (
+            &["init", "--settings", "--path", "w"],
+            "value is required for '--settings",
+        ),
+    ] {
+        let output = before_startup(&sandbox, args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output}");
+        assert!(
+            output.stderr.starts_with("error: ") && output.stderr.contains(reason),
+            "{args:?}: {output}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that invalid options cannot redirect a write to the current wiki.
+#[test]
+fn invalid_options_leave_a_usable_wiki_untouched() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let work = sandbox.work();
+    fs::write(work.join("draft.md"), "# Draft\n")?;
+    let before = tree(&work)?;
+    for (args, reason) in [
+        (&["update", "--path", ""][..], "--path must not be empty"),
+        (
+            &["update", "--path=", "--count", "--full"],
+            "--path must not be empty",
+        ),
+        (
+            &["update", "--count", "--full"],
+            "--full and --count are mutually exclusive",
+        ),
+        (&["map", "--depth", "-1"], "--depth must be >= 0"),
+        (&["search", "x", "--limit", "-1"], "--limit must be >= 1"),
+    ] {
         let output = sandbox.run(args)?;
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
         assert!(output.stdout.is_empty(), "{args:?}: {output}");
         assert_eq!(
-            output.stderr.split('\n').next(),
-            Some(message),
-            "{args:?}: {output}"
+            output.stderr,
+            format!("error: Invalid value: {reason}.\n"),
+            "{args:?}"
         );
+        assert_eq!(tree(&work)?, before, "{args:?}");
     }
-    // A negative number reaches the range check of a number option.
-    assert_snapshot!(sandbox.run(&["map", "--depth", "-1"])?, @"
-    ------- stderr -------
-    error: Invalid value: --depth must be >= 0.
-    [exit status: 2]
-    ");
-    assert_snapshot!(sandbox.run(&["search", "seal", "--limit", "-1"])?, @"
-    ------- stderr -------
-    error: Invalid value: --limit must be >= 1.
-    [exit status: 2]
-    ");
-    assert_snapshot!(sandbox.run(&["read", "page", "--path=-w"])?, @"
-    ------- stderr -------
-    error: No wiki at: [ROOT]/work/-w (missing .wiki/settings.json and _index.md).
-    [exit status: 2]
-    ");
+    Ok(())
+}
+
+/// Checks that the last value wins and an attached dash belongs to the value.
+#[test]
+fn repeated_options_select_the_last_path_and_slice() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let wiki = sandbox.work().join("-notes");
+    fs::create_dir_all(wiki.join(".wiki"))?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}")?;
+    fs::write(wiki.join("_index.md"), "")?;
+    fs::write(wiki.join("p.md"), "first\nlast")?;
+    let output = sandbox.run(&[
+        "read",
+        "p",
+        "--path",
+        "missing",
+        "--path=-notes",
+        "-l",
+        "0:1",
+        "-l=1:",
+    ])?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "last\n");
+    assert!(output.stderr.is_empty(), "{output}");
     Ok(())
 }

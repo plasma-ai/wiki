@@ -489,7 +489,7 @@ impl fmt::Display for WriteError {
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
-    use std::sync::Mutex;
+    use std::os::unix::net::UnixStream;
 
     use super::*;
 
@@ -509,161 +509,107 @@ mod tests {
         }
     }
 
-    /// A writer whose every write panics, as it flushes first.
-    struct Panicking;
+    /// Checks that an interrupted write cannot be replayed when the reader resumes.
+    #[test]
+    fn an_abandoned_write_is_the_last_write() -> io::Result<()> {
+        let (mut reader, writer) = UnixStream::pair()?;
+        reader.set_read_timeout(Some(Duration::from_secs(10)))?;
+        writer.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let mut stream = Stream::new(Box::new(writer), Arc::new(AtomicBool::new(true)))?;
 
-    impl Write for Panicking {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.flush()?;
-            Ok(bytes.len())
-        }
+        // Hold the reader until the interrupted write returns.
+        let page = vec![b'x'; 1 << 21];
+        assert!(stream.write_all(&page).is_err());
+        assert!(stream.write_all(b"while blocked").is_err());
+        let mut shown = vec![0; page.len()];
+        reader.read_exact(&mut shown)?;
+        assert!(shown == page, "the abandoned write lost or reordered bytes");
 
-        fn flush(&mut self) -> io::Result<()> {
-            panic!("the writer panics");
-        }
+        assert!(stream.write_all(b"after draining").is_err());
+        drop(stream);
+        assert_eq!(reader.read(&mut [0])?, 0);
+        Ok(())
     }
 
-    /// A writer that takes up to three bytes of each write but its second
-    /// and third, which fail as a write that would block, as a pipe a reader
-    /// drains slowly. Each write flushes first, as [`Panicking`]'s does, so
-    /// the flush the stream never asks for runs too.
-    struct Halting {
-        /// The bytes it has taken.
-        taken: Arc<Mutex<Vec<u8>>>,
-        /// The count of writes so far.
-        calls: usize,
+    /// A sink that takes three bytes at a time and blocks until the reader is ready again.
+    struct Slow {
+        interrupted: bool,
+        ready: Arc<AtomicBool>,
+        writer: UnixStream,
     }
 
-    impl Write for Halting {
+    impl Write for Slow {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.flush()?;
-            self.calls += 1;
-            if matches!(self.calls, 2 | 3) {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if !self.ready.swap(false, Ordering::Relaxed) {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            let count = bytes.len().min(3);
-            self.taken
-                .lock()
-                .expect("the test should not panic")
-                .extend_from_slice(&bytes[..count]);
-            Ok(count)
+            self.writer.write(&bytes[..bytes.len().min(3)])
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+            self.writer.flush()
         }
     }
 
-    /// Checks that a write to a pipe whose reader has stalled is left once
-    /// the run has been asked to stop, and that the stream refuses each
-    /// write after it, even once the left one has ended, so its bytes reach
-    /// the reader once.
+    /// Checks that a retried flush resumes after the last byte accepted by the reader.
     #[test]
-    fn a_write_the_run_has_left_refuses_every_later_write() -> io::Result<()> {
-        let (mut reader, writer) = io::pipe()?;
-        let mut stream = Stream::new(Box::new(writer), Arc::new(AtomicBool::new(true)))?;
-        // More than any pipe holds, so the write waits for the reader.
-        let left = vec![b'x'; 1 << 20];
-
-        for bytes in [left.as_slice(), b"refused"] {
-            let error = stream.write(bytes).expect_err("the write should be left");
-            assert_eq!(error.to_string(), "the run was asked to stop");
-        }
-        let drained = thread::spawn(move || {
-            let mut read = Vec::new();
-            reader.read_to_end(&mut read).map(|_| read)
-        });
-        // The left write ends once the reader drains the pipe, and the
-        // stream still refuses what comes after it.
-        thread::sleep(GRACE);
-        let error = stream
-            .write(b"refused")
-            .expect_err("the write should be refused");
-        assert_eq!(error.to_string(), "the run was asked to stop");
-        // The pipe ends once the thread has dropped its end.
-        drop(stream);
-        let read = drained.join().expect("the reader should not panic")?;
-        assert_eq!(read, left);
-        Ok(())
-    }
-
-    /// Checks that a buffered stream whose writer takes part of a write and
-    /// then fails sends each byte once: the write reports what was taken,
-    /// and a later flush sends only the rest.
-    #[test]
-    fn a_write_cut_short_sends_each_byte_once() -> io::Result<()> {
-        let taken = Arc::new(Mutex::new(Vec::new()));
-        let writer = Halting {
-            taken: Arc::clone(&taken),
-            calls: 0,
+    fn a_retried_flush_delivers_each_byte_once() -> io::Result<()> {
+        let (mut reader, writer) = UnixStream::pair()?;
+        reader.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let ready = Arc::new(AtomicBool::new(true));
+        let sink = Slow {
+            interrupted: false,
+            ready: Arc::clone(&ready),
+            writer,
         };
-        let mut stdout = BufWriter::new(Stream::new(
-            Box::new(writer),
-            Arc::new(AtomicBool::new(false)),
-        )?);
-
-        stdout.write_all(b"abcdef")?;
-        let error = stdout.flush().expect_err("the flush should fail");
+        let mut output = BufWriter::new(Stream::new(Box::new(sink), Arc::default())?);
+        output.write_all(b"abcdef")?;
+        let error = output.flush().expect_err("the reader is stalled");
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-        stdout.flush()?;
-        let taken = taken.lock().expect("the writer should not panic");
-        assert_eq!(taken.as_slice(), b"abcdef");
+        ready.store(true, Ordering::Relaxed);
+        output.flush()?;
+        drop(output);
+
+        let mut shown = Vec::new();
+        reader.read_to_end(&mut shown)?;
+        assert_eq!(shown, b"abcdef");
         Ok(())
     }
 
-    /// A writer whose first write is interrupted, whose second takes two
-    /// bytes, and whose every write after them takes none. Each write
-    /// flushes first, as [`Panicking`]'s does, so the flush the stream never
-    /// asks for runs too.
-    struct Stalling {
-        /// The count of writes so far.
-        calls: usize,
-    }
-
-    impl Write for Stalling {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.flush()?;
-            self.calls += 1;
-            match self.calls {
-                1 => Err(io::ErrorKind::Interrupted.into()),
-                2 => Ok(bytes.len().min(2)),
-                _ => Ok(0),
-            }
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Checks that a stream retries a write that was interrupted, reports
-    /// the bytes taken before a write that takes none, and fails the next
-    /// write as one that wrote nothing.
+    /// Checks that a fixed sink reports its last successful bytes before a zero-length write.
     #[test]
-    fn a_write_that_takes_nothing_fails_once_nothing_more_is_taken() -> io::Result<()> {
-        let mut stream = Stream::new(
-            Box::new(Stalling { calls: 0 }),
-            Arc::new(AtomicBool::new(false)),
-        )?;
-
-        assert_eq!(stream.write(b"abcd").ok(), Some(2));
-        let error = stream.write(b"cd").expect_err("the write should fail");
+    fn a_full_sink_reports_write_zero() -> io::Result<()> {
+        let sink = io::Cursor::new([0_u8; 2]);
+        let mut stream = Stream::new(Box::new(sink), Arc::default())?;
+        assert_eq!(stream.write(b"abcd")?, 2);
+        let error = stream.write_all(b"cd").expect_err("the sink is full");
         assert_eq!(error.kind(), io::ErrorKind::WriteZero);
         Ok(())
     }
 
-    /// Checks that a stream whose writer has panicked fails the write that
-    /// panicked and each write after it.
-    #[test]
-    fn a_stream_whose_writer_panicked_fails_each_write() -> io::Result<()> {
-        let mut stream = Stream::new(Box::new(Panicking), Arc::new(AtomicBool::new(false)))?;
+    /// A sink that terminates the output thread on the first write.
+    struct Panicking;
 
-        for _ in 0..2 {
-            let error = stream
-                .write_all(b"text")
-                .expect_err("the write should fail");
-            assert_eq!(error.to_string(), "the writer of the stream has ended");
+    impl Write for Panicking {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            panic!("writer stopped");
         }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Checks that a lost writer fails both the pending write and later writes.
+    #[test]
+    fn a_writer_panic_fails_the_stream() -> io::Result<()> {
+        let mut stream = Stream::new(Box::new(Panicking), Arc::default())?;
+        assert!(stream.write_all(b"pending").is_err());
+        assert!(stream.write_all(b"later").is_err());
         Ok(())
     }
 }

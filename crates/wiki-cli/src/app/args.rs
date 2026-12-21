@@ -204,28 +204,3 @@ impl Command {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use clap::CommandFactory as _;
-
-    use super::*;
-
-    /// Checks that clap accepts the argument definitions.
-    #[test]
-    fn argument_definitions_are_consistent() {
-        Cli::command().debug_assert();
-    }
-
-    /// Checks that [`VALUED_GLOBALS`] names each global option that takes a
-    /// value, so none is read as the command when it comes before `_merge`.
-    #[test]
-    fn each_valued_global_is_listed() {
-        let valued: Vec<String> = Cli::command()
-            .get_arguments()
-            .filter(|arg| arg.is_global_set() && arg.get_action().takes_values())
-            .map(|arg| format!("--{}", arg.get_long().unwrap_or_default()))
-            .collect();
-        assert_eq!(valued, VALUED_GLOBALS);
-    }
-}

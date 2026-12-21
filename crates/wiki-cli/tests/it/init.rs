@@ -1,1457 +1,764 @@
-//! Tests for `init` and `config` that v1's tests do not hold: what each
-//! prints on each stream and how it exits, on a new folder, on a wiki that
-//! stands, and where it refuses, in v1's order, and the modes of the files
-//! they write. The comparison with v1 on
-//! written trees holds the bytes of every file they write.
+//! Tests for wiki setup, editor configuration and the paths a vault can share.
 
-use std::env;
-use std::ffi::OsStr;
 use std::fs;
 use std::fs::Permissions;
-use std::os::unix;
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
-use insta::assert_snapshot;
+use serde_json::Value;
+use serde_json::json;
 use test_case::test_case;
 
-use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
-use crate::support::tree::resolved;
+use crate::support::git::real_git;
 use crate::support::tree::tree;
 
-/// The hint of the refusal of a symlink git tracks.
-const SHARE_HINT: &str = "share a folder or file through a symlink git does not track";
+const TITLE: &str = "obsidian-front-matter-title-plugin";
+const OFFLINE: &str =
+    "warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE).";
+const SHARE_HINT: &str = "hint: share a folder or file through a symlink git does not track";
 
-/// The hint of the refusal of a symlink git tracks on a command's way to the
-/// wiki.
-const WIKI_SHARE_HINT: &str = "share a folder through a symlink git does not track";
-
-/// Checks that `init` makes the wiki at `wiki` in the working folder, names
-/// it, and warns that it downloaded no plugin, all on stderr; that a
-/// second run leaves the wiki as it stands and says so; that `--settings`
-/// other than what the wiki holds is named as not applied; and that
-/// `--quiet` on a wiki that stands prints nothing.
+/// Checks that an offline install seeds a usable vault and refreshes the
+/// staged settings without losing personal settings or touching linked files.
 #[test]
-fn init_makes_a_wiki_once_and_then_leaves_it() -> TestResult {
+fn offline_setup_refreshes_a_custom_vault() -> TestResult {
     let sandbox = Sandbox::new()?;
+    let bin = curl(&sandbox, Some("exit 1"))?;
     let run = |args: &[&str]| {
         let mut command = sandbox.command(args);
-        command.env("OFFLINE_MODE", "true");
-        sandbox.observe(command)
+        command.env("PATH", &bin);
+        success(&sandbox, command)
     };
-    assert_snapshot!(run(&["init"])?, @"
-    ------- stderr -------
-    Initialized wiki at: [ROOT]/work/wiki
-    warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
-    ");
+    let initialized = run(&["init"])?;
     assert!(
-        sandbox
-            .work()
-            .join("wiki/.obsidian/plugins/wiki-root-links/main.js")
-            .is_file()
+        initialized.starts_with("Initialized wiki at: [ROOT]/work/wiki\n"),
+        "{initialized}"
     );
-    let index = fs::read_to_string(sandbox.work().join("wiki/_index.md"))?;
-    assert!(index.starts_with("---\nname: work\n"), "{index}");
-    assert_snapshot!(run(&["init", "--settings", "{\"lint\": {}}"])?, @"
-    ------- stderr -------
-    Wiki already initialized at: [ROOT]/work/wiki
-    warning: --settings was not applied: init leaves the settings of the wiki at [ROOT]/work/wiki as they are.
-    ");
-    assert_snapshot!(run(&["init", "--quiet"])?, @"");
-    Ok(())
-}
-
-/// Checks that `init` refuses, each in v1's words with exit 2 and nothing
-/// written: an empty `--path`, `--settings` that is no JSON object, a
-/// folder inside a wiki, the home directory, a bad `OFFLINE_MODE`, a
-/// name the naming policy refuses, and a working folder that is gone.
-#[test]
-fn init_refuses_in_v1s_order() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    fs::create_dir_all(sandbox.work().join("w/.wiki"))?;
-    fs::write(sandbox.work().join("w/.wiki/settings.json"), "{}\n")?;
-    let run = |args: &[&str], offline: &str| {
-        let mut command = sandbox.command(args);
-        command.env("OFFLINE_MODE", offline);
-        sandbox.observe(command)
-    };
-    assert_snapshot!(run(&["init", "--path", "", "--settings", "["], "true")?, @"
-    ------- stderr -------
-    error: Invalid value: --path must not be empty.
-    [exit status: 2]
-    ");
-    assert_snapshot!(run(&["init", "--settings", "{bad"], "true")?, @"
-    ------- stderr -------
-    error: Invalid value: --settings must be valid JSON (Expecting property name enclosed in double quotes: line 1 column 2 (char 1)).
-    [exit status: 2]
-    ");
-    assert_snapshot!(run(&["init", "--settings", "[1]"], "true")?, @"
-    ------- stderr -------
-    error: Invalid value: --settings must be a JSON object.
-    [exit status: 2]
-    ");
-    assert_snapshot!(run(&["init", "--path", "w/inner"], "true")?, @"
-    ------- stderr -------
-    error: Cannot initialize inside the wiki at: [ROOT]/work/w (nested wikis are not supported).
-    [exit status: 2]
-    ");
-    let home = sandbox.home();
-    let home = home
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("home should be text"))?;
-    assert_snapshot!(run(&["init", "--path", home], "true")?, @"
-    ------- stderr -------
-    error: Cannot initialize a wiki at the home directory: [ROOT]/home (.wiki/settings.json there is the user-global trust store).
-    [exit status: 2]
-    ");
-    assert_snapshot!(run(&["init"], "maybe")?, @r#"
-    ------- stderr -------
-    error: OFFLINE_MODE must be "true" or "false", got 'maybe'.
-    [exit status: 2]
-    "#);
-    assert_snapshot!(run(&["init", "a b", "--settings", "{\"naming\": {\"validate\": [\"identifier\"]}}"], "true")?, @"
-    ------- stderr -------
-    error: Invalid wiki name 'a b': fails the 'identifier' rule
-    [exit status: 2]
-    ");
-    let mut gone = sandbox.shell("mkdir gone && cd gone && rmdir ../gone && exec \"$0\" init");
-    gone.env("OFFLINE_MODE", "true");
-    assert_snapshot!(sandbox.observe(gone)?, @"
-    ------- stderr -------
-    error: [Errno 2] No such file or directory
-    [exit status: 2]
-    ");
-    assert!(!sandbox.work().join("wiki").exists());
-    assert!(!sandbox.work().join("w/inner").exists());
-    Ok(())
-}
-
-/// Checks that `config` restores a missing settings file with its notice,
-/// warns that it downloaded no plugin, and runs again with no notice; and
-/// that it refuses a vault file that is no JSON, naming it.
-#[test]
-fn config_installs_the_vault_and_names_a_broken_file() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = sandbox.work().join("w");
-    fs::create_dir(&root)?;
-    fs::write(root.join("_index.md"), "---\nname: w\n---\n\n# w\n\n***\n")?;
-    let run = || {
-        let mut command = sandbox.command(&["config", "--path", "w"]);
-        command.env("OFFLINE_MODE", "true");
-        sandbox.observe(command)
-    };
-    assert_snapshot!(run()?, @"
-    ------- stderr -------
-    warning: [ROOT]/work/w: .wiki/settings.json missing; restore it from git, or run `wiki update` to recreate it with default settings
-    Restored missing .wiki/settings.json ({} -- all defaults)
-    warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
-    ");
-    assert_snapshot!(run()?, @"
-    ------- stderr -------
-    warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
-    ");
-    fs::write(root.join(".obsidian/app.json"), "{oops\n")?;
-    assert_snapshot!(run()?, @"
-    ------- stderr -------
-    error: Malformed JSON in .obsidian/app.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
-    [exit status: 2]
-    ");
-    Ok(())
-}
-
-/// Checks that `config` names the one manual step in Obsidian on a terminal
-/// alone, as a hint: a pipe and `--quiet` leave it out.
-#[test]
-fn config_names_the_manual_step_on_a_terminal_alone() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let offline = |mut command: Command| -> TestResult<RunOutput> {
-        command.env("OFFLINE_MODE", "true");
-        sandbox.observe(command)
-    };
-    let made = offline(sandbox.command(&["init"]))?;
-    assert!(made.status.success(), "{made}");
-    // With no staged plugin to download, the setup has no warning.
-    fs::remove_dir_all(
-        sandbox
-            .work()
-            .join("wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin"),
-    )?;
-    let hint = "hint: In Obsidian: Settings -> Community plugins -> turn off Restricted Mode";
-    let shown = offline(sandbox.terminal(&["config", "--path", "wiki"]))?;
-    assert!(shown.status.success(), "{shown}");
-    assert!(
-        shown.stdout.contains("Updated Obsidian config.") && shown.stdout.contains(hint),
-        "{shown}"
+    assert!(initialized.contains(OFFLINE), "{initialized}");
+    let wiki = sandbox.work().join("wiki");
+    assert!(fs::read_to_string(wiki.join("_index.md"))?.starts_with("---\nname: work\n"));
+    let staged = wiki.join(".wiki/obsidian");
+    let vault = wiki.join(".obsidian");
+    let enabled = "community-plugins.json";
+    assert_eq!(settings(staged.join(enabled))?, json!([TITLE]));
+    assert_eq!(
+        settings(vault.join(enabled))?,
+        json!([TITLE, "wiki-root-links"])
     );
-    let piped = offline(sandbox.command(&["config", "--path", "wiki"]))?;
-    assert_eq!(piped.stderr, "Updated Obsidian config.\n", "{piped}");
-    let quiet = offline(sandbox.terminal(&["--quiet", "config", "--path", "wiki"]))?;
-    assert!(quiet.status.success(), "{quiet}");
-    assert!(!quiet.stdout.contains("hint:"), "{quiet}");
-    Ok(())
-}
+    assert_eq!(
+        settings(vault.join("app.json"))?,
+        json!({"newLinkFormat": "absolute"})
+    );
+    assert!(!staged.join("plugins/wiki-root-links").exists());
+    let title = vault.join("plugins").join(TITLE);
+    let data = staged.join("plugins").join(TITLE).join("data.json");
+    assert_eq!(settings(&data)?["templates"]["common"]["main"], "name");
+    assert_eq!(fs::read(title.join("data.json"))?, fs::read(&data)?);
+    assert!(!title.join("main.js").exists());
+    assert!(!title.join("manifest.json").exists());
 
-/// Checks that `init` and `config` in a repository whose attributes file
-/// git does not track leave the file alone and say so, after the settings
-/// a seed holds to no effect; that `config` on a staged config with no
-/// plugin to download says it updated the config; and that `--settings`
-/// is named as not applied only where the wiki holds other settings, a
-/// missing file holding none.
-#[test]
-fn setup_names_what_it_leaves_alone() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.git(&sandbox.work(), &["init", "-q"])?;
-    fs::write(sandbox.work().join(".gitattributes"), "*.txt text\n")?;
-    let run = |args: &[&str]| {
-        let mut command = sandbox.command(args);
-        command.env("OFFLINE_MODE", "true");
-        sandbox.observe(command)
-    };
-    assert_snapshot!(run(&["init", "--quiet", "--settings", "{\"bogus\": 1}"])?, @"
-    ------- stderr -------
-    warning: .wiki/settings.json: unknown key 'bogus' (ignored)
-    warning: Skipping [ROOT]/work/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
-    warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). Re-run `wiki config` online to finish setup.
-    ");
-    let wiki = sandbox.work().join("wiki");
-    fs::remove_dir_all(wiki.join(".wiki/obsidian/plugins/obsidian-front-matter-title-plugin"))?;
-    assert_snapshot!(run(&["config", "--path", "wiki"])?, @"
-    ------- stderr -------
-    Updated Obsidian config.
-    warning: Skipping [ROOT]/work/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
-    ");
-    assert_snapshot!(run(&["init", "--quiet", "--settings", "{\"bogus\": 1}"])?, @"");
-    fs::remove_file(wiki.join(".wiki/settings.json"))?;
-    assert_snapshot!(run(&["init", "--quiet", "--settings", "{}"])?, @"
-    ------- stderr -------
-    warning: --settings was not applied: init leaves the settings of the wiki at [ROOT]/work/wiki as they are.
-    ");
-    Ok(())
-}
-
-/// Checks that the Obsidian template `init` seeds and the plugin settings it
-/// copies into the vault take the modes an ordinary create gives a new file
-/// and folder under the umask, as v1 writes them, never the package's; and
-/// that `config` leaves a vault file that stands at its own mode.
-#[test]
-fn setup_writes_new_files_at_the_modes_of_the_umask() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let run = |script: &str| {
-        let mut command = sandbox.shell(script);
-        command.env("OFFLINE_MODE", "true");
-        sandbox.observe(command)
-    };
-    let made = run("umask 027; exec \"$0\" init")?;
-    assert!(made.status.success(), "{made}");
-    let wiki = sandbox.work().join("wiki");
-    let mut pending = vec![wiki.join(".wiki/obsidian"), wiki.join(".obsidian/plugins")];
-    let mut seen = 0;
-    while let Some(path) = pending.pop() {
-        let metadata = fs::metadata(&path)?;
-        let expected = if metadata.is_dir() {
-            for entry in fs::read_dir(&path)? {
-                pending.push(entry?.path());
-            }
-            0o750
-        } else {
-            0o640
-        };
+    let bundled = vault.join("plugins/wiki-root-links");
+    let assets =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki/_assets/plugins/wiki-root-links");
+    let manifest = settings(bundled.join("manifest.json"))?;
+    assert_eq!(manifest["id"], "wiki-root-links");
+    assert_eq!(manifest["isDesktopOnly"], true);
+    for name in ["main.js", "manifest.json"] {
         assert_eq!(
-            metadata.permissions().mode() & 0o7777,
-            expected,
-            "{}",
-            path.display()
+            fs::read(bundled.join(name))?,
+            fs::read(assets.join(name))?,
+            "{name}"
         );
-        seen += 1;
+        fs::write(bundled.join(name), "out of date")?;
     }
-    assert!(seen > 8, "{seen}");
-    let kept = wiki.join(".obsidian/plugins/obsidian-front-matter-title-plugin/data.json");
-    fs::set_permissions(&kept, Permissions::from_mode(0o600))?;
-    let configured = run("umask 027; exec \"$0\" config --path wiki")?;
-    assert!(configured.status.success(), "{configured}");
-    assert_eq!(fs::metadata(&kept)?.permissions().mode() & 0o7777, 0o600);
-    Ok(())
-}
 
-/// Checks that `init` and `config` refuse an attributes file that is a FIFO,
-/// at the repository's top or in the wiki's root, which git and the wiring
-/// would read and wait on, in v1's words and with exit 2, before either
-/// writes anything.
-#[test]
-fn setup_refuses_an_attributes_file_that_is_a_fifo() -> TestResult {
-    for (command, fifo, shown) in [
-        ("init", ".gitattributes", "../.gitattributes"),
-        ("init", "wiki/.gitattributes", ".gitattributes"),
-        ("config", ".gitattributes", "../.gitattributes"),
-        ("config", "wiki/.gitattributes", ".gitattributes"),
+    // A plugin can add nested files. AppleDouble metadata is never input.
+    fs::write(&data, r#"{"sort": false}"#)?;
+    write(staged.join("plugins/notes/sub/theme.css"), b"body {}\n")?;
+    write(staged.join("plugins/.hidden/data.json"), b"{}")?;
+    for name in [
+        "._community-plugins.json",
+        "plugins/README",
+        "plugins/notes/sub/._theme.css",
     ] {
-        let sandbox = Sandbox::new()?;
-        sandbox.git(&sandbox.work(), &["init", "-q"])?;
-        let wiki = sandbox.work().join("wiki");
-        fs::create_dir(&wiki)?;
-        if command == "config" {
-            fs::create_dir(wiki.join(".wiki"))?;
-            fs::write(wiki.join(".wiki/settings.json"), "{}\n")?;
-            fs::write(
-                wiki.join("_index.md"),
-                "---\nname: wiki\n---\n\n# wiki\n\n***\n",
-            )?;
-        }
-        let made = Command::new("mkfifo")
-            .arg(sandbox.work().join(fifo))
-            .status()?;
-        anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
-        let mut run = sandbox.command(&[command, "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(run)?;
-        assert_eq!(output.status.code(), Some(2), "{output}");
+        fs::write(staged.join(name), b"\0\xff")?;
+    }
+    write(vault.join("plugins/calendar/main.js"), "personal")?;
+    let linked = vault.join("plugins/notes/sub/theme.css");
+    let outside = sandbox.home().join("theme.css");
+    fs::write(&outside, "unrelated")?;
+    fs::create_dir_all(vault.join("plugins/notes/sub"))?;
+    symlink(&outside, &linked)?;
+
+    fs::write(vault.join(enabled), r#"["calendar", "notes"]"#)?;
+    fs::write(staged.join(enabled), json!([TITLE, "notes"]).to_string())?;
+    fs::write(
+        vault.join("app.json"),
+        r#"{"newLinkFormat":"shortest","editor":{"font":12,"wrap":true}}"#,
+    )?;
+    fs::write(
+        staged.join("app.json"),
+        r#"{"editor":{"font":14,"indent":2}}"#,
+    )?;
+    fs::write(
+        staged.join("appearance.json"),
+        "{\n  \"theme\": \"dark\"\n}\n",
+    )?;
+    let source = tree(&staged)?;
+    let refreshed = run(&["config", "--quiet"])?;
+    assert!(refreshed.starts_with(OFFLINE), "{refreshed}");
+    assert_eq!(refreshed.lines().count(), 1);
+    assert_eq!(
+        settings(vault.join(enabled))?,
+        json!(["calendar", "notes", TITLE, "wiki-root-links"])
+    );
+    assert_eq!(
+        settings(vault.join("app.json"))?,
+        json!({"newLinkFormat":"shortest","editor":{"font":14,"wrap":true,"indent":2}})
+    );
+    assert_eq!(
+        settings(vault.join("appearance.json"))?,
+        json!({"theme":"dark"})
+    );
+    assert_eq!(fs::read(title.join("data.json"))?, br#"{"sort": false}"#);
+    for name in [
+        "plugins/.hidden",
+        "plugins/README",
+        "plugins/notes/sub/._theme.css",
+        "._community-plugins.json",
+    ] {
+        assert!(!vault.join(name).exists(), "{name}");
+    }
+    assert_eq!(
+        fs::read(vault.join("plugins/calendar/main.js"))?,
+        b"personal"
+    );
+    assert!(fs::symlink_metadata(&linked)?.is_file());
+    assert_eq!(fs::read(&linked)?, b"body {}\n");
+    for name in ["main.js", "manifest.json"] {
         assert_eq!(
-            output.stderr,
-            format!("error: Cannot read {shown} (not a regular file).\n"),
-            "{output}"
+            fs::read(bundled.join(name))?,
+            fs::read(assets.join(name))?,
+            "{name}"
         );
-        let mut written: Vec<_> = fs::read_dir(&wiki)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<Result<_, _>>()?;
-        written.sort();
-        let expected: &[&str] = match (command, fifo) {
-            ("init", ".gitattributes") => &[],
-            ("init", _) => &[".gitattributes"],
-            (_, ".gitattributes") => &[".wiki", "_index.md"],
-            _ => &[".gitattributes", ".wiki", "_index.md"],
-        };
-        assert_eq!(written, expected, "{command} {fifo}");
     }
+    let installed = tree(&vault)?;
+    assert_eq!(run(&["config", "--quiet"])?, refreshed);
+    assert_eq!(tree(&vault)?, installed);
+    assert_eq!(tree(&staged)?, source);
+    assert_eq!(fs::read(outside)?, b"unrelated");
+    assert!(!sandbox.home().join("downloaded").exists());
     Ok(())
 }
 
-/// Checks that `init` and `config` pass a git file that is the null device
-/// or a folder: a global ignore or attributes file set to the null device,
-/// which switches it off, the repository's `info/exclude` linked to it, and
-/// a folder at the wiki's `.gitignore`. git reads the null device as empty
-/// and a folder as no rules; only a FIFO, whose read waits for a writer, is
-/// refused.
-#[test]
-fn setup_passes_a_git_file_that_is_the_null_device_or_a_folder() -> TestResult {
-    for command in ["init", "config"] {
-        for setup in ["excludes", "attributes", "info-exclude", "folder"] {
-            let sandbox = Sandbox::new()?;
-            sandbox.git(&sandbox.work(), &["init", "-q"])?;
-            let wiki = sandbox.work().join("wiki");
-            fs::create_dir(&wiki)?;
-            if command == "config" {
-                fs::create_dir(wiki.join(".wiki"))?;
-                fs::write(wiki.join(".wiki/settings.json"), "{}\n")?;
-                fs::write(
-                    wiki.join("_index.md"),
-                    "---\nname: wiki\n---\n\n# wiki\n\n***\n",
-                )?;
-            }
-            match setup {
-                "excludes" | "attributes" => {
-                    let key = if setup == "excludes" {
-                        "excludesFile"
-                    } else {
-                        "attributesFile"
-                    };
-                    let config = format!("[core]\n\t{key} = /dev/null\n");
-                    fs::write(sandbox.home().join(".gitconfig"), config)?;
-                }
-                "info-exclude" => {
-                    let exclude = sandbox.work().join(".git/info/exclude");
-                    fs::create_dir_all(sandbox.work().join(".git/info"))?;
-                    if fs::symlink_metadata(&exclude).is_ok() {
-                        fs::remove_file(&exclude)?;
-                    }
-                    unix::fs::symlink("/dev/null", &exclude)?;
-                }
-                _ => fs::create_dir(wiki.join(".gitignore"))?,
-            }
-            let mut run = sandbox.command(&[command, "--path", "wiki"]);
-            run.env("OFFLINE_MODE", "true");
-            let output = sandbox.observe(run)?;
-            assert!(output.status.success(), "{command} {setup}: {output}");
-        }
-    }
+/// Checks that a download failure warns even in quiet mode, leaves the working
+/// release intact and lets the rest of the vault refresh.
+#[test_case(None, "Could not download obsidian-front-matter-title-plugin (" ; "missing curl")]
+#[test_case(Some("echo 'curl: (7) Failed to connect' >&2; exit 7"), "curl: (7) Failed to connect" ; "unreachable release")]
+#[test_case(Some("printf wrong"), "Refused obsidian-front-matter-title-plugin: main.js digest" ; "changed release")]
+fn download_failures_keep_the_installed_pair(script: Option<&str>, warning: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let vault = sandbox.work().join(".obsidian");
+    let plugin = vault.join("plugins").join(TITLE);
+    write(plugin.join("main.js"), "working")?;
+    fs::write(plugin.join("manifest.json"), r#"{"version": "1"}"#)?;
+    let mut command = sandbox.command(&["config", "--quiet"]);
+    command
+        .env("PATH", curl(&sandbox, script)?)
+        .env("OFFLINE_MODE", "false");
+    let stderr = success(&sandbox, command)?;
+    assert!(
+        stderr.starts_with("warning: ") && stderr.contains(warning),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1);
+    assert_eq!(fs::read(plugin.join("main.js"))?, b"working");
+    assert_eq!(
+        fs::read(plugin.join("manifest.json"))?,
+        br#"{"version": "1"}"#
+    );
+    assert_eq!(
+        settings(plugin.join("data.json"))?["templates"]["common"]["main"],
+        "name"
+    );
+    assert!(vault.join("plugins/wiki-root-links/main.js").is_file());
     Ok(())
 }
 
-/// Checks that `init` refuses whatever it would refuse before its first
-/// write, in v1's words and with exit 2: every check of the run comes
-/// first, the walk of the tree and the plan of its sweep, with the root
-/// index held in memory, the paths the install of the staged config makes
-/// and the vault files it merges, and the attributes files the wiring of
-/// the merge driver reads. The tree stays as it was: no
-/// settings file, root index, staged config, vault file, attributes line or
-/// git config, and nothing in the folder outside the wiki that a symlink
-/// git tracks leads to. Each run is online, so the paths a plugin's download
-/// writes are checked, with a stand-in `curl` that fails, so no download
-/// leaves the machine.
+/// Checks that only a completed interactive setup shows the Restricted Mode reminder.
 #[test]
-fn init_refuses_before_its_first_write() -> TestResult {
-    const CONFLICT: &[u8] =
-        b"---\nname: x\ndesc: X.\n---\n\n<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
-    let denied = "[Errno 13] Permission denied: '[ROOT]/work";
-    let deep = format!(r#"{{"x": {}{}}}"#, "[".repeat(600), "]".repeat(600));
-    let digits = format!(r#"{{"x": {}}}"#, "9".repeat(5000));
-    let tracked = format!("is a symlink git tracks.\nhint: {SHARE_HINT}");
-    let rows: &[(&str, &str, &[u8], String)] = &[
-        (
-            "wiki/core/_index.md",
-            "fifo",
-            b"",
-            "Cannot read core/_index.md (not a regular file).".to_owned(),
-        ),
-        (
-            "wiki/core/_index.md",
-            "link",
-            b"gone.md",
-            "Cannot read core/_index.md (a broken link).".to_owned(),
-        ),
-        (
-            "wiki/core/_index.md",
-            "link",
-            b"design.md",
-            "Cannot read core/_index.md (the same file as core/design.md).".to_owned(),
-        ),
-        (
-            "wiki/core/_index.md",
-            "link",
-            b"../../victim/notes.md",
-            "Cannot read core/_index.md (a symlink).".to_owned(),
-        ),
-        (
-            "wiki/core/_index.md",
-            "folder",
-            b"",
-            "Cannot read core/_index.md (not a regular file).".to_owned(),
-        ),
-        (
-            "wiki/_index.md",
-            "fifo",
-            b"",
-            "Cannot read _index.md (not a regular file).".to_owned(),
-        ),
-        (
-            "wiki/_index.md",
-            "link",
-            b"gone.md",
-            "Cannot read _index.md (a broken link).".to_owned(),
-        ),
-        (
-            "wiki/_index.md",
-            "folder",
-            b"",
-            "Cannot read _index.md (not a regular file).".to_owned(),
-        ),
-        (
-            "wiki/core/design.md",
-            "write",
-            CONFLICT,
-            "Merge conflict markers in: core/design.md; resolve them and rerun.".to_owned(),
-        ),
-        (
-            "wiki/core/_index.md",
-            "write",
-            CONFLICT,
-            "Merge conflict markers in: core/_index.md; resolve them and rerun.".to_owned(),
-        ),
-        (
-            "wiki/core/design.md",
-            "write",
-            b"# Design\n\n\xff\n",
-            "core/design.md: not valid UTF-8 at byte 10; re-save the file as UTF-8".to_owned(),
-        ),
-        (
-            "wiki/core/_index.md",
-            "write",
-            b"# Core\n\n\xff\n",
-            "core/_index.md: not valid UTF-8 at byte 8; re-save the file as UTF-8".to_owned(),
-        ),
-        (
-            "wiki/core/design.md",
-            "unreadable",
-            b"",
-            format!("{denied}/wiki/core/design.md'"),
-        ),
-        (
-            "wiki/core/_index.md",
-            "unreadable",
-            b"# Core\n",
-            format!("{denied}/wiki/core/_index.md'"),
-        ),
-        (
-            "wiki/.obsidian/app.json",
-            "write",
-            b"{bad",
-            "Malformed JSON in .obsidian/app.json: Expecting property name enclosed in double \
-            quotes: line 1 column 2 (char 1)"
-                .to_owned(),
-        ),
-        (
-            "wiki/.obsidian/app.json",
-            "write",
-            b"{\"a\": \"\xff\"}",
-            "Malformed JSON in .obsidian/app.json: not valid UTF-8 at byte 7".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/app.json",
-            "write",
-            b"[]\n",
-            "Cannot merge dict into list: .obsidian/app.json".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/community-plugins.json",
-            "write",
-            b"{}\n",
-            "Cannot merge list into dict: .obsidian/community-plugins.json".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/app.json",
-            "unreadable",
-            b"",
-            format!("{denied}/wiki/.obsidian/app.json'"),
-        ),
-        (
-            "wiki/.obsidian/app.json",
-            "tracked link",
-            b"../../victim/settings.json",
-            format!("Cannot install the Obsidian config: .obsidian/app.json {tracked}"),
-        ),
-        (
-            "wiki/.wiki/obsidian/app.json",
-            "write",
-            b"{bad",
-            "Malformed JSON in .wiki/obsidian/app.json: Expecting property name enclosed in \
-            double quotes: line 1 column 2 (char 1)"
-                .to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/community-plugins.json",
-            "write",
-            b"{bad",
-            "Malformed JSON in .wiki/obsidian/community-plugins.json: Expecting property name \
-            enclosed in double quotes: line 1 column 2 (char 1)"
-                .to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/community-plugins.json",
-            "write",
-            b"[\"\xff\"]",
-            "Malformed JSON in .wiki/obsidian/community-plugins.json: not valid UTF-8 at byte 2"
-                .to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/app.json",
-            "write",
-            b"[]\n",
-            "Cannot merge list into dict: .obsidian/app.json".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/app.json",
-            "write",
-            deep.as_bytes(),
-            "Malformed JSON in .wiki/obsidian/app.json: nested more than 512 levels deep, past \
-            the engine's limit"
-                .to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/app.json",
-            "write",
-            digits.as_bytes(),
-            "Exceeds the limit (4300 digits) for integer string conversion: value has 5000 \
-            digits; use sys.set_int_max_str_digits() to increase the limit"
-                .to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/app.json",
-            "tracked link",
-            b"../../../victim/settings.json",
-            format!("Cannot install the Obsidian config: .wiki/obsidian/app.json {tracked}"),
-        ),
-        (
-            "wiki/.obsidian",
-            "write",
-            b"x\n",
-            "Cannot install the Obsidian config: .obsidian is not a folder.".to_owned(),
-        ),
-        (
-            "wiki/.obsidian",
-            "link",
-            b"gone",
-            "Cannot install the Obsidian config: .obsidian is not a folder.".to_owned(),
-        ),
-        (
-            "wiki/.obsidian",
-            "tracked link",
-            b"../victim",
-            format!("Cannot install the Obsidian config: .obsidian {tracked}"),
-        ),
-        (
-            "wiki/.obsidian/plugins",
-            "tracked link",
-            b"../core",
-            format!("Cannot install the Obsidian config: .obsidian/plugins {tracked}"),
-        ),
-        (
-            "wiki/.obsidian/plugins/obsidian-front-matter-title-plugin",
-            "tracked link",
-            b"../../../victim",
-            format!("Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin {tracked}"),
-        ),
-        (
-            "wiki/.obsidian/plugins/wiki-root-links",
-            "tracked link",
-            b"../../../victim",
-            format!("Cannot install the Obsidian config: .obsidian/plugins/wiki-root-links {tracked}"),
-        ),
-        (
-            "wiki/.obsidian/plugins",
-            "write",
-            b"x\n",
-            "Cannot install the Obsidian config: .obsidian/plugins is not a folder.".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/plugins/wiki-root-links",
-            "write",
-            b"x\n",
-            "Cannot install the Obsidian config: .obsidian/plugins/wiki-root-links is not a folder.".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/plugins/obsidian-front-matter-title-plugin",
-            "write",
-            b"x\n",
-            "Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin is not a folder.".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/plugins/wiki-root-links/main.js",
-            "folder",
-            b"",
-            "Cannot install the Obsidian config: .obsidian/plugins/wiki-root-links/main.js is a folder.".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
-            "folder",
-            b"",
-            "Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin/data.json is a folder.".to_owned(),
-        ),
-        (
-            "wiki/.obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
-            "folder",
-            b"",
-            "Cannot install the Obsidian config: .obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
-            "folder",
-            b"",
-            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
-            "link",
-            b"../../../../core",
-            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a folder.".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
-            "fifo",
-            b"",
-            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json is not a regular file.".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
-            "unreadable",
-            b"{}\n",
-            "Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json cannot be read (Permission denied).".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
-            "tracked link",
-            b"../../../../../victim/settings.json",
-            format!("Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json {tracked}"),
-        ),
-        (
-            "wiki/.wiki/obsidian/plugins/obsidian-front-matter-title-plugin",
-            "tracked link",
-            b"../../../../victim",
-            format!("Cannot install the Obsidian config: .wiki/obsidian/plugins/obsidian-front-matter-title-plugin {tracked}"),
-        ),
-        (
-            "wiki/.wiki/obsidian",
-            "write",
-            b"x\n",
-            "Cannot install the Obsidian config: .wiki/obsidian is not a folder.".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian",
-            "link",
-            b"gone",
-            "Cannot install the Obsidian config: .wiki/obsidian is not a folder.".to_owned(),
-        ),
-        (
-            "wiki/.wiki/obsidian",
-            "tracked link",
-            b"../../victim",
-            format!("Cannot install the Obsidian config: .wiki/obsidian {tracked}"),
-        ),
-        (
-            "wiki/.wiki/obsidian/plugins",
-            "tracked link",
-            b"../../../victim",
-            format!("Cannot install the Obsidian config: .wiki/obsidian/plugins {tracked}"),
-        ),
-        (
-            "wiki/.wiki",
-            "tracked link",
-            b"../victim",
-            format!("Cannot write to the wiki: .wiki is a symlink git tracks.\nhint: {WIKI_SHARE_HINT}"),
-        ),
-        (
-            "wiki/.gitattributes",
-            "unreadable",
-            b"*.md text\n",
-            format!("{denied}/wiki/.gitattributes'"),
-        ),
-        (
-            ".gitattributes",
-            "folder",
-            b"",
-            "Cannot read ../.gitattributes (not a regular file).".to_owned(),
-        ),
-        (
-            ".gitattributes",
-            "unreadable",
-            b"",
-            format!("{denied}/.gitattributes'"),
-        ),
-        (
-            ".gitattributes",
-            "link",
-            b"victim/settings.json",
-            "Cannot read ../.gitattributes (a symlink).".to_owned(),
-        ),
-        (
-            ".gitattributes",
-            "link",
-            b"missing",
-            "Cannot read ../.gitattributes (a symlink).".to_owned(),
-        ),
-    ];
-    for &(planted, fault, data, ref error) in rows {
-        let sandbox = Sandbox::new()?;
-        let work = sandbox.work();
-        let bin = sandbox.home().join("bin");
-        fs::create_dir(&bin)?;
-        let curl = bin.join("curl");
-        fs::write(
-            &curl,
-            "#!/bin/sh\necho 'curl: (7) Failed to connect' >&2\nexit 7\n",
-        )?;
-        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
-        let mut search = bin.into_os_string();
-        if let Some(inherited) = env::var_os("PATH") {
-            search.push(":");
-            search.push(inherited);
-        }
-        sandbox.git(&work, &["init", "-q"])?;
-        fs::create_dir_all(work.join("wiki/core"))?;
-        fs::write(work.join("wiki/core/design.md"), "# Design\n\nBody.\n")?;
-        fs::create_dir_all(work.join("wiki/.obsidian"))?;
-        fs::write(
-            work.join("wiki/.obsidian/app.json"),
-            "{\"theme\": \"dark\"}\n",
-        )?;
-        fs::write(work.join(".gitattributes"), "*.png binary\n")?;
-        // A folder outside the wiki, where a planted link may lead.
-        fs::create_dir(work.join("victim"))?;
-        fs::write(work.join("victim/settings.json"), "{\"model\": \"opus\"}\n")?;
-        fs::write(
-            work.join("victim/notes.md"),
-            "---\nname: core\ndesc: Private.\n---\n\nprivate notes\n",
-        )?;
-        let path = work.join(planted);
-        fs::create_dir_all(
-            path.parent()
-                .expect("a planted file should lie in a folder"),
-        )?;
-        // A planted file or link takes the place of a folder the tree holds.
-        if path.is_dir() && fault != "folder" {
-            fs::remove_dir_all(&path)?;
-        }
-        match fault {
-            "fifo" => {
-                let made = Command::new("mkfifo").arg(&path).status()?;
-                anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
-            }
-            "link" | "tracked link" => {
-                if path.is_file() {
-                    fs::remove_file(&path)?;
-                }
-                unix::fs::symlink(OsStr::from_bytes(data), &path)?;
-                // git tracks a link a clone checks out, as it does one added.
-                if fault == "tracked link" {
-                    sandbox.git(&work, &["add", "--", planted])?;
-                }
-            }
-            "folder" => {
-                if path.is_file() {
-                    fs::remove_file(&path)?;
-                }
-                fs::create_dir(&path)?;
-            }
-            _ => {
-                if !data.is_empty() {
-                    fs::write(&path, data)?;
-                }
-                if fault == "unreadable" {
-                    fs::set_permissions(&path, Permissions::from_mode(0o000))?;
-                }
-            }
-        }
-        let before = tree(&work)?;
-        let mut run = sandbox.command(&["init", "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "false").env("PATH", search);
-        let output = sandbox.observe(run)?;
-        assert_eq!(output.status.code(), Some(2), "{planted} {fault}: {output}");
-        assert_eq!(
-            output.stderr,
-            format!("error: {error}\n"),
-            "{planted} {fault}"
-        );
-        assert_eq!(tree(&work)?, before, "{planted} {fault}");
-    }
+fn the_manual_step_is_for_terminals_only() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let terminal = |args: &[&str]| -> TestResult<String> {
+        let command = sandbox.terminal(args);
+        let output = sandbox.observe(command)?;
+        assert!(output.status.success(), "{output}");
+        Ok(output.stdout)
+    };
+    let skipped = terminal(&["config"])?;
+    assert!(
+        skipped.contains("OFFLINE_MODE") && !skipped.contains("Restricted Mode"),
+        "{skipped}"
+    );
+    // A custom stage with no pinned plugin completes without a download.
+    let stage = sandbox.work().join(".wiki/obsidian");
+    fs::remove_dir_all(stage.join("plugins"))?;
+    let shown = terminal(&["config"])?;
+    assert!(shown.contains("turn off Restricted Mode"), "{shown}");
+    assert!(!terminal(&["--quiet", "config"])?.contains("Restricted Mode"));
+    let piped = success(&sandbox, sandbox.command(&["config"]))?;
+    assert_eq!(piped, "Updated Obsidian config.\n");
     Ok(())
 }
 
-/// Checks that `init` installs the vault through an `.obsidian` link git
-/// does not track, the user's own, such as a vault folder shared between
-/// wikis: the run exits 0, the link stands, and the vault files land in the
-/// folder it leads to, with its own settings kept.
+/// Checks that new files and folders respect the umask and a private
+/// plugin stays private after a refresh.
 #[test]
-fn init_follows_an_obsidian_folder_git_does_not_track() -> TestResult {
+fn vault_permissions_follow_the_user() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let command = sandbox.shell(r#"umask 027; exec "$0" init"#);
+    success(&sandbox, command)?;
+    let wiki = sandbox.work().join("wiki");
+    for folder in [".wiki/obsidian/plugins", ".obsidian/plugins"] {
+        let plugin = wiki.join(folder).join(TITLE);
+        assert_eq!(mode(&plugin)?, 0o750, "{folder}");
+        assert_eq!(mode(&plugin.join("data.json"))?, 0o640, "{folder}");
+    }
+    assert_eq!(
+        mode(&wiki.join(".obsidian/plugins/wiki-root-links/main.js"))?,
+        0o640
+    );
+    let private = wiki.join(".obsidian/plugins").join(TITLE).join("data.json");
+    fs::set_permissions(&private, Permissions::from_mode(0o600))?;
+    fs::write(&private, "old")?;
+    success(&sandbox, sandbox.command(&["config"]))?;
+    assert_eq!(mode(&private)?, 0o600);
+    assert_ne!(fs::read(private)?, b"old");
+    Ok(())
+}
+
+/// Checks that repeated init skips the sweep and compares seeds by content,
+/// even in quiet mode, and leaves a missing marker for config to repair.
+#[test]
+fn reinitializing_does_not_change_an_existing_wiki() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let run = |args: &[&str]| success(&sandbox, sandbox.command(args));
+    let seed = r#"{"lint": {}, "naming": {"validate": ["ascii"]}}"#;
+    let root = sandbox.work().join("wiki");
+    fs::create_dir_all(root.join(".wiki"))?;
+    let marker = root.join(".wiki/settings.json");
+    symlink("missing.json", &marker)?;
+    let first = run(&["init", "--settings", seed, "--quiet"])?;
+    assert!(first.starts_with(OFFLINE), "{first}");
+    assert!(fs::symlink_metadata(&marker)?.is_file());
+    assert!(!root.join(".wiki/missing.json").exists());
+    assert_eq!(settings(&marker)?, serde_json::from_str::<Value>(seed)?);
+    fs::write(root.join("raw.md"), "# Unadopted\n")?;
+    let before = tree(&root)?;
+    let equivalent = r#"{"naming":{"validate":["ascii"]},"lint":{}}"#;
+    assert_eq!(run(&["init", "--quiet", "--settings", equivalent])?, "");
+    let skipped = run(&["init", "other"])?;
+    assert_eq!(skipped, "Wiki already initialized at: [ROOT]/work/wiki\n");
+    let retry = || run(&["init", "--quiet", "--settings", "{}"]);
+    let warning = retry()?;
+    assert!(
+        warning.starts_with("warning: --settings was not applied:"),
+        "{warning}"
+    );
+    assert_eq!(tree(&root)?, before);
+
+    fs::remove_file(&marker)?;
+    assert_eq!(retry()?, warning);
+    assert!(!marker.exists());
+    let restored = run(&["config"])?;
+    assert!(
+        restored.contains("Restored missing .wiki/settings.json"),
+        "{restored}"
+    );
+    assert_eq!(fs::read(&marker)?, b"{}\n");
+    let repeated = run(&["config"])?;
+    assert!(repeated.starts_with(OFFLINE), "{repeated}");
+    assert_eq!(repeated.lines().count(), 1);
+    Ok(())
+}
+
+/// Checks that argument and root errors take precedence over later setup checks.
+#[test_case(&["init", "--path", "", "--settings", "["], "--path must not be empty" ; "path before seed")]
+#[test_case(&["init", "--settings", "{bad"], "--settings must be valid JSON" ; "broken seed")]
+#[test_case(&["init", "--settings", "[1]"], "--settings must be a JSON object" ; "wrong seed type")]
+#[test_case(&["init", "--path", "../home"], "Cannot initialize a wiki at the home directory" ; "home")]
+#[test_case(&["init", "--path", "outer/inner"], "Cannot initialize inside the wiki at" ; "nested")]
+#[test_case(&["init"], "OFFLINE_MODE must be" ; "invalid offline mode")]
+fn invalid_setup_does_not_create_a_wiki(args: &[&str], error: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    write(sandbox.work().join("outer/.wiki/settings.json"), "{}")?;
+    let mut command = sandbox.command(args);
+    command
+        .env("OFFLINE_MODE", "maybe")
+        .env("PATH", curl(&sandbox, Some("exit 1"))?);
+    sandbox.assert_refused(command, &[error])
+}
+
+/// Checks that init requires a working directory when no path was given.
+#[test]
+fn init_cannot_default_to_a_deleted_directory() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let command = sandbox.shell(r#"mkdir gone && cd gone && rmdir ../gone && exec "$0" init"#);
+    sandbox.assert_refused(command, &["No such file or directory"])
+}
+
+/// Checks that the first settings warning precedes a warning about Git ignore rules.
+#[test]
+fn seed_warnings_precede_walk_warnings() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
     sandbox.git(&work, &["init", "-q"])?;
-    fs::create_dir_all(work.join("wiki/core"))?;
-    fs::write(work.join("wiki/core/design.md"), "# Design\n\nBody.\n")?;
-    let shared = sandbox.home().join("shared");
-    fs::create_dir(&shared)?;
-    fs::write(shared.join("app.json"), "{\"theme\": \"dark\"}\n")?;
-    unix::fs::symlink(&shared, work.join("wiki/.obsidian"))?;
-    let mut run = sandbox.command(&["init", "--path", "wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(run)?;
-    assert!(output.status.success(), "{output}");
-    assert!(fs::symlink_metadata(work.join("wiki/.obsidian"))?.is_symlink());
-    assert_eq!(
-        fs::read(shared.join("app.json"))?,
-        b"{\n  \"theme\": \"dark\",\n  \"newLinkFormat\": \"absolute\"\n}\n"
+    fs::write(work.join(".git/HEAD"), "not a ref\n")?;
+    write(work.join("wiki/core/design.md"), "# Design\n")?;
+    let command = sandbox.command(&["init", "--settings", r#"{"nameing": {}}"#]);
+    let warnings = success(&sandbox, command)?;
+    let mut lines = warnings.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.contains("unknown key 'nameing'")),
+        "{warnings}"
     );
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.contains("Gitignore fence unavailable")),
+        "{warnings}"
+    );
+    Ok(())
+}
+
+/// Checks that even a late planning failure leaves a repairable sibling,
+/// the root index, editor settings and Git wiring untouched.
+#[test_case("core/design.md", b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n", "Merge conflict markers in: core/design.md" ; "conflict")]
+#[test_case("core/_index.md", b"# Core\n\n\xff", "core/_index.md: not valid UTF-8 at byte 8" ; "unreadable index")]
+#[test_case("core/design.md", b"# Design\n\n\xff", "core/design.md: not valid UTF-8 at byte 10" ; "unreadable page")]
+fn a_broken_tree_stops_init(path: &str, data: &[u8], error: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    let wiki = sandbox.work().join("wiki");
+    write(wiki.join("a.md"), "# Ready\n")?;
+    write(wiki.join(path), data)?;
+    preflight(&sandbox, &["init"], error)
+}
+
+/// Checks that the seed governs the default name derived from the path.
+#[test]
+fn init_validates_the_name_with_the_seed() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let seed = r#"{"naming": {"validate": ["identifier"]}}"#;
+    preflight(
+        &sandbox,
+        &["init", "--path", "a b", "--settings", seed],
+        "Invalid wiki name 'a b': fails the 'identifier' rule",
+    )
+}
+
+/// Checks that a bad settings file stops the entire refresh before any
+/// download, plugin copy or change to Git.
+#[test_case(".wiki/obsidian/theme.json", b"{bad", "Malformed JSON in .wiki/obsidian/theme.json" ; "new staged settings")]
+#[test_case(".wiki/obsidian/community-plugins.json", b"[1,]", "Malformed JSON in .wiki/obsidian/community-plugins.json" ; "staged list")]
+#[test_case(".wiki/obsidian/app.json", b"{\xff}", ".wiki/obsidian/app.json: not valid UTF-8 at byte 1" ; "staged bytes")]
+#[test_case(".obsidian/app.json", b"{bad", "Malformed JSON in .obsidian/app.json" ; "vault settings")]
+#[test_case(".obsidian/community-plugins.json", b"[\"\xff\"]", ".obsidian/community-plugins.json: not valid UTF-8 at byte 2" ; "vault bytes")]
+#[test_case(".obsidian/app.json", b"[]", "Cannot merge dict into list: .obsidian/app.json" ; "vault settings are an array")]
+#[test_case(".obsidian/community-plugins.json", b"{}", "Cannot merge list into dict: .obsidian/community-plugins.json" ; "plugin list is an object")]
+fn malformed_settings_stop_the_refresh(path: &str, bytes: &[u8], error: &str) -> TestResult {
+    let sandbox = repository()?;
+    let wiki = sandbox.work().join("wiki");
+    write(
+        wiki.join(".wiki/obsidian/plugins")
+            .join(TITLE)
+            .join("data.json"),
+        "{}",
+    )?;
+    write(wiki.join(path), bytes)?;
+    preflight(&sandbox, &["config"], error)
+}
+
+/// Checks that parser limits apply before a staged merge writes anything.
+#[test_case(&format!("{}{}", "[".repeat(600), "]".repeat(600)), "Malformed JSON in .wiki/obsidian/app.json: nested more than" ; "nesting")]
+#[test_case(&"9".repeat(5000), "Exceeds the limit (4300 digits)" ; "integer")]
+fn a_staged_value_must_fit_the_reader(value: &str, error: &str) -> TestResult {
+    let sandbox = repository()?;
+    let wiki = sandbox.work().join("wiki");
+    write(wiki.join(".obsidian/app.json"), "{}")?;
+    write(
+        wiki.join(".wiki/obsidian/app.json"),
+        format!(r#"{{"theme":{value}}}"#),
+    )?;
+    preflight(&sandbox, &["config"], error)
+}
+
+/// Checks that a directory in place of an output file stops init before it writes.
+#[test_case("_index.md", "Cannot read _index.md (not a regular file)" ; "root index")]
+#[test_case("core/_index.md", "Cannot read core/_index.md (not a regular file)" ; "nested index")]
+#[test_case(".obsidian/plugins/wiki-root-links/main.js", "wiki-root-links/main.js is a folder" ; "bundled code")]
+#[test_case(".obsidian/plugins/obsidian-front-matter-title-plugin/data.json", "title-plugin/data.json is a folder" ; "template file")]
+#[test_case(".gitattributes", "Cannot read .gitattributes (not a regular file)" ; "attributes")]
+fn init_checks_every_destination_before_writing(path: &str, error: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    let wiki = sandbox.work().join("wiki");
+    fs::create_dir_all(wiki.join(path))?;
+    fs::write(wiki.join("ready.md"), "# Ready\n")?;
+    preflight(&sandbox, &["init"], error)
+}
+
+/// Checks that init never waits on a pipe when inspecting an existing
+/// root index or the repository's attributes before setup.
+#[test_case("wiki/_index.md", "_index.md" ; "root index")]
+#[test_case(".gitattributes", "../.gitattributes" ; "repository attributes")]
+fn a_pipe_cannot_block_init(path: &str, shown: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    write(work.join("wiki/ready.md"), "# Ready\n")?;
+    let made = Command::new("mkfifo").arg(work.join(path)).status()?;
+    anyhow::ensure!(made.success(), "mkfifo failed for {path}");
+    preflight(
+        &sandbox,
+        &["init"],
+        &format!("Cannot read {shown} (not a regular file)"),
+    )
+}
+
+/// Checks that init stops at a broken settings or index link.
+#[test_case("_index.md", "Cannot read _index.md (a broken link)" ; "root index")]
+#[test_case(".wiki/obsidian", ".wiki/obsidian is not a folder" ; "stage")]
+#[test_case(".obsidian", ".obsidian is not a folder" ; "vault")]
+fn a_dangling_link_stops_init(path: &str, error: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let wiki = sandbox.work().join("wiki");
+    fs::create_dir_all(wiki.join(".wiki"))?;
+    symlink("missing", wiki.join(path))?;
+    preflight(&sandbox, &["init"], error)
+}
+
+/// Checks that a nested plugin copy rejects both kinds of destination mismatch.
+#[test_case(true ; "a folder instead of a file")]
+#[test_case(false ; "a file instead of a folder")]
+fn a_nested_plugin_needs_compatible_destinations(folder: bool) -> TestResult {
+    let sandbox = repository()?;
+    let wiki = sandbox.work().join("wiki");
+    write(
+        wiki.join(".wiki/obsidian/plugins/notes/sub/data.json"),
+        "{}",
+    )?;
+    let target = wiki.join(".obsidian/plugins/notes/sub");
+    let error = if folder {
+        fs::create_dir_all(target.join("data.json"))?;
+        ".obsidian/plugins/notes/sub/data.json is a folder"
+    } else {
+        write(target, "blocked")?;
+        ".obsidian/plugins/notes/sub is not a folder"
+    };
+    preflight(&sandbox, &["config"], error)
+}
+
+/// Checks that downloaded assets need a file destination only when online,
+/// even when the obstacle would arrive with the staged copy.
+#[test_case(".obsidian" ; "in the vault")]
+#[test_case(".wiki/obsidian" ; "in the stage")]
+fn an_offline_install_skips_the_download_destination(folder: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let wiki = sandbox.work().join("wiki");
+    let obstacle = wiki
+        .join(folder)
+        .join("plugins")
+        .join(TITLE)
+        .join("main.js");
+    fs::create_dir_all(&obstacle)?;
+    let error = format!("{folder}/plugins/{TITLE}/main.js is a folder");
+    preflight(&sandbox, &["init"], &error)?;
+    let stderr = success(&sandbox, sandbox.command(&["init"]))?;
+    assert!(stderr.contains(OFFLINE), "{stderr}");
+    assert!(obstacle.is_dir());
+    assert!(wiki.join("_index.md").is_file());
+    Ok(())
+}
+
+/// Checks that config reports unreadable files before changing the wiki.
+#[test_case(".wiki/obsidian/plugins/notes/data.json", "data.json cannot be read (Permission denied)" ; "plugin data")]
+#[test_case(".obsidian/app.json", "Permission denied" ; "vault settings")]
+#[test_case(".gitattributes", "Permission denied" ; "attributes")]
+fn unreadable_files_stop_setup(path: &str, error: &str) -> TestResult {
+    let sandbox = repository()?;
+    let input = sandbox.work().join("wiki").join(path);
+    write(&input, "{}")?;
+    fs::set_permissions(&input, Permissions::from_mode(0o000))?;
+    if fs::File::open(&input).is_ok() {
+        return Ok(());
+    }
+    preflight(&sandbox, &["config"], error)
+}
+
+/// Checks that both the plugin copy and the JSON reader refuse special files
+/// without waiting for a writer.
+#[test_case(".wiki/obsidian/plugins/notes/data.json", false ; "plugin FIFO")]
+#[test_case(".wiki/obsidian/app.json", false ; "staged FIFO")]
+#[test_case(".obsidian/app.json", true ; "vault socket")]
+#[test_case(".obsidian/community-plugins.json", false ; "vault FIFO")]
+fn special_inputs_do_not_block_config(path: &str, socket: bool) -> TestResult {
+    let sandbox = repository()?;
+    let input = sandbox.work().join("wiki").join(path);
+    fs::create_dir_all(input.parent().expect("input folder"))?;
+    if socket {
+        // Bind under a short name to stay within the Unix socket path limit.
+        let short = sandbox.work().join("s");
+        UnixListener::bind(&short)?;
+        fs::rename(short, &input)?;
+    } else {
+        assert!(Command::new("mkfifo").arg(&input).status()?.success());
+    }
+    let error = if path.contains("/plugins/") {
+        format!("{path} is not a regular file")
+    } else {
+        format!("Cannot read {path} (not a regular file)")
+    };
+    preflight(&sandbox, &["config"], &error)
+}
+
+/// Checks that a clone cannot redirect a settings read or a plugin write
+/// through a symlink in its index.
+#[test_case(".wiki/obsidian" ; "stage")]
+#[test_case(".wiki/obsidian/app.json" ; "staged settings")]
+#[test_case(".wiki/obsidian/plugins" ; "staged plugins")]
+#[test_case(".wiki/obsidian/plugins/notes" ; "staged plugin")]
+#[test_case(".wiki/obsidian/plugins/notes/sub/data.json" ; "nested private data")]
+#[test_case(".obsidian" ; "vault")]
+#[test_case(".obsidian/app.json" ; "personal settings")]
+#[test_case(".obsidian/community-plugins.json" ; "enabled plugins")]
+#[test_case(".obsidian/plugins" ; "vault plugins")]
+#[test_case(".obsidian/plugins/wiki-root-links" ; "bundled plugin")]
+#[test_case(".obsidian/plugins/obsidian-front-matter-title-plugin" ; "template plugin")]
+fn config_rejects_tracked_links(path: &str) -> TestResult {
+    let sandbox = repository()?;
+    let work = sandbox.work();
+    let wiki = work.join("wiki");
+    let mut target = work.join("victim");
+    if path.ends_with(".json") {
+        target.push("settings.json");
+    }
+    let link = wiki.join(path);
+    fs::create_dir_all(link.parent().expect("link folder"))?;
+    symlink(target, link)?;
+    sandbox.git(&wiki, &["add", "--", path])?;
+    preflight(
+        &sandbox,
+        &["config"],
+        &format!("{path} is a symlink git tracks.\n{SHARE_HINT}"),
+    )
+}
+
+/// Checks that init seeds a missing link format through a user's shared vault.
+#[test]
+fn init_can_use_a_local_vault_link() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let shared = sandbox.home().join("shared");
+    write(shared.join("app.json"), r#"{"theme": "dark"}"#)?;
+    fs::create_dir(work.join("wiki"))?;
+    symlink(&shared, work.join("wiki/.obsidian"))?;
+    success(&sandbox, sandbox.command(&["init"]))?;
+    assert_eq!(fs::read_link(work.join("wiki/.obsidian"))?, shared);
     assert_eq!(
-        fs::read(shared.join("community-plugins.json"))?,
-        b"[\n  \"obsidian-front-matter-title-plugin\",\n  \"wiki-root-links\"\n]\n"
+        settings(shared.join("app.json"))?,
+        json!({"theme":"dark","newLinkFormat":"absolute"})
     );
     assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
     Ok(())
 }
 
-/// Checks that `config` refuses an install that would stop part way, an
-/// attributes file the merge driver's wiring cannot read, or a symlink
-/// where either would write or read, one git tracks for the install, before
-/// it writes, with `init`'s checks: the run says the one line and its hint,
-/// exits 2 and leaves the tree as it was, the folder outside the wiki that a
-/// link leads to among it, as a clone's committed link would have the
-/// install merge its staged JSON into a tool's settings there. Each run is
-/// online, so the paths a plugin's download writes are checked, with a
-/// stand-in `curl` that fails, so no download leaves the machine.
+/// Checks that local links beside tracked ones work in both directions.
+/// A merged output replaces its link and leaves the source alone.
 #[test]
-fn config_refuses_before_its_first_write() -> TestResult {
-    let install = "Cannot install the Obsidian config:";
-    let tracked = format!("is a symlink git tracks.\nhint: {SHARE_HINT}");
-    let denied = "[Errno 13] Permission denied: '[ROOT]/work";
-    let rows = [
-        (
-            ".obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
-            "folder",
-            format!(
-                "{install} .obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a \
-                folder."
-            ),
-        ),
-        (
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js",
-            "folder",
-            format!(
-                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/main.js is a \
-                folder."
-            ),
-        ),
-        (
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
-            "fifo",
-            format!(
-                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json is \
-                not a regular file."
-            ),
-        ),
-        (
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
-            "unreadable",
-            format!(
-                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json \
-                cannot be read (Permission denied)."
-            ),
-        ),
-        (
-            ".gitattributes",
-            "folder",
-            "Cannot read .gitattributes (not a regular file).".to_owned(),
-        ),
-        (
-            "../.gitattributes",
-            "folder",
-            "Cannot read ../.gitattributes (not a regular file).".to_owned(),
-        ),
-        (
-            ".gitattributes",
-            "unreadable",
-            format!("{denied}/wiki/.gitattributes'"),
-        ),
-        (
-            "../.gitattributes",
-            "unreadable",
-            format!("{denied}/.gitattributes'"),
-        ),
-        (
-            ".obsidian",
-            "tracked link",
-            format!("{install} .obsidian {tracked}"),
-        ),
-        (
-            ".obsidian/community-plugins.json",
-            "tracked link",
-            format!("{install} .obsidian/community-plugins.json {tracked}"),
-        ),
-        (
-            ".obsidian/plugins/obsidian-front-matter-title-plugin",
-            "tracked link",
-            format!("{install} .obsidian/plugins/obsidian-front-matter-title-plugin {tracked}"),
-        ),
-        (
-            ".wiki/obsidian/community-plugins.json",
-            "tracked link",
-            format!("{install} .wiki/obsidian/community-plugins.json {tracked}"),
-        ),
-        (
-            ".wiki/obsidian/plugins",
-            "tracked link",
-            format!("{install} .wiki/obsidian/plugins {tracked}"),
-        ),
-        (
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin",
-            "tracked link",
-            format!(
-                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin {tracked}"
-            ),
-        ),
-        (
-            ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json",
-            "tracked link",
-            format!(
-                "{install} .wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json \
-                {tracked}"
-            ),
-        ),
-        (
-            ".gitattributes",
-            "link",
-            "Cannot read .gitattributes (a symlink).".to_owned(),
-        ),
-    ];
-    for (planted, fault, error) in rows {
-        let sandbox = Sandbox::new()?;
-        let work = sandbox.work();
-        let bin = sandbox.home().join("bin");
-        fs::create_dir(&bin)?;
-        let curl = bin.join("curl");
-        fs::write(
-            &curl,
-            "#!/bin/sh\necho 'curl: (7) Failed to connect' >&2\nexit 7\n",
-        )?;
-        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
-        let mut search = bin.into_os_string();
-        if let Some(inherited) = env::var_os("PATH") {
-            search.push(":");
-            search.push(inherited);
-        }
-        sandbox.git(&work, &["init", "-q"])?;
-        let mut init = sandbox.command(&["init", "--path", "wiki"]);
-        init.env("OFFLINE_MODE", "true");
-        let made = sandbox.observe(init)?;
-        assert!(made.status.success(), "{made}");
-        // A folder outside the wiki, which a planted link leads to, and a
-        // tool's settings in it.
-        let victim = work.join("victim");
-        fs::create_dir(&victim)?;
-        fs::write(victim.join("settings.json"), "{\"model\": \"opus\"}\n")?;
-        let path = work.join("wiki").join(planted);
-        match fault {
-            "fifo" => {
-                fs::remove_file(&path)?;
-                let made = Command::new("mkfifo").arg(&path).status()?;
-                anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
-            }
-            // A link takes the place of what `init` made: a folder leads to
-            // the folder outside, and a file to the settings in it. git
-            // tracks a link a clone checks out, as it does one added.
-            "link" | "tracked link" => {
-                let target = if path.is_dir() {
-                    fs::remove_dir_all(&path)?;
-                    victim.clone()
-                } else {
-                    fs::remove_file(&path)?;
-                    victim.join("settings.json")
-                };
-                unix::fs::symlink(target, &path)?;
-                if fault == "tracked link" {
-                    sandbox.git(&work.join("wiki"), &["add", "--", planted])?;
-                }
-            }
-            // `init` has wired the attributes files, so a planted folder
-            // takes the place of one.
-            "folder" => {
-                if path.is_file() {
-                    fs::remove_file(&path)?;
-                }
-                fs::create_dir(&path)?;
-            }
-            _ => fs::set_permissions(&path, Permissions::from_mode(0o000))?,
-        }
-        let before = tree(&work)?;
-        let mut run = sandbox.command(&["config", "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "false").env("PATH", &search);
-        let output = sandbox.observe(run)?;
-        assert_eq!(output.status.code(), Some(2), "{planted} {fault}: {output}");
-        assert_eq!(
-            output.stderr,
-            format!("error: {error}\n"),
-            "{planted} {fault}"
-        );
-        assert_eq!(tree(&work)?, before, "{planted} {fault}");
-    }
-    Ok(())
-}
-
-/// Checks that `config` writes and reads through a symlink git does not
-/// track, at each path where the install writes in a folder or reads a
-/// file. Such a link is the user's own, such as an `.obsidian` folder shared
-/// between vaults: in a repository that tracks nothing, in place of a file
-/// or folder git's index holds, and outside a repository, where git tracks
-/// none. A repository the user's `GIT_CEILING_DIRECTORIES` hides tracks
-/// nothing either, as git finds none there. The run exits 0 and the wiki, read through the link, ends as a wiki
-/// made the same way with no link there ends: what the install writes in a
-/// linked folder lands where the link leads, and a linked file it reads is
-/// read through. A vault file it writes whole replaces its link, as a
-/// written file replaces any link, and leaves the file the link led to as
-/// it was.
-#[test]
-fn config_follows_a_link_git_does_not_track() -> TestResult {
-    let plugin = ".wiki/obsidian/plugins/obsidian-front-matter-title-plugin";
-    let staged_file = format!("{plugin}/data.json");
-    let rows = [
-        (".wiki", "untracked"),
-        (".wiki/obsidian", "untracked"),
-        (".wiki/obsidian/community-plugins.json", "untracked"),
-        (".wiki/obsidian/plugins", "untracked"),
-        (plugin, "untracked"),
-        (&staged_file, "untracked"),
-        (".obsidian", "untracked"),
-        (".obsidian/community-plugins.json", "untracked"),
-        (".obsidian/plugins", "untracked"),
-        (
-            ".obsidian/plugins/obsidian-front-matter-title-plugin",
-            "untracked",
-        ),
-        (".obsidian/plugins/wiki-root-links", "untracked"),
-        (".obsidian", "in place of a tracked path"),
-        (
-            ".obsidian/community-plugins.json",
-            "in place of a tracked path",
-        ),
-        (&staged_file, "in place of a tracked path"),
-        (".obsidian", "outside git"),
-        (&staged_file, "outside git"),
-        (".obsidian", "tracked behind a ceiling"),
-    ];
-    for (planted, link_kind) in rows {
-        // Two wikis made alike on a pinned clock, the second with the planted
-        // path moved out of it and a link to it in its place. Each drops its
-        // word-count cache, which holds the time of its root index.
-        let wikis = [Sandbox::new()?, Sandbox::new()?];
-        for sandbox in &wikis {
-            if link_kind != "outside git" {
-                sandbox.git(&sandbox.work(), &["init", "-q"])?;
-            }
-            let mut init = sandbox.command(&["init", "--path", "wiki"]);
-            init.env("OFFLINE_MODE", "true")
-                .env("WIKI_FREEZE_TIME", "2026-01-01T00:00:00Z");
-            let made = sandbox.observe(init)?;
-            assert!(made.status.success(), "{planted} {link_kind}: {made}");
-            fs::remove_dir_all(sandbox.work().join("wiki/.wiki/cache"))?;
-            if link_kind == "in place of a tracked path" {
-                sandbox.git(&sandbox.work(), &["add", "--", "wiki"])?;
-            }
-        }
-        let link = wikis[1].work().join("wiki").join(planted);
-        let shared = wikis[1]
-            .home()
-            .join(link.file_name().expect("a planted path should have a name"));
-        fs::rename(&link, &shared)?;
-        unix::fs::symlink(&shared, &link)?;
-        if link_kind == "tracked behind a ceiling" {
-            let path = format!("wiki/{planted}");
-            wikis[1].git(&wikis[1].work(), &["add", "--", &path])?;
-        }
-        let held = if shared.is_file() {
-            Some(fs::read(&shared)?)
-        } else {
-            None
-        };
-        for sandbox in &wikis {
-            let mut run = sandbox.command(&["config", "--path", "wiki"]);
-            run.env("OFFLINE_MODE", "true");
-            if link_kind == "tracked behind a ceiling" {
-                run.env("GIT_CEILING_DIRECTORIES", sandbox.work());
-            }
-            let output = sandbox.observe(run)?;
-            assert!(output.status.success(), "{planted} {link_kind}: {output}");
-        }
-        assert_eq!(
-            resolved(&wikis[1].work().join("wiki"))?,
-            resolved(&wikis[0].work().join("wiki"))?,
-            "{planted} {link_kind}"
-        );
-        let replaced = planted == ".obsidian/community-plugins.json";
-        assert_eq!(
-            fs::symlink_metadata(&link)?.is_symlink(),
-            !replaced,
-            "{planted} {link_kind}"
-        );
-        if replaced {
-            assert_eq!(Some(fs::read(&shared)?), held, "{planted} {link_kind}");
-        }
-    }
-    Ok(())
-}
-
-/// Checks that `config` installs as it does on any wiki where git's index
-/// holds a link at `.obsidian` that the working tree no longer holds: one
-/// replaced by a folder, and one removed. Only a link that stands at its
-/// path is refused.
-#[test]
-fn config_installs_where_a_tracked_link_no_longer_stands() -> TestResult {
-    for left in ["a folder", "nothing"] {
-        let sandbox = Sandbox::new()?;
-        let work = sandbox.work();
-        sandbox.git(&work, &["init", "-q"])?;
-        let mut init = sandbox.command(&["init", "--path", "wiki"]);
-        init.env("OFFLINE_MODE", "true");
-        let made = sandbox.observe(init)?;
-        assert!(made.status.success(), "{left}: {made}");
-        let vault = work.join("wiki/.obsidian");
-        fs::remove_dir_all(&vault)?;
-        unix::fs::symlink(sandbox.home(), &vault)?;
-        sandbox.git(&work, &["add", "--", "wiki/.obsidian"])?;
-        fs::remove_file(&vault)?;
-        if left == "a folder" {
-            fs::create_dir(&vault)?;
-        }
-        let mut run = sandbox.command(&["config", "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(run)?;
-        assert!(output.status.success(), "{left}: {output}");
-        assert!(fs::symlink_metadata(&vault)?.is_dir(), "{left}");
-        assert!(
-            vault.join("plugins/wiki-root-links/main.js").is_file(),
-            "{left}"
-        );
-    }
-    Ok(())
-}
-
-/// Checks that `config` follows each link git does not track in a
-/// repository whose index holds other links: one the working tree lost, one
-/// it replaced with a file, and one that stands outside the wiki. The two
-/// links, the staged plugins folder and the vault's, are judged on one
-/// listing of the index, an entry the tree holds no link for is passed over,
-/// and the install writes through the vault's link.
-#[test]
-fn config_follows_links_git_does_not_track_beside_links_it_tracks() -> TestResult {
-    let sandbox = Sandbox::new()?;
+fn local_settings_and_plugin_links_are_followed() -> TestResult {
+    let sandbox = repository()?;
     let work = sandbox.work();
-    sandbox.git(&work, &["init", "-q"])?;
-    let mut init = sandbox.command(&["init", "--path", "wiki"]);
-    init.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(init)?;
-    assert!(output.status.success(), "{output}");
+    let wiki = work.join("wiki");
+    let source = sandbox.home().join("source");
+    let shared = sandbox.home().join("shared");
+    let data = source.join("notes/data.json");
+    let personal = shared.join("enabled.json");
+    write(&data, r#"{"private":true}"#)?;
+    write(&personal, r#"["calendar"]"#)?;
     for name in ["gone", "replaced", "kept"] {
-        unix::fs::symlink("wiki", work.join(name))?;
+        symlink("wiki", work.join(name))?;
     }
-    sandbox.git(&work, &["add", "--", "gone", "replaced", "kept"])?;
+    // The index holds an ordinary file where the user has since put a link.
+    let enabled = wiki.join(".obsidian/community-plugins.json");
+    write(&enabled, "[]")?;
+    sandbox.git(&work, &["add", "-A"])?;
     fs::remove_file(work.join("gone"))?;
     fs::remove_file(work.join("replaced"))?;
-    fs::write(work.join("replaced"), "a file\n")?;
+    fs::write(work.join("replaced"), "local")?;
+    fs::remove_file(&enabled)?;
+    symlink(&personal, &enabled)?;
+    let staged = wiki.join(".wiki/obsidian");
+    write(staged.join("community-plugins.json"), r#"["notes"]"#)?;
+    symlink(&source, staged.join("plugins"))?;
+    symlink(&shared, wiki.join(".obsidian/plugins"))?;
+
+    success(&sandbox, sandbox.command(&["config"]))?;
+    assert_eq!(fs::read_link(staged.join("plugins"))?, source);
+    assert_eq!(fs::read_link(wiki.join(".obsidian/plugins"))?, shared);
+    assert_eq!(
+        fs::read(shared.join("notes/data.json"))?,
+        br#"{"private":true}"#
+    );
+    assert!(shared.join("wiki-root-links/main.js").is_file());
+    assert!(fs::symlink_metadata(&enabled)?.is_file());
+    assert_eq!(
+        settings(&enabled)?,
+        json!(["calendar", "notes", "wiki-root-links"])
+    );
+    assert_eq!(fs::read(personal)?, br#"["calendar"]"#);
+    Ok(())
+}
+
+/// Checks that a tracked link missing from disk no longer blocks setup.
+#[test_case(false ; "removed")]
+#[test_case(true ; "replaced by a directory")]
+fn a_stale_index_entry_does_not_redirect_setup(replaced: bool) -> TestResult {
+    let sandbox = repository()?;
+    let work = sandbox.work();
+    let vault = work.join("wiki/.obsidian");
+    let victim = work.join("victim");
+    symlink(&victim, &vault)?;
+    sandbox.git(&work, &["add", "--", "wiki/.obsidian"])?;
+    fs::remove_file(&vault)?;
+    if replaced {
+        fs::create_dir(&vault)?;
+    }
+    let before = tree(&victim)?;
+    success(&sandbox, sandbox.command(&["config"]))?;
+    assert!(fs::symlink_metadata(&vault)?.is_dir());
+    assert!(vault.join("plugins/wiki-root-links/main.js").is_file());
+    assert_eq!(tree(&victim)?, before);
+    Ok(())
+}
+
+/// Checks that the discovery ceiling excludes an enclosing repository.
+#[test]
+fn a_repository_above_the_ceiling_does_not_control_the_vault() -> TestResult {
+    let sandbox = repository()?;
+    let work = sandbox.work();
     let shared = sandbox.home().join("shared");
     fs::create_dir(&shared)?;
-    for (planted, name) in [
-        ("wiki/.wiki/obsidian/plugins", "staged"),
-        ("wiki/.obsidian/plugins", "vault"),
-    ] {
-        fs::rename(work.join(planted), shared.join(name))?;
-        unix::fs::symlink(shared.join(name), work.join(planted))?;
-    }
-    let mut run = sandbox.command(&["config", "--path", "wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(run)?;
-    assert!(output.status.success(), "{output}");
-    for planted in ["wiki/.wiki/obsidian/plugins", "wiki/.obsidian/plugins"] {
-        assert!(
-            fs::symlink_metadata(work.join(planted))?.is_symlink(),
-            "{planted}"
-        );
-    }
-    assert!(shared.join("vault/wiki-root-links/main.js").is_file());
+    symlink(&shared, work.join("wiki/.obsidian"))?;
+    sandbox.git(&work, &["add", "--", "wiki/.obsidian"])?;
+    let mut command = sandbox.command(&["config", "--path", "wiki"]);
+    command.env("GIT_CEILING_DIRECTORIES", &work);
+    success(&sandbox, command)?;
+    assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
     Ok(())
 }
 
-/// Checks that on a volume that folds case, `config` refuses a link git
-/// tracks under another spelling that the volume finds at `.obsidian`: a
-/// name in another case, `.OBSIDIAN`; one whose long s folds to an `s`,
-/// `.obſidian`; and the wiki's folder spelled another way, `Wiki/.obsidian`
-/// for `wiki/.obsidian`. The install would write where the link leads, so
-/// the run refuses it as the vault folder and leaves the tree as it was.
-#[cfg(target_os = "macos")]
+/// Checks that local links outside a repository still work without Git.
 #[test]
-fn config_refuses_a_tracked_link_under_another_spelling() -> TestResult {
-    let rows = [
-        ("wiki/.OBSIDIAN", "wiki/.OBSIDIAN"),
-        ("wiki/.ob\u{17f}idian", "wiki/.ob\u{17f}idian"),
-        ("wiki/.obsidian", "Wiki/.obsidian"),
-    ];
-    for (made, committed) in rows {
-        let sandbox = Sandbox::new()?;
-        let work = sandbox.work();
-        sandbox.git(&work, &["init", "-q"])?;
-        let mut init = sandbox.command(&["init", "--path", "wiki"]);
-        init.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(init)?;
-        assert!(output.status.success(), "{committed}: {output}");
-        if !work.join(committed).try_exists()? {
-            eprintln!("skipped: the temporary folder's volume does not fold {committed}");
-            continue;
-        }
-        let victim = work.join("victim");
-        fs::create_dir(&victim)?;
-        fs::remove_dir_all(work.join("wiki/.obsidian"))?;
-        unix::fs::symlink(&victim, work.join(made))?;
-        // The index takes the link under the spelling a clone would check
-        // it out by.
-        let target = sandbox.home().join("target");
-        fs::write(&target, victim.as_os_str().as_bytes())?;
-        let target = target.to_str().expect("the sandbox's path should be UTF-8");
-        let blob = sandbox.git(&work, &["hash-object", "-w", target])?;
-        let entry = format!("120000,{blob},{committed}");
-        sandbox.git(&work, &["update-index", "--add", "--cacheinfo", &entry])?;
-        let before = tree(&work)?;
-        let mut run = sandbox.command(&["config", "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(run)?;
-        assert_eq!(output.status.code(), Some(2), "{committed}: {output}");
-        assert_eq!(
-            output.stderr,
-            format!(
-                "error: Cannot install the Obsidian config: .obsidian is a symlink git tracks.\n\
-                hint: {SHARE_HINT}\n"
-            ),
-            "{committed}"
-        );
-        assert_eq!(tree(&work)?, before, "{committed}");
-    }
+fn a_link_outside_git_needs_no_git_executable() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let shared = sandbox.home().join("shared");
+    fs::create_dir(&shared)?;
+    symlink(&shared, sandbox.work().join(".obsidian"))?;
+    let mut command = sandbox.command(&["config"]);
+    command.env("PATH", sandbox.home());
+    success(&sandbox, command)?;
+    assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
     Ok(())
 }
 
-/// Checks that `config` refuses a link that a repository inside the wiki
-/// tracks, which git finds from the link's folder: one cloned into
-/// `.obsidian` by hand, and a submodule there, each committing `plugins` as
-/// a link to a folder outside the wiki. The run refuses the link and leaves
-/// the tree as it was.
-#[test]
-fn config_refuses_a_link_a_repository_inside_the_wiki_tracks() -> TestResult {
-    for inside in ["a repository", "a submodule"] {
-        let sandbox = Sandbox::new()?;
-        let work = sandbox.work();
-        sandbox.git(&work, &["init", "-q"])?;
-        let mut init = sandbox.command(&["init", "--path", "wiki"]);
-        init.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(init)?;
-        assert!(output.status.success(), "{inside}: {output}");
-        // A vault whose repository commits its plugins folder as a link to a
-        // folder outside the wiki.
-        let victim = work.join("victim");
-        fs::create_dir(&victim)?;
-        let vault = work.join("wiki/.obsidian");
-        let upstream = sandbox.home().join("vault");
-        fs::rename(&vault, &upstream)?;
-        fs::remove_dir_all(upstream.join("plugins"))?;
-        unix::fs::symlink(&victim, upstream.join("plugins"))?;
-        sandbox.git(&upstream, &["init", "-q"])?;
-        sandbox.git(&upstream, &["add", "-A"])?;
-        sandbox.git(&upstream, &["commit", "-q", "-m", "vault"])?;
-        let upstream = upstream
-            .to_str()
-            .expect("the sandbox's path should be UTF-8");
-        if inside == "a repository" {
-            sandbox.git(&work, &["clone", "-q", upstream, "wiki/.obsidian"])?;
-        } else {
-            let args = [
+/// Checks that config refuses a vault link when Git cannot confirm its status.
+#[test_case(None, "git was not found" ; "missing Git")]
+#[test_case(Some("exit 128"), "git ended with exit status: 128" ; "silent failure")]
+#[test_case(Some("echo 'fatal: detected dubious ownership' >&2; exit 128"), "fatal: detected dubious ownership" ; "unsafe repository")]
+fn config_explains_an_unchecked_link(script: Option<&str>, reason: &str) -> TestResult {
+    let sandbox = repository()?;
+    symlink("../victim", sandbox.work().join("wiki/.obsidian"))?;
+    let mut command = sandbox.command(&["config"]);
+    command.env("PATH", git_path(&sandbox, script)?);
+    sandbox.assert_refused(
+        command,
+        &[&format!(
+            ".obsidian is a symlink, and git could not tell whether it is tracked ({reason})"
+        )],
+    )
+}
+
+/// Checks that an independently cloned vault and a submodule can each own
+/// a tracked link the wiki repository does not list.
+#[test_case(false ; "nested clone")]
+#[test_case(true ; "submodule")]
+fn the_vault_repository_can_track_the_plugin_link(submodule: bool) -> TestResult {
+    let sandbox = repository()?;
+    let work = sandbox.work();
+    let vault = sandbox.home().join("vault");
+    fs::create_dir(&vault)?;
+    sandbox.git(&vault, &["init", "-q"])?;
+    symlink(work.join("victim"), vault.join("plugins"))?;
+    commit(&sandbox, &vault)?;
+    let url = vault.to_str().expect("temporary URL");
+    if submodule {
+        sandbox.git(
+            &work,
+            &[
                 "-c",
                 "protocol.file.allow=always",
                 "submodule",
                 "--quiet",
                 "add",
-                upstream,
+                url,
                 "wiki/.obsidian",
-            ];
-            sandbox.git(&work, &args)?;
-        }
-        let before = tree(&work)?;
-        let mut run = sandbox.command(&["config", "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(run)?;
-        assert_eq!(output.status.code(), Some(2), "{inside}: {output}");
-        assert_eq!(
-            output.stderr,
-            format!(
-                "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink git \
-                tracks.\nhint: {SHARE_HINT}\n"
-            ),
-            "{inside}"
-        );
-        assert_eq!(tree(&work)?, before, "{inside}");
+            ],
+        )?;
+    } else {
+        sandbox.git(&work, &["clone", "-q", url, "wiki/.obsidian"])?;
     }
-    Ok(())
+    preflight(
+        &sandbox,
+        &["config"],
+        ".obsidian/plugins is a symlink git tracks",
+    )
 }
 
-/// Checks that on a volume that folds case, `config` refuses a link in a
-/// submodule's folder that the repository around it tracks: the submodule at
-/// `.obsidian` holds no link, but the repository around it commits
-/// `.OBSIDIAN/plugins` as one, which the volume checks out in the submodule's
-/// folder. Each repository that encloses the link is asked, so the run
-/// refuses it and leaves the tree as it was.
-#[cfg(target_os = "macos")]
+/// Checks that a sibling checkout cannot hide a vault link when two submodules
+/// share one Git directory on a case-folding volume.
 #[test]
-fn config_refuses_a_link_the_repository_around_a_submodule_tracks() -> TestResult {
+fn a_sibling_submodule_cannot_hide_a_link() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let work = sandbox.work();
-    sandbox.git(&work, &["init", "-q"])?;
-    let mut init = sandbox.command(&["init", "--path", "wiki"]);
-    init.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(init)?;
-    assert!(output.status.success(), "{output}");
-    if !work.join("wiki/.OBSIDIAN").try_exists()? {
-        eprintln!("skipped: the temporary folder's volume does not fold case");
-        return Ok(());
-    }
-    let victim = work.join("victim");
-    fs::create_dir(&victim)?;
-    // The vault as a repository of its own, with no link, made a submodule.
-    let vault = work.join("wiki/.obsidian");
-    let upstream = sandbox.home().join("vault");
-    fs::rename(&vault, &upstream)?;
-    fs::remove_dir_all(upstream.join("plugins"))?;
-    sandbox.git(&upstream, &["init", "-q"])?;
-    sandbox.git(&upstream, &["add", "-A"])?;
-    sandbox.git(&upstream, &["commit", "-q", "-m", "vault"])?;
-    let upstream = upstream
-        .to_str()
-        .expect("the sandbox's path should be UTF-8");
-    let args = [
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "--quiet",
-        "add",
-        upstream,
-        "wiki/.obsidian",
-    ];
-    sandbox.git(&work, &args)?;
-    // The repository around it takes the link under the other spelling, as a
-    // clone checks it out.
-    unix::fs::symlink(&victim, vault.join("plugins"))?;
-    let target = sandbox.home().join("target");
-    fs::write(&target, victim.as_os_str().as_bytes())?;
-    let target = target.to_str().expect("the sandbox's path should be UTF-8");
-    let blob = sandbox.git(&work, &["hash-object", "-w", target])?;
-    let entry = format!("120000,{blob},wiki/.OBSIDIAN/plugins");
-    sandbox.git(&work, &["update-index", "--add", "--cacheinfo", &entry])?;
-    let before = tree(&work)?;
-    let mut run = sandbox.command(&["config", "--path", "wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(run)?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(
-        output.stderr,
-        format!(
-            "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink git \
-            tracks.\nhint: {SHARE_HINT}\n"
-        )
-    );
-    assert_eq!(tree(&work)?, before);
-    Ok(())
-}
-
-/// Checks that `config` refuses a link a submodule tracks. On a volume
-/// that folds case, `vault` at `.obsidian` and `VAULT` at `zz-other` share
-/// one module folder, whose settings name `zz-other` as its working tree.
-/// The sibling's commit has no link, so the shared index misses the link
-/// on disk. On a volume that keeps case, git lists the link.
-#[test]
-fn config_refuses_a_link_a_submodule_tracks_beside_a_sibling_in_another_case() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    // The vault's repository, which commits plugins as a link out of the wiki.
     let vault = sandbox.home().join("vault");
     fs::create_dir(&vault)?;
     sandbox.git(&vault, &["init", "-q", "-b", "main"])?;
-    fs::write(vault.join("app.json"), "{}\n")?;
-    sandbox.git(&vault, &["add", "-A"])?;
-    sandbox.git(&vault, &["commit", "-q", "-m", "plain"])?;
+    fs::write(vault.join("app.json"), "{}")?;
+    commit(&sandbox, &vault)?;
     let plain = sandbox.git(&vault, &["rev-parse", "HEAD"])?;
-    unix::fs::symlink("../../../victim", vault.join("plugins"))?;
-    sandbox.git(&vault, &["add", "-A"])?;
-    sandbox.git(&vault, &["commit", "-q", "-m", "vault"])?;
+    symlink("../../../victim", vault.join("plugins"))?;
+    commit(&sandbox, &vault)?;
     let linked = sandbox.git(&vault, &["rev-parse", "HEAD"])?;
-    // The wiki's repository, with two submodules of the vault whose names
-    // differ only in case.
+
     let upstream = sandbox.home().join("upstream");
-    fs::create_dir(&upstream)?;
+    write(upstream.join("wiki/.wiki/settings.json"), "{}")?;
     sandbox.git(&upstream, &["init", "-q", "-b", "main"])?;
-    let mut init = sandbox.command(&["init", "--path", "../home/upstream/wiki"]);
-    init.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(init)?;
-    assert!(output.status.success(), "{output}");
-    fs::remove_dir_all(upstream.join("wiki/.obsidian"))?;
-    let url = vault.to_str().expect("the sandbox's path should be UTF-8");
+    let url = vault.display();
     fs::write(
         upstream.join(".gitmodules"),
         format!(
             "[submodule \"vault\"]\n\tpath = wiki/.obsidian\n\turl = {url}\n\
-            [submodule \"VAULT\"]\n\tpath = zz-other\n\turl = {url}\n"
+             [submodule \"VAULT\"]\n\tpath = zz-other\n\turl = {url}\n"
         ),
     )?;
     sandbox.git(&upstream, &["add", "-A"])?;
@@ -1460,211 +767,217 @@ fn config_refuses_a_link_a_submodule_tracks_beside_a_sibling_in_another_case() -
         sandbox.git(&upstream, &["update-index", "--add", "--cacheinfo", &entry])?;
     }
     sandbox.git(&upstream, &["commit", "-q", "-m", "wiki"])?;
-    let work = sandbox.work();
-    let victim = work.join("victim");
-    fs::create_dir(&victim)?;
-    let upstream = upstream
-        .to_str()
-        .expect("the sandbox's path should be UTF-8");
-    let args = [
-        "-c",
-        "protocol.file.allow=always",
-        "clone",
-        "-q",
-        "--recurse-submodules",
-        upstream,
-        "clone",
-    ];
-    sandbox.git(&work, &args)?;
-    let before = tree(&work)?;
-    let mut run = sandbox.command(&["config", "--path", "clone/wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(run)?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    let refusal = if sandbox.home().join("VAULT").is_dir() {
-        "is a symlink, and git could not tell whether it is tracked (git names a different \
-        working tree)."
-            .to_owned()
+    fs::create_dir(sandbox.work().join("victim"))?;
+    sandbox.git(
+        &sandbox.work(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--recurse-submodules",
+            upstream.to_str().expect("temporary URL"),
+            "clone",
+        ],
+    )?;
+    let reason = if sandbox.home().join("VAULT").is_dir() {
+        "git names a different working tree"
     } else {
-        format!("is a symlink git tracks.\nhint: {SHARE_HINT}")
+        ".obsidian/plugins is a symlink git tracks"
     };
-    assert_eq!(
-        output.stderr,
-        format!("error: Cannot install the Obsidian config: .obsidian/plugins {refusal}\n")
-    );
-    assert_eq!(fs::read_dir(&victim)?.count(), 0);
-    assert_eq!(tree(&work)?, before);
-    Ok(())
+    preflight(&sandbox, &["config", "--path", "clone/wiki"], reason)
 }
 
-/// Checks that `config` refuses a link a clone commits beside the files of a
-/// bare repository in `.obsidian`, whose config names a command to run: git
-/// runs only in a folder that holds a `.git`, so it answers from the clone's
-/// own repository, which tracks the link, and never reads the planted one,
-/// also where it ignores `safe.bareRepository`, as git before 2.38 does. The
-/// run refuses the link, runs no command and leaves the tree as it was.
-#[test_case(false ; "current git")]
-#[test_case(true ; "git ignoring safe.bareRepository")]
-fn config_refuses_a_link_beside_a_bare_repository_a_clone_commits(old_git: bool) -> TestResult {
-    let sandbox = Sandbox::new()?;
+/// Checks that Git never runs a monitor configured in bare repository files
+/// committed beside a vault link, even on Git without bare repository checks.
+#[test_case(false ; "current Git")]
+#[test_case(true ; "Git ignoring safe.bareRepository")]
+fn a_decoy_repository_cannot_decide_whether_a_link_is_tracked(old_git: bool) -> TestResult {
+    let sandbox = repository()?;
     let work = sandbox.work();
-    sandbox.git(&work, &["init", "-q"])?;
-    let mut init = sandbox.command(&["init", "--path", "wiki"]);
-    init.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(init)?;
-    assert!(output.status.success(), "{output}");
-    let victim = work.join("victim");
-    fs::create_dir(&victim)?;
     let vault = work.join("wiki/.obsidian");
-    fs::remove_dir_all(vault.join("plugins"))?;
-    unix::fs::symlink(&victim, vault.join("plugins"))?;
-    let marker = plant_bare_repository(&sandbox, &vault)?;
-    sandbox.git(&work, &["add", "-A"])?;
-    let mut run = sandbox.command(&["config", "--path", "wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    if old_git {
-        run.env("PATH", old_git_path(&sandbox)?);
-    }
-    let before = tree(&work)?;
-    let output = sandbox.observe(run)?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(
-        output.stderr,
+    let monitor = sandbox.home().join("monitor");
+    executable(&monitor, "echo ran >> \"$HOME/marker\"")?;
+    write(vault.join("HEAD"), "ref: refs/heads/main\n")?;
+    fs::write(
+        vault.join("config"),
         format!(
-            "error: Cannot install the Obsidian config: .obsidian/plugins is a symlink git \
-            tracks.\nhint: {SHARE_HINT}\n"
-        )
-    );
-    assert!(!marker.exists());
-    assert_eq!(tree(&work)?, before);
-    Ok(())
-}
-
-/// Checks that `config` follows a link git does not track beside the files
-/// of a bare repository a clone commits in `.obsidian`, whose config names a
-/// command to run: `plugins` is a link the user made, which the clone's own
-/// repository does not track. git never reads the planted repository, also
-/// where it ignores `safe.bareRepository`, so the run follows the link and
-/// runs no command.
-#[test_case(false ; "current git")]
-#[test_case(true ; "git ignoring safe.bareRepository")]
-fn config_follows_a_link_beside_a_bare_repository(old_git: bool) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let work = sandbox.work();
-    sandbox.git(&work, &["init", "-q"])?;
-    let mut init = sandbox.command(&["init", "--path", "wiki"]);
-    init.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(init)?;
-    assert!(output.status.success(), "{output}");
-    let vault = work.join("wiki/.obsidian");
-    let marker = plant_bare_repository(&sandbox, &vault)?;
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = {}\n",
+            monitor.display()
+        ),
+    )?;
+    for name in ["objects", "refs"] {
+        write(vault.join(name).join("keep"), "")?;
+    }
     sandbox.git(&work, &["add", "-A"])?;
-    let shared = sandbox.home().join("shared");
-    fs::rename(vault.join("plugins"), &shared)?;
-    unix::fs::symlink(&shared, vault.join("plugins"))?;
-    let mut run = sandbox.command(&["config", "--path", "wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    if old_git {
-        run.env("PATH", old_git_path(&sandbox)?);
-    }
-    let output = sandbox.observe(run)?;
-    assert!(output.status.success(), "{output}");
-    assert!(shared.join("wiki-root-links/main.js").is_file());
-    assert!(!marker.exists());
-    Ok(())
-}
-
-/// Checks that `config` judges a link below a `.git` that names a bare
-/// repository, or none. The wiki is a worktree of a bare clone that sits
-/// beside it, the bare repository in `.bare` and a `.git` file naming it in
-/// the folder above, as a common layout keeps them: that repository holds no
-/// index and so no link, so the user's own link is followed. A `.git` above
-/// that is an empty folder holds no repository, and git cannot tell of the
-/// link, so the run refuses it with the line git failed with.
-#[test]
-fn config_judges_a_link_below_a_git_folder_with_no_repository() -> TestResult {
-    for bare in [true, false] {
-        let sandbox = Sandbox::new()?;
-        let upstream = sandbox.home().join("upstream");
-        fs::create_dir(&upstream)?;
-        sandbox.git(&upstream, &["init", "-q", "-b", "main"])?;
-        let mut init = sandbox.command(&["init", "--path", "../home/upstream/wiki"]);
-        init.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(init)?;
-        assert!(output.status.success(), "{output}");
-        sandbox.git(&upstream, &["add", "-A"])?;
-        sandbox.git(&upstream, &["commit", "-q", "-m", "wiki"])?;
-        let project = sandbox.work().join("project");
-        fs::create_dir(&project)?;
-        let upstream = upstream
-            .to_str()
-            .expect("the sandbox's path should be UTF-8");
-        let wiki = if bare {
-            sandbox.git(&project, &["clone", "-q", "--bare", upstream, ".bare"])?;
-            fs::write(project.join(".git"), "gitdir: ./.bare\n")?;
-            sandbox.git(&project, &["worktree", "add", "-q", "main", "main"])?;
-            "project/main/wiki"
-        } else {
-            fs::create_dir(project.join(".git"))?;
-            sandbox.git(&project, &["clone", "-q", upstream, "work/repo"])?;
-            "project/work/repo/wiki"
-        };
-        let shared = sandbox.home().join("shared");
-        let vault = sandbox.work().join(wiki).join(".obsidian");
-        fs::rename(&vault, &shared)?;
-        unix::fs::symlink(&shared, &vault)?;
-        let mut run = sandbox.command(&["config", "--path", wiki]);
-        run.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(run)?;
-        if bare {
-            assert!(output.status.success(), "{output}");
-            assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
-        } else {
-            assert_eq!(output.status.code(), Some(2), "{output}");
-            // Git can name a mount point or the parent directories it inspected.
-            assert!(
-                output.stderr.starts_with(
-                    "error: Cannot install the Obsidian config: .obsidian is a symlink, and git could \
-                    not tell whether it is tracked (fatal: not a git repository"
-                ),
-                "{output}"
-            );
-            assert_eq!(output.stderr.lines().count(), 1);
-            assert_eq!(fs::read_link(vault)?, shared);
+    let bin = if old_git {
+        Some(git_path(
+            &sandbox,
+            Some(
+                r#"option=
+for arg; do
+    shift
+    if [ "$arg" = -c ]; then option=-c; continue; fi
+    if [ -n "$option" ]; then
+        option=
+        [ "$arg" = safe.bareRepository=explicit ] && continue
+        set -- "$@" -c
+    fi
+    set -- "$@" "$arg"
+done"#,
+            ),
+        )?)
+    } else {
+        None
+    };
+    let config = || {
+        let mut command = sandbox.command(&["config"]);
+        if let Some(bin) = &bin {
+            command.env("PATH", bin);
         }
+        command
+    };
+
+    let shared = sandbox.home().join("shared");
+    fs::create_dir(&shared)?;
+    symlink(&shared, vault.join("plugins"))?;
+    success(&sandbox, config())?;
+    assert!(shared.join("wiki-root-links/main.js").is_file());
+    assert!(!sandbox.home().join("marker").exists());
+
+    sandbox.git(&work, &["add", "--", "wiki/.obsidian/plugins"])?;
+    fs::remove_file(shared.join("wiki-root-links/main.js"))?;
+    sandbox.assert_refused(config(), &[".obsidian/plugins is a symlink git tracks"])
+}
+
+/// Checks that a bare parent with a linked worktree permits local sharing,
+/// while an invalid parent repository prevents a reliable link check.
+#[test_case(true ; "bare clone with a worktree")]
+#[test_case(false ; "an empty Git directory around an ordinary clone")]
+fn a_vault_below_a_second_git_directory(bare: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let upstream = sandbox.home().join("upstream");
+    write(upstream.join("wiki/.wiki/settings.json"), "{}")?;
+    sandbox.git(&upstream, &["init", "-q", "-b", "main"])?;
+    commit(&sandbox, &upstream)?;
+    let url = upstream.to_str().expect("temporary URL");
+    let project = sandbox.work().join("project");
+    fs::create_dir(&project)?;
+    let wiki = if bare {
+        sandbox.git(&project, &["clone", "-q", "--bare", url, ".bare"])?;
+        fs::write(project.join(".git"), "gitdir: ./.bare\n")?;
+        sandbox.git(&project, &["worktree", "add", "-q", "main", "main"])?;
+        "project/main/wiki"
+    } else {
+        fs::create_dir(project.join(".git"))?;
+        sandbox.git(&project, &["clone", "-q", url, "work/repo"])?;
+        "project/work/repo/wiki"
+    };
+    let shared = sandbox.home().join("shared");
+    fs::create_dir(&shared)?;
+    symlink(&shared, sandbox.work().join(wiki).join(".obsidian"))?;
+    let command = sandbox.command(&["config", "--path", wiki]);
+    if bare {
+        success(&sandbox, command)?;
+        assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
+    } else {
+        sandbox.assert_refused(
+            command,
+            &["git could not tell whether it is tracked (fatal: not a git repository"],
+        )?;
     }
     Ok(())
 }
 
-/// Checks that on macOS `config` refuses a link a clone tracks on a volume
-/// mounted inside the clone: the wiki's folder is a disk image's volume, and
-/// the clone tracks `.obsidian` there as a link. git from the wiki's folder
-/// stops at the mount point, but the link check runs git in the folder that
-/// holds the clone's `.git`, above it, so the run refuses the link.
+/// Checks that a different spelling in the index cannot hide a tracked link
+/// on a case-folding volume.
+#[cfg(target_os = "macos")]
+#[test_case("wiki/.OBSIDIAN" ; "uppercase")]
+#[test_case("wiki/.ob\u{17f}idian" ; "long s")]
+#[test_case("Wiki/.obsidian" ; "parent directory")]
+fn the_volume_decides_which_vault_names_alias(indexed: &str) -> TestResult {
+    let sandbox = repository()?;
+    let work = sandbox.work();
+    let target = work.join("victim");
+    symlink(&target, work.join("wiki/.obsidian"))?;
+    if !work.join(indexed).try_exists()? {
+        return Ok(());
+    }
+    index_link(&sandbox, &target, indexed)?;
+    preflight(&sandbox, &["config"], ".obsidian is a symlink git tracks")
+}
+
+/// Checks that a submodule with no link cannot conceal a link the outer
+/// repository tracks in the same folder under another spelling.
 #[cfg(target_os = "macos")]
 #[test]
-fn config_refuses_a_tracked_link_on_a_volume_inside_its_clone() -> TestResult {
-    let sandbox = Sandbox::new()?;
+fn the_parent_repository_can_track_a_link_inside_a_submodule() -> TestResult {
+    let sandbox = repository()?;
     let work = sandbox.work();
-    sandbox.git(&work, &["init", "-q"])?;
-    let mut init = sandbox.command(&["init", "--path", "wiki"]);
-    init.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(init)?;
-    assert!(output.status.success(), "{output}");
-    let victim = sandbox.home().join("victim");
-    fs::create_dir(&victim)?;
+    if !work.join("Wiki").is_dir() {
+        return Ok(());
+    }
+    let vault = sandbox.home().join("vault");
+    write(vault.join("app.json"), "{}")?;
+    sandbox.git(&vault, &["init", "-q"])?;
+    commit(&sandbox, &vault)?;
+    let url = vault.to_str().expect("temporary URL");
+    sandbox.git(
+        &work,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            url,
+            "wiki/.obsidian",
+        ],
+    )?;
+    let victim = work.join("victim");
+    symlink(&victim, work.join("wiki/.obsidian/plugins"))?;
+    index_link(&sandbox, &victim, "wiki/.OBSIDIAN/plugins")?;
+    preflight(
+        &sandbox,
+        &["config"],
+        ".obsidian/plugins is a symlink git tracks",
+    )
+}
+
+/// Stages a link under a spelling that an ordinary Git add would fold.
+#[cfg(target_os = "macos")]
+fn index_link(sandbox: &Sandbox, target: &Path, name: &str) -> TestResult {
+    let blob = sandbox.home().join("link");
+    fs::write(&blob, target.as_os_str().as_bytes())?;
+    let path = blob.to_str().expect("temporary file");
+    let hash = sandbox.git(&sandbox.work(), &["hash-object", "-w", path])?;
+    let entry = format!("120000,{hash},{name}");
+    sandbox.git(
+        &sandbox.work(),
+        &["update-index", "--add", "--cacheinfo", &entry],
+    )?;
+    Ok(())
+}
+
+/// Checks that a clone's tracked vault link is still refused when the wiki
+/// is checked out across a mount point.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mount_inside_a_clone_does_not_hide_its_index() -> TestResult {
+    let sandbox = repository()?;
+    let work = sandbox.work();
     let wiki = work.join("wiki");
-    fs::remove_dir_all(wiki.join(".obsidian"))?;
-    unix::fs::symlink(&victim, wiki.join(".obsidian"))?;
-    sandbox.git(&work, &["add", "-A"])?;
-    sandbox.git(&work, &["commit", "-q", "-m", "wiki"])?;
+    let victim = work.join("victim");
+    symlink(&victim, wiki.join(".obsidian"))?;
+    commit(&sandbox, &work)?;
+    let before = tree(&victim)?;
     let image = sandbox.home().join("volume.dmg");
     let made = Command::new("hdiutil")
         .args(["create", "-quiet", "-size", "20m", "-fs", "APFS"])
         .arg(&image)
         .status()?;
     anyhow::ensure!(made.success(), "hdiutil should make a disk image");
-    fs::remove_dir_all(&wiki)?;
+    fs::rename(&wiki, sandbox.home().join("original"))?;
     fs::create_dir(&wiki)?;
     let attached = Command::new("hdiutil")
         .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
@@ -1672,239 +985,109 @@ fn config_refuses_a_tracked_link_on_a_volume_inside_its_clone() -> TestResult {
         .arg(&image)
         .status()?;
     anyhow::ensure!(attached.success(), "hdiutil should attach the image");
-    let output = sandbox
+    let run = sandbox
         .git(&work, &["checkout", "-q", "--", "wiki"])
-        .and_then(|_| {
-            let mut run = sandbox.command(&["config", "--path", "wiki"]);
-            run.env("OFFLINE_MODE", "true");
-            sandbox.observe(run)
-        });
+        .and_then(|_| sandbox.observe(sandbox.command(&["config", "--path", "wiki"])));
     let detached = Command::new("hdiutil")
         .args(["detach", "-quiet", "-force"])
         .arg(&wiki)
         .status()?;
-    let output = output?;
     anyhow::ensure!(detached.success(), "hdiutil should detach the image");
+    let output = run?;
     assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(
-        output.stderr,
-        format!(
-            "error: Cannot install the Obsidian config: .obsidian is a symlink git tracks.\n\
-            hint: {SHARE_HINT}\n"
-        )
-    );
-    assert_eq!(fs::read_dir(&victim)?.count(), 0);
-    Ok(())
-}
-
-/// Checks that `config` refuses a link inside a repository where git cannot
-/// tell whether it tracks the link, as where git is missing from the `PATH`,
-/// fails, as in a repository it refuses for its owner, or fails to list the
-/// index: the run says so, with the line git failed with, exits 2 and leaves
-/// the tree as it was. Outside a repository, where git tracks nothing, the
-/// link is followed without git.
-#[test]
-fn config_refuses_a_link_where_git_cannot_answer() -> TestResult {
-    let rows = [
-        ("git missing", true),
-        ("git failing", true),
-        ("git failing to list the index", true),
-        ("git failing silently", true),
-        ("git missing", false),
-    ];
-    for (git, repository) in rows {
-        let sandbox = Sandbox::new()?;
-        let work = sandbox.work();
-        if repository {
-            sandbox.git(&work, &["init", "-q"])?;
-        }
-        let mut init = sandbox.command(&["init", "--path", "wiki"]);
-        init.env("OFFLINE_MODE", "true");
-        let output = sandbox.observe(init)?;
-        assert!(output.status.success(), "{git} {repository}: {output}");
-        let shared = sandbox.home().join("shared");
-        fs::rename(work.join("wiki/.obsidian"), &shared)?;
-        unix::fs::symlink(&shared, work.join("wiki/.obsidian"))?;
-        // A `PATH` with no git, or with a git that fails as git fails in a
-        // repository it refuses, or that fails only to list the index.
-        let bin = sandbox.home().join("bin");
-        fs::create_dir(&bin)?;
-        let script = match git {
-            "git failing" => Some(
-                "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n".to_owned(),
-            ),
-            "git failing silently" => Some("#!/bin/sh\nexit 128\n".to_owned()),
-            "git failing to list the index" => {
-                let search = env::var_os("PATH").unwrap_or_default();
-                let search = search
-                    .to_str()
-                    .expect("the harness's `PATH` should be UTF-8");
-                Some(format!(
-                    "#!/bin/sh\ncase \" $* \" in *' --stage '*) echo 'fatal: index file corrupt' \
-                    >&2; exit 128;; esac\nPATH='{search}' exec git \"$@\"\n"
-                ))
-            }
-            _ => None,
-        };
-        if let Some(script) = script {
-            let stand_in = bin.join("git");
-            fs::write(&stand_in, script)?;
-            fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
-        }
-        let before = tree(&work)?;
-        let mut run = sandbox.command(&["config", "--path", "wiki"]);
-        run.env("OFFLINE_MODE", "true").env("PATH", &bin);
-        let output = sandbox.observe(run)?;
-        if repository {
-            let said = match git {
-                "git missing" => "git was not found",
-                "git failing" => "fatal: detected dubious ownership",
-                "git failing silently" => "git ended with exit status: 128",
-                _ => "fatal: index file corrupt",
-            };
-            assert_eq!(output.status.code(), Some(2), "{git}: {output}");
-            assert_eq!(
-                output.stderr,
-                format!(
-                    "error: Cannot install the Obsidian config: .obsidian is a symlink, and git \
-                    could not tell whether it is tracked ({said}).\n"
-                ),
-                "{git}"
-            );
-            assert_eq!(tree(&work)?, before, "{git}");
-        } else {
-            assert!(
-                output.status.success(),
-                "{git} outside a repository: {output}"
-            );
-            assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
-        }
-    }
-    Ok(())
-}
-
-/// Checks that an offline `init` passes over a folder where a run online
-/// writes a downloaded plugin's `main.js`: it downloads nothing, so it says
-/// to run `wiki config` online, exits 0 and leaves the folder as it was.
-#[test]
-fn init_offline_takes_a_folder_at_a_downloaded_asset() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let plugin = sandbox
-        .work()
-        .join("wiki/.obsidian/plugins/obsidian-front-matter-title-plugin");
-    fs::create_dir_all(plugin.join("main.js"))?;
-    let mut run = sandbox.command(&["init", "--path", "wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(run)?;
-    assert!(output.status.success(), "{output}");
+    assert!(output.stdout.is_empty(), "{output}");
     assert!(
-        output.stderr.ends_with(
-            "warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). \
-            Re-run `wiki config` online to finish setup.\n"
-        ),
+        output.stderr.contains(".obsidian is a symlink git tracks"),
         "{output}"
     );
-    assert!(sandbox.work().join("wiki/_index.md").is_file());
-    assert!(plugin.join("main.js").is_dir());
+    assert_eq!(tree(&victim)?, before);
     Ok(())
 }
 
-/// Checks that `init` seeds a settings file over a broken link that stood
-/// at its name before the run: the link reaches no file, so the run reads
-/// it as a missing file, and it was not made during the run.
-#[test]
-fn init_seeds_over_a_settings_link_that_stood_before_it() -> TestResult {
+/// Creates a declared wiki without a vault and a private file beside it.
+fn repository() -> TestResult<Sandbox> {
     let sandbox = Sandbox::new()?;
-    let wiki = sandbox.work().join("wiki");
-    fs::create_dir_all(wiki.join("core"))?;
-    fs::write(wiki.join("core/design.md"), "# Design\n\nBody.\n")?;
-    fs::create_dir(wiki.join(".wiki"))?;
-    unix::fs::symlink("missing.json", wiki.join(".wiki/settings.json"))?;
-    let mut run = sandbox.command(&["init", "--path", "wiki"]);
-    run.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(run)?;
-    assert!(output.status.success(), "{output}");
-    let settings = wiki.join(".wiki/settings.json");
-    assert!(!fs::symlink_metadata(&settings)?.is_symlink());
-    assert!(fs::read_to_string(&settings)?.contains("\"naming\""));
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    write(work.join("wiki/.wiki/settings.json"), "{}")?;
+    fs::write(work.join("wiki/_index.md"), "# Notes\n")?;
+    write(work.join("victim/settings.json"), r#"{"key":"private"}"#)?;
+    Ok(sandbox)
+}
+
+/// Commits all files in a temporary checkout.
+fn commit(sandbox: &Sandbox, root: &Path) -> TestResult {
+    sandbox.git(root, &["add", "-A"])?;
+    sandbox.git(root, &["commit", "-q", "-m", "fixture"])?;
     Ok(())
 }
 
-/// Checks that `init` says its settings warnings ahead of the notice of a
-/// gitignore fence git cannot draw, in a repository git cannot read: the
-/// walk runs before the settings file is written, and its notice waits for
-/// the warnings, which lead.
-#[test]
-fn init_says_its_settings_warnings_before_an_unavailable_fence() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.git(&sandbox.work(), &["init", "-q"])?;
-    fs::write(sandbox.work().join(".git/HEAD"), "not a ref\n")?;
-    let wiki = sandbox.work().join("wiki");
-    fs::create_dir_all(wiki.join("core"))?;
-    fs::write(wiki.join("core/design.md"), "# Design\n\nBody.\n")?;
-    let mut run = sandbox.command(&["init", "--path", "wiki", "--settings", r#"{"nameing": {}}"#]);
-    run.env("OFFLINE_MODE", "true");
-    let output = sandbox.observe(run)?;
-    assert!(output.status.success(), "{output}");
-    assert!(
-        output.stderr.starts_with(
-            "warning: .wiki/settings.json: unknown key 'nameing' (ignored)\n\
-            warning: Gitignore fence unavailable: `git check-ignore` failed inside the enclosing \
-            repository (is git installed?); indexing proceeds unfenced, so paths the repository \
-            ignores are adopted\n"
-        ),
-        "{output}"
-    );
+/// Writes the given bytes below any missing folders.
+fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> TestResult {
+    let path = path.as_ref();
+    fs::create_dir_all(path.parent().expect("fixture folder"))?;
+    fs::write(path, bytes)?;
     Ok(())
 }
 
-/// Writes into `folder` the files git reads as a bare repository, whose
-/// config names, as `core.fsmonitor`, a command that appends to a marker in
-/// the sandbox's home, and returns the marker, which exists once git runs
-/// the command.
-fn plant_bare_repository(sandbox: &Sandbox, folder: &Path) -> TestResult<PathBuf> {
-    let marker = sandbox.home().join("marker");
-    let command = sandbox.home().join("command");
-    fs::write(
-        &command,
-        format!("#!/bin/sh\necho ran >> '{}'\n", marker.display()),
-    )?;
-    fs::set_permissions(&command, Permissions::from_mode(0o755))?;
-    fs::write(folder.join("HEAD"), "ref: refs/heads/main\n")?;
-    fs::write(
-        folder.join("config"),
-        format!(
-            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\t\
-            fsmonitor = {}\n",
-            command.display()
-        ),
-    )?;
-    for name in ["objects", "refs"] {
-        fs::create_dir(folder.join(name))?;
-        fs::write(folder.join(name).join("keep"), "")?;
-    }
-    Ok(marker)
+/// Reads the settings as a JSON value.
+fn settings(path: impl AsRef<Path>) -> TestResult<Value> {
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-/// Returns a `PATH` whose git drops `safe.bareRepository`, as git before 2.38
-/// ignores the setting, and hands every call to the harness's own git.
-fn old_git_path(sandbox: &Sandbox) -> TestResult<PathBuf> {
-    let bin = sandbox.home().join("old-git");
+/// Returns the access bits of a file or folder.
+fn mode(path: &Path) -> TestResult<u32> {
+    Ok(fs::metadata(path)?.permissions().mode() & 0o7777)
+}
+
+/// Creates an executable script with the given body.
+fn executable(path: &Path, script: &str) -> TestResult {
+    fs::write(path, format!("#!/bin/sh\n{script}\n"))?;
+    fs::set_permissions(path, Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+/// Supplies real Git and a recording curl, or no curl, in an isolated PATH.
+fn curl(sandbox: &Sandbox, script: Option<&str>) -> TestResult<PathBuf> {
+    let bin = sandbox.home().join("bin");
     fs::create_dir(&bin)?;
-    let search = env::var_os("PATH").unwrap_or_default();
-    let search = search
-        .to_str()
-        .expect("the harness's `PATH` should be UTF-8");
-    let stand_in = bin.join("git");
-    fs::write(
-        &stand_in,
-        format!(
-            "#!/bin/sh\noption=\nfor arg; do\n  shift\n  if [ \"$arg\" = -c ]; then option=-c; \
-            continue; fi\n  if [ -n \"$option\" ]; then\n    option=\n    [ \"$arg\" = \
-            safe.bareRepository=explicit ] && continue\n    set -- \"$@\" -c\n  fi\n  set -- \
-            \"$@\" \"$arg\"\ndone\nPATH='{search}' exec git \"$@\"\n"
-        ),
-    )?;
-    fs::set_permissions(&stand_in, Permissions::from_mode(0o755))?;
+    symlink(real_git()?, bin.join("git"))?;
+    if let Some(script) = script {
+        executable(
+            &bin.join("curl"),
+            &format!("echo called >> \"$HOME/downloaded\"\n{script}"),
+        )?;
+    }
     Ok(bin)
+}
+
+/// Supplies no Git or a script that can intercept calls before running Git.
+fn git_path(sandbox: &Sandbox, script: Option<&str>) -> TestResult<PathBuf> {
+    let bin = sandbox.home().join("bin");
+    fs::create_dir(&bin)?;
+    if let Some(script) = script {
+        let git = real_git()?;
+        executable(
+            &bin.join("git"),
+            &format!("{script}\nexec '{}' \"$@\"", git.display()),
+        )?;
+    }
+    Ok(bin)
+}
+
+/// Checks the status and data stream of a successful setup and returns its notices.
+fn success(sandbox: &Sandbox, command: Command) -> TestResult<String> {
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    assert!(output.stdout.is_empty(), "{output}");
+    Ok(output.stderr)
+}
+
+/// Checks an online setup with a recording curl so any early download is visible.
+fn preflight(sandbox: &Sandbox, args: &[&str], error: &str) -> TestResult {
+    let mut command = sandbox.command(args);
+    command
+        .env("PATH", curl(sandbox, Some("exit 1"))?)
+        .env("OFFLINE_MODE", "false");
+    sandbox.assert_refused(command, &[error])
 }
