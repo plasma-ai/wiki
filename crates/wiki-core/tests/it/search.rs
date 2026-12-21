@@ -8,6 +8,7 @@
 use std::fs;
 use std::num::NonZeroU64;
 use std::os::unix;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -295,6 +296,23 @@ fn a_corrupt_index_is_made_anew(header: bool) -> TestResult {
     Ok(())
 }
 
+/// A damaged catalog cannot establish that a database belongs to wiki.
+#[test]
+fn an_unreadable_catalog_is_left_alone() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
+    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
+    let mut damaged = fs::read(&database)?;
+    // Invalidate the catalog's page type just past the SQLite header.
+    damaged[100] = 0;
+    fs::write(&database, &damaged)?;
+    let error = sandbox.search("walrus", "", None).err().unwrap();
+    assert!(matches!(error, SearchError::UnknownDatabase));
+    assert!(error.to_string().contains(".wiki/cache/search.v2.db"));
+    assert_eq!(fs::read(database)?, damaged);
+    Ok(())
+}
+
 /// Checks that a database at the cache path stays byte for byte as it was,
 /// including its journal mode, when the schema does not identify our index.
 #[test_case("CREATE TABLE files (draft TEXT); INSERT INTO files VALUES ('keep')" ; "files")]
@@ -469,26 +487,40 @@ fn an_index_that_cannot_be_opened_is_kept() -> TestResult {
     Ok(())
 }
 
-/// Checks that an index SQLite cannot write, one beside a write-ahead log
-/// another user left, and one of another version are each filled again.
-#[test]
-fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
+/// Another writer may still hold the database when permissions change.
+#[test_case("" ; "index")]
+#[test_case("-wal" ; "write ahead log")]
+#[test_case("-shm" ; "shared memory")]
+fn a_read_only_index_stays_in_place(suffix: &str) -> TestResult {
     let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    let cache = sandbox.root.join(".wiki/cache");
     assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-
+    let cache = sandbox.root.join(".wiki/cache");
     let database = cache.join("search.v2.db");
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o444))?;
+    let member = cache.join(format!("search.v2.db{suffix}"));
+    let writer = rusqlite::Connection::open(&database)?;
+    // Commit into the WAL, then keep the next transaction open.
+    writer.execute_batch(
+        "UPDATE meta SET value = '3' WHERE key = 'schema_version'; BEGIN IMMEDIATE",
+    )?;
+    let original = fs::metadata(&database)?;
+    fs::set_permissions(&member, fs::Permissions::from_mode(0o444))?;
     sandbox.write("b.md", b"walrus too\n")?;
     assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
-
-    sandbox.write(".wiki/cache/search.v2.db-wal", b"")?;
-    fs::set_permissions(
-        cache.join("search.v2.db-wal"),
-        fs::Permissions::from_mode(0o444),
-    )?;
+    assert_eq!(fs::metadata(&database)?.ino(), original.ino());
+    assert!(fs::metadata(&member)?.permissions().readonly());
+    fs::set_permissions(&member, fs::Permissions::from_mode(0o644))?;
+    writer.execute_batch("UPDATE meta SET value = '2' WHERE key = 'schema_version'; COMMIT")?;
+    drop(writer);
     assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
+    Ok(())
+}
 
+/// An outdated index is rebuilt even when the page did not change.
+#[test]
+fn an_outdated_index_is_filled_again() -> TestResult {
+    let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("b.md", b"walrus too\n")])?;
+    assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
+    let database = sandbox.root.join(".wiki/cache/search.v2.db");
     // Rows emptied under an index of another version are filled again, as
     // the version drops the tables.
     let connection = rusqlite::Connection::open(&database)?;
@@ -507,6 +539,7 @@ fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
 #[test_case("DROP TABLE meta; DELETE FROM notes_fts" ; "missing metadata")]
 #[test_case("DELETE FROM meta; DELETE FROM notes_fts" ; "missing version")]
 #[test_case("DROP TABLE notes_fts_config" ; "missing configuration")]
+#[test_case("DELETE FROM notes_fts_config WHERE k = 'version'" ; "missing FTS version")]
 #[test_case("DROP TABLE notes_fts_content" ; "missing content")]
 #[test_case("DROP TABLE notes_fts_data" ; "missing data")]
 #[test_case("DROP TABLE notes_fts_idx" ; "missing index")]
@@ -661,7 +694,7 @@ fn each_failure_of_a_search_is_its_own() -> TestResult {
     fs::create_dir(&directory)?;
     let unopened = sandbox.search("walrus", "", None).err();
     assert!(
-        matches!(unopened, Some(SearchError::Index(_))),
+        matches!(unopened, Some(SearchError::NotFile { .. })),
         "{unopened:?}"
     );
     assert!(directory.is_dir());

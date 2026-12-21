@@ -240,15 +240,20 @@ and rebuilt, one nested more than 512 levels deep, holding a lone surrogate
 escape or holding an integer of more than 4,300 digits included, and a failed
 cache write never fails a command. The cache directory carries its own
 ``.gitignore`` (containing ``*``) so it never needs host-repo ignore
-configuration, and it can be deleted at any time — the worst case is a full
-recompute on the next run.
+configuration, and you can delete the word-count cache while Wiki is idle.
 
 Each search refreshes ``.wiki/cache/search.v2.db`` for pages added, changed
 or removed since the last query. Wiki compares paths, modification times
-and sizes. Reserve that path for the search index. Wiki can rebuild a
-missing, corrupt or read-only index. It treats a file with an unreadable
-SQLite header at the local cache path as corrupt. Search stops if SQLite
-reports a lock or if the database schema belongs to another application.
+and sizes. Reserve that path for the index. Wiki rebuilds damaged tables
+it recognizes and treats an unreadable SQLite header at the local cache
+path as corruption. If the index or its write-ahead log is read-only,
+Wiki builds a temporary index for the query. Restore write access to
+reuse the index between searches.
+
+If Wiki cannot identify the database or finds a journal without its
+database, it leaves the files in place. Stop all searches and move
+``search.v2.db`` and its ``-wal``, ``-shm`` and ``-journal`` files together
+to a backup folder. The next search builds a fresh index.
 
 To move this cache, move the entire cache folder while Wiki is idle and
 point an untracked directory link at the new location. Keep a separate

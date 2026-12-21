@@ -911,6 +911,7 @@ dependencies = [
  "proptest",
  "rayon",
  "rusqlite",
+ "rustix",
  "sha2",
  "tempfile",
  "test-case",

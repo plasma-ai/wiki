@@ -5,13 +5,18 @@
 //! is v1's on the same wiki.
 
 use std::fs;
+use std::os::unix::fs::FileTypeExt as _;
 use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
 
 use insta::assert_snapshot;
+use test_case::test_case;
 
 use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::spawned::Spawned;
 
 /// The pages of the wiki the tests search: two that hold the word, one
 /// with tags, and one that is not UTF-8.
@@ -52,6 +57,31 @@ fn the_text_form_prints_score_path_and_snippet() -> TestResult {
       0.000  notes/other.md
              # other A walrus, a walrus, and a >>seal<<.
     ");
+    Ok(())
+}
+
+/// SQLite can remove a FIFO beside an empty index or wait on it beside a full one.
+#[test_case(false ; "empty")]
+#[test_case(true ; "populated")]
+fn a_fifo_at_the_rollback_journal_is_refused(warm: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let cache = wiki(&sandbox)?.join(".wiki/cache");
+    let args = ["search", "walrus", "--path", "w"];
+    if warm {
+        assert!(sandbox.run(&args)?.status.success());
+    } else {
+        fs::create_dir(&cache)?;
+        fs::write(cache.join("search.v2.db"), b"")?;
+    }
+    let journal = cache.join("search.v2.db-journal");
+    let made = Command::new("mkfifo").arg(&journal).status()?;
+    anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+    let mut command = sandbox.command(&args);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = Spawned::new(command)?.finish()?;
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8(output.stderr)?.contains("not a regular file"));
+    assert!(fs::symlink_metadata(&journal)?.file_type().is_fifo());
     Ok(())
 }
 

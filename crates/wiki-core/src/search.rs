@@ -18,11 +18,9 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fs;
-use std::fs::OpenOptions;
 use std::io;
 use std::num::NonZeroU64;
 use std::os::unix::fs::MetadataExt as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -37,6 +35,9 @@ use rusqlite::Transaction;
 use rusqlite::TransactionBehavior;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
+use rustix::fs::Access;
+use rustix::fs::access;
+use rustix::io::Errno;
 use wiki_format::ReadFieldError;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
@@ -215,10 +216,22 @@ pub enum SearchError {
     #[error(transparent)]
     Gitignore(WriteAtomicError),
     /// The database or a file SQLite writes beside it has a link.
-    #[error("Refusing to modify a linked search database or journal.")]
+    #[error(
+        "Refusing to modify a linked search database or journal at {CACHE}/{DATABASE}. \
+         Link the cache folder instead."
+    )]
     LinkedDatabase,
+    /// SQLite can wait for a writer when it opens a FIFO as a journal.
+    #[error("Cannot use {DATABASE}{suffix}: not a regular file.")]
+    NotFile {
+        /// The suffix of the file beside the database, empty for the database.
+        suffix: &'static str,
+    },
     /// The database at the cache path belongs to another application.
-    #[error("Refusing to modify an unrecognized search database.")]
+    #[error(
+        "Refusing to modify an unrecognized search database at {CACHE}/{DATABASE}. \
+         Stop searches and move the database and its journals aside to rebuild."
+    )]
     UnknownDatabase,
     /// SQLite fails on the index.
     #[error("cannot use the search index")]
@@ -276,8 +289,8 @@ impl From<rusqlite::Error> for SearchError {
 /// whose rows of links repeat their children's names and descriptions. A
 /// page whose size or modification time differs from what the index holds
 /// is read again, and one that cannot be read keeps the row it had, with a
-/// read-skip notice, unless it is larger than memory holds. An index SQLite
-/// finds corrupt or cannot write is removed and filled again, once.
+/// read-skip notice, unless it is larger than memory holds. Search rebuilds
+/// a corrupt index once and uses a temporary index for a read-only cache file.
 ///
 /// # Errors
 ///
@@ -427,7 +440,7 @@ enum Schema {
     Current,
     /// The database is empty or holds an incomplete or stale index.
     Rebuild,
-    /// FTS5 needs its configuration table even to drop the index.
+    /// FTS5 needs its format version even to drop the index.
     MissingConfig,
 }
 
@@ -437,6 +450,8 @@ struct IndexFiles {
     database: Option<(u64, u64)>,
     /// Whether a journal holds changes that SQLite could apply.
     pending: bool,
+    /// Whether the database or its write-ahead log is read-only.
+    readonly: bool,
 }
 
 // ------ helper functions
@@ -476,12 +491,15 @@ fn searched(
     let expression = match_expression(query)?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT);
     let root = listing.root();
+    let cache = root.join(CACHE);
+    let original = fs::symlink_metadata(cache.join(DATABASE)).ok();
     let ranked = match rank(root, &files, &expression, &scope, limit, context, notices) {
-        // Corruption, and a fault of an index SQLite cannot write, are
-        // cured by a new index; a second failure is the search's, so a
-        // cache folder that cannot be written fails once, and never loops.
+        // Retry corruption once. A lock or a permissions failure never
+        // justifies unlinking a database another search may be using.
         Err(SearchError::Index(error)) if is_curable(&error) => {
-            discard(&root.join(CACHE))?;
+            if let Some(original) = original {
+                discard(&cache, &original)?;
+            }
             rank(root, &files, &expression, &scope, limit, context, notices)?
         }
         ranked => ranked?,
@@ -539,12 +557,11 @@ fn match_expression(query: &Query<'_>) -> Result<String, SearchError> {
 }
 
 /// Returns whether a new index cures `error`: SQLite finds the index
-/// corrupt, or no database, or cannot write it. Any other failure, such as
-/// a lock held too long or a fault of the disk, is not the index's.
+/// corrupt or not a database. A lock or a disk fault leaves it in place.
 fn is_curable(error: &rusqlite::Error) -> bool {
     matches!(
         error.sqlite_error_code(),
-        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::ReadOnly)
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
     )
 }
 
@@ -632,19 +649,16 @@ fn rank(
 /// Opens the index of the wiki at `root`, in its cache folder, which is
 /// made with its `.gitignore` where it is missing.
 ///
-/// A file of the write-ahead log that cannot be written is left by another
-/// user, and SQLite builds differ in how they fail on one, so the index is
-/// removed first. The test opens each file for writing without waiting
-/// (`O_NONBLOCK`), as an open of a FIFO waits for a reader. Only a regular
-/// file that denies the write counts. A lock or I/O error at open leaves
-/// the index in place, as it does during the query.
+/// A read-only log may still have a live writer. Use a private temporary
+/// database for this query rather than unlinking the index.
 fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
     let cache = root.join(CACHE);
     fs::create_dir_all(&cache).map_err(|error| SearchError::Cache {
         path: cache.clone(),
         error,
     })?;
-    if check_files(&cache)?.pending {
+    let files = check_files(&cache)?;
+    if files.pending || (files.readonly && files.database.is_some()) {
         // Closing the last writable handle can copy a pending log back
         // into the database, even if our only statements were reads.
         let connection =
@@ -661,17 +675,8 @@ fn open(root: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
             }
         })?;
     }
-    let stale = DATABASE_SUFFIXES[1..].iter().any(|suffix| {
-        let companion = cache.join(format!("{DATABASE}{suffix}"));
-        OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&companion)
-            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
-            && companion.is_file()
-    });
-    if stale {
-        discard(&cache)?;
+    if files.readonly {
+        return Ok(Connection::open("")?);
     }
     connect(&cache.join(DATABASE))
 }
@@ -684,7 +689,11 @@ fn check_files(cache: &Path) -> Result<IndexFiles, SearchError> {
     let mut database = None;
     let mut empty = true;
     let mut pending = false;
-    for suffix in DATABASE_SUFFIXES.into_iter().chain(["-journal"]) {
+    let mut companion = false;
+    let mut readonly = false;
+    // Sample the database last. A peer creating it can publish a journal
+    // between probes of an absent database and its companions.
+    for suffix in DATABASE_SUFFIXES.into_iter().chain(["-journal"]).rev() {
         let path = cache.join(format!("{DATABASE}{suffix}"));
         let metadata = match fs::symlink_metadata(&path) {
             Ok(metadata) => metadata,
@@ -694,25 +703,44 @@ fn check_files(cache: &Path) -> Result<IndexFiles, SearchError> {
         if metadata.is_symlink() || metadata.is_file() && metadata.nlink() > 1 {
             return Err(SearchError::LinkedDatabase);
         }
+        if !metadata.is_file() {
+            return Err(SearchError::NotFile { suffix });
+        }
+        // Mode bits alone cannot tell whether this user may write. A
+        // separate open and close could release SQLite's process locks.
+        readonly |= suffix != "-journal"
+            && matches!(
+                access(&path, Access::WRITE_OK),
+                Err(Errno::ACCESS | Errno::ROFS)
+            );
         if suffix.is_empty() {
             database = Some((metadata.dev(), metadata.ino()));
             empty = metadata.len() == 0;
         } else if metadata.len() != 0 {
-            if empty {
-                return Err(SearchError::UnknownDatabase);
-            }
+            companion = true;
             pending |= suffix != "-shm";
         }
     }
-    Ok(IndexFiles { database, pending })
+    if empty && companion {
+        return Err(SearchError::UnknownDatabase);
+    }
+    Ok(IndexFiles {
+        database,
+        pending,
+        readonly,
+    })
 }
 
 /// Removes the index in the cache folder `cache`, with the files of its
-/// write-ahead log. A stale journal or a read-only fault may be the first
-/// thing we found, before we had a chance to identify the database.
-fn discard(cache: &Path) -> Result<(), SearchError> {
-    let before = check_files(cache)?.database;
-    if before.is_some() {
+/// write-ahead log. A corrupt catalog cannot identify our index, so
+/// leave the files in place if the catalog itself is unreadable.
+fn discard(cache: &Path, original: &fs::Metadata) -> Result<(), SearchError> {
+    // A peer may already have rebuilt the database we failed to read.
+    let before = Some((original.dev(), original.ino()));
+    if check_files(cache)?.database != before {
+        return Ok(());
+    }
+    {
         let path = cache.join(DATABASE);
         let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
@@ -726,6 +754,11 @@ fn discard(cache: &Path) -> Result<(), SearchError> {
                     return Err(SearchError::UnknownDatabase);
                 }
             }
+            Err(SearchError::Index(error))
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt) =>
+            {
+                return Err(SearchError::UnknownDatabase);
+            }
             result => {
                 result?;
             }
@@ -735,9 +768,6 @@ fn discard(cache: &Path) -> Result<(), SearchError> {
         return Err(SearchError::UnknownDatabase);
     }
     for suffix in DATABASE_SUFFIXES.into_iter().rev() {
-        if suffix.is_empty() && before.is_none() {
-            break;
-        }
         let path = cache.join(format!("{DATABASE}{suffix}"));
         match fs::remove_file(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -852,6 +882,21 @@ fn schema(connection: &Connection) -> Result<Schema, SearchError> {
         }
     } else if !tables.contains("notes_fts_config") {
         return Ok(Schema::MissingConfig);
+    } else {
+        // SQLite decides which versions it can read. Only repair an
+        // absent row, matching its key as FTS5 does.
+        match connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM notes_fts_config WHERE k = 'version' COLLATE NOCASE)",
+            (),
+            |row| row.get(0),
+        ) {
+            Ok(false) => return Ok(Schema::MissingConfig),
+            Ok(true) => {}
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt) => {
+                return Ok(Schema::Rebuild);
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
     if tables.len() == expected.len() && !legacy && version == Some(SCHEMA_VERSION) {
         Ok(Schema::Current)
@@ -1189,7 +1234,8 @@ fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), SearchError> {
             // even for DROP. Take that row from a fresh table of its own.
             transaction.execute_batch(
                 "CREATE VIRTUAL TABLE temp.fresh USING fts5(body);
-                CREATE TABLE notes_fts_config AS SELECT * FROM temp.fresh_config;
+                CREATE TABLE IF NOT EXISTS notes_fts_config (k, v);
+                INSERT INTO notes_fts_config SELECT * FROM temp.fresh_config WHERE k = 'version';
                 DROP TABLE temp.fresh;",
             )?;
         }
