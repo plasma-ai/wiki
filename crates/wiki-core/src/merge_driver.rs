@@ -20,6 +20,7 @@ use wiki_pytext::text;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
@@ -108,27 +109,8 @@ impl From<IrregularInput> for MergeDriverError {
     }
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for MergeDriverError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WriteAtomicError> for MergeDriverError {
-    fn from(error: WriteAtomicError) -> Self {
-        match error {
-            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Write(error),
-        }
-    }
-}
+from_interruptible!(MergeDriverError, RunChildError, Git);
+from_interruptible!(MergeDriverError, WriteAtomicError, Write);
 
 /// What the wiring of the merge driver reads before it writes: the
 /// repository that holds the wiki, and each attributes file the wiring

@@ -29,6 +29,7 @@ use wiki_pytext::unicode;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::notice::Notice;
 use crate::read;
 use crate::read::ReadError;
@@ -116,16 +117,7 @@ pub enum ResolveNameError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for ResolveNameError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
+from_interruptible!(ResolveNameError, WalkError, Walk);
 
 /// The refusal of a scope that another wiki holds or that holds another
 /// wiki, in v1's words. v1 raises each as a `ValueError`.

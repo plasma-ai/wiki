@@ -67,6 +67,7 @@ use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::counts;
 use crate::counts::Counts;
 use crate::counts::CountsError;
@@ -148,93 +149,14 @@ pub enum UpdateError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveNameError> for UpdateError {
-    fn from(error: ResolveNameError) -> Self {
-        match error {
-            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Scope(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for UpdateError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Sweep(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for UpdateError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<MergeDriverError> for UpdateError {
-    fn from(error: MergeDriverError) -> Self {
-        match error {
-            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Attributes(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<PlanError> for UpdateError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Plan(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<EditedError> for UpdateError {
-    fn from(error: EditedError) -> Self {
-        match error {
-            EditedError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Edited(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ApplyError> for UpdateError {
-    fn from(error: ApplyError) -> Self {
-        match error {
-            ApplyError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Apply(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<CountsError> for UpdateError {
-    fn from(error: CountsError) -> Self {
-        match error {
-            CountsError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Counts(error),
-        }
-    }
-}
+from_interruptible!(UpdateError, ResolveNameError, Scope);
+from_interruptible!(UpdateError, SweepError, Sweep);
+from_interruptible!(UpdateError, WalkError, Walk);
+from_interruptible!(UpdateError, MergeDriverError, Attributes);
+from_interruptible!(UpdateError, PlanError, Plan);
+from_interruptible!(UpdateError, EditedError, Edited);
+from_interruptible!(UpdateError, ApplyError, Apply);
+from_interruptible!(UpdateError, CountsError, Counts);
 
 /// What a run does with its plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

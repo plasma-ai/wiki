@@ -43,6 +43,7 @@ use wiki_format::RepairError;
 use wiki_pytext::unicode;
 
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::name::ReadRootNameError;
 use crate::notice::Notice;
 use crate::read::ReadError;
@@ -513,13 +514,4 @@ pub enum PlanError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for PlanError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
+from_interruptible!(PlanError, WalkError, Walk);

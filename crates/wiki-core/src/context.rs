@@ -94,3 +94,24 @@ impl<'a> Context<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the run was asked to stop")]
 pub struct Interrupted;
+
+/// Implements `From` for an error that reports interrupts separately.
+///
+/// `from_interruptible!(UpdateError, WalkError, Walk)` maps a stopped walk
+/// to `UpdateError::Interrupted` and other failures to `UpdateError::Walk`.
+macro_rules! from_interruptible {
+    ($outer:ident, $inner:ident, $variant:ident) => {
+        /// An interrupt becomes this error's own variant, so a caller finds it one
+        /// level down.
+        impl From<$inner> for $outer {
+            fn from(error: $inner) -> Self {
+                match error {
+                    $inner::Interrupted(interrupted) => Self::Interrupted(interrupted),
+                    error => Self::$variant(error),
+                }
+            }
+        }
+    };
+}
+
+pub(crate) use from_interruptible;

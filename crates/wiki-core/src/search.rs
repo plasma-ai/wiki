@@ -49,6 +49,7 @@ use wiki_pytext::text;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::counts::CACHE;
 use crate::counts::GITIGNORE;
 use crate::filesystem;
@@ -251,27 +252,8 @@ pub enum SearchError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveNameError> for SearchError {
-    fn from(error: ResolveNameError) -> Self {
-        match error {
-            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Scope(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for SearchError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
+from_interruptible!(SearchError, ResolveNameError, Scope);
+from_interruptible!(SearchError, WalkError, Walk);
 
 impl From<rusqlite::Error> for SearchError {
     fn from(error: rusqlite::Error) -> Self {

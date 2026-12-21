@@ -46,6 +46,7 @@ use wiki_pytext::text;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::name;
 use crate::name::ResolveNameError;
 use crate::plan::Source;
@@ -113,16 +114,7 @@ pub enum ReadEntryError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveNameError> for ReadEntryError {
-    fn from(error: ResolveNameError) -> Self {
-        match error {
-            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Resolve(error),
-        }
-    }
-}
+from_interruptible!(ReadEntryError, ResolveNameError, Resolve);
 
 /// The failure of a read of a wiki's file.
 #[derive(Debug, thiserror::Error)]

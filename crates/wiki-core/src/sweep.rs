@@ -21,6 +21,7 @@ use wiki_pytext::path;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::filesystem;
 use crate::filesystem::LinkIdentity;
 use crate::filesystem::MakeFoldersError;
@@ -115,16 +116,7 @@ pub enum SweepError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for SweepError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(SweepError, RunChildError, Git);
 
 /// Refuses a sweep of the wiki at `root` where it holds the settings file
 /// of the legacy layout, as v1's `_refuse_legacy_layout` does.

@@ -17,6 +17,7 @@ use wiki_pytext::path;
 
 use crate::child::RunChildError;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::path_error::IoResultExt as _;
 use crate::path_error::PathError;
 use crate::tracked::TrackedLinks;
@@ -169,16 +170,7 @@ pub enum ProjectLinkError {
     Interrupted(Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for ProjectLinkError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(ProjectLinkError, RunChildError, Git);
 
 /// The directories the agents will read and the paths needed to reach them.
 #[derive(Debug)]

@@ -46,6 +46,7 @@ use wiki_pytext::repr;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::git::Git;
 use crate::name;
 use crate::notice::Notice;
@@ -106,27 +107,8 @@ pub enum LinkWikiError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for LinkWikiError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveRootError> for LinkWikiError {
-    fn from(error: ResolveRootError) -> Self {
-        match error {
-            ResolveRootError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Home(error),
-        }
-    }
-}
+from_interruptible!(LinkWikiError, WalkError, Walk);
+from_interruptible!(LinkWikiError, ResolveRootError, Home);
 
 /// The link folders of a wiki for one run, with the wikis that enclose its
 /// external targets, each judged once, as v1's `_link_wikis` holds them.

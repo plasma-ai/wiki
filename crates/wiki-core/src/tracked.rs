@@ -27,6 +27,7 @@ use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::counts::CACHE;
 use crate::git;
 use crate::git::Git;
@@ -141,16 +142,7 @@ impl From<PathError> for LinkedWikiError {
     }
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for LinkedWikiError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(LinkedWikiError, RunChildError, Git);
 
 /// The symlinks a repository's index holds below a folder that holds a
 /// `.git`, each by the device and inode of the link, or the line git failed

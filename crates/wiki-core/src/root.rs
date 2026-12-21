@@ -27,6 +27,7 @@ use wiki_pytext::path::RealpathError;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::notice::Notice;
 use crate::run::Run;
 use crate::settings::SETTINGS;
@@ -185,16 +186,7 @@ pub enum ResolveWikiError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveRootError> for ResolveWikiError {
-    fn from(error: ResolveRootError) -> Self {
-        match error {
-            ResolveRootError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Root(error),
-        }
-    }
-}
+from_interruptible!(ResolveWikiError, ResolveRootError, Root);
 
 /// The two folders that are never a wiki's root, resolved.
 #[derive(Debug)]

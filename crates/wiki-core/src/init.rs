@@ -34,6 +34,7 @@ use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::counts;
 use crate::counts::CountsError;
 use crate::filesystem;
@@ -135,82 +136,13 @@ pub enum InitError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for InitError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Sweep(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WriteAtomicError> for InitError {
-    fn from(error: WriteAtomicError) -> Self {
-        match error {
-            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Write(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ConfigError> for InitError {
-    fn from(error: ConfigError) -> Self {
-        match error {
-            ConfigError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Config(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for InitError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<PlanError> for InitError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Plan(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ApplyError> for InitError {
-    fn from(error: ApplyError) -> Self {
-        match error {
-            ApplyError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Apply(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<CountsError> for InitError {
-    fn from(error: CountsError) -> Self {
-        match error {
-            CountsError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Counts(error),
-        }
-    }
-}
+from_interruptible!(InitError, SweepError, Sweep);
+from_interruptible!(InitError, WriteAtomicError, Write);
+from_interruptible!(InitError, ConfigError, Config);
+from_interruptible!(InitError, WalkError, Walk);
+from_interruptible!(InitError, PlanError, Plan);
+from_interruptible!(InitError, ApplyError, Apply);
+from_interruptible!(InitError, CountsError, Counts);
 
 /// What a run of [`init()`] is given besides its root.
 #[derive(Debug)]

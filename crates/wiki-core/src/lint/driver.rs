@@ -31,6 +31,7 @@ use crate::child::RunChildError;
 use crate::clock;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::git;
 use crate::link;
 use crate::link::FenceOwner;
@@ -130,82 +131,13 @@ pub enum LintError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveNameError> for LintError {
-    fn from(error: ResolveNameError) -> Self {
-        match error {
-            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Scope(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for LintError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Sweep(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for LintError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<MergeDriverError> for LintError {
-    fn from(error: MergeDriverError) -> Self {
-        match error {
-            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Attributes(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for LintError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<PlanError> for LintError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Plan(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<LinkWikiError> for LintError {
-    fn from(error: LinkWikiError) -> Self {
-        match error {
-            LinkWikiError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Links(error),
-        }
-    }
-}
+from_interruptible!(LintError, ResolveNameError, Scope);
+from_interruptible!(LintError, SweepError, Sweep);
+from_interruptible!(LintError, RunChildError, Git);
+from_interruptible!(LintError, MergeDriverError, Attributes);
+from_interruptible!(LintError, WalkError, Walk);
+from_interruptible!(LintError, PlanError, Plan);
+from_interruptible!(LintError, LinkWikiError, Links);
 
 /// Returns the issues of the scope `name` of the wiki `listing` lists, in
 /// v1's order, as v1's `lint` does: nothing is written. An empty name is the

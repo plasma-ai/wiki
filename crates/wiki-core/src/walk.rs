@@ -40,6 +40,7 @@ use wiki_pytext::path::PurePath;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::exclusion::Exclusions;
 use crate::git;
 use crate::git::Git;
@@ -248,16 +249,7 @@ impl From<InputError> for WalkError {
     }
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for WalkError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(WalkError, RunChildError, Git);
 
 /// The listing of a wiki's tree, each folder read once, and the fence that
 /// git draws from it.

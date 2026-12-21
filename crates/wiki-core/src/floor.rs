@@ -10,6 +10,7 @@ use std::path::Path;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::exclusion::Exclusions;
 use crate::git::Git;
 use crate::parallel;
@@ -45,16 +46,7 @@ pub enum FloorError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for FloorError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
+from_interruptible!(FloorError, WalkError, Walk);
 
 /// What the read of one file found.
 enum Read {

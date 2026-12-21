@@ -26,6 +26,7 @@ use wiki_pytext::text;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::name;
 use crate::name::ResolveNameError;
 use crate::notice::Notice;
@@ -144,27 +145,8 @@ pub enum MatchError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveNameError> for MatchError {
-    fn from(error: ResolveNameError) -> Self {
-        match error {
-            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Scope(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for MatchError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
+from_interruptible!(MatchError, ResolveNameError, Scope);
+from_interruptible!(MatchError, WalkError, Walk);
 
 /// Checks the settings, every block, and then compiles `pattern`, under
 /// the flag `i` where `ignore_case` asks, as v1's `match` begins.

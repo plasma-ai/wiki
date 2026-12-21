@@ -39,6 +39,7 @@ use crate::child;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::filesystem;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
@@ -393,38 +394,9 @@ impl From<PathError> for ConfigError {
     }
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for ConfigError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Settings(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for ConfigError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WriteAtomicError> for ConfigError {
-    fn from(error: WriteAtomicError) -> Self {
-        match error {
-            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Write(error),
-        }
-    }
-}
+from_interruptible!(ConfigError, SweepError, Settings);
+from_interruptible!(ConfigError, RunChildError, Git);
+from_interruptible!(ConfigError, WriteAtomicError, Write);
 
 /// Returns whether `value`, the value of `OFFLINE_MODE`, keeps a run from
 /// downloading, as v1's `_is_offline` reads it: `true` in any case and with

@@ -27,6 +27,7 @@ use wiki_pytext::unicode;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::git;
 use crate::git::Git;
 use crate::plan::Kept;
@@ -112,16 +113,7 @@ pub enum EditedError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for EditedError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(EditedError, RunChildError, Git);
 
 /// Returns the tracked files of `scope` that `git status` lists as changed
 /// from HEAD, staged or not, each relative to the wiki at `root`. Deleted

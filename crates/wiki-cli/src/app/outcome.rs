@@ -313,152 +313,33 @@ impl From<Interrupted> for CommandError {
     }
 }
 
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ResolveRootError> for CommandError {
-    fn from(error: ResolveRootError) -> Self {
-        match error {
-            ResolveRootError::Interrupted(_) => Self::Interrupted,
-            error => Self::ResolveRoot(error),
+/// Maps a core error to its command variant while keeping interrupts
+/// visible to the signal handler. For example, `from_interruptible!(MapError, Map)`.
+macro_rules! from_interruptible {
+    ($inner:ident, $variant:ident) => {
+        impl From<$inner> for CommandError {
+            fn from(error: $inner) -> Self {
+                match error {
+                    $inner::Interrupted(_) => Self::Interrupted,
+                    error => Self::$variant(error),
+                }
+            }
         }
-    }
+    };
 }
 
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<InitError> for CommandError {
-    fn from(error: InitError) -> Self {
-        match error {
-            InitError::Interrupted(_) => Self::Interrupted,
-            error => Self::Init(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ConfigError> for CommandError {
-    fn from(error: ConfigError) -> Self {
-        match error {
-            ConfigError::Interrupted(_) => Self::Interrupted,
-            error => Self::Config(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ProjectLinkError> for CommandError {
-    fn from(error: ProjectLinkError) -> Self {
-        match error {
-            ProjectLinkError::Interrupted(_) => Self::Interrupted,
-            error => Self::ProjectLink(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<LinkedWikiError> for CommandError {
-    fn from(error: LinkedWikiError) -> Self {
-        match error {
-            LinkedWikiError::Interrupted(_) => Self::Interrupted,
-            error => Self::LinkedWiki(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<MergeDriverError> for CommandError {
-    fn from(error: MergeDriverError) -> Self {
-        match error {
-            MergeDriverError::Interrupted(_) => Self::Interrupted,
-            error => Self::MergeDriver(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ResolveWikiError> for CommandError {
-    fn from(error: ResolveWikiError) -> Self {
-        match error {
-            ResolveWikiError::Interrupted(_) => Self::Interrupted,
-            error => Self::ResolveWiki(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ReadEntryError> for CommandError {
-    fn from(error: ReadEntryError) -> Self {
-        match error {
-            ReadEntryError::Interrupted(_) => Self::Interrupted,
-            error => Self::ReadEntry(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<MatchError> for CommandError {
-    fn from(error: MatchError) -> Self {
-        match error {
-            MatchError::Interrupted(_) => Self::Interrupted,
-            error => Self::Match(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<MapError> for CommandError {
-    fn from(error: MapError) -> Self {
-        match error {
-            MapError::Interrupted(_) => Self::Interrupted,
-            error => Self::Map(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<UpdateError> for CommandError {
-    fn from(error: UpdateError) -> Self {
-        match error {
-            UpdateError::Interrupted(_) => Self::Interrupted,
-            error => Self::Update(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<NewError> for CommandError {
-    fn from(error: NewError) -> Self {
-        match error {
-            NewError::Interrupted(_) => Self::Interrupted,
-            error => Self::New(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<SearchError> for CommandError {
-    fn from(error: SearchError) -> Self {
-        match error {
-            SearchError::Interrupted(_) => Self::Interrupted,
-            error => Self::Search(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<RunChildError> for CommandError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(_) => Self::Interrupted,
-            error => Self::Merge(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<LintError> for CommandError {
-    fn from(error: LintError) -> Self {
-        match error {
-            LintError::Interrupted(_) => Self::Interrupted,
-            error => Self::Lint(error),
-        }
-    }
-}
+from_interruptible!(ResolveRootError, ResolveRoot);
+from_interruptible!(InitError, Init);
+from_interruptible!(ConfigError, Config);
+from_interruptible!(ProjectLinkError, ProjectLink);
+from_interruptible!(LinkedWikiError, LinkedWiki);
+from_interruptible!(MergeDriverError, MergeDriver);
+from_interruptible!(ResolveWikiError, ResolveWiki);
+from_interruptible!(ReadEntryError, ReadEntry);
+from_interruptible!(MatchError, Match);
+from_interruptible!(MapError, Map);
+from_interruptible!(UpdateError, Update);
+from_interruptible!(NewError, New);
+from_interruptible!(SearchError, Search);
+from_interruptible!(RunChildError, Merge);
+from_interruptible!(LintError, Lint);

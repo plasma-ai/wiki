@@ -47,6 +47,7 @@ use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::filesystem;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
@@ -232,16 +233,7 @@ pub enum NewError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<MergeDriverError> for NewError {
-    fn from(error: MergeDriverError) -> Self {
-        match error {
-            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Attributes(error),
-        }
-    }
-}
+from_interruptible!(NewError, MergeDriverError, Attributes);
 
 /// An ignore file that is a FIFO becomes this error's own variant, and
 /// a failure of git converts as it does alone.
@@ -254,71 +246,12 @@ impl From<InputError> for NewError {
     }
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for NewError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Fence(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for NewError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Sweep(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for NewError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<PlanError> for NewError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Plan(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WriteAtomicError> for NewError {
-    fn from(error: WriteAtomicError) -> Self {
-        match error {
-            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Write(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<UpdateError> for NewError {
-    fn from(error: UpdateError) -> Self {
-        match error {
-            UpdateError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Update(error),
-        }
-    }
-}
+from_interruptible!(NewError, RunChildError, Fence);
+from_interruptible!(NewError, SweepError, Sweep);
+from_interruptible!(NewError, WalkError, Walk);
+from_interruptible!(NewError, PlanError, Plan);
+from_interruptible!(NewError, WriteAtomicError, Write);
+from_interruptible!(NewError, UpdateError, Update);
 
 /// The index of a new folder, rendered and cleared to be written below the
 /// root it was cleared against: what [`prepare`] alone makes, and hands

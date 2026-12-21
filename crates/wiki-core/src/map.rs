@@ -36,6 +36,7 @@ use wiki_pytext::unicode;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::counts;
 use crate::counts::Counts;
 use crate::counts::CountsError;
@@ -162,38 +163,9 @@ pub enum MapError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveNameError> for MapError {
-    fn from(error: ResolveNameError) -> Self {
-        match error {
-            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Scope(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<CountsError> for MapError {
-    fn from(error: CountsError) -> Self {
-        match error {
-            CountsError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Counts(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for MapError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
+from_interruptible!(MapError, ResolveNameError, Scope);
+from_interruptible!(MapError, CountsError, Counts);
+from_interruptible!(MapError, WalkError, Walk);
 
 /// Returns the tree of the wiki `listing` lists, as v1's `map` does.
 ///
