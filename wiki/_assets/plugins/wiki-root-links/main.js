@@ -118,7 +118,7 @@ function registryPath() {
 }
 
 // Return the paths of the vaults Obsidian registers on this machine, or
-// null when its registry cannot be read; a row without an absolute string
+// none when its registry cannot be read; a row without an absolute string
 // path holds nothing.
 function registeredVaults() {
   try {
@@ -127,7 +127,7 @@ function registeredVaults() {
       .map((vault) => vault?.path)
       .filter((vaultPath) => typeof vaultPath === 'string' && path.isAbsolute(vaultPath));
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -141,13 +141,12 @@ function canonical(target) {
   }
 }
 
-// Return whether `folder` holds `target`, compared at a segment boundary so
+// Return whether `folder` holds the canonical file, compared at a segment boundary so
 // a vault at `wiki` never claims `wiki2/x.md`; a canonical path ends in a
 // separator only when it is a filesystem or drive root, which already
 // stands at a boundary.
-function holds(folder, target) {
+function holds(folder, file) {
   const vault = canonical(folder);
-  const file = canonical(target);
   const prefix = vault.endsWith(path.sep) ? vault : vault + path.sep;
   return file === vault || file.startsWith(prefix);
 }
@@ -269,12 +268,14 @@ module.exports = class WikiRootLinks extends Plugin {
     if (isFile(pageForm)) page = pageForm;
     else if (target.endsWith('.md') && isFile(target)) page = target;
     if (page !== null) {
-      const vaults = registeredVaults();
-      // an unreadable registry leaves the lookup to Obsidian, whose "Vault
-      // not found" dialog then precedes the notice
-      if (vaults === null || vaults.some((vault) => holds(vault, page))) {
-        window.open('obsidian://open?path=' + encodeURIComponent(page));
-        if (vaults !== null) return;
+      const file = canonical(page);
+      if (registeredVaults().some((vault) => holds(vault, file))) {
+        try {
+          window.open('obsidian://open?path=' + encodeURIComponent(page));
+          return;
+        } catch {
+          // A failed dispatch still consumes the link. Stock could create it.
+        }
       }
     }
     const suffix = page === null && !fs.existsSync(target) ? ' (not found)' : '';

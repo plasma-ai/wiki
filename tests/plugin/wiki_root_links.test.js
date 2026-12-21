@@ -93,7 +93,7 @@ function desktop(t, { follow = true } = {}) {
   const unload = () => cleanups.splice(0).forEach((cleanup) => cleanup());
   t.after(unload);
   const uri = 'obsidian://open?path=' + encodeURIComponent(page);
-  return { root, vault, manual, source, local, cache, workspace, document, events, uri, unload };
+  return { root, vault, manual, source, local, cache, workspace, document, window, events, uri, unload };
 }
 
 test('only whole . and .. segments in a relative target suppress local resolution', (t) => {
@@ -141,6 +141,21 @@ test('a nested note opens only a registered sibling page, never the local namesa
   assert.equal(cache.getFirstLinkpathDest(link, source), local);
   await workspace.openLinkText(link, source);
   assert.deepEqual(events, [{ stock: [link, source] }]);
+});
+
+test('a registry or dispatch failure reports the link without a stock follow', async (t) => {
+  const { root, workspace, window, events, source } = desktop(t);
+  const link = '../Manual/First steps';
+  const notice = 'Outside the vault: ../Manual/First steps';
+  const open = window.open;
+  window.open = () => { throw new Error('no handler'); };
+  await workspace.openLinkText(link, source);
+  assert.deepEqual(events.splice(0), [{ notice }]);
+
+  window.open = open;
+  fs.writeFileSync(path.join(root, 'obsidian.json'), '{');
+  await workspace.openLinkText(link, source);
+  assert.deepEqual(events, [{ notice }]);
 });
 
 test('reading view and Live Preview guard presses even without the follow method', (t) => {
