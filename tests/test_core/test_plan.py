@@ -151,26 +151,34 @@ def test_update_preserves_concurrent_edit(
     assert Wiki(tmp_path).update() == []
 
 
+@pytest.mark.parametrize('existing', [False, True], ids=['new', 'existing'])
 @pytest.mark.parametrize('live', [False, True], ids=['dangling', 'live'])
 def test_update_preserves_a_link_made_after_the_plan(
     tmp_path: pathlib.Path,
+    existing: bool,
     live: bool,
 ) -> None:
-    """A link made during update holds the new index's name, even if dangling."""
+    """A link that takes an index's name after planning skips only that write."""
     root = tmp_path / 'wiki'
-    _make_wiki(root)
+    _make_wiki(root, folders={'fresh': []})
     index = root / 'fresh' / '_index.md'
-    index.parent.mkdir()
+    if not existing:
+        index.unlink()
+    # both the child and root indexes need a new row
+    (index.parent / 'draft.md').write_bytes(b'Draft.\n')
+    (root / 'notes.md').write_bytes(b'Notes.\n')
     target = tmp_path / 'outside.md'
     if live:
         target.write_bytes(b'\xff')
 
     class _RacingWiki(Wiki):
-        """Wiki whose new index name is taken after the plan."""
+        """Wiki whose index name is taken after the plan."""
 
         def _plan(self: _RacingWiki, folder: pathlib.Path, **kwargs: Any) -> tuple:
             """Plan, then put the other writer's link at the index."""
             result = super()._plan(folder, **kwargs)
+            if existing:
+                index.unlink()
             index.symlink_to(target)
             return result
 
@@ -178,6 +186,8 @@ def test_update_preserves_a_link_made_after_the_plan(
     notices = _capture_notices(wiki)
     written = wiki.update()
     assert 'fresh/_index.md' not in written
+    assert '_index.md' in written
+    assert '[[notes|' in (root / '_index.md').read_text(encoding='utf-8')
     assert index.readlink() == target
     assert target.exists() == live
     if live:
@@ -383,7 +393,7 @@ def test_settings_saved_during_restore_govern_page_writes(
     """A concurrent restore permits the default plan only for the same settings."""
     _make_wiki(tmp_path)
     settings = tmp_path / '.wiki/settings.json'
-    seed = settings.read_text(encoding='utf-8')
+    seed = json.loads(settings.read_text(encoding='utf-8'))
     settings.unlink()
     page = tmp_path / 'secret/page.md'
     page.parent.mkdir()
@@ -393,7 +403,7 @@ def test_settings_saved_during_restore_govern_page_writes(
     saved = {
         'exclude': '{"exclude": {"patterns": ["secret"]}}\n',
         'defaults': '{ }\n',
-        'seed': seed,
+        'seed': json.dumps(seed, sort_keys=True),
     }[policy]
     link = os.link
 

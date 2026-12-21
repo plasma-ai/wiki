@@ -83,6 +83,10 @@ class _SymlinkError(OSError):
         self.path = path
 
 
+class _IndexLinkError(ValueError):
+    """A managed index is a symlink or names the same file as a page."""
+
+
 class _PluginChecksumError(ValueError):
     """A downloaded plugin asset failed its pinned-digest check."""
 

@@ -39,6 +39,7 @@ from wiki.constants import (
 )
 from wiki.exceptions import (
     PageDecodeError,
+    _IndexLinkError,
     _NotRegularFileError,
     _PluginChecksumError,
     _SymlinkError,
@@ -341,11 +342,13 @@ class Wiki:
     def _refuse_changed_settings(self: Wiki) -> None:
         """Refuse to write a plan under settings another writer has changed."""
         # A restore's {} and init's explicit naming defaults agree. Compare
-        # JSON so a boolean and a number such as 1 stay distinct.
+        # JSON with sorted keys so key order is immaterial and a boolean
+        # and a number such as 1 stay distinct.
         current = self._read_settings()
         defaults = {'naming': _NAMING_DEFAULTS}
         if (current is None) or (
-            json.dumps(defaults | current) != json.dumps(defaults | self._settings)
+            json.dumps(defaults | current, sort_keys=True)
+            != json.dumps(defaults | self._settings, sort_keys=True)
         ):
             raise ValueError(
                 f'{WIKI_SETTINGS} changed during the run. Rerun the command.'
@@ -2545,7 +2548,8 @@ class Wiki:
                 ' never stubbed).'
             )
         # contain the target to the root lexically (user input)
-        joined = os.path.normpath(self._root / name)
+        literal = pathlib.Path(name)
+        joined = os.path.normpath(self._root / literal)
         folder = pathlib.Path(joined)
         if folder == self._root:
             raise ValueError('The root index belongs to `wiki init`.')
@@ -2598,11 +2602,17 @@ class Wiki:
         if folder.is_file():
             raise ValueError(f'A file already stands at: {name!r}')
         # each level carries its own authored index, so the parent must
-        # exist -- creating it here would mint placeholder ancestors
+        # exist -- creating it here would mint placeholder ancestors.
+        # Check the typed parent too where normpath can hide a missing
+        # folder before '..'
+        missing = None
         if not folder.parent.is_dir():
-            parent_name = folder.parent.relative_to(self._root).as_posix()
+            missing = folder.parent.relative_to(self._root)
+        elif ('..' in literal.parts) and not (self._root / literal.parent).is_dir():
+            missing = literal.parent
+        if missing is not None:
             raise ValueError(
-                f'Parent folder does not exist: {parent_name!r};'
+                f'Parent folder does not exist: {missing.as_posix()!r};'
                 f' create it first (each level carries its own index).'
             )
         # an unindexed non-root parent is refused the same way: the scoped
@@ -6214,16 +6224,17 @@ class Wiki:
             self._refuse_changed_settings()
         result = []
         for path, content in overlay.items():
-            # a link made since the plan holds the new file's name, even
-            # if it points nowhere. Do not open it to compare its text
-            if (baseline[path] is None) and os.path.islink(path):
-                self.on_write_skip(path=str(path.relative_to(self._root)))
-                continue
             # skip files already correct (ignores updated:-only churn); the
             # byte probe forces the rewrite that normalizes a CRLF file to LF
-            current = self._current_text(path)
-            unchanged = (current is not None) and (content == current)
-            if unchanged and not self._has_crlf(path):
+            try:
+                current = self._current_text(path)
+                unchanged = (current is not None) and (content == current)
+                if unchanged and not self._has_crlf(path):
+                    continue
+            except _IndexLinkError:
+                # a link made since the plan holds the index's name, even
+                # if it points nowhere. Neither read follows it
+                self.on_write_skip(path=str(path.relative_to(self._root)))
                 continue
             # skip a file that changed since the plan read it: writing would
             # revert the concurrent edit; the next run converges
@@ -8555,9 +8566,9 @@ def _unreadable_settings_error(reason: str) -> ValueError:
     return ValueError(f'Cannot read {WIKI_SETTINGS} ({reason}).')
 
 
-def _unreadable_index_error(index: str, reason: str) -> ValueError:
+def _unreadable_index_error(index: str, reason: str) -> _IndexLinkError:
     """Build the unreadable-index error, naming the index and the cause."""
-    return ValueError(f'Cannot read {diagnostic(index)} ({reason}).')
+    return _IndexLinkError(f'Cannot read {diagnostic(index)} ({reason}).')
 
 
 def _index_link_reason(path: pathlib.Path, error: OSError) -> Optional[str]:
