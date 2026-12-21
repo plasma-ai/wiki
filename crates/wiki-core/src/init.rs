@@ -5,7 +5,8 @@
 //! still tracks. Validate the existing settings or the proposed seed, then
 //! check link folder aliases and the root name. For an existing tree, plan
 //! the sweep before writing anything. Hold the proposed root index in memory
-//! so an unreadable index or a merge conflict leaves the tree untouched.
+//! so a nested wiki, unreadable index or merge conflict leaves the tree
+//! untouched.
 //!
 //! Check for a root index or settings file created during planning, then
 //! create missing files with [`filesystem::write_new`] to catch later races.
@@ -42,12 +43,15 @@ use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
 use crate::link;
 use crate::marker::DELIMITER;
+use crate::name;
+use crate::name::RefuseNestedWikiError;
 use crate::notice::Notice;
 use crate::obsidian;
 use crate::obsidian::ConfigError;
 use crate::obsidian::OfflineModeError;
 use crate::plan;
 use crate::plan::Listed;
+use crate::plan::Plan;
 use crate::plan::PlanError;
 use crate::relative::RelativePath;
 use crate::run::Run;
@@ -68,7 +72,7 @@ use crate::walk::WalkError;
 /// The desc of a new root index, which the author fills in.
 const PLACEHOLDER_DESC: &str = "...";
 
-/// The failure of [`init()`], where v1 raises, in v1's words.
+/// A failure to initialize a wiki or run its first sweep.
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
     /// `OFFLINE_MODE` holds a value other than `true` or `false`.
@@ -111,6 +115,9 @@ pub enum InitError {
     /// The walk of the tree fails.
     #[error(transparent)]
     Walk(WalkError),
+    /// A folder the walk reached declares a wiki of its own.
+    #[error(transparent)]
+    Nested(#[from] RefuseNestedWikiError),
     /// The plan of the tree fails.
     #[error(transparent)]
     Plan(PlanError),
@@ -227,7 +234,7 @@ pub struct InitOptions<'a> {
 ///
 /// # Errors
 ///
-/// Returns the failure v1 raises first, each described at [`InitError`].
+/// Returns the first [`InitError`] encountered during setup or the sweep.
 /// The notices emitted before it stay in the [`Run`]. A failed preflight
 /// leaves the tree untouched. A later failure leaves earlier writes in place.
 pub fn init(
@@ -307,7 +314,6 @@ fn initialized(
     }
     let policy = settings.timestamp().map_err(InitError::Settings)?;
     let now = clock::utc_now(policy, options.pinned);
-    let titles_required = settings.titles_required().map_err(InitError::Settings)?;
     // The root index a new wiki gets, held until the writes.
     let index = root.join(INDEX);
     let index_link = filesystem::broken_link(&index);
@@ -316,57 +322,20 @@ fn initialized(
             wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
         wiki_format::render_index(options.name, &frontmatter, &[], "", DELIMITER)
     });
-    // Walk and plan the tree before anything is written, so a tree the
-    // sweep refuses, for an index the walk refuses, a file the plan cannot
-    // read or a conflict marker, leaves the tree as it was. The plan reads
-    // the root index from memory, and a root not made yet holds no tree. The
-    // walk's notices wait for the settings warnings, which lead; the plan's
-    // are not said, as v1 drops them.
+    // Walk and plan an existing tree before writing anything. The plan
+    // reads a missing root index from memory. The walk's notices wait for
+    // the settings warnings, which lead.
     let mut listing = Listing::new(root.to_path_buf(), PatternSource::Settings(&settings), git);
+    let mut walked = Vec::new();
     let early = if root.is_dir() {
-        let Run {
-            result,
-            notices: walked,
-        } = context.time(
-            || Stage::Walk,
-            || listing.walk(&RelativePath::root(), context),
-        );
-        let tree = result?;
-        // An index that is a folder passes the walk, but the plan reads the
-        // index of every folder walked, so it is refused here, in the
-        // sweep's words.
-        for folder in tree.folders.iter().filter(|folder| !folder.index) {
-            let index = PathBuf::from(folder.path.as_str()).join(INDEX);
-            if fs::metadata(root.join(&index)).is_ok_and(|metadata| metadata.is_dir()) {
-                return Err(InitError::Walk(WalkError::IndexNotFile { path: index }));
-            }
-        }
-        let Run { result, .. } = context.time(
-            || Stage::Read,
-            || match &root_text {
-                Some(text) => plan::plan_unwritten_root(
-                    &mut listing,
-                    &settings,
-                    tree,
-                    now.clone(),
-                    titles_required,
-                    text,
-                    context,
-                ),
-                None => plan::plan(
-                    &mut listing,
-                    &settings,
-                    tree,
-                    now.clone(),
-                    titles_required,
-                    &Listed::default(),
-                    context,
-                ),
-            },
-        );
-        let plan = result?;
-        conflict::refuse_conflicted(plan.conflicted())?;
-        Some((plan, walked))
+        Some(plan_tree(
+            &mut listing,
+            &settings,
+            now.clone(),
+            root_text.as_deref(),
+            context,
+            &mut walked,
+        )?)
     } else {
         None
     };
@@ -404,39 +373,12 @@ fn initialized(
         settings.refuse_changed().map_err(InitError::Settings)?;
         write_seed(root, INDEX, text, index_link, context)?;
     }
-    // Sweep the whole tree under the run's stamp: a root this run made is
-    // planned now, with nothing in it to refuse.
+    // A new root can already hold files another writer added. Plan it
+    // under the same checks as an existing tree.
+    notices.extend(walked);
     let plan = match early {
-        Some((plan, walked)) => {
-            notices.extend(walked);
-            plan
-        }
-        None => {
-            let Run {
-                result,
-                notices: walked,
-            } = context.time(
-                || Stage::Walk,
-                || listing.walk(&RelativePath::root(), context),
-            );
-            notices.extend(walked);
-            let tree = result?;
-            let Run { result, .. } = context.time(
-                || Stage::Read,
-                || {
-                    plan::plan(
-                        &mut listing,
-                        &settings,
-                        tree,
-                        now,
-                        titles_required,
-                        &Listed::default(),
-                        context,
-                    )
-                },
-            );
-            result?
-        }
+        Some(plan) => plan,
+        None => plan_tree(&mut listing, &settings, now, None, context, notices)?,
     };
     settings.refuse_changed().map_err(InitError::Settings)?;
     let Run {
@@ -453,6 +395,65 @@ fn initialized(
     notices.extend(counted);
     result?;
     Ok(())
+}
+
+/// Plans the first sweep, keeping the walk's notices and dropping the
+/// plan's as v1 does.
+fn plan_tree(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    now: String,
+    root_text: Option<&str>,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Plan, InitError> {
+    let Run {
+        result,
+        notices: walked,
+    } = context.time(
+        || Stage::Walk,
+        || listing.walk(&RelativePath::root(), context),
+    );
+    notices.extend(walked);
+    let tree = result?;
+    let root = listing.root();
+    name::refuse_enclosed_wiki(root, &tree)?;
+    // An index that is a folder passes the walk, but the plan reads the
+    // index of every folder walked, so it is refused here, in the
+    // sweep's words.
+    for folder in tree.folders.iter().filter(|folder| !folder.index) {
+        let index = PathBuf::from(folder.path.as_str()).join(INDEX);
+        if fs::metadata(root.join(&index)).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(InitError::Walk(WalkError::IndexNotFile { path: index }));
+        }
+    }
+    let titles_required = settings.titles_required().map_err(InitError::Settings)?;
+    let Run { result, .. } = context.time(
+        || Stage::Read,
+        || match root_text {
+            Some(text) => plan::plan_unwritten_root(
+                listing,
+                settings,
+                tree,
+                now,
+                titles_required,
+                text,
+                context,
+            ),
+            None => plan::plan(
+                listing,
+                settings,
+                tree,
+                now,
+                titles_required,
+                &Listed::default(),
+                context,
+            ),
+        },
+    );
+    let plan = result?;
+    conflict::refuse_conflicted(plan.conflicted())?;
+    Ok(plan)
 }
 
 /// Refuses a new index or settings file that appeared while planning,

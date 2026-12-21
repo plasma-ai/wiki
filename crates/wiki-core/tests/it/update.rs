@@ -227,12 +227,18 @@ fn restamped(notices: &[Notice]) -> Vec<&str> {
 }
 
 /// Checks that an edit saved with carriage returns is settled even within the grace period.
-#[test_case("Draft.", false ; "line endings only")]
-#[test_case("Edited.", true ; "an edit saved with CRLF")]
-fn normalizing_line_endings_restamps_only_content_changes(body: &str, edited: bool) -> TestResult {
+#[test_case("\n", "Draft.", false ; "line endings only")]
+#[test_case("\n", "Edited.", true ; "an edit saved with CRLF")]
+#[test_case("\r", "Edited.", true ; "a committed stamp between carriage returns")]
+fn normalizing_line_endings_restamps_only_content_changes(
+    committed_ending: &str,
+    body: &str,
+    edited: bool,
+) -> TestResult {
     let wiki = Wiki::new()?;
-    wiki.commit()?;
     let path = wiki.root.join("notes/p.md");
+    fs::write(&path, PAGE.replace('\n', committed_ending))?;
+    wiki.commit()?;
     let text = PAGE.replace("Draft.", body);
     edit(&path, &text.replace('\n', "\r\n"), 5)?;
     let Run { result, notices } = wiki.write("");
@@ -301,6 +307,26 @@ fn restamping_needs_a_matching_stamp_in_head() -> TestResult {
     Ok(())
 }
 
+/// Checks that a page left on disk by a staged deletion is an untracked draft.
+#[test]
+fn a_staged_deletion_leaves_the_local_edits_unstamped() -> TestResult {
+    let wiki = Wiki::new()?;
+    wiki.commit()?;
+    wiki.git(&["rm", "--cached", "wiki/notes/p.md"])?;
+    let path = wiki.root.join("notes/p.md");
+    let draft = PAGE.replace("Draft.", "Local edit.");
+    edit(&path, &draft, 120)?;
+
+    let Run { result, notices } = wiki.check();
+    assert!(result?.is_empty());
+    assert!(restamped(&notices).is_empty());
+    let Run { result, notices } = wiki.write("");
+    assert!(result?.is_empty());
+    assert!(restamped(&notices).is_empty());
+    assert_eq!(fs::read_to_string(path)?, draft);
+    Ok(())
+}
+
 /// Checks that decomposed names match the committed page when Git composes arguments.
 #[test_case("notes/cafe\u{301}", "notes/café", false ; "page")]
 #[test_case("cafe\u{301}/p", "café/p", true ; "folder in HEAD")]
@@ -332,6 +358,34 @@ fn composed_git_names_find_the_walked_files(
             .replace("Draft.", "Edit.")
             .replace("updated: 2026-01-01", "updated: 2026-01-02")
     );
+    Ok(())
+}
+
+/// Checks that a tracked edit cannot move to another file with the same normalized name.
+#[test]
+fn an_excluded_edit_cannot_restamp_a_local_draft() -> TestResult {
+    let wiki = Wiki::new()?;
+    let tracked = wiki.root.join("café.md");
+    let local = wiki.root.join("cafe\u{301}.md");
+    let page = PAGE.replace("notes/p", "café");
+    fs::write(&tracked, &page)?;
+    // A normalizing filesystem cannot hold the two files side by side.
+    if local.try_exists()? {
+        return Ok(());
+    }
+    fs::write(
+        wiki.root.join(SETTINGS),
+        r#"{"exclude":{"patterns":["/café.md"]}}"#,
+    )?;
+    wiki.commit()?;
+    edit(&tracked, &page.replace("Draft.", "Tracked edit."), 120)?;
+    let draft = page.replace("Draft.", "Local edit.");
+    edit(&local, &draft, 120)?;
+
+    let Run { result, notices } = wiki.write("");
+    assert_eq!(result?, [RelativePath::new("_index.md")?]);
+    assert!(restamped(&notices).is_empty());
+    assert_eq!(fs::read_to_string(local)?, draft);
     Ok(())
 }
 
@@ -725,7 +779,7 @@ fn a_competing_save_controls_which_pages_can_be_adopted(
     } else {
         assert_eq!(
             result.expect_err("stale policy").to_string(),
-            ".wiki/settings.json changed during the run. Rerun the command."
+            ".wiki/settings.json changed during the run. Check or restore it before rerunning."
         );
         assert_eq!(page, "Private.\n");
         assert_eq!(fs::read_to_string(wiki.root.join("_index.md"))?, ROOT);
@@ -735,24 +789,33 @@ fn a_competing_save_controls_which_pages_can_be_adopted(
     Ok(())
 }
 
-/// Checks that a marker that loses its target during the walk stays a link.
-#[test]
-fn a_settings_link_that_breaks_during_the_walk_is_not_replaced() -> TestResult {
+/// Checks that losing a file during the walk never authorizes a default restore.
+#[test_case(false ; "the marker is removed")]
+#[test_case(true ; "the marker loses its target")]
+fn a_policy_removed_during_the_walk_is_not_replaced(link: bool) -> TestResult {
     let mut wiki = Wiki::new()?;
     let target = wiki.top.join("policy");
     let marker = wiki.root.join(SETTINGS);
-    fs::rename(&marker, &target)?;
-    symlink(&target, &marker)?;
+    fs::write(&marker, r#"{"exclude":{"patterns":["private"]}}"#)?;
     fs::write(wiki.root.join("draft.md"), "Draft.\n")?;
     wiki.git(&["init", "-q"])?;
-    wiki.intercept("check-ignore", r#"rm -f "$root/../policy""#)?;
+    if link {
+        fs::rename(&marker, &target)?;
+        symlink(&target, &marker)?;
+        wiki.intercept("check-ignore", r#"rm -f "$root/../policy""#)?;
+    } else {
+        wiki.intercept("check-ignore", r#"rm -f "$root/.wiki/settings.json""#)?;
+    }
     let result = wiki.write("").result;
     assert_eq!(
-        result.expect_err("missing target").to_string(),
-        ".wiki/settings.json changed during the run. Rerun the command."
+        result.expect_err("missing settings").to_string(),
+        ".wiki/settings.json changed during the run. Check or restore it before rerunning."
     );
-    assert_eq!(fs::read_link(marker)?, target);
-    assert!(!target.try_exists()?);
+    if link {
+        assert_eq!(fs::read_link(&marker)?, target);
+        assert!(!target.try_exists()?);
+    }
+    assert!(!marker.try_exists()?);
     assert_eq!(fs::read(wiki.root.join("draft.md"))?, b"Draft.\n");
     Ok(())
 }
@@ -770,7 +833,7 @@ fn a_late_policy_change_stops_both_writes() -> TestResult {
     let result = wiki.write("").result;
     assert_eq!(
         result.expect_err("new policy").to_string(),
-        ".wiki/settings.json changed during the run. Rerun the command."
+        ".wiki/settings.json changed during the run. Check or restore it before rerunning."
     );
     assert_eq!(fs::read_to_string(wiki.root.join(SETTINGS))?, saved);
     assert_eq!(
@@ -786,10 +849,10 @@ fn a_late_policy_change_stops_both_writes() -> TestResult {
     Ok(())
 }
 
-/// Checks that a restore can precede a planning refusal, but a preview never restores anything.
+/// Checks that only a successful plan authorizes restoration, including over a broken link.
 #[test_case(false ; "missing settings folder")]
 #[test_case(true ; "a link already broken at startup")]
-fn restoring_settings_outlasts_a_conflict(dangling: bool) -> TestResult {
+fn a_conflict_defers_settings_restoration_until_retry(dangling: bool) -> TestResult {
     let wiki = Wiki::new()?;
     let marker = wiki.root.join(SETTINGS);
     fs::remove_file(&marker)?;
@@ -814,14 +877,12 @@ fn restoring_settings_outlasts_a_conflict(dangling: bool) -> TestResult {
     fs::write(&conflict, "<<<<<<< HEAD\n")?;
     let Run { result, notices } = wiki.write("");
     assert!(matches!(result, Err(UpdateError::Conflicted(_))));
-    assert_eq!(
-        notices,
-        [Notice::SettingsRestore {
-            path: SETTINGS.to_owned()
-        }]
-    );
-    assert_eq!(fs::read(&marker)?, b"{}\n");
-    assert!(!marker.is_symlink() && !wiki.root.join(".wiki/gone").exists());
+    assert!(notices.is_empty());
+    if dangling {
+        assert_eq!(fs::read_link(&marker)?, Path::new("gone"));
+    } else {
+        assert!(!wiki.root.join(".wiki").try_exists()?);
+    }
     assert_eq!(fs::read(&bare)?, b"Draft.\n");
     assert!(!wiki.root.join(counts::CACHE).exists());
 
@@ -834,12 +895,18 @@ fn restoring_settings_outlasts_a_conflict(dangling: bool) -> TestResult {
             RelativePath::new("_index.md")?
         ]
     );
-    assert!(
-        !notices
-            .iter()
-            .any(|notice| matches!(notice, Notice::SettingsRestore { .. }))
+    assert_eq!(
+        notices.first(),
+        Some(&Notice::SettingsRestore {
+            path: SETTINGS.to_owned()
+        })
     );
+    assert_eq!(fs::read(&marker)?, b"{}\n");
+    assert!(!marker.is_symlink() && !wiki.root.join(".wiki/gone").exists());
     assert!(wiki.cached()?.iter().any(|name| name == "draft.md"));
+    let Run { result, notices } = wiki.write("");
+    assert!(result?.is_empty());
+    assert!(notices.is_empty());
     Ok(())
 }
 

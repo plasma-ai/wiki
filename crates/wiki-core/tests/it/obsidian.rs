@@ -2,12 +2,14 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use test_case::test_case;
 use wiki_core::notice::Notice;
 use wiki_core::obsidian;
+use wiki_core::tracked::TrackedLinks;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 
@@ -85,6 +87,149 @@ fn invalid_offline_mode_preserves_the_bad_bytes(value: &[u8], shown: &str) {
         error.to_string(),
         format!("OFFLINE_MODE must be \"true\" or \"false\", got '{shown}'.")
     );
+}
+
+/// Values that would lose a key or serialize as infinity must never reach
+/// the vault, even when a file would otherwise be copied without a merge.
+#[test_case(".wiki/obsidian/theme.json", r#"{"tab":1,"\u0074ab":2}"#, "duplicate key" ; "staged duplicate")]
+#[test_case(".obsidian/app.json", r#"{"custom":[{"a":1,"a":2}]}"#, "duplicate key" ; "installed duplicate")]
+#[test_case(".wiki/obsidian/theme.json", "[NaN]", "not a JSON number" ; "staged constant")]
+#[test_case(".obsidian/app.json", r#"{"custom":1e400}"#, "number too large" ; "installed overflow")]
+fn config_refuses_lossy_json(name: &str, contents: &str, problem: &str) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    support::files(root, &[(name, contents)])?;
+    let git = support::git();
+    let links = TrackedLinks::new(&git, support::running());
+    let error = obsidian::check_vault(root, None, &links).expect_err("lossy value");
+    assert!(matches!(
+        error, obsidian::ConfigError::MalformedJson { name: path, reason }
+            if path == Path::new(name) && reason.contains(problem)
+    ));
+    assert_eq!(fs::read(root.join(name))?, contents.as_bytes());
+    assert!(!root.join(".obsidian/plugins").exists());
+    Ok(())
+}
+
+/// A local directory alias must not let one copy create an obstacle for the next.
+#[test]
+fn two_plugins_cannot_write_into_the_same_folder() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let plugins = root.join(".obsidian/plugins");
+    fs::create_dir_all(plugins.join("a"))?;
+    unix::fs::symlink("a", plugins.join("b"))?;
+    support::files(
+        root,
+        &[
+            (".wiki/obsidian/plugins/a/data", "settings"),
+            (".wiki/obsidian/plugins/b/data/settings", "other"),
+        ],
+    )?;
+    let git = support::git();
+    let links = TrackedLinks::new(&git, support::running());
+    assert!(matches!(
+        obsidian::check_vault(root, None, &links),
+        Err(obsidian::ConfigError::SharedTarget { .. })
+    ));
+    assert!(!plugins.join("a/data").exists());
+    Ok(())
+}
+
+/// A staged plugin cannot address an installed release under another
+/// name, even when there is no download or staged title plugin.
+#[test_case("notes" ; "local link")]
+#[test_case("Obsidian-front-matter-title-plugin" ; "case alias")]
+fn offline_setup_protects_an_installed_release(alias: &str) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let title = "obsidian-front-matter-title-plugin";
+    let plugins = root.join(".obsidian/plugins");
+    let installed = plugins.join(title);
+    support::files(
+        &installed,
+        &[("main.js", "release"), ("manifest.json", "{}")],
+    )?;
+    support::files(
+        &root.join(".wiki/obsidian/plugins").join(alias),
+        &[("main.js", "staged"), ("manifest.json", "staged manifest")],
+    )?;
+    if alias == "notes" {
+        unix::fs::symlink(title, plugins.join(alias))?;
+    }
+    let git = support::git();
+    let links = TrackedLinks::new(&git, support::running());
+    let offline = Some(OsStr::new("true"));
+    let result = obsidian::check_vault(root, offline, &links);
+    if plugins.join(alias).is_dir() {
+        assert!(matches!(
+            result,
+            Err(obsidian::ConfigError::SharedTarget { .. })
+        ));
+    } else {
+        // A volume that distinguishes case has two independent plugins.
+        result?;
+        support::files(root, &[(".wiki/settings.json", "{}")])?;
+        obsidian::update_config(&git, root, offline, &[], support::running()).result?;
+        assert_eq!(fs::read(plugins.join(alias).join("main.js"))?, b"staged");
+    }
+    assert_eq!(fs::read(installed.join("main.js"))?, b"release");
+    assert_eq!(fs::read(installed.join("manifest.json"))?, b"{}");
+    Ok(())
+}
+
+/// A bundled plugin can supply a dangling settings link after preflight.
+#[test]
+fn a_missing_settings_target_is_refused_before_the_copy() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let vault = root.join(".obsidian");
+    fs::create_dir(&vault)?;
+    unix::fs::symlink("plugins/wiki-root-links/main.js", vault.join("app.json"))?;
+    let git = support::git();
+    let links = TrackedLinks::new(&git, support::running());
+    let error = obsidian::check_vault(root, None, &links).expect_err("missing settings target");
+    assert!(error.to_string().contains("app.json"));
+    assert!(!vault.join("plugins").exists());
+    Ok(())
+}
+
+/// Offline and failed downloads must leave installed release files alone,
+/// while ordinary plugin files with the same names still refresh.
+#[test_case("true" ; "offline")]
+#[test_case("false" ; "missing curl")]
+fn staged_assets_cannot_replace_a_managed_release(offline: &str) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let title = "plugins/obsidian-front-matter-title-plugin";
+    let staged = root.join(".wiki/obsidian");
+    let vault = root.join(".obsidian");
+    support::files(root, &[(".wiki/settings.json", "{}")])?;
+    for name in ["main.js", "manifest.json"] {
+        let asset = format!("{title}/{name}");
+        support::files(&staged, &[(&asset, "unverified")])?;
+        support::files(&vault, &[(&asset, "installed")])?;
+    }
+    support::files(
+        &staged,
+        &[
+            ("plugins/notes/main.js", "local"),
+            ("plugins/obsidian-front-matter-title-plugin/data.json", "{}"),
+        ],
+    )?;
+    let git = support::git();
+    let context = support::running();
+    let offline = Some(OsStr::new(offline));
+    obsidian::check_vault(root, offline, &TrackedLinks::new(&git, context))?;
+    let env = [("PATH".into(), root.as_os_str().to_owned())];
+    let warnings = obsidian::update_config(&git, root, offline, &env, context).result?;
+    assert!(!warnings.is_empty());
+    for name in ["main.js", "manifest.json"] {
+        assert_eq!(fs::read(vault.join(title).join(name))?, b"installed");
+    }
+    assert_eq!(fs::read(vault.join(title).join("data.json"))?, b"{}");
+    assert_eq!(fs::read(vault.join("plugins/notes/main.js"))?, b"local");
+    Ok(())
 }
 
 /// Checks that a late error in a direct install preserves completed writes and

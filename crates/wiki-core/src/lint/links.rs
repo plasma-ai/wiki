@@ -17,6 +17,7 @@
 //! places in its order of files (`lint::pass`), so a fence's notice lands
 //! where v1 emits it; [`CheckedLinks::place`] places the check of one file.
 
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -171,17 +172,11 @@ impl<'a> LinkCheck<'a> {
         // their directives are comments, which the link checks pass over
         // next, with indented code.
         let masked = wiki_format::mask_code(content);
-        let suppressed = wiki_format::no_lint_lines(&masked);
+        let suppressed = wiki_format::no_lint_lines(&masked, content);
         let commented = wiki_format::mask_comments(&masked);
         let stripped = wiki_format::mask_indented_code(&commented);
-        let mut lineno = 1;
-        let mut counted = 0;
-        for found in WIKILINK.finditer(&stripped) {
-            lineno += stripped[counted..found.start()].matches('\n').count();
-            counted = found.start();
-            if suppressed.contains(&lineno) {
-                continue;
-            }
+        let prose = unsuppressed(&stripped, &suppressed);
+        for found in prose.flat_map(|span| WIKILINK.finditer(span)) {
             let written = found.get(1).expect("a wikilink should have a target");
             let link = Wikilink::read(written, found.get(2));
             let Wikilink {
@@ -256,7 +251,7 @@ impl<'a> LinkCheck<'a> {
                 // NOTE: v1 asks about the target joined by `pathlib`, which
                 // for a target with no `.` or `..` part is the normal form,
                 // so the page form and the joined target answer for it.
-                if exists(&page_form) {
+                if is_file(&page_form) {
                     continue;
                 }
                 // A link to a folder the walk indexes names the folder, not
@@ -300,8 +295,8 @@ impl<'a> LinkCheck<'a> {
                         continue;
                     }
                     Some(external) if is_dir(&external.joined) => {
-                        // A page by its stem is live wherever it lies.
-                        if exists(&page_form) {
+                        // The page named by a stem must itself be under a listed folder.
+                        if self.links.external_page(&page_form) {
                             continue;
                         }
                         // A folder the wiki enclosing it indexes is the
@@ -445,6 +440,26 @@ impl<'a> LinkCheck<'a> {
             noticed.push(notice);
         }
     }
+}
+
+/// Returns the runs of prose between `no-lint` regions. A wikilink can span
+/// lines, so an unfinished example must end before the next run is scanned.
+fn unsuppressed<'t>(text: &'t str, suppressed: &BTreeSet<usize>) -> impl Iterator<Item = &'t str> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    if !suppressed.is_empty() {
+        let mut at = 0;
+        for (number, line) in (1..).zip(text.split_inclusive('\n')) {
+            if suppressed.contains(&number) {
+                if start < at {
+                    runs.push(&text[start..at]);
+                }
+                start = at + line.len();
+            }
+            at += line.len();
+        }
+    }
+    runs.into_iter().chain([&text[start..]])
 }
 
 impl<'t> Wikilink<'t> {

@@ -20,6 +20,8 @@ use wiki_core::root::Places;
 use wiki_core::settings::Settings;
 
 use crate::lint::Wiki;
+use crate::lint::findings;
+use crate::lint::index;
 use crate::support;
 use crate::support::TestResult;
 
@@ -120,6 +122,93 @@ fn with_guest() -> TestResult<Wiki> {
             ("../manual/guides/_index.md", ""),
         ],
     )
+}
+
+/// Checks that a page beside an allowed guest cannot stand in for the
+/// guest's index, either in the verdict or in a suggested correction.
+#[test]
+fn a_guest_root_cannot_borrow_an_unlisted_page() -> TestResult {
+    let wiki = with_guest()?;
+    fs::write(wiki.root.join("../manual.md"), "")?;
+    let absolute = wiki.root.with_file_name("manual");
+    let prose = format!("[[../manual]] [[{}]]", absolute.display());
+    fs::write(wiki.root.join("_index.md"), index("", &prose))?;
+    let run = wiki.lint("");
+    let issues = run.result?;
+    assert_eq!(findings(&issues), [("directory_link", "_index.md")]);
+    assert_eq!(
+        issues[0].fields(),
+        [
+            ("target", "../manual".into()),
+            ("canonical", "../manual/_index".into()),
+        ]
+    );
+    assert_eq!(
+        run.notices,
+        [Notice::LinkStale {
+            path: "_index.md".to_owned(),
+            target: absolute.display().to_string(),
+            canonical: Some("../manual/_index".to_owned()),
+        }]
+    );
+    Ok(())
+}
+
+/// Checks that a folder ending in `.md` supplies neither a page by stem
+/// nor a correction to a relative link.
+#[test]
+fn only_files_resolve_as_pages_by_stem() -> TestResult {
+    let wiki = Wiki::new(
+        r#"{"exclude":{"patterns":["report.md/"]},"links":{"external":["../manual"]},"lint":{"strict":true}}"#,
+        &[(
+            "_index.md",
+            &index("", "[[report]] [[../manual/report]] [[./report]]"),
+        )],
+    )?;
+    fs::create_dir(wiki.root.join("report.md"))?;
+    fs::create_dir_all(wiki.root.join("../manual/report.md"))?;
+    let issues = wiki.lint("").result?;
+    assert_eq!(
+        findings(&issues),
+        [
+            ("link_stale", "_index.md"),
+            ("link_stale", "_index.md"),
+            ("relative_link", "_index.md"),
+        ]
+    );
+    assert_eq!(issues[2].fields(), [("target", "./report".into())]);
+    Ok(())
+}
+
+/// Checks that a hint and a verdict see the same guest policy. A repaired
+/// settings file takes effect on the next run.
+#[test]
+fn hints_and_verdicts_share_a_guest_policy() -> TestResult {
+    let wiki = with_guest()?;
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let folders = settings.links()?;
+    let links = Links::new(&wiki.root, folders, wiki.places(), &[], &wiki.git);
+    let marker = wiki.root.join("../manual/.wiki/settings.json");
+    let target = link::joined(&wiki.root, "../manual/guides");
+    let mut notices = Noticed::default();
+    fs::write(&marker, "{")?;
+    assert_eq!(
+        links.external_spelling(&target, support::running(), &mut notices)?,
+        None
+    );
+    fs::write(&marker, "{}")?;
+    assert!(matches!(
+        links.external_index_target(&target, support::running(), &mut notices),
+        Err(LinkWikiError::Settings { .. })
+    ));
+    let links = Links::new(&wiki.root, folders, wiki.places(), &[], &wiki.git);
+    assert_eq!(
+        links
+            .external_index_target(&target, support::running(), &mut notices)?
+            .as_deref(),
+        Some("../manual/guides/_index")
+    );
+    Ok(())
 }
 
 /// Checks that a broken guest marker prevents a spelling suggestion,

@@ -335,7 +335,10 @@ fn timestamps_use_the_named_zone_and_the_authored_format() -> TestResult {
             r#"{"timezone":"East","format":"%Y-%m-%d %z"}"#,
             "1970-01-02 +0100",
         ),
+        (r#"{"timezone":null}"#, "1970-01-01T23:00:00Z"),
+        (r#"{"timezone":""}"#, "1970-01-01T23:00:00Z"),
         (r#"{"format":"%Y-%m-%d"}"#, "1970-01-01"),
+        (r#"{"format":"%%z%H"}"#, "%z23"),
     ] {
         let settings = wiki.settings(format!(r#"{{"timestamp":{timestamp}}}"#))?;
         assert_eq!(

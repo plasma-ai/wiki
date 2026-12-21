@@ -31,6 +31,27 @@ use crate::lint::index;
 use crate::support;
 use crate::support::TestResult;
 
+/// Checks that code beside a directive leaves the conflict and the link visible.
+#[test]
+fn directives_must_stand_alone_in_the_source() -> TestResult {
+    let root = index(
+        "[[page|page]]: Page.\n\n",
+        "`x` <!-- start: no-lint -->\n[[./page]]\n<!-- end: no-lint --> `y`",
+    );
+    let page = "`x` <!-- start: no-lint -->\n<<<<<<< ours\n<!-- end: no-lint --> `y`";
+    let wiki = Wiki::new("{}", &[("_index.md", &root), ("page.md", page)])?;
+    let run = wiki.lint("");
+    assert_eq!(
+        findings(&run.result?),
+        [
+            ("relative_link", "_index.md"),
+            ("conflict_markers", "page.md")
+        ]
+    );
+    assert!(run.notices.is_empty());
+    Ok(())
+}
+
 /// Checks that folder, index and file problems follow walk order even
 /// when independent page and folder checks run on several workers.
 #[test_case(1; "one worker")]

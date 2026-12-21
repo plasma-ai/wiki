@@ -231,9 +231,41 @@ fn a_link_claims_the_index_without_exposing_its_target(live: bool) -> TestResult
     Ok(())
 }
 
-/// Checks that a page link to the original text is replaced in place and a dangling link survives.
+/// Checks that an earlier path check cannot authorize writes through a replacement folder.
+#[test_case(true; "a matching page and a missing index")]
+#[test_case(false; "a missing index alone")]
+fn a_redirected_folder_receives_no_writes(page_present: bool) -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let notes = root.join("notes");
+    let outside = root.with_file_name("outside");
+    fs::create_dir_all(notes.join("nested"))?;
+    if page_present {
+        fs::write(notes.join("nested/item.md"), page("before", OLD))?;
+    }
+    let pending = plan(&root)?;
+    fs::rename(&notes, &outside)?;
+    symlink(&outside, &notes)?;
+
+    let mut skipped = vec!["notes/nested/_index.md", "notes/_index.md"];
+    if page_present {
+        skipped.insert(0, "notes/nested/item.md");
+    }
+    write(&root, &pending, &["_index.md"], &skipped)?;
+    assert!(!outside.join("_index.md").try_exists()?);
+    assert!(!outside.join("nested/_index.md").try_exists()?);
+    if page_present {
+        assert_eq!(
+            fs::read_to_string(outside.join("nested/item.md"))?,
+            page("before", OLD)
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a page link survives even when its target holds the original text.
 #[test]
-fn replacing_a_page_link_does_not_edit_the_target() -> TestResult {
+fn a_link_claims_a_page_without_exposing_its_target() -> TestResult {
     let top = TempDir::new()?;
     let root = wiki(&top)?;
     let outside = root.with_file_name("outside");
@@ -243,19 +275,55 @@ fn replacing_a_page_link_does_not_edit_the_target() -> TestResult {
     fs::write(&broken, page("old", OLD))?;
     let pending = plan(&root)?;
     fs::rename(&linked, &outside)?;
-    fs::set_permissions(&outside, fs::Permissions::from_mode(0o640))?;
     symlink(&outside, &linked)?;
     fs::remove_file(&broken)?;
     symlink("absent", &broken)?;
 
-    write(&root, &pending, &["live.md", "_index.md"], &["broken.md"])?;
-    let metadata = fs::symlink_metadata(&linked)?;
-    assert!(metadata.is_file());
-    assert_eq!(metadata.mode() & 0o777, 0o640);
-    assert_eq!(fs::read_to_string(&linked)?, page("live", NOW));
+    write(&root, &pending, &["_index.md"], &["broken.md", "live.md"])?;
+    assert_eq!(fs::read_link(&linked)?, outside);
     assert_eq!(fs::read_to_string(&outside)?, page("old", OLD));
     assert_eq!(fs::read_link(&broken)?, Path::new("absent"));
     assert!(!root.join("absent").try_exists()?);
+    Ok(())
+}
+
+/// Checks that a vanished parent skips a planned edit without recreating its tree.
+#[test]
+fn a_deleted_page_and_its_folder_stay_deleted() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let folder = root.join("notes");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("item.md"), page("old", OLD))?;
+    let pending = plan(&root)?;
+    fs::remove_dir_all(&folder)?;
+
+    write(&root, &pending, &["_index.md"], &["notes/item.md"])?;
+    assert!(!folder.try_exists()?);
+    Ok(())
+}
+
+/// Checks that the writer preserves a page's access bits and creates an index under the umask.
+#[test]
+fn managed_writes_respect_permissions() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let note = root.join("note.md");
+    fs::write(&note, page("old", OLD))?;
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o4600))?;
+    fs::create_dir(root.join("notes"))?;
+    let reference = File::create(top.path().join("plain"))?;
+    write(
+        &root,
+        &plan(&root)?,
+        &["note.md", "notes/_index.md", "_index.md"],
+        &[],
+    )?;
+    assert_eq!(fs::metadata(&note)?.mode() & 0o7777, 0o600);
+    assert_eq!(
+        fs::metadata(root.join("notes/_index.md"))?.mode() & 0o777,
+        reference.metadata()?.mode() & 0o777
+    );
     Ok(())
 }
 

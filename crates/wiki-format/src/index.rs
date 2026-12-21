@@ -38,6 +38,15 @@ pub struct Index {
     pub user_content: String,
 }
 
+impl Index {
+    /// Returns the zero-based line of the delimiter in the body after the
+    /// frontmatter. A formatter's thematic break between paragraphs can
+    /// end the rows before a literal delimiter in the author's prose.
+    pub fn delimiter_line(body: &[&str], delimiter: &str) -> Option<usize> {
+        boundary(body, delimiter).filter(|&i| text::rstrip(body[i]) == delimiter)
+    }
+}
+
 /// Reads one link row of an index, and a row a formatter escaped.
 ///
 /// The line, stripped, is read as it is first, since a name may hold a real
@@ -62,18 +71,16 @@ pub fn match_link_row(line: &str) -> Option<Link> {
 /// Reads the text of an index.
 ///
 /// The frontmatter block is the one [`frontmatter::extract_frontmatter`] finds.
-/// The rows are the lines between it and the first line that is `delimiter`,
-/// with any white space after it; a line that is no row continues the
+/// The rows are the lines between it and the delimiter or the thematic
+/// break a formatter put in its place. A line that is no row continues the
 /// description of the row above it, and blank lines inside a description are
 /// kept only where a continuation follows them. The user content is everything
 /// after the delimiter. Prose above the first row is neither a row nor a
 /// continuation: it joins the user content, before it, without the first
 /// heading of the first level and a blank line beside that heading.
 ///
-/// An index with no delimiter, which a formatter may leave by rewriting it,
-/// keeps its rows. Past the block, the blank lines that open the body, a
-/// heading of the first level after them and the blank lines after that
-/// heading, [`reclaim_link_run`] takes the run of rows that opens the body,
+/// An index with no delimiter keeps its rows. Past the opening blank lines
+/// and an optional heading, [`reclaim_link_run`] takes the opening row run,
 /// and the rest is the user content. Either way the user content has no line
 /// break at either end.
 pub fn parse_index(text: &str, delimiter: &str) -> Index {
@@ -82,31 +89,25 @@ pub fn parse_index(text: &str, delimiter: &str) -> Index {
         Some((frontmatter, line_number)) => (Some(frontmatter), line_number),
         None => (None, 0),
     };
-    let marker = (line_number..lines.len()).find(|&i| text::rstrip(lines[i]) == delimiter);
-    let Some(marker) = marker else {
+    let body = &lines[line_number..];
+    let Some(marker) = boundary(body, delimiter) else {
         // No delimiter: the run of rows that opens the body is the link
         // block, and the rest is the user content.
-        let mut body = skip_blank(&lines[line_number..]);
-        if let Some(first) = body.first()
-            && patterns::H1_LINE.match_start(first).is_some()
-        {
-            body = &body[1..];
-        }
-        let (links, body) = reclaim_link_run(skip_blank(body));
+        let (links, body) = reclaim_link_run(opening_rows(body));
         return Index {
             frontmatter,
             links,
             user_content: text::strip_chars(&body.join("\n"), "\n").to_owned(),
         };
     };
-    let mut user_content = text::strip_chars(&lines[marker + 1..].join("\n"), "\n").to_owned();
+    let mut user_content = text::strip_chars(&body[marker + 1..].join("\n"), "\n").to_owned();
     // Read the rows, each with the lines that continue its description, and
     // hold the prose above the first row.
     let mut links = Vec::new();
     let mut current_link: Option<Link> = None;
     let mut preamble = Vec::new();
     let mut pending_blanks = 0;
-    for &line in &lines[line_number..marker] {
+    for &line in &body[..marker] {
         if let Some(link) = match_link_row(line) {
             links.extend(current_link.replace(link));
             pending_blanks = 0;
@@ -158,6 +159,60 @@ pub fn parse_index(text: &str, delimiter: &str) -> Index {
         links,
         user_content,
     }
+}
+
+/// Finds the boundary between rows and prose. If a formatter rewrote the
+/// delimiter at the end of the rows, a later delimiter in prose cannot
+/// extend the last row's description. A break just below the heading can
+/// end an empty listing. Between ordinary rows a break belongs to the
+/// description. An escaped opening row points to formatter damage even
+/// where the break is attached or the prose holds an example row.
+fn boundary(body: &[&str], delimiter: &str) -> Option<usize> {
+    let marker = body
+        .iter()
+        .position(|line| text::rstrip(line) == delimiter)?;
+    let before = skip_blank(&body[..marker]);
+    let rows = opening_rows(before);
+    let start = marker - rows.len();
+    let first = rows.first().copied();
+    let escaped = first.is_some_and(|line| text::lstrip(line).starts_with("\\["));
+    let mut gap = rows.len() < before.len();
+    let mut earlier = None;
+    for (i, line) in rows.iter().enumerate() {
+        let line = text::rstrip(line);
+        if (gap || escaped)
+            && earlier.is_none()
+            && line.starts_with(['-', '_', '*'])
+            && patterns::THEMATIC_BREAK.fullmatch(line).is_some()
+        {
+            if i == 0 {
+                return Some(start);
+            }
+            earlier = Some(start + i);
+        } else if earlier.is_some()
+            && !escaped
+            && gap
+            && patterns::LINK_ROW.match_start(line).is_some()
+        {
+            earlier = None;
+        }
+        gap = line.is_empty();
+    }
+    if earlier.is_some() && first.and_then(match_link_row).is_some() {
+        return earlier;
+    }
+    Some(marker)
+}
+
+/// Returns the body past the leading blank lines and an optional heading.
+fn opening_rows<'s, 't>(body: &'s [&'t str]) -> &'s [&'t str] {
+    let body = skip_blank(body);
+    if let Some((first, rest)) = body.split_first()
+        && patterns::H1_LINE.match_start(first).is_some()
+    {
+        return skip_blank(rest);
+    }
+    body
 }
 
 /// Takes the run of rows that opens the body of an index with no delimiter.
@@ -270,7 +325,8 @@ pub fn format_link(target: &str, label: &str, description: &str) -> String {
 ///
 /// A description's later lines stand at column 0 among the rows, where a line
 /// that is `delimiter` would end the rows and a line that reads as a row
-/// would be read as one. A delimiter line takes a backslash before it, and a
+/// would be read as one. Delimiters, thematic breaks between paragraphs,
+/// conflict markers and region directives take a backslash before them. A
 /// line that [`match_link_row`] reads, an escaped one among them, takes one
 /// inside its opening bracket (`[\[`), the shape of a continuation the reader
 /// leaves alone. Each line is changed where its text, stripped, first stands,
@@ -279,9 +335,15 @@ pub fn format_link(target: &str, label: &str, description: &str) -> String {
 pub fn escape_desc(desc: &str, delimiter: &str) -> String {
     let mut lines = desc.split('\n');
     let mut escaped: Vec<Cow<'_, str>> = lines.next().map(Cow::Borrowed).into_iter().collect();
-    for line in lines {
+    let markers = crate::conflict_marker_lines(desc);
+    let mut gap = false;
+    for (index, line) in lines.enumerate() {
         let stripped = text::strip(line);
-        if stripped == delimiter {
+        if stripped == delimiter
+            || (gap && patterns::THEMATIC_BREAK.fullmatch(stripped).is_some())
+            || markers.binary_search(&(index + 2)).is_ok()
+            || patterns::REGION_DIRECTIVE.fullmatch(stripped).is_some()
+        {
             escaped.push(Cow::Owned(line.replacen(
                 stripped,
                 &format!("\\{stripped}"),
@@ -294,6 +356,7 @@ pub fn escape_desc(desc: &str, delimiter: &str) -> String {
         } else {
             escaped.push(Cow::Borrowed(line));
         }
+        gap = stripped.is_empty();
     }
     escaped.join("\n")
 }

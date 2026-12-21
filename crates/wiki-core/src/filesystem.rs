@@ -12,7 +12,9 @@ use std::fs::OpenOptions;
 use std::fs::Permissions;
 use std::io;
 use std::io::Write as _;
+use std::os::fd::AsFd as _;
 use std::os::fd::IntoRawFd as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -21,6 +23,13 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
+use rustix::fs::AtFlags;
+use rustix::fs::FileType;
+use rustix::fs::Mode;
+use rustix::fs::OFlags;
+use rustix::fs::statat;
+use rustix::fs::unlinkat;
+use rustix::io::Errno;
 use tempfile::Builder;
 use tempfile::NamedTempFile;
 use tempfile::PathPersistError;
@@ -154,6 +163,120 @@ pub fn write_new(
     context: Context<'_>,
 ) -> Result<bool, WriteAtomicError> {
     write_seed(path, bytes, None, context)
+}
+
+/// Publishes a page or index through the directory held across its last
+/// read. A path-based temporary file could follow a replacement symlink
+/// during staging, publication or cleanup. Only leaf names go to the
+/// filesystem here. The full paths are for diagnostics.
+///
+/// Returns false if a new name was taken or a regular file disappeared or
+/// changed type before replacement.
+pub(crate) fn write_managed(
+    parent: &OwnedFd,
+    path: &Path,
+    bytes: &[u8],
+    creating: bool,
+    context: Context<'_>,
+) -> Result<bool, WriteAtomicError> {
+    let folder = path.parent().expect("a managed file has a parent");
+    let name = path.file_name().expect("a managed file has a name");
+    let mode = if creating { NEW_FILE_MODE } else { STAGED_MODE };
+    let (file, staged) = make_at(folder, &prefix_of(path), mode, Some(parent))?.into_parts();
+    let temp = staged.file_name().expect("a temporary file has a name");
+    let mut pending = Pending {
+        parent,
+        name: temp,
+        remove: true,
+    };
+    (&file)
+        .write_all(bytes)
+        .map_err(|error| WriteAtomicError::Write { error })?;
+    if !creating {
+        let mode = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(entry) if FileType::from_raw_mode(entry.st_mode) == FileType::RegularFile => {
+                Mode::from_raw_mode(entry.st_mode & 0o777)
+            }
+            Ok(_) | Err(Errno::NOENT) => return Ok(false),
+            Err(error) => return Err(naming(path)(error.into())),
+        };
+        rustix::fs::fchmod(&file, mode).map_err(|error| naming(&staged)(error.into()))?;
+    }
+    close(file).map_err(|error| WriteAtomicError::Write { error })?;
+    context.check_interrupt()?;
+    let failed = |error: Errno| WriteAtomicError::Replace {
+        from: staged.to_path_buf(),
+        to: path.to_path_buf(),
+        error: error.into(),
+    };
+    pending.publish(name, creating).map_err(failed)
+}
+
+/// Removes an unpublished name through the folder in which it was created.
+struct Pending<'a> {
+    parent: &'a OwnedFd,
+    name: &'a OsStr,
+    remove: bool,
+}
+
+impl Pending<'_> {
+    /// A new name must be claimed exclusively if the filesystem permits it.
+    fn publish(&mut self, name: &OsStr, creating: bool) -> rustix::io::Result<bool> {
+        if creating {
+            #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+            match rustix::fs::renameat_with(
+                self.parent,
+                self.name,
+                self.parent,
+                name,
+                rustix::fs::RenameFlags::NOREPLACE,
+            ) {
+                Ok(()) => {
+                    self.remove = false;
+                    return Ok(true);
+                }
+                Err(Errno::EXIST) => return Ok(false),
+                Err(Errno::NOSYS | Errno::INVAL | Errno::NOTSUP) => {}
+                Err(error) => return Err(error),
+            }
+            return self.link(name);
+        }
+        self.rename(name)
+    }
+
+    /// A successful rename consumes the temporary name.
+    fn rename(&mut self, name: &OsStr) -> rustix::io::Result<bool> {
+        rustix::fs::renameat(self.parent, self.name, self.parent, name)?;
+        self.remove = false;
+        Ok(true)
+    }
+
+    /// A hard link leaves the temporary name to be removed on return.
+    fn link(&mut self, name: &OsStr) -> rustix::io::Result<bool> {
+        match rustix::fs::linkat(self.parent, self.name, self.parent, name, AtFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            Err(Errno::NOTSUP | Errno::PERM) => self.rename_if_free(name),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// On volumes without hard links, recheck the name just before the rename.
+    fn rename_if_free(&mut self, name: &OsStr) -> rustix::io::Result<bool> {
+        match statat(self.parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(false),
+            Err(Errno::NOENT) => self.rename(name),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.remove {
+            let _ = unlinkat(self.parent, self.name, AtFlags::empty());
+        }
+    }
 }
 
 /// The device, inode and change time of a link the run may replace.
@@ -292,6 +415,12 @@ pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<Staged, WriteAto
 }
 
 impl Staged {
+    /// The device and inode the destination will have after replacement.
+    pub(crate) fn identity(&self) -> Result<(u64, u64), WriteAtomicError> {
+        let entry = fs::symlink_metadata(&self.staged).map_err(naming(&self.staged))?;
+        Ok((entry.dev(), entry.ino()))
+    }
+
     /// Gives the temporary file the mode the file keeps, and puts it in
     /// the file's place, the second half of [`write_atomic`].
     ///
@@ -317,6 +446,22 @@ impl Staged {
             .persist(&path)
             .map_err(|error| replace_error(&path, error))
     }
+}
+
+/// Makes a single section and opens it without following a replacement
+/// symlink at the section or any of its ancestors.
+pub(crate) fn make_managed_folder(root: &Path, folder: &Path) -> Result<OwnedFd, MakeFoldersError> {
+    let failed = |error| MakeFoldersError {
+        path: root.join(folder),
+        error,
+    };
+    let parent = crate::read::open_parent(root, folder).map_err(failed)?;
+    let name = folder.file_name().expect("a section has a name");
+    match rustix::fs::mkdirat(&parent, name, Mode::from_raw_mode(0o777)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(error) => return Err(failed(error.into())),
+    }
+    crate::read::open_folder(parent.as_fd(), name).map_err(|error| failed(error.into()))
 }
 
 /// Makes the folder `folder` and every folder above it that is missing, as
@@ -449,12 +594,22 @@ fn kept_mode(
 /// [`shortened`] cuts, so a file whose own name fits its folder can be
 /// written however near the limit that name is.
 fn make(folder: &Path, prefix: &OsStr, mode: u32) -> Result<NamedTempFile, WriteAtomicError> {
-    let made = make_named(folder, prefix, mode);
+    make_at(folder, prefix, mode, None)
+}
+
+/// Uses the held directory for managed writes, including a retry with a shorter name.
+fn make_at(
+    folder: &Path,
+    prefix: &OsStr,
+    mode: u32,
+    parent: Option<&OwnedFd>,
+) -> Result<NamedTempFile, WriteAtomicError> {
+    let made = make_named(folder, prefix, mode, parent);
     if let Err(WriteAtomicError::Os { error, .. }) = &made
         && error.kind() == io::ErrorKind::InvalidFilename
         && let Some(shorter) = shortened(prefix)
     {
-        return make_named(folder, &shorter, mode);
+        return make_named(folder, &shorter, mode, parent);
     }
     made
 }
@@ -487,13 +642,28 @@ fn shortened(prefix: &OsStr) -> Option<OsString> {
 ///
 /// The file is opened here, so a failure keeps the number of its error and
 /// the name it asked for.
-fn make_named(folder: &Path, prefix: &OsStr, mode: u32) -> Result<NamedTempFile, WriteAtomicError> {
+fn make_named(
+    folder: &Path,
+    prefix: &OsStr,
+    mode: u32,
+    parent: Option<&OwnedFd>,
+) -> Result<NamedTempFile, WriteAtomicError> {
     let mut asked = None;
     let made = Builder::new()
         .prefix(prefix)
         .rand_bytes(RANDOM_CHARACTERS)
+        // The managed writer removes its temporary name through the same directory handle.
+        .disable_cleanup(parent.is_some())
         .make_in(folder, |name| {
             asked = Some(name.to_path_buf());
+            if let Some(parent) = parent {
+                let leaf = name.file_name().expect("a temporary file has a name");
+                let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
+                let mode = Mode::from_raw_mode(
+                    rustix::fs::RawMode::try_from(mode).expect("a file mode fits mode_t"),
+                );
+                return Ok(File::from(rustix::fs::openat(parent, leaf, flags, mode)?));
+            }
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -558,6 +728,49 @@ mod tests {
             path: staged.into_temp_path(),
             error: io::Error::from_raw_os_error(code),
         })
+    }
+
+    /// Checks both fallbacks on an open directory after another process moves it.
+    #[test_case(true; "hard link")]
+    #[test_case(false; "last check and rename")]
+    fn creation_fallbacks_respect_claims_in_the_open_folder(link: bool) -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let folder = top.path().join("notes");
+        let moved = top.path().join("moved");
+        fs::create_dir(&folder)?;
+        let parent = File::open(&folder)?.into();
+        File::create(folder.join(".stage"))?.write_all(b"planned")?;
+        fs::rename(&folder, &moved)?;
+        fs::create_dir(&folder)?;
+        let index = moved.join("_index.md");
+        let name = OsStr::new("_index.md");
+        {
+            let mut pending = Pending {
+                parent: &parent,
+                name: OsStr::new(".stage"),
+                remove: true,
+            };
+            let mut create = || {
+                if link {
+                    pending.link(name)
+                } else {
+                    pending.rename_if_free(name)
+                }
+            };
+            symlink("missing", &index)?;
+            assert!(!create()?);
+            assert_eq!(fs::read_link(&index)?, Path::new("missing"));
+            fs::remove_file(&index)?;
+            File::create(&index)?.write_all(b"claimed")?;
+            assert!(!create()?);
+            assert_eq!(fs::read(&index)?, b"claimed");
+            fs::remove_file(&index)?;
+            assert!(create()?);
+        }
+        assert_eq!(fs::read(index)?, b"planned");
+        assert_eq!(fs::read_dir(moved)?.count(), 1);
+        assert_eq!(fs::read_dir(folder)?.count(), 0);
+        Ok(())
     }
 
     /// Checks that the fallback rechecks both files and dangling links before renaming.

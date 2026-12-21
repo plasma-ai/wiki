@@ -11,6 +11,51 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::tree::tree;
 
+/// Checks that explicit paths and local directory links cannot turn the
+/// user's global settings into a wiki, even with an index present.
+#[test]
+fn the_users_config_home_cannot_become_a_wiki() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    let home = sandbox.home();
+    fs::create_dir(home.join(".wiki"))?;
+    fs::write(home.join(".wiki/settings.json"), "{}")?;
+    fs::write(home.join("draft.md"), "Personal notes.\n")?;
+    // A link target can spell the home differently on a case-folding volume.
+    let alias = home.with_file_name("HOME");
+    unix::fs::symlink(
+        if alias.is_dir() { &alias } else { &home },
+        work.join("wiki"),
+    )?;
+    unix::fs::symlink(home.join(".wiki"), work.join(".wiki"))?;
+    for path in ["~", "wiki", "."] {
+        sandbox.assert_refused(
+            sandbox.command(&["update", "--path", path]),
+            &["reserved for the user's wiki configuration"],
+        )?;
+    }
+    sandbox.assert_refused(
+        sandbox.command(&["init", "--path", "."]),
+        &["reserved for the user's wiki configuration"],
+    )?;
+    fs::write(home.join("_index.md"), "# Personal notes\n")?;
+    sandbox.assert_refused(
+        sandbox.command(&["update"]),
+        &["reserved for the user's wiki configuration"],
+    )
+}
+
+/// Checks that a page passed as a root cannot redirect an update to the entire wiki.
+#[test]
+fn a_file_is_not_a_root_directory() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("draft.md"), "Draft.\n")?;
+    sandbox.assert_refused(
+        sandbox.command(&["update", "--path", "draft.md"]),
+        &["No wiki at: [ROOT]/work/draft.md (not a directory)"],
+    )
+}
+
 /// Checks that a tracked hop before '..' is safe to read through, but
 /// cannot redirect a write into a second repository.
 #[test]

@@ -38,15 +38,11 @@ use crate::interrupt::Interrupt;
 #[command(
     about = "Check wiki health",
     long_about = "Check wiki health\n\n\
-        Two severities on two streams: issues print to stdout and gate the exit code (1 \
-        when any are found, 0 when the wiki is clean, 2 on a command error -- an \
-        unresolvable wiki, a bad subtree, a refused hook); notes print to stderr and never \
-        affect the exit code. Issues are lint's product, so every issue prints by default; \
-        notes are advisory, so a note kind that repeats condenses to one count line (--full \
-        lists every note), and --count condenses the run to the closing summary. The prose \
-        report is for humans -- a script must branch on the exit code or read --json (one \
-        document on stdout carrying every finding typed, with an explicit severity and \
-        kind), never parse the prose streams."
+        Issues go to stdout. Notes go to stderr. A clean wiki exits 0, issues exit 1, and a \
+        command error exits 2. Notes never change the exit code.\n\n\
+        Use --full to list every note or --count for totals alone. For scripts, --json \
+        writes a document with issues, notes and a summary. Each finding has a severity and \
+        kind. A command error writes no report."
 )]
 pub(crate) struct LintArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name

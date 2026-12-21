@@ -83,6 +83,7 @@ pub use crate::scan::ControlCharacter;
 pub use crate::scan::Region;
 pub use crate::scan::RegionError;
 pub use crate::scan::Regions;
+pub use crate::scan::conflict_marker_lines;
 pub use crate::scan::control_characters;
 pub use crate::scan::escaped_wikilink_lines;
 pub use crate::scan::hyphen_dangle_lines;

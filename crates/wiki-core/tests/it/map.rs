@@ -98,13 +98,15 @@ impl Wiki {
 }
 
 /// Checks that a file lost after the survey neither contributes stale words nor hides a sibling.
-#[test]
-fn a_page_deleted_during_counting_becomes_a_broken_row() -> TestResult {
+#[test_case(false; "new listing")]
+#[test_case(true; "same listing as the survey")]
+fn a_page_deleted_during_counting_becomes_a_broken_row(reuse_listing: bool) -> TestResult {
     let wiki = Wiki::new()?;
     wiki.counts()?;
     let gone = wiki.root.join("notes/gone.md");
     fs::write(&gone, "the page changed\n")?;
-    let survey = counts::survey(&mut wiki.listing(), running()).result?;
+    let mut listing = wiki.listing();
+    let survey = counts::survey(&mut listing, running()).result?;
     fs::remove_file(gone)?;
     let counted = counts::count(
         &wiki.root,
@@ -117,8 +119,11 @@ fn a_page_deleted_during_counting_becomes_a_broken_row() -> TestResult {
         words: true,
         ..MapOptions::default()
     };
+    if !reuse_listing {
+        listing = wiki.listing();
+    }
     let rendered = map::render(
-        &mut wiki.listing(),
+        &mut listing,
         &mut Indexes::new(),
         "",
         &options,
@@ -321,6 +326,141 @@ fn a_unicode_alias_cannot_enter_an_unlisted_folder(listed: &str, target: &str) -
     Ok(())
 }
 
+/// Checks that a page reached by either spelling still contributes its count and category.
+#[test_case("cafe\u{301}", "café"; "composed row")]
+#[test_case("café", "cafe\u{301}"; "decomposed row")]
+fn a_unicode_page_alias_keeps_its_type_and_count(listed: &str, target: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    fs::write(wiki.root.join(format!("notes/{listed}.md")), "one two\n")?;
+    fs::write(
+        wiki.root.join("notes/_index.md"),
+        format!("[[notes/{target}|[docs] page]]\n***\n"),
+    )?;
+    let mut options = MapOptions {
+        category: Some(vec!["docs".into()]),
+        markdown: Some(true),
+        words: true,
+        ..MapOptions::default()
+    };
+    assert_eq!(wiki.map("", &options)?, "notes/ (3/8)\n  [docs] page (2)");
+    options.markdown = Some(false);
+    assert_eq!(wiki.map("", &options)?, "");
+    Ok(())
+}
+
+/// Checks that a Unicode alias can reach an ASCII target only where no exact row claims it.
+#[test]
+fn a_unicode_alias_yields_to_a_later_exact_row() -> TestResult {
+    let wiki = Wiki::new()?;
+    fs::write(wiki.root.join("K.md"), "one\n")?;
+    fs::write(wiki.root.join("SK.md"), "two words\n")?;
+    fs::write(
+        wiki.root.join("_index.md"),
+        "[[\u{212a}|alias]]\n[[K|exact]]\n[[S\u{212a}|other]]\n***\n",
+    )?;
+    let options = MapOptions {
+        words: true,
+        ..MapOptions::default()
+    };
+    assert_eq!(
+        wiki.map("", &options)?,
+        "alias (broken)\nexact (1)\nother (2)"
+    );
+    Ok(())
+}
+
+/// Checks that distinct paths with one composed spelling keep their counts and both add to the tree.
+#[test]
+fn unicode_counts_agree_after_cache_migration_and_rebuild() -> TestResult {
+    let wiki = Wiki::new()?;
+    let one = wiki.root.join("notes/café.md");
+    let many = wiki.root.join("notes/cafe\u{301}.md");
+    fs::write(&one, "abcde")?;
+    if many.try_exists()? {
+        // A normalizing volume can hold only one spelling.
+        return Ok(());
+    }
+    fs::write(&many, "a b c")?;
+    for path in [one, many] {
+        let page = fs::File::options().write(true).open(path)?;
+        page.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))?;
+    }
+    support::files(
+        &wiki.root,
+        &[
+            (
+                "notes/_index.md",
+                "[[notes/café|one]]\n[[notes/cafe\u{301}|many]]\n***\n",
+            ),
+            (
+                CACHE,
+                r#"{"notes/café.md":{"mtime":100,"size":5,"words":3}}"#,
+            ),
+        ],
+    )?;
+    let options = MapOptions {
+        words: true,
+        ..MapOptions::default()
+    };
+    let expected = "notes/ (3/10)\n  one (1)\n  many (3)\nkeep (1)";
+    assert_eq!(wiki.map("", &options)?, expected);
+    assert_eq!(wiki.map("", &options)?, expected);
+    fs::remove_file(wiki.root.join(CACHE))?;
+    assert_eq!(wiki.map("", &options)?, expected);
+    Ok(())
+}
+
+/// Checks that a broken row cannot take its type from a file outside the listing.
+#[test]
+fn only_listed_pages_pass_the_markdown_filter() -> TestResult {
+    let wiki = Wiki::new()?;
+    fs::write(wiki.root.with_file_name("outside.md"), "outside\n")?;
+    fs::write(wiki.root.join("keep"), "attachment\n")?;
+    fs::write(
+        wiki.root.join("_index.md"),
+        "[[../outside|outside]]\n[[keep|attachment]]\n[[keep.md|page]]\n***\n",
+    )?;
+    let mut options = MapOptions {
+        markdown: Some(true),
+        words: true,
+        ..MapOptions::default()
+    };
+    assert_eq!(wiki.map("", &options)?, "page (1)");
+    options.markdown = Some(false);
+    assert_eq!(wiki.map("", &options)?, "outside (broken)\nattachment (0)");
+    fs::remove_file(wiki.root.join("keep"))?;
+    assert_eq!(wiki.map("", &options)?, "outside (broken)");
+    options.markdown = Some(true);
+    assert_eq!(wiki.map("", &options)?, "attachment (1)\npage (broken)");
+    Ok(())
+}
+
+/// Checks that a category pass on gathered indexes observes cancellation before reading a child.
+#[test]
+fn cancellation_stops_the_category_pass() -> TestResult {
+    let wiki = Wiki::new()?;
+    fs::write(wiki.root.join("notes/_index.md"), [0xff])?;
+    let mut indexes = Indexes::new();
+    let mut listing = wiki.listing();
+    indexes.gather(&mut listing, "", None, running()).result?;
+    let options = MapOptions {
+        category: Some(Vec::new()),
+        ..MapOptions::default()
+    };
+    let stopped = AtomicBool::new(true);
+    let run = map::render(
+        &mut listing,
+        &mut indexes,
+        "",
+        &options,
+        wiki.settings.map()?,
+        &Counts::new(),
+        Context::new(&stopped),
+    );
+    assert!(matches!(run.result, Err(MapError::Interrupted(_))));
+    Ok(())
+}
+
 /// Checks that description limits count characters after folding whitespace and reserve room for the mark.
 #[test_case(None, ": élan…"; "configured limit")]
 #[test_case(Some(DescLimit::At(0)), ""; "zero")]
@@ -411,9 +551,9 @@ fn malformed_cache_documents_are_discarded_in_full() -> TestResult {
     Ok(())
 }
 
-/// Checks that recounting a stale alias cannot overwrite a fresh entry for the last spelling.
+/// Checks that recounting one spelling preserves a distinct fresh entry and its extra fields.
 #[test]
-fn a_fresh_unicode_alias_wins_even_after_the_cache_is_rewritten() -> TestResult {
+fn a_fresh_unicode_entry_survives_a_cache_rewrite() -> TestResult {
     let wiki = Wiki::new()?;
     support::files(
         &wiki.root,
@@ -430,13 +570,11 @@ fn a_fresh_unicode_alias_wins_even_after_the_cache_is_rewritten() -> TestResult 
         let files = vec![
             Surveyed {
                 path: RelativePath::new("cafe\u{301}.md")?,
-                key: "café.md".to_owned(),
                 mtime: 100.0,
                 size: 14,
             },
             Surveyed {
                 path: RelativePath::new("café.md")?,
-                key: "café.md".to_owned(),
                 mtime: 200.0,
                 size: 11,
             },
@@ -454,6 +592,7 @@ fn a_fresh_unicode_alias_wins_even_after_the_cache_is_rewritten() -> TestResult 
             running(),
         )?;
         assert_eq!(counted.counts().get("café.md"), Some(&2));
+        assert_eq!(counted.counts().get("cafe\u{301}.md"), Some(&3));
         counts::store(&wiki.root, &counted, running())?;
     }
     assert!(fs::read_to_string(wiki.root.join(CACHE))?.contains("keep"));

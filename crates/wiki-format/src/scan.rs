@@ -1,7 +1,8 @@
 //! The scans `lint` runs over the lines of a page.
 //!
 //! A scan reads a text split at its line feeds and names a line by its
-//! number from 1. Each scan but [`control_characters`] reads the page as
+//! number from 1. Except for [`control_characters`] and [`conflict_marker_lines`],
+//! each scan reads the page as
 //! [`crate::mask_code`] masks it, so code a page quotes is never taken for
 //! what it shows.
 
@@ -12,6 +13,43 @@ use std::ops::RangeInclusive;
 use wiki_pytext::text;
 
 use crate::patterns;
+
+/// Returns the opening and closing lines of conflicts in raw text, including
+/// code blocks. A single conventional Git marker is enough. For a shorter
+/// conflict-marker-size, require a complete group with matching widths so
+/// an ordinary Markdown quotation or underline cannot block a write.
+pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
+    let short = text.contains("< ") && text.contains("> ") && text.contains("\n=");
+    if !short && !text.contains("<<<<<<<") && !text.contains(">>>>>>>") {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut opening = None;
+    for (index, line) in text.split('\n').enumerate() {
+        if patterns::CONFLICT_MARKER.match_start(line).is_some() {
+            found.push(index + 1);
+            opening = None;
+        } else if short {
+            if let Some((run, _)) = line.split_once(' ')
+                && (1..7).contains(&run.len())
+                && run.bytes().all(|b| b == b'<')
+            {
+                opening = Some((index + 1, run.len(), false));
+            } else if let Some((first, width, separated)) = opening {
+                if line.len() == width && line.bytes().all(|b| b == b'=') {
+                    opening = Some((first, width, true));
+                } else if separated
+                    && line.as_bytes().get(width) == Some(&b' ')
+                    && line.as_bytes()[..width].iter().all(|&b| b == b'>')
+                {
+                    found.extend([first, index + 1]);
+                    opening = None;
+                }
+            }
+        }
+    }
+    found
+}
 
 /// The directive a region of no lint opens and closes with.
 const NO_LINT: &str = "no-lint";
@@ -101,9 +139,10 @@ struct Open<'t> {
 /// overlap. A start inside an open region of its directive is an error, and
 /// it spoils that region, which then holds nothing. An end with no open
 /// region, and a start still open at the end of the page, are errors too.
-/// `masked` is the page as [`crate::mask_code`] masks it, so a directive a
-/// code sample shows is none.
-pub fn parse_regions(masked: &str) -> Regions<'_> {
+/// A directive must stand alone in both the source `text` and its code
+/// mask `masked`. Removing an inline code span can leave a comment alone
+/// on a line where it was part of an example.
+pub fn parse_regions<'t>(masked: &'t str, text: &str) -> Regions<'t> {
     let mut regions = Vec::new();
     let mut errors = Vec::new();
     // Each directive met in a start, in the order of its first start, which
@@ -115,7 +154,11 @@ pub fn parse_regions(masked: &str) -> Regions<'_> {
     if !masked.contains("<!--") {
         return Regions { regions, errors };
     }
-    for (line_number, line) in (1..).zip(masked.split('\n')) {
+    let lines = masked.split('\n').zip(text.split('\n'));
+    for (line_number, (line, raw)) in (1..).zip(lines) {
+        if line != raw {
+            continue;
+        }
         let Some(matched) = patterns::REGION_DIRECTIVE.fullmatch(text::strip(line)) else {
             continue;
         };
@@ -175,9 +218,9 @@ pub fn parse_regions(masked: &str) -> Regions<'_> {
 /// Returns the lines inside the well-formed regions of no lint of a page,
 /// each from 1, its directives' lines among them.
 ///
-/// `masked` is the page as [`parse_regions`] takes it.
-pub fn no_lint_lines(masked: &str) -> BTreeSet<usize> {
-    let Regions { regions, .. } = parse_regions(masked);
+/// `masked` and `text` are the mask and source [`parse_regions`] reads.
+pub fn no_lint_lines(masked: &str, text: &str) -> BTreeSet<usize> {
+    let Regions { regions, .. } = parse_regions(masked, text);
     regions
         .into_iter()
         .filter(|region| region.directive == NO_LINT)

@@ -34,17 +34,11 @@ use crate::interrupt::Interrupt;
 #[derive(Debug, Args)]
 #[command(
     about = "Create an indexed folder with an authored desc and content",
-    long_about = "Create an indexed folder with an authored desc and content\n\n\
-        The generator for deliberate index creation: it refuses to emit without both \
-        inputs, since descriptions and content are authored, never auto-stubbed -- a \
-        mechanically generated adoption lands lint-complete instead of hiding a \
-        hand-fill step. Creates the folder when missing (an existing folder of raw \
-        files is the expected shape; the parent must already be indexed), writes its \
-        _index.md carrying the desc and content, and runs a scoped update on the \
-        parent folder so the new row -- desc included -- wires in the same pass. The \
-        sweep covers the parent's whole subtree (the entire wiki for a top-level \
-        folder), so pending maintenance in that scope -- adoptions, prunes -- lands in \
-        the same run."
+    long_about = "Create an indexed folder and update its parent's entire subtree\n\n\
+        Supply both a description and overview text. The parent must already have an index. \
+        The folder can be new or contain files without an index.\n\n\
+        For a top-level folder this updates the entire wiki, including other pending page \
+        adoptions and link removals."
 )]
 pub(crate) struct NewArgs {
     // The name and the two inputs are taken as given, so one that is not

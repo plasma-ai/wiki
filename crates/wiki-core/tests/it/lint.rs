@@ -1,6 +1,7 @@
 //! Tests for lint's field diagnostics and the boundaries of authored text.
 
 use std::fs;
+use std::os::unix;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
@@ -270,6 +271,57 @@ fn the_long_description_note_starts_at_501_code_points() -> TestResult {
             path: "math.md".to_owned(),
             length: 501
         }]
+    );
+    Ok(())
+}
+
+/// Checks that a folder can only shadow a page admitted by the walk.
+#[test]
+fn unlisted_pages_are_not_shadowed() -> TestResult {
+    let wiki = Wiki::new(
+        r#"{"exclude":{"patterns":["notes.md"]}}"#,
+        &[("notes.md", ""), ("notes/file", ""), ("other/file", "")],
+    )?;
+    unix::fs::symlink("notes.md", wiki.root.join("other.md"))?;
+    let issues = wiki.lint("").result?;
+    assert_eq!(
+        findings(&issues),
+        [
+            ("missing_index", "."),
+            ("missing_index", "notes"),
+            ("missing_index", "other"),
+        ]
+    );
+    Ok(())
+}
+
+/// Checks that the Kelvin sign can match K when the page has no exact
+/// row, but cannot claim the same file as an exact row.
+#[test]
+fn normalized_targets_match_only_unclaimed_entries() -> TestResult {
+    let rows = "[[\u{212a}|K]]: Other.\n\n[[K|K]]: First.\n\n[[S\u{212a}|SK]]: Second\n\n";
+    let wiki = Wiki::new(
+        "{}",
+        &[
+            ("_index.md", &index(rows, "Overview.")),
+            ("K", ""),
+            (
+                "SK.md",
+                &format!("---\nname: SK\ndesc: Second.\n{STAMPS}\n---\n\n# SK\n"),
+            ),
+        ],
+    )?;
+    let issues = wiki.lint("").result?;
+    assert_eq!(
+        findings(&issues),
+        [
+            ("requires_update", "_index.md"),
+            ("broken_link", "_index.md")
+        ]
+    );
+    assert_eq!(
+        issues[1].fields(),
+        [("target", "\u{212a}".into()), ("label", "K".into())]
     );
     Ok(())
 }

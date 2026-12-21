@@ -11,7 +11,7 @@ use crate::frontmatter::Frontmatter;
 use crate::frontmatter::block::BlockKind;
 use crate::frontmatter::block::FieldValue;
 use crate::frontmatter::grammar;
-use crate::frontmatter::grammar::Comments;
+use crate::frontmatter::grammar::BlockScalar;
 use crate::frontmatter::grammar::FlowDepth;
 use crate::frontmatter::grammar::Nulls;
 use crate::frontmatter::grammar::Quote;
@@ -93,11 +93,9 @@ impl Frontmatter {
         let mut result = Vec::with_capacity(lines.len());
         // Blank lines are held until the line after them shows what they are.
         let mut pending = Vec::new();
-        let mut in_block = false;
-        let mut header_indent = 0;
-        // The indentation of the open block scalar's body, once a line sets it.
-        let mut block_indent = None;
-        let mut keep_chomp = false;
+        // A bare key can have its scalar header on a later line.
+        let mut bare_key = None;
+        let mut block: Option<BlockScalar> = None;
         let mut quote: Option<Quote> = None;
         let mut flow = FlowDepth::default();
         for line in lines {
@@ -124,7 +122,10 @@ impl Frontmatter {
             }
             flow = FlowDepth::default();
             if text::strip(line).is_empty() {
-                if in_block && block_indent.is_some_and(|indent| text::len(line) > indent) {
+                if block
+                    .and_then(|block| block.indent)
+                    .is_some_and(|indent| text::len(line) > indent)
+                {
                     result.append(&mut pending);
                     result.push(line);
                 } else {
@@ -136,44 +137,45 @@ impl Frontmatter {
             // it break a paragraph, and a block scalar that keeps its last
             // newlines keeps them before the field that ends it.
             let indent = text::len(line) - text::len(text::lstrip(line));
-            if indent > 0 || keep_chomp {
+            if indent > 0 || block.is_some_and(|block| block.keep_breaks) {
                 result.append(&mut pending);
             }
             pending.clear();
             result.push(line);
-            if in_block && indent > header_indent {
-                block_indent.get_or_insert(indent);
+            // A sibling key after a sequence item's scalar may still be
+            // indented past the dash, but falls short of the scalar's body.
+            if block.as_mut().is_some_and(|block| block.continues(indent)) {
                 continue;
             }
             // Every other line ends the block scalar, and may open another, a
             // quoted scalar or a flow collection, at any depth; a line that
             // goes on with a plain value opens nothing.
-            in_block = false;
-            keep_chomp = false;
-            let value = grammar::line_value(line);
-            let value = patterns::PROPERTIES_THEN_SPACE.sub_with(&value, |_| "");
-            let opens = indent == 0 || value != text::strip(line);
-            let header = patterns::BLOCK_HEADER.fullmatch(&value);
-            if !opens {
+            block = None;
+            let stripped = text::strip(line);
+            if stripped.starts_with('#') {
                 continue;
             }
-            if let Some(header) = header {
-                in_block = true;
-                header_indent = indent;
-                let indicators = header
-                    .get(1)
-                    .expect("the indicators should be a group of every match");
-                keep_chomp = indicators.contains('+');
-                block_indent = header.get(2).map(|digit| {
-                    let width: usize = digit
-                        .parse()
-                        .expect("an indentation digit should read as a number");
-                    header_indent + width
-                });
+            let parent = bare_key.take();
+            let (offset, value) = grammar::line_parts(stripped);
+            let key_indent = indent + offset;
+            let keyed = value.len() < stripped.len();
+            let value = patterns::PROPERTIES_THEN_SPACE_OR_END.sub_with(value, |_| "");
+            if indent > 0 && parent.is_none() && value == stripped {
+                continue;
+            }
+            if value.is_empty() || value.starts_with('#') || value == "-" {
+                bare_key = Some(key_indent);
             } else if value.starts_with(['"', '\'']) && grammar::quote_close(&value).is_none() {
                 quote = value.chars().next().and_then(Quote::of);
             } else if value.starts_with(['[', '{']) {
                 flow = grammar::flow_depth(&value, FlowDepth::default());
+            } else {
+                let parent = if keyed {
+                    key_indent
+                } else {
+                    parent.unwrap_or(indent)
+                };
+                block = BlockScalar::open(&value, parent);
             }
         }
         // Blank lines past the closing fence lie outside the block.
@@ -191,9 +193,8 @@ impl Frontmatter {
     /// ([`Self::strip_blank_lines`]). The field of `name` is written again
     /// whole, so no line of the stale value is left as a line of the fresh
     /// one: a comment at the end of its key line stays, and so do the
-    /// comment lines below it, all of them beside a plain or quoted value
-    /// and those at column 0 beside a block scalar, whose indented lines are
-    /// content. A block with no name gains one. A `desc` that holds no value
+    /// comments below it, excluding hashes inside quotes and block scalar
+    /// bodies. A block with no name gains one. A `desc` that holds no value
     /// ([`Nulls::Blank`]) takes the placeholder `...`, with its node
     /// properties and comments; a block with none gains one after the name.
     /// `created` and `updated` are filled where they hold no value, or added
@@ -223,15 +224,7 @@ impl Frontmatter {
         // stale value is left behind it.
         let (span, fresh) = if let Some(span) = block.field_span("name") {
             let (indicator, body) = key_line(&block.as_str()[span.clone()], "name")?;
-            let value = grammar::uncommented(grammar::after_colon(indicator), None);
-            let value = patterns::PROPERTIES_THEN_SPACE.sub_with(value, |_| "");
-            let comments = if value.starts_with(['|', '>']) {
-                Comments::Unindented
-            } else {
-                Comments::Any
-            };
-            let (tail, _) = grammar::field_comments(indicator, "");
-            let lines = grammar::comment_lines(body, comments);
+            let (tail, lines) = grammar::field_comments(indicator, body);
             (
                 span,
                 format!("name: {}{tail}\n{lines}", scalar::quote(name)),
@@ -587,7 +580,9 @@ pub fn repair_breaks_frontmatter(
         return Ok(true);
     }
     if written.kind == BlockKind::Invalid {
-        return Ok(false);
+        // A duplicate key can draw an issue in a readable mapping. Losing
+        // the mapping itself (for example, by orphaning an alias) is worse.
+        return Ok(read.kind == BlockKind::Mapping);
     }
     let mut required = WRITTEN.to_vec();
     if read.kind == BlockKind::Mapping {

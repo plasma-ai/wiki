@@ -38,9 +38,10 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         name: "parse_regions",
         home: || any::type_name_of_val(&wiki_format::parse_regions),
         answer: |arguments| {
+            // The region probes receive only the mask, so it is their source too.
             let masked = arguments.text("masked")?;
             Ok(ProbeOutcome::Returned(regions(
-                &wiki_format::parse_regions(masked),
+                &wiki_format::parse_regions(masked, masked),
             )))
         },
     },
@@ -50,7 +51,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: |arguments| {
             let masked = arguments.text("masked")?;
             Ok(ProbeOutcome::Returned(set(&wiki_format::no_lint_lines(
-                masked,
+                masked, masked,
             ))))
         },
     },

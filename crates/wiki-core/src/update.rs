@@ -2,10 +2,10 @@
 //! scope changes, written, or, in its check mode, listed with nothing
 //! written; with every notice of the run.
 //!
-//! The run keeps v1's order. The settings are checked and their warnings
-//! said, unless the run is the sweep of `new`, which has said them; the
-//! scope resolves; the run refuses a scope inside a wiki of its
-//! own, a wiki of the legacy layout and a settings file git still holds;
+//! The settings are checked and their warnings said, unless the run is
+//! the sweep of `new`, which has said them. The scope resolves and the
+//! run refuses a scope inside a wiki of its own, a wiki of the legacy
+//! layout and a missing settings file git still holds;
 //! the scope is walked, the untrackable check runs inside a repository, and
 //! a walk that reaches a wiki of its own is refused, and so is an
 //! attributes file `git status` reads for the scope that is a FIFO; the
@@ -13,14 +13,13 @@
 //! and refuses a name that is not UTF-8 or an index that is no file
 //! of its own anywhere in it, which the refresh would meet only after the
 //! writes, unless the run is the sweep of `new`, whose pre-flight has
-//! refused it and walked the wiki. A writing run then restores a missing
-//! settings file, and walks the scope again where the first walk found no
-//! folder, since the restore may have made the root. git is asked whether
-//! it holds a missing settings file once a run, as v1 asks it once. The
-//! plan is made, a file that holds a conflict marker refused, and a file
-//! edited since its stamp stamped again; then the plan's notices are said.
-//! A check lists the files that would change. A write writes them
-//! ([`apply::apply`]) and then refreshes the word counts of the whole wiki
+//! refused it and walked the wiki. A writing run restores settings only
+//! where the first read found them missing. A missing root is created by
+//! that restore and walked again. Otherwise the restore waits until the
+//! plan has passed the conflict and hand-edit checks.
+//! A check lists the files that would change. A write reports changes
+//! only for files it wrote, even where a later write fails. After the
+//! writes ([`apply::apply`]) it refreshes the word counts of the whole wiki
 //! ([`refresh`]) from the run's own walk of it, as v1 hands its walk on:
 //! the walk of the scope where the scope is the whole wiki, and else the
 //! walk of the whole wiki made before the writes, which lists the folders
@@ -275,14 +274,14 @@ struct Planned {
 /// empty name is the whole wiki. `pinned` is the instant `WIKI_FREEZE_TIME`
 /// pins, in seconds since the epoch, where it pins one.
 ///
-/// A missing settings file is restored before the plan, and the word
-/// counts of the whole wiki are refreshed after the writes. The run is
+/// A settings file missing on the first read is restored before applying
+/// the plan. The word counts are refreshed after the writes. The run is
 /// described at the [module level](self), and each write at
 /// [`apply::apply`].
 ///
 /// # Errors
 ///
-/// Returns the failure v1 raises first, each described at [`UpdateError`].
+/// Returns the first failure of the run, described at [`UpdateError`].
 /// The notices emitted before it stay in the [`Run`], and so do the writes
 /// made before it: a restored settings file, and each file written before a
 /// write that fails or a refresh of the counts that fails.
@@ -441,17 +440,32 @@ fn written(
         context,
         notices,
     )?;
-    let root = listing.root().to_path_buf();
-    if plan.files().next().is_some() {
-        settings.refuse_changed().map_err(UpdateError::Settings)?;
-    }
-    let Run {
-        result,
-        notices: applied,
-    } = context.time(|| Stage::Output, || apply::apply(&root, &plan, context));
-    notices.extend(applied);
-    let written = result?;
+    let mut written = Vec::new();
+    let result = context.time(
+        || Stage::Output,
+        || {
+            if plan.files().next().is_some() {
+                settings.refuse_changed().map_err(UpdateError::Settings)?;
+            }
+            apply::applied(listing.root(), &plan, context, notices, &mut written)
+                .map_err(UpdateError::from)
+        },
+    );
     drop(plan);
+    // Keep the plan's order and all diagnostics. A link's path is the
+    // index that must have been written for its notice to hold.
+    let completed: HashSet<_> = written.iter().map(RelativePath::as_str).collect();
+    notices.retain(|notice| match notice {
+        Notice::IndexCreate { path }
+        | Notice::PageAdopt { path, .. }
+        | Notice::Restamp { path }
+        | Notice::LinkAdd { path, .. }
+        | Notice::LinkPrune { path, .. }
+        | Notice::DescOverwrite { path, .. } => completed.contains(path.as_str()),
+        _ => true,
+    });
+    drop(completed);
+    result?;
     let walked = walked.or(handed);
     let Run {
         result,
@@ -568,16 +582,26 @@ fn planned(
     if (mode == Mode::Write) && !scope.is_root() && (before == Before::Nothing) {
         walked = context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
     }
-    // Restore the settings file before the plan reads its policy, and walk
-    // again a root the restore made, which the first walk found absent.
+    let mut restore = false;
     if mode == Mode::Write {
-        // The sweep inside new must not restore over a link that lost
-        // its target after the pre-flight.
+        // The sweep inside `new` must find the marker that its pre-flight
+        // already restored or verified.
         if before == Before::Nothing {
-            notices.extend(sweep::restore_settings(git, &root, asked, link, context)?);
+            restore = settings.needs_restore().map_err(UpdateError::Settings)?;
+        } else {
+            settings.refuse_changed().map_err(UpdateError::Settings)?;
         }
-        settings.refuse_changed().map_err(UpdateError::Settings)?;
+        if !restore {
+            sweep::refuse_legacy_layout(&root)?;
+        }
+        // A root that does not exist yet needs the restore to create it
+        // before the planner can see its missing index.
         if tree.folders.is_empty() {
+            if restore && scope.is_root() && !root.is_symlink() {
+                notices.extend(sweep::restore_settings(git, &root, asked, link, context)?);
+                settings.refuse_changed().map_err(UpdateError::Settings)?;
+                restore = false;
+            }
             *listing = listing.relisted();
             let Run {
                 result,
@@ -648,6 +672,14 @@ fn planned(
         plan.emit(Notice::Restamp {
             path: path.as_str().to_owned(),
         });
+    }
+    // The plan can drop the scope, or the root can disappear or become
+    // a link during the hand-edit check.
+    if restore
+        && plan.files().next().is_some()
+        && fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir())
+    {
+        notices.extend(sweep::restore_settings(git, &root, asked, link, context)?);
     }
     notices.extend(plan.notices().iter().cloned());
     Ok(Planned { plan, walked })

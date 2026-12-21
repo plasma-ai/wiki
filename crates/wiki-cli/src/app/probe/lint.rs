@@ -198,7 +198,7 @@ fn checked_file(
     timestamp: &TimestampPolicy,
 ) -> ProbeOutcome {
     let masked = wiki_format::mask_code(file.text);
-    let (suppressed, mut issues) = lint::lint_regions(file.path, &masked);
+    let (suppressed, mut issues) = lint::lint_regions(file.path, &masked, file.text);
     issues.extend(lint::diff(file));
     if file.block.is_some() {
         issues.extend(lint::lint_unrepairable(file));

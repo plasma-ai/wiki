@@ -24,7 +24,7 @@ fn regions_pair_by_directive_and_recover_after_an_error() {
         "<!-- start: note -->\n",
     );
     let masked = mask_code(page);
-    let found = parse_regions(&masked);
+    let found = parse_regions(&masked, page);
     assert_eq!(
         found.regions,
         [
@@ -56,8 +56,24 @@ fn regions_pair_by_directive_and_recover_after_an_error() {
         ]
     );
     assert_eq!(
-        wiki_format::no_lint_lines(&masked),
+        wiki_format::no_lint_lines(&masked, page),
         BTreeSet::from([7, 8, 9])
+    );
+}
+
+/// Checks that a comment left alone by masking code cannot open a region.
+#[test]
+fn code_beside_a_directive_leaves_its_end_unpaired() {
+    let page = "`example` <!-- start: no-lint -->\ntext\n<!-- end: no-lint -->";
+    let masked = mask_code(page);
+    let found = parse_regions(&masked, page);
+    assert!(found.regions.is_empty());
+    assert_eq!(
+        found.errors,
+        [RegionError::DanglingEnd {
+            directive: "no-lint".to_owned(),
+            line: 3
+        }]
     );
 }
 

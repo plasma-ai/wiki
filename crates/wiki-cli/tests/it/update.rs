@@ -261,6 +261,88 @@ fn a_scope_repairs_a_renamed_page_and_preserves_placeholder_descriptions() -> Te
     Ok(())
 }
 
+/// Checks that repairing a damaged delimiter and propagating marker examples converge together.
+#[test]
+fn a_description_cannot_turn_into_a_conflict_or_a_lint_region() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    let page = root.join("example.md");
+    let desc = concat!(
+        "  Example.\n  <<<<<<< HEAD\n  <!-- start: no-lint -->\n",
+        "  >>>>>>> topic\n  <!-- end: no-lint -->\n  Done.",
+    );
+    let source = format!(
+        "---\nname: example\ndesc: |-\n{desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# example\n"
+    );
+    fs::write(&page, &source)?;
+    let prose = "Overview.  \n\n***\n\nKeep this too.";
+    let damaged = INDEX.replace(
+        "***\n\nOverview.",
+        &format!("[[example|example]]: ...\n\n---\n\n{prose}"),
+    );
+    fs::write(&index, &damaged)?;
+
+    let lint = sandbox.run(&["lint", "--json"])?;
+    assert_eq!(lint.status.code(), Some(1), "{lint}");
+    let report: Value = serde_json::from_str(&lint.stdout)?;
+    assert!(
+        report["issues"]
+            .as_array()
+            .expect("issues")
+            .iter()
+            .any(|issue| issue["kind"] == "missing_delimiter"),
+        "{lint}"
+    );
+    assert_eq!(fs::read_to_string(&index)?, damaged);
+
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert_eq!(fs::read_to_string(&page)?, source);
+    let row = "[[example|example]]: Example.\n\\<<<<<<< HEAD\n\\<!-- start: no-lint -->\n\
+        \\>>>>>>> topic\n\\<!-- end: no-lint -->\nDone.";
+    assert_eq!(
+        fs::read_to_string(&index)?,
+        INDEX
+            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+            .replace("***\n\nOverview.", &format!("{row}\n\n***\n\n{prose}"))
+    );
+    let check = sandbox.run(&["update", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    assert_eq!(check.stdout, "");
+    Ok(())
+}
+
+/// Checks that escaping an existing description keeps the next row above the delimiter.
+#[test]
+fn a_thematic_break_between_rows_stays_with_its_page() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    let rows = "[[a|a]]: First.\n\n---\n\nSecond.\n\n[[b|b]]: B.\n\n***";
+    fs::write(&index, INDEX.replace("***", rows))?;
+    for (name, desc) in [("a", "|-\n  First.\n\n  ---\n\n  Second."), ("b", "B.")] {
+        fs::write(
+            root.join(format!("{name}.md")),
+            format!(
+                "---\nname: {name}\ndesc: {desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# {name}\n"
+            ),
+        )?;
+    }
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert_eq!(
+        fs::read_to_string(&index)?,
+        INDEX
+            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+            .replace("***", &rows.replace("---", "\\---"))
+    );
+    let check = sandbox.run(&["update", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    assert_eq!(check.stdout, "");
+    Ok(())
+}
+
 /// Checks that a tracked hand edit becomes pending at sixty seconds and never blocks lint.
 #[test]
 fn only_an_edit_past_the_grace_with_its_committed_stamp_is_restamped() -> TestResult {
@@ -638,15 +720,17 @@ fn a_file_size_limit_keeps_earlier_writes_and_removes_the_temporary_file() -> Te
     // The same limit would truncate the coverage profile. Keep it out of the report.
     let output = sandbox
         .shell("ulimit -f 64 && exec \"$0\" update")
-        .env_remove("LLVM_PROFILE_FILE")
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .env("WIKI_FREEZE_TIME", NOW)
         .output()?;
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr)?;
-    assert!(
-        error.contains("Added 3 new links\nerror: [Errno 27] File too large\n"),
-        "{error}"
+    assert_eq!(
+        error,
+        format!(
+            "{PINNED}Adopted 1 bare page (frontmatter added)\nerror: [Errno 27] File too large\n"
+        )
     );
     assert_eq!(
         fs::read_to_string(root.join("a.md"))?,

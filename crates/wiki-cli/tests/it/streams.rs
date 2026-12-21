@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::process::Stdio;
@@ -13,6 +14,7 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::git;
 use crate::support::signal;
 use crate::support::spawned::Spawned;
 
@@ -170,6 +172,45 @@ fn combined_streams_keep_write_order() -> TestResult {
          \n\
          2 files would change (run without --check to apply).\n"
     );
+    Ok(())
+}
+
+/// Checks that skipping an index reports the edit without claiming its planned link.
+#[test_case(&["update"] ; "condensed")]
+#[test_case(&["update", "--full"] ; "full")]
+fn a_skipped_index_reports_no_added_link(args: &[&str]) -> TestResult {
+    let sandbox = draft()?;
+    let root = sandbox.work();
+    let index = root.join("_index.md");
+    let draft = fs::read_to_string(&index)?;
+    let setup = sandbox.run(&["update"])?;
+    assert!(setup.status.success(), "{setup}");
+    sandbox.git(&root, &["init", "-q"])?;
+    sandbox.git(&root, &["add", "_index.md"])?;
+    sandbox.git(&root, &["commit", "-qm", "Published index"])?;
+    fs::write(&index, &draft)?;
+
+    // Git reads the committed index after planning and before the write.
+    let program = sandbox.home().join("git");
+    fs::write(
+        &program,
+        "#!/bin/sh\nfor arg; do\n  if [ \"$arg\" = cat-file ]; then echo Edit. >> \"$INDEX\"; fi\ndone\n\
+         exec \"$REAL_GIT\" \"$@\"\n",
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let mut command = sandbox.command(args);
+    command
+        .env("PATH", sandbox.home())
+        .env("INDEX", &index)
+        .env("REAL_GIT", git::real_git()?);
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "");
+    assert_eq!(
+        output.stderr,
+        "warning: Skipping _index.md: changed during update; re-run `wiki update`\nUpdated 0 files.\n"
+    );
+    assert_eq!(fs::read_to_string(index)?, format!("{draft}Edit.\n"));
     Ok(())
 }
 

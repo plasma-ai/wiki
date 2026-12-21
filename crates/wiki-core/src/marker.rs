@@ -29,10 +29,9 @@ pub static LINK_ROW_SHAPE: LazyLock<Pattern> = LazyLock::new(|| {
         .expect("the gateway should compile the shape of a link row")
 });
 
-/// Returns whether the index `text` of the folder `folder` lacks its
-/// delimiter, as v1's `_index_missing_marker` decides: where the folder
-/// holds a folder or a file a row would link, and no line of the index,
-/// less the white space after it, is the delimiter.
+/// Returns whether the folder holds entries to link but the index's
+/// generated rows lack their delimiter. A delimiter in prose below a
+/// formatter's thematic break belongs to the author.
 ///
 /// A folder that holds nothing to link is no index that lost its rows, so
 /// an empty wiki is not taken for a damaged one.
@@ -40,7 +39,9 @@ pub(crate) fn index_missing_marker(text: &str, folder: &Folder) -> bool {
     if folder.folders.is_empty() && folder.files.is_empty() {
         return false;
     }
-    !text.split('\n').any(|line| text::rstrip(line) == DELIMITER)
+    let (_, body) = wiki_format::split_page(text);
+    let lines: Vec<_> = body.split('\n').collect();
+    wiki_format::Index::delimiter_line(&lines, DELIMITER).is_none()
 }
 
 /// Returns whether a thematic break stands where the delimiter of the index

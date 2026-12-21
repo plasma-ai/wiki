@@ -6,11 +6,9 @@
 //! shaped as git's marker is never content a page renders. A page that must
 //! show such lines wraps them in a `no-lint` region.
 
-use std::sync::LazyLock;
-
+pub use wiki_format::conflict_marker_lines;
+pub use wiki_format::patterns::CONFLICT_MARKER;
 use wiki_pytext::path;
-use wiki_pytext::re::Flags;
-use wiki_pytext::re::Pattern;
 
 use crate::relative::RelativePath;
 
@@ -18,29 +16,6 @@ use crate::relative::RelativePath;
 /// marker, v1's `_MERGE_HINT_TAIL`: the line asks to be deleted once the
 /// conflict is resolved.
 pub(crate) const MERGE_HINT_TAIL: &str = "delete this line when resolving -->";
-
-/// A line git's merge opens or closes a conflict with: seven `<` or `>` or
-/// more, which git's `conflict-marker-size` lengthens, then a space or the
-/// end of the line. v1 runs it on one line.
-pub static CONFLICT_MARKER: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new("^(<{7,}|>{7,})( |$)", Flags::default())
-        .expect("the gateway should compile the conflict marker")
-});
-
-/// Returns the lines of `text`, each counted from 1, that open or close a
-/// merge conflict, as v1's `_conflict_marker_lines` finds them.
-pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
-    // A marker line opens with a run of seven, so a text with none has no
-    // line to scan.
-    if !text.contains("<<<<<<<") && !text.contains(">>>>>>>") {
-        return Vec::new();
-    }
-    text.split('\n')
-        .enumerate()
-        .filter(|(_, line)| CONFLICT_MARKER.match_start(line).is_some())
-        .map(|(index, _)| index + 1)
-        .collect()
-}
 
 /// Returns the lines of `text`, each counted from 1, that hold the merge
 /// driver's hint, as v1's `_merge_hint_lines` finds them.
@@ -71,7 +46,7 @@ pub fn is_conflicted(text: &str) -> bool {
         return false;
     }
     let masked = wiki_format::mask_code(text);
-    let suppressed = wiki_format::no_lint_lines(&masked);
+    let suppressed = wiki_format::no_lint_lines(&masked, text);
     markers.iter().any(|line| !suppressed.contains(line))
 }
 

@@ -45,6 +45,7 @@ use crate::name::ReadRootNameError;
 use crate::name::ResolveNameError;
 use crate::notice::Notice;
 use crate::parallel;
+use crate::plan;
 use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
@@ -55,6 +56,7 @@ use crate::settings::Settings;
 use crate::timing::Stage;
 use crate::walk::Folder;
 use crate::walk::INDEX;
+use crate::walk::IndexChecks;
 use crate::walk::Listing;
 use crate::walk::WalkError;
 
@@ -239,14 +241,10 @@ pub fn map_stat(
     mapped::<Summary>(listing, settings, name, options, context)
 }
 
-/// A category filter can discard a folder after seeing its children.
-/// Both renderers can undo a row without keeping the subtree in memory.
+/// Receives each visible row in the order the tree shows it.
 trait Rows: Default {
-    type Checkpoint: Copy + Eq;
     type Output;
 
-    fn checkpoint(&self) -> Self::Checkpoint;
-    fn rollback(&mut self, checkpoint: Self::Checkpoint);
     fn row(&mut self, write: impl FnOnce(&mut String));
     fn finish(self, markerless: bool) -> Self::Output;
 }
@@ -255,27 +253,15 @@ trait Rows: Default {
 #[derive(Default)]
 struct Text {
     buf: String,
-    rows: usize,
 }
 
 impl Rows for Text {
-    type Checkpoint = (usize, usize);
     type Output = Map;
 
-    fn checkpoint(&self) -> Self::Checkpoint {
-        (self.buf.len(), self.rows)
-    }
-
-    fn rollback(&mut self, (bytes, rows): Self::Checkpoint) {
-        self.buf.truncate(bytes);
-        self.rows = rows;
-    }
-
     fn row(&mut self, write: impl FnOnce(&mut String)) {
-        if self.rows > 0 {
+        if !self.buf.is_empty() {
             self.buf.push('\n');
         }
-        self.rows += 1;
         write(&mut self.buf);
     }
 
@@ -291,11 +277,6 @@ impl Rows for Text {
 #[derive(Default)]
 struct Summary {
     buf: String,
-    size: Size,
-}
-
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-struct Size {
     lines: usize,
     chars: usize,
     words: usize,
@@ -305,28 +286,19 @@ struct Size {
 }
 
 impl Rows for Summary {
-    type Checkpoint = Size;
     type Output = MapStat;
-
-    fn checkpoint(&self) -> Size {
-        self.size
-    }
-
-    fn rollback(&mut self, checkpoint: Size) {
-        self.size = checkpoint;
-    }
 
     fn row(&mut self, write: impl FnOnce(&mut String)) {
         self.buf.clear();
         write(&mut self.buf);
-        self.size.chars += usize::from(self.size.has_row) + text::len(&self.buf);
-        self.size.words += text::split(&self.buf).count();
-        self.size.lines += usize::from(self.size.extra_line) + text::splitlines(&self.buf).count();
-        self.size.has_row = true;
+        self.chars += usize::from(self.has_row) + text::len(&self.buf);
+        self.words += text::split(&self.buf).count();
+        self.lines += usize::from(self.extra_line) + text::splitlines(&self.buf).count();
+        self.has_row = true;
         // splitlines counts an unterminated last line. A separator after a
         // CR completes a CRLF. Only an empty or otherwise terminated row
         // gains another line when we append the separator.
-        self.size.extra_line = self.buf.is_empty()
+        self.extra_line = self.buf.is_empty()
             || self
                 .buf
                 .ends_with(|c| c != '\r' && unicode::LINE_BREAK.contains(c));
@@ -334,9 +306,9 @@ impl Rows for Summary {
 
     fn finish(self, markerless: bool) -> MapStat {
         MapStat {
-            lines: self.size.lines,
-            chars: self.size.chars,
-            words: self.size.words,
+            lines: self.lines,
+            chars: self.chars,
+            words: self.words,
             markerless,
         }
     }
@@ -426,6 +398,8 @@ fn mapped<R: Rows>(
 pub struct Indexes {
     /// Each folder read so far, by its path as the listing spells it.
     folders: HashMap<String, Indexed>,
+    /// Checks index ownership within the folders the rows reach.
+    checks: IndexChecks,
 }
 
 /// What a folder held when it was read.
@@ -479,6 +453,8 @@ enum RowKind {
         child: Box<str>,
         /// Whether the child folder holds its index as a file.
         has_index: bool,
+        /// Only the first row for a listed child leads into its subtree.
+        first: bool,
     },
 }
 
@@ -493,8 +469,6 @@ struct Row {
     category_len: usize,
     /// Its description.
     desc: Box<str>,
-    /// Its target, which keys a file that is no page.
-    target: Box<str>,
     /// Whether no entry of the folder answers to its target: the row leads
     /// nowhere.
     broken: bool,
@@ -530,6 +504,15 @@ impl Row {
         match &self.kind {
             RowKind::Folder { child, .. } => child,
             RowKind::Page { .. } => "",
+        }
+    }
+
+    /// Returns the folder to visit, keeping repeated labels without expanding
+    /// their subtrees again at every level of a damaged index.
+    fn child_to_visit(&self) -> Option<&str> {
+        match &self.kind {
+            RowKind::Folder { child, first, .. } => first.then_some(child),
+            RowKind::Page { .. } => None,
         }
     }
 
@@ -593,10 +576,9 @@ impl Indexes {
         let mut level = vec![scope.to_owned()];
         let mut depth = 0;
         while !level.is_empty() {
-            let mut seen = HashSet::new();
             let fresh: Vec<String> = level
                 .into_iter()
-                .filter(|folder| !self.folders.contains_key(folder) && seen.insert(folder.clone()))
+                .filter(|folder| !self.folders.contains_key(folder))
                 .collect();
             // v1 reads the scope's index before it lists the scope, and lists
             // a folder a row reaches before it reads that folder's index.
@@ -614,8 +596,8 @@ impl Indexes {
                             parsed
                                 .rows
                                 .iter()
-                                .filter(|row| row.is_folder() && !row.broken)
-                                .map(|row| row.child().to_owned()),
+                                .filter_map(Row::child_to_visit)
+                                .map(str::to_owned),
                         );
                     }
                 }
@@ -719,7 +701,7 @@ impl Indexes {
             let Run {
                 result,
                 notices: found,
-            } = listing.find_entries(&path, context);
+            } = self.checks.visit(listing, &path, context);
             notices.extend(found);
             if let Err(WalkError::Interrupted(interrupted)) = result {
                 return Err(interrupted);
@@ -840,6 +822,7 @@ fn render_rows<R: Rows>(
         let mut indent = String::new();
         pass.map_folder(scope, &mut indent, 0, &view, &matches, &mut sink)?;
         let markerless = pass.warn_markerless(scope)?;
+        pass.indexes.checks.verify(pass.listing, context)?;
         Ok(sink.finish(markerless))
     })();
     Run { result, notices }
@@ -878,11 +861,13 @@ impl Pass<'_, '_> {
         if nesting >= RECURSION_LIMIT {
             return Err(MapError::Recursion);
         }
+        self.context.check_interrupt()?;
         let Some(parsed) = self.opened(folder)? else {
             return Ok(false);
         };
         let mut found = false;
         for row in &parsed.rows {
+            self.context.check_interrupt()?;
             let matches_category = in_category(row.category(), Some(category));
             if !row.is_folder() {
                 if matches_category
@@ -895,8 +880,8 @@ impl Pass<'_, '_> {
             if matches_category {
                 found = true;
             }
-            if !row.broken
-                && self.category_matches(row.child(), category, markdown, matches, nesting + 1)?
+            if let Some(child) = row.child_to_visit()
+                && self.category_matches(child, category, markdown, matches, nesting + 1)?
             {
                 found = true;
             }
@@ -940,60 +925,47 @@ impl Pass<'_, '_> {
         let category = view.options.category.as_deref();
         let unit = &view.policy.indent;
         for row in &parsed.rows {
-            let is_folder = row.is_folder();
+            self.context.check_interrupt()?;
             let matches_category = in_category(row.category(), category);
-            if !is_folder && !matches_category {
-                continue;
+            // The category pass finds matching descendants even below the
+            // depth limit. A hidden folder still gives its delimiter notice.
+            let visible = if row.is_folder() {
+                matches_category || (row.child_index() && matches.contains(row.child()))
+            } else {
+                matches_category
+                    && view
+                        .options
+                        .markdown
+                        .is_none_or(|markdown| markdown == row.page().is_some())
+            };
+            if visible {
+                sink.row(|out| {
+                    out.push_str(indent);
+                    out.push_str(&row.label);
+                    if row.broken {
+                        out.push_str(" (broken)");
+                    } else if row.is_folder() && !row.child_index() {
+                        out.push_str(" (unindexed)");
+                    } else if view.options.words {
+                        out.push_str(" (");
+                        write_word_label(out, row, view);
+                        out.push(')');
+                    }
+                    if view.options.desc {
+                        write_described(out, &row.desc, view.desc_limit, &view.policy.ellipsis);
+                    }
+                });
             }
-            let is_markdown = !is_folder && row.page().is_some();
-            if !is_folder
-                && view
-                    .options
-                    .markdown
-                    .is_some_and(|markdown| markdown != is_markdown)
-            {
-                continue;
-            }
-            let unindexed = is_folder && !row.broken && !row.child_index();
-            let checkpoint = sink.checkpoint();
-            sink.row(|out| {
-                out.push_str(indent);
-                out.push_str(&row.label);
-                if unindexed {
-                    out.push_str(" (unindexed)");
-                } else if row.broken {
-                    out.push_str(" (broken)");
-                } else if view.options.words {
-                    out.push_str(" (");
-                    write_word_label(out, row, view);
-                    out.push(')');
-                }
-                if view.options.desc {
-                    write_described(out, &row.desc, view.desc_limit, &view.policy.ellipsis);
-                }
-            });
-            let rows_after_parent = sink.checkpoint();
-            if is_folder
-                && !unindexed
-                && !row.broken
+            if let Some(child) = row.child_to_visit()
+                && row.child_index()
                 && view.options.depth.is_none_or(|limit| depth < limit)
             {
-                self.warn_markerless(row.child())?;
+                self.warn_markerless(child)?;
                 let prev_indent = indent.len();
                 indent.push_str(unit);
-                let result = self.map_folder(row.child(), indent, depth + 1, view, matches, sink);
+                let result = self.map_folder(child, indent, depth + 1, view, matches, sink);
                 indent.truncate(prev_indent);
                 result?;
-            }
-            // A folder past the depth still shows where a folder below it
-            // matches; if neither it nor any rendered/matching descendant
-            // matched the filter, roll back the parent line cleanly.
-            if is_folder
-                && !matches_category
-                && sink.checkpoint() == rows_after_parent
-                && (unindexed || row.broken || !matches.contains(row.child()))
-            {
-                sink.rollback(checkpoint);
             }
         }
         Ok(())
@@ -1100,12 +1072,13 @@ fn read_index(root: &Path, folder: &str) -> Result<Option<String>, MapError> {
 fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -> Parsed {
     let markerless = entries.is_some_and(|entries| marker::index_missing_marker(text, entries));
     let parsed = wiki_format::parse_index(text, marker::DELIMITER);
-    let expected = expected_targets(root, folder, entries);
+    let mut expected = expected_targets(root, folder, entries);
+    expected.resolve_aliases(&parsed.links);
     let rows = parsed
         .links
         .into_iter()
         .filter(|link| link.label != PARENT)
-        .map(|link| row(root, link, &expected))
+        .map(|link| row(root, link, &mut expected))
         .collect();
     Parsed { markerless, rows }
 }
@@ -1113,30 +1086,62 @@ fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -
 /// The targets of one index. Only listed child folders can be descended into.
 #[derive(Default)]
 struct Targets<'e> {
-    /// The parent's index and the files this folder links, in NFC.
-    files: HashSet<Cow<'e, str>>,
-    /// Literal stems already known not to be files.
-    non_files: HashSet<&'e str>,
-    /// Each child path and its NFC alias resolve to the listed spelling.
+    /// Each file target and its unambiguous alias resolve to the listed spelling.
+    files: HashMap<Cow<'e, str>, Cow<'e, str>>,
+    /// Each child path and its unambiguous alias resolve to the listed spelling.
     children: HashMap<Cow<'e, str>, &'e str>,
+    /// Listed children already linked by a folder row.
+    seen: HashSet<&'e str>,
 }
 
 impl<'e> Targets<'e> {
+    /// Reserve all exact matches before accepting a different spelling, as
+    /// update does. Only a missing target with a possible Unicode alias
+    /// needs the planner's second pass.
+    fn resolve_aliases(&mut self, links: &[Link]) {
+        let unicode = self
+            .files
+            .keys()
+            .chain(self.children.keys())
+            .any(|key| !key.is_ascii());
+        if !links.iter().any(|link| {
+            (unicode || !link.target.is_ascii())
+                && !self.files.contains_key(link.target.as_str())
+                && self.child(&link.target).is_none()
+        }) {
+            return;
+        }
+        let expected: Vec<_> = self
+            .files
+            .keys()
+            .map(ToString::to_string)
+            .chain(self.children.keys().map(|path| link_of(path)))
+            .map(|target| (target, String::new()))
+            .collect();
+        for (alias, listed) in plan::match_links(links, &expected).aliases {
+            if let Some(file) = self.files.get(listed) {
+                self.files
+                    .insert(Cow::Owned(alias.to_owned()), file.clone());
+            } else if let Some(child) = self.child(listed)
+                && let Some(path) = alias.strip_suffix("/_index")
+            {
+                self.children.insert(Cow::Owned(path.to_owned()), child);
+            }
+        }
+    }
+
     /// A normalized match identifies a listed folder. The row's own spelling
     /// may name a symlink, so always open the path from the listing.
     fn child(&self, target: &str) -> Option<&'e str> {
         let path = target.strip_suffix("/_index")?;
-        self.children
-            .get(path)
-            .or_else(|| self.children.get(unicode::nfc(path).as_ref()))
-            .copied()
+        self.children.get(path).copied()
     }
 }
 
 /// Collects the targets the folder's index may link from its listing.
 fn expected_targets<'e>(root: &Path, folder: &str, entries: Option<&'e Folder>) -> Targets<'e> {
     let mut targets = Targets {
-        files: HashSet::with_capacity(entries.map_or(1, |e| 1 + e.files.len())),
+        files: HashMap::with_capacity(entries.map_or(1, |e| 1 + e.files.len())),
         ..Targets::default()
     };
     if !folder.is_empty() {
@@ -1144,7 +1149,7 @@ fn expected_targets<'e>(root: &Path, folder: &str, entries: Option<&'e Folder>) 
         let parent = if parent == "." { "" } else { parent };
         targets
             .files
-            .insert(Cow::Owned(link_of(&unicode::nfc(parent))));
+            .insert(Cow::Owned(link_of(parent)), Cow::Owned(index_of(parent)));
     }
     let Some(entries) = entries else {
         return targets;
@@ -1152,34 +1157,25 @@ fn expected_targets<'e>(root: &Path, folder: &str, entries: Option<&'e Folder>) 
     targets.children.reserve(entries.folders.len());
     for child in &entries.folders {
         let path = child.as_str();
-        // An exact spelling wins over an alias in either listing order.
         targets.children.insert(Cow::Borrowed(path), path);
-        let normalized = unicode::nfc(path);
-        if normalized != path {
-            targets.children.entry(normalized).or_insert(path);
-        }
     }
     for page in &entries.files {
         let path = page.as_str();
-        let target = if PurePath::suffix_of(path) == ".md" {
-            let stem = &path[..path.len() - 3];
-            if !is_file(&root.join(stem)) {
-                targets.non_files.insert(stem);
-                stem
-            } else {
-                path
-            }
+        let target = if name::links_by_stem(root, page) {
+            &path[..path.len() - 3]
         } else {
             path
         };
-        targets.files.insert(unicode::nfc(target));
+        targets
+            .files
+            .insert(Cow::Borrowed(target), Cow::Borrowed(path));
     }
     targets
 }
 
 /// Returns `link`, a row of an index, with what the file system answers for
 /// it, against the targets `expected` the index is to link.
-fn row(root: &Path, link: Link, expected: &Targets<'_>) -> Row {
+fn row(root: &Path, link: Link, expected: &mut Targets<'_>) -> Row {
     let (category, base) = parse_category(&link.label);
     let category_len = category.len();
     let (kind, broken) = if base.ends_with('/') {
@@ -1188,29 +1184,38 @@ fn row(root: &Path, link: Link, expected: &Targets<'_>) -> Row {
         let kind = RowKind::Folder {
             child: child.unwrap_or_default().into(),
             has_index,
+            first: child.is_some_and(|path| expected.seen.insert(path)),
         };
         (kind, child.is_none())
     } else {
-        let broken = !expected.files.contains(unicode::nfc(&link.target).as_ref())
-            && expected.child(&link.target).is_none();
-        let resolved_page = if expected.non_files.contains(link.target.as_str()) {
-            let candidate = root.join(format!("{}.md", link.target));
-            is_file(&candidate).then_some(candidate)
-        } else {
-            name::target_page(root, &link.target)
-        };
-        let path = resolved_page.map(|page| {
-            String::from_utf8_lossy(name::relpath(root, &page).as_bytes())
-                .into_owned()
-                .into_boxed_str()
-        });
+        // The counts walk may have listed the file before it disappeared.
+        // Check only a listed path, never a row's arbitrary target.
+        let index = expected.child(&link.target).map(index_of);
+        let target = link.target.as_str();
+        let linked = expected
+            .files
+            .get(target)
+            .map(AsRef::as_ref)
+            .or(index.as_deref());
+        let file = linked
+            .or_else(|| {
+                // An explicit .md link can outlive a stem collision. The
+                // listed file still gives the broken row its type.
+                let stem = target.strip_suffix(".md")?;
+                let path = expected.files.get(stem)?.as_ref();
+                (path == target).then_some(path)
+            })
+            .filter(|path| fs::symlink_metadata(root.join(path)).is_ok_and(|meta| meta.is_file()));
+        let path = file
+            .filter(|path| PurePath::suffix_of(path) == ".md")
+            .map(Box::from);
+        let broken = index.is_none() && (linked.is_none() || file.is_none());
         (RowKind::Page { path }, broken)
     };
     Row {
         label: link.label.into_boxed_str(),
         category_len,
         desc: link.desc.into_boxed_str(),
-        target: link.target.into_boxed_str(),
         broken,
         kind,
     }
@@ -1232,27 +1237,18 @@ fn in_category(category: &str, filter: Option<&[OsString]>) -> bool {
 /// Appends the word label of a row that is neither broken nor unindexed
 /// directly to `out`, matching v1's `(page)` or `(page/tree)` formatting.
 fn write_word_label(out: &mut String, row: &Row, view: &View<'_>) {
-    let count = |key: &str| {
-        view.counts
-            .get(unicode::nfc(key).as_ref())
-            .copied()
-            .unwrap_or_default()
-    };
+    let count = |key: &str| view.counts.get(key).copied().unwrap_or_default();
     if row.is_folder() {
         let child = row.child();
         let index = count(&index_of(child));
-        let tree = view
-            .folder_words
-            .get(unicode::nfc(child).as_ref())
-            .copied()
-            .unwrap_or_default();
+        let tree = view.folder_words.get(child).copied().unwrap_or_default();
         out.push_str(&wiki_pytext::float::format_words(index));
         out.push('/');
         out.push_str(&wiki_pytext::float::format_words(tree));
         return;
     }
-    let key = row.page().unwrap_or(&row.target);
-    out.push_str(&wiki_pytext::float::format_words(count(key)));
+    let words = row.page().map_or(0, count);
+    out.push_str(&wiki_pytext::float::format_words(words));
 }
 
 /// Appends `: <desc>` directly to `out` when `desc` is non-empty and not the

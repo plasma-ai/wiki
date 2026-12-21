@@ -131,16 +131,16 @@ pub(crate) fn run(
     let files = result?;
     let count = files.len();
     let plural = if count == 1 { "" } else { "s" };
-    if !args.check {
-        if files.is_empty() {
-            output.status("Nothing to update.")?;
-        } else {
-            output.status(&format!("Updated {count} file{plural}."))?;
-        }
+    if files.is_empty()
+        && !notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::WriteSkip { .. }))
+    {
+        output.status("Nothing to update.")?;
         return Ok(CommandOutcome::Success);
     }
-    if files.is_empty() {
-        output.status("Nothing to update.")?;
+    if !args.check {
+        output.status(&format!("Updated {count} file{plural}."))?;
         return Ok(CommandOutcome::Success);
     }
     for path in &files {
@@ -160,9 +160,8 @@ pub(crate) fn run(
 /// Under `--full` each notice prints as its description says it, worded as
 /// pending in a check, and otherwise they are condensed, as v1 condenses
 /// them. A command ends once a signal has arrived ([`Interrupt::ends`]).
-/// A write a signal stopped may have written any part of its plan, so no
-/// notice of a change is said: each would claim a file the run may not have
-/// written.
+/// A write a signal stopped reports only its diagnostics, even if some
+/// files were written before the signal.
 fn said(notices: &[Notice], full: bool, check: bool, stopped: bool, signal: Option<c_int>) -> Said {
     let kept: Vec<Notice>;
     let notices = if stopped {

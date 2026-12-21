@@ -16,8 +16,8 @@
 //!
 //! The writes are serial, so a write that fails leaves every file before
 //! it written and no file after it touched, and each write is whole or not
-//! at all ([`filesystem::write_atomic`] for replacements and
-//! [`filesystem::write_new`] for new files).
+//! at all. The last read and `filesystem::write_managed` use the same open
+//! folder. A link that takes its name cannot redirect either operation.
 //!
 //! A file the plan changes nothing of is not read again, where v1 reads
 //! every planned file: another process's change to one during the run draws
@@ -25,6 +25,7 @@
 
 use std::borrow::Cow;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use crate::context::Context;
@@ -66,8 +67,8 @@ pub enum WriteOutcome {
     /// The file holds the planned text, with no carriage return in its
     /// bytes, and is left as it is.
     Unchanged,
-    /// The file holds another text than the one the plan read, and is left
-    /// as it is: `update` says so, with [`Notice::WriteSkip`].
+    /// The file or a folder on its path changed, so the writer leaves it
+    /// alone. `update` says so with [`Notice::WriteSkip`].
     Skipped,
     /// The file's folder is gone, so the write has nowhere to land, and is
     /// dropped.
@@ -93,7 +94,8 @@ pub enum WriteOutcome {
 /// [`Run`].
 pub fn apply(root: &Path, plan: &Plan, context: Context<'_>) -> Run<Vec<RelativePath>, ApplyError> {
     let mut notices = Vec::new();
-    let result = applied(root, plan, context, &mut notices);
+    let mut written = Vec::new();
+    let result = applied(root, plan, context, &mut notices, &mut written).map(|()| written);
     Run { result, notices }
 }
 
@@ -107,7 +109,8 @@ pub fn apply(root: &Path, plan: &Plan, context: Context<'_>) -> Run<Vec<Relative
 /// for the caller to say so. Else it is written, whole or not at all, with
 /// the mode it has. A file that is gone reads as no text, so a new file is
 /// written only where none has appeared, and a file deleted since the plan
-/// is not made again.
+/// is not made again. A link in place of the file or one of its folders
+/// counts as a change and is skipped without following it.
 ///
 /// The text written is the planned text. Where that is not the text the
 /// file holds, its closed block is stamped `now` first, then put in order
@@ -115,9 +118,8 @@ pub fn apply(root: &Path, plan: &Plan, context: Context<'_>) -> Run<Vec<Relative
 /// leave it: the stamp may drop the alias that kept the block's order, or
 /// close the quote that kept a blank line as content.
 ///
-/// A write that finds the file's folder gone is dropped, and so is any
-/// other failed write once the folder is no folder: the next run plans the
-/// tree as it then stands.
+/// A new file whose folder is gone has nowhere to land. Its write is
+/// dropped, as is a write that fails after the open folder is removed.
 ///
 /// # Errors
 ///
@@ -135,14 +137,44 @@ pub fn write_file(
     now: &str,
     context: Context<'_>,
 ) -> Result<WriteOutcome, ApplyError> {
+    let relative = Path::new(path.as_str());
+    if path.is_root() {
+        return Err(ReadError::NotFile {
+            path: relative.to_path_buf(),
+        }
+        .into());
+    }
+    let parent = match read::open_parent(root, relative) {
+        Ok(parent) => parent,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(WriteOutcome::Skipped);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(if kept.baseline().is_some() {
+                WriteOutcome::Skipped
+            } else {
+                WriteOutcome::Dropped
+            });
+        }
+        Err(error) => {
+            return Err(ReadError::Os {
+                path: root.join(relative),
+                error,
+            }
+            .into());
+        }
+    };
     let planned = kept.text();
     let Source {
         text: current,
         crlf,
-    } = match read::read_source(root, path) {
-        // A link that took an index's name after planning is a concurrent
+    } = match read::read_source_at(root, path, &parent) {
+        // A link that took a file's name after planning is a concurrent
         // edit. Leave it in place without reading its target.
         Err(ReadError::IndexLink { .. }) => return Ok(WriteOutcome::Skipped),
+        Err(ReadError::Os { error, .. }) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(WriteOutcome::Skipped);
+        }
         result => result?,
     };
     let unchanged = current.as_deref() == Some(planned);
@@ -162,22 +194,23 @@ pub fn write_file(
         stamped(planned, now)?
     };
     land(
-        &root.join(path.as_str()),
+        &parent,
+        &root.join(relative),
         text.as_bytes(),
         current.is_none(),
         context,
     )
 }
 
-/// Writes the files of `plan` as [`apply`] does, and pushes each notice
-/// onto `notices` as it is emitted.
-fn applied(
+/// Writes the files of `plan` as [`apply`] does, keeping the notices and
+/// completed writes even if a later write fails.
+pub(crate) fn applied(
     root: &Path,
     plan: &Plan,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Vec<RelativePath>, ApplyError> {
-    let mut written = Vec::new();
+    written: &mut Vec<RelativePath>,
+) -> Result<(), ApplyError> {
     // Only the files the plan changes are read again: v1 reads every
     // planned file, and says of one another process changed since the plan
     // that it skipped it, where this pass leaves the file unread and says
@@ -192,7 +225,7 @@ fn applied(
             WriteOutcome::Written => written.push(path.clone()),
         }
     }
-    Ok(written)
+    Ok(())
 }
 
 /// Returns the planned text `planned` as a write that changes a file's
@@ -210,20 +243,16 @@ fn stamped<'t>(planned: &'t str, now: &str) -> Result<Cow<'t, str>, StampError> 
     Ok(Cow::Owned(format!("{}{rest}", stamped.as_str())))
 }
 
-/// Skips a new file if another writer took its name after the last read.
-/// A missing file or a write failure after the folder vanishes drops the write.
+/// Skips a claimed name or a replacement that is no longer a regular file.
+/// A write that fails because its folder vanished is dropped.
 fn land(
+    parent: &OwnedFd,
     file: &Path,
     bytes: &[u8],
     creating: bool,
     context: Context<'_>,
 ) -> Result<WriteOutcome, ApplyError> {
-    let result = if creating {
-        filesystem::write_new(file, bytes, context)
-    } else {
-        filesystem::write_atomic(file, bytes, context).map(|()| true)
-    };
-    let failure = match result {
+    let failure = match filesystem::write_managed(parent, file, bytes, creating, context) {
         Ok(true) => return Ok(WriteOutcome::Written),
         Ok(false) => return Ok(WriteOutcome::Skipped),
         Err(failure) => failure,
@@ -236,7 +265,7 @@ fn land(
         | WriteAtomicError::Write { error }
         | WriteAtomicError::Replace { error, .. } => error.kind() == io::ErrorKind::NotFound,
     };
-    if missing || !file.parent().is_some_and(Path::is_dir) {
+    if missing || rustix::fs::fstat(parent).is_ok_and(|stat| stat.st_nlink == 0) {
         Ok(WriteOutcome::Dropped)
     } else {
         Err(ApplyError::Write(failure))
@@ -248,28 +277,57 @@ mod tests {
     use std::fs;
     use std::fs::File;
     use std::io::Write as _;
+    use std::os::unix::fs::symlink;
     use std::sync::atomic::AtomicBool;
 
     use tempfile::TempDir;
 
     use super::*;
 
-    /// Checks that a claim after the last read turns a creation into a skip.
+    /// Checks that a redirected folder receives neither a replacement nor a new index.
     #[test]
-    fn the_first_writer_keeps_the_index() -> anyhow::Result<()> {
+    fn the_last_read_and_both_writes_use_the_open_folder() -> anyhow::Result<()> {
         let top = TempDir::new()?;
-        let path = top.path().join("_index.md");
-        File::create(&path)?.write_all(b"claimed")?;
+        let root = top.path().join("wiki");
+        let folder = root.join("notes");
+        let moved = root.join("moved");
+        let outside = top.path().join("outside");
+        fs::create_dir_all(&folder)?;
+        fs::create_dir(&outside)?;
+        let page = folder.join("page.md");
+        let index = folder.join("_index.md");
+        File::create(&page)?.write_all(b"before")?;
+        File::create(outside.join("page.md"))?.write_all(b"outside")?;
+        let path = RelativePath::new("notes/page.md")?;
+        let parent = read::open_parent(&root, Path::new(path.as_str()))?;
+        fs::rename(&folder, &moved)?;
+        symlink(&outside, &folder)?;
         let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
 
-        let outcome = land(&path, b"planned", true, Context::new(&stopped))?;
-        assert_eq!(outcome, WriteOutcome::Skipped);
-        assert_eq!(fs::read(&path)?, b"claimed");
-        assert_eq!(fs::read_dir(top.path())?.count(), 1);
+        let source = read::read_source_at(&root, &path, &parent)?;
+        assert_eq!(source.text.as_deref(), Some("before"));
+        assert_eq!(
+            land(&parent, &page, b"after", false, context)?,
+            WriteOutcome::Written
+        );
+        assert_eq!(
+            land(&parent, &index, b"claimed", true, context)?,
+            WriteOutcome::Written
+        );
+        assert_eq!(
+            land(&parent, &index, b"planned", true, context)?,
+            WriteOutcome::Skipped
+        );
+        assert_eq!(fs::read(moved.join("page.md"))?, b"after");
+        assert_eq!(fs::read(moved.join("_index.md"))?, b"claimed");
+        assert_eq!(fs::read_dir(&moved)?.count(), 2);
+        assert_eq!(fs::read(outside.join("page.md"))?, b"outside");
+        assert_eq!(fs::read_dir(&outside)?.count(), 1);
         Ok(())
     }
 
-    /// Checks that a lost folder drops a write but a failed replacement ends the run.
+    /// Checks that a lost folder drops a write but a new directory in a page's place is skipped.
     #[test]
     fn a_failure_after_the_last_read_depends_on_the_parent() -> anyhow::Result<()> {
         let top = TempDir::new()?;
@@ -278,17 +336,26 @@ mod tests {
         let stopped = AtomicBool::new(false);
         let context = Context::new(&stopped);
 
-        assert_eq!(land(&page, b"text", false, context)?, WriteOutcome::Dropped);
+        fs::create_dir(&file)?;
+        let parent = read::open_parent(top.path(), Path::new("folder/page.md"))?;
+        fs::remove_dir(&file)?;
+        assert_eq!(
+            land(&parent, &page, b"text", false, context)?,
+            WriteOutcome::Dropped
+        );
         File::create(&file)?;
-        assert_eq!(land(&page, b"text", true, context)?, WriteOutcome::Dropped);
+        assert_eq!(
+            land(&parent, &page, b"text", true, context)?,
+            WriteOutcome::Dropped
+        );
 
         let occupied = top.path().join("page.md");
+        let parent = read::open_parent(top.path(), Path::new("page.md"))?;
         fs::create_dir(&occupied)?;
-        let result = land(&occupied, b"text", false, context);
-        assert!(matches!(
-            result,
-            Err(ApplyError::Write(WriteAtomicError::Replace { to, .. })) if to == occupied
-        ));
+        assert_eq!(
+            land(&parent, &occupied, b"text", false, context)?,
+            WriteOutcome::Skipped
+        );
         assert!(occupied.is_dir());
         assert_eq!(fs::read_dir(top.path())?.count(), 2);
         Ok(())

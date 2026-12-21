@@ -59,6 +59,43 @@ pub struct FlowDepth {
     pub quote: Option<Quote>,
 }
 
+/// A literal or folded scalar whose body continues across lines.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BlockScalar {
+    /// The indentation of the key that owns the scalar.
+    parent: usize,
+    /// The indentation given by the header or the first line of content.
+    pub(super) indent: Option<usize>,
+    /// Whether the value includes trailing blank lines.
+    pub(super) keep_breaks: bool,
+}
+
+impl BlockScalar {
+    /// Reads the scalar header, which can stand below its key.
+    pub(super) fn open(value: &str, parent: usize) -> Option<Self> {
+        let header = patterns::BLOCK_HEADER.fullmatch(text::strip(value))?;
+        let indicators = header
+            .get(1)
+            .expect("the indicators should be a group of every match");
+        let indent = header.get(2).map(|digit| {
+            let width: usize = digit
+                .parse()
+                .expect("an indentation digit should read as a number");
+            parent + width
+        });
+        Some(Self {
+            parent,
+            indent,
+            keep_breaks: indicators.contains('+'),
+        })
+    }
+
+    /// Tests a nonblank line, inferring indentation from the first such line.
+    pub(super) fn continues(&mut self, indent: usize) -> bool {
+        indent > self.parent && indent >= *self.indent.get_or_insert(indent)
+    }
+}
+
 /// The spellings in which a field's value reads as no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nulls {
@@ -119,35 +156,8 @@ pub fn fold_lines(text: &str) -> String {
 /// nothing. `quote` is the quote of a scalar a line above left open: the
 /// text up to its close is the scalar's, a `#` included.
 pub fn uncommented(text: &str, quote: Option<Quote>) -> &str {
-    let mut index = 0;
-    let mut prev = None;
-    if let Some(quote) = quote {
-        let Some(close) = flow_close(&format!("{}{text}", quote.as_char()), 0) else {
-            return text::strip(text);
-        };
-        // The quote put before the text is one byte, so where it closes the
-        // joined text is where `text` goes on after the close.
-        index = close;
-        prev = Some(quote.as_char());
-    }
-    while let Some(char) = text[index..].chars().next() {
-        if Quote::of(char).is_some() && opens_value(prev) {
-            let Some(close) = flow_close(text, index) else {
-                break;
-            };
-            index = close + char.len_utf8();
-            prev = Some(char);
-            continue;
-        }
-        if char == '#' && follows_space(text, index) {
-            return text::strip(&text[..index]);
-        }
-        if !is_space(char) {
-            prev = Some(char);
-        }
-        index += char.len_utf8();
-    }
-    text::strip(text)
+    let (_, end) = scan_flow(text, FlowDepth { depth: 0, quote });
+    text::strip(&text[..end])
 }
 
 /// Returns the anchors and tags that open the value of a key line, each
@@ -178,14 +188,21 @@ pub fn properties(indicator: &str) -> String {
 /// its closing quote, and a `#` after white space ends the line as a
 /// comment.
 pub fn flow_depth(text: &str, from: FlowDepth) -> FlowDepth {
+    scan_flow(text, from).0
+}
+
+/// Returns the state at the end of a line and the byte where its comment
+/// starts, or the line's length if it has none.
+fn scan_flow(text: &str, from: FlowDepth) -> (FlowDepth, usize) {
     let mut depth = from.depth;
     let mut index = 0;
     let mut prev = None;
     if let Some(quote) = from.quote {
         let Some(close) = flow_close(&format!("{}{text}", quote.as_char()), 0) else {
-            return from;
+            return (from, text.len());
         };
-        // The quote put before the text is one byte, as in `uncommented`.
+        // The quote put before the text is one byte, so where it closes the
+        // joined text is where `text` goes on after the close.
         index = close;
         prev = Some(quote.as_char());
     }
@@ -194,17 +211,20 @@ pub fn flow_depth(text: &str, from: FlowDepth) -> FlowDepth {
             && opens_value(prev)
         {
             let Some(close) = flow_close(text, index) else {
-                return FlowDepth {
-                    depth,
-                    quote: Some(quote),
-                };
+                return (
+                    FlowDepth {
+                        depth,
+                        quote: Some(quote),
+                    },
+                    text.len(),
+                );
             };
             index = close + char.len_utf8();
             prev = Some(char);
             continue;
         }
         if char == '#' && follows_space(text, index) {
-            return FlowDepth { depth, quote: None };
+            return (FlowDepth { depth, quote: None }, index);
         }
         if matches!(char, '[' | '{') {
             depth += 1;
@@ -217,7 +237,7 @@ pub fn flow_depth(text: &str, from: FlowDepth) -> FlowDepth {
         }
         index += char.len_utf8();
     }
-    FlowDepth { depth, quote: None }
+    (FlowDepth { depth, quote: None }, text.len())
 }
 
 /// Joins the lines of a collection field into one text: the value on its
@@ -259,8 +279,19 @@ pub fn line_value(line: &str) -> Cow<'_, str> {
     if stripped.starts_with('#') {
         return Cow::Borrowed("");
     }
-    let unmarked = removed(&patterns::ITEM_MARKERS, Cow::Borrowed(stripped));
-    removed(&patterns::KEY_PREFIX, unmarked)
+    Cow::Borrowed(line_parts(stripped).1)
+}
+
+/// Returns the key's offset and the value of a stripped line. In `- k: |2`
+/// the scalar's indentation is relative to the key, in `- |2` to the dash.
+pub(super) fn line_parts(line: &str) -> (usize, &str) {
+    let unmarked = patterns::ITEM_MARKERS
+        .match_start(line)
+        .map_or(line, |items| &line[items.end()..]);
+    match patterns::KEY_PREFIX.match_start(unmarked) {
+        Some(key) => (line.len() - unmarked.len(), &unmarked[key.end()..]),
+        None => (0, unmarked),
+    }
 }
 
 /// Returns whether the key line `indicator` of a field and its `body` hold
@@ -332,8 +363,8 @@ pub fn comment_lines(body: &str, comments: Comments) -> String {
     lines.map(|line| format!("{line}\n")).collect()
 }
 
-/// Returns the comments of a field that holds no value: the comment at the
-/// end of its key line `indicator`, and the comment lines of its `body`.
+/// Returns the comment at the end of the key line `indicator` and the
+/// comments of its `body`, including those after a continued value.
 ///
 /// The comment keeps the space before it, so it follows a value written in
 /// its place, and the lines keep their indentation and newlines. A `#`
@@ -346,22 +377,57 @@ pub fn comment_lines(body: &str, comments: Comments) -> String {
 /// its key.
 pub fn field_comments(indicator: &str, body: &str) -> (String, String) {
     let value = after_colon(indicator);
+    let body_has_hash = body.contains('#');
+    if !value.contains('#') && !body_has_hash {
+        return (String::new(), String::new());
+    }
     // The quote that opens the value is read past its anchors and tags.
     let stripped = removed(
-        &patterns::PROPERTIES_THEN_SPACE,
+        &patterns::PROPERTIES_THEN_SPACE_OR_END,
         Cow::Borrowed(text::lstrip(value)),
     );
-    let mut start = 0;
-    if stripped.starts_with(['"', '\''])
-        && let Some(close) = quote_close(&stripped)
-    {
-        start = value.len() - stripped.len() + close + 1;
+    let (mut flow, end) = scan_flow(&stripped, FlowDepth::default());
+    let tail = if end == stripped.len() {
+        String::new()
+    } else {
+        format!(" {}", &stripped[end..])
+    };
+    let mut comments = String::new();
+    if !body_has_hash {
+        return (tail, comments);
     }
-    let tail = patterns::COMMENT_TAIL
-        .search(&value[start..])
-        .and_then(|matched| matched.get(1))
-        .map_or_else(String::new, |comment| format!(" {comment}"));
-    (tail, comment_lines(body, Comments::Any))
+    let mut block = BlockScalar::open(&stripped, 0);
+    let mut bare = text::strip(&stripped[..end]).is_empty();
+    for line in body.split('\n') {
+        if text::strip(line).is_empty() {
+            continue;
+        }
+        // An indented hash belongs to a block scalar only at body depth.
+        let indent = line.len() - text::lstrip(line).len();
+        if block.as_mut().is_some_and(|block| block.continues(indent)) {
+            continue;
+        }
+        block = None;
+        if flow.quote.is_none() && is_comment_line(line, Comments::Any) {
+            comments.push_str(line);
+            comments.push('\n');
+            continue;
+        }
+        if bare {
+            block = BlockScalar::open(line, 0);
+            bare = false;
+        }
+        let content = line.strip_suffix('\r').unwrap_or(line);
+        let (next, end) = scan_flow(content, flow);
+        if end < content.len() {
+            // An inline comment becomes a standalone one at the same indent.
+            comments.push_str(&line[..indent]);
+            comments.push_str(&line[end..]);
+            comments.push('\n');
+        }
+        flow = next;
+    }
+    (tail, comments)
 }
 
 /// Returns the line of a block, split at its newlines, before which fields

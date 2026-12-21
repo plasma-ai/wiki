@@ -69,7 +69,7 @@ impl Wiki {
     }
 }
 
-/// Checks that a search reads the current contents of the paths the walk found, in walk order.
+/// Checks that a search keeps changed pages in order and skips paths taken by links.
 #[test_case(1; "one worker")]
 #[test_case(4; "several workers")]
 fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestResult {
@@ -81,6 +81,7 @@ fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestRes
         ("links/broken.md", "hit old"),
         ("links/inner.md", "hit old"),
         ("links/outer.md", "hit old"),
+        ("moved/sub/page.md", "hit old"),
     ])?;
     let context = support::running();
     let search = matching::compile(&wiki.settings, "^hit", false)?;
@@ -105,6 +106,11 @@ fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestRes
         fs::remove_file(&path)?;
         symlink(target, path)?;
     }
+    let moved = wiki.root.join("moved");
+    let elsewhere = wiki.root.with_file_name("elsewhere");
+    fs::rename(&moved, &elsewhere)?;
+    fs::write(elsewhere.join("sub/page.md"), "hit outside")?;
+    symlink(elsewhere, moved)?;
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
@@ -122,8 +128,6 @@ fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestRes
             ("changed.md", 2, "hit new"),
             ("kept.md", 1, "hit first"),
             ("kept.md", 3, "hit last"),
-            ("links/inner.md", 2, "hit new"),
-            ("links/outer.md", 1, "hit outside"),
         ]
     );
     Ok(())

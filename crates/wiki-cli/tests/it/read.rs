@@ -184,6 +184,29 @@ fn a_hook_stops_the_read_before_any_page_text_is_printed() -> TestResult {
     Ok(())
 }
 
+/// Checks that a named alias can reach an excluded page without listing its folder.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_named_alias_can_read_a_page_in_a_search_only_folder() -> TestResult {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    let folder = root.join(".notes");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("page.md"), "one\ntwo")?;
+    symlink(".notes/page.md", root.join("alias.md"))?;
+    let permissions = fs::metadata(&folder)?.permissions();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o111))?;
+    let output = sandbox.run(&["read", "alias", "-l", "1:"]);
+    fs::set_permissions(folder, permissions)?;
+    let output = output?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "two\n");
+    assert_eq!(output.stderr, "");
+    Ok(())
+}
+
 /// Checks that a folder and its explicit index both enforce containment after following a link.
 #[test]
 fn a_linked_index_is_read_only_inside_the_root() -> TestResult {

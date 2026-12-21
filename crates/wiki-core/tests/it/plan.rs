@@ -276,6 +276,109 @@ fn categories_and_descriptions_come_from_the_matching_child() -> TestResult {
     Ok(())
 }
 
+/// Checks that unsafe paths cannot add body lines or change the meaning of a link.
+#[test]
+fn an_unrepresentable_path_cannot_supply_a_heading_or_link_target() -> TestResult {
+    let root = "---\nname: book\ndesc: Book.\ncreated: c\nupdated: u\n---\n\n# book\n\n***\n";
+    let wiki = Wiki::new(&[
+        ("_index.md", root),
+        ("one\ntwo.md", "---\nname: old\n---\n\n# Old\n\nBody.\n"),
+        ("one\rtwo.md", "Bare.\r\n"),
+        (
+            "a|b/_index.md",
+            "---\nname: old\n---\n\n# Old\n\n***\n\nKeep.\n",
+        ),
+        (
+            "a|b/sub/page.md",
+            "---\nname: a|b/sub/page\ndesc: Page.\ncreated: c\nupdated: u\n---\n",
+        ),
+    ])?;
+    let plan = wiki.plan(wiki.walk()?)?;
+    assert!(changes(&plan).is_empty());
+    let skipped: Vec<_> = plan
+        .notices()
+        .iter()
+        .filter_map(|notice| match notice {
+            Notice::NameSkip { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        skipped,
+        [
+            "one\ntwo.md",
+            "one\rtwo.md",
+            "a|b/sub/_index.md",
+            "a|b/_index.md",
+            "a|b"
+        ]
+    );
+    Ok(())
+}
+
+/// Checks that skipping a file also keeps its original line endings.
+#[test]
+fn unsafe_files_are_never_normalized() -> TestResult {
+    let wiki = Wiki::new(&[
+        ("_index.md", "Truncated.\r\n"),
+        ("open.md", "---\r\ndesc: unfinished\r\n"),
+        ("flow.md", "---\r\n{name: old}\r\n---\r\n"),
+    ])?;
+    let plan = wiki.plan(wiki.walk()?)?;
+    assert!(changes(&plan).is_empty());
+    assert_eq!(plan.notices().len(), 3);
+    Ok(())
+}
+
+/// Checks that two assets with canonically equivalent names keep their own rows.
+#[test_case(false ; "both assets already linked")]
+#[test_case(true ; "only one asset already linked")]
+fn distinct_spellings_keep_distinct_descriptions(adding: bool) -> TestResult {
+    let composed = "[[café.bin|café.bin]]: Composed.\n\n";
+    let decomposed = "[[cafe\u{301}.bin|café.bin]]: Decomposed.\n\n";
+    let row = if adding { "" } else { decomposed };
+    let header = "---\nname: book\ndesc: Book.\ncreated: c\nupdated: u\n---\n\n# book\n\n";
+    let index = format!("{header}{composed}{row}***\n");
+    let wiki = Wiki::new(&[
+        ("_index.md", &index),
+        ("café.bin", ""),
+        ("cafe\u{301}.bin", ""),
+    ])?;
+    // Supply both spellings even on a volume that folds one onto the other.
+    let mut tree = wiki.walk()?;
+    tree.folders[0].files = vec![
+        RelativePath::new("cafe\u{301}.bin")?,
+        RelativePath::new("café.bin")?,
+    ];
+    let plan = wiki.plan(tree.clone())?;
+    let first = if adding {
+        "[[cafe\u{301}.bin|café.bin]]: ...\n\n"
+    } else {
+        decomposed
+    };
+    let expected = format!("{header}{first}{composed}***\n");
+    assert_eq!(changes(&plan), [("_index.md", expected.as_str())]);
+    fs::write(wiki.root.join("_index.md"), expected)?;
+    assert!(changes(&wiki.plan(tree)?).is_empty());
+    Ok(())
+}
+
+/// Checks that a unique match keeps the row spelling but reads the listed page.
+#[test]
+fn a_normalized_match_reads_the_listed_child() -> TestResult {
+    let index = concat!(
+        "---\nname: book\ndesc: Book.\ncreated: c\nupdated: u\n---\n\n# book\n\n",
+        "[[café|café]]: ...\n\n***\n",
+    );
+    let page = "---\nname: café\ndesc: The page.\ncreated: c\nupdated: u\n---\n";
+    let wiki = Wiki::new(&[("_index.md", index), ("cafe\u{301}.md", page)])?;
+    let plan = wiki.plan(wiki.walk()?)?;
+    let expected = index.replace("...", "The page.");
+    assert_eq!(changes(&plan), [("_index.md", expected.as_str())]);
+    assert!(plan.notices().is_empty());
+    Ok(())
+}
+
 /// Checks that a skipped index still contributes its description to the parent.
 #[test_case("{desc: Kept.}", "keys are not column-0 key: value lines", "Kept." ; "flow mapping")]
 #[test_case("tags: [a,\ndesc: d\nk: v]", "its repair would break the YAML", "d" ; "key inside a collection")]
@@ -444,9 +547,9 @@ fn an_index_replaced_with_a_link_stops_planning() -> TestResult {
     Ok(())
 }
 
-/// Checks that a row reached below an external link never imports the outside description.
+/// Checks that planning a scope below an external link refuses to read through it.
 #[test]
-fn a_scope_below_a_link_outside_the_wiki_keeps_its_own_row() -> TestResult {
+fn a_scope_below_an_external_link_cannot_import_its_pages() -> TestResult {
     let wiki = Wiki::new(&[])?;
     let outside = wiki.dir.path().join("outside");
     fs::create_dir_all(outside.join("area"))?;
@@ -461,18 +564,13 @@ fn a_scope_below_a_link_outside_the_wiki_keeps_its_own_row() -> TestResult {
     unix::fs::symlink(outside, wiki.root.join("out"))?;
     let scope = RelativePath::new("out/area")?;
     let tree = wiki.listing().walk(&scope, support::running()).result?;
-    let plan = wiki.plan(tree)?;
-    assert!(plan.notices().is_empty(), "{:?}", plan.notices());
-    assert_eq!(
-        changes(&plan),
-        [(
-            "out/area/_index.md",
-            concat!(
-                "---\nname: out/area\ndesc: Area.\ncreated: c\nupdated: u\n---\n\n# out/area\n\n",
-                "[[out/_index|..]]\n\n[[out/area/page|page]]: Kept.\n\n***\n",
-            )
-        )]
-    );
+    let error = wiki
+        .plan(tree)
+        .expect_err("a managed read cannot follow a link");
+    assert!(matches!(
+        error,
+        PlanError::Read(ReadError::Os { path, .. }) if path == wiki.root.join("out/area/page.md")
+    ));
     Ok(())
 }
 
@@ -693,5 +791,55 @@ fn an_undecodable_root_folder_needs_an_index_name() -> TestResult {
         "---\nname: book\ndesc: ...\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# book\n\n***\n"
     );
     assert_eq!(changes(&plan), [("_index.md", index.as_str())]);
+    Ok(())
+}
+
+/// Checks that a skipped child supplies its stored stamp to aliases in its parent's row.
+#[test_case("name: &id old\ncopy: *id", "its repair would break the YAML"; "orphaned alias")]
+#[test_case("name: old", "a display field aliases updated"; "a stamp would change its own input")]
+fn skipped_children_keep_their_stamp_in_the_parent(fields: &str, reason: &str) -> TestResult {
+    let index = concat!(
+        "---\nname: book\ndesc: Book.\ncreated: c\nupdated: u\n---\n\n# book\n\n",
+        "[[notes/_index|notes/]]: ...\n\n[[page|page]]: ...\n\n***\n",
+    );
+    let child = format!(
+        "---\n{fields}\nupdated: &when 2025-01-01T00:00:00Z\ndesc: *when\ntitle: *when\n---\n\n# 2025-01-01T00:00:00Z\n"
+    );
+    let wiki = Wiki::new(&[
+        ("_index.md", index),
+        ("notes/_index.md", &child),
+        ("page.md", &child),
+    ])?;
+    let plan = wiki.plan(wiki.walk()?)?;
+    for path in ["page.md", "notes/_index.md"] {
+        assert!(
+            plan.notices().contains(&Notice::FrontmatterMalformed {
+                path: path.to_owned(),
+                reason: reason.to_owned(),
+            }),
+            "{:?}",
+            plan.notices()
+        );
+    }
+    let expected = index.replace("...", "2025-01-01T00:00:00Z");
+    assert_eq!(changes(&plan), [("_index.md", expected.as_str())]);
+    wiki_core::apply::apply(&wiki.root, &plan, support::running()).result?;
+    assert_eq!(
+        fs::read_to_string(wiki.root.join("_index.md"))?,
+        expected.replace("updated: u", &format!("updated: {NOW}"))
+    );
+    for now in ["2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"] {
+        let again = plan::plan(
+            &mut wiki.listing(),
+            &wiki.settings,
+            wiki.walk()?,
+            now.to_owned(),
+            false,
+            &Listed::default(),
+            support::running(),
+        )
+        .result?;
+        assert!(changes(&again).is_empty());
+    }
     Ok(())
 }

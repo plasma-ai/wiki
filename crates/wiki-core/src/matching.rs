@@ -212,8 +212,9 @@ pub fn compile(
 /// ([`wiki_format::field_value`]), and a file with no frontmatter has none
 /// to search.
 ///
-/// A file that is gone before it is read is passed over. A page that is not
-/// UTF-8 is passed over with a notice, and any other such file in silence.
+/// A file that disappears or becomes a symlink after the walk is passed
+/// over. A linked index still fails the run. A page that is not UTF-8 is
+/// passed over with a notice, and any other such file in silence.
 ///
 /// # Errors
 ///
@@ -425,7 +426,11 @@ fn search_file(
 ) -> Result<Searched, MatchError> {
     let text = match scratch.read_text(root, path) {
         Ok(text) => text,
-        Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
+        // A fresh walk would also skip the link and everything below it.
+        Err(ReadError::Os { error, .. })
+            if error.kind() == io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ELOOP) =>
+        {
             return Ok(Searched::None);
         }
         Err(ReadError::Decode { .. }) => return Ok(Searched::Undecoded),

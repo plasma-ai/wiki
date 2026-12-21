@@ -149,6 +149,59 @@ fn a_policy_change_stops_creation_before_the_index(lost: bool) -> TestResult {
     wiki.assert_pending()
 }
 
+/// Checks that swapping a directory for a link cannot redirect a cleared draft.
+#[test_case("notes/raw" ; "target")]
+#[test_case("notes" ; "parent")]
+fn a_link_cannot_redirect_the_write(folder: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    let draft = wiki.prepare("notes/raw").result?;
+    let folder = wiki.root.join(folder);
+    let outside = wiki.top.path().join("outside");
+    fs::create_dir(&outside)?;
+    fs::rename(&folder, wiki.top.path().join("original"))?;
+    symlink(&outside, &folder)?;
+
+    let error = new::write_index(&draft, support::running()).expect_err("a folder was replaced");
+    assert!(matches!(error, NewError::Folder(_)), "{error}");
+    assert_eq!(fs::read_dir(outside)?.count(), 0);
+    Ok(())
+}
+
+/// Checks that the sweep never adopts an ignored page that appears after pre-flight.
+#[test]
+fn the_sweep_checks_ignore_rules_for_new_pages() -> TestResult {
+    let mut wiki = Wiki::new()?;
+    fs::write(wiki.root.join(".gitignore"), "generated.md\n")?;
+    wiki.on_git(
+        "ls-files",
+        r#"if test -f "$wiki/fresh/_index.md" && test ! -e "$wiki/generated.md"; then echo 'Generated.' > "$wiki/generated.md"; fi"#,
+    )?;
+    wiki.create("fresh").result?;
+    assert_eq!(
+        fs::read_to_string(wiki.root.join("generated.md"))?,
+        "Generated.\n"
+    );
+    let index = fs::read_to_string(wiki.root.join("_index.md"))?;
+    assert!(index.contains("[[fresh/_index|fresh/]]"), "{index}");
+    assert!(!index.contains("generated"), "{index}");
+    Ok(())
+}
+
+/// Checks that even a file holding only defaults cannot be restored after deletion.
+#[test]
+fn a_removed_marker_stops_creation() -> TestResult {
+    let mut wiki = Wiki::new()?;
+    wiki.on_git("check-ignore", r#"rm -f "$wiki/.wiki/settings.json""#)?;
+    let result = wiki.create("notes/fresh").result;
+    assert!(matches!(
+        result,
+        Err(NewError::Settings(CheckSettingsError::Changed))
+    ));
+    assert!(!wiki.root.join(".wiki/settings.json").try_exists()?);
+    assert!(!wiki.root.join("notes/fresh").try_exists()?);
+    wiki.assert_pending()
+}
+
 /// Checks that a later refusal leaves the complete draft but no parent edits.
 #[test_case("status", r#"rm "$wiki/.wiki/policy""#, "settings" ; "the marker loses its target")]
 #[test_case("status", r#"echo '<<<<<<< HEAD' > "$wiki/notes/bare.md""#, "conflict" ; "a neighboring page acquires a conflict")]
@@ -300,6 +353,48 @@ fn a_missing_parent_cannot_be_cancelled() -> TestResult {
     assert_eq!(wiki.create(name).result?.as_str(), "notes/fresh/_index.md");
     assert!(wiki.root.join("notes/raw/_index.md").is_file());
     Ok(())
+}
+
+/// Checks that a link hidden by two dots cannot redirect the typed parent.
+#[test]
+fn a_symlink_cannot_be_cancelled() -> TestResult {
+    let wiki = Wiki::new()?;
+    let deep = wiki.top.path().join("outside/deep");
+    fs::create_dir_all(&deep)?;
+    symlink(deep, wiki.root.join("notes/jump"))?;
+    let error = wiki
+        .create("notes/jump/../fresh")
+        .result
+        .expect_err("linked parent");
+    assert!(matches!(error, NewError::Symlink { crossed } if crossed == "notes/jump"));
+    assert!(!wiki.root.join("notes/fresh").exists());
+    assert!(!wiki.top.path().join("outside/fresh").exists());
+    wiki.assert_pending()
+}
+
+/// Checks that authored conflict markers are judged as the sweep will read them.
+#[test_case("Notes.", "Intro\r<<<<<<< HEAD\rTail" ; "carriage return in content")]
+#[test_case("Notes.\r\n>>>>>>>\r\nTail", "Overview." ; "CRLF in description")]
+fn conflict_markers_stop_creation_on_any_line_ending(desc: &str, content: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let mut listing = Listing::new(
+        wiki.root.clone(),
+        PatternSource::Settings(&settings),
+        &wiki.git,
+    );
+    let run = new::new(
+        &mut listing,
+        &settings,
+        "notes/fresh",
+        desc,
+        content,
+        PINNED,
+        support::running(),
+    );
+    assert!(matches!(run.result, Err(NewError::AuthoredConflict)));
+    assert!(!wiki.root.join("notes/fresh").exists());
+    wiki.assert_pending()
 }
 
 /// Checks that a directory above the indexed parent is never opened as an index.

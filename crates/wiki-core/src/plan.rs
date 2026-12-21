@@ -7,9 +7,9 @@
 //! stage that reads them is done with the file, but for the files a later
 //! step reads: a file that changes, whose two texts the writer compares and
 //! writes, and a file `git status` lists, whose text the check of a file
-//! edited since its stamp reads. [`Kept::admit`] is that rule, and the one
-//! way to keep a text, so the texts a run holds follow the files that
-//! change, not the wiki. Whatever else reads a file's text is done by the
+//! edited since its stamp reads. [`Kept::admit`] applies that rule to a
+//! page. Indexes compare in parallel and move their sources into [`Kept`]
+//! once every worker has returned. All other reads are done by the
 //! stage that holds it: the plan itself, the scan for conflict markers, the
 //! checks of `lint` and the diff they report.
 //!
@@ -60,6 +60,7 @@ pub(crate) use crate::plan::index::disk_fields;
 pub(crate) use crate::plan::index::expected_links;
 pub use crate::plan::index::finish;
 pub use crate::plan::index::judge;
+pub(crate) use crate::plan::index::match_links;
 pub use crate::plan::index::plan;
 pub use crate::plan::index::plan_unwritten_root;
 pub(crate) use crate::plan::index::row_page;
@@ -71,6 +72,7 @@ pub(crate) use crate::plan::page::NONMAPPING;
 pub use crate::plan::page::PagePlan;
 pub use crate::plan::page::PageStage;
 pub use crate::plan::page::PlanPageError;
+pub(crate) use crate::plan::page::STAMP_ALIAS;
 pub(crate) use crate::plan::page::UNADDRESSABLE;
 pub(crate) use crate::plan::page::UNREPAIRABLE;
 pub use crate::plan::page::plan_page;
@@ -257,10 +259,17 @@ pub struct Source {
     pub crlf: bool,
 }
 
+impl Source {
+    /// Keeps the rendered text only where it differs. An index worker can
+    /// drop an unchanged rendering before the pass that moves the source.
+    fn replacement(&self, planned: String) -> Option<String> {
+        (self.text.as_ref() != Some(&planned)).then_some(planned)
+    }
+}
+
 /// The texts a plan keeps of one file past the stage that read it.
 ///
-/// A value exists only for a file a later step reads, since
-/// [`Self::admit`] alone makes one.
+/// A value exists only for a file a later step reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     /// The text read and the text to write.
@@ -295,16 +304,23 @@ impl Kept {
     /// check of a file edited since its stamp. Any other file keeps
     /// nothing.
     pub fn admit(source: Source, planned: String, listed: bool) -> Option<Self> {
-        let Source { text, crlf } = source;
-        match text {
-            Some(read) if read == planned => (crlf || listed).then_some(Self {
-                texts: Texts::Same(read),
-                crlf,
-            }),
-            read => Some(Self {
+        let replacement = source.replacement(planned);
+        Self::from_replacement(source, replacement, listed)
+    }
+
+    /// Applies the retention rule after the worker compares the texts.
+    fn from_replacement(source: Source, replacement: Option<String>, listed: bool) -> Option<Self> {
+        let Source { text: read, crlf } = source;
+        match (read, replacement) {
+            (read, Some(planned)) => Some(Self {
                 texts: Texts::Rewritten { read, planned },
                 crlf,
             }),
+            (Some(read), None) if crlf || listed => Some(Self {
+                texts: Texts::Same(read),
+                crlf,
+            }),
+            _ => None,
         }
     }
 

@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::os::unix::fs::symlink;
 use std::sync::atomic::AtomicBool;
 
+use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::read;
@@ -91,6 +93,33 @@ fn only_regular_files_can_supply_page_text_or_line_endings() -> TestResult {
                 format!("Cannot read {name} (not a regular file).")
             );
         }
+    }
+    Ok(())
+}
+
+/// Checks that neither page text nor line endings can come through a link added after resolution.
+#[test_case("wiki/notes/sub/page.md"; "page")]
+#[test_case("wiki/notes"; "ancestor")]
+#[test_case("wiki"; "root")]
+fn a_link_cannot_redirect_a_resolved_page(replaced: &str) -> TestResult {
+    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+    let root = guard.path().join("wiki");
+    let path = RelativePath::new("notes/sub/page.md")?;
+    support::files(&root, &[(path.as_str(), "body\r\n")])?;
+    let outside = guard.path().join("outside");
+    let replaced = guard.path().join(replaced);
+    fs::rename(&replaced, &outside)?;
+    symlink(outside, replaced)?;
+    for result in [
+        read::read_text(&root, &path).map(drop),
+        read::has_crlf(&root, &path).map(drop),
+        read::current_text(&root, &path, None).map(drop),
+    ] {
+        assert!(matches!(
+            result,
+            Err(ReadError::Os { path: failed, error })
+                if failed == root.join(path.as_str()) && error.raw_os_error() == Some(libc::ELOOP)
+        ));
     }
     Ok(())
 }

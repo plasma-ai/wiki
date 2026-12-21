@@ -62,6 +62,10 @@ fn repair_preserves_authored_fields_and_fills_only_blanks() -> TestResult {
 #[test_case("desc: |2\n  first\n    "; "spaces beyond explicit indentation")]
 #[test_case("desc: |\n  first\n    "; "spaces beyond inferred indentation")]
 #[test_case("desc: |+\n  first\n\n"; "literal trailing breaks")]
+#[test_case("custom:\n  |+\n    first\n\n"; "indented literal header")]
+#[test_case("custom: # note\n  >+\n    first\n\n"; "indented folded header")]
+#[test_case("custom:\n- a: |\n    first\n  b: |+\n    second\n\n"; "sibling in a sequence")]
+#[test_case("custom:\n- a: |2\n    first\n  b: |+\n    second\n\n"; "explicit item indentation")]
 #[test_case("sources:\n- note: >+\n    first\n\n"; "nested folded trailing breaks")]
 #[test_case("desc: \"left\n\nright\""; "quoted paragraph")]
 fn blank_lines_within_a_value_belong_to_its_author(field: &str) {
@@ -92,6 +96,43 @@ fn resets_reveal_the_next_authored_value() -> TestResult {
     assert_eq!(repaired.title()?, "null");
     assert_eq!(repaired.category()?, "");
     assert_eq!(repaired.desc()?.as_deref(), Some("null"));
+    Ok(())
+}
+
+/// Checks that comments after continued values survive filling, removal and replacement.
+#[test]
+fn comments_after_continued_values_survive_repair() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\nname: old\n  path # rename\n",
+        "title:\n  null # reset\n",
+        "desc:\n  '' # pending\n",
+        "updated: 'old\n  # part of the value' # note\n---"
+    ));
+    let repaired = page.repair("p", "now", REPAIR)?.restamp_updated("now")?;
+    assert_eq!(
+        repaired.as_str(),
+        concat!(
+            "---\nname: p\n  # rename\n# reset\n",
+            "desc: ...\n  # pending\n",
+            "created: now\nupdated: now\n  # note\n---"
+        )
+    );
+    assert!(repaired.issues().is_empty(), "{:?}", repaired.issues());
+    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
+    Ok(())
+}
+
+/// Checks that replacing a block scalar keeps only comments outside its body.
+#[test_case("|"; "inferred indentation")]
+#[test_case("\n  >2"; "explicit indentation below the key")]
+fn a_dedented_comment_follows_the_replacement(header: &str) -> TestResult {
+    let page = Frontmatter::new(format!(
+        "---\nupdated: {header}\n  old\n  # text\n # note\n---"
+    ));
+    assert_eq!(
+        page.restamp_updated("now")?.as_str(),
+        "---\nupdated: now\n # note\n---"
+    );
     Ok(())
 }
 
@@ -132,6 +173,7 @@ fn an_alias_prevents_reordering() -> TestResult {
 #[test_case("name: !t \"p\nk: v\"", true; "key in a tagged name")]
 #[test_case("created: 'p\n- item'", true; "item in a stamp")]
 #[test_case("name: &x n\ntitle: *x", true; "rewrite would orphan an alias")]
+#[test_case("name: &x n\ntitle: *x\nkey: a\nkey: b", true; "duplicate and orphaned alias")]
 #[test_case("name: \"p\n  two\"\n#k: v", false; "marker after a closing quote")]
 #[test_case("name: [bad", false; "malformed name repaired")]
 #[test_case("desc: unfinished: list", false; "existing error in authored text")]

@@ -238,25 +238,31 @@ pub fn lint(
     context: Context<'_>,
 ) -> Run<Vec<Issue>, LintError> {
     let mut notices = Vec::new();
-    let result = linted(
-        listing,
-        settings,
-        name,
-        places,
-        tzpath,
-        pinned,
-        context,
-        &mut notices,
-    )
-    .and_then(|found| {
-        // NOTE: A run that finishes reports each unknown key as an issue, in
-        // place of the warning that opens its notices; one that fails keeps
-        // the warning, so the key still prints ahead of the error.
-        let (mut issues, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
-        notices.splice(..issues.len() + warnings.len(), warnings);
-        issues.extend(found);
+    let result = (|| {
+        settings.validate().map_err(LintError::Settings)?;
+        // NOTE: A failed run keeps every settings warning ahead of the
+        // error. A successful run promotes unknown keys to issues.
+        let mut issues = match linted(
+            listing,
+            settings,
+            name,
+            places,
+            tzpath,
+            pinned,
+            context,
+            &mut notices,
+        ) {
+            Ok(issues) => issues,
+            Err(error) => {
+                notices.splice(..0, settings.warnings().map_err(LintError::Settings)?);
+                return Err(error);
+            }
+        };
+        let (unknown, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
+        notices.splice(..0, warnings);
+        issues.splice(..0, unknown);
         Ok(issues)
-    });
+    })();
     Run { result, notices }
 }
 
@@ -276,10 +282,7 @@ fn linted(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Issue>, LintError> {
-    // Check every block, say what the file holds to no effect, then check
-    // the one rule of links.external that follows a path on disk.
-    settings.validate().map_err(LintError::Settings)?;
-    notices.extend(settings.warnings().map_err(LintError::Settings)?);
+    // Check the one rule of links.external that follows a path on disk.
     let root = listing.root().to_path_buf();
     let folders = settings.links().map_err(LintError::Settings)?;
     link::refuse_aliased_link_folders(&root, folders).map_err(LintError::Settings)?;

@@ -27,9 +27,23 @@ fn only_the_first_unfenced_h1_is_replaced() {
     );
 }
 
+/// Checks that adoption and repair agree on the heading outside comments and code.
+#[test_case("  <!--\n# Private\n~~~\n-->\n"; "fence in a comment")]
+#[test_case("```\n<!--\n```\n"; "comment in a fence")]
+#[test_case("Example: `<!--`\n<!-- note -->\n"; "inline code and a complete comment")]
+fn comments_and_code_cannot_hide_the_first_heading(before: &str) {
+    let page = format!("{before}# `Tea`\n# Next");
+    assert_eq!(find_heading(&page).expect("heading").title, "`Tea`");
+    assert_eq!(
+        replace_heading(&page, "Menu"),
+        format!("{before}# Menu\n# Next")
+    );
+}
+
 /// Checks that a backtick in the info string prevents a fence and an open fence protects to EOF.
 #[test_case("```language`\n# Page", "```language`\n# New"; "backtick in info string")]
 #[test_case("```\n# Page", "```\n# Page"; "unclosed fence")]
+#[test_case("<!--\n# Page", "<!--\n# Page"; "unclosed comment")]
 #[test_case("## Page\n#\n# ", "## Page\n#\n# "; "no heading text")]
 fn fences_and_heading_syntax_decide_what_gets_replaced(text: &str, expected: &str) {
     assert_eq!(replace_heading(text, "New"), expected);

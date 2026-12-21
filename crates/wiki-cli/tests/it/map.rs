@@ -70,6 +70,79 @@ fn filters_and_stats_use_the_same_index_rows(args: &[&str], expected: &str) -> T
     Ok(())
 }
 
+/// Checks that repeated folder rows keep their labels but expand and warn only once.
+#[test_case(&[], "first/\n  [docs] p\nalso/", "3 lines, 23 chars, 4 words"; "tree")]
+#[test_case(&["--category", "docs"], "first/\n  [docs] p\nalso/", "3 lines, 23 chars, 4 words"; "matching descendant")]
+#[test_case(&["--category", "none"], "No entries match.", "0 lines, 0 chars, 0 words"; "hidden folder")]
+fn a_repeated_folder_is_expanded_once(args: &[&str], tree: &str, summary: &str) -> TestResult {
+    let sandbox = drifting_wiki()?;
+    let root = sandbox.work();
+    fs::write(
+        root.join("_index.md"),
+        "[[notes/_index|first/]]\n[[notes/_index|also/]]\n***\n",
+    )?;
+    fs::write(root.join("notes/_index.md"), "[[notes/p|[docs] p]]\n")?;
+    for (option, expected) in [(&[][..], tree), (&["--stat"][..], summary)] {
+        let mut command = sandbox.command(&["map", "--no-words"]);
+        command.args(args).args(option);
+        let output = sandbox.observe(command)?;
+        assert!(output.status.success(), "{output}");
+        assert_eq!(output.stdout, format!("{expected}\n"));
+        assert_eq!(
+            output.stderr,
+            "warning: notes/_index.md is missing its *** delimiter; run `wiki update`\n"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that an alias retained by update leads to the folder left after exact matches.
+#[test]
+fn a_unicode_alias_and_an_exact_link_reach_distinct_subtrees() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    fs::create_dir(root.join("Å"))?;
+    if root.join("A\u{30a}").try_exists()? {
+        // A normalizing volume can hold only one spelling.
+        return Ok(());
+    }
+    fs::create_dir(root.join("A\u{30a}"))?;
+    for path in ["Å/alpha.md", "A\u{30a}/bravo.md"] {
+        fs::write(root.join(path), "---\ncategory: docs\n---\n\nText.\n")?;
+    }
+    fs::write(
+        root.join("_index.md"),
+        "# work\n\n[[Å/_index|alias/]]\n[[Å/_index|exact/]]\n***\n",
+    )?;
+    let updated = sandbox.run(&["update"])?;
+    assert!(updated.status.success(), "{updated}");
+    assert!(fs::read_to_string(root.join("_index.md"))?.contains("[[Å/_index|"));
+
+    for filter in [&[][..], &["--category", "docs"][..]] {
+        let mut command = sandbox.command(&["map", "--no-words", "--no-desc"]);
+        command.args(filter);
+        let tree = sandbox.observe(command)?;
+        assert!(tree.status.success(), "{tree}");
+        assert!(
+            matches!(
+                tree.stdout.as_str(),
+                "Å/\n  [docs] alpha\nÅ/\n  [docs] bravo\n"
+                    | "Å/\n  [docs] bravo\nÅ/\n  [docs] alpha\n"
+            ),
+            "{tree}"
+        );
+        assert_eq!(tree.stderr, "");
+
+        let mut command = sandbox.command(&["map", "--no-words", "--no-desc", "--stat"]);
+        command.args(filter);
+        let stats = sandbox.observe(command)?;
+        assert!(stats.status.success(), "{stats}");
+        assert_eq!(stats.stdout, "4 lines, 35 chars, 6 words\n");
+        assert_eq!(stats.stderr, "");
+    }
+    Ok(())
+}
+
 /// Checks that counts include every Markdown body and stay current even if the cache cannot be saved.
 #[test]
 fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestResult {

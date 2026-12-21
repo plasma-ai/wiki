@@ -289,6 +289,75 @@ fn reinitializing_does_not_change_an_existing_wiki() -> TestResult {
     Ok(())
 }
 
+/// Checks that late Git failures retain earlier warnings without claiming success.
+#[test]
+fn a_locked_git_config_keeps_the_offline_warning() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    fs::write(work.join(".git/config.lock"), "busy")?;
+
+    let output = sandbox.run(&["init"])?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert!(output.stdout.is_empty(), "{output}");
+    assert!(output.stderr.contains(OFFLINE), "{output}");
+    assert!(
+        output.stderr.contains("git config merge.wiki.name"),
+        "{output}"
+    );
+    assert!(!output.stderr.contains("Initialized wiki"), "{output}");
+    assert_eq!(fs::read(work.join(".git/config.lock"))?, b"busy");
+    assert!(work.join("wiki/_index.md").is_file());
+    Ok(())
+}
+
+/// Checks that a hook stops both scaffolding and the already-initialized shortcut.
+#[test_case(false ; "missing index")]
+#[test_case(true ; "existing index")]
+fn a_hook_stops_init(indexed: bool) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let wiki = sandbox.work().join("wiki");
+    write(wiki.join(".wiki/wiki.py"), "raise RuntimeError()\n")?;
+    fs::write(wiki.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(wiki.join("draft.md"), "Draft.\n")?;
+    if indexed {
+        fs::write(wiki.join("_index.md"), "# Existing\n")?;
+    }
+    preflight(&sandbox, &["init"], "the wiki has a hook")
+}
+
+/// Checks that a link to another file cannot stand in for an initialized wiki.
+#[test]
+fn a_linked_root_index_stops_init() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let wiki = sandbox.work().join("wiki");
+    fs::create_dir(&wiki)?;
+    fs::write(sandbox.work().join("other.md"), "Other.\n")?;
+    symlink("../other.md", wiki.join("_index.md"))?;
+    preflight(&sandbox, &["init"], "Cannot read _index.md (a symlink)")
+}
+
+/// Checks that a tracked link cannot redirect settings or counts during init.
+#[test_case(".wiki" ; "settings")]
+#[test_case(".wiki/cache" ; "counts")]
+fn init_rejects_tracked_links(path: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let work = sandbox.work();
+    sandbox.git(&work, &["init", "-q"])?;
+    let wiki = work.join("wiki");
+    let link = wiki.join(path);
+    fs::create_dir_all(link.parent().expect("link folder"))?;
+    symlink(work.join("victim"), link)?;
+    sandbox.git(&wiki, &["add", "-f", "--", path])?;
+    preflight(
+        &sandbox,
+        &["init"],
+        &format!(
+            "{path} is a symlink git tracks.\nhint: share a folder through a symlink git does not track"
+        ),
+    )
+}
+
 /// Checks that argument and root errors take precedence over later setup checks.
 #[test_case(&["init", "--path", "", "--settings", "["], "--path must not be empty" ; "path before seed")]
 #[test_case(&["init", "--settings", "{bad"], "--settings must be valid JSON" ; "broken seed")]
@@ -343,6 +412,7 @@ fn seed_warnings_precede_walk_warnings() -> TestResult {
 /// Checks that even a late planning failure leaves a repairable sibling,
 /// the root index, editor settings and Git wiring untouched.
 #[test_case("core/design.md", b"<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n", "Merge conflict markers in: core/design.md" ; "conflict")]
+#[test_case("core/.wiki/settings.json", b"{}\n", "Path encloses the wiki at: [ROOT]/work/wiki/core" ; "nested wiki")]
 #[test_case("core/_index.md", b"# Core\n\n\xff", "core/_index.md: not valid UTF-8 at byte 8" ; "unreadable index")]
 #[test_case("core/design.md", b"# Design\n\n\xff", "core/design.md: not valid UTF-8 at byte 10" ; "unreadable page")]
 fn a_broken_tree_stops_init(path: &str, data: &[u8], error: &str) -> TestResult {

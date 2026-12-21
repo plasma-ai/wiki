@@ -61,6 +61,12 @@ const VERBOSE: Flags = Flags {
 pub static LINK_ROW: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"^\[\[(.+?)\|(.+?)\]\](?::\s*(.*))?$", Flags::default()));
 
+/// A line git's merge opens or closes a conflict with: seven `<` or `>` or
+/// more, which git's `conflict-marker-size` lengthens, then a space or the
+/// end of the line. v1 runs it on one line.
+pub static CONFLICT_MARKER: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(<{7,}|>{7,})( |$)", Flags::default()));
+
 /// The comment that opens or closes a region of an index: the word, the
 /// region's name, and the names after it.
 pub static REGION_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {

@@ -22,6 +22,35 @@ use crate::lint::index;
 use crate::support;
 use crate::support::TestResult;
 
+/// Checks that a link sample cannot consume the first real link after its region.
+#[test_case("[[unfinished"; "open target")]
+#[test_case("[[example|unfinished"; "open alias")]
+fn an_unfinished_sample_stops_at_the_end_of_its_region(sample: &str) -> TestResult {
+    let prose = format!(
+        "[[./before]]\n<!-- start: no-lint -->\n[[./hidden]] {sample}\n<!-- end: no-lint -->\n\
+         [[../other/file]] [[./before]]"
+    );
+    let wiki = Wiki::new("{}", &[("_index.md", &index("", &prose))])?;
+    let run = wiki.lint("");
+    let issues = run.result?;
+    assert_eq!(
+        findings(&issues),
+        [
+            ("relative_link", "_index.md"),
+            ("outside_link", "_index.md")
+        ]
+    );
+    assert_eq!(
+        issues[1].fields(),
+        [
+            ("target", "../other/file".into()),
+            ("folder", "../other".into())
+        ]
+    );
+    assert!(run.notices.is_empty());
+    Ok(())
+}
+
 /// Checks that links in a scoped page still resolve from the wiki root
 /// and that the suggested spellings make the same scope clean.
 #[test]

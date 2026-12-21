@@ -20,11 +20,21 @@ fn markers_start_at_column_one_and_end_at_a_space_or_line_break() {
     assert_eq!(conflict::conflict_marker_lines(text), [2, 7, 8, 9]);
 }
 
+/// Checks that short markers need both labels and a matching separator.
+#[test_case("<<<< HEAD\nA\n====\nB\n>>>> topic", &[1, 5]; "short conflict")]
+#[test_case("<<<< HEAD\nA\n===\nB\n>>>> topic", &[]; "different separator")]
+#[test_case("<<<< HEAD\nA\n====\nB\n>>> topic", &[]; "different closing width")]
+#[test_case("<<<< HEAD\nA\n>>>> topic", &[]; "ordinary text")]
+fn short_markers_need_a_complete_group(page: &str, expected: &[usize]) {
+    assert_eq!(conflict::conflict_marker_lines(page), expected);
+}
+
 /// Checks that a complete no-lint region in prose can protect a conflict example.
 #[test_case("<!-- start: no-lint -->\n<<<<<<< HEAD\n<!-- end: no-lint -->", false ; "example")]
 #[test_case("<!-- start: no-lint -->\n<<<<<<< HEAD", true ; "unfinished region")]
 #[test_case("<!-- start: no-lint -->\n<<<<<<<\n<!-- end: no-lint -->\n>>>>>>>", true ; "one marker outside")]
 #[test_case("```\n<!-- start: no-lint -->\n<<<<<<< HEAD\n<!-- end: no-lint -->\n```", true ; "directives inside code")]
+#[test_case("`x` <!-- start: no-lint -->\n<<<<<<< HEAD\n<!-- end: no-lint --> `y`", true ; "code beside directives")]
 fn only_markers_in_suppressed_prose_are_safe(text: &str, conflicted: bool) {
     assert_eq!(conflict::is_conflicted(text), conflicted);
 }

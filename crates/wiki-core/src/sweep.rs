@@ -217,6 +217,7 @@ pub(crate) fn restore_settings(
     match fs::metadata(&path) {
         Ok(_) => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            context.check_interrupt()?;
             let folder = path
                 .parent()
                 .expect("the settings file should lie in a folder");

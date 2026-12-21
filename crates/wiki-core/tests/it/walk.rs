@@ -14,9 +14,15 @@ use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
+use wiki_core::counts;
+use wiki_core::counts::CountsError;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::git::Git;
+use wiki_core::map;
+use wiki_core::map::MapError;
+use wiki_core::map::MapOptions;
 use wiki_core::notice::Notice;
+use wiki_core::settings::Settings;
 use wiki_core::walk::Cause;
 use wiki_core::walk::Excluded;
 use wiki_core::walk::Listing;
@@ -169,6 +175,38 @@ fn search_uses_the_walked_tree() -> TestResult {
             "a-b/z.MD",
         ]
     );
+    Ok(())
+}
+
+/// Checks that an ignore file under an excluded folder is never probed.
+#[test]
+fn the_fence_skips_excluded_trees() -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            (
+                ".wiki/settings.json",
+                r#"{"exclude":{"patterns":["vendor/"]}}"#,
+            ),
+            ("page.md", ""),
+            ("vendor/hidden.md", ""),
+        ],
+        &[],
+    )?;
+    wiki.repository("")?;
+    support::fifo(&wiki.root.join("vendor/.gitignore"))?;
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let mut listing = Listing::new(
+        wiki.root.clone(),
+        PatternSource::Settings(&settings),
+        &wiki.git,
+    );
+    let tree = listing
+        .walk(&RelativePath::root(), support::running())
+        .result?;
+    assert_eq!(paths(&tree.search_files(false)), ["page.md"]);
+
+    // With no patterns the same probe must refuse the FIFO.
+    assert!(matches!(wiki.walk().result, Err(WalkError::Input(_))));
     Ok(())
 }
 
@@ -386,6 +424,89 @@ fn special_file_at_the_index_path(file: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that only a second managed name makes a hard link ambiguous.
+#[test_case("docs/page.md" ; "a page in another folder")]
+#[test_case("docs/_index.md" ; "another index")]
+fn an_index_must_have_its_own_file(other: &str) -> TestResult {
+    let wiki = Wiki::new(&[("_index.md", ""), ("docs/other.md", "")], &[])?;
+    let index = wiki.root.join("_index.md");
+    fs::hard_link(&index, wiki.temp.path().join("backup.md"))?;
+    assert_eq!(
+        paths(&wiki.walk().result?.search_files(false)),
+        ["_index.md", "docs/other.md"]
+    );
+
+    fs::hard_link(index, wiki.root.join(other))?;
+    let error = wiki.walk().result.expect_err("shared index");
+    assert!(
+        matches!(&error, WalkError::IndexNotOwn { index, file }
+        if index == Path::new("_index.md") && file == Path::new(other)),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Checks that a map only compares names in the folders it visits, while
+/// counts survey every folder even when their cache is warm.
+#[test_case("_index.md", "docs/page.md" ; "a page below the index")]
+#[test_case("docs/_index.md", "page.md" ; "a page above the index")]
+#[test_case("docs/_index.md", "docs/page.md" ; "a page beside the index")]
+fn a_map_checks_ownership_within_its_scope(index: &str, page: &str) -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            (".wiki/settings.json", "{}"),
+            (
+                "_index.md",
+                "# wiki\n[[docs/_index|docs/]]\n[[page|page]]\n***\n",
+            ),
+            ("docs/_index.md", "# docs\n[[docs/page|page]]\n***\n"),
+        ],
+        &[],
+    )?;
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let draw = |depth, words| {
+        let options = MapOptions {
+            depth,
+            words,
+            ..MapOptions::default()
+        };
+        map::map(
+            &mut wiki.listing(),
+            &settings,
+            "",
+            &options,
+            support::running(),
+        )
+        .result
+    };
+    // Both cache entries stay fresh when a hard link replaces the copy.
+    fs::copy(wiki.root.join(index), wiki.root.join(page))?;
+    fs::File::open(wiki.root.join(page))?
+        .set_modified(fs::metadata(wiki.root.join(index))?.modified()?)?;
+    draw(Some(0), true)?;
+    let cache = wiki.root.join(counts::CACHE).join(counts::COUNTS);
+    let previous = fs::read(&cache)?;
+    fs::remove_file(wiki.root.join(page))?;
+    fs::hard_link(wiki.root.join(index), wiki.root.join(page))?;
+
+    assert!(draw(Some(0), false)?.text.contains("docs/"));
+    let message = format!("Cannot read {index} (the same file as {page}).");
+    let error = draw(None, false).expect_err("the expanded map sees both names");
+    assert!(matches!(
+        error,
+        MapError::Walk(WalkError::IndexNotOwn { .. })
+    ));
+    assert_eq!(error.to_string(), message);
+    let error = draw(Some(0), true).expect_err("the count survey sees both names");
+    assert!(matches!(
+        error,
+        MapError::Counts(CountsError::Walk(WalkError::IndexNotOwn { .. }))
+    ));
+    assert_eq!(error.to_string(), message);
+    assert_eq!(fs::read(cache)?, previous);
+    Ok(())
+}
+
 /// Checks that a kept case variant exposes an alias of a walked page.
 #[test]
 fn a_case_variant_must_not_share_the_index_with_a_page() -> TestResult {
@@ -413,6 +534,10 @@ fn a_case_variant_must_not_share_the_index_with_a_page() -> TestResult {
         if index == Path::new("_index.md") && file == Path::new(shared)),
         "{error}"
     );
+    let listed = wiki
+        .listing()
+        .find_entries(&RelativePath::root(), support::running());
+    assert!(matches!(listed.result, Err(WalkError::IndexNotOwn { .. })));
     Ok(())
 }
 

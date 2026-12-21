@@ -19,7 +19,6 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::fs;
 use std::fs::Metadata;
@@ -63,8 +62,7 @@ pub const COUNTS: &str = "word_counts.v2.json";
 /// file in it.
 pub(crate) const GITIGNORE: &str = "*\n";
 
-/// The word count of each Markdown file of a wiki, by its path below the
-/// root in NFC, as v1's `_load_counts` returns them.
+/// The word count of each Markdown file by its path as the walk spells it.
 pub type Counts = HashMap<String, u64>;
 
 /// The failure of a refresh of the counts.
@@ -98,8 +96,6 @@ pub struct Cache {
 pub struct Surveyed {
     /// The file, below the root, as the walk spells it.
     pub path: RelativePath,
-    /// Its key in the counts: its path in NFC.
-    pub key: String,
     /// Its mtime, as Python's `st_mtime` holds it.
     pub mtime: f64,
     /// Its size in bytes.
@@ -229,22 +225,17 @@ pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, Co
     let mut notices = Vec::new();
     let root = listing.root().to_path_buf();
     let mut candidates = Candidates::default();
+    let mut checks = walk::IndexChecks::default();
     let mut stopped = None;
     let mut stack = vec![RelativePath::root()];
     while let Some(folder) = stack.pop() {
         let Run {
             result,
             notices: listed,
-        } = listing.find_entries(&folder, context);
+        } = checks.visit(listing, &folder, context);
         notices.extend(listed);
         let found = match result {
             Ok(found) => found,
-            Err(WalkError::Interrupted(interrupted)) => {
-                return Run {
-                    result: Err(interrupted.into()),
-                    notices,
-                };
-            }
             Err(error) => {
                 stopped = Some(error);
                 break;
@@ -256,7 +247,10 @@ pub fn survey(listing: &mut Listing<'_>, context: Context<'_>) -> Run<Survey, Co
         stack.extend(found.folders.iter().rev().cloned());
         candidates.push(&root, &found.path, found.files, true);
     }
-    let result = candidates.ask(&root, stopped, context);
+    let result = match stopped.or_else(|| checks.verify(listing, context).err()) {
+        Some(WalkError::Interrupted(interrupted)) => Err(interrupted.into()),
+        stopped => candidates.ask(&root, stopped, context),
+    };
     Run { result, notices }
 }
 
@@ -300,14 +294,30 @@ pub fn survey_walk(root: &Path, tree: &Tree, context: Context<'_>) -> Result<Sur
 pub fn count(
     root: &Path,
     survey: Survey,
-    cache: Cache,
+    mut cache: Cache,
     context: Context<'_>,
 ) -> Result<Counted, CountsError> {
+    // An NFC-only cache can hold the count of either spelling under the
+    // composed key. If the missing spelling fits that entry, recount both.
+    let mut dirty = false;
+    if !cache.entries.is_empty() {
+        for file in &survey.files {
+            let path = file.path.as_str();
+            if path.is_ascii() || cache.entries.contains_key(path) {
+                continue;
+            }
+            let key = unicode::nfc(path);
+            if key != path && cache.fresh(&key, file).is_some() {
+                cache.entries.remove(key.as_ref());
+                dirty = true;
+            }
+        }
+    }
     let recounted = parallel::map(&survey.files, context, |file| {
         // A link to the original index has the same mtime and size. Let
         // the reader refuse it as it would with an empty cache.
         let path = Path::new(file.path.as_str());
-        if let Some(words) = cache.fresh(file)
+        if let Some(words) = cache.fresh(file.path.as_str(), file)
             && (!path.ends_with(INDEX) || !root.join(path).is_symlink())
         {
             return Ok(Recount::Fresh(words));
@@ -329,19 +339,14 @@ pub fn count(
     }
     let mut entries = cache.entries;
     let mut counts = Counts::with_capacity(survey.files.len());
-    let mut dirty = false;
-    // Two spellings can have the same NFC key. The last file still present
-    // wins, so visit it first and leave its original entry alone if fresh.
-    for (file, recount) in survey.files.into_iter().zip(recounted).rev() {
-        dirty |= matches!(recount, Recount::Counted(_));
-        let Entry::Vacant(slot) = counts.entry(file.key) else {
-            continue;
-        };
+    for (file, recount) in survey.files.into_iter().zip(recounted) {
+        let key = file.path.as_str();
         let words = match recount {
             Recount::Fresh(words) => words,
             Recount::Counted(words) => {
+                dirty = true;
                 entries.insert(
-                    slot.key().clone(),
+                    key.to_owned(),
                     CachedEntry::Page {
                         mtime: file.mtime,
                         size: file.size,
@@ -352,7 +357,7 @@ pub fn count(
             }
             Recount::Gone => continue,
         };
-        slot.insert(words);
+        counts.insert(key.to_owned(), words);
     }
     // Every counted key now has an entry. Any others have left the tree.
     if entries.len() != counts.len() {
@@ -532,8 +537,8 @@ impl Cache {
     /// counted again: a word takes a byte at least, so only a cache written
     /// by hand holds one, and the sums of the counts stay below the size of
     /// the tree.
-    fn fresh(&self, file: &Surveyed) -> Option<u64> {
-        match self.entries.get(&file.key)? {
+    fn fresh(&self, key: &str, file: &Surveyed) -> Option<u64> {
+        match self.entries.get(key)? {
             CachedEntry::Page { mtime, size, words } => {
                 (*mtime == file.mtime && *size == file.size && *words <= file.size)
                     .then_some(*words)
@@ -644,10 +649,8 @@ fn surveyed(root: &Path, path: RelativePath, follow: bool) -> Option<Surveyed> {
     }
     .ok()
     .filter(Metadata::is_file)?;
-    let key = unicode::nfc(path.as_str()).into_owned();
     Some(Surveyed {
         path,
-        key,
         mtime: st_mtime(&metadata),
         size: metadata.size(),
     })

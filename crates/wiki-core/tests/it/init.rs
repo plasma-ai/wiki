@@ -62,6 +62,7 @@ fn a_corrected_seed_applies_to_the_first_sweep() -> TestResult {
         &root,
         &[
             ("raw/notes.md", "# Notes\n\nVisible."),
+            ("drafts/.wiki/settings.json", "{}\n"),
             ("drafts/private.md", "<<<<<<< HEAD\n"),
         ],
     )?;
@@ -85,6 +86,7 @@ fn a_corrected_seed_applies_to_the_first_sweep() -> TestResult {
         fs::read_to_string(root.join("drafts/private.md"))?,
         "<<<<<<< HEAD\n"
     );
+    assert_eq!(fs::read(root.join("drafts/.wiki/settings.json"))?, b"{}\n");
     assert!(!root.join("drafts/_index.md").exists());
     assert!(
         fs::read_to_string(root.join("raw/notes.md"))?

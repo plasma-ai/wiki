@@ -193,6 +193,22 @@ fn a_marker_changes_which_root_owns_a_raw_folder() -> TestResult {
     Ok(())
 }
 
+/// Checks that a raw project only climbs when it has no indexed tree of its own.
+#[test]
+fn a_project_wiki_takes_precedence_over_an_indexed_ancestor() -> TestResult {
+    let project = Project::new(&[("_index.md", ""), ("raw/wiki/page.md", "")])?;
+    let raw = project.cwd.join("raw");
+    let places = Places {
+        cwd: Ok(&raw),
+        ..project.places()
+    };
+    let discover = || root::resolve_wiki_root(None, &[], &places, support::running());
+    assert_eq!(discover()?, project.cwd);
+    fs::write(raw.join("wiki/_index.md"), "")?;
+    assert_eq!(discover()?, raw.join("wiki"));
+    Ok(())
+}
+
 /// Checks that ambiguous discovery names the innermost and outermost markers
 /// while an explicit inner root selects that wiki.
 #[test]
@@ -244,6 +260,12 @@ fn home_and_config_home_are_exempt() -> TestResult {
         root::resolve_wiki_root(None, &[], &places, support::running())?,
         docs
     );
+    // A contiguous index chain must not make the user's settings wiki policy.
+    fs::write(project.cwd.join("_index.md"), "")?;
+    assert!(matches!(
+        project.resolve(&docs).result,
+        Err(ResolveWikiError::Reserved { root }) if root == project.cwd
+    ));
     Ok(())
 }
 

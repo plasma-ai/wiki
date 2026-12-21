@@ -35,6 +35,7 @@ use wiki_pytext::repr;
 use wiki_pytext::text;
 use wiki_pytext::time::DateTime;
 use wiki_pytext::time::Format;
+use wiki_pytext::time::InvalidFormatError;
 use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
@@ -55,9 +56,8 @@ pub const SETTINGS: &str = ".wiki/settings.json";
 /// The settings file's keys and values in file order.
 type Members = Vec<(String, Value)>;
 
-/// What the check of a `timestamp.format` finds each `%` with: `%:z`, the
-/// `%` and the character after it, or the `%` alone where it ends the
-/// format.
+/// The directive pattern for the comparison probe: `%:z`, the `%` and the
+/// character after it, or the `%` alone where it ends the format.
 pub static TIMESTAMP_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(
         "%(?::z|.?)",
@@ -81,10 +81,6 @@ pub static TIMESTAMP_TOKEN: LazyLock<Pattern> = LazyLock::new(|| {
     )
     .expect("the gateway should compile the timestamp token")
 });
-
-/// The `timestamp.format` directives: each writes a number of fixed width,
-/// the offset or a percent sign, alike on every platform.
-const STAMP_DIRECTIVES: [&str; 9] = ["%Y", "%m", "%d", "%H", "%M", "%S", "%z", "%:z", "%%"];
 
 /// The directives that write the offset.
 const STAMP_OFFSETS: [&str; 2] = ["%z", "%:z"];
@@ -118,10 +114,9 @@ const ZONED_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
 /// terminal's width, so the value alone never wraps the error.
 const VALUE_CHARS: usize = 80;
 
-/// The characters a name never holds, whatever the naming block says: the
-/// path separator, the index delimiter's, an escape and the other path
-/// separator, the link and category grammar's, and a heading's.
-const ALWAYS_DENIED: [char; 7] = ['/', '*', '\\', '[', ']', '|', '#'];
+/// Characters that would break the index, link, category or heading grammar
+/// inside a path component. Slash separates components in a link target.
+pub(crate) const LINK_DELIMITERS: [char; 6] = ['*', '\\', '[', ']', '|', '#'];
 
 /// The name a page never takes, whatever the naming block says: the stem of
 /// every folder's index.
@@ -313,7 +308,7 @@ pub struct Settings {
     root: PathBuf,
     /// The folders a zone's file is looked for in, `zoneinfo`'s search path.
     tzpath: Vec<PathBuf>,
-    file: OnceLock<Result<Members, CheckSettingsError>>,
+    file: OnceLock<Result<Option<Members>, CheckSettingsError>>,
     naming: OnceLock<Result<NamingPolicy, CheckSettingsError>>,
     timestamp: OnceLock<Result<TimestampPolicy, CheckSettingsError>>,
     map: OnceLock<Result<MapPolicy, CheckSettingsError>>,
@@ -350,7 +345,7 @@ impl Settings {
         let settings = Self::new(root, tzpath);
         settings
             .file
-            .set(Ok(seed))
+            .set(Ok(Some(seed)))
             .expect("a new cell should take a value");
         settings
     }
@@ -386,21 +381,24 @@ impl Settings {
     /// UTF-8 and text the strict reader refuses, and
     /// [`CheckSettingsError::NotAnObject`] for a value that is no object.
     pub fn file(&self) -> Result<&[(String, Value)], CheckSettingsError> {
-        self.file
-            .get_or_init(|| read(&self.root).map(Option::unwrap_or_default))
+        Ok(cell(&self.file, || read(&self.root))?
             .as_deref()
-            .map_err(Clone::clone)
+            .unwrap_or_default())
     }
 
-    /// Refuses to write under settings another writer has changed. A
-    /// concurrent restore of the same defaults leaves the plan valid.
-    pub(crate) fn refuse_changed(&self) -> Result<(), CheckSettingsError> {
+    /// Checks the policy again and returns whether the marker still needs
+    /// restoring. Only a marker missing on the first read may be restored.
+    pub(crate) fn needs_restore(&self) -> Result<bool, CheckSettingsError> {
+        let planned = cell(&self.file, || read(&self.root))?;
         let Some(current) = read(&self.root)? else {
+            if planned.is_none() {
+                return Ok(true);
+            }
             return Err(CheckSettingsError::Changed);
         };
-        let planned = self.file()?;
+        let planned = planned.as_deref().unwrap_or_default();
         if current == planned {
-            return Ok(());
+            return Ok(false);
         }
         // A restore's {} and init's explicit naming defaults agree.
         // As in init, ignore the order of keys even in nested objects.
@@ -415,6 +413,15 @@ impl Settings {
             json::dumps(&Value::Dict(members), sorted)
         };
         if policy(current) != policy(planned.to_vec()) {
+            return Err(CheckSettingsError::Changed);
+        }
+        Ok(false)
+    }
+
+    /// Refuses to write under settings another writer has changed. A
+    /// concurrent restore of the same defaults leaves the plan valid.
+    pub(crate) fn refuse_changed(&self) -> Result<(), CheckSettingsError> {
+        if self.needs_restore()? {
             return Err(CheckSettingsError::Changed);
         }
         Ok(())
@@ -741,7 +748,7 @@ pub enum ValidateNameError {
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CheckSettingsError {
     /// The file changed after the run read its policy.
-    #[error("{SETTINGS} changed during the run. Rerun the command.")]
+    #[error("{SETTINGS} changed during the run. Check or restore it before rerunning.")]
     Changed,
     /// The file cannot be read: why, in v1's words or the platform's.
     #[error("Cannot read {SETTINGS} ({0}).")]
@@ -1061,19 +1068,6 @@ fn get<'v>(members: &'v [(String, Value)], key: &str) -> Option<&'v Value> {
         .map(|(_, value)| value)
 }
 
-/// Returns whether `value` is true as Python's `bool` reads it.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Int(int) => int.as_str() != "0",
-        Value::Float(double) => *double != 0.0,
-        Value::Str(text) => !text.is_empty(),
-        Value::List(items) => !items.is_empty(),
-        Value::Dict(members) => !members.is_empty(),
-    }
-}
-
 /// Returns the error of a value of the wrong kind or range.
 fn wrong(key: &'static str, rule: &'static str, value: &Value) -> CheckSettingsError {
     CheckSettingsError::Value {
@@ -1162,7 +1156,8 @@ fn naming_policy(block: &[(String, Value)]) -> Result<NamingPolicy, CheckSetting
     };
     // Always deny the structural characters, and reserve the index's stem.
     let mut denied: BTreeSet<char> = deny.chars().collect();
-    denied.extend(ALWAYS_DENIED);
+    denied.insert('/');
+    denied.extend(LINK_DELIMITERS);
     names.insert(ALWAYS_RESERVED.to_owned());
     // Compile the full-match regex.
     let pattern =
@@ -1203,15 +1198,11 @@ fn timestamp_policy(
     // states UTC, so a named zone takes the format that writes the offset.
     let authored = get(block, "format");
     let timezone = get(block, "timezone");
-    let default = if timezone.is_some_and(truthy) {
-        ZONED_FORMAT
-    } else {
-        UTC_FORMAT
-    };
     let format = match authored {
         Some(Value::Str(text)) => text.as_str(),
-        None => default,
         Some(value) => return Err(wrong("timestamp.format", "be a string", value)),
+        None if matches!(timezone, Some(Value::Str(key)) if !key.is_empty()) => ZONED_FORMAT,
+        None => UTC_FORMAT,
     };
     let quoted = || as_json(&Value::Str(format.to_owned()));
     // A length far above any real format, and far below the size at which a
@@ -1240,16 +1231,13 @@ fn timestamp_policy(
             value: quoted(),
         });
     }
-    // Every `%` opens a directive of the list, so one that ends the format
-    // opens none.
-    for directive in TIMESTAMP_DIRECTIVE.finditer(format) {
-        if !STAMP_DIRECTIVES.contains(&directive.as_str()) {
-            return Err(CheckSettingsError::Directive {
-                directive: directive.as_str().to_owned(),
-                format: quoted(),
-            });
+    // Reject unsupported directives before checking what follows an offset.
+    let parsed = Format::new(format).map_err(|InvalidFormatError::Unsupported { directive }| {
+        CheckSettingsError::Directive {
+            directive,
+            format: quoted(),
         }
-    }
+    })?;
     // No digit may follow an offset: a rule for every stamp, where the
     // read-back below samples two.
     let tokens: Vec<&str> = TIMESTAMP_TOKEN
@@ -1274,8 +1262,6 @@ fn timestamp_policy(
         Some(key) => timestamp_zone(key, tzpath)?,
         None => TzInfo::UTC,
     };
-    let parsed =
-        Format::new(format).expect("a format of the directives the check takes should read");
     // An authored format reads back the stamp it writes, or lint fails
     // every stamp of the wiki; the defaults read back in every zone.
     if authored.is_some() {

@@ -122,18 +122,31 @@ pub fn mask_indented_code(text: &str) -> Cow<'_, str> {
     Cow::Owned(lines.join("\n"))
 }
 
-/// Finds the first heading of the first level of `text` outside its fenced
-/// code blocks: a line of `# ` and some text, after at most three spaces.
+/// Finds the first top-level heading outside fenced code and HTML comment
+/// blocks: a line of `# ` and some text, after at most three spaces.
 ///
 /// The fences are those of [`mask_code`], and the code spans are not
 /// blanked, so a heading whose text is a code span is one.
 pub fn find_heading(text: &str) -> Option<Heading<'_>> {
     let mut fence: Option<&str> = None;
+    let mut comment = false;
     for (index, line) in text.split('\n').enumerate() {
         if let Some(opened) = fence {
             if closes(line, opened) {
                 fence = None;
             }
+            continue;
+        }
+        // A fence inside a comment is text, as is a comment inside a fence.
+        if comment {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let start = text::lstrip_chars(line, " ");
+        if line.len() - start.len() <= 3
+            && let Some(rest) = start.strip_prefix("<!--")
+        {
+            comment = !rest.contains("-->");
             continue;
         }
         if let Some(span) = patterns::FENCE_OPEN.match_start(line) {

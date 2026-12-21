@@ -14,17 +14,29 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs::OpenOptions;
+use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::io::Read as _;
 use std::ops::Range;
+use std::os::fd::AsFd as _;
+use std::os::fd::BorrowedFd;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
 use std::sync::LazyLock;
 
+use rustix::fs::AtFlags;
+use rustix::fs::CWD;
+use rustix::fs::FileType;
+use rustix::fs::Mode;
+use rustix::fs::OFlags;
+use rustix::fs::open;
+use rustix::fs::openat;
+use rustix::fs::statat;
+use rustix::io::Errno;
 use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
@@ -164,7 +176,7 @@ pub enum ReadError {
 /// [`ReadError::Os`] where the file cannot be read, a file that is gone
 /// among them.
 pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
-    let bytes = read_regular(root, Path::new(relative.as_str()))?;
+    let bytes = read_page(root, Path::new(relative.as_str()))?;
     codec::read_text_owned(bytes).map_err(|error| ReadError::Decode {
         path: relative.clone(),
         start: error.start(),
@@ -182,7 +194,7 @@ pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadErr
 /// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] where the file is there and cannot be read.
 pub fn has_crlf(root: &Path, relative: &RelativePath) -> Result<bool, ReadError> {
-    match read_regular(root, Path::new(relative.as_str())) {
+    match read_page(root, Path::new(relative.as_str())) {
         Ok(bytes) => Ok(bytes.contains(&b'\r')),
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
@@ -227,7 +239,23 @@ pub fn current_text(
 /// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] for a file there that cannot be read.
 pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source, ReadError> {
-    let bytes = match read_regular(root, Path::new(relative.as_str())) {
+    source(relative, read_page(root, Path::new(relative.as_str())))
+}
+
+/// Reads the source through the folder the caller will write into.
+pub(crate) fn read_source_at(
+    root: &Path,
+    relative: &RelativePath,
+    parent: &OwnedFd,
+) -> Result<Source, ReadError> {
+    let mut buffer = ReadBuffer::default();
+    let read = buffer.read_regular(root, Path::new(relative.as_str()), Some(parent));
+    source(relative, read.map(|()| buffer.bytes))
+}
+
+/// Decodes the baseline for a plan or a write, keeping a missing file distinct from an empty one.
+fn source(relative: &RelativePath, read: Result<Vec<u8>, ReadError>) -> Result<Source, ReadError> {
+    let bytes = match read {
         Ok(bytes) => bytes,
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Source {
@@ -318,7 +346,7 @@ fn read_entry(
 /// [`ReadError::NotFile`] for a file that is not regular, and
 /// [`ReadError::Os`] where the file cannot be read.
 fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntryError> {
-    let bytes = read_regular(root, relative)?;
+    let bytes = read_page(root, relative)?;
     codec::read_text(&bytes)
         .map(|text| text.into_owned())
         .map_err(|error| ReadEntryError::UndecodedName {
@@ -327,10 +355,57 @@ fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntry
         })
 }
 
-/// The path and bytes a worker reuses across reads.
+/// Opens the parent of a validated file path below the resolved wiki root.
+/// Each step holds the folder until the next open, so replacing a folder
+/// with a symlink cannot redirect the remaining steps.
+///
+/// # Errors
+///
+/// Returns the first error opening the root or a folder below it.
+pub(crate) fn open_parent(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
+    let mut folder = open_folder(CWD, root.as_os_str())?;
+    let parent = relative
+        .parent()
+        .expect("a file below the root should have a parent");
+    for part in parent {
+        folder = open_folder(folder.as_fd(), part)?;
+    }
+    Ok(folder)
+}
+
+/// Opens the resolved root or one component below an already open folder.
+pub(crate) fn open_folder(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+    // Traversal needs search permission alone where the platform supports it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let access = OFlags::PATH;
+    #[cfg(target_vendor = "apple")]
+    let access = OFlags::from_bits_retain(libc::O_SEARCH.cast_unsigned());
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    let access = OFlags::RDONLY;
+    let flags = access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match openat(at, name, flags, Mode::empty()) {
+        // Some systems report ENOTDIR where O_NOFOLLOW met a link.
+        // A writer skips a link but must still report a regular file.
+        Err(Errno::NOTDIR)
+            if statat(at, name, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink) =>
+        {
+            Err(Errno::LOOP)
+        }
+        result => result,
+    }
+}
+
+/// Reads a walked file or the resolved target of an explicit read.
+fn read_page(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
+    let mut buffer = ReadBuffer::default();
+    buffer.read_page(root, relative)?;
+    Ok(buffer.bytes)
+}
+
+/// The bytes a worker reuses across reads.
 #[derive(Debug, Default)]
 pub(crate) struct ReadBuffer {
-    path: PathBuf,
     bytes: Vec<u8>,
 }
 
@@ -342,19 +417,38 @@ impl ReadBuffer {
         root: &Path,
         relative: &RelativePath,
     ) -> Result<Cow<'_, str>, ReadError> {
-        self.read_regular(root, Path::new(relative.as_str()))?;
+        self.read_page(root, Path::new(relative.as_str()))?;
         codec::read_text(&self.bytes).map_err(|error| ReadError::Decode {
             path: relative.clone(),
             start: error.start(),
         })
     }
 
-    /// Opens a page, an index or the word-count cache as v1's `_open_file`
-    /// does. The open does not wait (`O_NONBLOCK`), as an open of a FIFO
+    /// Explicit reads resolve aliases before coming here. A link anywhere
+    /// on a managed path now belongs to a different entry.
+    fn read_page(&mut self, root: &Path, relative: &Path) -> Result<(), ReadError> {
+        if relative.as_os_str().is_empty() {
+            return Err(ReadError::NotFile {
+                path: relative.to_path_buf(),
+            });
+        }
+        let parent = open_parent(root, relative).map_err(|error| ReadError::Os {
+            path: root.join(relative),
+            error,
+        })?;
+        self.read_regular(root, relative, Some(&parent))
+    }
+
+    /// Opens a file without waiting (`O_NONBLOCK`), as an open of a FIFO
     /// waits for a writer, and the file is judged on the open handle, which
     /// no later swap of its name changes. A regular file is read on that
     /// handle: `O_NONBLOCK` changes no read of a regular file, so the flag stays.
-    fn read_regular(&mut self, root: &Path, relative: &Path) -> Result<(), ReadError> {
+    fn read_regular(
+        &mut self,
+        root: &Path,
+        relative: &Path,
+        parent: Option<&OwnedFd>,
+    ) -> Result<(), ReadError> {
         // A single large file should not set the buffer size for the rest
         // of the walk.
         const MAX_REUSED_BYTES: usize = 256 * 1024;
@@ -363,21 +457,21 @@ impl ReadBuffer {
         } else {
             self.bytes.clear();
         }
-        self.path.clear();
-        self.path.push(root);
-        self.path.push(relative);
-        // A managed index must be a file of its own, even when map
-        // skips the counts walk. An explicit read resolves links first.
         let index = relative.ends_with(INDEX);
         let mut read = || -> io::Result<bool> {
-            let mut flags = libc::O_NONBLOCK;
-            if index {
-                flags |= libc::O_NOFOLLOW;
+            let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            if parent.is_some() || index {
+                flags |= OFlags::NOFOLLOW;
             }
-            let mut file = OpenOptions::new()
-                .read(true)
-                .custom_flags(flags)
-                .open(&self.path)?;
+            let fd = if let Some(parent) = parent {
+                let name = relative
+                    .file_name()
+                    .expect("a file below the root should have a name");
+                openat(parent, name, flags, Mode::empty())?
+            } else {
+                open(root.join(relative), flags, Mode::empty())?
+            };
+            let mut file = File::from(fd);
             if !file.metadata()?.is_file() {
                 return Ok(false);
             }
@@ -398,14 +492,14 @@ impl ReadBuffer {
                 })
             }
             Err(error) => Err(ReadError::Os {
-                path: self.path.clone(),
+                path: root.join(relative),
                 error,
             }),
         }
     }
 }
 
-/// Reads the bytes of the file `relative` below the wiki's root `root`.
+/// Reads settings, a cache file or a merge input, where links are allowed.
 ///
 /// # Errors
 ///
@@ -415,7 +509,7 @@ impl ReadBuffer {
 /// is gone and one larger than memory holds among them.
 pub(crate) fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
     let mut buffer = ReadBuffer::default();
-    buffer.read_regular(root, relative)?;
+    buffer.read_regular(root, relative, None)?;
     Ok(buffer.bytes)
 }
 
