@@ -30,6 +30,10 @@ if any(arg == '--cov' or arg.startswith('--cov=') for arg in sys.argv):
 # clock (see _isolate_ambient_env)
 _AMBIENT_ENV_VARS = [OFFLINE_MODE, WIKI_FREEZE_TIME]
 
+# env vars that point git's user config away from HOME -- dropped with HOME
+# pinned, so no git lookup reads the developer's files (see _isolate_git_home)
+_GIT_HOME_ENV_VARS = ['XDG_CONFIG_HOME']
+
 
 @pytest.fixture(autouse=True)
 def _isolate_trust_store(
@@ -58,14 +62,35 @@ def _isolate_ambient_env() -> Iterator[None]:
     tests assert on, and a value outside true/false makes every in-process
     ``init``/``update_config`` call raise ``ValueError``. A shell set up
     for a fixed-clock run exports ``WIKI_FREEZE_TIME``; inherited, it fixes
-    every stamp and opens every command's stderr with its notice. Tests that
-    need a var set it themselves with the function-scoped ``monkeypatch``,
-    which runs later and is undone per test; the CLI suite's ``_wiki``
-    runner pins ``OFFLINE_MODE`` per subprocess and passes the rest of
-    this environment on.
+    every stamp and opens every command's stderr with its notice. An
+    in-process test that needs a var sets it with the function-scoped
+    ``monkeypatch``, which runs later and is undone per test; a CLI test
+    hands it to the ``_wiki`` runner's ``env`` overlay, and the runner
+    pins ``OFFLINE_MODE`` per subprocess and passes the rest of this
+    environment on.
     """
     monkeypatch = pytest.MonkeyPatch()
     for var in _AMBIENT_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+    yield
+    monkeypatch.undo()
+
+
+@pytest.fixture(scope='session', autouse=True)
+def _isolate_git_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Point ``HOME`` at an empty dir and drop ``XDG_CONFIG_HOME`` for the session.
+
+    The engine's git calls drop ``GIT_CONFIG_GLOBAL`` with the rest of the
+    ``GIT_*`` variables, so the helpers' null-device pin never reaches them:
+    the developer's ``~/.gitconfig``, ``~/.config/git/attributes`` and
+    ``~/.config/git/ignore`` (or the same files under ``$XDG_CONFIG_HOME``)
+    would answer the merge-mapping and ignore lookups. In-process engine
+    calls, the CLI subprocesses and the nested ``wiki _merge`` that ``git
+    merge`` starts all copy this environment, so one guard covers them.
+    """
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setenv('HOME', str(tmp_path_factory.mktemp('home')))
+    for var in _GIT_HOME_ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     yield
     monkeypatch.undo()

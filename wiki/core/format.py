@@ -42,6 +42,9 @@ _BULLET = re.compile(r'[-+*] ')
 _THEMATIC_BREAK = re.compile(r'\*{3,}|-{3,}|_{3,}')
 _SCALAR_HEADER = re.compile(r'\w+:\s*[|>][-+0-9]*')
 
+# the reader and the repair ignore the same run of marks on each frontmatter line
+_LINE_BOM = re.compile(r'^\ufeff+', re.MULTILINE)
+
 # canonical frontmatter field order: the known head keys, then any
 # unrecognized authored keys, then the tool-owned timestamp tail
 _FRONTMATTER_HEAD = (
@@ -83,7 +86,8 @@ _INDICATOR_CHARS = ',[]{}#&*!|>\'"%@`'
 _Fields = dict[str, Optional[tuple[str, Optional[str], str]]]
 
 # a strict-reader finding on a block: (1-based file line, reason, cause), the
-# cause one of 'parse', 'nonmapping', 'nonscalar_key', 'duplicate_key'
+# cause one of 'parse', 'escape',
+# 'nonmapping', 'nonscalar_key', 'duplicate_key'
 _Issue = tuple[int, str, str]
 
 # the top-level keys of a block in document order, each with the 0-based line
@@ -132,6 +136,25 @@ _SHORT_ESCAPES = {
     for letter, char in _ESCAPES.items()
     if letter not in ('\t', ' ', '"', '/', '\\')
 }
+
+# the characters a double-quoted text field holds only as damage: the C0
+# controls, the DEL, and the line breaks NEL, LS, and PS -- what a backslash
+# escape decodes to where LaTeX was typed (\theta, \nu, \frac)
+_FIELD_CONTROLS = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
+
+# the characters authored content holds only as damage: the C0 controls but
+# the tab and the line break, and the DEL
+_CONTENT_CONTROLS = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
+
+# how a parser's problem opens when a double-quoted scalar holds a backslash
+# escape it cannot decode, in libyaml's words (its spelling included) and in
+# the pure loader's
+_ESCAPE_PROBLEMS = (
+    'found unknown escape character',
+    'did not find expected hexdecimal number',
+    'expected escape sequence of',
+    'found invalid Unicode character escape code',
+)
 
 # lone surrogates: text no UTF-8 writer can emit
 _SURROGATES = re.compile(r'[\ud800-\udfff]')
@@ -656,7 +679,7 @@ def repair_frontmatter(
     # line, and the line tests below would read a `# comment` behind one as
     # content -- so it goes, as a file BOM goes on adoption, rather than ride
     # on a key line the order pass may move
-    frontmatter = re.sub(r'^\ufeff', '', frontmatter, flags=re.MULTILINE)
+    frontmatter = _LINE_BOM.sub('', frontmatter)
     # a blank line is never frontmatter structure -- drop strays before
     # any field surgery (block-scalar bodies keep theirs)
     frontmatter = strip_blank_lines(frontmatter)
@@ -928,8 +951,9 @@ def frontmatter_issues(frontmatter: str) -> list[_Issue]:
 
     Each is ``(line, reason, cause)``: the 1-based file line, the
     parser's problem or the wiki's description, and the cause -- a
-    ``'parse'`` error, a ``'nonmapping'`` body, a ``'nonscalar_key'``,
-    or a ``'duplicate_key'``. An empty list is a block the installed
+    ``'parse'`` error, a bad backslash ``'escape'`` in a double-quoted
+    value, a ``'nonmapping'`` body, a ``'nonscalar_key'``, or a
+    ``'duplicate_key'``. An empty list is a block the installed
     PyYAML build accepts as a mapping with unique scalar keys -- the
     verdict is that build's, so a pure-Python wheel rejects a tab
     inside a plain value the C loader accepts.
@@ -951,10 +975,51 @@ def field_text(frontmatter: str, key: str) -> Optional[str]:
     return frontmatter[start:end]
 
 
+def field_line(frontmatter: str, key: str) -> Optional[int]:
+    """Return the 1-based file line of ``key``'s key line, or ``None`` when absent.
+
+    The line :func:`_field_span` opens the field on; the block opens the
+    file, so a block line is a file line.
+    """
+    span = _field_span(frontmatter, key)
+    if span is None:
+        return None
+    start, _ = span
+    return frontmatter.count('\n', 0, start) + 1
+
+
 def is_collection_field(frontmatter: str, /, key: str) -> bool:
     """Return whether ``key`` carries a sequence or mapping in a block the parser accepts."""
     fields = _scalar_fields(frontmatter)
     return bool(fields) and (key in fields) and (fields[key] is None)
+
+
+def quoted_controls(
+    frontmatter: str,
+    /,
+    key: str,
+) -> list[tuple[str, Optional[str]]]:
+    r"""Return the control characters a double-quoted ``key`` holds in a block the parser accepts.
+
+    Each is ``(code point, escape)`` -- ``('U+000C', '\\f')``, the escape
+    ``None`` for a character with no one-letter spelling -- once per
+    character, in order of first appearance. Only a double-quoted scalar
+    decodes a backslash, so a plain, single-quoted, or block value holds
+    its text as typed and names nothing here; neither does an escape
+    that decodes to text.
+    """
+    fields = _scalar_fields(frontmatter)
+    if not fields or (fields.get(key) is None):
+        return []
+    value, style, _ = fields[key]
+    if style != '"':
+        return []
+    result = []
+    for char in dict.fromkeys(_FIELD_CONTROLS.findall(value)):
+        escape = _SHORT_ESCAPES.get(char)
+        spelling = f'\\{escape}' if escape else None
+        result.append((f'U+{ord(char):04X}', spelling))
+    return result
 
 
 def comment_cuts_desc(frontmatter: str) -> bool:
@@ -973,7 +1038,7 @@ def comment_cuts_desc(frontmatter: str) -> bool:
         return False
     text = field_text(frontmatter, 'desc') or ''
     # only a comment start after value text on a value line cuts anything
-    lines = [line for line in text.split('\n') if not line.lstrip().startswith('#')]
+    lines = [line for line in text.split('\n') if not _is_comment_line(line)]
     return re.search(r'\S[ \t]+#', '\n'.join(lines)) is not None
 
 
@@ -1126,7 +1191,8 @@ def read_frontmatter_category(frontmatter: str) -> str:
 def field_value(line: str, *, key: Optional[str] = None) -> str:
     """Extract one frontmatter line's value for per-line matching.
 
-    Strips a ``key:`` prefix and surrounding YAML quotes
+    Skips leading byte order marks as the composer does. Strips a
+    ``key:`` prefix and surrounding YAML quotes
     (:func:`unquote`), else returns the stripped line -- search's
     per-line field-mode extraction, kept beside the quoting rules it
     inverts. Unlike :func:`read_frontmatter_field`, which resolves the
@@ -1138,6 +1204,7 @@ def field_value(line: str, *, key: Optional[str] = None) -> str:
     scalar's continuation, whatever its shape), so nothing strips; ``None``
     leaves the line grammar's key shape to strip.
     """
+    line = line.lstrip('\ufeff')
     if key == '':
         return line.strip()
     if key is None:
@@ -1202,7 +1269,7 @@ def field_line_ranges(
 
     Args:
         frontmatter: Parsed frontmatter string (including delimiters).
-        lines: Full file lines (from ``text.split('\n')``).
+        lines: Full file lines, split on ``\n``.
         fields: Field names to match.
 
     """
@@ -1212,7 +1279,7 @@ def field_line_ranges(
     key_at = _key_at(frontmatter)
     current_field = None
     for index in range(1, end):
-        line = lines[index]
+        line = lines[index].lstrip('\ufeff')
         lineno = index + 1
         # check for field key
         if key_at is not None:
@@ -1586,6 +1653,25 @@ def wrapped_marker_lines(masked: str, text: str) -> list[int]:
     return result
 
 
+def control_characters(text: str) -> list[tuple[int, str]]:
+    r"""Return the control characters in ``text`` as ``(line, code point)`` pairs, in order.
+
+    A tab and a line break are text; any other C0 control, or the DEL, is
+    what a decoded backslash escape leaves where LaTeX stood (a form
+    feed for the ``\f`` of ``\frac``). Lines are 1-based and end at a
+    line break alone, so a form feed never opens one. The raw text is
+    scanned, code included: an escape decodes there as it does in prose.
+    """
+    # a text holding none is the common case: one search settles it
+    if _CONTENT_CONTROLS.search(text) is None:
+        return []
+    result = []
+    for lineno, line in enumerate(text.split('\n'), 1):
+        for char in _CONTENT_CONTROLS.findall(line):
+            result.append((lineno, f'U+{ord(char):04X}'))
+    return result
+
+
 # ------ helper classes
 
 
@@ -1699,8 +1785,6 @@ def _flow_depth(
     text: str,
     depth: int,
     quote: Optional[str] = None,
-    *,
-    bound: Optional[int] = None,
 ) -> tuple[int, Optional[str]]:
     """Return the flow-collection nesting depth after ``text`` and the quote it leaves open.
 
@@ -1708,9 +1792,7 @@ def _flow_depth(
     scalar -- one opening where a value starts on this line (the line
     start, or after ``[``, ``{``, ``,``, ``:``, ``-``, ``?``), or
     ``quote`` left open by the line above -- is text up to its closing
-    quote, and a ``#`` after whitespace ends the line as a comment. With
-    ``bound`` the walk stops at the first bracket nesting past it, depth
-    past the bound returned.
+    quote, and a ``#`` after whitespace ends the line as a comment.
     """
     index = 0
     prev = None  # the last non-whitespace character; None where a value starts
@@ -1733,8 +1815,6 @@ def _flow_depth(
             return depth, None
         if char in ('[', '{'):
             depth += 1
-            if (bound is not None) and (depth > bound):
-                return depth, None
         elif char in (']', '}'):
             depth = max(depth - 1, 0)
         if not char.isspace():
@@ -1743,51 +1823,68 @@ def _flow_depth(
     return depth, None
 
 
-def _nested_too_deep(body: str) -> Optional[int]:
+def _nested_too_deep(body: str, loader: type) -> Optional[int]:
     """Return the body line where collections nest past :data:`_MAX_NESTING`, or ``None``.
 
-    Flow brackets nest from a value opening with one, across the lines
-    that continue it (quoted spans and comments skipped); a run of
-    ``- ``/``? `` indicators opening a line nests within it. A block
-    scalar's body and the continuation lines of a plain or quoted value
-    are text, whatever they hold.
+    ``loader``'s parser counts the levels: it emits an event as each
+    collection opens and closes, holding the open ones on a stack where
+    the composer recurses, so the count is the depth that loader would
+    compose, whatever the shape. The root collection, which holds the
+    fields, is level 0. A parse error before the bound returns ``None``,
+    left for the composer to report. libyaml's own 1000-level cap is not
+    such an error: that body is refused on the line that passes the bound.
+    Nor is a tag directive whose prefix is not UTF-8, which the C loader
+    reads and its composer never decodes.
     """
-    # a level opens only on a bracket or on a `- `/`? ` indicator, so a body
-    # holding no more of those characters than the bound cannot nest past it
-    if sum(body.count(char) for char in '[{-?') <= _MAX_NESTING:
+    # each collection opens on a character of its own -- a bracket, a `-`
+    # item, or a key's `?` or `:` -- so a body holding no more of them than
+    # the root and the bound cannot nest past it
+    if sum(body.count(char) for char in '[{-?:') <= _MAX_NESTING + 1:
         return None
-    depth = 0
-    quote = None
-    body_indent = None  # the header indentation of an open block scalar
-    value_indent = None  # the indentation of a key whose value continues below
-    for lineno, line in enumerate(body.split('\n')):
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip())
-        if (body_indent is not None) and (indent > body_indent):
-            continue
-        body_indent = None
-        if (value_indent is not None) and (indent > value_indent):
-            continue
-        value_indent = None
-        # inside an open flow collection every line continues it
-        if depth:
-            depth, quote = _flow_depth(line, depth, quote, bound=_MAX_NESTING)
-            if depth > _MAX_NESTING:
-                return lineno
-            continue
-        chain = re.match(r'\s*((?:[-?]\s+)*)', line)
-        if len(chain.group(1).split()) > _MAX_NESTING:
-            return lineno
-        value = re.sub(r'^(?:[&!]\S*(?:\s+|$))+', '', _line_value(line))
-        if re.fullmatch(r'[|>][-+0-9]*(?:[ \t]+#.*)?', value):
-            body_indent = indent
-        elif value[:1] in ('[', '{'):
-            depth, quote = _flow_depth(value, 0, bound=_MAX_NESTING)
-            if depth > _MAX_NESTING:
-                return lineno
-        elif value:
-            value_indent = indent
+    import yaml
+
+    depth = -1  # the root collection opens level 0
+    previous = None
+    # the events after which a failed event opens a document
+    boundaries = (yaml.StreamStartEvent, yaml.DocumentEndEvent)
+    try:
+        parser = loader(body)
+        try:
+            while True:
+                # the C loader fails only the event whose text is not UTF-8,
+                # the parser already past it; after a boundary that event opens
+                # a document, whose directives the composer never decodes, so
+                # the count goes on -- any other is a node whose tag the
+                # composer fails on before it nests further
+                try:
+                    if not parser.check_event():
+                        break
+                    event = parser.get_event()
+                except UnicodeDecodeError:
+                    if isinstance(previous, boundaries):
+                        previous = None
+                        continue
+                    return None
+                if isinstance(event, yaml.CollectionStartEvent):
+                    depth += 1
+                    if depth > _MAX_NESTING:
+                        return body.count('\n', 0, event.start_mark.index)
+                elif isinstance(event, yaml.CollectionEndEvent):
+                    depth -= 1
+                previous = event
+        finally:
+            parser.dispose()
+    except (yaml.YAMLError, UnicodeEncodeError, ValueError) as e:
+        # libyaml stops at 1000 levels, and scanning ahead to resolve a key it
+        # can stop before emitting the event past the bound: the pure parser,
+        # which has no cap, counts that body, and where it stops first on a
+        # character libyaml accepts, the cap's own line holds the opener, as
+        # libyaml holds back only the tokens of the line it scans
+        if getattr(e, 'problem', None) == 'exceeded maximum nesting depth':
+            line = _nested_too_deep(body, yaml.SafeLoader)
+            if line is None:
+                line = body.count('\n', 0, e.problem_mark.index)
+            return line
     return None
 
 
@@ -1805,7 +1902,7 @@ def _collection_text(text: str) -> Optional[str]:
     kept = []
     quote = None
     for line in (value, *body.split('\n')):
-        if (quote is None) and line.lstrip().startswith('#'):
+        if (quote is None) and _is_comment_line(line):
             continue
         kept.append(_uncommented(line, quote))
         _, quote = _flow_depth(line, 0, quote)
@@ -1856,6 +1953,14 @@ def _is_valueless(indicator: str, body: str, *, nulls: tuple[str, ...]) -> bool:
     return folded in nulls
 
 
+def _is_comment_line(line: str, *, indented: bool = True) -> bool:
+    """Classify the line as the composer sees it, keeping the original for writes."""
+    line = line.lstrip('\ufeff')
+    if indented:
+        line = line.lstrip()
+    return line.startswith('#')
+
+
 def _comment_lines(body: str, *, indented: bool = True) -> str:
     """Return the comment lines of a field body, newline-terminated and in order.
 
@@ -1866,9 +1971,7 @@ def _comment_lines(body: str, *, indented: bool = True) -> str:
     comment is comment text.
     """
     lines = body.split('\n')
-    comments = [line for line in lines if line.lstrip().startswith('#')]
-    if not indented:
-        comments = [line for line in comments if line.startswith('#')]
+    comments = [line for line in lines if _is_comment_line(line, indented=indented)]
     return ''.join(f'{line}\n' for line in comments)
 
 
@@ -1947,9 +2050,10 @@ def _end_line(lines: list[str]) -> int:
     """
     end = len(lines) - 1
     index = end - 1
-    while (index > 0) and re.match(r'[ \t]*#', lines[index]):
+    while (index > 0) and re.match(r'[ \t]*#', lines[index].lstrip('\ufeff')):
         index -= 1
-    if (index > 0) and re.fullmatch(r'\.\.\.(?:[ \t]+#.*)?[ \t]*', lines[index]):
+    marker = lines[index].lstrip('\ufeff').removesuffix('\r')
+    if (index > 0) and re.fullmatch(r'\.\.\.(?:[ \t]+#.*)?[ \t]*', marker):
         return index
     return end
 
@@ -2008,7 +2112,8 @@ def _key_pattern(key: str) -> str:
     """Return the line grammar's regex for ``key``'s key line, quoted or not, up to its colon."""
     spelled = re.escape(key)
     return (
-        rf'^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
+        r'^\ufeff*(?:[&!]\S*[ \t]+)*'
+        rf'(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:(?=[ \t]|$)'
     )
 
 
@@ -2076,22 +2181,23 @@ def _compose_block(
         offset = 1
     if lines and (lines[-1].rstrip() == '---'):
         lines = lines[:-1]
-    # a BOM at column 0 is skipped by the C loader on any line but by the pure
-    # reader only at the stream start, so they go before the parse and both
-    # loaders mark the same stream (a line count the marks index by)
-    body = re.sub(r'^\ufeff', '', '\n'.join(lines) + '\n', flags=re.MULTILINE)
-    # nesting past the bound is refused before it reaches either loader's
-    # recursion (see _MAX_NESTING), on the line that passes it
-    deep = _nested_too_deep(body)
-    if deep is not None:
-        reason = f'collections nested deeper than {_MAX_NESTING} levels'
-        return 'invalid', {}, ((deep + offset + 1, reason, 'parse'),), (), False
+    # the C loader skips a BOM at column 0 on any line, the pure reader
+    # only at the stream start. libyaml excludes a leading BOM from its
+    # offsets, so strip the whole prefix before the parse to keep each key
+    # on its own source line with either loader
+    body = _LINE_BOM.sub('', '\n'.join(lines) + '\n')
     # the C loader is a build-time option of the PyYAML wheel; values and
     # styles match the pure loader's, which raises RecursionError on nesting
     # the C loader composes, while the C loader raises UnicodeEncodeError,
     # not a YAML error, encoding a lone surrogate for libyaml, and an escape
     # past U+10FFFF raises ValueError from the pure loader's chr()
     loader = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+    # nesting past the bound is refused before it reaches either loader's
+    # recursion (see _MAX_NESTING), on the line that passes it
+    deep = _nested_too_deep(body, loader)
+    if deep is not None:
+        reason = f'collections nested deeper than {_MAX_NESTING} levels'
+        return 'invalid', {}, ((deep + offset + 1, reason, 'parse'),), (), False
     try:
         root = yaml.compose(body, Loader=loader)
     except (yaml.YAMLError, RecursionError, UnicodeEncodeError, ValueError) as e:
@@ -2169,7 +2275,7 @@ def _compose_block(
             # writer can emit, so the block reads as the C loader rejects it
             if _SURROGATES.search(value_node.value):
                 reason = 'found invalid Unicode character escape code'
-                return 'invalid', {}, ((file_line, reason, 'parse'),), (), False
+                return 'invalid', {}, ((file_line, reason, 'escape'),), (), False
         else:
             fields[key] = None
     # an alias composes as the anchored node object reached a second time; a
@@ -2212,10 +2318,21 @@ def _parse_issue(error: Exception, body: str, offset: int) -> _Issue:
     error without a mark (a character YAML forbids, the recursion limit)
     locates by the first forbidden character, else names the block's
     first line. A problem worded as a fragment ("but found another
-    document") keeps the context it continues.
+    document") keeps the context it continues. A backslash escape a
+    double-quoted scalar cannot decode is the ``'escape'`` cause; every
+    other error is ``'parse'``. An escape past U+10FFFF, on which the
+    pure loader raises a bare ``ValueError``, is worded and located as
+    the C loader's finding.
     """
     import yaml
 
+    # the pure loader's chr() raises on an escape past U+10FFFF with no mark
+    # and no problem: the C loader's finding, on the line the scanner stopped
+    if type(error) is ValueError:
+        stopped = _escape_past_unicode(body)
+        if stopped is not None:
+            line = body.count('\n', 0, stopped) + offset + 1
+            return line, 'found invalid Unicode character escape code', 'escape'
     mark = getattr(error, 'problem_mark', None)
     context = getattr(error, 'context', None)
     context_mark = getattr(error, 'context_mark', None)
@@ -2276,7 +2393,35 @@ def _parse_issue(error: Exception, body: str, offset: int) -> _Issue:
         first = body.count('\n', 0, context_mark.index) + offset + 1
         context_head = str(context).split(';')[0]
         reason = f'{context_head} (first at line {first})'
-    return line, str(reason), 'parse'
+    # an escape the scalar cannot decode is its own cause: the value is quoted
+    # already, so the remedy is a different quoting, not a quote
+    problem = str(getattr(error, 'problem', None))
+    cause = 'escape' if problem.startswith(_ESCAPE_PROBLEMS) else 'parse'
+    # libyaml misspells the word in its problem for a bad \x or \u number
+    reason = str(reason).replace('hexdecimal', 'hexadecimal')
+    return line, reason, cause
+
+
+def _escape_past_unicode(body: str) -> Optional[int]:
+    r"""Return where the pure scanner stops on a ``\U`` escape past U+10FFFF, else ``None``.
+
+    The scanner raises ``ValueError`` from ``chr`` with its reader on the
+    escape's number, and the error carries no position, so the body is
+    scanned again for it. A ``ValueError`` raised anywhere else (a
+    directive's version number too long for ``int``) is not this finding.
+    """
+    import yaml
+
+    scanner = yaml.SafeLoader(body)
+    try:
+        while scanner.check_token():
+            scanner.get_token()
+    except ValueError:
+        index = scanner.get_mark().index
+        return index if body[index - 2 : index] == '\\U' else None
+    finally:
+        scanner.dispose()
+    return None
 
 
 def _continues_a_scalar(line: str) -> bool:
@@ -2322,6 +2467,7 @@ def _read_field_lines(frontmatter: str, key: str) -> Optional[str]:
     """
     # the key line: its colon followed by a space or the line end, as the
     # whole line grammar has it
+    frontmatter = _LINE_BOM.sub('', frontmatter)
     key_line = _key_pattern(key)
     match = re.search(rf'{key_line}[^\S\n]*(.*)$', frontmatter, re.MULTILINE)
     if match is None:
@@ -2524,7 +2670,7 @@ def _is_unset_field(frontmatter: str, key: str) -> bool:
         value, style, tag = entry
         # plain and resolved as null: an explicit !!str tag makes it text
         return (value == 'null') and (style is None) and tag.endswith(':null')
-    text = field_text(frontmatter, key)
+    text = field_text(_LINE_BOM.sub('', frontmatter), key)
     if text is None:
         return True
     indicator, _, body = text.partition('\n')
@@ -2558,15 +2704,17 @@ def _is_plain_safe(value: str) -> bool:
         return False
     # a value a strict reader resolves as a typed scalar and then cannot
     # construct -- a date no calendar has (2024-02-30), a numeral of
-    # underscores alone (0x_) -- is one it rejects; yaml loads here, after
-    # the cheap tests above, so the common plain value stays import-free
+    # underscores alone (0x_), a sexagesimal float whose place values pass
+    # the largest double (1:0:...:0.) -- is one it rejects; yaml loads here,
+    # after the cheap tests above, so the common plain value stays
+    # import-free
     import yaml
 
     resolved = yaml.resolver.Resolver().resolve(yaml.ScalarNode, value, (True, False))
     if resolved != 'tag:yaml.org,2002:str':
         try:
             yaml.safe_load(f'k: {value}\n')
-        except (yaml.YAMLError, ValueError):
+        except (yaml.YAMLError, ValueError, OverflowError):
             return False
     return True
 

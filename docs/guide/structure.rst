@@ -70,6 +70,14 @@ the missing index (with a ``desc: ...`` placeholder to fill in), and until
 then ``wiki map`` renders the folder as ``name/ (unindexed)`` with no
 children, and ``wiki lint`` reports the missing index.
 
+An ``_index.md`` must be a regular file of its own. A command that needs
+the index reports a broken link, a link to a file, a non-regular file such
+as a FIFO, or an index that aliases another page in the walk. For example,
+``Cannot read notes/_index.md (a symlink).`` names the offending index.
+``wiki map`` treats a directory at the index path, including a link to a
+directory, as an unindexed folder. It checks for file links even when
+reusing cached word counts.
+
 Navigation is index-driven, not filesystem-driven: ``wiki map`` walks the link
 blocks, so a file added to disk does not appear until ``wiki update`` links it
 in, and a row whose target has vanished renders as ``(broken)`` until pruned.
@@ -94,7 +102,12 @@ at once, with no placeholder left to fill in:
    $ wiki new topics/guides --desc "How-to guides." --content "Start here."
 
 The parent folder (``topics/`` here) must already exist and be indexed — each
-level carries its own authored index.
+level carries its own authored index. Each folder name on the path must keep
+to the naming policy (see :doc:`/configuration`), and a name that is blank, or
+that opens or ends with white space, is refused before the naming policy is
+applied to it (``Invalid folder name 'guides ': opens or ends with white
+space``), since white space at an end is lost wherever the name is typed. The
+first name on the path that breaks either rule is the one named.
 
 To convert a page into a folder — say ``topics/example.md`` into
 ``topics/example/`` — create the directory, move the page's content into it
@@ -141,8 +154,8 @@ The wiki root
 
 The root of a wiki is **declared** by the presence of ``.wiki/settings.json``.
 ``wiki init`` writes it, and every mutating command restores a missing one (as
-``{}``, meaning all defaults) — the file is load-bearing even when empty,
-because it marks where the wiki begins.
+``{}``, meaning all defaults) unless git still holds it — the file is
+load-bearing even when empty, because it marks where the wiki begins.
 
 Every command except ``install`` and ``init`` resolves the wiki to operate on,
 in order:
@@ -153,10 +166,9 @@ in order:
 3. From the nearest directory in the chain holding ``_index.md`` (the current
    directory itself, or — for a raw, not-yet-indexed folder — its nearest
    indexed ancestor): the topmost ``_index.md`` in that chain. Such an
-   **undeclared** tree works, with a notice on stderr that ``wiki update``
-   will restore the marker. A raw directory that holds an indexed folder of
-   its own is a project directory, not part of an outer tree, and does not
-   climb.
+   **undeclared** tree works, with a notice on stderr that the settings file
+   is missing. A raw directory that holds an indexed folder of its own is a
+   project directory, not part of an outer tree, and does not climb.
 4. A ``wiki/`` folder under the current directory, when declared or indexed.
 
 If none match, the command fails, naming what it looked for. See
@@ -185,8 +197,11 @@ never author content there. Contents:
    The per-wiki settings file and the declared-root marker. All keys are
    optional and documented at :doc:`/configuration`. ``wiki init`` seeds it
    with the full ``naming`` defaults block so the knobs are discoverable;
-   a restored marker is bare ``{}`` — both mean the same defaults, so deleting
-   the file drops any custom policy for good.
+   a restored marker is bare ``{}`` — both mean the same defaults, so a
+   restored file holds no custom policy. A missing file that git still holds
+   is not replaced: ``wiki update``, ``wiki new``, ``wiki lint``,
+   ``wiki config`` and a scaffolding ``wiki init`` stop until it is restored
+   from git (see :doc:`/configuration`).
 
 ``cache/``
    Derived state: the word-counts cache and the ``wiki search`` index (see
@@ -218,17 +233,75 @@ the region the ``wiki read`` slice options select and ``wiki match`` scans
 (an unsliced read also returns the frontmatter).
 
 The cache maintains itself: entries whose mtime or size no longer match are
-recomputed lazily, a corrupt cache is discarded and rebuilt, and a failed
-cache write never fails a command. The cache directory carries its own
-``.gitignore`` (containing ``*``) so it never needs host-repo ignore
-configuration, and it can be deleted at any time — the worst case is a full
-recompute on the next run.
+recomputed lazily, and so is an entry whose count its file cannot hold (below
+zero, or more words than the file has bytes). A corrupt cache is discarded
+and rebuilt, one nested more than 512 levels deep, holding a lone surrogate
+escape or holding an integer of more digits than Python reads (4,300 by
+default) included, and a failed cache write never fails a command. The cache
+directory carries its own ``.gitignore`` (containing ``*``) so it never needs
+host-repo ignore configuration, and you can delete the word-count cache while Wiki is idle.
 
-``wiki search`` keeps a second derived store beside the counts,
-``.wiki/cache/search.db``, on the same contract: each search refreshes the
-index for added, changed, and removed pages (by mtime and size) before
-ranking, a corrupt or read-only database, or one whose journal file the
-process cannot write, is deleted and rebuilt, and a schema change drops
-and rebuilds the tables. Deleting the cache directory therefore also costs a
-full reindex on the next search. ``wiki map`` and ``wiki search`` recreate
-the directory silently; only ``wiki update`` announces the recreation.
+Each search refreshes ``.wiki/cache/search.db`` for pages added, changed
+or removed since the last query. Wiki compares paths, modification times
+and sizes. Reserve that path for the index. Wiki rebuilds damaged tables
+it recognizes and treats an unreadable SQLite header at the local cache
+path as corruption. If the index or its write-ahead log is read-only,
+Wiki builds a temporary index for the query. Restore write access to
+reuse the index between searches.
+
+If Wiki cannot identify the database or finds a journal without its
+database, it leaves the files in place. Stop all searches and move
+``search.db`` and its ``-wal``, ``-shm`` and ``-journal`` files together
+to a backup folder. The next search builds a fresh index.
+
+To move this cache, move the entire cache folder while Wiki is idle and
+point an untracked directory link at the new location. Keep a separate
+cache for each wiki. SQLite expects its database and journal files together.
+Search refuses individual symbolic links and hard links at those names.
+
+Symbolic links git tracks
+-------------------------
+
+A command that writes in the wiki — ``init``, ``config``, ``update``,
+``new``, ``search`` and ``map`` — refuses a symbolic link git tracks where it
+would write through one, before its first write: each link on the path it
+names the wiki by, ``.wiki``, ``.wiki/cache`` for each of them but
+``config``, which writes no cache, and the files of the search index there
+for ``search``, its rollback journal among them, which SQLite writes through
+a link. A clone's committed link there, such as a wiki folder committed as
+``wiki -> ../elsewhere``, would otherwise have the command write pages,
+indexes, settings or caches wherever the link leads, outside the repository.
+The refusal is ``Cannot write to the wiki: <path> is a symlink git
+tracks.``, with exit 2. For a link on the path that names the wiki, it goes
+on to say where the link leads and, if the user made the link, to name the
+wiki by its real path or enter its folder with ``cd -P``, either of which
+holds no link. That is for a link the user made that a repository above the
+wiki tracks, such as a home folder kept as one that tracks
+``work -> ../ext/work``; a clone's committed link leads where the clone chose,
+so check where it leads first. A clone may choose both names, so the path and
+where its link leads are quoted, as Python's ``repr`` shows them, with a line
+end or an escape sequence in them shown as text. For a link below the wiki's
+root, it says that a folder can be shared through a symlink git does not
+track. git is asked as the Obsidian install asks it (see
+:doc:`/guide/obsidian`), so a link below a ``.git`` where git cannot tell
+whether it tracks the link is refused too, with ``Cannot write to the wiki:
+<path> is a symlink, and git could not tell whether it is tracked (<the line
+git failed with>).`` Wiki checks each link it encounters, including links
+inside the target of a local link. A local directory link can point to
+a wiki or cache stored elsewhere. All directories traversed before
+``..`` must exist. The search index and journals have the additional
+file checks above.
+
+The path a command names the wiki by is its ``--path``, read from the current
+directory where it is relative, or, with no ``--path``, the current directory
+and, where the wiki is the ``wiki/`` folder under it, that folder. The current
+directory is read as the shell reached it, from ``PWD``, where ``PWD`` names
+the current directory: a shell that changes into ``wiki`` through a committed
+link keeps that path in ``PWD``, while the process sees only the folder the
+link leads to. A command started in a folder with no such ``PWD``, as another
+program may start it, has no path to that folder but the folder's own, so a
+link it was reached through is not checked.
+
+``update --check``, ``map --no-words``, ``lint``, ``read`` and ``match`` write
+nothing. They can reach a wiki through a linked folder. Index checks still
+apply during a walk. A named read cannot follow a link out of the wiki.

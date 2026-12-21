@@ -2,38 +2,63 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import pathlib
 import shutil
 import sqlite3
-from typing import Optional
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from tests._helpers import _require_folding
+from wiki import exceptions
 from wiki.core.wiki import Wiki
+from wiki.util import filesystem
 
-from ._helpers import _capture_notices, _make_wiki, _set_exclude_patterns
+from ._helpers import (
+    _capture_notices,
+    _make_wiki,
+    _set_exclude_patterns,
+)
 
 __all__ = [
     'test_search_ranks_metadata_and_refreshes_incrementally',
+    'test_concurrent_first_searches_share_the_index',
     'test_search_serves_an_edited_page_by_its_current_text_alone',
     'test_search_ranks_desc_matches_above_body_prose',
     'test_search_orders_equal_scores_by_path',
     'test_search_never_returns_index_pages',
     'test_search_skips_excluded_paths',
     'test_search_supports_scope_tags_prefixes_and_raw_queries',
+    'test_search_quotes_control_characters_in_query_errors',
     'test_search_dedupes_duplicate_query_terms',
     'test_search_propagates_non_query_operational_errors',
     'test_search_scopes_to_exact_subtree',
     'test_search_and_match_canonicalize_scope_casing',
-    'test_search_does_not_reread_unchanged_unreadable_pages',
+    'test_search_rereads_an_unchanged_unreadable_page_only_where_a_read_can_pass',
     'test_search_notices_unreadable_pages_per_read_attempt',
     'test_search_notices_unreadable_pages_in_path_order',
     'test_search_retries_indexed_pages_after_a_transient_read_failure',
+    'test_search_skips_a_page_swapped_for_a_fifo_after_the_walk',
     'test_search_rebuilds_a_corrupt_index',
-    'test_search_heals_a_readonly_index_family',
+    'test_search_keeps_an_unreadable_catalog',
+    'test_search_keeps_an_index_rebuilt_by_another_writer',
+    'test_search_initializes_an_empty_database_in_a_shared_cache',
+    'test_search_preserves_an_unrelated_database',
+    'test_search_leaves_an_unrelated_write_ahead_log_in_place',
+    'test_search_preserves_other_data_in_an_index',
+    'test_search_rechecks_the_index_under_the_write_lock',
+    'test_search_preserves_unknown_bytes_in_a_shared_folder',
+    'test_search_preserves_a_link_to_an_unrecognized_file',
+    'test_search_preserves_an_unrecognized_journal',
+    'test_search_keeps_an_index_it_cannot_open',
+    'test_search_rebuilds_an_incomplete_index',
+    'test_search_preserves_a_readonly_index_family',
     'test_search_raises_once_for_a_readonly_cache_dir',
     'test_search_rebuilds_an_outdated_schema_cache',
+    'test_search_reindexes_stale_fields_and_unreadable_pages',
 ]
 
 
@@ -80,6 +105,26 @@ def test_search_ranks_metadata_and_refreshes_incrementally(
     # a removed page leaves the results
     title_hit.unlink()
     assert all(path != 'core/title-hit.md' for path, _, _ in wiki.search('mnemosyne'))
+
+
+def test_concurrent_first_searches_share_the_index(tmp_path: pathlib.Path) -> None:
+    """Readers arriving together can all use the first index and its refresh."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    start = threading.Barrier(4)
+
+    def search() -> list[str]:
+        """Search from a separate reader as soon as all readers are ready."""
+        reader = Wiki(tmp_path)
+        start.wait(timeout=10)
+        return [path for path, *_ in reader.search('content')]
+
+    with ThreadPoolExecutor(max_workers=start.parties) as pool:
+        results = [pool.submit(search) for _ in range(start.parties)]
+        for result in results:
+            assert result.result() == ['core/page.md']
+    (tmp_path / 'core' / 'page.md').write_text('Edited.\n', encoding='utf-8')
+    assert not wiki.search('content')
+    assert wiki.search('edited')[0][0] == 'core/page.md'
 
 
 def test_search_serves_an_edited_page_by_its_current_text_alone(
@@ -230,6 +275,16 @@ def test_search_supports_scope_tags_prefixes_and_raw_queries(
         wiki.search('[', raw=True)
 
 
+def test_search_quotes_control_characters_in_query_errors(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Neither the expression nor SQLite's description can control a terminal."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    with pytest.raises(ValueError, match='Invalid FTS5 query') as caught:
+        wiki.search('"missing\x1b[2J":word', raw=True)
+    assert str(caught.value).isprintable()
+
+
 def test_search_dedupes_duplicate_query_terms(tmp_path: pathlib.Path) -> None:
     """Duplicate safe-query terms match exactly what their deduped form does.
 
@@ -267,7 +322,7 @@ def test_search_propagates_non_query_operational_errors(
         encoding='utf-8',
     )
 
-    class LockedConnection(sqlite3.Connection):
+    class MockLockedConnection(sqlite3.Connection):
         """Fail the ranked MATCH query with a lock, not a query error."""
 
         def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
@@ -280,7 +335,7 @@ def test_search_propagates_non_query_operational_errors(
     original_connect = sqlite3.connect
 
     def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
-        return original_connect(*args, factory=LockedConnection, **kwargs)
+        return original_connect(*args, factory=MockLockedConnection, **kwargs)
 
     monkeypatch.setattr(sqlite3, 'connect', connect)
     with pytest.raises(sqlite3.OperationalError, match='database is locked'):
@@ -314,14 +369,8 @@ def test_search_and_match_canonicalize_scope_casing(tmp_path: pathlib.Path) -> N
     reported paths in true casing: the spelled form would scope search
     to nothing while match reported paths under the caller's spelling.
     """
-    # scope casing only diverges where the filesystem folds case; probe
-    # the tmp_path filesystem rather than assume the platform
-    case_probe = tmp_path / 'CaseProbe'
-    case_probe.mkdir()
-    insensitive = (tmp_path / 'caseprobe').exists()
-    case_probe.rmdir()
-    if not insensitive:
-        pytest.skip('requires a case-insensitive filesystem')
+    # scope casing only diverges where the filesystem folds case
+    _require_folding(tmp_path, 'CaseProbe', 'caseprobe')
     wiki = _make_wiki(tmp_path, folders={'core': []})
     (tmp_path / 'core' / 'page.md').write_text(
         '# page\n\nScopetoken prose.\n',
@@ -336,37 +385,57 @@ def test_search_and_match_canonicalize_scope_casing(tmp_path: pathlib.Path) -> N
     assert [relpath for relpath, _, _ in reported] == ['core/page.md']
 
 
-def test_search_does_not_reread_unchanged_unreadable_pages(
+@pytest.mark.parametrize(
+    argnames=('failure', 'attempts'),
+    argvalues=[('not-utf8', 1), ('not-regular', 1), ('denied', 2)],
+    ids=['not-utf8', 'not-regular', 'denied'],
+)
+def test_search_rereads_an_unchanged_unreadable_page_only_where_a_read_can_pass(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    attempts: int,
 ) -> None:
-    """An unchanged read failure stays off the incremental refresh path."""
+    """A never-indexed page whose read fails is read again only where that can pass.
+
+    A page that is not UTF-8 or not a regular file fails the same way
+    until it changes, so the next query leaves it alone. A read that
+    fails for another reason, such as a mode the page may not be read
+    under, can pass with no change to the page's time or size, which
+    ``chmod`` changes neither of, so each query reads it again and
+    narrates the skip again.
+    """
     wiki = _make_wiki(tmp_path, folders={'core': []})
-    unreadable = tmp_path / 'core' / 'unreadable.md'
-    unreadable.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
-    original_read_text = pathlib.Path.read_text
-    attempts = 0
+    page = tmp_path / 'core' / 'unreadable.md'
+    if failure == 'not-utf8':
+        page.write_bytes(b'\xff\xfe hidden\n')
+    else:
+        page.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
+    original_open_regular = filesystem.open_regular
+    tried = 0
 
-    def read_text(
-        path: pathlib.Path,
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-    ) -> str:
-        nonlocal attempts
-        if path == unreadable:
-            attempts += 1
-            raise OSError('unreadable')
-        return original_read_text(path, encoding=encoding, errors=errors)
+    def open_regular(path: pathlib.Path, *, follow: bool = True) -> int:
+        nonlocal tried
+        if path != page:
+            return original_open_regular(path, follow=follow)
+        tried += 1
+        if failure == 'not-regular':
+            raise exceptions._NotRegularFileError(path=path)
+        if failure == 'denied':
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return original_open_regular(path, follow=follow)
 
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    monkeypatch.setattr(filesystem, 'open_regular', open_regular)
+    notices = _capture_notices(wiki)
     assert wiki.search('hidden') == []
     assert wiki.search('hidden') == []
-    assert attempts == 1
+    assert tried == attempts
+    skips = [event for event in notices if type(event).__name__ == 'ReadSkipEvent']
+    assert [event.path for event in skips] == ['core/unreadable.md'] * attempts
 
 
 def test_search_notices_unreadable_pages_per_read_attempt(
     tmp_path: pathlib.Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed refresh read fires the typed skip notice, once per attempt.
 
@@ -374,27 +443,17 @@ def test_search_notices_unreadable_pages_per_read_attempt(
     tombstone never re-reads the page, so it draws no repeat notice.
     """
     wiki = _make_wiki(tmp_path, folders={'core': []})
-    unreadable = tmp_path / 'core' / 'unreadable.md'
-    unreadable.write_text('# unreadable\n\nHidden token.\n', encoding='utf-8')
-    original_read_text = pathlib.Path.read_text
-
-    def read_text(
-        path: pathlib.Path,
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-    ) -> str:
-        if path == unreadable:
-            raise OSError('unreadable')
-        return original_read_text(path, encoding=encoding, errors=errors)
-
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    # bytes no UTF-8 read decodes
+    (tmp_path / 'core' / 'unreadable.md').write_bytes(b'\xff\xfe hidden\n')
     notices = _capture_notices(wiki)
 
     # the attempted-and-failed read narrates the skip with its path
     assert wiki.search('hidden') == []
     skips = [event for event in notices if type(event).__name__ == 'ReadSkipEvent']
     assert [event.path for event in skips] == ['core/unreadable.md']
-    assert 'core/unreadable.md' in skips[0].description
+    # one line serves a page that cannot be opened and one that is not UTF-8
+    line = 'Skipping core/unreadable.md: unreadable, or not valid UTF-8'
+    assert skips[0].description == line
     # the tombstone keeps the next query off the read path -- no repeat notice
     notices.clear()
     assert wiki.search('hidden') == []
@@ -447,23 +506,51 @@ def test_search_retries_indexed_pages_after_a_transient_read_failure(
     assert wiki.search('firsttoken')[0][0] == 'core/page.md'
 
     page.write_text('# page\n\nSecondtoken revision.\n', encoding='utf-8')
-    original_read_text = pathlib.Path.read_text
+    original_open_regular = filesystem.open_regular
 
-    def read_text(
-        path: pathlib.Path,
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-    ) -> str:
+    def open_regular(path: pathlib.Path, *, follow: bool = True) -> int:
         if path == page:
             raise OSError('transient')
-        return original_read_text(path, encoding=encoding, errors=errors)
+        return original_open_regular(path, follow=follow)
 
-    monkeypatch.setattr(pathlib.Path, 'read_text', read_text)
+    monkeypatch.setattr(filesystem, 'open_regular', open_regular)
     assert wiki.search('firsttoken')[0][0] == 'core/page.md'
     assert wiki.search('secondtoken') == []
 
     monkeypatch.undo()
     assert wiki.search('secondtoken')[0][0] == 'core/page.md'
+
+
+def test_search_skips_a_page_swapped_for_a_fifo_after_the_walk(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page swapped for a FIFO after the walk is skipped with the read notice.
+
+    A read of a FIFO (a concurrent writer's swap) would hold the search
+    until a writer came, so the refresh refuses a file that is not
+    regular, as it does a page it cannot read.
+    """
+    wiki = _make_wiki(tmp_path, folders={'core': ['keep', 'swapped']})
+    swapped = tmp_path / 'core' / 'swapped.md'
+    real = Wiki._search_files
+
+    def racy(
+        self: Wiki,
+        folder: pathlib.Path,
+        **kwargs: bool,
+    ) -> list[pathlib.Path]:
+        """Swap the page for a FIFO right after the walk lists it."""
+        result = real(self, folder, **kwargs)
+        swapped.unlink()
+        os.mkfifo(swapped)
+        return result
+
+    monkeypatch.setattr(Wiki, '_search_files', racy)
+    notices = _capture_notices(wiki)
+    assert [relpath for relpath, *_ in wiki.search('content')] == ['core/keep.md']
+    skips = [event for event in notices if type(event).__name__ == 'ReadSkipEvent']
+    assert [event.path for event in skips] == ['core/swapped.md']
 
 
 @pytest.mark.parametrize('region', ['header', 'interior'])
@@ -503,71 +590,327 @@ def test_search_rebuilds_a_corrupt_index(
     assert wiki.search('corrupttoken')[0][0] == 'core/page.md'
 
 
-@pytest.mark.parametrize('member', ['index', 'companions'])
-def test_search_heals_a_readonly_index_family(
+def test_search_keeps_an_unreadable_catalog(tmp_path: pathlib.Path) -> None:
+    """A damaged catalog cannot establish that a database belongs to wiki."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')
+    database = tmp_path / '.wiki' / 'cache' / 'search.db'
+    _drop_companions(database)
+    damaged = bytearray(database.read_bytes())
+    # Invalidate the catalog's page type just past the SQLite header.
+    damaged[100] = 0
+    database.write_bytes(damaged)
+    with pytest.raises(ValueError, match=r'\.wiki/cache/search\.db.*move'):
+        wiki.search('content')
+    assert database.read_bytes() == damaged
+
+
+def test_search_keeps_an_index_rebuilt_by_another_writer(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
-    member: str,
 ) -> None:
-    """A read-only index or its stale WAL companions rebuild, never fatal.
+    """A peer can finish recovery before the first reader sees corruption."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')
+    database = tmp_path / '.wiki' / 'cache' / 'search.db'
+    _drop_companions(database)
+    rebuilt = database.with_suffix('.rebuilt')
+    database.rename(rebuilt)
+    original = rebuilt.stat()
+    database.write_bytes(b'corrupt')
+    original_connect = sqlite3.connect
 
-    A read-only ``search.db`` fails the refresh's write lock, so the query
-    gate discards and rebuilds it like corruption. A connection against
-    that read-only index also mints WAL companions mirroring its mode,
-    and they outlive a permission fix on the database itself: every later
-    query would fail writing the stale read-only ``-shm``, so the open
-    discards the family up front. Stock SQLite reports the stale ``-shm``
-    as read-only, a fault the query gate cures too, so the companions
-    row's connection fails the write lock as Apple's system library does
-    -- with a lock the gate propagates -- and only the up-front discard
-    passes it.
-    """
-    wiki = _make_wiki(tmp_path, folders={'core': []})
-    (tmp_path / 'core' / 'page.md').write_text(
-        '# page\n\nRegrowtoken prose.\n',
-        encoding='utf-8',
-    )
-    assert wiki.search('regrowtoken')[0][0] == 'core/page.md'
+    def connect(path: object, **kwargs: object) -> sqlite3.Connection:
+        """Let another writer replace the file just as SQLite opens it."""
+        connection = original_connect(path, **kwargs)
+        if (path == database) and rebuilt.exists():
+            rebuilt.replace(database)
+        return connection
+
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+    assert wiki.search('content')
+    assert os.path.samestat(original, database.stat())
+
+
+@pytest.mark.parametrize('empty', ['search.db', 'search.db-wal', 'search.db-shm'])
+def test_search_initializes_an_empty_database_in_a_shared_cache(
+    tmp_path: pathlib.Path,
+    empty: str,
+) -> None:
+    """A linked cache folder can hold the whole index family together."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache'
+    shared = tmp_path / 'shared'
+    cache.rename(shared)
+    cache.symlink_to(shared, target_is_directory=True)
+    (shared / empty).touch(mode=0o444)
+    assert wiki.search('content')[0][0] == 'core/page.md'
+    assert cache.is_symlink()
+
+
+@pytest.mark.parametrize(
+    argnames='route',
+    argvalues=['direct', 'symlink', 'hardlink', 'read-only', 'journal'],
+)
+def test_search_preserves_an_unrelated_database(
+    tmp_path: pathlib.Path,
+    route: str,
+) -> None:
+    """Even changing the journal mode of an unrelated database is a write."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    database = tmp_path / 'draft.db' if route in ('symlink', 'hardlink') else cache
+    connection = sqlite3.connect(database)
+    with connection:
+        connection.execute('CREATE TABLE files (id INTEGER PRIMARY KEY, text TEXT)')
+        connection.execute("INSERT INTO files(text) VALUES ('draft')")
+    connection.close()
+    if route == 'symlink':
+        cache.symlink_to(database)
+    elif route == 'hardlink':
+        cache.hardlink_to(database)
+    elif route == 'read-only':
+        os.chmod(database, 0o444)
+    elif route == 'journal':
+        cache.with_name('search.db-shm').touch(mode=0o444)
+    original = database.read_bytes()
+    with pytest.raises(ValueError, match='Refusing to modify'):
+        wiki.search('content')
+    assert cache.samefile(database)
+    assert database.read_bytes() == original
+
+
+def test_search_leaves_an_unrelated_write_ahead_log_in_place(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Opening a foreign database must not checkpoint its pending writes."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache'
+    # copy a committed database before its last writer checkpoints on close
+    connection = sqlite3.connect(tmp_path / 'draft.db')
+    connection.execute('PRAGMA journal_mode=WAL')
+    with connection:
+        connection.execute('CREATE TABLE drafts (body TEXT)')
+        connection.execute("INSERT INTO drafts VALUES ('keep')")
+    database = cache / 'search.db'
+    journal = cache / 'search.db-wal'
+    shutil.copyfile(tmp_path / 'draft.db', database)
+    shutil.copyfile(tmp_path / 'draft.db-wal', journal)
+    connection.close()
+    original = database.read_bytes(), journal.read_bytes()
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert (database.read_bytes(), journal.read_bytes()) == original
+
+
+@pytest.mark.parametrize(
+    argnames='statement',
+    argvalues=[
+        'CREATE TABLE drafts (body TEXT)',
+        "INSERT INTO meta VALUES ('author', 'Ada')",
+        'PRAGMA application_id = 1',
+        "DROP TABLE notes_fts; INSERT INTO meta VALUES ('schema_version', 'external')",
+        'DROP TABLE notes_fts_data; CREATE TABLE notes_fts_data (draft TEXT)',
+        'CREATE TRIGGER files AFTER DELETE ON files BEGIN SELECT 1; END',
+    ],
+    ids=['table', 'metadata', 'application', 'version', 'shadow', 'trigger'],
+)
+def test_search_preserves_other_data_in_an_index(
+    tmp_path: pathlib.Path,
+    statement: str,
+) -> None:
+    """An otherwise genuine wiki schema does not authorize replacing mixed data."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    connection = sqlite3.connect(cache)
+    with connection:
+        connection.executescript('DELETE FROM meta; ' + statement)
+    connection.close()
+    original = cache.read_bytes()
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert cache.read_bytes() == original
+
+
+def test_search_rechecks_the_index_under_the_write_lock(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A table added while search waits to write prevents a schema rebuild."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    original_connect = sqlite3.connect
+
+    class RacingConnection(sqlite3.Connection):
+        """Let a second writer finish just before the refresh takes the lock."""
+
+        def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
+            if 'BEGIN IMMEDIATE' in sql:
+                other = original_connect(cache)
+                with other:
+                    other.execute('DROP TABLE files')
+                    other.execute('CREATE TABLE files (draft TEXT)')
+                    other.execute("INSERT INTO files VALUES ('keep')")
+                other.close()
+            return super().execute(sql, *args)
+
+    def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
+        return original_connect(*args, factory=RacingConnection, **kwargs)
+
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    connection = original_connect(cache)
+    assert connection.execute('SELECT draft FROM files').fetchall() == [('keep',)]
+    connection.close()
+
+
+@pytest.mark.parametrize('folder', ['.wiki', '.wiki/cache'])
+def test_search_preserves_unknown_bytes_in_a_shared_folder(
+    tmp_path: pathlib.Path,
+    folder: str,
+) -> None:
+    """A draft behind a directory link is not a corrupt local index."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    draft = tmp_path / '.wiki' / 'cache' / 'search.db'
+    draft.write_bytes(b'private draft')
+    link = tmp_path / folder
+    shared = tmp_path / 'shared'
+    link.rename(shared)
+    link.symlink_to(shared, target_is_directory=True)
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert link.is_symlink()
+    assert draft.read_bytes() == b'private draft'
+
+
+@pytest.mark.parametrize('suffix', ['', '-wal', '-shm', '-journal'])
+def test_search_preserves_a_link_to_an_unrecognized_file(
+    tmp_path: pathlib.Path,
+    suffix: str,
+) -> None:
+    """A linked file's contents and its link both survive a refused search."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    target = tmp_path / 'draft'
+    target.write_bytes(b'private draft')
+    link = tmp_path / '.wiki' / 'cache' / f'search.db{suffix}'
+    link.symlink_to(target)
+    with pytest.raises(ValueError, match='linked search database'):
+        wiki.search('content')
+    assert link.is_symlink()
+    assert target.read_bytes() == b'private draft'
+
+
+@pytest.mark.parametrize('suffix', ['-wal', '-shm', '-journal'])
+@pytest.mark.parametrize('database', ['absent', 'empty'])
+def test_search_preserves_an_unrecognized_journal(
+    tmp_path: pathlib.Path,
+    suffix: str,
+    database: str,
+) -> None:
+    """A journal beside a missing or empty index may belong to another database."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    cache = tmp_path / '.wiki' / 'cache'
+    if database == 'empty':
+        (cache / 'search.db').touch()
+    journal = cache / f'search.db{suffix}'
+    journal.write_bytes(b'private draft')
+    with pytest.raises(ValueError, match='unrecognized search database'):
+        wiki.search('content')
+    assert journal.read_bytes() == b'private draft'
+
+
+def test_search_keeps_an_index_it_cannot_open(tmp_path: pathlib.Path) -> None:
+    """A temporary failure to open a healthy index leaves its contents intact."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')[0][0] == 'core/page.md'
 
     cache = tmp_path / '.wiki' / 'cache' / 'search.db'
-    # drop the companions a persistent-WAL SQLite build (Apple's system
-    # library) keeps past the engine's close, so the read-only index
-    # stands alone, and a connection against it mints fresh companions
-    # that mirror the read-only mode, exactly as the engine's own open does
-    _drop_companions(cache)
-    os.chmod(cache, 0o444)
-    if member == 'companions':
-        connection = sqlite3.connect(cache)
-        connection.execute('PRAGMA journal_mode=WAL')
-        connection.close()
+    original = cache.read_bytes()
+    os.chmod(cache, 0o000)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            wiki.search('content')
+    finally:
         os.chmod(cache, 0o644)
-        shm = cache.with_name(cache.name + '-shm')
-        assert shm.stat().st_mode & 0o200 == 0
+    assert cache.read_bytes() == original
+    assert wiki.search('content')[0][0] == 'core/page.md'
 
-        class LockedConnection(sqlite3.Connection):
-            """Fail the write lock with a lock while the stale -shm stands."""
 
-            def execute(self, sql: str, *args: object) -> sqlite3.Cursor:
-                stale = shm.exists() and shm.stat().st_mode & 0o200 == 0
-                if 'BEGIN IMMEDIATE' in sql and stale:
-                    error = sqlite3.OperationalError('database is locked')
-                    error.sqlite_errorcode = sqlite3.SQLITE_BUSY
-                    raise error
-                return super().execute(sql, *args)
+@pytest.mark.parametrize(
+    argnames='missing',
+    argvalues=[
+        'full-text',
+        'signatures',
+        'version',
+        'fts-version',
+        'meta',
+        'notes_fts_content',
+        'notes_fts_config',
+        'notes_fts_idx',
+        'notes_fts_data',
+        'notes_fts_docsize',
+    ],
+)
+def test_search_rebuilds_an_incomplete_index(
+    tmp_path: pathlib.Path,
+    missing: str,
+) -> None:
+    """A partial index rebuilds with exactly one hit for each unchanged page."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')[0][0] == 'core/page.md'
 
-        original_connect = sqlite3.connect
+    connection = sqlite3.connect(tmp_path / '.wiki' / 'cache' / 'search.db')
+    with connection:
+        if missing == 'full-text':
+            connection.execute('DROP TABLE notes_fts')
+        elif missing == 'signatures':
+            connection.execute('DROP TABLE files')
+        elif missing == 'version':
+            connection.execute('DELETE FROM meta')
+            connection.execute('DELETE FROM notes_fts')
+        elif missing == 'fts-version':
+            connection.execute("DELETE FROM notes_fts_config WHERE k = 'version'")
+        else:
+            connection.execute(f'DROP TABLE {missing}')
+    connection.close()
+    assert [path for path, *_ in wiki.search('content')] == ['core/page.md']
+    (tmp_path / 'core' / 'page.md').write_text('Editedtoken.\n', encoding='utf-8')
+    assert not wiki.search('content')
+    assert wiki.search('editedtoken')[0][0] == 'core/page.md'
 
-        def connect(*args: object, **kwargs: object) -> sqlite3.Connection:
-            return original_connect(*args, factory=LockedConnection, **kwargs)
 
-        monkeypatch.setattr(sqlite3, 'connect', connect)
-
-    assert wiki.search('regrowtoken')[0][0] == 'core/page.md'
-    # the rebuild leaves no read-only file in the family
-    for suffix in ('', '-wal', '-shm'):
-        path = cache.with_name(cache.name + suffix)
-        writable = not path.exists() or bool(path.stat().st_mode & 0o200)
-        assert writable
+@pytest.mark.parametrize('suffix', ['', '-wal', '-shm'], ids=['index', 'wal', 'shm'])
+def test_search_preserves_a_readonly_index_family(
+    tmp_path: pathlib.Path,
+    suffix: str,
+) -> None:
+    """Search fresh pages without unlinking an index another writer still uses."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    assert wiki.search('content')
+    cache = tmp_path / '.wiki' / 'cache' / 'search.db'
+    member = cache.with_name(cache.name + suffix)
+    writer = sqlite3.connect(cache)
+    try:
+        # Commit into the WAL, then keep the next transaction open.
+        writer.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+        writer.commit()
+        writer.execute('BEGIN IMMEDIATE')
+        original = cache.stat()
+        member.chmod(0o444)
+        (tmp_path / 'core' / 'page.md').write_text('Freshword.\n', encoding='utf-8')
+        assert wiki.search('freshword')[0][0] == 'core/page.md'
+        assert os.path.samestat(original, cache.stat())
+        assert member.stat().st_mode & 0o200 == 0
+        member.chmod(0o644)
+        writer.execute("UPDATE meta SET value = '2' WHERE key = 'schema_version'")
+        writer.commit()
+    finally:
+        writer.close()
+    # Once writable, the persistent index picks up the edit.
+    assert wiki.search('freshword')[0][0] == 'core/page.md'
 
 
 def test_search_raises_once_for_a_readonly_cache_dir(tmp_path: pathlib.Path) -> None:
@@ -610,6 +953,30 @@ def test_search_rebuilds_an_outdated_schema_cache(tmp_path: pathlib.Path) -> Non
         connection.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
     connection.close()
     assert wiki.search('vintagetoken')[0][0] == 'core/page.md'
+
+
+def test_search_reindexes_stale_fields_and_unreadable_pages(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Version 3 can misread repeated byte order marks or skip a readable page."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    (tmp_path / 'core' / 'example.md').write_text(
+        '---\n\ufeff\ufeff\nname: example\ndesc: Keep\ntags: [orbit]\n---\nMoonlight.\n',
+        encoding='utf-8',
+    )
+    assert wiki.search('moonlight', tag='orbit')
+    # keep the matching signatures for both pages
+    connection = sqlite3.connect(tmp_path / '.wiki' / 'cache' / 'search.db')
+    with connection:
+        connection.execute("UPDATE meta SET value = '3' WHERE key = 'schema_version'")
+        connection.execute(
+            "UPDATE notes_fts SET tags = 'Keep' WHERE path = 'core/example.md'"
+        )
+        connection.execute("DELETE FROM notes_fts WHERE path = 'core/page.md'")
+    connection.close()
+    assert wiki.search('moonlight', tag='orbit')[0][0] == 'core/example.md'
+    assert not wiki.search('moonlight', tag='Keep')
+    assert wiki.search('content')[0][0] == 'core/page.md'
 
 
 # ------ helpers

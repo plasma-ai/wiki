@@ -12,10 +12,9 @@ import pathlib
 
 import pytest
 
+from tests._helpers import _needs_unprivileged
 from wiki.cli import cmd
 from wiki.core.wiki import Wiki
-
-from ..._helpers import _needs_unprivileged
 
 __all__ = ['test_merge_rewrite_replaces_the_index_whole_or_not_at_all']
 

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import importlib.resources
 import pathlib
-import shutil
 from typing import Union
 
 import wiki.util
 from wiki.constants import WIKI_DIR
+from wiki.util.str import diagnostic
 
 __all__ = []
 
@@ -42,10 +42,8 @@ _BUNDLED_PLUGIN_DIR = importlib.resources.files('wiki').joinpath('_assets', 'plu
 # app.json keys seeded where the vault has none of its own: absolute new
 # links make Obsidian's autocomplete write the prefix-free spelling lint reads
 _APP_DEFAULTS = {'newLinkFormat': 'absolute'}
-
-
-class PluginChecksumError(Exception):
-    """A downloaded plugin asset failed its pinned-digest check."""
+# the stock template a missing .wiki/obsidian/ is seeded from
+_TEMPLATE_DIR = pathlib.Path(__file__).parent.parent / '_assets' / 'obsidian'
 
 
 def seed_template(root: pathlib.Path) -> None:
@@ -53,15 +51,37 @@ def seed_template(root: pathlib.Path) -> None:
 
     ``init`` seeds a fresh wiki and ``update_config`` re-seeds an
     adopted tree (or one whose ``.wiki/`` was lost), so both get the
-    full setup. An existing config directory is left untouched.
+    full setup. An existing config directory is left untouched. The
+    template is copied as :func:`copy_folder` copies a folder, so its
+    files take the mode a new file gets in the wiki, never the package's.
     """
     config_dir = root / WIKI_DIR / 'obsidian'
     if not config_dir.exists():
-        path = pathlib.Path(__file__).parent
-        template_dir = path.parent / '_assets' / 'obsidian'
-        if template_dir.exists():
-            config_dir.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(template_dir, config_dir)
+        if _TEMPLATE_DIR.exists():
+            copy_folder(_TEMPLATE_DIR, config_dir)
+
+
+def copy_folder(source: pathlib.Path, target: pathlib.Path) -> None:
+    """Copy the folder ``source`` into ``target``, as wiki writes a file.
+
+    Each folder is made as ``mkdir`` makes one and each file written by
+    :func:`wiki.util.fs.write_atomic`, so a new file or folder takes the
+    mode an ordinary create gives it (the umask, or the folder's default
+    ACL), and a file that stands keeps its own. A dot-named entry is
+    passed over: macOS keeps a ``._<name>`` AppleDouble file beside each
+    file on an exFAT or SMB volume, and it is no part of the config. A
+    file that is not regular, such as a FIFO, is refused before it is
+    read, since its read would wait for a writer.
+    """
+    target.mkdir(parents=True, exist_ok=True)
+    for entry in sorted(source.iterdir()):
+        if entry.name.startswith('.'):
+            continue
+        if entry.is_dir():
+            copy_folder(entry, target / entry.name)
+            continue
+        data = wiki.util.fs.read_regular(entry)
+        wiki.util.fs.write_atomic(target / entry.name, data)
 
 
 def merge_settings(
@@ -92,7 +112,8 @@ def merge_settings(
     if isinstance(source_data, dict) and isinstance(target_data, dict):
         return wiki.util.dict.merge(target_data, source_data)
     # handle invalid type
+    shown = diagnostic(f'.obsidian/{name}')
     raise TypeError(
         f'Cannot merge {type(source_data).__name__} into'
-        f' {type(target_data).__name__}: .obsidian/{name}'
+        f' {type(target_data).__name__}: {shown}'
     )

@@ -19,9 +19,9 @@ from typing import Any, Optional
 
 import pytest
 
+from tests._helpers import _needs_unprivileged
 from wiki.core.wiki import Wiki
 
-from .._helpers import _needs_unprivileged
 from ._helpers import _capture_notices, _make_wiki, page_index
 
 __all__ = [
@@ -29,11 +29,20 @@ __all__ = [
     'test_update_check_reports_without_writing',
     'test_new_file_created_equals_updated',
     'test_update_preserves_concurrent_edit',
+    'test_update_preserves_a_link_made_after_the_plan',
+    'test_init_keeps_a_root_file_made_mid_run',
+    'test_init_preserves_a_root_index_made_after_preflight',
+    'test_init_seeds_over_a_settings_link_that_stood_before_it',
+    'test_init_preserves_a_changed_settings_link',
+    'test_a_settings_link_that_loses_its_target_is_preserved',
+    'test_settings_saved_during_restore_govern_page_writes',
+    'test_settings_saved_after_planning_stop_page_writes',
     'test_update_writes_are_atomic_for_concurrent_readers',
     'test_update_preserves_file_mode',
     'test_update_survives_page_deleted_mid_plan',
     'test_update_survives_page_deleted_mid_page_pass',
     'test_update_survives_page_deleted_mid_read',
+    'test_update_survives_page_deleted_before_the_index_check',
     'test_update_survives_folder_deleted_mid_walk',
     'test_update_survives_folder_deleted_mid_index_read',
     'test_update_survives_folder_replaced_after_walk',
@@ -42,6 +51,7 @@ __all__ = [
     'test_update_fails_on_folder_unreadable_before_plan',
     'test_update_counts_skip_folder_unreadable_before_refresh',
     'test_update_survives_folder_deleted_mid_write',
+    'test_update_refuses_a_page_no_longer_regular_at_the_write',
     'test_update_normalizes_crlf_file',
 ]
 
@@ -112,11 +122,11 @@ def test_update_preserves_concurrent_edit(
     _make_wiki(tmp_path, folders={'notes': ['readme']})
     page = tmp_path / 'notes' / 'readme.md'
 
-    class RacingWiki(Wiki):
+    class _RacingWiki(Wiki):
         """Wiki whose plan is immediately followed by a concurrent edit."""
 
         def _plan(
-            self: RacingWiki,
+            self: _RacingWiki,
             folder: pathlib.Path,
             **kwargs: Any,
         ) -> tuple:
@@ -127,7 +137,7 @@ def test_update_preserves_concurrent_edit(
             return result
 
     # the concurrent edit survives and the skipped file is named
-    racing = RacingWiki(tmp_path)
+    racing = _RacingWiki(tmp_path)
     notices = _capture_notices(racing)
     racing.update()
     err = '\n'.join(event.description for event in notices)
@@ -139,6 +149,319 @@ def test_update_preserves_concurrent_edit(
     Wiki(tmp_path).update()
     assert 'Concurrent paragraph.' in page.read_text(encoding='utf-8')
     assert Wiki(tmp_path).update() == []
+
+
+@pytest.mark.parametrize('existing', [False, True], ids=['new', 'existing'])
+@pytest.mark.parametrize('live', [False, True], ids=['dangling', 'live'])
+def test_update_preserves_a_link_made_after_the_plan(
+    tmp_path: pathlib.Path,
+    existing: bool,
+    live: bool,
+) -> None:
+    """A link that takes an index's name after planning skips only that write."""
+    root = tmp_path / 'wiki'
+    _make_wiki(root, folders={'fresh': []})
+    index = root / 'fresh' / '_index.md'
+    if not existing:
+        index.unlink()
+    # both the child and root indexes need a new row
+    (index.parent / 'draft.md').write_bytes(b'Draft.\n')
+    (root / 'notes.md').write_bytes(b'Notes.\n')
+    target = tmp_path / 'outside.md'
+    if live:
+        target.write_bytes(b'\xff')
+
+    class _RacingWiki(Wiki):
+        """Wiki whose index name is taken after the plan."""
+
+        def _plan(self: _RacingWiki, folder: pathlib.Path, **kwargs: Any) -> tuple:
+            """Plan, then put the other writer's link at the index."""
+            result = super()._plan(folder, **kwargs)
+            if existing:
+                index.unlink()
+            index.symlink_to(target)
+            return result
+
+    wiki = _RacingWiki(root)
+    notices = _capture_notices(wiki)
+    written = wiki.update()
+    assert 'fresh/_index.md' not in written
+    assert '_index.md' in written
+    assert '[[notes|' in (root / '_index.md').read_text(encoding='utf-8')
+    assert index.readlink() == target
+    assert target.exists() == live
+    if live:
+        assert target.read_bytes() == b'\xff'
+    assert any(
+        'fresh/_index.md: changed during update' in e.description for e in notices
+    )
+    counts = json.loads((root / '.wiki/cache/word_counts.json').read_text('utf-8'))
+    assert 'fresh/_index.md' not in counts
+
+
+@pytest.mark.parametrize(
+    argnames=('made', 'made_paths'),
+    argvalues=[
+        ('_index.md', {'_index.md'}),
+        ('.wiki/settings.json', {'.wiki', '.wiki/settings.json'}),
+    ],
+    ids=['root-index', 'settings-file'],
+)
+def test_init_keeps_a_root_file_made_mid_run(
+    tmp_path: pathlib.Path,
+    made: str,
+    made_paths: set[str],
+) -> None:
+    """A root index or settings file made while init plans is never written over.
+
+    ``init`` holds the scaffold of each from its first probe until its
+    writes, and the plan reads the root index from memory, so the
+    concurrent-edit check cannot see a file another writer makes in that
+    window: the run refuses it before its first write instead.
+    """
+    root = tmp_path / 'wiki'
+    page = root / 'notes' / 'readme.md'
+    page.parent.mkdir(parents=True)
+    page.write_text('# Readme\n\nBody.\n', encoding='utf-8')
+
+    class _RacingWiki(Wiki):
+        """Wiki whose plan is immediately followed by a concurrent write."""
+
+        def _plan(
+            self: _RacingWiki,
+            folder: pathlib.Path,
+            **kwargs: Any,
+        ) -> tuple:
+            """Plan, then land another writer's file inside the window."""
+            result = super()._plan(folder, **kwargs)
+            (root / made).parent.mkdir(exist_ok=True)
+            (root / made).write_text('{}\n', encoding='utf-8')
+            return result
+
+    # the run refuses, and the other writer's file is all that changed
+    refusal = f'^Cannot initialize: {made} was made during init[.]$'
+    with pytest.raises(ValueError, match=refusal):
+        _RacingWiki(root).init()
+    assert {str(path.relative_to(root)) for path in root.rglob('*')} == {
+        'notes',
+        'notes/readme.md',
+        *made_paths,
+    }
+    assert (root / made).read_text(encoding='utf-8') == '{}\n'
+    assert page.read_text(encoding='utf-8') == '# Readme\n\nBody.\n'
+
+
+def test_init_preserves_a_root_index_made_after_preflight(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A writer may claim the index after init starts writing the wiki."""
+    root = tmp_path / 'wiki'
+    index = root / '_index.md'
+
+    class _RacingWiki(Wiki):
+        """Wiki with a concurrent writer between the settings and the index."""
+
+        def _warn_settings(self: _RacingWiki) -> None:
+            """Write the index after the settings file exists."""
+            super()._warn_settings()
+            index.write_text('# Mine\n', encoding='utf-8')
+
+    with pytest.raises(
+        ValueError, match=r'^Cannot initialize: _index[.]md was made during init[.]$'
+    ):
+        _RacingWiki(root).init()
+    assert index.read_text(encoding='utf-8') == '# Mine\n'
+    assert (root / '.wiki' / 'settings.json').is_file()
+
+
+def test_init_seeds_over_a_settings_link_that_stood_before_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A settings file that is a broken link before ``init`` is seeded over.
+
+    The link reaches no file, so the run reads it as a missing settings
+    file and seeds one in its place, as ``update`` restores one. It was
+    not made during the run, so the run does not refuse it as made then.
+    """
+    root = tmp_path / 'wiki'
+    page = root / 'notes' / 'readme.md'
+    page.parent.mkdir(parents=True)
+    page.write_text('# Readme\n\nBody.\n', encoding='utf-8')
+    settings = root / '.wiki' / 'settings.json'
+    settings.parent.mkdir()
+    settings.symlink_to('missing.json')
+
+    # the run seeds a regular settings file in the link's place
+    Wiki(root).init()
+    assert not settings.is_symlink()
+    assert 'naming' in json.loads(settings.read_text(encoding='utf-8'))
+    assert (root / '_index.md').is_file()
+
+
+@pytest.mark.parametrize('change', ['file', 'link', 'target'])
+def test_init_preserves_a_changed_settings_link(
+    tmp_path: pathlib.Path,
+    change: str,
+) -> None:
+    """Only the same link, still dangling, can give way to the seed."""
+    root = tmp_path / 'wiki'
+    settings = root / '.wiki' / 'settings.json'
+    settings.parent.mkdir(parents=True)
+    target = tmp_path / 'settings.json'
+    settings.symlink_to(target)
+    saved = '{"exclude": {"patterns": ["secret"]}}\n'
+
+    class _RacingWiki(Wiki):
+        """Wiki whose settings link changes while init plans."""
+
+        def _plan(self: _RacingWiki, folder: pathlib.Path, **kwargs: Any) -> tuple:
+            """Replace the link or supply its target after planning."""
+            result = super()._plan(folder, **kwargs)
+            if change == 'target':
+                target.write_text(saved, encoding='utf-8')
+            else:
+                settings.unlink()
+                if change == 'link':
+                    settings.symlink_to('other.json')
+                else:
+                    settings.write_text(saved, encoding='utf-8')
+            return result
+
+    with pytest.raises(ValueError, match=r'settings[.]json was made during init'):
+        _RacingWiki(root).init()
+    assert not (root / '_index.md').exists()
+    assert not (root / '.wiki/obsidian').exists()
+    if change == 'link':
+        assert settings.readlink() == pathlib.Path('other.json')
+    else:
+        assert settings.is_symlink() == (change == 'target')
+        assert settings.read_text(encoding='utf-8') == saved
+
+
+@pytest.mark.parametrize(
+    argnames=('operation', 'sweep'),
+    argvalues=[('update', False), ('new', False), ('new', True)],
+    ids=['update', 'new', 'sweep-inside-new'],
+)
+def test_a_settings_link_that_loses_its_target_is_preserved(
+    tmp_path: pathlib.Path,
+    operation: str,
+    sweep: bool,
+) -> None:
+    """A live link stays in place if its target disappears before restoration."""
+    root = tmp_path / 'wiki'
+    _make_wiki(root)
+    settings = root / '.wiki/settings.json'
+    target = tmp_path / 'settings.json'
+    settings.unlink()
+    target.write_text('{"titles": {"required": true}}\n', encoding='utf-8')
+    settings.symlink_to(target)
+    page = root / 'bare.md'
+    page.write_text('My notes.\n', encoding='utf-8')
+    index = root / '_index.md'
+    new_index = root / 'secret/_index.md'
+    before = index.read_bytes()
+
+    class _RacingWiki(Wiki):
+        """Wiki whose settings target disappears after the first read."""
+
+        def _warn_settings(self: _RacingWiki) -> None:
+            """Delete the target before the walk."""
+            super()._warn_settings()
+            if new_index.exists() == sweep:
+                target.unlink()
+
+    wiki = _RacingWiki(root)
+    with pytest.raises(ValueError, match=r'settings[.]json changed'):
+        _write_wiki(wiki, operation)
+    assert settings.readlink() == target
+    assert not target.exists()
+    assert new_index.exists() == sweep
+    assert new_index.parent.exists() == sweep
+    assert page.read_text(encoding='utf-8') == 'My notes.\n'
+    assert index.read_bytes() == before
+
+
+@pytest.mark.parametrize('operation', ['update', 'new'])
+@pytest.mark.parametrize('policy', ['exclude', 'defaults', 'seed'])
+def test_settings_saved_during_restore_govern_page_writes(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    policy: str,
+) -> None:
+    """A concurrent restore permits the default plan only for the same settings."""
+    _make_wiki(tmp_path)
+    settings = tmp_path / '.wiki/settings.json'
+    seed = json.loads(settings.read_text(encoding='utf-8'))
+    settings.unlink()
+    page = tmp_path / 'secret/page.md'
+    page.parent.mkdir()
+    page.write_text('My notes.\n', encoding='utf-8')
+    index = tmp_path / '_index.md'
+    before = index.read_bytes()
+    saved = {
+        'exclude': '{"exclude": {"patterns": ["secret"]}}\n',
+        'defaults': '{ }\n',
+        'seed': json.dumps(seed, sort_keys=True),
+    }[policy]
+    link = os.link
+
+    def save(src: pathlib.Path, dst: pathlib.Path) -> None:
+        """Supply the settings just as the restore claims the name."""
+        if dst == settings:
+            settings.write_text(saved, encoding='utf-8')
+        link(src, dst)
+
+    monkeypatch.setattr(os, 'link', save)
+    wiki = Wiki(tmp_path)
+    notices = _capture_notices(wiki)
+
+    if policy != 'exclude':
+        _write_wiki(wiki, operation)
+        assert 'name: secret/page' in page.read_text(encoding='utf-8')
+        assert 'secret/_index' in index.read_text(encoding='utf-8')
+    else:
+        with pytest.raises(ValueError, match=r'settings[.]json changed'):
+            _write_wiki(wiki, operation)
+        assert not (page.parent / '_index.md').exists()
+        assert index.read_bytes() == before
+        assert page.read_text(encoding='utf-8') == 'My notes.\n'
+    assert settings.read_text(encoding='utf-8') == saved
+    assert not any('Restored missing' in event.description for event in notices)
+
+
+@pytest.mark.parametrize('operation', ['init', 'update', 'new'])
+def test_settings_saved_after_planning_stop_page_writes(
+    tmp_path: pathlib.Path,
+    operation: str,
+) -> None:
+    """A save during the walk invalidates even a plan with an existing marker."""
+    _make_wiki(tmp_path)
+    settings = tmp_path / '.wiki/settings.json'
+    saved = '{"exclude": {"patterns": ["secret"]}}\n'
+    page = tmp_path / 'secret/page.md'
+    page.parent.mkdir()
+    page.write_text('My notes.\n', encoding='utf-8')
+    index = tmp_path / '_index.md'
+    before = index.read_bytes()
+
+    class _RacingWiki(Wiki):
+        """Wiki whose plan is followed by a settings edit."""
+
+        def _plan(self: _RacingWiki, folder: pathlib.Path, **kwargs: Any) -> tuple:
+            """Exclude the folder after the plan has seen it."""
+            result = super()._plan(folder, **kwargs)
+            settings.write_text(saved, encoding='utf-8')
+            return result
+
+    wiki = _RacingWiki(tmp_path)
+    with pytest.raises(ValueError, match=r'settings[.]json changed'):
+        _write_wiki(wiki, operation)
+    assert settings.read_text(encoding='utf-8') == saved
+    assert page.read_text(encoding='utf-8') == 'My notes.\n'
+    assert index.read_bytes() == before
+    assert not (page.parent / '_index.md').exists()
 
 
 def test_update_writes_are_atomic_for_concurrent_readers(
@@ -320,6 +643,38 @@ def test_update_survives_page_deleted_mid_read(
     assert 'Pruned link' in err
     assert 'doomed' in err
     assert Wiki(tmp_path).update() == []
+
+
+def test_update_survives_page_deleted_before_the_index_check(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page deleted after the walk lists it never breaks the index check.
+
+    An index that is a symlink sends the walk to stat each page it listed,
+    looking for the page the index is, so a page vanishing since its
+    listing (a concurrent delete) is passed by rather than raising
+    ``FileNotFoundError``, and the index is still named at its page.
+    """
+    wiki = _make_wiki(tmp_path, folders={'notes': ['doomed', 'readme']})
+    notes = tmp_path / 'notes'
+    doomed = notes / 'doomed.md'
+    (notes / '_index.md').unlink()
+    (notes / '_index.md').symlink_to('readme.md')
+    real = Wiki._find_entries
+
+    def racy(self: Wiki, folder: pathlib.Path) -> tuple:
+        """Delete the doomed page just after the walk lists its folder."""
+        result = real(self, folder)
+        if (folder == notes) and doomed.exists():
+            doomed.unlink()
+        return result
+
+    # the vanished page is passed by, and the index is named at its page
+    monkeypatch.setattr(Wiki, '_find_entries', racy)
+    message = r'Cannot read notes/_index\.md \(the same file as notes/readme\.md\)\.'
+    with pytest.raises(ValueError, match=message):
+        wiki.update()
 
 
 def test_update_survives_folder_deleted_mid_walk(
@@ -728,6 +1083,49 @@ def test_update_survives_folder_deleted_mid_write(
     assert wiki.update(check=True) == []
 
 
+@pytest.mark.parametrize('swap', ['fifo', 'folder'])
+def test_update_refuses_a_page_no_longer_regular_at_the_write(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    swap: str,
+) -> None:
+    """A page swapped for a FIFO or a folder after the plan ends the write.
+
+    The writer reads each planned file again before it writes, and a read
+    of a FIFO (a concurrent writer's swap) would hold the run until a
+    writer came; the read refuses a file that is not regular, naming it,
+    before anything is written.
+    """
+    wiki = _make_wiki(tmp_path, folders={'notes': ['alpha']})
+    page = tmp_path / 'notes' / 'alpha.md'
+    index = tmp_path / 'notes' / '_index.md'
+    # unsettle the page, so the plan writes it ahead of its folder's index
+    text = page.read_text(encoding='utf-8')
+    changed = text.replace('The alpha page.', 'A changed page.')
+    page.write_text(changed, encoding='utf-8')
+    before = index.read_bytes()
+    real = Wiki._refuse_conflicted
+
+    def racy(
+        self: Wiki,
+        baseline: dict[pathlib.Path, Optional[str]],
+    ) -> None:
+        """Swap the planned page for a FIFO or a folder before the write."""
+        page.unlink()
+        if swap == 'fifo':
+            os.mkfifo(page)
+        else:
+            page.mkdir()
+        return real(self, baseline)
+
+    # the writer refuses the page in one line, and nothing is written
+    monkeypatch.setattr(Wiki, '_refuse_conflicted', racy)
+    error = r'Cannot read notes/alpha\.md \(not a regular file\)\.'
+    with pytest.raises(ValueError, match=error):
+        wiki.update()
+    assert index.read_bytes() == before
+
+
 # ------ byte normalization
 
 
@@ -767,3 +1165,14 @@ def test_update_normalizes_crlf_file(
     notices.clear()
     wiki.lint()
     assert 'CRLF' not in '\n'.join(event.description for event in notices)
+
+
+# ------ helper functions
+
+
+def _write_wiki(wiki: Wiki, operation: str) -> None:
+    """Write the new index or let the sweep adopt the folder."""
+    if operation == 'new':
+        wiki.new('secret', desc='Notes.', content='My notes.')
+    else:
+        getattr(wiki, operation)()

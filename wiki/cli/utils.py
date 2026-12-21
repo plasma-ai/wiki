@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import datetime as dt
 import errno
 import fcntl
@@ -10,14 +12,21 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
+import signal
 import stat
 import sys
+import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
-from typing import Any, Literal, Optional
+import warnings
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from types import FrameType
+from typing import Any, Literal, Optional, TextIO
 
 import typer
 
+import wiki.core.wiki
+import wiki.exceptions
 import wiki.util
 from wiki.constants import (
     DEFAULT_WIKI_NAME,
@@ -28,14 +37,21 @@ from wiki.constants import (
     WIKI_SETTINGS,
 )
 from wiki.core.event import Event
-from wiki.core.wiki import Wiki, _encloses_wiki_error, _now, _pinned_now
-from wiki.util.git import _git
+from wiki.core.wiki import Wiki
+from wiki.exceptions import _NotRegularFileError, _SymlinkError, _Terminated
+from wiki.util.git import GitInputs
+from wiki.util.str import diagnostic
 
 __all__ = [
     'command',
+    'guard_stderr',
+    'guard_stop_signals',
+    'parse_int',
     'parse_slice',
     'parse_settings',
     'require_utf8',
+    'refuse_empty_path',
+    'pattern_hints',
     'is_trusted',
     'trust_root',
     'load_wiki_class',
@@ -43,7 +59,12 @@ __all__ = [
     'resolve_wiki_root',
     'enclosing_wiki_root',
     'refuse_nested_init',
+    'named_paths',
+    'skill_targets',
+    'refuse_irregular_git_inputs',
     'configure_git_merge_driver',
+    'read_merge_wiring',
+    'write_merge_wiring',
 ]
 
 # bounds the wait for the trust-store lock in trust_root; long enough to
@@ -75,6 +96,34 @@ _PINNED_CLOCK_NOTICE = (
 _INDEX_ATTRIBUTES = ('# Wiki index merge driver', '**/_index.md merge=wiki')
 _PAGE_ATTRIBUTES = ('# Wiki page merge driver', '*.md merge=wiki')
 
+# the signals that end a run as SIGTERM does: a terminal that closes (SIGHUP)
+# and Ctrl-\ (SIGQUIT) beside it, each unwound as SIGINT unwinds a run
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+# the one form a number argument takes: an optional sign, then ASCII digits,
+# with the leading zeros grouped apart from the digits that carry the value
+_INTEGER = re.compile(r'([+-]?)0*([0-9]+)')
+
+# the range a number argument must fit: a signed 64-bit integer, whose
+# largest magnitude has 19 digits
+_INT64_MIN = -(2**63)
+_INT64_MAX = 2**63 - 1
+_INT64_DIGITS = 19
+
+# the constructs Python's regex parser warns about, in the order their lines
+# print: the words that mark the warning, and the line printed in its place
+_PATTERN_HINTS = (
+    (
+        'nested set',
+        "An unescaped '[[' opens a character class; match a wikilink with '\\[\\['.",
+    ),
+    (
+        'Possible set ',
+        "A doubled '--', '&&', '~~' or '||' inside a character class is not a set"
+        ' operation; escape each character to match it as written.',
+    ),
+)
+
 
 def command(
     app: typer.Typer,
@@ -86,7 +135,12 @@ def command(
     A command error prints ``Error: <message>`` on stderr and exits 2,
     beside typer's own usage errors, so exit 1 is left to mean exactly
     the command's own nonzero outcome and a script gating on one can
-    never read a failed run as the other. A command run under a set
+    never read a failed run as the other. A write to stdout that fails
+    in the command is a command error too, apart from a reader closing
+    the pipe, which ends the run with 0. A reader closing stderr's pipe
+    never stops a command: under :func:`guard_stderr`, the command runs
+    to its end without stderr, and a public command's run then exits 0,
+    as after a closed stdout. A command run under a set
     ``WIKI_FREEZE_TIME`` opens stderr with one fixed line; an invalid
     value is a command error, raised before the command does anything.
     A private command never reads the variable.
@@ -99,12 +153,14 @@ def command(
         @functools.wraps(f)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
-                # NOTE: a private command's exit code is its caller's protocol
-                #   (git reads the merge driver's as the merge outcome), so a
-                #   WIKI_FREEZE_TIME the command never reads must not fail it
-                if (not private) and (_pinned_now() is not None):
-                    typer.echo(_PINNED_CLOCK_NOTICE, err=True)
-                return f(*args, **kwargs)
+                with _run_past_closed_stderr(private=private):
+                    # NOTE: a private command's exit code is its caller's
+                    #   protocol (git reads the merge driver's as the merge
+                    #   outcome), so a WIKI_FREEZE_TIME the command never
+                    #   reads must not fail it
+                    if (not private) and (wiki.core.wiki._pinned_now() is not None):
+                        typer.echo(_PINNED_CLOCK_NOTICE, err=True)
+                    return f(*args, **kwargs)
             except (typer.Exit, typer.Abort, typer.BadParameter):
                 raise
             except KeyboardInterrupt:
@@ -114,10 +170,20 @@ def command(
                 # a downstream reader closed the pipe (not an error):
                 # point stdout at devnull so the interpreter's exit
                 # flush stays quiet, and end the pipeline successfully
-                devnull = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(devnull, sys.stdout.fileno())
+                _point_at_null_device(sys.stdout)
                 raise SystemExit(0) from None
             except Exception as e:
+                # a stdout that cannot take what it holds (a full device, a
+                # descriptor not open for writing, a full non-blocking pipe)
+                # fails again at the interpreter's exit flush, which reports
+                # it after the error line and exits 120: point it at devnull;
+                # a stdout closed at startup is None and one the command
+                # closed is closed, both with nothing to flush
+                if (sys.stdout is not None) and (not sys.stdout.closed):
+                    try:
+                        sys.stdout.flush()
+                    except OSError:
+                        _point_at_null_device(sys.stdout)
                 error = type(e).__name__ if private else 'Error'
                 typer.echo(f'{error}: {e}', err=True)
                 raise SystemExit(2) from None
@@ -125,6 +191,91 @@ def command(
         return app.command(name, **kwargs)(wrapper)
 
     return decorator
+
+
+def guard_stderr() -> None:
+    """Point ``sys.stderr`` at a stream that a lost reader never stops.
+
+    A descriptor closed at startup takes the null device, where click
+    would print a usage error on stdout. A write to a descriptor not open
+    for writing is dropped, as one to a closed descriptor is. A write that
+    meets a pipe whose reader has gone is dropped too, and raises
+    ``BrokenPipeError``, as the pipe would, except in a command's body,
+    which runs on to its end (see :func:`command`). Either way the stream
+    turns to the null device, so neither its later writes nor the
+    interpreter's flush at exit fail on the same bytes again.
+    """
+    stream = sys.stderr
+    if stream is None:
+        # the lowest free descriptor: 2 itself, unless stdin or stdout was
+        # closed too, so no file the run opens later takes stderr's place;
+        # held open for the whole run, as stderr is
+        stream = open(os.devnull, 'w', encoding='utf-8')  # noqa: SIM115
+    sys.stderr = _Stderr(stream)
+
+
+@contextlib.contextmanager
+def guard_stop_signals() -> Iterator[None]:
+    """Unwind the run on SIGTERM, SIGHUP or SIGQUIT, as Python unwinds it on SIGINT.
+
+    Inside the block, each of these signals raises an exception the
+    command does not catch, so a write in progress removes its temp file
+    on the way out; once the run has unwound, the process ends by the
+    signal, as an unhandled one ends it, whatever the unwind raised in
+    the exception's place. A second such signal of one kind ends the
+    process at once, and so does one after the block. A signal the
+    process inherited as ignored, as ``nohup`` starts a command with
+    SIGHUP, or with a handler stays as it was, and off the main thread,
+    where Python sets no signal handler, the block runs unguarded.
+    """
+    # Python sets no signal handler off the main thread
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    # a handler or an ignore the process inherited stays in force
+    guarded = [
+        signum for signum in _STOP_SIGNALS if signal.getsignal(signum) == signal.SIG_DFL
+    ]
+    received: list[int] = []
+
+    def terminate(signum: int, frame: Optional[FrameType]) -> None:
+        """Unwind the run on the first stop signal, and leave the next to end it."""
+        received.append(signum)
+        signal.signal(signum, signal.SIG_DFL)
+        raise _Terminated
+
+    for signum in guarded:
+        signal.signal(signum, terminate)
+    try:
+        yield
+    finally:
+        # NOTE: the unwind can raise in the exception's place (a held note
+        #   printed to a terminal that hung up fails with EIO), so the record,
+        #   not the exception, ends the process; the handler restored the
+        #   default action, so this ends it
+        if received:
+            signal.raise_signal(received[-1])
+        for signum in guarded:
+            signal.signal(signum, signal.SIG_DFL)
+
+
+def parse_int(value: str) -> int:
+    """Parse a number argument: an optional sign and ASCII digits.
+
+    The number must fit a signed 64-bit integer. ``int`` reads more than
+    this form (surrounding whitespace, ``_`` between digits, the digits
+    of any script), so the form is checked before ``int`` sees the value.
+    """
+    message = f'{value!r} is not a valid integer.'
+    match = _INTEGER.fullmatch(value)
+    # a run past the digit count is out of range whatever it holds, and
+    # int() raises on one of several thousand digits
+    if (match is None) or (len(match[2]) > _INT64_DIGITS):
+        raise typer.BadParameter(message)
+    result = int(match[1] + match[2])
+    if not (_INT64_MIN <= result <= _INT64_MAX):
+        raise typer.BadParameter(message)
+    return result
 
 
 def parse_slice(value: Optional[str]) -> tuple[Optional[int], Optional[int]]:
@@ -136,20 +287,25 @@ def parse_slice(value: Optional[str]) -> tuple[Optional[int], Optional[int]]:
         raise typer.BadParameter(message)
     left, right = value.split(':', 1)
     try:
-        start = int(left) if left else None
-        stop = int(right) if right else None
-    except ValueError as e:
+        start = parse_int(left) if left else None
+        stop = parse_int(right) if right else None
+    except typer.BadParameter as e:
         raise typer.BadParameter(message) from e
     return start, stop
 
 
 def parse_settings(value: Optional[str]) -> Optional[dict]:
-    """Parse a ``--settings`` JSON object string."""
+    """Parse a ``--settings`` JSON object string.
+
+    The text is held to what a settings file is held to (see
+    :func:`wiki.util.json.strict_loads`), so a seed that parses is never
+    written as a file the next command refuses.
+    """
     if value is None:
         return None
     try:
-        result = json.loads(value)
-    except json.JSONDecodeError as e:
+        result = wiki.util.json.strict_loads(value)
+    except ValueError as e:
         raise typer.BadParameter(f'--settings must be valid JSON ({e}).') from e
     if not isinstance(result, dict):
         raise typer.BadParameter('--settings must be a JSON object.')
@@ -167,6 +323,47 @@ def require_utf8(option: str, value: str) -> None:
         value.encode('utf-8')
     except UnicodeEncodeError:
         raise typer.BadParameter(f'{option} is not valid UTF-8.') from None
+
+
+def refuse_empty_path(path: Optional[str]) -> None:
+    """Refuse an empty ``--path`` value.
+
+    Read as no ``--path`` at all, an empty value would send a script with
+    an unset variable (``--path "$WIKI"``) to whichever wiki the current
+    folder resolves to, where the command would run and exit 0.
+    """
+    if path == '':
+        raise typer.BadParameter('--path must not be empty.')
+
+
+def pattern_hints(pattern: str) -> list[str]:
+    """Return one line for each risky construct in a regex ``pattern``.
+
+    The lines stand in for the warnings Python's parser raises: one for an
+    unescaped ``[[``, then one for a doubled set operator inside a
+    character class. A pattern that does not compile keeps the lines its
+    parse reached.
+    """
+    # the cache answers a pattern it has compiled without parsing it, and
+    # only the parser warns
+    re.purge()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always', FutureWarning)
+        # refusing a pattern that does not compile is the engine's job
+        try:
+            re.compile(pattern)
+        except (re.error, OverflowError, RecursionError):
+            pass
+    messages = [
+        str(warning.message)
+        for warning in caught
+        if issubclass(warning.category, FutureWarning)
+    ]
+    return [
+        hint
+        for marker, hint in _PATTERN_HINTS
+        if any(marker in message for message in messages)
+    ]
 
 
 def is_trusted(root: pathlib.Path, /) -> bool:
@@ -238,7 +435,7 @@ def trust_root(root: pathlib.Path) -> pathlib.Path:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(
                         f'Timed out waiting for the trust-store lock:'
-                        f' {lock_path} (another `wiki trust` holds it;'
+                        f' {diagnostic(lock_path)} (another `wiki trust` holds it;'
                         f' remove the lock if none does).'
                     ) from None
                 time.sleep(_LOCK_POLL)
@@ -250,7 +447,8 @@ def trust_root(root: pathlib.Path) -> pathlib.Path:
         settings = _read_global_settings(strict=True)
         # strict admits a dict or no 'trusted' key at all, never another shape
         trusted = settings.get('trusted', {})
-        trusted[str(resolved)] = _now(dt.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
+        now = wiki.core.wiki._now(dt.UTC)
+        trusted[str(resolved)] = now.strftime('%Y-%m-%dT%H:%M:%SZ')
         settings['trusted'] = trusted
         content = json.dumps(settings, indent=2, sort_keys=True)
         wiki.util.fs.write_atomic(path, content + '\n')
@@ -276,7 +474,7 @@ def load_wiki_class(
         return default
     if not is_trusted(root):
         raise PermissionError(
-            f'Refusing to run untrusted wiki hook: {config_path}\n'
+            f'Refusing to run untrusted wiki hook: {diagnostic(config_path)}\n'
             f'This wiki defines a {WIKI_DIR}/wiki.py that runs code with your'
             f' privileges.\nIf you trust this wiki, run `wiki trust`.'
         )
@@ -287,7 +485,7 @@ def load_wiki_class(
     try:
         spec.loader.exec_module(module)
     except Exception as e:
-        raise RuntimeError(f'Failed to load {config_path}: {e}') from e
+        raise RuntimeError(f'Failed to load {diagnostic(config_path)}: {e}') from e
     # the module's sole __all__ entry names the Wiki subclass to use
     names = getattr(module, '__all__', None)
     valid = isinstance(names, (list, tuple)) and len(names) == 1
@@ -325,16 +523,20 @@ def resolve_wiki(
     (see :func:`resolve_wiki_root`); ``default`` is the ``Wiki`` class
     when no ``.wiki/wiki.py`` hook names one.
     """
-    wiki_root = resolve_wiki_root(path, fallbacks=fallbacks)
+    # a fallback can be a link into a wiki: climb from its target, but
+    # keep the path through the link for the check before a write
+    named_root = resolve_wiki_root(path, fallbacks=fallbacks).absolute()
+    wiki_root = named_root.resolve()
     # diagnostics stream to stderr as they fire AND ride the instance as
     # typed notes (resolver_notices), so a machine consumer reads them
     # from lint --json instead of scraping the prose
     diagnostics: list[str] = []
 
-    def _say(text: str) -> None:
-        """Record a diagnostic and stream it to stderr."""
-        diagnostics.append(text)
-        typer.echo(text, err=True)
+    def _say(template: str, *paths: pathlib.Path) -> None:
+        """Keep literal paths for lint --json and quote unsafe ones on stderr."""
+        diagnostics.append(template.format(*paths))
+        line = template.format(*(diagnostic(path) for path in paths))
+        typer.echo(line, err=True)
 
     # a path inside an existing wiki is never itself a root: the command
     # would grow a second root index and rewrite name: paths relative to the
@@ -346,7 +548,7 @@ def resolve_wiki(
     if enclosing is not None:
         if inside == 'refuse':
             raise _inside_wiki_error(enclosing)
-        _say(f'{wiki_root}: inside the wiki at {enclosing}; using that root')
+        _say('{}: inside the wiki at {}; using that root', wiki_root, enclosing)
         wiki_root = enclosing
     declared = (wiki_root / WIKI_SETTINGS).is_file()
     # an undeclared enclosing wiki leaves no marker for the resolution
@@ -377,7 +579,7 @@ def resolve_wiki(
                 enclosing = enclosing.parent
             if inside == 'refuse':
                 raise _inside_wiki_error(enclosing)
-            _say(f'{wiki_root}: inside the wiki at {enclosing}; using that root')
+            _say('{}: inside the wiki at {}; using that root', wiki_root, enclosing)
             wiki_root = enclosing
     # the root is declared by its settings marker; a bare index tree is
     # tolerated with a notice, and anything less is not a wiki
@@ -390,7 +592,7 @@ def resolve_wiki(
     if not declared:
         nested = _nested_wiki_root(wiki_root)
         if nested is not None:
-            raise _encloses_wiki_error(nested)
+            raise wiki.core.wiki._encloses_wiki_error(nested)
         # an undeclared wiki below an unindexed folder is islanded from
         # this tree -- its own root, not a subtree of one -- and only a
         # guessed root would sweep it up, so refuse rather than absorb
@@ -399,20 +601,36 @@ def resolve_wiki(
             raise _islands_wiki_error(island)
     # corroboration diagnostics: name what resolution tolerated
     if not declared:
-        _say(f'{wiki_root}: {WIKI_SETTINGS} missing; `wiki update` will restore it')
+        # NOTE: only a marker path that holds nothing is missing -- update
+        #   restores nothing at one that holds anything or cannot be reached,
+        #   and the settings read names what stands there
+        try:
+            os.stat(wiki_root / WIKI_SETTINGS)
+        except FileNotFoundError:
+            _say(
+                f'{{}}: {WIKI_SETTINGS} missing; restore it from git, or'
+                ' run `wiki update` to recreate it with default settings',
+                wiki_root,
+            )
+        except OSError:
+            pass
     elif not has_index:
         _say(
-            f'{wiki_root}: wiki root is missing its {WIKI_INDEX};'
-            f' restore it from git or run `wiki update` to rebuild it'
+            f'{{}}: wiki root is missing its {WIKI_INDEX};'
+            ' restore it from git or run `wiki update` to rebuild it',
+            wiki_root,
         )
     if declared and (wiki_root.parent / WIKI_INDEX).is_file():
         _say(
-            f'{wiki_root.parent / WIKI_INDEX} extends above the wiki root at'
-            f' {wiki_root} (a foreign or damaged outer index; the root is'
-            f' declared by {WIKI_SETTINGS})'
+            '{} extends above the wiki root at'
+            ' {} (a foreign or damaged outer index; the root is'
+            f' declared by {WIKI_SETTINGS})',
+            wiki_root.parent / WIKI_INDEX,
+            wiki_root,
         )
     cls = load_wiki_class(wiki_root, default=default)
     result = cls(wiki_root)
+    result._named_root = named_root
     result.resolver_notices = [ResolverNoticeEvent(text=text) for text in diagnostics]
     return result
 
@@ -528,7 +746,7 @@ def refuse_nested_init(path: pathlib.Path) -> None:
     # refuse home directory
     if path.resolve() == pathlib.Path.home().resolve():
         raise ValueError(
-            f'Cannot initialize a wiki at the home directory: {path}'
+            f'Cannot initialize a wiki at the home directory: {diagnostic(path)}'
             f' ({WIKI_SETTINGS} there is the user-global trust store).'
         )
     # nested wikis have no boundary -- the outer update would rewrite the
@@ -547,12 +765,136 @@ def refuse_nested_init(path: pathlib.Path) -> None:
                 break
     if enclosing is not None:
         raise ValueError(
-            f'Cannot initialize inside the wiki at: {enclosing}'
+            f'Cannot initialize inside the wiki at: {diagnostic(enclosing)}'
             f' (nested wikis are not supported).'
         )
 
 
-def configure_git_merge_driver(path: pathlib.Path) -> None:
+def named_paths(path: Optional[str], root: pathlib.Path) -> list[pathlib.Path]:
+    """Return each path a command names the wiki at ``root`` by, absolute.
+
+    A writing command checks each symlink on these paths before its first
+    write (:meth:`Wiki._check_links`). An explicit ``path`` names the
+    wiki, read from the working folder where it is relative; with none,
+    ``root`` is the path discovery selected before resolving symlinks,
+    so a ``wiki`` folder counts only when discovery used it. Wherever the
+    working folder is read, the path the shell reached it by counts too
+    (:func:`_logical_cwd`), since the process sees only the folder a link
+    on that path leads to.
+    """
+    named = []
+    if path:
+        given = pathlib.Path(path).expanduser()
+        if given.is_absolute():
+            return [given]
+        named.append(pathlib.Path.cwd() / given)
+    else:
+        named.append(root)
+    logical = _logical_cwd()
+    if logical is not None:
+        named.insert(0, logical)
+    return named
+
+
+def skill_targets(
+    names: Sequence[str],
+    source: Optional[pathlib.Path],
+    *,
+    project: bool,
+) -> list[pathlib.Path]:
+    """Prepare the distinct agent directories where the bundled skills go.
+
+    Resolve both paths before the first write. Replacing a skill removes
+    its entire tree, so neither the source nor another destination may
+    depend on a path there. A package in an archive has no source
+    directory on disk.
+
+    Raises:
+        ValueError: If a project link is unsafe or an install would
+            overwrite the source or an agent's skills directory.
+        RuntimeError: If the home directory cannot be determined.
+        OSError: If a path cannot be resolved or a folder cannot be made.
+
+    """
+    agent_paths: list[pathlib.Path] = []
+    listed: Optional[wiki.core.wiki._IndexLinks] = None
+    if project:
+        root = pathlib.Path.cwd()
+        listed = {}
+        # the shell may have entered the project through a committed link
+        logical = _logical_cwd()
+        if logical is not None:
+            _skill_folder(logical, listed, None, agent_paths)
+    else:
+        # an empty HOME expands to the filesystem root
+        if os.environ.get('HOME') == '':
+            raise RuntimeError('Could not determine home directory.')
+        root = pathlib.Path.home().absolute()
+    targets: list[pathlib.Path] = []
+    for agent in ('.claude', '.agents'):
+        target = _skill_folder(root / agent / 'skills', listed, root, agent_paths)
+        if target not in targets:
+            targets.append(target)
+    # Both copying and linking use the package's own path to the source.
+    source_paths: list[pathlib.Path] = []
+    if source is not None:
+        source = source.absolute()
+        source_paths.append(source)
+        source = _skill_folder(source, None, None, source_paths)
+        source.stat()
+
+    def check() -> None:
+        """Refuse an overlap before replacing any skill."""
+        for target in targets:
+            for name in names:
+                dest = target / name
+                if (source is not None) and (
+                    _contains_folder(source, target)
+                    or any(_contains_folder(dest, path) for path in source_paths)
+                ):
+                    raise ValueError(
+                        f'Cannot install the skill: installing at {str(dest)!r} would'
+                        ' overwrite the source skills.'
+                    )
+                if any(_contains_folder(dest, path) for path in agent_paths):
+                    raise ValueError(
+                        f'Cannot install the skill: installing at {str(dest)!r} would'
+                        " overwrite an agent's skills directory."
+                    )
+
+    # Refuse known overlaps before creating anything. A missing directory
+    # can alias a skill on a case-folding volume, which only the filesystem
+    # can tell us once both destinations exist.
+    check()
+    if any(not target.is_dir() for target in targets):
+        for target in targets:
+            target.mkdir(parents=True, exist_ok=True)
+        check()
+    distinct: list[pathlib.Path] = []
+    for target in targets:
+        if not any(target.samefile(other) for other in distinct):
+            distinct.append(target)
+    return distinct
+
+
+def refuse_irregular_git_inputs(path: pathlib.Path) -> None:
+    """Refuse a git attributes or ignore file of ``path`` that is a FIFO.
+
+    git reads the attributes files to wire the merge driver, and the
+    ignore files to see whether ``.gitattributes`` has changes; its read
+    of a FIFO in either place would wait for a writer, so such a file is
+    refused before the command writes anything.
+
+    Raises:
+        ValueError: If one of those files is a FIFO.
+
+    """
+    inputs = GitInputs(path)
+    inputs.refuse('attributes')
+    inputs.refuse('ignores')
+
+
+def configure_git_merge_driver(path: pathlib.Path) -> list[str]:
     """Wire git's wiki merge driver for the repo holding the wiki.
 
     Sets the ``merge.wiki`` config, maps ``_index.md`` files to the driver
@@ -561,24 +903,104 @@ def configure_git_merge_driver(path: pathlib.Path) -> None:
     wiki keeps git's own merge and the rules set for it (working tree
     only -- the user commits both files). A wiki at the repository root
     carries both blocks in its one file. A no-op outside a git repo.
+    The one-call form of :func:`read_merge_wiring` and
+    :func:`write_merge_wiring`, which ``wiki init`` and ``wiki config``
+    call apart, so the read comes before their first write.
 
     Args:
         path: The wiki root (also used to find the enclosing repo).
 
+    Returns:
+        One line for each ``.gitattributes`` left as it stands, naming
+        the file, the reason and the mapping it lacks.
+
     """
-    # resolve enclosing git repo (no-op outside one)
+    return write_merge_wiring(read_merge_wiring(path))
+
+
+def read_merge_wiring(path: pathlib.Path) -> Optional[_MergeWiring]:
+    """Read what :func:`configure_git_merge_driver` reads, writing nothing.
+
+    ``wiki init`` and ``wiki config`` read the wiring before their first
+    write, so an attributes file it cannot read refuses the run with the
+    tree as it was. The wiki root ``path`` may not exist yet: git answers
+    from the nearest folder that does, and a root below that folder is
+    never the repository's top level.
+
+    Args:
+        path: The wiki root (also used to find the enclosing repo).
+
+    Returns:
+        The repository, with each ``.gitattributes`` the wiring maps, its
+        name from the wiki root and the blocks it maps there; ``None``
+        outside a git repo.
+
+    Raises:
+        ValueError: If a ``.gitattributes`` it maps is not a regular
+            file, such as a FIFO, or is a symlink, naming it relative to
+            ``path``.
+
+    """
+    # git answers for a root not made yet from the nearest folder that is
+    start = path
+    while not start.is_dir():
+        start = start.parent
+    # resolve enclosing git repo (no-op outside one); only git's line break
+    # is dropped, since a top folder's name may end in white space
     cmd = ['rev-parse', '--show-toplevel']
-    toplevel = _git(cmd, cwd=path, check=False)
-    if toplevel is None:
-        return
-    repo = pathlib.Path(toplevel)
+    result = wiki.util.git._git(cmd, cwd=start, raw=True)
+    if (result is None) or (result.returncode != 0):
+        return None
+    repo = pathlib.Path(os.fsdecode(result.stdout.removesuffix(b'\n')))
+    # map index files at the root and pages in the wiki's own file; git names
+    # the wiki's place in the repo (an empty prefix at the top level), so no
+    # path comparison can misjudge a case-folded or symlinked spelling
+    cmd = ['rev-parse', '--show-prefix']
+    prefix = wiki.util.git._git(cmd, cwd=start, check=False)
+    # a failed query names no place: map nothing rather than take it for the
+    # top level, which would map every page in the repo
+    if prefix is None:
+        return _MergeWiring(repo=repo, files=[])
+    # each file is named from the wiki root, as git's prefix places it
+    if prefix or (start != path):
+        depth = len(pathlib.PurePosixPath(prefix).parts)
+        depth += len(path.relative_to(start).parts)
+        shown = '../' * depth + '.gitattributes'
+        files = [
+            (repo / '.gitattributes', shown, [_INDEX_ATTRIBUTES]),
+            (path / '.gitattributes', '.gitattributes', [_PAGE_ATTRIBUTES]),
+        ]
+    else:
+        blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
+        files = [(repo / '.gitattributes', '.gitattributes', blocks)]
+    # each file is read here only for its refusal: the write reads it again,
+    # so an edit made while the command ran is appended to, never lost
+    for file, shown, _ in files:
+        _read_attributes(file, shown=shown)
+    return _MergeWiring(repo=repo, files=files)
+
+
+def write_merge_wiring(wiring: Optional[_MergeWiring]) -> list[str]:
+    """Write the wiring :func:`read_merge_wiring` read.
+
+    Args:
+        wiring: The wiring read, ``None`` outside a git repo.
+
+    Returns:
+        One line for each ``.gitattributes`` left as it stands, naming
+        the file, the reason and the mapping it lacks.
+
+    """
+    # outside a git repo there is nothing to wire
+    if wiring is None:
+        return []
     # name the merge driver
     cmd = [
         'config',
         'merge.wiki.name',
         'wiki merge (auto-resolve generated sections)',
     ]
-    _git(cmd, cwd=repo)
+    wiki.util.git._git(cmd, cwd=wiring.repo)
     # point the merge driver at the stable CLI entry point -- an absolute
     # path into the installing venv silently breaks on a rebuild/move
     cmd = [
@@ -586,52 +1008,220 @@ def configure_git_merge_driver(path: pathlib.Path) -> None:
         'merge.wiki.driver',
         _MERGE_DRIVER,
     ]
-    _git(cmd, cwd=repo)
-    # map index files at the root and pages in the wiki's own file; git names
-    # the wiki's place in the repo (an empty prefix at the top level), so no
-    # path comparison can misjudge a case-folded or symlinked spelling
-    cmd = ['rev-parse', '--show-prefix']
-    prefix = _git(cmd, cwd=path, check=False)
-    # a failed query names no place: map nothing rather than take it for the
-    # top level, which would map every page in the repo
-    if prefix is None:
-        return
-    if prefix:
-        _append_attributes(repo / '.gitattributes', [_INDEX_ATTRIBUTES])
-        _append_attributes(pathlib.Path(path) / '.gitattributes', [_PAGE_ATTRIBUTES])
-    else:
-        blocks = [_INDEX_ATTRIBUTES, _PAGE_ATTRIBUTES]
-        _append_attributes(repo / '.gitattributes', blocks)
+    wiki.util.git._git(cmd, cwd=wiring.repo)
+    # append the mapping each file lacks
+    skipped = [
+        _append_attributes(file, blocks, shown=shown)
+        for file, shown, blocks in wiring.files
+    ]
+    return [line for line in skipped if line is not None]
+
+
+# ------ events
+
+
+class ResolverNoticeEvent(Event):
+    """Emitted for a diagnostic wiki resolution tolerated or adjusted.
+
+    The resolver's counterpart of the engine's notice events: upward
+    resolution into an enclosing root, a missing settings marker or root
+    index, and an index chain extending above a declared root each
+    record one, so a machine consumer reads them typed instead of
+    scraping the stderr prose.
+    """
+
+    text: str
+
+    @property
+    def description(self: ResolverNoticeEvent) -> str:
+        """Return the recorded diagnostic line."""
+        return self.text
+
+
+# ------ helper classes
+
+
+@dataclasses.dataclass(frozen=True)
+class _MergeWiring:
+    """What the wiring of git's merge driver reads before it writes."""
+
+    # the top level of the repository holding the wiki
+    repo: pathlib.Path
+    # each .gitattributes mapped, with its name from the wiki root and its blocks
+    files: list[tuple[pathlib.Path, str, list[tuple[str, str]]]]
+
+
+class _Stderr:
+    """The run's stderr, which drops a write its descriptor cannot take.
+
+    Every other attribute is the wrapped stream's, save its ``buffer``,
+    which would let a writer past the guard (see :func:`guard_stderr`).
+    """
+
+    def __init__(self: _Stderr, stream: TextIO) -> None:
+        """Initialize the stream around ``stream``."""
+        self._stream = stream
+        #: whether a write met a pipe whose reader had gone
+        self.closed_pipe = False
+        #: whether such a write returns as if made, as a command's body needs
+        self.carry_on = False
+
+    def write(self: _Stderr, text: str) -> int:
+        """Write ``text``, or drop it where the descriptor cannot take it."""
+        # a pipe stays closed once its reader has gone: a later line fails as
+        # the first did, though the null device took the stream's place
+        if self.closed_pipe and (not self.carry_on):
+            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE))
+        self._guard(self._stream.write, text)
+        return len(text)
+
+    def flush(self: _Stderr) -> None:
+        """Flush the stream, or drop what it holds where it cannot."""
+        self._guard(self._stream.flush)
+
+    def __getattr__(self: _Stderr, name: str) -> Any:
+        """Return the wrapped stream's attribute ``name``."""
+        # click writes to the buffer of a stream it holds misconfigured (an
+        # ASCII encoding); with none, it writes to the stream
+        if name == 'buffer':
+            raise AttributeError(name)
+        return getattr(self._stream, name)
+
+    def _guard(self: _Stderr, call: Callable[..., Any], *args: Any) -> None:
+        """Run ``call`` on the stream, past a descriptor that takes no write."""
+        try:
+            call(*args)
+        except OSError as e:
+            if e.errno not in (errno.EPIPE, errno.EBADF):
+                raise
+            # the bytes the stream still holds drain into the null device
+            _point_at_null_device(self._stream)
+            if e.errno == errno.EPIPE:
+                self.closed_pipe = True
+                if not self.carry_on:
+                    raise
 
 
 # ------ helper functions
 
 
-def _append_attributes(path: pathlib.Path, blocks: list[tuple[str, str]]) -> None:
+@contextlib.contextmanager
+def _run_past_closed_stderr(*, private: bool) -> Iterator[None]:
+    """Run a command's body on past a stderr whose reader has gone.
+
+    The body's lines to such a stderr are dropped. A public command's
+    run then exits 0 however the body ended, as after a closed stdout,
+    save an interrupt, whose line meets the closed pipe and exits 1, as
+    typer exits on one, and a SIGTERM, SIGHUP or SIGQUIT, which ends the
+    process by the signal (:func:`guard_stop_signals`). A private command
+    keeps the body's outcome, the exit code its caller reads.
+    """
+    stderr = sys.stderr
+    if not isinstance(stderr, _Stderr):
+        yield
+        return
+    stderr.carry_on = True
+    try:
+        yield
+    except (KeyboardInterrupt, _Terminated):
+        raise
+    except BaseException:
+        if private or (not stderr.closed_pipe):
+            raise
+    finally:
+        stderr.carry_on = False
+    if (not private) and stderr.closed_pipe:
+        # the body's own failed write to stdout is dropped above, and the text
+        # stdout still holds fails again at the interpreter's exit flush,
+        # which exits 120: point it at devnull, as the wrapper does; a stdout
+        # that is None or closed holds nothing to flush
+        if (sys.stdout is not None) and (not sys.stdout.closed):
+            try:
+                sys.stdout.flush()
+            except OSError:
+                _point_at_null_device(sys.stdout)
+        raise SystemExit(0)
+
+
+def _point_at_null_device(stream: TextIO) -> None:
+    """Point the descriptor under ``stream`` at the null device.
+
+    What the stream still holds then drains there, so neither a later
+    write nor the interpreter's flush at exit fails on the same bytes.
+    """
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    fd = stream.fileno()
+    os.dup2(devnull, fd)
+    # os.open hands back the stream's own descriptor when that one was
+    # closed under the stream: it then holds the null device and stays open
+    if devnull != fd:
+        os.close(devnull)
+
+
+def _append_attributes(
+    path: pathlib.Path,
+    blocks: list[tuple[str, str]],
+    *,
+    shown: str,
+) -> Optional[str]:
     """Append to ``path`` each attribute block whose mapping line it lacks.
 
     Existing bytes are never rewritten: each block follows the file's last
     line, set off by a blank line, in the file's own line ending (CRLF once
-    it holds a CRLF line). A file with uncommitted changes, an untracked
-    one included, is left untouched -- the merge config still applies, and
-    the next clean run writes it -- so the wiring never entangles with the
-    user's pending work.
+    it holds a CRLF line). A file with uncommitted changes, one git does
+    not track and one whose status is unknown are left untouched so the
+    wiring never entangles with the user's pending work.
 
     Args:
         path: The ``.gitattributes`` file to append to.
         blocks: Comment and mapping-line pairs, in the order they land.
+        shown: The file's name relative to the wiki root, for a refusal.
+
+    Returns:
+        The line that says the file was left untouched and names each
+        mapping line it lacks, or ``None`` when nothing was held back.
 
     """
-    current = path.read_bytes().decode('utf-8') if path.exists() else ''
+    # git reads the file as bytes, in any encoding: a byte that is not UTF-8
+    # rides through the append as it is, escaped here and restored at the write
+    data = _read_attributes(path, shown=shown)
+    current = (data or b'').decode('utf-8', errors='surrogateescape')
     lines = current.splitlines()
     missing = [block for block in blocks if block[1] not in lines]
     if not missing:
-        return
+        return None
     # read without the optional index lock a plain status takes, which would
-    # fail a concurrent git add or commit in the same repository
-    cmd = ['--no-optional-locks', 'status', '--porcelain', '--', f'./{path.name}']
-    if _git(cmd, cwd=path.parent, check=False):
-        return
+    # fail a concurrent git add or commit in the same repository; an untracked
+    # file counts as pending work even where git ignores it
+    cmd = [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=all',
+        '--ignored',
+        '--',
+        f'./{path.name}',
+    ]
+    status = wiki.util.git._git(cmd, cwd=path.parent, check=False)
+    # Status can miss a case alias or a path excluded from the checkout.
+    # Require an empty index entry list for a new file, H for one git checks.
+    confirmed = True
+    if status == '':
+        cmd = ['--no-optional-locks', 'ls-files', '-v', '--', f'./{path.name}']
+        tracked = wiki.util.git._git(cmd, cwd=path.parent, check=False)
+        confirmed = tracked == ('' if data is None else f'H {path.name}')
+    if status != '' or not confirmed:
+        mappings = ' and '.join(f"'{mapping}'" for _, mapping in missing)
+        if status is None:
+            reason, advice = 'git status failed', '.'
+        elif not confirmed:
+            reason, advice = 'git cannot confirm the file matches the index', '.'
+        elif status.startswith('!! '):
+            reason, advice = 'git ignores it', '.'
+        else:
+            reason = 'it has uncommitted changes'
+            advice = '; commit the file, then run `wiki config`'
+        return f'Skipping {diagnostic(path)}: {reason}, so wiki did not add {mappings}{advice}'
     eol = '\r\n' if '\r\n' in current else '\n'
     text = current
     for block in missing:
@@ -644,7 +1234,36 @@ def _append_attributes(path: pathlib.Path, blocks: list[tuple[str, str]]) -> Non
         text += prefix + eol.join(block) + eol
     # write into the working tree only; the user stages and commits the file
     # (this command never touches the index)
-    wiki.util.fs.write_atomic(path, text)
+    encoded = text.encode('utf-8', errors='surrogateescape')
+    if data is None:
+        try:
+            wiki.util.fs.write_new(path, encoded)
+        except FileExistsError:
+            return f'Skipping {diagnostic(path)}: the file changed during setup.'
+    elif _read_attributes(path, shown=shown) == data:
+        wiki.util.fs.write_atomic(path, encoded)
+    else:
+        return f'Skipping {diagnostic(path)}: the file changed during setup.'
+    return None
+
+
+def _read_attributes(path: pathlib.Path, *, shown: str) -> Optional[bytes]:
+    """Return the bytes of the ``.gitattributes`` ``path``, or None for a missing file.
+
+    git reads the file as bytes, in any encoding. A file that is not
+    regular, such as a FIFO, is refused before the read, named ``shown``,
+    and so is a symlink: git reads no ``.gitattributes`` through a link,
+    and the wiring would copy the link's target into the file it writes
+    in the link's place.
+    """
+    try:
+        return wiki.util.fs.read_regular(path, follow=False)
+    except FileNotFoundError:
+        return None
+    except _NotRegularFileError:
+        raise wiki.util.fs._not_regular_error(shown) from None
+    except _SymlinkError:
+        raise ValueError(f'Cannot read {shown} (a symlink).') from None
 
 
 def _config_home() -> pathlib.Path:
@@ -701,7 +1320,7 @@ def _open_config_home() -> int:
     enclosing = _wiki_holding(home)
     if enclosing is not None:
         raise PermissionError(
-            f'Refusing config home inside the wiki at: {enclosing};'
+            f'Refusing config home inside the wiki at: {diagnostic(enclosing)};'
             f' the trust store must live outside every wiki (point'
             f' {WIKI_CONFIG_DIR} elsewhere), or a wiki can vouch for itself.'
         )
@@ -710,7 +1329,7 @@ def _open_config_home() -> int:
     except OSError as e:
         if e.errno in (errno.ELOOP, errno.ENOTDIR):
             raise PermissionError(
-                f'Refusing symlinked config home: {home}'
+                f'Refusing symlinked config home: {diagnostic(home)}'
                 f' (point {WIKI_CONFIG_DIR} at the real directory).'
             ) from e
         raise
@@ -768,10 +1387,12 @@ def _open_store(path: pathlib.Path) -> Optional[int]:
         return None
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise PermissionError(f'Refusing symlinked trust store: {path}') from e
+            raise PermissionError(
+                f'Refusing symlinked trust store: {diagnostic(path)}'
+            ) from e
         if e.errno == errno.EACCES:
             raise PermissionError(
-                f'Cannot read the trust store: {path} (check its permissions).'
+                f'Cannot read the trust store: {diagnostic(path)} (check its permissions).'
             ) from e
         raise
     finally:
@@ -780,14 +1401,16 @@ def _open_store(path: pathlib.Path) -> Optional[int]:
         status = os.fstat(fd)
         if not stat.S_ISREG(status.st_mode):
             raise PermissionError(
-                f'Trust store is not a regular file: {path};'
+                f'Trust store is not a regular file: {diagnostic(path)};'
                 f' remove it and re-run `wiki trust`.'
             )
         if status.st_nlink > 1:
-            raise PermissionError(f'Refusing hard-linked trust store: {path}')
+            raise PermissionError(
+                f'Refusing hard-linked trust store: {diagnostic(path)}'
+            )
         if status.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
             raise PermissionError(
-                f'Refusing group- or world-writable trust store: {path}'
+                f'Refusing group- or world-writable trust store: {diagnostic(path)}'
                 f' (mode {stat.S_IMODE(status.st_mode):04o});'
                 f' remove it and re-run `wiki trust`.'
             )
@@ -812,7 +1435,7 @@ def _open_lock(path: pathlib.Path) -> int:
     writable descriptor on a foreign inode is one more thing to lose.
     """
     unusable = (
-        f'Trust-store lock is not a regular file: {path};'
+        f'Trust-store lock is not a regular file: {diagnostic(path)};'
         f' remove it and re-run `wiki trust`.'
     )
     try:
@@ -823,7 +1446,9 @@ def _open_lock(path: pathlib.Path) -> int:
         )
     except OSError as e:
         if e.errno == errno.ELOOP:
-            raise PermissionError(f'Refusing symlinked trust-store lock: {path}') from e
+            raise PermissionError(
+                f'Refusing symlinked trust-store lock: {diagnostic(path)}'
+            ) from e
         # a directory refuses the O_CREAT open outright on Linux, and opens
         # for the S_ISREG probe below on macOS: name it the same way on both
         if e.errno == errno.EISDIR:
@@ -834,7 +1459,9 @@ def _open_lock(path: pathlib.Path) -> int:
         if not stat.S_ISREG(status.st_mode):
             raise PermissionError(unusable)
         if status.st_nlink > 1:
-            raise PermissionError(f'Refusing hard-linked trust-store lock: {path}')
+            raise PermissionError(
+                f'Refusing hard-linked trust-store lock: {diagnostic(path)}'
+            )
     except BaseException:
         os.close(fd)
         raise
@@ -877,23 +1504,186 @@ def _read_global_settings(*, strict: bool = False) -> dict:
         # undecodable bytes are corruption too, and escape json's own error
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             if strict:
+                if isinstance(e, UnicodeDecodeError):
+                    reason = wiki.exceptions._invalid_utf8(e)
+                else:
+                    reason = e
                 raise ValueError(
-                    f'Trust store is corrupt: {path} ({e});{stakes}'
+                    f'Trust store is corrupt: {diagnostic(path)} ({reason});{stakes}'
                 ) from e
             return {}
     if not isinstance(result, dict):
         if strict:
             raise ValueError(
-                f'Trust store is corrupt: {path} (top level is not an object);{stakes}'
+                f'Trust store is corrupt: {diagnostic(path)}'
+                f' (top level is not an object);{stakes}'
             )
         return {}
     # a wrong-shaped 'trusted' is the one the rewrite would silently discard,
     # so strict refuses it exactly as it refuses a wrong-shaped top level
     if strict and not isinstance(result.get('trusted', {}), dict):
         raise ValueError(
-            f'Trust store is corrupt: {path} (trusted is not an object);{stakes}'
+            f'Trust store is corrupt: {diagnostic(path)}'
+            f' (trusted is not an object);{stakes}'
         )
     return result
+
+
+def _logical_cwd() -> Optional[pathlib.Path]:
+    """Return the working folder as the shell reached it, from ``PWD``, or ``None``.
+
+    A shell keeps in ``PWD`` the path it reached the working folder by,
+    which may pass through a symlink the folder's own path does not show.
+    ``PWD`` counts only where it is absolute, holds no ``.`` or ``..``
+    part and names the working folder, as ``pwd -L`` reads it; a process
+    started in a folder with no such ``PWD`` has no path but the folder's
+    own.
+    """
+    pwd = os.environ.get('PWD', '')
+    if not os.path.isabs(pwd) or ({'.', '..'} & set(pwd.split('/'))):
+        return None
+    try:
+        named = os.stat(pwd)
+        here = os.stat('.')
+    except OSError:
+        return None
+    if (named.st_dev, named.st_ino) != (here.st_dev, here.st_ino):
+        return None
+    return pathlib.Path(pwd)
+
+
+def _skill_folder(
+    path: pathlib.Path,
+    listed: Optional[wiki.core.wiki._IndexLinks],
+    root: Optional[pathlib.Path],
+    required: list[pathlib.Path],
+) -> pathlib.Path:
+    """Resolve a folder and record the paths needed to reach it.
+
+    In a project, check every link on the route, including those in the
+    target of an untracked link. A home install follows the user's links
+    even when a dotfiles repository tracks them.
+    """
+    # let the filesystem reject loops, but allow a new destination
+    with contextlib.suppress(FileNotFoundError):
+        path.stat()
+    pending = list(reversed(path.parts))
+    folder = pathlib.Path('/')
+    while pending:
+        part = pending.pop()
+        if part == '..':
+            # A folder before .. must exist and survive the install, even
+            # though the resolved path does not name it.
+            (folder / '..').stat()
+            required.append(folder)
+            folder = folder.parent
+            continue
+        path = folder / part
+        try:
+            found = path.lstat()
+        except FileNotFoundError:
+            folder = path
+            continue
+        if not stat.S_ISLNK(found.st_mode):
+            if not stat.S_ISDIR(found.st_mode):
+                raise NotADirectoryError(
+                    errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path)
+                )
+            folder = path
+            continue
+        if listed is not None:
+            _check_skill_link(path, found, listed, root)
+        # replacing an installed skill must not remove a link on the
+        # way to the source or either agent's directory
+        required.append(path)
+        pending.extend(reversed(path.readlink().parts))
+    required.append(folder)
+    return folder
+
+
+def _check_skill_link(
+    path: pathlib.Path,
+    found: os.stat_result,
+    listed: wiki.core.wiki._IndexLinks,
+    root: Optional[pathlib.Path],
+) -> None:
+    """Refuse a committed link except one between the two skills folders."""
+    if root is None:
+        shown = repr(str(path))
+        remedy = 'enter its folder with `cd -P`'
+    else:
+        remedy = 'share the folder through a symlink git does not track'
+        shown = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+        if not shown.isprintable():
+            shown = repr(shown)
+        for agent, other in (('.claude', '.agents'), ('.agents', '.claude')):
+            if (path == root / agent / 'skills') and _shares_skills(
+                path, root / other / 'skills', listed
+            ):
+                return
+    tracked = wiki.core.wiki._link_tracking(path, found, listed)
+    if isinstance(tracked, str):
+        raise ValueError(
+            f'Cannot install the skill: {shown} is a symlink, and git could not'
+            f' tell whether it is tracked ({tracked}).'
+        )
+    if tracked:
+        target = os.path.realpath(path)
+        raise ValueError(
+            f'Cannot install the skill: {shown} is a symlink git tracks. This'
+            f' link leads to {target!r}; if you made it, {remedy}.'
+        )
+
+
+def _contains_folder(parent: pathlib.Path, child: pathlib.Path) -> bool:
+    """Check containment also where the volume folds case or normalization."""
+    if child.is_relative_to(parent):
+        return True
+    if parent.is_symlink():
+        return child.is_symlink() and os.path.samestat(parent.lstat(), child.lstat())
+    if not parent.is_dir():
+        return False
+    return any(
+        folder.is_dir() and folder.samefile(parent)
+        for folder in (child, *child.parents)
+    )
+
+
+def _shares_skills(
+    link: pathlib.Path,
+    counterpart: pathlib.Path,
+    listed: wiki.core.wiki._IndexLinks,
+) -> bool:
+    """Return ``True`` if the skills folder ``link`` leads to ``counterpart``, the other agent's.
+
+    Where the counterpart stands, the two are compared by device and inode,
+    so a link that leads there by any route counts, and one that leads to
+    another folder, such as the other agent's own folder or a look-alike
+    in another project, does not. A counterpart that is itself a link
+    counts as the project's own only where git does not track it, as its
+    own check then follows it as the user's; one git tracks, or cannot
+    tell of, is no folder of the project's own, as two skills folders
+    committed as links to one folder outside it show, so the pair is
+    judged as any links are. Where nothing stands there yet, as the
+    install makes it, the link's resolved path must be the counterpart's,
+    whose parent is then the project's real folder of the other agent.
+    """
+    try:
+        there = os.lstat(counterpart)
+    except OSError:
+        return os.path.realpath(link) == os.path.realpath(counterpart)
+    if stat.S_ISLNK(there.st_mode):
+        if wiki.core.wiki._link_tracking(counterpart, there, listed) is not False:
+            return False
+        try:
+            there = os.stat(counterpart)
+        except OSError:
+            return os.path.realpath(link) == os.path.realpath(counterpart)
+    try:
+        here = os.stat(link)
+    except OSError:
+        return False
+    return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
 
 
 def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:
@@ -909,8 +1699,8 @@ def _wiki_roots(chain: Iterable[pathlib.Path]) -> list[pathlib.Path]:
     result = [ancestor for ancestor in chain if _is_wiki_root(ancestor)]
     if len(result) > 1:
         raise ValueError(
-            f'Ambiguous wiki root: {result[0]} is nested inside the wiki at'
-            f' {result[-1]} (two {WIKI_SETTINGS} markers on one path).'
+            f'Ambiguous wiki root: {diagnostic(result[0])} is nested inside the wiki at'
+            f' {diagnostic(result[-1])} (two {WIKI_SETTINGS} markers on one path).'
         )
     return result
 
@@ -941,37 +1731,19 @@ def _is_wiki_root(path: pathlib.Path) -> bool:
     return os.path.isfile(path / WIKI_SETTINGS)
 
 
-class ResolverNoticeEvent(Event):
-    """Emitted for a diagnostic wiki resolution tolerated or adjusted.
-
-    The resolver's counterpart of the engine's notice events: upward
-    resolution into an enclosing root, a missing settings marker or root
-    index, and an index chain extending above a declared root each
-    record one, so a machine consumer reads them typed instead of
-    scraping the stderr prose.
-    """
-
-    text: str
-
-    @property
-    def description(self: ResolverNoticeEvent) -> str:
-        """Return the recorded diagnostic line."""
-        return self.text
-
-
 def _inside_wiki_error(enclosing: pathlib.Path) -> ValueError:
     """Build the inside-an-enclosing-wiki error, naming the enclosing root."""
     return ValueError(
-        f'Path is inside the wiki at: {enclosing};'
-        f' pass --path {enclosing} and the root-relative name.'
+        f'Path is inside the wiki at: {diagnostic(enclosing)};'
+        f' pass --path {diagnostic(enclosing)} and the root-relative name.'
     )
 
 
 def _islands_wiki_error(island: pathlib.Path) -> ValueError:
     """Build the encloses-an-islanded-wiki error, naming the island."""
     return ValueError(
-        f'Path encloses the wiki at: {island}, islanded from this tree by an'
-        f' unindexed folder; run the command with --path {island}, or index'
+        f'Path encloses the wiki at: {diagnostic(island)}, islanded from this tree by an'
+        f' unindexed folder; run the command with --path {diagnostic(island)}, or index'
         f' the folder between them to make it part of this wiki.'
     )
 
@@ -979,7 +1751,7 @@ def _islands_wiki_error(island: pathlib.Path) -> ValueError:
 def _no_wiki_error(root: pathlib.Path) -> NotADirectoryError:
     """Build the no-wiki-at-root error, naming the missing markers."""
     return NotADirectoryError(
-        f'No wiki at: {root} (missing {WIKI_SETTINGS} and {WIKI_INDEX}).'
+        f'No wiki at: {diagnostic(root)} (missing {WIKI_SETTINGS} and {WIKI_INDEX}).'
     )
 
 

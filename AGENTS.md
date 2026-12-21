@@ -49,11 +49,13 @@ composed node graph, with the line grammar as the fallback for a block a strict
 reader rejects, and every write stays byte-level; the composed blocks and
 quoting verdicts are memoized for one public `Wiki` operation, bracketed by
 `format.run_scoped`), `event.py` (the payload-only `Event` base), `_obsidian.py`
-(the internal Obsidian integration), and `_search.py` (the internal SQLite FTS5
-index). Engine diagnostics are typed notice events: each kind has an `on_<kind>`
-hook delegating to the `on_notice` funnel, which logs `event.description`
-through the stdlib `Wiki.logger`; hosts intercept by overriding hooks (the CLI
-swaps `on_notice` per instance to capture and condense narration).
+(the internal Obsidian integration), `_search.py` (the internal SQLite FTS5
+index), and `_tzif.py` (the internal judge of the zone file a
+`timestamp.timezone` names). Engine diagnostics are typed notice events: each
+kind has an `on_<kind>` hook delegating to the `on_notice` funnel, which logs
+`event.description` through the stdlib `Wiki.logger`; hosts intercept by
+overriding hooks (the CLI swaps `on_notice` per instance to capture and condense
+narration).
 
 ## Build & Development
 
@@ -80,6 +82,12 @@ uv run --no-sync safety scan
 ```
 
 The test suite uses `pytest` with `--doctest-modules` enabled.
+
+`.github/workflows/nightly.yaml` is a fifth workflow beside the four CI
+workflows: a schedule fires only on the default branch, so it dispatches the
+tests workflow and `v2`'s lint workflow, whose dispatch runs only the advisories
+check, on `v2` each night, and `dev` carries `main`'s copy byte for byte, so a
+release merge changes nothing.
 
 ## Consistency
 
@@ -126,9 +134,11 @@ ramp-up.
 - **Pattern discovery over pattern memorization.** When working in a file, treat
   the local code as the authority. If a file uses a pattern not documented here,
   adopt it — don't introduce the documented pattern as a "correction."
-- **Resolve conflicts in favor of local code.** If a documented pattern
-  conflicts with what you see in the file you're editing, follow the file. Flag
-  the discrepancy but don't "fix" it unilaterally.
+- **Resolve conflicts by what is correct.** When a documented pattern and the
+  code you're editing disagree, choose whichever gives the better code: change
+  the code to the pattern when that improves it; otherwise keep the code and
+  record the departure — a comment at the site, or one sentence in the
+  repository's `AGENTS.md` when it recurs.
 - **New patterns propagate by observation.** The codebase evolves. When you
   encounter a pattern that's clearly intentional but not documented, follow it
   in your new code. The user will correct you if it's a mistake.
@@ -399,6 +409,11 @@ Module-level public data (constants, type aliases) carries `#:` doc-comments
 rather than plain `#` comments — Sphinx autodoc renders only doc-commented data
 members.
 
+A module's private helpers sit last, under `# ------ helper classes` and then
+`# ------ helper functions`. A module made almost wholly of private helpers in
+distinct stages, such as `core/_tzif.py`, splits its helper functions under one
+`# ------ <stage>` header per stage instead.
+
 No absolute paths in persisted data — everything should be relative or derivable
 from the git repo root.
 
@@ -413,9 +428,18 @@ See `pyproject.toml` for formatter/linter config.
 - Use the `@command(app, 'name')` decorator (from `wiki.cli.utils`) — commands
   are error-wrapped, catching all but typer's `Exit`/`Abort`/`BadParameter`
 - Typer args/options as local variables before the inner function
+- A command that takes `--path` opens with `refuse_empty_path(path)` (from
+  `wiki.cli.utils`): an empty value is a usage error, never the default root
+- `-h`, `--help` and the color setting that keeps a page's escape sequences in
+  piped output come from the app's context settings in `cli/main.py`, so a
+  command sets none of them. `_merge` alone registers with
+  `add_help_option=False`: git hands it any pathname, and one read as a help
+  flag would exit 0 with nothing merged
 - Do not inline method calls in `typer.echo()` — assign to a variable first
 - When mixing positional and keyword args in multi-line calls, pass all as
-  kwargs (unless the param is positional-only with `/`)
+  kwargs, except a single obvious main argument and an argument Python will not
+  take by name (a positional-only parameter, or one `*args` collects, as
+  `typer.Option` collects its flag strings)
 - A command never catches `Exception` itself; the `@command` wrapper owns that.
   The one sanctioned case is the `_merge` driver. A merge driver passes git's
   merge exit code through, and hook code is loaded from outside the package and
@@ -423,18 +447,44 @@ See `pyproject.toml` for formatter/linter config.
   hook code: `_index_canonicalizer`, `_merge_stamps`, `_is_managed_page` and
   `_canonicalize_index`, each under a `# NOTE:` giving this reason. They catch
   `SystemExit` too: a hook's exit would end the driver before the merge runs
+- The `@command` wrapper and `cli()` (`cli/main.py`) depart from the template on
+  a stream that takes no write, and their outcomes are this repository's
+  exception to the org's exit-code convention. `cli()` installs `guard_stderr()`
+  before `app()`, and the wrapper's `_run_past_closed_stderr` relies on it: a
+  reader that closes stderr's pipe never stops a command. A public command then
+  exits 0; a usage error, a run with no command, an `Error:` line that is the
+  first write to find the pipe closed, and an interrupt exit 1; `_merge` keeps
+  its own code, which git reads. `cli()` alone catches errors around `app()`:
+  help or the version that stdout refuses exits 1 with nothing on stderr
+- SIGTERM, SIGHUP and SIGQUIT are this repository's second exception to the
+  org's exit-code convention: `cli()` runs `app()` under `guard_stop_signals()`
+  (`cli/utils.py`), whose handler raises `_Terminated` for each signal whose
+  action the process started with is the default, so the run unwinds as on
+  Ctrl-C (a write removes its temp file; `update`, `new` and `lint` print their
+  notes) and then ends the process by the signal it recorded, with no
+  `Interrupted.` line, past a closed stderr pipe too and whatever the unwind
+  raised in the exception's place (a note printed to a terminal that hung up
+  fails with `EIO`); `_run_past_closed_stderr` re-raises `_Terminated` as it
+  does `KeyboardInterrupt`
+
+### Errors
+
+A refusal of the state of the wiki or its checkout raises `ValueError`, as a bad
+argument or setting does, though `RuntimeError` is the usual type for an invalid
+state: merge conflict markers, the legacy `_config/` layout, a path that
+encloses a wiki, a settings file the checkout lost while git still holds it.
+Changing the type would break every Python caller that catches `ValueError`, and
+2.0 has no Python API, so the change would buy nothing that lasts. A new state
+refusal raises `ValueError` too; a public command prints either type as the same
+`Error:` line with exit 2.
 
 ### Event Hooks
 
 Event hooks follow a uniform shape: the per-kind `on_<kind>` hooks on `Wiki`
 (`core/wiki.py`) each carry a `logging_level: int = logging.<LEVEL>` signature
-default and delegate to the `on_notice` funnel. Two sanctioned exceptions skew
-the audit (the `logging_level: int = logging\.` grep count vs the `def on_`
-count): `on_notice` itself takes `logging_level: Optional[int] = None` (severity
-falls back to the event's own `logging_level`), and the `Event` base in
-`core/event.py` declares a `logging_level` class default that the grep counts
-without being a hook. The two offset, so the raw totals happen to match — audit
-per-kind hooks against per-kind signature defaults, not the raw grep totals.
+default and delegate to the `on_notice` funnel. `on_notice` itself is the one
+exception: it takes `logging_level: Optional[int] = None`, and severity falls
+back to the event's own `logging_level`.
 
 ### Clock
 
@@ -482,6 +532,54 @@ frontmatter itself carries the decorator too, whether or not it calls the base
 method: a call inside a run joins it. The decorator count
 (`grep -c '@format.run_scoped' wiki/core/wiki.py`) equals the count of
 operations the class docstring names.
+
+### Settings Check
+
+An operation that reads policy (`update`, `new`, `lint`, `map`, `search`,
+`match`) opens with `self._validate_settings()` (`core/wiki.py`), and `init`
+runs it on its seed before its first write: every settings block, in the order
+`docs/configuration.rst` lists them. `read`, `update_config`, `_settle_stamps`
+and `canonicalize_index` never call it; each reads only the per-block policy
+properties it uses, so a page stays readable, the repair runnable and a merge
+settled on a wiki with a broken block elsewhere. A settings check that follows a
+path in the checkout stays out of the routine: the one there is,
+`_refuse_aliased_link_folders`, runs in `lint` and `init`. The routine's one
+read outside the settings file is the lookup of a named `timestamp.timezone` in
+the interpreter's zone database, which reads its zone file.
+
+`init`, `update`, `new` and `lint` then call `self._warn_settings()`, which
+emits a `settings_warning` notice for each setting the file holds to no effect,
+ahead of every other notice: `update`, `new` and `lint` straight after the
+check, `init` once its settings file stands (the seed it writes, or the file it
+keeps). No other operation calls it and no settings property emits a notice, so
+`read`, `search`, `match`, `map`, `update_config`, the merge driver's engines
+and a linked wiki's stay silent. The keys the file may hold are the
+`Wiki.settings_keys` table; a new settings key joins the table and
+`docs/configuration.rst` together.
+
+### Install Check
+
+`init` and `config` make every refusal before their first write, so a refused
+run leaves the tree as it was. The checks read what the writes use:
+`_plan_vault` (`core/wiki.py`) plans every top-level `.obsidian/` JSON file
+`update_config` writes, and `read_merge_wiring` (`cli/utils.py`) refuses an
+attributes file the merge driver's wiring cannot read; `write_merge_wiring`
+reads each file again and appends to what it holds then, so an edit committed
+during the run is kept. `_check_vault` checks every folder `update_config` makes
+and every file it writes, so a step added to `update_config` gets its check in
+`_check_vault` in the same change.
+
+### Link Check
+
+A command that writes in the wiki (`init`, `config`, `update`, `new`, `search`,
+`map`) calls `Wiki._check_links` (`core/wiki.py`) before its first write, with
+the paths `named_paths` (`cli/utils.py`) gives for its `--path` and the level of
+what it writes under `.wiki`; `init` and `config` pass the same listing to
+`_check_vault`. A run that writes nothing (`lint`, `read`, `match`,
+`update --check`, `map --no-words`) skips it and reads through every link. A
+folder or file a command writes in or through under `.wiki` gets its path in
+`_check_links` in the same change; a file written whole replaces a link and
+needs none.
 
 ### Shell Scripts
 

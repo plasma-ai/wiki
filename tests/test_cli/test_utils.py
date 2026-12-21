@@ -3,42 +3,53 @@
 from __future__ import annotations
 
 import concurrent.futures as cf
+import contextlib
+import errno
 import fcntl
 import json
 import os
 import pathlib
+import re
+import select
+import signal
 import subprocess
 import sys
 import threading
 import time
-from typing import Optional
+import warnings
+from typing import Any, Optional
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
+from tests._helpers import _env, _git, _needs_git
 from wiki.cli import cmd, utils
 from wiki.cli.utils import (
     configure_git_merge_driver,
     enclosing_wiki_root,
     is_trusted,
     load_wiki_class,
+    pattern_hints,
+    read_merge_wiring,
     resolve_wiki,
     resolve_wiki_root,
     trust_root,
+    write_merge_wiring,
 )
 from wiki.core.wiki import Wiki
+from wiki.exceptions import _Terminated
 
-from .conftest import GIT, _env, _git, _git_repo
+from .conftest import _git_repo
 
 __all__ = [
-    'test_resolve_wiki_root',
+    'test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir',
     'test_resolve_wiki_root_prefers_declared_marker',
     'test_resolve_wiki_root_falls_back_to_declared_subdir',
     'test_resolve_wiki_root_fallback_nominations',
     'test_resolver_refuses_ambiguous_root',
     'test_resolve_wiki_corroboration_notices',
-    'test_load_wiki_class',
+    'test_load_wiki_class_returns_the_default_or_the_sole_exported_subclass',
     'test_load_wiki_class_refuses_untrusted_hook',
     'test_trust_root_records_resolved_root',
     'test_trust_root_skips_rewrite_when_already_trusted',
@@ -57,22 +68,40 @@ __all__ = [
     'test_trust_root_writes_over_a_blank_store',
     'test_is_trusted_ignores_malformed_store',
     'test_reused_command_honors_resolve_override',
+    'test_skill_targets_refuse_an_empty_home',
+    'test_skill_targets_check_every_skill_before_creating_directories',
     'test_resolve_wiki_default_class',
     'test_interrupt_reports_and_exits_130',
+    'test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal',
+    'test_a_terminal_that_hangs_up_mid_write_ends_the_run_by_sighup',
+    'test_guard_stop_signals_restores_the_action_it_found',
+    'test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread',
+    'test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again',
+    'test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends',
+    'test_command_that_loses_its_stdout_fails_on_one_line',
+    'test_pattern_hints_depend_on_the_pattern_alone',
     'test_merge_driver_wiring_ignores_ambient_git_dir',
-    'test_configure_git_merge_driver',
+    'test_merge_driver_wires_a_top_whose_name_ends_in_white_space',
+    'test_merge_driver_wiring_sets_the_driver_and_glob_without_committing',
     'test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki',
     'test_merge_driver_skips_dirty_gitattributes',
+    'test_merge_driver_names_each_gitattributes_it_skips',
+    'test_merge_driver_preserves_a_save_during_git_status',
+    'test_merge_driver_requires_git_to_check_the_existing_file',
+    'test_merge_driver_skips_an_untracked_gitattributes_git_status_hides',
+    'test_merge_driver_leaves_a_file_git_cannot_confirm_is_clean',
     'test_merge_driver_reads_gitattributes_without_the_index_lock',
     'test_merge_driver_tolerates_undecodable_git_output',
     'test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki',
+    'test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo',
+    'test_merge_driver_wiring_appends_to_the_file_as_it_stands_at_the_write',
 ]
 
 
 # ------ resolve_wiki_root
 
 
-def test_resolve_wiki_root(
+def test_resolve_wiki_root_takes_a_path_then_walks_up_then_tries_a_wiki_subdir(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -261,7 +290,9 @@ def test_resolve_wiki_corroboration_notices(
 # ------ load_wiki_class
 
 
-def test_load_wiki_class(tmp_path: pathlib.Path) -> None:
+def test_load_wiki_class_returns_the_default_or_the_sole_exported_subclass(
+    tmp_path: pathlib.Path,
+) -> None:
     """Loads the default ``Wiki`` or the subclass named by the sole ``__all__`` entry."""
     # no config file -- returns default Wiki (a hookless wiki needs no trust)
     cls = load_wiki_class(tmp_path)
@@ -894,6 +925,49 @@ def test_reused_command_honors_resolve_override(tmp_path: pathlib.Path) -> None:
     assert calls == [None]
 
 
+def test_skill_targets_refuse_an_empty_home(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty HOME cannot direct an install to the filesystem root."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('HOME', '')
+    # keep even a failed check from creating directories under /
+    monkeypatch.setattr(pathlib.Path, 'home', lambda: tmp_path)
+    with pytest.raises(RuntimeError, match='Could not determine home directory'):
+        utils.skill_targets(['wiki'], None, project=False)
+    assert utils.skill_targets(['wiki'], None, project=True) == [
+        tmp_path / '.claude' / 'skills',
+        tmp_path / '.agents' / 'skills',
+    ]
+
+
+@pytest.mark.parametrize('overlap', ['source', 'agent', 'file'])
+def test_skill_targets_check_every_skill_before_creating_directories(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, overlap: str
+) -> None:
+    """A conflict in the last skill must leave the first agent untouched."""
+    monkeypatch.setenv('HOME', str(tmp_path))
+    source = tmp_path / 'source'
+    source.mkdir()
+    first = tmp_path / '.claude' / 'skills'
+    second = tmp_path / '.agents' / 'skills'
+    second.parent.mkdir()
+    if overlap == 'file':
+        second.write_text('preserve me', encoding='utf-8')
+        with pytest.raises(NotADirectoryError):
+            utils.skill_targets(['one', 'two'], source, project=False)
+        assert second.read_text(encoding='utf-8') == 'preserve me'
+    else:
+        if overlap == 'source':
+            source = second / 'two' / 'checkout'
+            source.mkdir(parents=True)
+        else:
+            second.symlink_to(first / 'two' / 'shared')
+        with pytest.raises(ValueError, match='would overwrite'):
+            utils.skill_targets(['one', 'two'], source, project=False)
+    assert not first.parent.exists()
+
+
 def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
     """``default`` picks the class when no ``.wiki/wiki.py`` hook names one.
 
@@ -902,15 +976,15 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
     present.
     """
 
-    class WrapperWiki(Wiki):
+    class SampleWrapperWiki(Wiki):
         """Wiki subclass standing in for a wrapping CLI's default."""
 
     root = tmp_path / 'docs'
     root.mkdir()
     _declare_root(root)
     # the passed default is instantiated for a hookless wiki
-    wiki = resolve_wiki(str(root), default=WrapperWiki)
-    assert type(wiki) is WrapperWiki
+    wiki = resolve_wiki(str(root), default=SampleWrapperWiki)
+    assert type(wiki) is SampleWrapperWiki
     # the bare default remains the base class
     assert type(resolve_wiki(str(root))) is Wiki
     # a hook still overrides any default (once the root is trusted to run it)
@@ -922,13 +996,15 @@ def test_resolve_wiki_default_class(tmp_path: pathlib.Path) -> None:
         "__all__ = ['HookWiki']\n",
         encoding='utf-8',
     )
-    assert type(resolve_wiki(str(root), default=WrapperWiki)).__name__ == 'HookWiki'
+    hooked = resolve_wiki(str(root), default=SampleWrapperWiki)
+    assert type(hooked).__name__ == 'HookWiki'
 
 
 # ------ command error wrapper
 
 # a wrapped command interrupted mid-body: the self-delivered SIGINT is a
-# foreground Ctrl-C in miniature
+# foreground Ctrl-C in miniature; a run started as a background job inherits
+# SIGINT ignored, where Python sets no handler, so the script sets its own
 _INTERRUPTED = """
 import os
 import signal
@@ -937,6 +1013,7 @@ import typer
 
 from wiki.cli.utils import command
 
+signal.signal(signal.SIGINT, signal.default_int_handler)
 app = typer.Typer()
 
 
@@ -967,10 +1044,441 @@ def test_interrupt_reports_and_exits_130() -> None:
     assert result.stderr == 'Interrupted.\n'
 
 
+# the CLI's update, with a stop signal landing as its first write is about to
+# take its file's place; a run started with the signal ignored would drop it,
+# so the script sets the default action, as a shell sets for its commands
+_TERMINATED = """
+import os
+import signal
+import sys
+
+from wiki.cli import cli
+
+signum = signal.Signals[sys.argv[2]]
+signal.signal(signum, signal.SIG_DFL)
+real = os.replace
+
+
+def replace(src, dst):
+    os.kill(os.getpid(), signum)
+    real(src, dst)
+
+
+os.replace = replace
+sys.argv = ['wiki', 'update', '--path', sys.argv[1]]
+cli()
+"""
+
+
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+def test_a_stop_signal_during_a_write_unwinds_and_ends_by_the_signal(
+    tmp_path: pathlib.Path,
+    signum: signal.Signals,
+) -> None:
+    """A stop signal mid-write removes the temp file and ends the run by the signal.
+
+    SIGTERM, SIGHUP from a terminal that closes and SIGQUIT from the quit
+    key each unwind the run as an interrupt does, so the write in progress
+    discards its temp file and leaves its target as it was, and the
+    command's narration prints, and then the process ends by the signal,
+    with no ``Interrupted.`` line, as one with no handler ends.
+    """
+    Wiki(tmp_path).init()
+    page = tmp_path / 'page.md'
+    page.write_text('# page\n\nBody.\n', encoding='utf-8')
+    result = subprocess.run(
+        [sys.executable, '-c', _TERMINATED, str(tmp_path), signum.name],
+        capture_output=True,
+        text=True,
+        env=_env(),
+        timeout=60,
+    )
+    assert result.returncode == -signum, result.stderr
+    assert 'Adopted 1 bare page' in result.stderr
+    assert 'Traceback' not in result.stderr
+    assert 'Interrupted.' not in result.stderr
+    assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'
+    staged = [
+        path for path in tmp_path.rglob('.*') if path.name.startswith('.page.md.')
+    ]
+    assert staged == []
+
+
+# the CLI's update on a terminal it takes as its own, waiting as its first
+# write is about to take its file's place until the test closes the terminal;
+# the script sets the default action of SIGHUP, as a shell sets it
+_HUNG_UP = """
+import fcntl
+import os
+import signal
+import sys
+import termios
+import time
+
+from wiki.cli import cli
+
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+ready = int(sys.argv[2])
+
+
+def replace(src, dst):
+    os.write(ready, b'.')
+    time.sleep(60)
+
+
+os.replace = replace
+sys.argv = ['wiki', 'update', '--path', sys.argv[1]]
+cli()
+"""
+
+
+def test_a_terminal_that_hangs_up_mid_write_ends_the_run_by_sighup(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A run whose terminal closes mid-write ends by SIGHUP, leaving no temp file.
+
+    The unwind prints the note the run holds to the terminal that hung
+    up, which fails, and the run still ends by the signal rather than on
+    that error.
+    """
+    Wiki(tmp_path).init()
+    page = tmp_path / 'page.md'
+    page.write_text('# page\n\nBody.\n', encoding='utf-8')
+    with contextlib.ExitStack() as stack:
+        master, terminal = os.openpty()
+        stack.callback(os.close, master)
+        reader, writer = os.pipe()
+        stack.callback(os.close, reader)
+        try:
+            process = subprocess.Popen(
+                [sys.executable, '-c', _HUNG_UP, str(tmp_path), str(writer)],
+                stdin=terminal,
+                stdout=terminal,
+                stderr=terminal,
+                pass_fds=(writer,),
+                start_new_session=True,
+                env=_env(),
+            )
+        finally:
+            os.close(terminal)
+            os.close(writer)
+        try:
+            # the run reports its first write, or closes the pipe as it exits
+            readable, _, _ = select.select([reader], [], [], 60)
+            assert readable, 'Timed out waiting for the first write.'
+            ready = os.read(reader, 1)
+            # closing the master hangs up the terminal
+            stack.close()
+            code = process.wait(timeout=60)
+        finally:
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+    assert ready == b'.'
+    assert code == -signal.SIGHUP
+    assert page.read_text(encoding='utf-8') == '# page\n\nBody.\n'
+    staged = [
+        path for path in tmp_path.rglob('.*') if path.name.startswith('.page.md.')
+    ]
+    assert staged == []
+
+
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+@pytest.mark.parametrize(
+    argnames=('inherited', 'guarded'),
+    argvalues=[(signal.SIG_DFL, True), (signal.SIG_IGN, False)],
+    ids=['default', 'ignored'],
+)
+def test_guard_stop_signals_restores_the_action_it_found(
+    inherited: signal.Handlers,
+    guarded: bool,
+    signum: signal.Signals,
+) -> None:
+    """The guard handles a stop signal inside its block only, and an ignored one never.
+
+    Over the default action, the block runs under the guard's handler and
+    the default action is back after it; a signal inherited as ignored,
+    as ``nohup`` starts a command with SIGHUP, stays ignored throughout.
+    """
+    previous = signal.signal(signum, inherited)
+    try:
+        with utils.guard_stop_signals():
+            inside = signal.getsignal(signum)
+        after = signal.getsignal(signum)
+    finally:
+        signal.signal(signum, previous)
+    assert (inside != inherited) is guarded
+    assert after == inherited
+
+
+def test_guard_stop_signals_runs_the_block_unguarded_off_the_main_thread() -> None:
+    """Off the main thread, the guard runs its block and sets no handler.
+
+    Python sets a signal handler only on the main thread, so a host that
+    runs the CLI on a worker thread runs it with no handler set.
+    """
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            with utils.guard_stop_signals():
+                outcome.append(signal.getsignal(signal.SIGTERM))
+        except Exception as error:
+            outcome.append(error)
+
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        worker = threading.Thread(target=run)
+        worker.start()
+        worker.join()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert outcome == [signal.SIG_DFL]
+
+
+@pytest.mark.parametrize(
+    argnames='signum',
+    argvalues=[signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT],
+    ids=['term', 'hup', 'quit'],
+)
+@pytest.mark.parametrize(
+    argnames='fails',
+    argvalues=[False, True],
+    ids=['unwinds', 'unwind-fails'],
+)
+def test_guard_stop_signals_unwinds_the_block_and_raises_the_signal_again(
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+    signum: signal.Signals,
+) -> None:
+    """A stop signal in the block unwinds it, and the guard then raises it again.
+
+    The rest of the block never runs, the signal is raised again once the
+    block has unwound (here recorded rather than delivered), and the
+    default action is in place for it. The signal is raised again too
+    where the unwind raises another error in its exception's place, as a
+    note printed to a terminal that hung up fails.
+    """
+    raised: list[int] = []
+    reached = []
+
+    def run() -> None:
+        with utils.guard_stop_signals():
+            try:
+                os.kill(os.getpid(), signum)
+                reached.append(True)
+            finally:
+                if fails:
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    previous = signal.signal(signum, signal.SIG_DFL)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(signal, 'raise_signal', raised.append)
+            with pytest.raises(OSError if fails else _Terminated):
+                run()
+        action = signal.getsignal(signum)
+    finally:
+        signal.signal(signum, previous)
+    assert raised == [signum]
+    assert reached == []
+    assert action == signal.SIG_DFL
+
+
+# a wrapped command that may say a line on stderr and then ends one way,
+# run as the CLI runs one: under the stderr and stop-signal guards, through typer;
+# the script sets the signal actions it drives, since a run started as a
+# background job inherits SIGINT ignored
+_ENDING = """
+import io
+import os
+import signal
+import sys
+
+import typer
+
+from wiki.cli.utils import command, guard_stderr, guard_stop_signals
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+name, says, ending = sys.argv[1:]
+app = typer.Typer()
+
+
+# a root callback keeps the command a subcommand, as the CLI's are
+@app.callback()
+def root() -> None:
+    pass
+
+
+@command(app, name)
+def body() -> None:
+    if says == 'says':
+        typer.echo('A notice.', err=True)
+    if ending == 'exit-1':
+        raise typer.Exit(1)
+    if ending == 'error':
+        raise ValueError('failed')
+    if ending == 'interrupt':
+        os.kill(os.getpid(), signal.SIGINT)
+    if ending == 'terminate':
+        os.kill(os.getpid(), signal.SIGTERM)
+    if ending == 'closes-stream':
+        sys.stdout.close()
+        raise ValueError('failed')
+    if ending == 'closes-buffer':
+        # a second wrapper closes the buffer it shares when it is collected
+        wrapper = io.TextIOWrapper(sys.stdout.buffer)
+        del wrapper
+        raise ValueError('failed')
+    if ending == 'closes-descriptor':
+        sys.stdout.flush()
+        os.close(sys.stdout.fileno())
+        typer.echo('A line.')
+
+
+guard_stderr()
+with guard_stop_signals():
+    app([name])
+"""
+
+
+@pytest.mark.parametrize(
+    argnames=('name', 'says', 'ending', 'code'),
+    argvalues=[
+        ('public', 'says', 'return', 0),
+        ('public', 'says', 'exit-1', 0),
+        ('public', 'says', 'error', 0),
+        ('public', 'says', 'interrupt', 1),
+        ('public', 'says', 'terminate', -signal.SIGTERM),
+        ('public', 'says', 'closes-stream', 0),
+        ('public', 'says', 'closes-buffer', 0),
+        ('public', 'says', 'closes-descriptor', 0),
+        ('public', 'silent', 'error', 1),
+        ('public', 'silent', 'interrupt', 1),
+        ('_private', 'says', 'exit-1', 1),
+        ('_private', 'says', 'interrupt', 1),
+    ],
+    ids=[
+        'public-returns',
+        'public-exits-1',
+        'public-fails',
+        'public-interrupted',
+        'public-terminated',
+        'public-closes-stream',
+        'public-closes-buffer',
+        'public-closes-descriptor',
+        'public-fails-silently-before',
+        'public-interrupted-silently-before',
+        'private-exits-1',
+        'private-interrupted',
+    ],
+)
+def test_closed_stderr_pipe_sets_the_exit_code_by_how_the_run_ends(
+    name: str,
+    says: str,
+    ending: str,
+    code: int,
+) -> None:
+    """A command whose stderr reader has gone ends its run as the reader's loss decides.
+
+    A public command that said a line into the closed pipe runs to its
+    end and exits 0 whatever its outcome, even one that closed its own
+    stdout, save an interrupt, whose own line meets the closed pipe and
+    exits 1, and a SIGTERM, which ends the run by the signal; an
+    ``Error:`` line that is the first write to meet the pipe exits 1
+    too. A private command keeps its own exit code, which its caller
+    reads.
+    """
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        # stdin open, so a descriptor the body closes is the lowest free one
+        result = subprocess.run(
+            [sys.executable, '-c', _ENDING, name, says, ending],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            text=True,
+            env=_env(),
+            timeout=60,
+        )
+    finally:
+        os.close(writer)
+    assert result.returncode == code, result.stdout
+    assert result.stdout == ''
+
+
+@pytest.mark.parametrize(
+    argnames=('ending', 'line'),
+    argvalues=[
+        ('closes-stream', 'Error: failed\n'),
+        ('closes-buffer', 'Error: failed\n'),
+        (
+            'closes-descriptor',
+            f'Error: [Errno {errno.EBADF}] {os.strerror(errno.EBADF)}\n',
+        ),
+    ],
+    ids=['closes-stream', 'closes-buffer', 'closes-descriptor'],
+)
+def test_command_that_loses_its_stdout_fails_on_one_line(
+    ending: str,
+    line: str,
+) -> None:
+    """A command that closes its own stdout and then fails prints one ``Error:`` line.
+
+    The stream it closed, directly or through a second wrapper around its
+    buffer, holds nothing to flush, so the run ends as any command error
+    does: one line and exit 2. A descriptor it closed refuses its next
+    write, and the null device that takes the descriptor's number stays
+    open for the interpreter's flush at exit.
+    """
+    # stdin open, so a descriptor the body closes is the lowest free one
+    result = subprocess.run(
+        [sys.executable, '-c', _ENDING, 'public', 'silent', ending],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=_env(),
+        timeout=60,
+    )
+    assert result.returncode == 2, result.stderr
+    assert result.stderr == line
+
+
+# ------ pattern_hints
+
+
+def test_pattern_hints_depend_on_the_pattern_alone() -> None:
+    """A pattern draws the same lines whatever compiled before it.
+
+    Python answers a pattern it has compiled from a cache, without the
+    parse that warns, so lines read off that warning could vanish for a
+    pattern another caller compiled first, or on a second ask.
+    """
+    pattern = '[[foo|bar]]'
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        re.compile(pattern)
+    hints = pattern_hints(pattern)
+    assert len(hints) == 1
+    assert pattern_hints(pattern) == hints
+
+
 # ------ configure_git_merge_driver
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_wiring_ignores_ambient_git_dir(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1008,13 +1516,45 @@ def test_merge_driver_wiring_ignores_ambient_git_dir(
     assert own.splitlines() == ['# Wiki page merge driver', '*.md merge=wiki']
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
-def test_configure_git_merge_driver(tmp_path: pathlib.Path) -> None:
+@_needs_git
+@pytest.mark.parametrize('white', [' ', '\n'], ids=['space', 'line-break'])
+def test_merge_driver_wires_a_top_whose_name_ends_in_white_space(
+    tmp_path: pathlib.Path,
+    white: str,
+) -> None:
+    """A top folder whose name ends in white space is wired, not the one beside it.
+
+    git ends the top folder's name with a line break of its own, and only
+    that one is dropped: a repository beside it, named without the white
+    space, gets neither the merge config nor the index mapping.
+    """
+    top = tmp_path / f'repo{white}'
+    beside = tmp_path / 'repo'
+    for repository in (top, beside):
+        repository.mkdir()
+        _git(repository, 'init', '-q', '-b', 'main')
+    (top / 'wiki').mkdir()
+
+    assert configure_git_merge_driver(top / 'wiki') == []
+    assert (top / '.gitattributes').read_text(encoding='utf-8') == _INDEX_BLOCK
+    own = (top / 'wiki' / '.gitattributes').read_text(encoding='utf-8')
+    assert own == _PAGE_BLOCK
+    driver = _git(top, 'config', '--get', 'merge.wiki.driver')
+    assert 'wiki _merge %O %A %B %L %P' in driver.stdout
+    # the repository beside it is left as it was
+    assert not (beside / '.gitattributes').exists()
+    assert _git(beside, 'config', '--get', 'merge.wiki.driver').returncode == 1
+
+
+@_needs_git
+def test_merge_driver_wiring_sets_the_driver_and_glob_without_committing(
+    tmp_path: pathlib.Path,
+) -> None:
     """Wiring sets the git driver and writes the glob without ever committing.
 
-    A no-op outside a git repo; idempotent; and -- per the org's
-    never-auto-commit rule -- it writes ``.gitattributes`` to the working tree
-    only, never staging or committing it. The driver is registered as the
+    A no-op outside a git repo; idempotent; and, since wiki never commits on
+    the user's behalf, it writes ``.gitattributes`` to the working tree only,
+    never staging or committing it. The driver is registered as the
     stable ``wiki _merge`` command -- an absolute path into the installing
     venv silently breaks on a rebuild/move.
     """
@@ -1059,7 +1599,7 @@ _INDEX_BLOCK = '# Wiki index merge driver\n**/_index.md merge=wiki\n'
 _PAGE_BLOCK = '# Wiki page merge driver\n*.md merge=wiki\n'
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 @pytest.mark.parametrize(
     argnames=('folder', 'current', 'expected'),
     argvalues=[
@@ -1148,7 +1688,7 @@ def test_merge_driver_maps_indexes_at_the_root_and_pages_in_the_wiki(
         assert written == expected
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
 def test_merge_driver_skips_dirty_gitattributes(tmp_path: pathlib.Path) -> None:
     """The wiring leaves ``.gitattributes`` untouched while it has pending edits.
 
@@ -1180,7 +1720,209 @@ def test_merge_driver_skips_dirty_gitattributes(tmp_path: pathlib.Path) -> None:
     assert '**/_index.md merge=wiki' in attributes.read_text(encoding='utf-8')
 
 
-@pytest.mark.skipif(GIT is None, reason='git not on PATH')
+@_needs_git
+@pytest.mark.parametrize(
+    argnames=('folder', 'committed', 'pending', 'expected'),
+    argvalues=[
+        (
+            'wiki',
+            {'.gitattributes': '*.png binary\n'},
+            {'.gitattributes': '*.png binary\n*.jpg binary\n'},
+            [('.gitattributes', "'**/_index.md merge=wiki'")],
+        ),
+        (
+            'wiki',
+            {'.gitattributes': _INDEX_BLOCK},
+            {'wiki/.gitattributes': '*.svg binary\n'},
+            [('wiki/.gitattributes', "'*.md merge=wiki'")],
+        ),
+        (
+            'wiki',
+            {},
+            {'.gitattributes': '*.png binary\n', 'wiki/.gitattributes': '\n'},
+            [
+                ('.gitattributes', "'**/_index.md merge=wiki'"),
+                ('wiki/.gitattributes', "'*.md merge=wiki'"),
+            ],
+        ),
+        (
+            '',
+            {},
+            {'.gitattributes': '*.png binary\n'},
+            [('.gitattributes', "'**/_index.md merge=wiki' and '*.md merge=wiki'")],
+        ),
+        (
+            '',
+            {},
+            {'.gitattributes': _INDEX_BLOCK},
+            [('.gitattributes', "'*.md merge=wiki'")],
+        ),
+        (
+            'wiki',
+            {},
+            {'.gitattributes': _INDEX_BLOCK, 'wiki/.gitattributes': _PAGE_BLOCK},
+            [],
+        ),
+    ],
+    ids=[
+        'root-modified',
+        'wiki-untracked',
+        'both-untracked',
+        'repo-root-wiki',
+        'repo-root-wiki-indexes-mapped',
+        'both-mapped-uncommitted',
+    ],
+)
+def test_merge_driver_names_each_gitattributes_it_skips(
+    tmp_path: pathlib.Path,
+    folder: str,
+    committed: dict[str, str],
+    pending: dict[str, str],
+    expected: list[tuple[str, str]],
+) -> None:
+    """The wiring returns one line for each ``.gitattributes`` it leaves alone.
+
+    A file with uncommitted changes, modified or new, keeps its bytes, and
+    its line names the file and every mapping line it lacks, the
+    repository root's file first. A file that already holds its mapping
+    draws no line, committed or not.
+    """
+    _git_repo(tmp_path)
+    wiki_dir = tmp_path / folder
+    wiki_dir.mkdir(exist_ok=True)
+    (tmp_path / 'README').write_bytes(b'project\n')
+    for name, text in committed.items():
+        (tmp_path / name).write_bytes(text.encode('utf-8'))
+    _git(tmp_path, 'add', '-A')
+    _git(tmp_path, 'commit', '-m', 'project')
+    for name, text in pending.items():
+        (tmp_path / name).write_bytes(text.encode('utf-8'))
+
+    skipped = configure_git_merge_driver(wiki_dir)
+    assert skipped == [
+        f'Skipping {tmp_path / name}: it has uncommitted changes, so wiki did not'
+        f' add {mappings}; commit the file, then run `wiki config`'
+        for name, mappings in expected
+    ]
+    written = {name: (tmp_path / name).read_bytes().decode('utf-8') for name in pending}
+    assert written == pending
+
+
+@_needs_git
+@pytest.mark.parametrize('existing', [True, False], ids=['edited', 'created'])
+def test_merge_driver_preserves_a_save_during_git_status(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    existing: bool,
+) -> None:
+    """A clean status can be out of date by the time the wiring is ready."""
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    if existing:
+        attributes.write_bytes(b'*.png binary\n')
+        _git(tmp_path, 'add', '.gitattributes')
+        _git(tmp_path, 'commit', '-m', 'attributes')
+    # save just after the real git reads the file and before it returns
+    stub_dir = tmp_path / 'bin'
+    stub_dir.mkdir()
+    stub = stub_dir / 'git'
+    stub.write_text(
+        '#!/bin/sh\n'
+        'PATH=${PATH#*:}\n'
+        'git "$@" || exit $?\n'
+        'case " $* " in *" status "*) echo \'*.svg binary\' > "$(dirname "$0")/../.gitattributes" ;; esac\n',
+        encoding='utf-8',
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv('PATH', str(stub_dir), prepend=os.pathsep)
+
+    skipped = configure_git_merge_driver(tmp_path)
+    assert len(skipped) == 1
+    assert 'changed during setup' in skipped[0]
+    assert attributes.read_bytes() == b'*.svg binary\n'
+
+
+@_needs_git
+@pytest.mark.parametrize('flag', ['--assume-unchanged', '--skip-worktree'])
+def test_merge_driver_requires_git_to_check_the_existing_file(
+    tmp_path: pathlib.Path,
+    flag: str,
+) -> None:
+    """An empty status cannot vouch for a file Git omits from its checks."""
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_bytes(b'*.png binary\n')
+    _git(tmp_path, 'add', '.gitattributes')
+    _git(tmp_path, 'commit', '-m', 'attributes')
+    _git(tmp_path, 'update-index', flag, '.gitattributes')
+    attributes.write_bytes(b'*.svg binary\n')
+
+    skipped = configure_git_merge_driver(tmp_path)
+    assert len(skipped) == 1
+    assert 'git cannot confirm' in skipped[0]
+    assert attributes.read_bytes() == b'*.svg binary\n'
+
+    # A sparse checkout can also omit the file while it remains in the index.
+    attributes.unlink()
+    skipped = configure_git_merge_driver(tmp_path)
+    assert len(skipped) == 1
+    assert not attributes.exists()
+
+
+@_needs_git
+def test_merge_driver_skips_an_untracked_gitattributes_git_status_hides(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An untracked ``.gitattributes`` is pending work whatever git's status shows.
+
+    With ``status.showUntrackedFiles`` set to ``no``, a plain status lists
+    no untracked file, yet the file is still the user's uncommitted work:
+    it keeps its bytes and draws its skip line.
+    """
+    _git_repo(tmp_path)
+    _git(tmp_path, 'config', 'status.showUntrackedFiles', 'no')
+    (tmp_path / 'wiki').mkdir()
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_bytes(b'*.png binary\n')
+
+    skipped = configure_git_merge_driver(tmp_path / 'wiki')
+    assert skipped == [
+        f'Skipping {attributes}: it has uncommitted changes, so wiki did not add'
+        " '**/_index.md merge=wiki'; commit the file, then run `wiki config`"
+    ]
+    assert attributes.read_bytes() == b'*.png binary\n'
+
+
+@_needs_git
+@pytest.mark.parametrize(
+    ('file', 'text', 'reason'),
+    [
+        ('.gitignore', '.gitattributes\n', 'git ignores it'),
+        ('.git/index', 'broken', 'git status failed'),
+    ],
+    ids=['ignored', 'unreadable-index'],
+)
+def test_merge_driver_leaves_a_file_git_cannot_confirm_is_clean(
+    tmp_path: pathlib.Path,
+    file: str,
+    text: str,
+    reason: str,
+) -> None:
+    """An ignored file and one git cannot report on each keep their contents."""
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_bytes(b'*.png binary\n')
+    (tmp_path / file).write_text(text, encoding='utf-8')
+
+    skipped = configure_git_merge_driver(tmp_path)
+    assert skipped == [
+        f'Skipping {attributes}: {reason}, so wiki did not add'
+        " '**/_index.md merge=wiki' and '*.md merge=wiki'."
+    ]
+    assert attributes.read_bytes() == b'*.png binary\n'
+
+
+@_needs_git
 def test_merge_driver_reads_gitattributes_without_the_index_lock(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1280,6 +2022,59 @@ def test_merge_driver_maps_nothing_when_git_cannot_place_the_wiki(
     configure_git_merge_driver(wiki_dir)
     assert not (tmp_path / '.gitattributes').exists()
     assert not (wiki_dir / '.gitattributes').exists()
+
+
+@_needs_git
+def test_merge_driver_wiring_refuses_a_gitattributes_that_is_a_fifo(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The wiring's own read refuses a ``.gitattributes`` that is a FIFO.
+
+    A file swapped for a FIFO after a command's check would hold the read
+    until a writer came, so the read judges the open file and names it
+    relative to the wiki root.
+    """
+    _git_repo(tmp_path)
+    root = tmp_path / 'wiki'
+    root.mkdir()
+    os.mkfifo(tmp_path / '.gitattributes')
+    message = r'^Cannot read \.\./\.gitattributes \(not a regular file\)\.$'
+    with pytest.raises(ValueError, match=message):
+        configure_git_merge_driver(root)
+
+
+@_needs_git
+def test_merge_driver_wiring_appends_to_the_file_as_it_stands_at_the_write(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The wiring appends to what ``.gitattributes`` holds when it writes.
+
+    ``init`` and ``config`` read the wiring before their first write and
+    write it after their other work, so a line committed to the file in
+    between, which leaves it clean, is kept: the write reads the file
+    again and appends to the bytes it holds then.
+    """
+    _git_repo(tmp_path)
+    attributes = tmp_path / '.gitattributes'
+    attributes.write_text('*.png binary\n', encoding='utf-8')
+    _git(tmp_path, 'add', '.gitattributes')
+    _git(tmp_path, 'commit', '-q', '-m', 'png')
+    wiring = read_merge_wiring(tmp_path)
+
+    # another writer commits a line between the read and the write
+    attributes.write_text('*.png binary\n*.pdf binary\n', encoding='utf-8')
+    _git(tmp_path, 'commit', '-q', '-am', 'pdf')
+    assert write_merge_wiring(wiring) == []
+    assert attributes.read_text(encoding='utf-8').splitlines() == [
+        '*.png binary',
+        '*.pdf binary',
+        '',
+        '# Wiki index merge driver',
+        '**/_index.md merge=wiki',
+        '',
+        '# Wiki page merge driver',
+        '*.md merge=wiki',
+    ]
 
 
 # ------ helpers

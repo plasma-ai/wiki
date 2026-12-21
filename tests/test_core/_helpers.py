@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 from typing import Any, Optional
 
@@ -17,14 +16,14 @@ from wiki.core.wiki import Wiki
 __all__ = [
     'page_index',
     'bare_anchored',
-    '_needs_git',
     '_git',
     '_git_repo',
     '_capture_notices',
-    'CategorizedWiki',
+    'SampleCategorizedWiki',
     '_make_wiki',
     '_make_category_folder',
     '_set_exclude_patterns',
+    '_SEXAGESIMAL_OVERFLOW',
 ]
 
 page_index = pytest.mark.parametrize('kind', ['page', 'index'])
@@ -34,8 +33,8 @@ bare_anchored = pytest.mark.parametrize(
     ids=['bare', 'anchored'],
 )
 
-# gates the tests that drive a real git repository
-_needs_git = pytest.mark.skipif(shutil.which('git') is None, reason='requires git')
+#: a sexagesimal float whose leading digit weighs 60**174, past the largest double
+_SEXAGESIMAL_OVERFLOW = '1' + ':0' * 174 + '.'
 
 
 def _git(cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -92,7 +91,7 @@ def _capture_notices(wiki: Wiki) -> list[Event]:
     return notices
 
 
-class CategorizedWiki(Wiki):
+class SampleCategorizedWiki(Wiki):
     """Wiki subclass with category ordering for tests."""
 
     category_order = ['node', 'store']

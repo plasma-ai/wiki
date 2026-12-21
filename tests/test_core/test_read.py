@@ -18,7 +18,10 @@ from ._helpers import _make_wiki, _set_exclude_patterns
 __all__ = [
     'test_read_resolution',
     'test_read_line_slicing',
+    'test_read_lines_break_on_newline_alone',
     'test_operations_refuse_paths_outside_root',
+    'test_read_checks_the_target_of_a_folders_index',
+    'test_read_falls_back_to_the_page_beside_a_broken_index',
     'test_read_root_without_index_never_escapes',
     'test_read_slice_units',
     'test_read_suggests_unique_leaf_match',
@@ -67,6 +70,38 @@ def test_read_line_slicing(tmp_path: pathlib.Path) -> None:
     assert 'line one' in content
     assert 'line four' not in content
     assert 'name: long' in content
+
+
+@pytest.mark.parametrize(
+    argnames='char',
+    argvalues=['\x0c', '\x0b', '\x1c', '\x85', '\u2028'],
+    ids=['form-feed', 'vertical-tab', 'file-separator', 'next-line', 'line-separator'],
+)
+def test_read_lines_break_on_newline_alone(tmp_path: pathlib.Path, char: str) -> None:
+    """A line slice counts lines as match does and returns them unchanged.
+
+    A form feed, or any other character ``str.splitlines`` breaks on,
+    sits inside its line: the slice neither splits the line there nor
+    replaces the character, so the line after it keeps the index that
+    match's line numbers give it.
+    """
+    wiki = Wiki(tmp_path)
+    wiki.init()
+    marked = f'be{char}ta'
+    (tmp_path / 'p.md').write_text(
+        f'---\nname: p\ndesc: A page.\n---\n\n# p\n\nalpha\n{marked}\ngamma\n',
+        encoding='utf-8',
+    )
+    frontmatter = '---\nname: p\ndesc: A page.\n---'
+    # the slice's index 0 is the first body line, the H1
+    first = next(lineno for path, lineno, _ in wiki.match('^# p$') if path == 'p.md')
+    for pattern, line in (('^be', marked), ('^gamma$', 'gamma')):
+        lineno = next(
+            lineno for path, lineno, _ in wiki.match(pattern) if path == 'p.md'
+        )
+        index = lineno - first
+        content = wiki.read('p', start=index, stop=index + 1)
+        assert content == f'{frontmatter}\n\n{line}\n'
 
 
 @pytest.mark.parametrize(
@@ -122,6 +157,44 @@ def test_operations_refuse_paths_outside_root(
         calls[operation]()
     # ... and the outside file is untouched
     assert secret.read_text(encoding='utf-8') == 'Secret content.\n'
+
+
+def test_read_checks_the_target_of_a_folders_index(tmp_path: pathlib.Path) -> None:
+    """A folder's index may link to a page inside the wiki but never outside it."""
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={'core': ['design']})
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    (tmp_path / 'outside.md').write_text('Outside.\n', encoding='utf-8')
+    index.symlink_to('../../outside.md')
+    for name in ('core', 'core/_index.md'):
+        with pytest.raises(ValueError, match='outside wiki root'):
+            wiki.read(name)
+
+    # the same read follows a link to a page inside the wiki
+    index.unlink()
+    index.symlink_to('design.md')
+    assert wiki.read('core') == wiki.read('core/design')
+
+
+def test_read_falls_back_to_the_page_beside_a_broken_index(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A link through a missing directory reaches no index, even before ``..``."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['design']})
+    (tmp_path / 'core.md').write_text('Requested page.\n', encoding='utf-8')
+    index = tmp_path / 'core' / '_index.md'
+    index.unlink()
+    index.symlink_to('missing/../design.md')
+    assert wiki.read('core') == 'Requested page.\n'
+    # a miss walks the tree for suggestions and reports the broken index
+    for name in ('core/_index', 'core/_index.md'):
+        with pytest.raises(ValueError, match=r'core/_index\.md \(a broken link\)'):
+            wiki.read(name)
+
+    (index.parent / 'missing').mkdir()
+    for name in ('core', 'core/_index', 'core/_index.md'):
+        assert wiki.read(name) == wiki.read('core/design')
 
 
 def test_read_root_without_index_never_escapes(tmp_path: pathlib.Path) -> None:
@@ -215,8 +288,13 @@ def test_read_serves_excluded_page(tmp_path: pathlib.Path) -> None:
     assert Wiki(tmp_path).read('vendor/lib') == lib.read_text(encoding='utf-8')
 
 
+@pytest.mark.parametrize(
+    argnames='target',
+    argvalues=['missing-target', 'missing/../design.md', 'missing/..'],
+)
 def test_read_resolves_a_page_beside_a_broken_symlink(
     tmp_path: pathlib.Path,
+    target: str,
 ) -> None:
     """A same-stem broken symlink never hijacks a page's read key.
 
@@ -230,6 +308,6 @@ def test_read_resolves_a_page_beside_a_broken_symlink(
         '---\nname: core/ghost\ndesc: A page.\n---\n\n# ghost\n\nBody.\n',
         encoding='utf-8',
     )
-    (tmp_path / 'core' / 'ghost').symlink_to(tmp_path / 'core' / 'missing-target')
+    (tmp_path / 'core' / 'ghost').symlink_to(tmp_path / 'core' / target)
     wiki = Wiki(tmp_path)
     assert wiki.read('core/ghost') == page.read_text(encoding='utf-8')

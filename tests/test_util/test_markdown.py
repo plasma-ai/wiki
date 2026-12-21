@@ -14,10 +14,10 @@ from wiki.util.markdown import (
 )
 
 __all__ = [
-    'test_mask_code',
-    'test_mask_comments',
-    'test_mask_indented_code',
-    'test_find_heading',
+    'test_mask_code_blanks_fences_and_spans_keeping_line_structure',
+    'test_mask_comments_blanks_comment_bodies_keeping_line_structure',
+    'test_mask_indented_code_blanks_indented_blocks_but_spares_list_bodies',
+    'test_find_heading_returns_the_first_h1_outside_fences',
 ]
 
 
@@ -60,7 +60,10 @@ __all__ = [
         'dangling-backtick',
     ],
 )
-def test_mask_code(text: str, expected: str) -> None:
+def test_mask_code_blanks_fences_and_spans_keeping_line_structure(
+    text: str,
+    expected: str,
+) -> None:
     """``mask_code`` blanks fences and spans, preserving line structure.
 
     Fenced lines become empty lines and a span's interior newlines
@@ -86,7 +89,10 @@ def test_mask_code(text: str, expected: str) -> None:
         'unterminated-stays',
     ],
 )
-def test_mask_comments(text: str, expected: str) -> None:
+def test_mask_comments_blanks_comment_bodies_keeping_line_structure(
+    text: str,
+    expected: str,
+) -> None:
     """``mask_comments`` blanks comment bodies, preserving line structure.
 
     Region directives are comments themselves and blank with the rest,
@@ -132,7 +138,10 @@ def test_mask_comments(text: str, expected: str) -> None:
         'ordered-continuation-not-code',
     ],
 )
-def test_mask_indented_code(text: str, expected: str) -> None:
+def test_mask_indented_code_blanks_indented_blocks_but_spares_list_bodies(
+    text: str,
+    expected: str,
+) -> None:
     """``mask_indented_code`` blanks indented blocks, sparing list bodies.
 
     A block needs a preceding blank line and no open list marker: a
@@ -169,7 +178,10 @@ def test_mask_indented_code(text: str, expected: str) -> None:
         'only-fenced',
     ],
 )
-def test_find_heading(text: str, expected: Optional[tuple[int, str]]) -> None:
+def test_find_heading_returns_the_first_h1_outside_fences(
+    text: str,
+    expected: Optional[tuple[int, str]],
+) -> None:
     """``find_heading`` returns the first H1 line index outside fences.
 
     A heading whose text is an inline code span still matches -- the

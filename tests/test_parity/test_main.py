@@ -17,8 +17,9 @@ import pytest
 
 import wiki
 from parity import __main__ as cli, runner, selfcheck, side
+from tests._helpers import WIKI
 
-from .conftest import ENGINE, NOW, WIKI, _needs_engine
+from .conftest import ENGINE, NOW, _needs_engine
 
 __all__ = [
     'test_matrix_command_strips_only_a_declared_notice',

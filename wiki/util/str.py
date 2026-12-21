@@ -2,7 +2,24 @@
 
 from __future__ import annotations
 
+import re
+
+from wiki.typing import PathLike
+
 __all__ = []
+
+# Controls, line and paragraph separators, Bidi_Control and undecodable bytes
+# must not split a diagnostic or change how a terminal displays it.
+_UNSAFE = re.compile(
+    r'[\x00-\x1f\x7f-\x9f\u2028\u2029\u061c\u200e\u200f\u202a-\u202e'
+    r'\u2066-\u2069\ud800-\udfff]'
+)
+
+
+def diagnostic(name: PathLike, /) -> str:
+    """Show a name on stderr, quoting it only when it can disrupt the line."""
+    text = str(name)
+    return repr(text) if _UNSAFE.search(text) else text
 
 
 def format_words(count: int, /) -> str:
@@ -35,3 +52,26 @@ def format_words(count: int, /) -> str:
                 return f'{(count * 10 // threshold) / 10:.1f}{suffix}'
             return f'{scaled:.1f}{suffix}'
     return str(count)
+
+
+def split_lines(text: str, /) -> list[str]:
+    r"""Split ``text`` into its lines on ``\n`` alone.
+
+    A final ``\n`` ends the last line without opening another, and no
+    other character breaks a line: ``str.splitlines`` also breaks on a
+    form feed and on the Unicode separators, which a page keeps inside
+    its lines.
+
+    >>> split_lines('a\nb\n')
+    ['a', 'b']
+    >>> split_lines('a\n\nb')
+    ['a', '', 'b']
+    >>> split_lines('a\x0cb\n')
+    ['a\x0cb']
+    >>> split_lines('')
+    []
+    """
+    lines = text.split('\n')
+    if not lines[-1]:
+        lines.pop()
+    return lines

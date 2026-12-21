@@ -12,13 +12,14 @@ import os
 import pathlib
 import re
 import shutil
+import unicodedata
 
 import pytest
 
 from wiki.core.wiki import Wiki
 
 from ._helpers import (
-    CategorizedWiki,
+    SampleCategorizedWiki,
     _capture_notices,
     _make_category_folder,
     _make_wiki,
@@ -43,12 +44,16 @@ __all__ = [
     'test_map_presentation_configurable',
     'test_map_rejects_malformed_settings',
     'test_map_names_undecodable_index',
+    'test_map_refuses_a_linked_index',
+    'test_map_refuses_a_linked_index_outside_the_render',
     'test_map_descs_unbounded_by_default',
     'test_markerless_index_warns_in_map_and_flags_in_lint',
     'test_markerless_child_index_warns_when_mapping_from_root',
     'test_map_survives_binary_attachment',
     'test_non_word_category_labels_filters_and_resolves',
     'test_map_category_shows_matches_beyond_depth',
+    'test_map_rejects_folder_labels_on_page_and_parent',
+    'test_map_follows_listed_folder_spelling',
     'test_map_marks_copied_subtree_links_broken',
     'test_map_marks_case_renamed_target_broken',
     'test_map_drops_excluded_entries',
@@ -104,17 +109,20 @@ def test_update_announces_recreated_cache(
     assert 'Recreated .wiki/cache/' not in descriptions
 
 
-@pytest.mark.parametrize('damage', ['missing', 'corrupt'], ids=['missing', 'corrupt'])
+@pytest.mark.parametrize('damage', ['missing', 'corrupt', 'fifo'])
 def test_map_survives_cache_damage(tmp_path: pathlib.Path, damage: str) -> None:
-    """A missing or corrupt counts cache is rebuilt, never an error.
+    """A missing, corrupt or FIFO counts cache is rebuilt, never an error.
 
     The cache is pure derived state: the worst case for any damage is a
-    full recompute.
+    full recompute. A FIFO is never read, so no run waits for a writer.
     """
     wiki = _make_wiki(tmp_path, folders={'core': ['design']})
     cache = tmp_path / '.wiki' / 'cache' / 'word_counts.json'
     if damage == 'missing':
         cache.unlink()
+    elif damage == 'fifo':
+        cache.unlink()
+        os.mkfifo(cache)
     else:
         cache.write_text('{not json', encoding='utf-8')
 
@@ -301,7 +309,7 @@ def test_map_output(tmp_path: pathlib.Path) -> None:
     """Map renders an indented tree with category prefixes, words, and filters."""
     # build a category-ordered wiki with a categorized folder, an
     # uncategorized folder, a page, and a non-markdown file
-    wiki = CategorizedWiki(tmp_path)
+    wiki = SampleCategorizedWiki(tmp_path)
     wiki.init(name='root')
     _make_category_folder(tmp_path, 'cache', 'node', 'The cache layer.')
     _make_category_folder(tmp_path, 'notes', '', 'Free-form notes.')
@@ -368,6 +376,9 @@ def test_map_unindexed(tmp_path: pathlib.Path) -> None:
     # a folder created after update has no _index.md
     (tmp_path / 'bare').mkdir()
     # top-level target with no index -> single (unindexed) line, no crash
+    assert wiki.map(name='bare') == 'bare/ (unindexed)'
+    # a link to a folder is no index file either
+    (tmp_path / 'bare' / '_index.md').symlink_to('../core', target_is_directory=True)
     assert wiki.map(name='bare') == 'bare/ (unindexed)'
     # a linked child whose index is deleted is marked in-tree; the rest still renders
     (tmp_path / 'core' / '_index.md').unlink()
@@ -526,6 +537,49 @@ def test_map_names_undecodable_index(tmp_path: pathlib.Path) -> None:
         wiki.map(words=False)
     with pytest.raises(UnicodeDecodeError, match=r'core/_index\.md'):
         wiki.map(category=['x'], words=False)
+
+
+def test_map_refuses_a_linked_index(tmp_path: pathlib.Path) -> None:
+    """Refuse a linked index before decoding it, even without the counts walk."""
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={'core': ['design']})
+    index = root / 'core' / '_index.md'
+    index.unlink()
+    (tmp_path / 'outside.md').write_bytes(b'\xff')
+    index.symlink_to('../../outside.md')
+
+    for name, words, category in (
+        (None, True, None),
+        (None, False, None),
+        (None, False, ['x']),
+        ('core', False, None),
+    ):
+        with pytest.raises(
+            ValueError, match=r'Cannot read core/_index\.md \(a symlink\)'
+        ):
+            wiki.map(name, words=words, category=category)
+
+
+@pytest.mark.parametrize('cached', [True, False], ids=['warm', 'cold'])
+def test_map_refuses_a_linked_index_outside_the_render(
+    tmp_path: pathlib.Path,
+    cached: bool,
+) -> None:
+    """The counts walk refuses a linked index even when its count is fresh."""
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={'core': ['design'], 'notes': ['draft']})
+    index = root / 'core' / '_index.md'
+    # keep the exact file whose size and mtime the cache holds
+    index.rename(tmp_path / 'outside.md')
+    index.symlink_to('../../outside.md')
+
+    if not cached:
+        (root / '.wiki/cache/word_counts.json').unlink()
+    for name, depth in ((None, 0), ('notes', None)):
+        with pytest.raises(
+            ValueError, match=r'Cannot read core/_index\.md \(a symlink\)'
+        ):
+            wiki.map(name, depth=depth)
 
 
 def test_map_descs_unbounded_by_default(tmp_path: pathlib.Path) -> None:
@@ -707,6 +761,67 @@ def test_map_category_shows_matches_beyond_depth(tmp_path: pathlib.Path) -> None
 
 
 # ------ broken links
+
+
+def test_map_rejects_folder_labels_on_page_and_parent(tmp_path: pathlib.Path) -> None:
+    """A trailing slash cannot send either map pass back up the tree."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['design']})
+    index = tmp_path / 'core' / '_index.md'
+    text = index.read_text(encoding='utf-8')
+    text = text.replace(
+        '[[core/design|design]]',
+        '[[core/design|page/]]: Same folder.\n\n'
+        '[[_index|up/]]: Parent folder.\n\n'
+        '[[core/design|design]]',
+    )
+    index.write_text(text, encoding='utf-8')
+
+    # the ordinary parent link stays hidden and the page still renders
+    output = wiki.map(category=[], words=False, desc=False)
+    assert output.splitlines() == [
+        'core/',
+        '  page/ (broken)',
+        '  up/ (broken)',
+        '  design',
+    ]
+
+
+def test_map_follows_listed_folder_spelling(tmp_path: pathlib.Path) -> None:
+    """An NFC-equivalent symlink cannot redirect either map pass."""
+    nfc = 'café'
+    nfd = unicodedata.normalize('NFD', nfc)
+    root = tmp_path / 'wiki'
+    wiki = _make_wiki(root, folders={nfd: ['inside']})
+    alias = root / nfc
+    if alias.exists():
+        pytest.skip('filesystem treats NFC and NFD spellings as the same entry')
+    # the index names the composed spelling, but only the decomposed
+    # spelling is a listed child
+    (root / '_index.md').write_text(
+        f'# root\n\n[[{nfc}/_index|[section] cafe/]]: A section.\n\n***\n',
+        encoding='utf-8',
+    )
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / '_index.md').write_text(
+        f'# Other\n\n[[{nfc}/other|[other] redirected]]: Other.\n\n***\n',
+        encoding='utf-8',
+    )
+    (outside / 'other.md').write_text('# Other\n', encoding='utf-8')
+    alias.symlink_to(outside, target_is_directory=True)
+
+    output = wiki.map(words=False)
+    assert 'inside' in output
+    assert 'redirected' not in output
+    # only the real child has an uncategorized page beyond the cutoff
+    assert 'cafe/' in wiki.map(category=[], depth=0, words=False)
+
+    # when both spellings are listed directories, the exact target wins
+    alias.unlink()
+    outside.rename(alias)
+    output = wiki.map(words=False)
+    assert 'redirected' in output
+    assert 'inside' not in output
 
 
 def test_map_marks_copied_subtree_links_broken(tmp_path: pathlib.Path) -> None:
