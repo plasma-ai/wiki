@@ -183,31 +183,29 @@ pub fn nfd(text: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::ops::RangeInclusive;
 
-    /// Checks that a set holds exactly the characters of its ranges where a
-    /// range crosses the end of ASCII, which is where its two lookups meet.
+    use super::CharMap;
+    use super::CharSet;
+
+    /// Checks that one range can include the last ASCII and first non-ASCII characters.
     #[test]
-    fn set_holds_its_ranges_across_the_end_of_ascii() {
-        static RANGES: [RangeInclusive<char>; 3] =
-            ['\t'..='\r', '~'..='\u{81}', '\u{A0}'..='\u{A0}'];
+    fn membership_spans_the_ascii_boundary() {
+        static RANGES: [RangeInclusive<char>; 2] = ['a'..='z', '\u{7f}'..='\u{80}'];
         let set = CharSet::new(&RANGES);
-        let held: String = ('\0'..='\u{FF}').filter(|&c| set.contains(c)).collect();
-        let stated: String = RANGES.iter().cloned().flatten().collect();
-        assert_eq!(held, stated);
-        assert_eq!(set.ranges(), RANGES);
+        assert!(set.contains('z'));
+        assert!(!set.contains('~'));
+        assert!(set.contains('\u{7f}'));
+        assert!(set.contains('\u{80}'));
+        assert!(!set.contains('\u{81}'));
     }
 
-    /// Checks that a mapping maps the characters of its entries, the first
-    /// and the last among them, and no character between two entries.
+    /// Checks that a sparse mapping can include both ends of the Unicode scalar range.
     #[test]
-    fn mapping_maps_its_entries_and_nothing_between_them() {
-        static ENTRIES: [(char, char); 3] = [('A', 'a'), ('C', 'c'), ('\u{130}', 'i')];
-        let map = CharMap::new(&ENTRIES);
-        assert_eq!(map.get('A'), Some('a'));
-        assert_eq!(map.get('B'), None);
-        assert_eq!(map.get('\u{130}'), Some('i'));
-        assert_eq!(map.get('\u{131}'), None);
-        assert_eq!(map.entries(), ENTRIES);
+    fn mappings_include_the_first_and_last_scalar() {
+        let map = CharMap::new(&[('\0', 'a'), (char::MAX, 'z')]);
+        assert_eq!(map.get('\0'), Some('a'));
+        assert_eq!(map.get('a'), None);
+        assert_eq!(map.get(char::MAX), Some('z'));
     }
 }

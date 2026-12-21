@@ -1,6 +1,5 @@
-//! Tests that hold the character tables to the oracle's interpreter.
+//! Tests against the Unicode 16.0 answers from Python 3.14.
 
-use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use anyhow::Context as _;
@@ -11,163 +10,121 @@ use wiki_pytext::unicode::CharSet;
 
 use crate::support::TestResult;
 
-/// What the oracle's interpreter makes of every code point, by table. The
-/// comparison with v1, outside the repository, writes the file and holds it
-/// to the interpreter.
-const ORACLE: &str = include_str!("../fixtures/unicode.txt");
-
-/// The code points, surrogates included: Python's `str` holds any of them.
-const CODE_POINTS: RangeInclusive<u32> = 0..=0x10_FFFF;
-
-/// Checks that the tables of the normalization crate are of the Unicode
-/// version of the character tables.
+/// Checks that normalization and classification agree on the Unicode version.
 #[test]
-fn normalization_tables_are_of_the_version_of_the_character_tables() {
-    let (major, minor, patch) = unicode_normalization::UNICODE_VERSION;
-    assert_eq!(format!("{major}.{minor}.{patch}"), unicode::VERSION);
+fn character_data_matches_the_reference_version() {
+    assert_eq!(unicode_normalization::UNICODE_VERSION, (16, 0, 0));
+    assert_eq!(unicode::VERSION, "16.0.0");
 }
 
-/// Checks that a set holds each of the 1,114,112 code points exactly when the
-/// oracle's interpreter does, and lists the ranges the interpreter's answers
-/// make.
+/// Checks that membership and the ranges used to build regex classes agree with Python.
 #[test_case("WHITESPACE", &unicode::WHITESPACE; "whitespace")]
-#[test_case("LINE_BREAK", &unicode::LINE_BREAK; "line_break")]
+#[test_case("LINE_BREAK", &unicode::LINE_BREAK; "line break")]
 #[test_case("PRINTABLE", &unicode::PRINTABLE; "printable")]
-#[test_case("ALPHA", &unicode::ALPHA; "alpha")]
-#[test_case("ALNUM", &unicode::ALNUM; "alnum")]
-#[test_case("DECIMAL", &unicode::DECIMAL; "decimal")]
-#[test_case("IDENTIFIER_START", &unicode::IDENTIFIER_START; "identifier_start")]
-#[test_case("IDENTIFIER_CONTINUE", &unicode::IDENTIFIER_CONTINUE; "identifier_continue")]
+#[test_case("ALPHA", &unicode::ALPHA; "letters")]
+#[test_case("ALNUM", &unicode::ALNUM; "letters and numbers")]
+#[test_case("DECIMAL", &unicode::DECIMAL; "decimal digits")]
+#[test_case("IDENTIFIER_START", &unicode::IDENTIFIER_START; "identifier start")]
+#[test_case("IDENTIFIER_CONTINUE", &unicode::IDENTIFIER_CONTINUE; "identifier continuation")]
 #[test_case("CASED", &unicode::CASED; "cased")]
-#[test_case("CASE_IGNORABLE", &unicode::CASE_IGNORABLE; "case_ignorable")]
-fn set_holds_the_code_points_the_oracle_holds(name: &str, set: &CharSet) -> TestResult {
-    let stated = stated_ranges(name)?;
-    let mut held = stated.iter().cloned().flatten().peekable();
-    for point in CODE_POINTS {
-        let expected = held.next_if_eq(&point).is_some();
-        match char::from_u32(point) {
-            Some(c) => assert_eq!(set.contains(c), expected, "U+{point:04X}"),
-            None => assert!(!expected, "U+{point:04X} is no character"),
-        }
+#[test_case("CASE_IGNORABLE", &unicode::CASE_IGNORABLE; "case ignorable")]
+fn classes_match_python_for_every_scalar(name: &str, set: &CharSet) -> TestResult {
+    let ranges = table(name)?
+        .map(|row| {
+            let (first, last) = row.split_once("..").context("missing range end")?;
+            Ok(character(first)?..=character(last)?)
+        })
+        .collect::<TestResult<Vec<RangeInclusive<char>>>>()?;
+    let mut members = ranges.iter().cloned().flatten().peekable();
+    for c in '\0'..=char::MAX {
+        assert_eq!(set.contains(c), members.next_if_eq(&c).is_some(), "{c:?}");
     }
-    assert_eq!(held.next(), None, "the oracle file lists {name} in order");
-    let ranges = set
-        .ranges()
-        .iter()
-        .map(|range| u32::from(*range.start())..=u32::from(*range.end()));
-    assert!(ranges.eq(stated), "the ranges of {name}");
+    assert_eq!(members.next(), None);
+    assert_eq!(set.ranges(), ranges);
     Ok(())
 }
 
-/// Checks that a mapping maps each of the 1,114,112 code points to what the
-/// oracle's interpreter maps it to, and lists the characters the interpreter
-/// changes.
-#[test_case("LOWER", &unicode::LOWER, text; "lower")]
-#[test_case("CASEFOLD", &unicode::CASEFOLD, text; "casefold")]
-#[test_case("DECIMAL_VALUE", &unicode::DECIMAL_VALUE, digit; "decimal_value")]
-#[test_case("RE_LOWER", &unicode::RE_LOWER, character; "re_lower")]
-#[test_case("RE_UPPER", &unicode::RE_UPPER, character; "re_upper")]
-#[test_case("RE_CASES", &unicode::RE_CASES, characters; "re_cases")]
-fn mapping_maps_the_code_points_as_the_oracle_does<V: Copy>(
+/// Checks that each mapping changes exactly the characters Python changes.
+#[test_case("LOWER", &unicode::LOWER, str::to_owned; "lowercase")]
+#[test_case("CASEFOLD", &unicode::CASEFOLD, str::to_owned; "case folding")]
+#[test_case("DECIMAL_VALUE", &unicode::DECIMAL_VALUE, |value| String::from(char::from(value)); "decimal values")]
+#[test_case("RE_LOWER", &unicode::RE_LOWER, String::from; "regex lowercase")]
+#[test_case("RE_UPPER", &unicode::RE_UPPER, String::from; "regex uppercase")]
+#[test_case("RE_CASES", &unicode::RE_CASES, |cases| cases.iter().collect(); "regex alternatives")]
+fn mappings_match_python_for_every_scalar<V: Copy>(
     name: &str,
     map: &CharMap<V>,
-    code_points: fn(V) -> Vec<u32>,
+    render: fn(V) -> String,
 ) -> TestResult {
-    let stated = stated_entries(name)?;
-    for point in CODE_POINTS {
-        let expected = stated.get(&point);
-        match char::from_u32(point) {
-            Some(c) => assert_eq!(
-                map.get(c).map(code_points).as_ref(),
-                expected,
-                "U+{point:04X}"
-            ),
-            None => assert_eq!(expected, None, "U+{point:04X} is no character"),
+    let mut expected = mappings(name)?.into_iter().peekable();
+    let mut entries = map.entries().iter();
+    for c in '\0'..=char::MAX {
+        let mapped = expected.next_if(|&(key, _)| key == c);
+        if mapped.is_some() {
+            let entry = entries.next().map(|&(key, value)| (key, render(value)));
+            assert_eq!(entry, mapped, "{c:?}");
         }
+        assert_eq!(
+            map.get(c).map(render),
+            mapped.map(|(_, value)| value),
+            "{c:?}"
+        );
     }
-    let held = map.entries().iter().map(|&(c, _)| u32::from(c));
-    assert!(held.eq(stated.keys().copied()), "the entries of {name}");
+    assert_eq!(expected.next(), None);
+    assert!(entries.next().is_none());
     Ok(())
 }
 
-/// Checks that each of the 1,114,112 code points normalizes to what the
-/// oracle's interpreter normalizes it to.
+/// Checks that NFC preserves unchanged scalars and reproduces every canonical replacement.
 #[test]
-fn nfc_normalizes_the_code_points_as_the_oracle_does() -> TestResult {
-    let stated = stated_entries("NFC")?;
-    for point in CODE_POINTS {
-        let expected = stated.get(&point);
-        match char::from_u32(point) {
-            Some(c) => {
-                let normalized = text(&unicode::nfc(c.encode_utf8(&mut [0; 4])));
-                assert_eq!(
-                    &normalized,
-                    expected.unwrap_or(&vec![point]),
-                    "U+{point:04X}"
-                );
-            }
-            None => assert_eq!(expected, None, "U+{point:04X} is no character"),
-        }
+fn nfc_matches_python_for_every_scalar() -> TestResult {
+    let mut expected = mappings("NFC")?.into_iter().peekable();
+    for c in '\0'..=char::MAX {
+        let mut bytes = [0; 4];
+        let input: &str = c.encode_utf8(&mut bytes);
+        let mapped = expected.next_if(|&(key, _)| key == c);
+        let output = mapped.as_ref().map_or(input, |(_, value)| value.as_str());
+        assert_eq!(unicode::nfc(input), output, "{c:?}");
     }
+    assert_eq!(expected.next(), None);
     Ok(())
 }
 
-/// Returns the code points of `text`.
-fn text(text: &str) -> Vec<u32> {
-    text.chars().map(u32::from).collect()
+/// Checks that canonical ordering works across character boundaries in both directions.
+#[test_case("e\u{301}", "é", "e\u{301}"; "accented name")]
+#[test_case("Å", "Å", "A\u{30a}"; "canonical equivalent")]
+#[test_case("ﬃ", "ﬃ", "ﬃ"; "compatibility ligature is preserved")]
+#[test_case("\u{344}", "\u{308}\u{301}", "\u{308}\u{301}"; "combining marks excluded from composition")]
+#[test_case("a\u{315}\u{300}", "à\u{315}", "a\u{300}\u{315}"; "combining marks out of order")]
+#[test_case("각", "각", "\u{1100}\u{1161}\u{11a8}"; "hangul syllable")]
+fn normalization_reorders_and_combines(input: &str, composed: &str, decomposed: &str) {
+    assert_eq!(unicode::nfc(input), composed);
+    assert_eq!(unicode::nfd(input), decomposed);
 }
 
-/// Returns the code point of `c`, as the one thing a mapping maps to.
-fn character(c: char) -> Vec<u32> {
-    vec![u32::from(c)]
-}
-
-/// Returns the code points of `characters`.
-fn characters(characters: &[char]) -> Vec<u32> {
-    characters.iter().copied().map(u32::from).collect()
-}
-
-/// Returns `digit`, as the one thing a mapping maps to.
-fn digit(digit: u8) -> Vec<u32> {
-    vec![u32::from(digit)]
-}
-
-/// Returns the ranges of code points the oracle file states for the set
-/// `name`.
-fn stated_ranges(name: &str) -> TestResult<Vec<RangeInclusive<u32>>> {
-    stated_lines(name)?
-        .map(|line| {
-            let (first, last) = line.split_once("..").context("a range has two ends")?;
-            Ok(code_point(first)?..=code_point(last)?)
-        })
-        .collect()
-}
-
-/// Returns what the oracle file states the table `name` maps each code point
-/// it holds to.
-fn stated_entries(name: &str) -> TestResult<BTreeMap<u32, Vec<u32>>> {
-    stated_lines(name)?
-        .map(|line| {
-            let (point, mapped) = line.split_once(' ').context("an entry maps to something")?;
-            let mapped = mapped
-                .split(' ')
-                .map(code_point)
-                .collect::<TestResult<_>>()?;
-            Ok((code_point(point)?, mapped))
-        })
-        .collect()
-}
-
-/// Returns the lines of the table `name` in the oracle file.
-fn stated_lines(name: &str) -> TestResult<impl Iterator<Item = &'static str>> {
-    let (_, rest) = ORACLE
+/// Reads the ordered rows of one table from the interpreter fixture.
+fn table(name: &str) -> TestResult<impl Iterator<Item = &'static str>> {
+    let (_, rest) = include_str!("../fixtures/unicode.txt")
         .split_once(&format!("\n[{name}]\n"))
-        .with_context(|| format!("the oracle file should hold the table {name}"))?;
-    let (lines, _) = rest.split_once("\n\n").unwrap_or((rest, ""));
-    Ok(lines.split('\n').filter(|line| !line.is_empty()))
+        .with_context(|| format!("missing {name} in the Unicode fixture"))?;
+    Ok(rest.split('\n').take_while(|row| !row.is_empty()))
 }
 
-/// Returns the number a hexadecimal token of the oracle file states.
-fn code_point(token: &str) -> TestResult<u32> {
-    Ok(u32::from_str_radix(token, 16)?)
+/// Reads the character and the sequence of code points it maps to.
+fn mappings(name: &str) -> TestResult<Vec<(char, String)>> {
+    table(name)?
+        .map(|row| {
+            let (key, values) = row.split_once(' ').context("missing mapping")?;
+            let values = values
+                .split(' ')
+                .map(character)
+                .collect::<TestResult<_>>()?;
+            Ok((character(key)?, values))
+        })
+        .collect()
+}
+
+/// Converts a hexadecimal code point to a Unicode scalar.
+fn character(token: &str) -> TestResult<char> {
+    Ok(char::try_from(u32::from_str_radix(token, 16)?)?)
 }

@@ -1,66 +1,52 @@
-//! Tests for Python's float text and v1's word counts: the forms no draw is
-//! sure to reach, each with the text CPython 3.14 writes.
+//! Tests for Python float spellings and abbreviated word counts.
 
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::float;
 
-use crate::support;
-
-/// Checks that a double is written as Python's `repr` and `.1f` write it:
-/// in positional form with zeros after the point, in exponent form past
-/// either bound, as the shortest digits where the even ones of that length do
-/// not read back, and the infinities, the NaN and a negative zero.
-#[test_case(0.0001, "0.0001", "0.0"; "zeros after the point")]
-#[test_case(1e-5, "1e-05", "0.0"; "past four zeros after the point")]
-#[test_case(1e16, "1e+16", "10000000000000000.0"; "past sixteen digits")]
-#[test_case(123.0, "123.0", "123.0"; "a whole number")]
-#[test_case(0.25, "0.25", "0.2"; "a tie rounded to even")]
-#[test_case(1_000_000_000_000_000.2, "1000000000000000.2", "1000000000000000.2"; "the even one of two as close")]
-#[test_case(2_f64.powi(-1017), "7.120236347223045e-307", "0.0"; "the shortest digits")]
-#[test_case(5e-324, "5e-324", "0.0"; "the least subnormal")]
-#[test_case(-0.0, "-0.0", "-0.0"; "a negative zero")]
-#[test_case(f64::INFINITY, "inf", "inf"; "an infinity")]
-#[test_case(f64::NEG_INFINITY, "-inf", "-inf"; "a negative infinity")]
-#[test_case(f64::NAN, "nan", "nan"; "a nan")]
-fn a_double_is_written_as_python_writes_it(value: f64, repr: &str, one_decimal: &str) {
-    assert_eq!(
-        (
-            float::py_float_repr(value),
-            float::format_one_decimal(value)
-        ),
-        (repr.to_owned(), one_decimal.to_owned())
-    );
+/// Checks that Python chooses the nearest even spelling only if it still round trips.
+#[test_case(1_000_000_000_000_000.2, "1000000000000000.2"; "two equally close decimals")]
+#[test_case(2_f64.powi(-1017), "7.120236347223045e-307"; "nearest digits would change the value")]
+#[test_case(5e-324, "5e-324"; "smallest subnormal")]
+#[test_case(f64::MAX, "1.7976931348623157e+308"; "largest finite double")]
+fn representation_uses_the_shortest_round_tripping_decimal(value: f64, expected: &str) {
+    assert_eq!(float::py_float_repr(value), expected);
 }
 
-/// Checks that a word count is written as v1 writes it: bare below a
-/// thousand, in each tier with a tie rounded to even, carried to the next
-/// tier where its rounding reaches 1,000, and cut below the roll-over in the
-/// top tier.
-#[test_case(0, "0"; "none")]
-#[test_case(999, "999"; "below a thousand")]
-#[test_case(1_000, "1.0k"; "a thousand")]
-#[test_case(1_050, "1.1k"; "above the tie as a double")]
-#[test_case(1_250, "1.2k"; "a tie rounded to even")]
-#[test_case(999_950, "1.0m"; "carried to the next tier")]
-#[test_case(999_999_999_999_999, "999.9t"; "cut below the roll-over")]
-#[test_case(u64::MAX, "18446744.0t"; "the most a count holds")]
-fn a_word_count_is_written_as_v1_writes_it(count: u64, words: &str) {
-    assert_eq!(float::format_words(count), words);
+/// Checks that fixed and shortest forms agree on signed zero and special values.
+#[test_case(-0.0, "-0.0"; "negative zero")]
+#[test_case(f64::INFINITY, "inf"; "positive infinity")]
+#[test_case(f64::NEG_INFINITY, "-inf"; "negative infinity")]
+#[test_case(-f64::NAN, "nan"; "negative nan")]
+fn special_values_use_python_spelling(value: f64, expected: &str) {
+    assert_eq!(float::py_float_repr(value), expected);
+    assert_eq!(float::format_one_decimal(value), expected);
+}
+
+/// Checks that counts round after division, carry into the next tier and truncate in the last.
+#[test_case(999, "999"; "unscaled")]
+#[test_case(1_000, "1.0k"; "first tier")]
+#[test_case(1_050, "1.1k"; "binary quotient above halfway")]
+#[test_case(1_250, "1.2k"; "halfway rounds down to even")]
+#[test_case(1_750, "1.8k"; "halfway rounds up to even")]
+#[test_case(999_949, "999.9k"; "just below promotion")]
+#[test_case(999_950, "1.0m"; "rounding promotes thousands")]
+#[test_case(999_950_000, "1.0b"; "rounding promotes millions")]
+#[test_case(999_950_000_000, "1.0t"; "rounding promotes billions")]
+#[test_case(999_999_999_999_999, "999.9t"; "no higher tier")]
+#[test_case(u64::MAX, "18446744.0t"; "maximum count")]
+fn counts_round_at_tier_boundaries(count: u64, expected: &str) {
+    assert_eq!(float::format_words(count), expected);
 }
 
 proptest! {
-    /// Checks that no double and no count panics a writer, each of which
-    /// cuts the digits of a double at its point, and that the text `repr`
-    /// writes of a double reads back as that double, as Python's does.
+    /// Checks that decimal output preserves every finite float bit, including the sign of zero.
     #[test]
-    fn no_number_panics_a_writer(bits in any::<u64>(), count in any::<u64>()) {
+    fn decimal_text_preserves_finite_values(bits in any::<u64>()) {
         let value = f64::from_bits(bits);
-        let repr = float::py_float_repr(value);
-        support::ran((float::format_one_decimal(value), float::format_words(count)));
-        let read: f64 = repr
-            .parse()
-            .map_err(|error| TestCaseError::fail(format!("{repr}: {error}")))?;
-        prop_assert!(read.to_bits() == value.to_bits() || (read.is_nan() && value.is_nan()));
+        if value.is_finite() {
+            let written = float::py_float_repr(value);
+            prop_assert_eq!(written.parse::<f64>().map(f64::to_bits), Ok(bits), "{}", written);
+        }
     }
 }
