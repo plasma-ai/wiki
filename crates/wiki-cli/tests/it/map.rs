@@ -123,13 +123,9 @@ fn a_unicode_alias_and_an_exact_link_reach_distinct_subtrees() -> TestResult {
         command.args(filter);
         let tree = sandbox.observe(command)?;
         assert!(tree.status.success(), "{tree}");
-        assert!(
-            matches!(
-                tree.stdout.as_str(),
-                "Å/\n  [docs] alpha\nÅ/\n  [docs] bravo\n"
-                    | "Å/\n  [docs] bravo\nÅ/\n  [docs] alpha\n"
-            ),
-            "{tree}"
+        assert_eq!(
+            tree.stdout,
+            "alias/\n  [docs] bravo\nexact/\n  [docs] alpha\n"
         );
         assert_eq!(tree.stderr, "");
 
@@ -137,7 +133,7 @@ fn a_unicode_alias_and_an_exact_link_reach_distinct_subtrees() -> TestResult {
         command.args(filter);
         let stats = sandbox.observe(command)?;
         assert!(stats.status.success(), "{stats}");
-        assert_eq!(stats.stdout, "4 lines, 35 chars, 6 words\n");
+        assert_eq!(stats.stdout, "4 lines, 43 chars, 6 words\n");
         assert_eq!(stats.stderr, "");
     }
     Ok(())
