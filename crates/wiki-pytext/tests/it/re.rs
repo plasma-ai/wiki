@@ -25,6 +25,10 @@ fn named_captures_point_into_the_original_utf8() -> TestResult {
         r"(?<=:)(?P<word>\w+)-(?P=word)(?P<punct>!)?",
         Flags::default(),
     )?;
+    assert_eq!(
+        pattern.group_names().collect::<Vec<_>>(),
+        [("word", 1), ("punct", 2)]
+    );
     let text = "é:猫-猫 :a-a! :x-y";
     let matches: Vec<_> = pattern
         .finditer(text)
@@ -147,6 +151,7 @@ fn iteration_keeps_the_last_capture(
 #[test_case(r"[^\D\S]", "٠ 9", &[]; "intersection of digits and spaces")]
 #[test_case(r"\s+", "a\x1cb\u{3000}", &["\x1c", "\u{3000}"]; "python whitespace")]
 #[test_case(r"(?i)[a-z]+", "İıſKßA", &["İıſK", "A"]; "unicode case variants in range")]
+#[test_case(r"(?i)[d-pa-ka-kA-K]+", "İıſKAPq", &["İı", "KAP"]; "overlapping and duplicate ranges")]
 #[test_case(r"(?i)straße", "Straße STRASSE STRAẞE", &["Straße", "STRAẞE"]; "case insensitive without expansion")]
 #[test_case(r"(?i:k)(?-i:i)", "Ki KI Ki ki", &["Ki", "Ki", "ki"]; "flag scope")]
 #[test_case(r"(?x) a \x20 b \# # tail", "a b#", &["a b#"]; "escaped comment in verbose mode")]
@@ -235,8 +240,10 @@ fn invalid_patterns_use_python_locations(source: &str, expected: &str) {
 
 /// Checks that the first unsupported construct is identified separately from a syntax error.
 #[test_case("(?>a)b*+", "atomic group"; "atomic group before possessive repeat")]
+#[test_case("(?>a*+)", "atomic group"; "atomic group containing possessive repeat")]
 #[test_case("a*+(?>b)", "possessive quantifier"; "possessive repeat before atomic group")]
 #[test_case("(a)(?(1)b|c)", "conditional group"; "conditional")]
+#[test_case("(a)(?(1)(?>b)|c)", "conditional group"; "conditional containing atomic group")]
 #[test_case(r"(?a)\w", "flag a"; "ascii flag")]
 #[test_case(r"[b-\N{LATIN SMALL LETTER A}]", "named character"; "range with named endpoint")]
 #[test_case(r"\N{BULLET}(", "named character"; "named character before invalid syntax")]
@@ -321,6 +328,24 @@ fn nested_groups_compile_to_depth_twenty(leaf: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that nesting and other unsupported syntax are reported in source order.
+#[test]
+fn nesting_is_reported_where_the_group_opens() {
+    let deep = format!("{}a*+{}", "(".repeat(21), ")".repeat(21));
+    assert!(matches!(
+        Pattern::new(&deep, Flags::default()),
+        Err(CompileError::Unsupported {
+            construct: Construct::Nesting
+        })
+    ));
+    assert!(matches!(
+        Pattern::new(&format!("(?>x){deep}"), Flags::default()),
+        Err(CompileError::Unsupported {
+            construct: Construct::AtomicGroup
+        })
+    ));
+}
+
 /// Checks that syntax and warnings beyond the compile limit survive until the parser's own limit.
 #[test]
 fn parsing_continues_through_a_hundred_levels() -> TestResult {
@@ -361,6 +386,17 @@ fn size_limits_apply_to_the_pattern_itself() -> TestResult {
     };
     assert!(cause.to_string().contains("size limit"), "{cause}");
     Ok(())
+}
+
+/// Checks that Unicode boundary expansion counts toward the native size limit.
+#[test]
+fn expanded_assertions_can_exceed_the_size_limit() {
+    let source = r"\b\B".repeat(2_048);
+    let error = Pattern::new(&source, Flags::default()).expect_err("oversized translation");
+    let CompileError::Native(cause) = error else {
+        panic!("expected a size error, got {error:?}");
+    };
+    assert!(cause.to_string().contains("size limit"), "{cause}");
 }
 
 /// Checks that a line search can be cancelled and can still finish the same search later.

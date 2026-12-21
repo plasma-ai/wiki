@@ -17,6 +17,7 @@ use crate::re::parse::Class;
 use crate::re::parse::Member;
 use crate::re::parse::Node;
 use crate::re::parse::Tree;
+use crate::re::pattern::SIZE_LIMIT;
 use crate::unicode;
 use crate::unicode::CharMap;
 
@@ -63,9 +64,26 @@ pub(super) enum Dollar {
     Spelled,
 }
 
+/// A native spelling too large to pass to the compiler.
+#[derive(Debug, thiserror::Error)]
+#[error("the translated pattern exceeds the size limit of {SIZE_LIMIT} bytes")]
+pub(super) struct SizeError;
+
 /// Returns the native pattern of `tree`. An alternation is written inside a
 /// group, so the text takes an anchor before or after it as it is.
-pub(super) fn translate(tree: &Tree, boundary: Boundary, dollar: Dollar) -> String {
+pub(super) fn translate(
+    tree: &Tree,
+    boundary: Boundary,
+    dollar: Dollar,
+) -> Result<String, SizeError> {
+    // Each spelled boundary copies the word class four times. A few KiB
+    // of assertions alone can exhaust the budget before compilation.
+    if boundary == Boundary::Spelled
+        && tree.uses.boundaries > 0
+        && tree.uses.boundaries > SIZE_LIMIT / WORD.len() / 4
+    {
+        return Err(SizeError);
+    }
     write(tree, ZeroWidth::Written { boundary, dollar })
 }
 
@@ -76,7 +94,7 @@ pub(super) fn translate(tree: &Tree, boundary: Boundary, dollar: Dollar) -> Stri
 /// lookaround. An item of no width consumes nothing, so a match of `tree`
 /// takes the same path through what is left of it; the anchors are kept,
 /// so the automaton refuses a line at an anchor as the pattern does.
-pub(super) fn filter(tree: &Tree) -> String {
+pub(super) fn filter(tree: &Tree) -> Result<String, SizeError> {
     write(tree, ZeroWidth::Filter)
 }
 
@@ -99,18 +117,18 @@ pub(super) fn within_line(node: &Node) -> bool {
 /// Returns a whole-text prefilter of `tree` for the automaton: every
 /// zero-width assertion (anchors, word boundaries and lookarounds) is left
 /// out so the filter matches any text holding a line `tree` matches.
-pub(super) fn text_filter(tree: &Tree) -> String {
+pub(super) fn text_filter(tree: &Tree) -> Result<String, SizeError> {
     write(tree, ZeroWidth::TextFilter)
 }
 
-fn write(tree: &Tree, zero_width: ZeroWidth) -> String {
+fn write(tree: &Tree, zero_width: ZeroWidth) -> Result<String, SizeError> {
     let mut writer = Writer {
         text: String::new(),
         zero_width,
         look_behinds: 0,
     };
-    writer.node(&tree.root);
-    writer.text
+    writer.node(&tree.root)?;
+    Ok(writer.text)
 }
 
 /// What a writer makes of an item of no width.
@@ -135,7 +153,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn node(&mut self, node: &Node) {
+    fn node(&mut self, node: &Node) -> Result<(), SizeError> {
         match node {
             Node::Literal {
                 code,
@@ -160,12 +178,12 @@ impl Writer {
             },
             Node::Group(node) => {
                 self.text.push('(');
-                self.node(node);
+                self.node(node)?;
                 self.text.push(')');
             }
             Node::Concat(nodes) => {
                 for node in nodes {
-                    self.node(node);
+                    self.node(node)?;
                 }
             }
             Node::Branch(nodes) => {
@@ -174,7 +192,7 @@ impl Writer {
                     if index > 0 {
                         self.text.push('|');
                     }
-                    self.node(node);
+                    self.node(node)?;
                 }
                 self.text.push(')');
             }
@@ -183,7 +201,7 @@ impl Writer {
                 max,
                 lazy,
                 node,
-            } => self.repeat(*min, *max, *lazy, node),
+            } => self.repeat(*min, *max, *lazy, node)?,
             Node::Look { .. }
                 if matches!(self.zero_width, ZeroWidth::Filter | ZeroWidth::TextFilter) => {}
             Node::Look {
@@ -199,10 +217,10 @@ impl Writer {
                 });
                 if *behind {
                     self.look_behinds += 1;
-                    self.node(node);
+                    self.node(node)?;
                     self.look_behinds -= 1;
                 } else {
-                    self.node(node);
+                    self.node(node)?;
                 }
                 self.text.push(')');
             }
@@ -211,6 +229,10 @@ impl Writer {
             }
             Node::Failure => self.text.push_str(NOTHING),
         }
+        if self.text.len() > SIZE_LIMIT {
+            return Err(SizeError);
+        }
+        Ok(())
     }
 
     /// Writes a repeat. One of at most one round is written as the choice
@@ -220,14 +242,20 @@ impl Writer {
     /// no round is written as a negative lookahead of what never matches: a
     /// look-behind needs one width, and Python gives a repeat of no round the
     /// width 0.
-    fn repeat(&mut self, min: u32, max: Option<u32>, lazy: bool, node: &Node) {
+    fn repeat(
+        &mut self,
+        min: u32,
+        max: Option<u32>,
+        lazy: bool,
+        node: &Node,
+    ) -> Result<(), SizeError> {
         match (min, max) {
-            (1, Some(1)) => self.node(node),
+            (1, Some(1)) => self.node(node)?,
             (_, Some(0)) if self.look_behinds > 0 => {
                 // The item is never tried, and its groups still count.
                 self.text.push_str("(?!");
                 self.text.push_str(NOTHING);
-                self.node(node);
+                self.node(node)?;
                 self.text.push(')');
             }
             (_, Some(max @ (0 | 1))) => {
@@ -236,12 +264,12 @@ impl Writer {
                     // The item is never tried, and its groups still count.
                     self.text.push('|');
                     self.text.push_str(NOTHING);
-                    self.node(node);
+                    self.node(node)?;
                 } else if lazy {
                     self.text.push('|');
-                    self.node(node);
+                    self.node(node)?;
                 } else {
-                    self.node(node);
+                    self.node(node)?;
                     self.text.push('|');
                 }
                 self.text.push(')');
@@ -257,10 +285,10 @@ impl Writer {
                         | Node::Failure
                 );
                 if atom {
-                    self.node(node);
+                    self.node(node)?;
                 } else {
                     self.text.push_str("(?:");
-                    self.node(node);
+                    self.node(node)?;
                     self.text.push(')');
                 }
                 match max {
@@ -276,6 +304,7 @@ impl Writer {
                 }
             }
         }
+        Ok(())
     }
 
     fn at(&mut self, place: At, boundary: Boundary, dollar: Dollar) {
@@ -424,28 +453,27 @@ fn literal(code: u32, ignore_case: bool) -> CodeSet {
 fn members(class: &Class) -> CodeSet {
     let mut written = Vec::new();
     let mut folded = Vec::new();
+    let mut narrow = Vec::new();
     let mut wide = Vec::new();
     let mut cased = false;
     for member in &class.members {
         match *member {
             Member::Literal(code) => {
                 written.push((code, code));
-                let lowered = lower(code);
-                folded.push((lowered, lowered));
-                folded.extend(cases(lowered));
-                cased |= is_cased(lowered);
+                if class.ignore_case {
+                    let lowered = lower(code);
+                    folded.push((lowered, lowered));
+                    folded.extend(cases(lowered));
+                    cased |= is_cased(lowered);
+                }
             }
             Member::Range(lo, hi) => {
                 written.push((lo, hi));
+                if !class.ignore_case {
+                    continue;
+                }
                 if lo <= LAST_BMP {
-                    let narrow = CodeSet::new(vec![(lo, hi.min(LAST_BMP))]);
-                    let lowered = image(&narrow, &unicode::RE_LOWER);
-                    for &(key, others) in unicode::RE_CASES.entries() {
-                        if lowered.contains(u32::from(key)) {
-                            folded.extend(others.iter().map(|&c| (u32::from(c), u32::from(c))));
-                        }
-                    }
-                    folded.extend(lowered.ranges);
+                    narrow.push((lo, hi.min(LAST_BMP)));
                 }
                 if hi > LAST_BMP {
                     wide.push((lo, hi));
@@ -457,12 +485,25 @@ fn members(class: &Class) -> CodeSet {
             }
             Member::Category(named) => {
                 let set = category(named);
-                written.extend(&set.ranges);
-                folded.extend(set.ranges);
+                if class.ignore_case {
+                    folded.extend(&set.ranges);
+                }
+                written.extend(set.ranges);
             }
         }
     }
-    let set = if class.ignore_case && cased {
+    let set = if cased {
+        // Overlapping ranges share their case variants. Fold their union
+        // so even a class of many ranges scans the case tables only once.
+        if !narrow.is_empty() {
+            let lowered = image(&CodeSet::new(narrow), &unicode::RE_LOWER);
+            for &(key, others) in unicode::RE_CASES.entries() {
+                if lowered.contains(u32::from(key)) {
+                    folded.extend(others.iter().map(|&c| (u32::from(c), u32::from(c))));
+                }
+            }
+            folded.extend(lowered.ranges);
+        }
         let wide = CodeSet::new(wide);
         for &(key, upper) in unicode::RE_UPPER.entries() {
             if wide.contains(u32::from(upper)) {

@@ -16,18 +16,10 @@ use crate::re::translate::Dollar;
 use crate::repr;
 use crate::unicode;
 
-/// The size, in bytes, past which a compiled native pattern is refused, or a
-/// form fitted to a text is passed over for the exact one, and the size the
-/// cache of its lazy automaton may grow to.
-const SIZE_LIMIT: usize = 100 * (1 << 20);
-
-/// The deepest nesting of groups the gateway compiles. One level translates
-/// to as many as three native ones (a group that may be left out, of an
-/// alternation, is a choice that holds the group that holds it), an
-/// alternation of the whole pattern to one, and a spelled `\b` or `$` to two
-/// more; the backtracking engine reads at most 63. So every pattern nested
-/// this deep compiles, and one level more does not always.
-const NESTING_LIMIT: usize = 20;
+/// The byte limit for each of the translated text, the compiled pattern
+/// and the cache of its lazy automaton. A form fitted to a text that runs
+/// over the limit falls back to the exact one.
+pub(super) const SIZE_LIMIT: usize = 100 * (1 << 20);
 
 /// Why an operation that returns no [`SearchError`] may expect none: its
 /// caller passes text no repeat runs over for long enough (see [`Pattern`],
@@ -87,23 +79,21 @@ impl Pattern {
     /// its `re` error, [`CompileError::Digits`] for one it rejects with the
     /// `ValueError` of `int`, [`CompileError::Unsupported`] for one that
     /// holds a construct outside the supported set or names a character, and
-    /// [`CompileError::Native`] for one the native engine refuses.
+    /// [`CompileError::Native`] if its translation exceeds 100 MiB or the
+    /// native engine refuses it.
     pub fn new(text: &str, flags: Flags) -> Result<Self, CompileError> {
         let tree = parse::parse(text, flags).tree?;
-        if tree.depth > NESTING_LIMIT {
-            return Err(CompileError::Unsupported {
-                construct: Construct::Nesting,
-            });
-        }
+        let native = translate::translate(&tree, Form::EXACT.boundary, Form::EXACT.dollar)
+            .map_err(|error| CompileError::Native(Box::new(error)))?;
         let pattern = Self {
             text: String::from(text),
             flags,
-            advancing: advancing(&tree)?,
+            advancing: advancing(&tree, &native)?,
             tree,
             forms: [const { OnceLock::new() }; Form::SLOTS],
         };
         let engine = pattern
-            .compile(Form::EXACT, SIZE_LIMIT)
+            .compile(Form::EXACT, native, SIZE_LIMIT)
             .map_err(|error| CompileError::Native(Box::new(error)))?;
         // NOTE: Every other form is compiled when it is first asked for. The
         // exact form under another anchor differs from this one only at its
@@ -442,7 +432,11 @@ impl Pattern {
                     SIZE_LIMIT
                 };
                 self.forms[form.slot(&self.tree)]
-                    .get_or_init(|| self.compile(form, size_limit).ok())
+                    .get_or_init(|| {
+                        let native =
+                            translate::translate(&self.tree, form.boundary, form.dollar).ok()?;
+                        self.compile(form, native, size_limit).ok()
+                    })
                     .as_ref()
             })
             .expect("every form of a pattern should compile once its largest form has")
@@ -456,7 +450,7 @@ impl Pattern {
             return Form::EXACT;
         }
         let mut form = Form::EXACT;
-        if uses.boundary {
+        if uses.boundaries > 0 {
             let ascii_words = text.is_ascii()
                 || text
                     .chars()
@@ -485,11 +479,11 @@ impl Pattern {
     /// compile the filter.
     pub(super) fn line_filter(&self) -> Option<Engine> {
         let uses = self.tree.uses;
-        if uses.backreference || !(uses.boundary || uses.backtracking) {
+        if uses.backreference || (uses.boundaries == 0 && !uses.backtracking) {
             return None;
         }
         compile(
-            &translate::filter(&self.tree),
+            &translate::filter(&self.tree).ok()?,
             Native::Automaton,
             SIZE_LIMIT,
         )
@@ -509,11 +503,11 @@ impl Pattern {
         }
         // If the line filter did not compile, a miss on a line that needs
         // backtracking could still report a search error.
-        if line_filter.is_none() && (uses.boundary || !self.is_automaton_for_lines("")) {
+        if line_filter.is_none() && (uses.boundaries > 0 || !self.is_automaton_for_lines("")) {
             return None;
         }
         let engine = compile(
-            &translate::text_filter(&self.tree),
+            &translate::text_filter(&self.tree).ok()?,
             Native::Automaton,
             SIZE_LIMIT,
         )
@@ -527,7 +521,7 @@ impl Pattern {
     pub(super) fn is_automaton_for_lines(&self, text: &str) -> bool {
         let uses = self.tree.uses;
         !uses.backtracking
-            && (!uses.boundary || text.is_ascii())
+            && (uses.boundaries == 0 || text.is_ascii())
             && matches!(self.search_engine(""), Engine::Automaton(_))
     }
 
@@ -543,7 +537,8 @@ impl Pattern {
     /// Compiles the form a search of any text runs, on the backtracking
     /// engine, which gives up a search past `backtrack_limit` backtracks.
     pub(super) fn bounded(&self, backtrack_limit: usize) -> Engine {
-        let native = translate::translate(&self.tree, Form::EXACT.boundary, Form::EXACT.dollar);
+        let native = translate::translate(&self.tree, Form::EXACT.boundary, Form::EXACT.dollar)
+            .expect("the exact form should fit as it did when the pattern compiled");
         compile(
             &native,
             Native::Backtracking {
@@ -555,8 +550,12 @@ impl Pattern {
         .expect("the form for any text should compile again as it compiled for the pattern")
     }
 
-    fn compile(&self, form: Form, size_limit: usize) -> Result<Engine, NativeError> {
-        let native = translate::translate(&self.tree, form.boundary, form.dollar);
+    fn compile(
+        &self,
+        form: Form,
+        native: String,
+        size_limit: usize,
+    ) -> Result<Engine, NativeError> {
         if form.backtracks(&self.tree) {
             let native = match form.anchor {
                 Anchor::Search | Anchor::Start => native,
@@ -662,9 +661,8 @@ pub enum CompileError {
         /// The first such construct of the pattern.
         construct: Construct,
     },
-    /// The pattern is inside the supported set, and the native engine does
-    /// not compile what it translates to, such as a pattern past the size
-    /// limit.
+    /// The pattern is inside the supported set, but its translation is too
+    /// large or the native engine cannot compile it.
     #[error("the native engine does not compile the pattern")]
     Native(#[source] Box<dyn Error + Send + Sync>),
 }
@@ -772,7 +770,7 @@ impl Form {
     /// Returns whether the form of `tree` needs the backtracking engine.
     fn backtracks(self, tree: &Tree) -> bool {
         tree.uses.backtracking
-            || (tree.uses.boundary && self.boundary == Boundary::Spelled)
+            || (tree.uses.boundaries > 0 && self.boundary == Boundary::Spelled)
             || (tree.uses.dollar && self.dollar == Dollar::Spelled)
     }
 
@@ -899,13 +897,12 @@ impl Engine {
 
 /// Compiles the form of `tree` that matches no empty text, where the
 /// pattern can match both the empty text and more.
-fn advancing(tree: &Tree) -> Result<Option<Engine>, CompileError> {
+fn advancing(tree: &Tree, native: &str) -> Result<Option<Engine>, CompileError> {
     if tree.width.lo > 0 || tree.width.hi == 0 {
         return Ok(None);
     }
-    let native = translate::translate(tree, Boundary::Spelled, Dollar::Spelled);
     match compile(
-        &native,
+        native,
         Native::Backtracking {
             not_empty: true,
             backtrack_limit: usize::MAX,

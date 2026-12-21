@@ -7,6 +7,7 @@
 //! holds, and a warning stands for a place past a construct the gateway
 //! refuses.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::json::INT_MAX_STR_DIGITS;
@@ -30,6 +31,14 @@ const MAX_WIDTH: u128 = 1 << 64;
 
 /// Python's `MAXCODE`, the widest look-behind `_sre` holds.
 const MAX_CODE: u128 = (1 << 32) - 1;
+
+/// The deepest nesting of groups the gateway compiles. One level translates
+/// to as many as three native ones (a group that may be left out, of an
+/// alternation, is a choice that holds the group that holds it), an
+/// alternation of the whole pattern to one, and a spelled `\b` or `$` to two
+/// more; the backtracking engine reads at most 63. So every pattern nested
+/// this deep compiles, and one level more does not always.
+const NESTING_LIMIT: usize = 20;
 
 /// How deep groups may nest for the parser to read them. The parser calls
 /// itself for each level, so the limit bounds its stack: a pattern at the
@@ -98,9 +107,6 @@ pub(super) struct Tree {
     /// The fewest and the most code points a match holds.
     pub(super) width: Width,
     pub(super) uses: Uses,
-    /// How deep its groups nest: the most groups, lookarounds and
-    /// conditionals that hold one place of the pattern.
-    pub(super) depth: usize,
 }
 
 /// What a tree holds that decides how it runs.
@@ -110,8 +116,8 @@ pub(super) struct Uses {
     pub(super) backtracking: bool,
     /// A backreference.
     pub(super) backreference: bool,
-    /// `\b` or `\B`.
-    pub(super) boundary: bool,
+    /// Number of `\b` and `\B` assertions.
+    pub(super) boundaries: usize,
     /// A `$` outside the multiline flag.
     pub(super) dollar: bool,
 }
@@ -163,7 +169,7 @@ pub(super) struct Class {
 }
 
 /// One member of a character class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Member {
     Literal(u32),
     Range(u32, u32),
@@ -171,7 +177,7 @@ pub(super) enum Member {
 }
 
 /// A class escape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Category {
     Digit,
     NotDigit,
@@ -249,11 +255,10 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
         ascii: false,
         unicode: false,
         widths: vec![None],
-        names: Vec::new(),
+        names: HashMap::new(),
         look_behind_groups: None,
         conditions: Vec::new(),
         depth: 0,
-        deepest: 0,
         uses: Uses::default(),
         warnings: Vec::new(),
         outside: None,
@@ -583,13 +588,12 @@ struct Parser<'a> {
     /// The width of each group by its number, `None` while the group is
     /// open. Group zero is the pattern and stays open.
     widths: Vec<Option<Width>>,
-    names: Vec<(String, usize)>,
+    names: HashMap<String, usize>,
     /// How many groups there were when the outermost look-behind opened.
     look_behind_groups: Option<usize>,
-    /// Each group number a conditional names, with where it first did.
+    /// Group numbers named by conditionals, with their positions in order.
     conditions: Vec<(u64, usize)>,
     depth: usize,
-    deepest: usize,
     uses: Uses,
     warnings: Vec<ParseWarning>,
     /// The first construct outside the supported set.
@@ -636,13 +640,15 @@ impl Parser<'_> {
         if let Some(construct) = self.outside {
             return Err(CompileError::Unsupported { construct });
         }
+        // Group numbers follow opening order, including unnamed groups.
+        let mut names: Vec<_> = self.names.drain().collect();
+        names.sort_unstable_by_key(|&(_, index)| index);
         Ok(Tree {
             root: sub.node,
             groups,
-            names: std::mem::take(&mut self.names),
+            names,
             width: sub.width,
             uses: self.uses,
-            depth: self.deepest,
         })
     }
 
@@ -785,7 +791,9 @@ impl Parser<'_> {
             'z' | 'Z' => Some(At::EndOfText),
             _ => None,
         } {
-            self.uses.boundary |= matches!(place, At::Boundary | At::NotBoundary);
+            if matches!(place, At::Boundary | At::NotBoundary) {
+                self.uses.boundaries += 1;
+            }
             return Ok(at(place));
         }
         if let Some(category) = category(escaped) {
@@ -1022,13 +1030,11 @@ impl Parser<'_> {
                 }
             }
         }
-        let mut unique: Vec<Member> = Vec::with_capacity(members.len());
-        for member in members {
-            if !unique.contains(&member) {
-                unique.push(member);
-            }
-        }
-        let node = match unique[..] {
+        // Only the warnings depend on member order. A class that names
+        // one literal several times still follows the literal case rules.
+        members.sort_unstable();
+        members.dedup();
+        let node = match members[..] {
             [Member::Literal(code)] => Node::Literal {
                 code,
                 negated,
@@ -1036,7 +1042,7 @@ impl Parser<'_> {
             },
             _ => Node::Class(Class {
                 negated,
-                members: unique,
+                members,
                 ignore_case: scope.ignore_case,
             }),
         };
@@ -1139,7 +1145,6 @@ impl Parser<'_> {
     fn group(&mut self, scope: &mut Scope, first: bool) -> Result<Option<Item>, CompileError> {
         let start = self.source.tell() - 1;
         let mut capture = true;
-        let mut atomic = false;
         let mut name = None;
         let mut inner = *scope;
         if self.source.eat('?')? {
@@ -1184,7 +1189,7 @@ impl Parser<'_> {
                 Token::Char('(') => return self.conditional(*scope, start).map(Some),
                 Token::Char('>') => {
                     capture = false;
-                    atomic = true;
+                    self.refuse(Construct::AtomicGroup);
                 }
                 Token::Char(letter @ ('i' | 'L' | 'm' | 's' | 'x' | 'a' | 'u' | '-')) => match self
                     .inline_flags(letter)?
@@ -1229,9 +1234,6 @@ impl Parser<'_> {
                 self.source.tell() - start,
             ));
         }
-        if atomic {
-            self.refuse(Construct::AtomicGroup);
-        }
         let node = match index {
             Some(index) => {
                 self.widths[index] = Some(sub.width);
@@ -1256,13 +1258,17 @@ impl Parser<'_> {
 
     /// Goes one level deeper, where the parser reads that deep.
     fn descend(&mut self) -> Result<(), CompileError> {
+        // Remember the first unsupported construct in source order, but
+        // keep parsing for syntax errors and warnings up to the stack limit.
+        if self.depth == NESTING_LIMIT {
+            self.refuse(Construct::Nesting);
+        }
         if self.depth == PARSE_LIMIT {
             return Err(CompileError::Unsupported {
-                construct: Construct::Nesting,
+                construct: self.outside.unwrap_or(Construct::Nesting),
             });
         }
         self.depth += 1;
-        self.deepest = self.deepest.max(self.depth);
         Ok(())
     }
 
@@ -1271,7 +1277,7 @@ impl Parser<'_> {
         let index = self.widths.len();
         self.widths.push(None);
         if let Some(name) = name {
-            if let Some((_, other)) = self.names.iter().find(|(known, _)| *known == name) {
+            if let Some(other) = self.names.get(&name) {
                 return Err(self.error(
                     format!(
                         "redefinition of group name {} as group {index}; was group {other}",
@@ -1280,7 +1286,7 @@ impl Parser<'_> {
                     name.chars().count() + 1,
                 ));
             }
-            self.names.push((name, index));
+            self.names.insert(name, index);
         }
         Ok(index)
     }
@@ -1290,7 +1296,7 @@ impl Parser<'_> {
         let name = self.source.get_until(')', "group name")?;
         self.source.check_group_name(&name, 1)?;
         let offset = name.chars().count() + 1;
-        let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
+        let Some(&group) = self.names.get(&name) else {
             return Err(self.error(
                 format!("unknown group name {}", repr::py_repr(&name)),
                 offset,
@@ -1378,6 +1384,7 @@ impl Parser<'_> {
     /// outside the supported set, and it is read whole for the errors and
     /// the warnings of what it holds.
     fn conditional(&mut self, scope: Scope, start: usize) -> Result<Item, CompileError> {
+        self.refuse(Construct::ConditionalGroup);
         let name = self.source.get_until(')', "group name")?;
         let offset = name.chars().count() + 1;
         let group = if name.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -1391,13 +1398,11 @@ impl Parser<'_> {
                     offset,
                 ));
             }
-            if !self.conditions.iter().any(|&(known, _)| known == number) {
-                self.conditions.push((number, self.source.tell() - offset));
-            }
+            self.conditions.push((number, self.source.tell() - offset));
             usize::try_from(number).unwrap_or(usize::MAX)
         } else {
             self.source.check_group_name(&name, 1)?;
-            let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
+            let Some(&group) = self.names.get(&name) else {
                 return Err(self.error(
                     format!("unknown group name {}", repr::py_repr(&name)),
                     offset,
@@ -1424,7 +1429,6 @@ impl Parser<'_> {
                 self.source.tell() - start,
             ));
         }
-        self.refuse(Construct::ConditionalGroup);
         let (lo, hi) = match &no {
             Some(no) => (yes.width.lo.min(no.width.lo), yes.width.hi.max(no.width.hi)),
             None => (0, yes.width.hi),
