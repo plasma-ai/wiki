@@ -7,8 +7,9 @@
 //! stage that reads them is done with the file, but for the files a later
 //! step reads: a file that changes, whose two texts the writer compares and
 //! writes, and a file `git status` lists, whose text the check of a file
-//! edited since its stamp reads. [`Kept::admit`] applies that rule to a
-//! page. Indexes compare in parallel and move their sources into [`Kept`]
+//! edited since its stamp reads. Lint needs neither text after its checks.
+//! [`Kept::admit`] applies the update rule to a page.
+//! Indexes compare in parallel and move their sources into [`Kept`]
 //! once every worker has returned. All other reads are done by the
 //! stage that holds it: the plan itself, the scan for conflict markers, the
 //! checks of `lint` and the diff they report.
@@ -179,6 +180,7 @@ impl Plan {
 
     /// Returns each file a write would change, with its texts, in v1's
     /// order: the files `update --check` reports and `update` writes.
+    /// A plan built from lint's stages keeps no changes for writing.
     pub fn changes(&self) -> impl Iterator<Item = (&RelativePath, &Kept)> {
         self.files.iter().filter_map(|file| {
             let kept = file.kept.as_ref()?;
@@ -272,6 +274,15 @@ impl Source {
     fn replacement(&self, planned: String) -> Option<String> {
         (self.text.as_ref() != Some(&planned)).then_some(planned)
     }
+}
+
+/// Which texts a later step of the run needs.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Retain<'a> {
+    /// Update needs the changes and the files Git listed, even on a dry run.
+    ForUpdate(&'a Listed),
+    /// Lint takes the diff while the worker still holds both texts.
+    Nothing,
 }
 
 /// The texts a plan keeps of one file past the stage that read it.

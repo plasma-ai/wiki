@@ -1,6 +1,7 @@
 //! The tree, its size, and the counts shown while an index drifts from disk.
 
 use std::fs;
+use std::os::unix;
 use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
@@ -257,6 +258,50 @@ fn an_index_decode_error_precedes_listing(args: &[&str]) -> TestResult {
     assert_eq!(
         output.stderr,
         "error: _index.md: not valid UTF-8 at byte 5; re-save the file as UTF-8\n"
+    );
+    Ok(())
+}
+
+/// Checks that a nested invalid index fails both as the scope and during descent.
+#[test_case(false, "not a regular file"; "FIFO")]
+#[test_case(true, "a broken link"; "dangling link")]
+fn an_invalid_child_index_is_refused(link: bool, reason: &str) -> TestResult {
+    let sandbox = drifting_wiki()?;
+    let index = sandbox.work().join("notes/_index.md");
+    fs::remove_file(&index)?;
+    if link {
+        unix::fs::symlink("gone", index)?;
+    } else {
+        let made = Command::new("mkfifo").arg(index).status()?;
+        anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
+    }
+    let error = format!("error: Cannot read notes/_index.md ({reason}).\n");
+    for args in [&[][..], &["notes"], &["--depth", "0", "--category", "docs"]] {
+        let mut command = sandbox.command(&["map", "--no-words"]);
+        command.args(args);
+        sandbox.assert_refused(command, &[&error])?;
+    }
+    Ok(())
+}
+
+/// Checks that a directory in place of the root index leaves the wiki unindexed.
+#[test_case(false; "directory")]
+#[test_case(true; "link to directory")]
+fn a_directory_at_the_root_index_is_unindexed(link: bool) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let index = sandbox.work().join("_index.md");
+    fs::remove_file(&index)?;
+    if link {
+        unix::fs::symlink(".", index)?;
+    } else {
+        fs::create_dir(index)?;
+    }
+    let output = sandbox.run(&["map", "--no-words"])?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "work/ (unindexed)\n");
+    assert_eq!(
+        output.stderr,
+        "warning: [ROOT]/work: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it\n"
     );
     Ok(())
 }

@@ -62,6 +62,7 @@ use crate::plan::PlanError;
 use crate::plan::PlanPageError;
 use crate::plan::Position;
 use crate::plan::ReadChildError;
+use crate::plan::Retain;
 use crate::plan::Source;
 use crate::plan::Staged;
 use crate::plan::UNADDRESSABLE;
@@ -423,7 +424,7 @@ pub fn stage_index_rows(
         drafts,
         now,
         settings,
-        listed,
+        Retain::ForUpdate(listed),
         &|_| (),
         context,
     )?;
@@ -455,7 +456,7 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
     drafts: Vec<Result<IndexDraft, PlanError>>,
     now: &str,
     settings: &Settings,
-    listed: &Listed,
+    retain: Retain<'_>,
     check: &(impl Fn(&IndexView<'_>) -> T + Sync),
     context: Context<'_>,
 ) -> Result<Vec<(IndexStage, Option<T>)>, Interrupted> {
@@ -508,7 +509,13 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
                     children: &children,
                 })
             });
-            let rest = rest.map(|(planned, tail)| (draft.source.replacement(planned), tail));
+            let rest = rest.map(|(planned, tail)| {
+                let replacement = match retain {
+                    Retain::ForUpdate(_) => draft.source.replacement(planned),
+                    Retain::Nothing => None,
+                };
+                (replacement, tail)
+            });
             Ok::<_, PlanError>((Built { head, pruned, rest }, checked))
         }))
     })?;
@@ -523,9 +530,9 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
                 let (Built { head, pruned, rest }, found) = built?;
                 checked = found;
                 let rest = rest.map(|(replacement, tail)| {
-                    let kept = match draft.body {
-                        Body::Kept(_) => None,
-                        Body::Planned(_) => Kept::from_replacement(
+                    let kept = match (retain, draft.body) {
+                        (Retain::Nothing, _) | (_, Body::Kept(_)) => None,
+                        (Retain::ForUpdate(listed), Body::Planned(_)) => Kept::from_replacement(
                             draft.source,
                             replacement,
                             listed.holds(&draft.path),

@@ -226,6 +226,28 @@ fn skipped_rows_name_the_cause_and_global_notes_precede_file_notes() -> TestResu
     Ok(())
 }
 
+/// Checks that the merge mapping probe skips excluded trees before the first walk.
+#[test]
+fn an_excluded_ignore_file_cannot_block_the_merge_mapping_check() -> TestResult {
+    let wiki = Wiki::new(
+        r#"{"exclude":{"patterns":["vendor/"]}}"#,
+        &[
+            ("_index.md", &index("", "Overview.")),
+            (".gitattributes", "_index.md merge=wiki\n"),
+            ("vendor/hidden.md", ""),
+        ],
+    )?;
+    wiki.git(&["init", "-q"])?;
+    support::fifo(&wiki.root.join("vendor/.gitignore"))?;
+    let run = wiki.lint("");
+    assert_eq!(run.result?, []);
+    assert_eq!(
+        run.notices,
+        [Notice::MergeDriverUnconfigured, Notice::PageMergeUnmapped]
+    );
+    Ok(())
+}
+
 /// Checks that the plan and the checks of a pruned row share a single
 /// warning when Git cannot draw the host's fence.
 #[test]
@@ -399,7 +421,11 @@ fn during_lint(wiki: &Wiki, at: impl Fn(After) -> TestResult) -> TestResult<Vec<
     let (indexes, folders) = lint::check_folders(
         root, &tree, &pages, drafts, now, &settings, &checks, context,
     )?;
-    plan::finish(&mut listing, now.to_owned(), pages, indexes, context).result?;
+    let plan = plan::finish(&mut listing, now.to_owned(), pages, indexes, context).result?;
+    assert!(
+        plan.changes().next().is_none(),
+        "lint should report changes without keeping any file for writing"
+    );
     Ok(lint::pass(
         &tree,
         checked,

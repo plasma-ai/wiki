@@ -53,9 +53,9 @@ use crate::notice::Notice;
 use crate::plan;
 use crate::plan::IndexDraft;
 use crate::plan::IndexStage;
-use crate::plan::Listed;
 use crate::plan::PageStage;
 use crate::plan::PlanError;
+use crate::plan::Retain;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::root::Places;
@@ -372,13 +372,13 @@ pub fn check_pages(
     checks: &Checks<'_>,
     context: Context<'_>,
 ) -> Result<CheckedPages, LintError> {
-    // NOTE: `lint` reads no text git lists, so no text is kept for it.
+    // NOTE: The index needs each page's fields, but no later step needs its text.
     let staged = plan::stage_checked_pages(
         root,
         tree,
         now,
         titles_required,
-        &Listed::default(),
+        Retain::Nothing,
         &|file| checks.page(file),
         context,
     )?;
@@ -417,7 +417,7 @@ pub fn check_folders(
     checks: &Checks<'_>,
     context: Context<'_>,
 ) -> Result<CheckedFolders, LintError> {
-    // NOTE: `lint` reads no text git lists, so no text is kept for it.
+    // NOTE: The final pass checks the pruned rows without the index texts.
     let staged = plan::stage_checked_index_rows(
         root,
         tree,
@@ -425,7 +425,7 @@ pub fn check_folders(
         drafts,
         now,
         settings,
-        &Listed::default(),
+        Retain::Nothing,
         &|view| checks.folder(view),
         context,
     )?;

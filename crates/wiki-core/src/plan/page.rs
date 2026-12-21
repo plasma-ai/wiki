@@ -34,6 +34,7 @@ use crate::plan::Listed;
 use crate::plan::PlanError;
 use crate::plan::Position;
 use crate::plan::ReadChildError;
+use crate::plan::Retain;
 use crate::plan::Source;
 use crate::plan::Staged;
 use crate::read;
@@ -251,7 +252,15 @@ pub fn stage_pages(
     listed: &Listed,
     context: Context<'_>,
 ) -> Result<Vec<Option<PageStage>>, PlanError> {
-    let staged = stage_checked_pages(root, tree, now, titles_required, listed, &|_| (), context)?;
+    let staged = stage_checked_pages(
+        root,
+        tree,
+        now,
+        titles_required,
+        Retain::ForUpdate(listed),
+        &|_| (),
+        context,
+    )?;
     Ok(staged
         .into_iter()
         .map(|stage| stage.map(|(stage, ())| stage))
@@ -275,7 +284,7 @@ pub(crate) fn stage_checked_pages<T: Send>(
     tree: &Tree,
     now: &str,
     titles_required: bool,
-    listed: &Listed,
+    retain: Retain<'_>,
     check: &(impl Fn(&CheckedFile<'_>) -> T + Sync),
     context: Context<'_>,
 ) -> Result<Vec<Option<(PageStage, T)>>, PlanError> {
@@ -287,7 +296,7 @@ pub(crate) fn stage_checked_pages<T: Send>(
             Position::Page(number),
             now,
             titles_required,
-            listed,
+            retain,
             check,
         )
     })
@@ -312,7 +321,7 @@ fn stage_page<T>(
     position: Position,
     now: &str,
     titles_required: bool,
-    listed: &Listed,
+    retain: Retain<'_>,
     check: &impl Fn(&CheckedFile<'_>) -> T,
 ) -> Result<Option<(PageStage, T)>, PlanError> {
     let Some((text, crlf)) = read_page(root, path)? else {
@@ -345,10 +354,12 @@ fn stage_page<T>(
         text: Some(text),
         crlf,
     };
-    let kept = if refusal.is_some() {
-        None
-    } else {
+    let kept = if let Retain::ForUpdate(listed) = retain
+        && refusal.is_none()
+    {
         Kept::admit(source, planned, listed.holds(path))
+    } else {
+        None
     };
     let stage = PageStage {
         staged: Staged {

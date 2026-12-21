@@ -558,13 +558,17 @@ impl<'a> Listing<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`WalkError::Git`] where git cannot be run and
+    /// Returns [`WalkError::Settings`] where the exclude block fails its check,
+    /// [`WalkError::Git`] where git cannot be run and
     /// [`WalkError::Interrupted`] where `context` asks the run to stop.
     pub fn ignores_wiki(
         &mut self,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
     ) -> Result<bool, WalkError> {
+        // Lint can ask about merge mappings before the first entry of the
+        // walk loads the patterns that keep excluded trees out of the probe.
+        self.exclusions()?;
         self.probed(context, notices)?;
         Ok(self.ignored)
     }

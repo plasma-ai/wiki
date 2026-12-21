@@ -55,6 +55,7 @@ use crate::settings::CheckSettingsError;
 use crate::settings::MapPolicy;
 use crate::settings::Settings;
 use crate::timing::Stage;
+use crate::walk;
 use crate::walk::Folder;
 use crate::walk::INDEX;
 use crate::walk::IndexChecks;
@@ -379,13 +380,24 @@ pub struct Indexes {
 /// A failure is taken out when a pass meets it, which ends the run.
 #[derive(Debug)]
 struct Indexed {
-    /// Whether its index is a file.
-    index_file: bool,
     /// The failure of its listing, where its index is a file and the
     /// listing failed.
     failed_listing: Option<WalkError>,
     /// Its index, where it is a file and was read: `None` where it is gone.
     index: Result<Option<Arc<Parsed>>, MapError>,
+}
+
+/// What a map found at an index path before listing the folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexProbe {
+    /// A file, checked for links when it is opened.
+    File,
+    /// No index, including a directory or a link to one.
+    Unindexed,
+    /// A link whose target cannot be reached.
+    BrokenLink,
+    /// A special file such as a FIFO.
+    NotFile,
 }
 
 /// Which comes first in the read of a folder: its listing or its index.
@@ -579,10 +591,8 @@ impl Indexes {
         Ok(())
     }
 
-    /// Returns whether the index of each of `folders` below the root of
-    /// `listing` is a file: the first step of a read of them, which a
-    /// folder whose index is no file ends, as v1 lists a folder only once
-    /// it has an index to read.
+    /// Checks each index before listing its folder. A bad index is kept
+    /// for the pass that reaches it, so failures follow row order.
     ///
     /// # Errors
     ///
@@ -591,10 +601,17 @@ impl Indexes {
         listing: &Listing<'_>,
         folders: &[String],
         context: Context<'_>,
-    ) -> Result<Vec<bool>, Interrupted> {
+    ) -> Result<Vec<IndexProbe>, Interrupted> {
         let root = listing.root();
         parallel::map(folders, context, |folder| {
-            Ok::<_, Interrupted>(is_file(&root.join(index_of(folder))))
+            let index = root.join(index_of(folder));
+            Ok::<_, Interrupted>(match fs::metadata(&index) {
+                Ok(metadata) if metadata.is_file() => IndexProbe::File,
+                Ok(metadata) if metadata.is_dir() => IndexProbe::Unindexed,
+                Ok(_) => IndexProbe::NotFile,
+                Err(error) if walk::is_broken_link(&index, &error) => IndexProbe::BrokenLink,
+                Err(_) => IndexProbe::Unindexed,
+            })
         })
     }
 
@@ -612,7 +629,7 @@ impl Indexes {
         &mut self,
         listing: &mut Listing<'_>,
         folders: &[String],
-        probed: &[bool],
+        probed: &[IndexProbe],
         context: Context<'_>,
     ) -> Run<(), Interrupted> {
         let mut notices = Vec::new();
@@ -652,7 +669,7 @@ impl Indexes {
         &mut self,
         listing: &mut Listing<'_>,
         folders: &[String],
-        probed: &[bool],
+        probed: &[IndexProbe],
         order: Order,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
@@ -661,10 +678,19 @@ impl Indexes {
         let mut listed = Vec::with_capacity(folders.len());
         // the text of each index read before its folder's listing
         let mut read = Vec::with_capacity(folders.len());
-        for (folder, &index_file) in folders.iter().zip(probed) {
-            let text = (index_file && order == Order::ReadFirst).then(|| read_index(&root, folder));
+        for (folder, probe) in folders.iter().zip(probed) {
+            let text = match probe {
+                IndexProbe::File => (order == Order::ReadFirst).then(|| read_index(&root, folder)),
+                IndexProbe::Unindexed => Some(Ok(None)),
+                IndexProbe::BrokenLink => Some(Err(MapError::Walk(WalkError::IndexBrokenLink {
+                    path: index_of(folder).into(),
+                }))),
+                IndexProbe::NotFile => Some(Err(MapError::Walk(WalkError::IndexNotFile {
+                    path: index_of(folder).into(),
+                }))),
+            };
             read.push(text);
-            if !index_file || matches!(read.last(), Some(Some(Err(_) | Ok(None)))) {
+            if matches!(read.last(), Some(Some(Err(_) | Ok(None)))) {
                 listed.push(None);
                 continue;
             }
@@ -682,29 +708,25 @@ impl Indexes {
         }
         let items: Vec<_> = folders
             .iter()
-            .zip(probed)
             .zip(&listed)
             .zip(&read)
-            .map(|(((folder, &index_file), listed), text)| {
+            .map(|((folder, listed), text)| {
                 let entries = listed
                     .as_ref()
                     .and_then(|result| result.as_ref().ok()?.as_ref());
-                (folder, index_file, entries, text.as_ref())
+                (folder, entries, text.as_ref())
             })
             .collect();
-        let parsed = parallel::map(&items, context, |&(folder, index_file, entries, text)| {
+        let parsed = parallel::map(&items, context, |&(folder, entries, text)| {
             let parsed = match text {
                 Some(Ok(Some(text))) => Ok(Some(parse_text(&root, folder, text, entries))),
                 // A failed read is taken from its text below.
                 Some(_) => Ok(None),
-                None if index_file => parse(&root, folder, entries),
-                None => Ok(None),
+                None => parse(&root, folder, entries),
             };
             Ok::<_, Interrupted>(parsed.map(|parsed| parsed.map(Arc::new)))
         })?;
-        for ((((folder, &index_file), listed), index), text) in
-            folders.iter().zip(probed).zip(listed).zip(parsed).zip(read)
-        {
+        for (((folder, listed), index), text) in folders.iter().zip(listed).zip(parsed).zip(read) {
             let index = match text {
                 Some(Err(error)) => Err(error),
                 _ => index,
@@ -712,7 +734,6 @@ impl Indexes {
             self.folders.insert(
                 folder.clone(),
                 Indexed {
-                    index_file,
                     failed_listing: listed.and_then(Result::err),
                     index,
                 },
@@ -886,8 +907,11 @@ impl Pass<'_, '_> {
             if depth == 0 {
                 let path = RelativePath::new(folder)
                     .expect("a folder a row reaches should be a path below the root");
-                let name =
-                    name::path_to_name(self.listing.root(), &path).map_err(MapError::RootName)?;
+                let name = if path.is_root() {
+                    name::root_name_from(self.listing.root(), None).map_err(MapError::RootName)?
+                } else {
+                    name::entry_name(self.listing.root(), &path)
+                };
                 sink.row(|out| {
                     let _ = write!(out, "{indent}{name}/ (unindexed)");
                 });
@@ -929,10 +953,12 @@ impl Pass<'_, '_> {
                 });
             }
             if let Some(child) = row.child_to_visit()
-                && row.child_index()
                 && view.options.depth.is_none_or(|limit| depth < limit)
             {
                 self.warn_markerless(child)?;
+                if !row.child_index() {
+                    continue;
+                }
                 let prev_indent = indent.len();
                 indent.push_str(unit);
                 let result = self.map_folder(child, indent, depth + 1, view, matches, sink);
@@ -953,9 +979,6 @@ impl Pass<'_, '_> {
     /// render reads the same folder straight after.
     fn warn_markerless(&mut self, folder: &str) -> Result<bool, MapError> {
         let indexed = self.indexed(folder)?;
-        if !indexed.index_file {
-            return Ok(false);
-        }
         if let Some(error) = indexed.failed_listing.take() {
             return Err(error.into());
         }
@@ -975,9 +998,6 @@ impl Pass<'_, '_> {
     /// the failure of the read of its index first, then of its listing.
     fn opened(&mut self, folder: &str) -> Result<Option<Arc<Parsed>>, MapError> {
         let indexed = self.indexed(folder)?;
-        if !indexed.index_file {
-            return Ok(None);
-        }
         let Some(parsed) = mem::replace(&mut indexed.index, Ok(None))? else {
             return Ok(None);
         };
