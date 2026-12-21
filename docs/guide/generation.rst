@@ -338,14 +338,13 @@ lint condenses only its notes: every issue prints unless you pass
 Out-of-date files
 ~~~~~~~~~~~~~~~~~
 
-Any file update would rewrite is reported as ``<path>: Requires update``
-followed by an indented unified diff of exactly the change update would make —
-the comparison is byte-exact against update's plan, so lint and update agree
-about what is pending, with one exception: lint does not judge hand edits, so
-a file update restamps only because it was edited since its last commit
-(below) is listed by ``update --check`` and not by lint. The diff breaks lines
-on newlines alone, as the file does. A change only to the file's final
-newline reports as ``Requires update (final newline differs)``. A bare page
+Lint reports each pending repair as ``<path>: Requires update`` followed by
+an indented unified diff. It compares the file byte for byte with the plan
+before update applies the final write-time stamp. A file that needs only a
+new stamp because of a hand edit since its last commit (below) appears in
+``update --check`` alone. The diff breaks lines on newlines alone, as the
+file does. A change only to the file's final newline reports as
+``Requires update (final newline differs)``. A bare page
 (no frontmatter) is additionally named — ``Bare page (no frontmatter); update
 will adopt it`` — so the pending adoption is legible without reading its diff.
 

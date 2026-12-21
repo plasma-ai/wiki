@@ -282,11 +282,10 @@ fn initialized(
     obsidian::is_offline(options.offline)?;
     sweep::refuse_legacy_layout(root)?;
     sweep::refuse_lost_settings(git, root, Asked::NotYet, context)?;
-    // The settings are the file's where it stands, and else the seed's,
-    // checked before the seed is written. Only a path that holds nothing is
-    // a missing file: one the filesystem cannot reach is never seeded over.
+    // Validate the existing settings or, if the file is missing, the seed
+    // before writing it. Only the original link may give way to the seed,
+    // and only while its target is still missing.
     let path = root.join(SETTINGS);
-    // Only a link that stays broken may give way to the seed.
     let settings_link = filesystem::broken_link(&path);
     let (settings, seed) = match fs::metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

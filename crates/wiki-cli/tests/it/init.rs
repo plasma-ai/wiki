@@ -505,7 +505,7 @@ fn a_pipe_cannot_block_init(path: &str, shown: &str) -> TestResult {
     )
 }
 
-/// Checks that init stops at a broken settings or index link.
+/// Checks that init stops at a broken index, stage or vault link.
 #[test_case("_index.md", "Cannot read _index.md (a broken link)" ; "root index")]
 #[test_case(".wiki/obsidian", ".wiki/obsidian is not a folder" ; "stage")]
 #[test_case(".obsidian", ".obsidian is not a folder" ; "vault")]

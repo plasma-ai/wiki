@@ -95,11 +95,16 @@ Frontmatter
    normalized keys: both sides seeded the stamp from their own ``wiki update``
    runs, so it is churn, not authorship. Before normalizing, the driver gives
    the current branch the later of the two sides' ``updated:`` stamps and,
-   for a normalized ``created:``, the earlier, both compared as instants
-   under the wiki's timestamp policy (``timestamp.timezone``/
-   ``timestamp.format`` in ``settings.json``). A stamp either side spells in a form the policy does
-   not parse, or a wiki that holds a ``.wiki/wiki.py`` hook or whose settings
-   cannot load, leaves the current branch's. The remaining, authored keys —
+   for a normalized ``created:``, the earlier. The driver reads both using
+   the wiki's ``timestamp.format`` and ``timestamp.timezone``. Stamps with
+   offsets compare as instants. Stamps without offsets compare by local
+   date and time. Include ``%:z`` in the format to distinguish the two
+   occurrences of a repeated hour when the clocks go back.
+
+   If either side has an unreadable stamp, the driver keeps the current
+   branch's value for that key. A ``.wiki/wiki.py`` hook or settings that
+   cannot load leave both stamps at the current branch's values.
+   The remaining, authored keys —
    ``title:``, ``desc:``, ``category:``, ``tags:``, ``sources:``,
    ``created:`` (ordinarily), and any custom keys — get a normal three-way
    merge that can conflict. The driver reads one timestamp policy for the
@@ -157,17 +162,19 @@ Below ``***``
 Every other page the wiki manages gets a normal three-way text merge, after
 the driver settles its stamps on both sides: ``updated:`` takes the later of
 the two sides' stamps, and over a base with no ``created:`` (an add/add
-merge) ``created:`` the earlier, compared as instants under the same policy,
-so both sides carry the same stamp lines. A page whose sides differ only in
-their stamps — each branch edited its own part and ran ``wiki update`` —
-merges clean; one with a genuine conflict keeps it, with the stamps already
-settled. A stamp either side spells in a form the policy does not parse
-leaves both sides' stamps as they are. A Markdown file inside the wiki that
-the wiki does not manage — one ``exclude.patterns`` or the repository's
-gitignore keeps out of the index, or one under a dot folder — gets a plain
-text merge, its stamps untouched, as does every page of a wiki that holds a
-hook or whose settings cannot load. Markdown outside the wiki never reaches
-the driver.
+merge) ``created:`` the earlier. The same comparison rules apply to pages
+and indexes. A page whose sides differ only in their stamps merges cleanly
+when both stamps can be settled. A real text conflict remains, with the
+stamps already settled. If either side has an unreadable stamp, that key
+goes through the text merge unchanged on each side. The driver still
+settles the other key when it can.
+
+An unmanaged Markdown file inside the wiki — one ``exclude.patterns`` or
+the repository's gitignore keeps out of the index, or one under a dot
+folder — gets a plain text merge, its stamps untouched. The same applies
+to every page of a wiki that holds a hook or whose settings cannot load.
+The repository-wide index rule also sends indexes outside a wiki to the
+driver for a plain text merge.
 
 A merge of two branches that each added or deleted pages, ran
 ``wiki update``, and edited different prose therefore resolves cleanly and

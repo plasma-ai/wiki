@@ -144,11 +144,10 @@ A file that cannot be read fails the same commands with
 ``Cannot read .wiki/settings.json (<reason>).`` The reason is the system's own
 (``Permission denied``, ``Too many levels of symbolic links``), ``not a regular
 file`` for a folder or anything else at the path that is not a file, or ``it
-starts with a byte-order mark; remove the mark``. Only a path that holds
-nothing is a missing settings file, which ``wiki init`` seeds and
-``wiki update`` restores unless git still holds it (below). The one message
-that names a path holding something as missing is ``No wiki at: ...``, for a
-folder with neither a settings file nor a root ``_index.md``.
+starts with a byte-order mark; remove the mark``. An untracked
+``.wiki/settings.json`` link whose target is missing at startup counts as
+a missing file. When init seeds settings or update restores them, it
+replaces the link itself and leaves the target alone.
 
 Seeding and restoration are asymmetric:
 
@@ -292,7 +291,8 @@ are rendered (see :doc:`/guide/generation` for when they are written).
 
 ``timestamp.timezone``
    IANA zone name (e.g. ``America/New_York``) or ``null``, default ``null``
-   (UTC). An unknown zone name is rejected when the policy loads, and so is a
+   (UTC). An empty string has the same effect as ``null``.
+   An unknown zone name is rejected when the policy loads, and so is a
    zone whose file cannot write stamps: one that cannot be read, one with no
    TZif data, one cut short or otherwise malformed, one with an offset of a
    day or more from UTC, one in which a local time is both skipped and

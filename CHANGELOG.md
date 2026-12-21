@@ -37,7 +37,8 @@ releases.
   and multiline dates, and leave unsupported YAML to the text merge. A complete
   conflict with short markers also blocks updates.
 - Search validates raw queries before combining them with tag filters. A failed
-  file lookup keeps the last searchable copy until the next refresh.
+  file lookup keeps the last searchable copy until the next refresh. Ctrl-C
+  interrupts a refresh waiting for another writer to release the index.
 - Published wheels cannot link skills to a build checkout. A skill refresh
   stages the replacement before moving the installed copy aside.
 - Interrupted commands can stop while a descendant holds an input pipe. Trace
@@ -208,9 +209,6 @@ releases.
   and the other commands go on as where git gives no answer. Before, git read
   that repository and ran the command. git before 2.38 ignores the setting and
   still runs it. 1.x does the same.
-- `wiki init` and `wiki config` take a `NaN` in a staged JSON array as equal to
-  a `NaN` in the vault's array, as 1.x does, so the merge adds no second `NaN`.
-  Before, a staged `[NaN]` merged into `[NaN, 1]` wrote `[NaN, 1, NaN]`.
 - A value of `OFFLINE_MODE` that is not UTF-8 is shown stripped and in lower
   case in its refusal, as 1.x shows it and as any other value is shown.
 - `wiki init` seeds a settings file over a `.wiki/settings.json` that is a
@@ -342,13 +340,6 @@ releases.
   Before, `wiki update` swept such an index into a fresh one, `wiki init`
   replaced a root one with a fresh index, and `wiki new` refused one as an index
   to edit. 1.x now does the same.
-- An `_index.md` that is the same file as another file of the walk is refused
-  only where the index is a symbolic link or its folder keeps a file whose name
-  differs from `_index.md` only in case. Before, on a volume that folds case, an
-  `_INDEX.md` that the exclude patterns or git's ignore rules take out,
-  hard-linked to a page, stopped every command that walks the wiki with exit 2;
-  on a volume that keeps case, a plain `_index.md` hard-linked to a page, beside
-  a page named `_Index.md`, was not refused. 1.x does the same.
 - `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
   `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
   that their git calls read and that is a FIFO, or a link to one, with
