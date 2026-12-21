@@ -4,11 +4,8 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
 
 use clap::Args;
-use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::map;
@@ -25,6 +22,7 @@ use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 
 /// The arguments of `map`.
@@ -40,15 +38,8 @@ pub(crate) struct MapArgs {
     // that is not is a usage error where v1 resolves it.
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
     #[arg(
         long,
         allow_negative_numbers = true,
@@ -129,7 +120,7 @@ pub(crate) fn run(
     config: &Config,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
+    let path = args.root.checked_path()?;
     if args.depth.is_some_and(|depth| depth < 0) {
         return Err(CommandError::BelowBound {
             option: "--depth",
@@ -165,13 +156,7 @@ pub(crate) fn run(
         markdown,
         words: flag(args.words, args.no_words).unwrap_or(true),
     };
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Resolve,
-        context,
-    )?;
+    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     // A run that counts words writes the counts cache through no symlink git
     // tracks; one that counts none writes nothing.
     if options.words {

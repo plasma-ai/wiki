@@ -34,8 +34,7 @@ use crate::app::probe::PatternEntry;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
-use crate::app::probe::format::patterns;
-use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::pytext::path as tree;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
@@ -65,14 +64,8 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 ];
 
 /// The patterns, with the operations v1 calls on each.
-pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
-    name: "WORD",
-    home: "wiki_core::read::WORD",
-    text: Some(|| read::WORD.as_str()),
-    flags: || read::WORD.flags(),
-    operations: &[Operation::Finditer],
-    answer: |arguments| patterns::operated(&read::WORD, &[Operation::Finditer], arguments),
-}];
+pub(in crate::app::probe) const PATTERNS: &[PatternEntry] =
+    &[gateway!(WORD, wiki_core::read::WORD, [Finditer])];
 
 /// Answers the walk of the wiki at `root` from its folder `scope`, as v1's
 /// `_walk` gives it, and the fence, as v1's `_gitignore_fence` holds it.

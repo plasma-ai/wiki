@@ -1,14 +1,12 @@
-//! The condensing of `update`'s notices, v1's `_condense` and `_check_line`
-//! with the category tables they read, and of `lint`'s notes, v1's
-//! `_condense_notes` with its table.
+//! Groups notices for `update`, `new` and `lint` in the order they arrive.
 //!
-//! A notice of a kind that changes a file counts into its kind's line,
-//! worded for a write or for a check, which stands where the first notice
-//! of the kind stood. A notice of a kind that changes no file is the only
-//! record of what it names, so a lone one prints as it is and two or more
-//! count into the kind's line, with a closing line that says how to list
-//! them. A note of `lint` is condensed as such a notice is, by `lint`'s own
-//! table. A notice of any other kind prints as it is, in its place.
+//! Changes always get a count, with different wording for a preview.
+//! A lone note keeps its diagnostic so the reader can see the affected
+//! file. A group of notes gets a count and, when the suggested command
+//! can list them, a hint. Each command's table selects the kinds to group.
+//! Other notices always print individually.
+
+use std::collections::HashMap;
 
 use wiki_core::notice::Notice;
 use wiki_pytext::path::diagnostic;
@@ -86,63 +84,51 @@ enum Row {
         /// The line of `{n}` notices, of a check.
         check_many: &'static str,
     },
-    /// A kind that changes no file, v1's row of `_UPDATE_NOTE_CATEGORIES`:
-    /// the line of `{n}` notices.
+    /// The line for `{n}` notices of a kind that changes no file.
     Note(&'static str),
 }
 
-/// One kind's notices as they are counted: where its first stood, that
-/// first notice, its kind's row, and how many there are.
-struct Counted<'a, R> {
-    position: usize,
-    first: &'a Notice,
-    row: R,
-    count: usize,
-}
-
-/// Returns the lines `notices`, each in the order it was emitted, print as
-/// once condensed, as v1's `_condense` gives them with `pointer` as the
-/// closing line, in a check where `check` is set. A count line of a kind
-/// whose notices `unlisted` holds draws no closing line: the pointer's
-/// command never lists such a notice. A line takes the label of its kind,
-/// and the closing line is a hint.
+/// Groups the notices of `update` or `new`, using preview text for a check.
+/// A group needs no hint if the suggested command cannot list its notices.
 pub(crate) fn condense(
     notices: &[Notice],
     pointer: &str,
     unlisted: impl Fn(&Notice) -> bool,
     check: bool,
 ) -> Vec<Line> {
-    // Count each kind and remember where its first notice stood.
-    let mut counted: Vec<Counted<'_, Row>> = Vec::new();
-    let mut lines: Vec<(usize, Line)> = Vec::new();
-    for (position, notice) in notices.iter().enumerate() {
+    grouped_lines(notices, row, pointer, unlisted, check)
+}
+
+/// Groups lint notes and adds a hint when a count replaces individual notes.
+pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<Line> {
+    grouped_lines(notes, note_row, NOTE_POINTER, |_| false, false)
+}
+
+/// Returns each group's line at its first notice, leaving other lines in place.
+fn grouped_lines(
+    notices: &[Notice],
+    row: impl Fn(&Notice) -> Option<Row>,
+    pointer: &str,
+    unlisted: impl Fn(&Notice) -> bool,
+    check: bool,
+) -> Vec<Line> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for notice in notices {
+        *counts.entry(notice.kind()).or_default() += 1;
+    }
+
+    let mut lines = Vec::new();
+    let mut show_hint = false;
+    for notice in notices {
         let Some(row) = row(notice) else {
-            lines.push((position, Line::notice(notice)));
+            lines.push(Line::notice(notice));
             continue;
         };
-        match counted
-            .iter_mut()
-            .find(|counted| counted.first.kind() == notice.kind())
-        {
-            Some(counted) => counted.count += 1,
-            None => counted.push(Counted {
-                position,
-                first: notice,
-                row,
-                count: 1,
-            }),
-        }
-    }
-    // A kind that changes a file is always a count line; a lone notice of
-    // any other keeps its own.
-    let mut pointed = false;
-    for Counted {
-        position,
-        first,
-        row,
-        count,
-    } in counted
-    {
+        // Only the first notice of a group finds its count.
+        let Some(count) = counts.remove(notice.kind()) else {
+            continue;
+        };
+        // A change always gets a count line. A lone note keeps its diagnostic.
         let line = match row {
             Row::Change {
                 one,
@@ -161,76 +147,23 @@ pub(crate) fn condense(
                     many.replace("{n}", &count.to_string())
                 }
             }
-            Row::Note(_) if count == 1 => first.diagnostic(),
+            Row::Note(_) if count == 1 => notice.diagnostic(),
             Row::Note(many) => {
-                pointed |= !unlisted(first);
+                show_hint |= !unlisted(notice);
                 many.replace("{n}", &count.to_string())
             }
         };
-        lines.push((position, Line::of(first, line)));
+        lines.push(Line::of(notice, line));
     }
-    if pointed {
-        lines.push((notices.len(), Line::new(Label::Hint, pointer)));
+    if show_hint {
+        lines.push(Line::new(Label::Hint, pointer));
     }
-    lines.sort_unstable_by_key(|&(position, _)| position);
-    lines.into_iter().map(|(_, line)| line).collect()
-}
-
-/// Returns the lines `notes`, each in the order it was emitted, print as
-/// once condensed, as v1's `_condense_notes` gives them: a kind with a row
-/// in `lint`'s table counts its notes into its row's line, which stands where
-/// its first note stood, but a lone note, which prints as it is; a note of
-/// any other kind prints as it is, in its place; and where a kind is
-/// counted, a closing line says how to list each note. A line takes the
-/// label of its kind, and the closing line is a hint.
-pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<Line> {
-    // Count each kind and remember where its first note stood.
-    let mut counted: Vec<Counted<'_, &str>> = Vec::new();
-    let mut lines: Vec<(usize, Line)> = Vec::new();
-    for (position, note) in notes.iter().enumerate() {
-        let Some(many) = note_row(note) else {
-            lines.push((position, Line::notice(note)));
-            continue;
-        };
-        match counted
-            .iter_mut()
-            .find(|counted| counted.first.kind() == note.kind())
-        {
-            Some(counted) => counted.count += 1,
-            None => counted.push(Counted {
-                position,
-                first: note,
-                row: many,
-                count: 1,
-            }),
-        }
-    }
-    let mut pointed = false;
-    for Counted {
-        position,
-        first,
-        row: many,
-        count,
-    } in counted
-    {
-        let line = if count == 1 {
-            first.diagnostic()
-        } else {
-            pointed = true;
-            many.replace("{n}", &count.to_string())
-        };
-        lines.push((position, Line::of(first, line)));
-    }
-    if pointed {
-        lines.push((notes.len(), Line::new(Label::Hint, NOTE_POINTER)));
-    }
-    lines.sort_unstable_by_key(|&(position, _)| position);
-    lines.into_iter().map(|(_, line)| line).collect()
+    lines
 }
 
 /// Returns the line of `{n}` notes of `note`'s kind, where `lint`'s table,
 /// v1's `_LINT_NOTE_CATEGORIES`, has a row for it.
-fn note_row(note: &Notice) -> Option<&'static str> {
+fn note_row(note: &Notice) -> Option<Row> {
     let many = match note {
         Notice::DescMissing { .. } => "{n} pages need a desc",
         Notice::DescLong { .. } => "{n} long descs",
@@ -268,7 +201,7 @@ fn note_row(note: &Notice) -> Option<&'static str> {
         | Notice::CacheRestore { .. }
         | Notice::ResolverNotice { .. } => return None,
     };
-    Some(many)
+    Some(Row::Note(many))
 }
 
 /// Returns the diagnostic for `notice` during a check. As in v1's
@@ -416,11 +349,24 @@ fn row(notice: &Notice) -> Option<Row> {
 
 #[cfg(test)]
 mod tests {
+    use test_case::test_case;
+
     use super::*;
 
     /// Checks that interleaved changes and late edits keep each kind's first position and level.
-    #[test]
-    fn grouped_changes_keep_warnings_in_place() {
+    #[test_case(
+        false,
+        "Restamped 2 files edited since their stamps",
+        "Created 1 new index (fill in its desc)" ;
+        "write"
+    )]
+    #[test_case(
+        true,
+        "Would restamp 2 files edited since their stamps",
+        "Would create 1 new index" ;
+        "check"
+    )]
+    fn grouped_changes_keep_warnings_in_place(check: bool, restamps: &str, index: &str) {
         let notices = [
             Notice::Restamp {
                 path: "a.md".to_owned(),
@@ -435,15 +381,18 @@ mod tests {
             Notice::Restamp {
                 path: "b.md".to_owned(),
             },
+            Notice::IndexCreate {
+                path: "new/_index.md".to_owned(),
+            },
             Notice::WriteSkip {
                 path: "b.md".to_owned(),
             },
         ];
-        let lines = condense(&notices, POINTER, |_| false, false);
+        let lines = condense(&notices, POINTER, |_| false, check);
         assert_eq!(
             lines,
             [
-                Line::new(Label::Plain, "Restamped 2 files edited since their stamps"),
+                Line::new(Label::Plain, restamps),
                 Line::new(
                     Label::Warning,
                     "Skipped 2 concurrently-edited files (re-run `wiki update`)"
@@ -452,6 +401,7 @@ mod tests {
                     Label::Warning,
                     "Skipping 'bad\\nname.md': invalid name (whitespace)"
                 ),
+                Line::new(Label::Plain, index),
                 Line::new(Label::Hint, "Run with --full to list each line."),
             ]
         );
@@ -475,6 +425,11 @@ mod tests {
             Notice::DescMissing {
                 path: "b.md".to_owned(),
             },
+            Notice::SettingsWarning {
+                path: ".wiki/settings.json".to_owned(),
+                key: "other".to_owned(),
+                reason: "unknown key".to_owned(),
+            },
         ];
         assert_eq!(
             condense_notes(&notes),
@@ -485,6 +440,7 @@ mod tests {
                     Label::Plain,
                     "b.md: CRLF line endings; update will normalize"
                 ),
+                Line::new(Label::Warning, ".wiki/settings.json: unknown key"),
                 Line::new(Label::Hint, "Run with --full to list each note."),
             ]
         );

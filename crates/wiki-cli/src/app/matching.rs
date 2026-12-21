@@ -4,12 +4,9 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
 use std::str;
 
 use clap::Args;
-use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::matching;
@@ -29,6 +26,7 @@ use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 
 /// The line v1 prints for a pattern with an unescaped `[[`.
@@ -57,15 +55,8 @@ pub(crate) struct MatchArgs {
     pattern: String,
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
     #[arg(short, long, help = "Comma-separated frontmatter fields to match")]
     field: Option<OsString>,
     #[arg(short, long, help = "Case-insensitive matching")]
@@ -96,29 +87,20 @@ pub(crate) fn run(
     config: &Config,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
+    let path = args.root.checked_path()?;
     if args.lines && args.lineno {
         return Err(CommandError::ExclusiveOptions {
             first: "--lines",
             second: "--lineno",
         });
     }
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Resolve,
-        context,
-    )?;
+    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     let hints = re::hints(&args.pattern).map_err(MatchError::Digits)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let compiled = matching::compile(&settings, &args.pattern, args.ignore_case);
     if !matches!(compiled, Err(MatchError::Unsupported { .. })) {
         for hint in hints {
-            output.hint(match hint {
-                Hint::NestedSet => NESTED_SET,
-                Hint::SetOperation => SET_OPERATION,
-            })?;
+            output.hint(hint_line(hint))?;
         }
     }
     let search = compiled?;
@@ -177,6 +159,14 @@ pub(crate) fn run(
         }
     }
     Ok(CommandOutcome::Success)
+}
+
+/// Returns the line `wiki match` prints for `hint`, in v1's words.
+pub(super) fn hint_line(hint: Hint) -> &'static str {
+    match hint {
+        Hint::NestedSet => NESTED_SET,
+        Hint::SetOperation => SET_OPERATION,
+    }
 }
 
 /// Returns the frontmatter keys `--field` names, as v1 reads them: the

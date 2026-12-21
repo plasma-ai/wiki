@@ -64,6 +64,28 @@ fn settings_and_name_checks_share_the_supplied_file() -> TestResult {
     Ok(())
 }
 
+/// Checks that the regex verdict gives the same hint lines as `match`, in order.
+#[test]
+fn regex_verdict_reports_the_hints_printed_by_match() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("page.md"), "[a\n")?;
+    let pattern = "[[][a&&b]";
+    let output = sandbox.run(&["match", pattern])?;
+    assert!(output.status.success(), "{output}");
+    let hints: Vec<_> = output
+        .stderr
+        .lines()
+        .map(|line| line.strip_prefix("hint: ").expect("a hint line"))
+        .collect();
+    assert_eq!(hints.len(), 2, "{output}");
+    let request = json!({"name": "regex_verdict", "args": {
+        "pattern": pattern, "flags": "", "texts": ["[a"]
+    }});
+    let replies = answers(&sandbox, &[request])?;
+    assert_eq!(replies[0]["returned"][0], json!(hints));
+    Ok(())
+}
+
 /// Checks that code point spans distinguish empty captures from absent ones.
 #[test]
 fn pattern_replies_preserve_the_operation_and_capture_spans() -> TestResult {

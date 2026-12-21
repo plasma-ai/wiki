@@ -4,6 +4,9 @@
 use std::path::Path;
 use std::path::PathBuf;
 
+use clap::Args;
+use clap::builder::OsStringValueParser;
+use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::notice::Notice;
@@ -17,6 +20,30 @@ use wiki_core::tracked::Writes;
 use crate::app::outcome::CommandError;
 use crate::app::output::Output;
 use crate::config::Config;
+
+// A doc comment here would replace the help of the command it is flattened
+// into.
+#[derive(Debug, Args)]
+pub(crate) struct RootArgs {
+    // An empty value is taken, so the command refuses it in v1's words.
+    #[arg(
+        long,
+        value_parser = OsStringValueParser::new().map(PathBuf::from),
+        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
+            ancestor declaring .wiki/settings.json, else the outermost _index.md \
+            chain), else {cwd}/wiki/"
+    )]
+    path: Option<PathBuf>,
+}
+
+impl RootArgs {
+    /// Returns the root path, rejecting an empty value before other option checks.
+    pub(crate) fn checked_path(&self) -> Result<Option<&Path>, CommandError> {
+        let path = self.path.as_deref();
+        refuse_empty_path(path)?;
+        Ok(path)
+    }
+}
 
 /// The wiki a command runs on: its root, and the notices its resolution
 /// printed, which `lint --json` reports among its notes.

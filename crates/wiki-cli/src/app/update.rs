@@ -2,11 +2,8 @@
 //! listed under `--check`.
 
 use std::ffi::c_int;
-use std::path::PathBuf;
 
 use clap::Args;
-use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::notice::Notice;
@@ -26,6 +23,7 @@ use crate::app::outcome::CommandOutcome;
 use crate::app::output::Line;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 use crate::interrupt::Interrupt;
 
@@ -49,15 +47,8 @@ pub(crate) struct UpdateArgs {
     // that is not is a usage error where v1 resolves it.
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
     #[arg(long, help = "Report files that would change without writing them")]
     check: bool,
     #[arg(
@@ -93,20 +84,14 @@ pub(crate) fn run(
     interrupt: &Interrupt,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
+    let path = args.root.checked_path()?;
     if args.full && args.count {
         return Err(CommandError::ExclusiveOptions {
             first: "--full",
             second: "--count",
         });
     }
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Resolve,
-        context,
-    )?;
+    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     // A write goes through no symlink git tracks; a check writes nothing.
     if !args.check {
         let links = TrackedLinks::new(&config.git, context);

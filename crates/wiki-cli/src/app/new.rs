@@ -3,11 +3,9 @@
 
 use std::ffi::OsString;
 use std::ffi::c_int;
-use std::path::PathBuf;
 
 use clap::Args;
 use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::new;
@@ -27,6 +25,7 @@ use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 use crate::interrupt::Interrupt;
 
@@ -48,15 +47,8 @@ pub(crate) struct NewArgs {
         help = "Folder to create and index (relative path below the wiki root)"
     )]
     name: OsString,
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
     #[arg(
         long,
         allow_hyphen_values = true,
@@ -95,17 +87,11 @@ pub(crate) fn run(
     interrupt: &Interrupt,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
+    let path = args.root.checked_path()?;
     let name = utf8("NAME", &args.name)?;
     let desc = utf8("--desc", &args.desc)?;
     let content = utf8("--content", &args.content)?;
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Refuse,
-        context,
-    )?;
+    let resolved = root::resolve(output, config, path, Inside::Refuse, context)?;
     let links = TrackedLinks::new(&config.git, context);
     resolved.refuse_linked(Writes::Cache, &links)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());

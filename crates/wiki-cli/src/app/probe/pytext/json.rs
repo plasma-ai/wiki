@@ -14,8 +14,7 @@ use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
 use crate::app::probe::TAG;
-use crate::app::probe::format::patterns;
-use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
@@ -47,14 +46,11 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 /// The pattern v1's strict reader counts the nesting of a text with, under
 /// the name its row of the format map states, with the one operation v1
 /// calls on it.
-pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
-    name: "JSON_NESTING_TOKEN",
-    home: "wiki_pytext::json::NESTING_TOKEN",
-    text: Some(|| json::NESTING_TOKEN.as_str()),
-    flags: || json::NESTING_TOKEN.flags(),
-    operations: &[Operation::Finditer],
-    answer: |arguments| patterns::operated(&json::NESTING_TOKEN, &[Operation::Finditer], arguments),
-}];
+pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[gateway!(
+    JSON_NESTING_TOKEN,
+    wiki_pytext::json::NESTING_TOKEN,
+    [Finditer]
+)];
 
 /// Answers the value v1's strict reader reads from `text`, in the form of
 /// an answer: an object as a tagged mapping of its pairs.

@@ -15,7 +15,7 @@ use crate::support::TestResult;
 mod commands;
 mod filesystem;
 
-/// Checks discovery of functions and pattern operations independent of Rust paths.
+/// Checks that each name identifies one entry, even for a pattern with another Rust name.
 #[test]
 fn the_catalog_names_each_entry_once() -> TestResult {
     let run = Sandbox::new()?.run(&["_probe", "--list"])?;
@@ -30,12 +30,29 @@ fn the_catalog_names_each_entry_once() -> TestResult {
             entry["rust"].as_str().is_some_and(|s| !s.is_empty()),
             "{entry}"
         );
-        if name == "ESCAPED_CHARS" {
-            assert_eq!(entry["operations"], json!(["search", "finditer"]));
-            assert!(entry["pattern"].is_string());
+        match name {
+            "ESCAPED_CHARS" => {
+                assert_eq!(entry["rust"], "wiki_format::patterns::ESCAPED_CHARS");
+                assert_eq!(entry["operations"], json!(["search", "finditer"]));
+                assert!(entry["pattern"].is_string());
+            }
+            "GLOB_STAR_RUN" => {
+                assert_eq!(entry["rust"], "wiki_core::glob::STAR_RUN");
+                assert_eq!(entry["operations"], json!(["finditer"]));
+            }
+            "INTEGER" => assert_eq!(entry["rust"], "wiki_cli::app::read::INTEGER"),
+            _ => {}
         }
     }
-    for name in ["ESCAPED_CHARS", "parse_page", "nfc", "walk", "apply_plan"] {
+    for name in [
+        "ESCAPED_CHARS",
+        "GLOB_STAR_RUN",
+        "INTEGER",
+        "parse_page",
+        "nfc",
+        "walk",
+        "apply_plan",
+    ] {
         assert!(names.contains(name), "missing {name}");
     }
     Ok(())

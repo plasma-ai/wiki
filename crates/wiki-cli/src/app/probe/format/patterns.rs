@@ -70,20 +70,30 @@ const ANY_KEY: &str = "";
 
 /// Makes the entry of a static of the gateway, which answers under its name
 /// with the operations v1 calls on it: `gateway!(LINK_ROW, [Match])`.
+/// Give the full Rust path for a static outside `wiki_format::patterns`:
+/// `gateway!(GLOB_STAR_RUN, wiki_core::glob::STAR_RUN, [Finditer])`.
 macro_rules! gateway {
     ($name:ident, [$($operation:ident),+]) => {
-        PatternEntry {
-            name: stringify!($name),
-            home: concat!("wiki_format::patterns::", stringify!($name)),
-            text: Some(|| patterns::$name.as_str()),
-            flags: || patterns::$name.flags(),
-            operations: &[$(Operation::$operation),+],
-            answer: |arguments| {
-                operated(&patterns::$name, &[$(Operation::$operation),+], arguments)
-            },
-        }
+        gateway!($name, wiki_format::patterns::$name, [$($operation),+])
     };
+    ($name:ident, $root:ident $(::$part:ident)+, [$($operation:ident),+]) => {{
+        use $crate::app::probe::format::patterns;
+        use $root$(::$part)+ as PATTERN;
+
+        const OPERATIONS: &[patterns::Operation] = &[$(patterns::Operation::$operation),+];
+        $crate::app::probe::PatternEntry {
+            name: stringify!($name),
+            // Stringifying a path as a whole can add spaces around `::`.
+            home: concat!(stringify!($root), $("::", stringify!($part)),+),
+            text: Some(|| PATTERN.as_str()),
+            flags: || PATTERN.flags(),
+            operations: OPERATIONS,
+            answer: |arguments| patterns::operated(&PATTERN, OPERATIONS, arguments),
+        }
+    }};
 }
+
+pub(in crate::app::probe) use gateway;
 
 /// Makes the entry of a hand scanner, which answers under the name of its
 /// static with the operations v1 calls on the pattern it stands for:

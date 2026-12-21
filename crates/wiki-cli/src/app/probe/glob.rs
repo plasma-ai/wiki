@@ -14,8 +14,7 @@ use crate::app::probe;
 use crate::app::probe::PatternEntry;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
-use crate::app::probe::format::patterns;
-use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
@@ -46,24 +45,8 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 
 /// The patterns, with the operations v1 calls on each.
 pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[
-    PatternEntry {
-        name: "GLOB_STAR_RUN",
-        home: "wiki_core::glob::STAR_RUN",
-        text: Some(|| glob::STAR_RUN.as_str()),
-        flags: || glob::STAR_RUN.flags(),
-        operations: &[Operation::Finditer],
-        answer: |arguments| patterns::operated(&glob::STAR_RUN, &[Operation::Finditer], arguments),
-    },
-    PatternEntry {
-        name: "GLOB_SET_OPERATOR",
-        home: "wiki_core::glob::SET_OPERATOR",
-        text: Some(|| glob::SET_OPERATOR.as_str()),
-        flags: || glob::SET_OPERATOR.flags(),
-        operations: &[Operation::Finditer],
-        answer: |arguments| {
-            patterns::operated(&glob::SET_OPERATOR, &[Operation::Finditer], arguments)
-        },
-    },
+    gateway!(GLOB_STAR_RUN, wiki_core::glob::STAR_RUN, [Finditer]),
+    gateway!(GLOB_SET_OPERATOR, wiki_core::glob::SET_OPERATOR, [Finditer]),
 ];
 
 /// Answers the text of the glob `pattern` and whether it floats, as a tuple,
