@@ -61,8 +61,7 @@ fn a_draft_retains_its_creation_time_when_the_sweep_adds_rows() -> TestResult {
     let Run { result, notices } = update::write_warned(
         &mut listing,
         &settings,
-        draft.scope().as_str(),
-        draft.asked(),
+        &draft,
         None,
         Some(1_767_312_000),
         support::running(),
@@ -78,6 +77,42 @@ fn a_draft_retains_its_creation_time_when_the_sweep_adds_rows() -> TestResult {
          updated: 2026-01-02T00:00:00Z\n---\n\n# notes/raw\n\n[[notes/_index|..]]\n\n\
          [[notes/raw/code.py|code.py]]: ...\n\n***\n\nOverview.\n"
     );
+    Ok(())
+}
+
+/// Checks that moving a new section cannot redirect its parent's sweep to the whole wiki.
+#[test]
+fn a_replaced_parent_cannot_widen_the_sweep() -> TestResult {
+    let wiki = Wiki::new()?;
+    let draft = wiki.prepare("notes/raw").result?;
+    new::write_index(&draft, support::running())?;
+    let moved = wiki.top.path().join("moved");
+    fs::rename(wiki.root.join("notes"), &moved)?;
+    symlink(".", wiki.root.join("notes"))?;
+    let unrelated = wiki.root.join("draft.md");
+    fs::write(&unrelated, "Unrelated.\n")?;
+
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let mut listing = Listing::new(
+        wiki.root.clone(),
+        PatternSource::Settings(&settings),
+        &wiki.git,
+    );
+    let run = update::write_warned(
+        &mut listing,
+        &settings,
+        &draft,
+        None,
+        PINNED,
+        support::running(),
+    );
+    assert_eq!(fs::read(unrelated)?, b"Unrelated.\n");
+    assert_eq!(
+        fs::read_to_string(moved.join("raw/_index.md"))?,
+        draft.text()
+    );
+    assert!(run.result.is_err(), "{run:?}");
+    assert!(!wiki.root.join(".wiki/cache").exists());
     Ok(())
 }
 
@@ -164,6 +199,40 @@ fn a_link_cannot_redirect_the_write(folder: &str) -> TestResult {
     let error = new::write_index(&draft, support::running()).expect_err("a folder was replaced");
     assert!(matches!(error, NewError::Folder(_)), "{error}");
     assert_eq!(fs::read_dir(outside)?.count(), 0);
+    Ok(())
+}
+
+/// Checks that a prepared section cannot be published in a different directory at the same path.
+#[test_case("" ; "another wiki")]
+#[test_case("notes" ; "another parent")]
+fn a_replacement_directory_cannot_inherit_a_draft(folder: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    let draft = wiki.prepare("notes/raw").result?;
+    let moved = wiki.top.path().join("moved");
+    fs::rename(wiki.root.join(folder), &moved)?;
+    fs::create_dir_all(wiki.root.join("notes/raw"))?;
+    new::write_index(&draft, support::running()).expect_err("the directory changed");
+    assert!(!wiki.root.join("notes/raw/_index.md").try_exists()?);
+    Ok(())
+}
+
+/// Checks that a new section stays with its parent if another folder takes the parent's name.
+#[test]
+fn a_replacement_during_the_sweep_gets_no_parent_edits() -> TestResult {
+    let mut wiki = Wiki::new()?;
+    wiki.on_git(
+        "ls-files",
+        r#"if test -f "$wiki/notes/raw/_index.md"; then
+            mv "$wiki/notes" "$wiki/moved"
+            mkdir "$wiki/notes"
+            echo 'Unrelated.' > "$wiki/notes/draft.md"
+        fi"#,
+    )?;
+    let run = wiki.create("notes/raw");
+    assert_eq!(fs::read(wiki.root.join("notes/draft.md"))?, b"Unrelated.\n");
+    assert!(!wiki.root.join("notes/_index.md").try_exists()?);
+    assert!(fs::read_to_string(wiki.root.join("moved/raw/_index.md"))?.ends_with("Overview.\n"));
+    assert!(run.result.is_err(), "{run:?}");
     Ok(())
 }
 

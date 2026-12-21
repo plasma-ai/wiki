@@ -44,8 +44,9 @@ use crate::stamp::StampError;
 /// names it, with no rename paired and no untracked file. It reads the index
 /// without the lock its refresh would take, which would fail a concurrent
 /// `git add` or commit.
-const STATUS: [&str; 7] = [
+const STATUS: [&str; 8] = [
     "--no-optional-locks",
+    "--literal-pathspecs",
     "status",
     "--porcelain",
     "-z",
@@ -138,7 +139,7 @@ pub fn status(
     if !git::in_repository(git, root) {
         return Ok(Status::default());
     }
-    // The scope goes as `./<path>`, which git reads literally.
+    // A literal pathspec keeps a question mark in the scope from matching a slash.
     let pathspec = format!("./{scope}");
     let mut args: Vec<&OsStr> = STATUS.iter().map(OsStr::new).collect();
     args.push(OsStr::new(&pathspec));

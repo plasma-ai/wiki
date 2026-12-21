@@ -54,11 +54,15 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::panic;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
+
+use wiki_pytext::path;
 
 use crate::apply;
 use crate::apply::ApplyError;
@@ -82,6 +86,7 @@ use crate::merge_driver::MergeDriverError;
 use crate::name;
 use crate::name::RefuseNestedWikiError;
 use crate::name::ResolveNameError;
+use crate::new::Draft;
 use crate::notice::Notice;
 use crate::plan;
 use crate::plan::Plan;
@@ -110,6 +115,12 @@ pub enum UpdateError {
     /// The scope names no folder the run can sweep.
     #[error(transparent)]
     Scope(ResolveNameError),
+    /// A different folder stands where the run planned to write.
+    #[error("Folder {} changed during the run. Check it before rerunning.", path::diagnostic(.path))]
+    FolderChanged {
+        /// The root or the parent of a new section.
+        path: PathBuf,
+    },
     /// The scope lies inside a wiki of its own, or holds one.
     #[error(transparent)]
     Nested(#[from] RefuseNestedWikiError),
@@ -167,26 +178,51 @@ enum Mode {
     Write,
 }
 
-/// What the operation that runs a write has done before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Before {
-    /// Nothing: the run is `update`'s own, and says the settings warnings
-    /// ahead of its other notices.
-    Nothing,
-    /// The pre-flight of `new`: the settings warnings said, a name that is
-    /// not UTF-8 anywhere in the wiki refused, and a missing settings file
-    /// restored after git was asked about it.
-    Preflight(Asked),
+/// A named scope may be an alias. A new section stays with the parent
+/// checked before its index was created.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    Named(&'a str),
+    Prepared(&'a Draft),
 }
 
 /// A plan of a run's scope, with what a write needs beside it.
 struct Planned {
+    /// The root to which the plan and its cached counts belong.
+    root_id: Option<(u64, u64)>,
     /// The plan, the files edited since their stamps stamped again.
     plan: Plan,
     /// The walk of the whole wiki, as a writing run walked it before the
     /// plan judged it: the walk of the scope where it is the whole wiki, and
     /// else the refusal's walk, where the run made one and it did not fail.
     walked: Option<Tree>,
+}
+
+/// Identifies a directory without following a link that took its place.
+pub(crate) fn folder_id(path: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_dir)
+        .map(|entry| (entry.dev(), entry.ino()))
+}
+
+/// A fresh checkout at the old path can have the same settings and pages.
+fn check_folders(
+    root: &Path,
+    original: Option<(u64, u64)>,
+    scope: Scope<'_>,
+) -> Result<(), UpdateError> {
+    if original.is_some() && folder_id(root) != original {
+        return Err(UpdateError::FolderChanged {
+            path: root.to_path_buf(),
+        });
+    }
+    if let Scope::Prepared(draft) = scope {
+        draft
+            .check_parent(root)
+            .map_err(|error| UpdateError::FolderChanged { path: error.path })?;
+    }
+    Ok(())
 }
 
 /// Writes each file a plan of the scope `name` of the wiki `listing` lists
@@ -218,9 +254,8 @@ pub fn write(
     let result = written(
         listing,
         settings,
-        name,
+        Scope::Named(name),
         pinned,
-        Before::Nothing,
         None,
         context,
         &mut notices,
@@ -228,16 +263,9 @@ pub fn write(
     Run { result, notices }
 }
 
-/// Writes the scope `name` of the wiki `listing` lists as [`write()`] does,
-/// for a run whose pre-flight has said the settings warnings, refused a name
-/// that is not UTF-8 anywhere in the wiki and heard `asked` from git about
-/// a missing settings file, as v1's `new` runs `update` once it has written
-/// its index: the settings are checked again, their warnings are not said
-/// again, the name is not refused again, and git is not asked again where
-/// it was asked. `walked` is the pre-flight's walk of the whole wiki, where
-/// it made one, with each folder the run has made since: the refresh of the
-/// counts takes it where the scope is a folder below the root, as v1's
-/// takes the walk of `new`.
+/// Updates the parent of a newly written section. The draft supplies
+/// the checked scope and the result of the settings preflight. Reuse
+/// the full walk for word counts when the caller has one.
 ///
 /// # Errors
 ///
@@ -246,8 +274,7 @@ pub fn write(
 pub fn write_warned(
     listing: &mut Listing<'_>,
     settings: &Settings,
-    name: &str,
-    asked: Asked,
+    draft: &Draft,
     walked: Option<Tree>,
     pinned: Option<i64>,
     context: Context<'_>,
@@ -256,9 +283,8 @@ pub fn write_warned(
     let result = written(
         listing,
         settings,
-        name,
+        Scope::Prepared(draft),
         pinned,
-        Before::Preflight(asked),
         walked,
         context,
         &mut notices,
@@ -315,7 +341,8 @@ pub fn refresh(
     context: Context<'_>,
 ) -> Run<Counts, CountsError> {
     let root = listing.root().to_path_buf();
-    let recreated = fs::metadata(root.join(counts::CACHE)).is_err();
+    let cache = root.join(counts::CACHE);
+    let missing = !cache.exists();
     let Run {
         result,
         mut notices,
@@ -323,10 +350,9 @@ pub fn refresh(
         Some(tree) => counts::load_counts(listing, Some(tree), context),
         None => counts::load_counts(&mut listing.relisted(), None, context),
     };
-    // A refresh that found the root replaced since the walk made nothing,
-    // so the notice waits on a root that still stands.
-    let standing = fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir());
-    if result.is_ok() && recreated && standing {
+    // A failed cache write is nonfatal. Report only a folder that exists
+    // after the refresh, and never through a replaced root.
+    if result.is_ok() && missing && folder_id(&root).is_some() && cache.is_dir() {
         notices.push(Notice::CacheRestore {
             path: counts::CACHE.to_owned(),
         });
@@ -334,31 +360,27 @@ pub fn refresh(
     Run { result, notices }
 }
 
-/// Writes the scope as [`write()`] does, and pushes each notice onto
-/// `notices` as it is emitted. `handed` is the walk of the whole wiki the
-/// operation that runs the write made `before` it, which the refresh of the
-/// counts takes where the run's own walks hold none.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the inputs of a run, what was done before it, and the notices it pushes onto"
-)]
+/// Writes the planned files and refreshes counts using the full walk
+/// from this run or the one supplied by the caller.
 fn written(
     listing: &mut Listing<'_>,
     settings: &Settings,
-    name: &str,
+    scope: Scope<'_>,
     pinned: Option<i64>,
-    before: Before,
     handed: Option<Tree>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<RelativePath>, UpdateError> {
-    let Planned { plan, walked } = planned(
+    let Planned {
+        root_id,
+        plan,
+        walked,
+    } = planned(
         listing,
         settings,
-        name,
+        scope,
         pinned,
         Mode::Write,
-        before,
         context,
         notices,
     )?;
@@ -388,6 +410,7 @@ fn written(
     });
     drop(completed);
     result?;
+    check_folders(listing.root(), root_id, scope)?;
     let walked = walked.or(handed);
     let Run {
         result,
@@ -411,58 +434,53 @@ fn checked(
     let Planned { plan, .. } = planned(
         listing,
         settings,
-        name,
+        Scope::Named(name),
         pinned,
         Mode::Check,
-        Before::Nothing,
         context,
         notices,
     )?;
     Ok(plan.changes().map(|(path, _)| path.clone()).collect())
 }
 
-/// Plans the scope `name` as a run in `mode` does, up to the files it
-/// changes, and pushes each notice onto `notices` as it is emitted: the
-/// settings warnings first, unless the operation that runs it has said them
-/// `before`, and the plan's own last of all.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "update and check share planning but differ in preflight and how they use the plan"
-)]
+/// Plans the scope and collects diagnostics in the order they arise.
 fn planned(
     listing: &mut Listing<'_>,
     settings: &Settings,
-    name: &str,
+    requested: Scope<'_>,
     pinned: Option<i64>,
     mode: Mode,
-    before: Before,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Planned, UpdateError> {
+    let mut root_id = folder_id(listing.root());
     let link = filesystem::broken_link(&listing.root().join(SETTINGS));
     // Check every block, then say what the file holds to no effect.
     settings.validate().map_err(UpdateError::Settings)?;
-    if before == Before::Nothing {
-        notices.extend(settings.warnings().map_err(UpdateError::Settings)?);
-    }
-    let scope = if name.is_empty() {
-        RelativePath::root()
-    } else {
-        let Run {
-            result,
-            notices: resolved,
-        } = name::resolve_folder(listing, name, context);
-        notices.extend(resolved);
-        result?
-    };
     let root = listing.root().to_path_buf();
+    let (scope, asked) = match requested {
+        Scope::Prepared(draft) => {
+            check_folders(&root, root_id, requested)?;
+            (draft.scope().clone(), draft.asked())
+        }
+        Scope::Named(name) => {
+            notices.extend(settings.warnings().map_err(UpdateError::Settings)?);
+            let scope = if name.is_empty() {
+                RelativePath::root()
+            } else {
+                let Run {
+                    result,
+                    notices: resolved,
+                } = name::resolve_folder(listing, name, context);
+                notices.extend(resolved);
+                result?
+            };
+            (scope, Asked::NotYet)
+        }
+    };
     let git = listing.git();
     name::refuse_enclosing_wiki(&root, &scope)?;
     sweep::refuse_legacy_layout(&root)?;
-    let asked = match before {
-        Before::Nothing => Asked::NotYet,
-        Before::Preflight(asked) => asked,
-    };
     let asked = sweep::refuse_lost_settings(git, &root, asked, context)?;
     let policy = settings.timestamp().map_err(UpdateError::Settings)?;
     // A file `git status` reads for the scope that is a FIFO would hold the
@@ -501,14 +519,14 @@ fn planned(
     // walk reads no folder again and says nothing. The pre-flight of `new`
     // has made this refusal for its sweep.
     let mut walked = None;
-    if (mode == Mode::Write) && !scope.is_root() && (before == Before::Nothing) {
+    if (mode == Mode::Write) && !scope.is_root() && matches!(requested, Scope::Named(_)) {
         walked = context.time(|| Stage::Walk, || listing.refuse_unwalkable(context))?;
     }
     let mut restore = false;
     if mode == Mode::Write {
         // The sweep inside `new` must find the marker that its pre-flight
         // already restored or verified.
-        if before == Before::Nothing {
+        if matches!(requested, Scope::Named(_)) {
             restore = settings.needs_restore().map_err(UpdateError::Settings)?;
         } else {
             settings.refuse_changed().map_err(UpdateError::Settings)?;
@@ -519,8 +537,10 @@ fn planned(
         // A root that does not exist yet needs the restore to create it
         // before the planner can see its missing index.
         if tree.folders.is_empty() {
+            check_folders(&root, root_id, requested)?;
             if restore && scope.is_root() && !root.is_symlink() {
                 notices.extend(sweep::restore_settings(git, &root, asked, link, context)?);
+                root_id = folder_id(&root);
                 settings.refuse_changed().map_err(UpdateError::Settings)?;
                 restore = false;
             }
@@ -597,6 +617,9 @@ fn planned(
     }
     // The plan can drop the scope, or the root can disappear or become
     // a link during the hand-edit check.
+    if mode == Mode::Write {
+        check_folders(&root, root_id, requested)?;
+    }
     if restore
         && plan.files().next().is_some()
         && fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir())
@@ -604,7 +627,11 @@ fn planned(
         notices.extend(sweep::restore_settings(git, &root, asked, link, context)?);
     }
     notices.extend(plan.take_notices());
-    Ok(Planned { plan, walked })
+    Ok(Planned {
+        root_id,
+        plan,
+        walked,
+    })
 }
 
 /// Walks the scope as `update` does, and pushes each notice onto `notices`
@@ -657,9 +684,16 @@ pub(crate) fn refuse_irregular_status_inputs(
     if !git::in_repository(git, root) {
         return Ok(());
     }
-    // The scope goes as `./<path>`, as the read of the edits takes it.
+    // Check the same literal scope that git status will read.
     let pathspec = format!("./{scope}");
-    let args = ["--no-optional-locks", "ls-files", "-z", "--", &pathspec];
+    let args = [
+        "--no-optional-locks",
+        "--literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--",
+        &pathspec,
+    ];
     let listed = git
         .run(root, &args, None, context)?
         .filter(|finished| finished.status.success());

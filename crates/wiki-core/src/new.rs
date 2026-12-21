@@ -34,6 +34,7 @@
 //! the sweep fails the sweep with the index written, as in v1.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -269,6 +270,8 @@ pub struct Draft {
     /// The scope of the sweep: the folder's parent, the root's empty path
     /// for a folder in the root.
     scope: RelativePath,
+    /// The device and inode of the parent checked before the sweep.
+    parent_id: (u64, u64),
     /// What the pre-flight heard from git about a missing settings file,
     /// which the sweep does not ask again.
     asked: Asked,
@@ -294,6 +297,22 @@ impl Draft {
     /// file, for the sweep to pass on.
     pub fn asked(&self) -> Asked {
         self.asked
+    }
+
+    /// Refuses to create or sweep a section in a replacement folder.
+    pub(crate) fn check_parent(&self, root: &Path) -> Result<(), MakeFoldersError> {
+        let parent = if self.scope.is_root() {
+            root.to_path_buf()
+        } else {
+            root.join(self.scope.as_str())
+        };
+        if update::folder_id(&parent) != Some(self.parent_id) {
+            return Err(MakeFoldersError {
+                path: parent,
+                error: io::Error::other("Parent folder changed during the run"),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -384,6 +403,7 @@ pub fn prepare(
 /// [`NewError::Interrupted`] where `context` asks the run to stop before
 /// the index takes its place.
 pub fn write_index(draft: &Draft, context: Context<'_>) -> Result<(), NewError> {
+    draft.check_parent(&draft.root).map_err(NewError::Folder)?;
     let folder = Path::new(draft.folder.as_str());
     let parent = filesystem::make_managed_folder(&draft.root, folder).map_err(NewError::Folder)?;
     let written = filesystem::write_managed(
@@ -422,6 +442,7 @@ fn created(
         listing, settings, name, desc, content, pinned, context, notices,
     )?;
     if settings.needs_restore().map_err(NewError::Settings)? {
+        draft.check_parent(&draft.root).map_err(NewError::Folder)?;
         notices.extend(sweep::restore_settings(
             listing.git(),
             &draft.root,
@@ -453,15 +474,7 @@ fn created(
     let Run {
         result,
         notices: swept,
-    } = update::write_warned(
-        listing,
-        settings,
-        draft.scope.as_str(),
-        draft.asked,
-        walked,
-        pinned,
-        context,
-    );
+    } = update::write_warned(listing, settings, &draft, walked, pinned, context);
     notices.extend(swept);
     result?;
     Ok(draft.index)
@@ -554,11 +567,11 @@ fn prepared(
     let scope = RelativePath::new(parent.join("/"))
         .expect("the parent of a path below a root should be one too");
     let parent_path = root.join(scope.as_str());
-    if !fs::metadata(&parent_path).is_ok_and(|metadata| metadata.is_dir()) {
+    let Some(parent_id) = update::folder_id(&parent_path) else {
         return Err(NewError::NoParent {
             parent: shown(&scope),
         });
-    }
+    };
     // A typed `..` can cancel a missing folder or cross a link whose
     // parent is somewhere else.
     let literal = path::PurePath::new(name);
@@ -623,6 +636,7 @@ fn prepared(
         index,
         text,
         scope,
+        parent_id,
         asked,
         walked,
     })

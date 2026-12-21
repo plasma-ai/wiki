@@ -21,6 +21,7 @@ use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::apply;
 use wiki_core::counts;
+use wiki_core::edited;
 use wiki_core::git::Git;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
@@ -654,6 +655,23 @@ fn a_fifo_in_git_rules_protects_pending_files(name: &str, shown: &str) -> TestRe
     Ok(())
 }
 
+/// Checks that a question mark in the scope never matches the slash in another page's path.
+#[test]
+fn a_scope_with_a_question_mark_ignores_unrelated_git_rules() -> TestResult {
+    let wiki = Wiki::edited()?;
+    let scope = RelativePath::new("notes?p.md")?;
+    fs::create_dir(wiki.root.join(scope.as_str()))?;
+    let status = edited::status(&wiki.git, &wiki.root, &scope, support::running())?;
+    assert!(!status.listed().holds(&RelativePath::new("notes/p.md")?));
+
+    support::fifo(&wiki.root.join("notes/.gitattributes"))?;
+    assert_eq!(
+        wiki.write(scope.as_str()).result?,
+        [RelativePath::new("notes?p.md/_index.md")?]
+    );
+    Ok(())
+}
+
 /// Checks that the walk's warnings and refusals precede the Git status input error.
 #[test_case(false ; "personal ignore")]
 #[test_case(true ; "nested root")]
@@ -846,6 +864,29 @@ fn a_late_policy_change_stops_both_writes() -> TestResult {
         NOTES
     );
     assert!(!wiki.root.join(counts::CACHE).exists());
+    Ok(())
+}
+
+/// Checks that a second checkout with identical settings and pages cannot inherit a plan.
+#[test]
+fn a_replacement_wiki_receives_neither_writes_nor_counts() -> TestResult {
+    let mut wiki = Wiki::edited()?;
+    fs::write(wiki.root.join("draft.md"), "Draft.\n")?;
+    fs::create_dir(wiki.root.join("fresh"))?;
+    wiki.intercept(
+        "cat-file",
+        r#"mv "$root" "$root.moved" && cp -R "$root.moved" "$root""#,
+    )?;
+
+    let Run { result, notices } = wiki.write("");
+    for root in [&wiki.root, &wiki.top.join("wiki.moved")] {
+        assert_eq!(fs::read(root.join("draft.md"))?, b"Draft.\n");
+        assert_eq!(fs::read_to_string(root.join("_index.md"))?, ROOT);
+        assert!(!root.join("fresh/_index.md").try_exists()?);
+        assert!(!root.join(counts::CACHE).try_exists()?);
+    }
+    assert!(result.is_err(), "{result:?}");
+    assert!(notices.is_empty(), "{notices:?}");
     Ok(())
 }
 
@@ -1199,6 +1240,24 @@ fn a_failed_refresh_keeps_the_published_subtree() -> TestResult {
     assert_eq!(fs::read(other.join("p.md"))?, b"Sibling.\n");
     assert!(wiki.write("notes").result?.is_empty());
     assert!(wiki.cached()?.iter().any(|name| name == "other/p.md"));
+    Ok(())
+}
+
+/// A cache write is optional, so its failure must not announce a repair.
+#[test]
+fn a_read_only_cache_parent_is_not_reported_as_restored() -> TestResult {
+    let wiki = Wiki::new()?;
+    let parent = wiki.root.join(".wiki");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))?;
+    let run = wiki.write("");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
+    assert!(run.result?.is_empty());
+    assert!(!wiki.root.join(counts::CACHE).exists());
+    assert!(
+        !run.notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::CacheRestore { .. }))
+    );
     Ok(())
 }
 
