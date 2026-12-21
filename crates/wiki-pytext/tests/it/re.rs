@@ -400,13 +400,15 @@ fn expanded_assertions_can_exceed_the_size_limit() {
 }
 
 /// Checks that a line search can be cancelled and can still finish the same search later.
-#[test]
-fn cancellation_interrupts_backtracking() -> TestResult {
+#[test_case("", false; "miss")]
+#[test_case("! word ", true; "match after backtracking")]
+fn cancellation_interrupts_backtracking(suffix: &str, expected: bool) -> TestResult {
     let search = LineSearch::new(Pattern::new(r"(\w+\s?)+(?<!\w)$", Flags::default())?);
-    let line = "a".repeat(18);
+    // Every split of the first word fails. Only a final word followed by a space can match.
+    let line = format!("{}{suffix}", "a".repeat(18));
     let stopped = search.try_is_match_checking(&line, || Err("cancelled"));
     assert!(matches!(stopped, Err("cancelled")), "{stopped:?}");
-    assert!(!search.try_is_match(&line)?);
+    assert_eq!(search.try_is_match(&line)?, expected);
     Ok(())
 }
 

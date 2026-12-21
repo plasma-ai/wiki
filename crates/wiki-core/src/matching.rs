@@ -262,7 +262,7 @@ pub fn match_mode(
         } = context.time(|| Stage::Walk, || listing.walk(&scope, context));
         notices.extend(walked);
         let files = result?.search_files(all_files);
-        let searched = search_all(listing.root(), &files, search, fields, mode, context)?;
+        let searched = search_all(listing.root(), &files, search, fields, mode, context);
         matches(files.into_iter().map(Cow::Owned), searched, &mut notices)
     })();
     Run { result, notices }
@@ -287,10 +287,8 @@ pub fn find_lines(
     context: Context<'_>,
 ) -> Run<Vec<Hit>, MatchError> {
     let mut notices = Vec::new();
-    let result = (|| {
-        let searched = search_all(root, files, search, fields, MatchMode::Lines, context)?;
-        matches(files.iter().map(Cow::Borrowed), searched, &mut notices).map(hits)
-    })();
+    let searched = search_all(root, files, search, fields, MatchMode::Lines, context);
+    let result = matches(files.iter().map(Cow::Borrowed), searched, &mut notices).map(hits);
     Run { result, notices }
 }
 
@@ -367,7 +365,7 @@ fn search_all(
     fields: Option<&[String]>,
     mode: MatchMode,
     context: Context<'_>,
-) -> Result<Vec<Result<Searched, MatchError>>, Interrupted> {
+) -> Vec<Result<Searched, MatchError>> {
     let fields: Option<Vec<&str>> =
         fields.map(|fields| fields.iter().map(String::as_str).collect());
     // NOTE: Each file's answer is kept, its failure among them, so the files
@@ -377,7 +375,7 @@ fn search_all(
         || Stage::Read,
         || {
             parallel::map_with_scratch(files, context, ReadBuffer::default, |scratch, path| {
-                Ok::<_, Interrupted>(search_file(
+                search_file(
                     root,
                     path,
                     search,
@@ -385,7 +383,7 @@ fn search_all(
                     mode,
                     context,
                     scratch,
-                ))
+                )
             })
         },
     )
@@ -418,18 +416,6 @@ fn search_file(
         Err(ReadError::Decode { .. }) => return Ok(Searched::Undecoded),
         Err(error) => return Err(MatchError::Read(error)),
     };
-    // Every body line is a substring of the file. A field value may differ
-    // from its spelling after its escapes are read.
-    let whole = if fields.is_none() {
-        let matched = search.text_match(&text);
-        context.check_interrupt()?;
-        if matched == Some(false) {
-            return Ok(Searched::None);
-        }
-        matched
-    } else {
-        None
-    };
     // A file that is no page is searched whole, so its leading `---` pair
     // is body text.
     let (frontmatter, body) = if is_page(path) {
@@ -437,19 +423,15 @@ fn search_file(
     } else {
         (None, text.as_ref())
     };
-    if fields.is_none() && mode == MatchMode::Paths {
-        let answer = if frontmatter.is_some() {
-            search.text_match(body)
-        } else {
-            whole
-        };
-        if let Some(matched) = answer {
-            context.check_interrupt()?;
-            return Ok(if matched {
-                Searched::Matched
-            } else {
-                Searched::None
-            });
+    // A miss on the body rules out every line. A field value may differ
+    // from its spelling after its escapes are read.
+    if fields.is_none() {
+        let matched = search.text_match(body);
+        context.check_interrupt()?;
+        match matched {
+            Some(false) => return Ok(Searched::None),
+            Some(true) if mode == MatchMode::Paths => return Ok(Searched::Matched),
+            Some(true) | None => {}
         }
     }
 

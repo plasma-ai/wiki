@@ -260,10 +260,13 @@ fn a_path_hit_does_not_hide_a_later_search_failure() -> TestResult {
     Ok(())
 }
 
-/// Checks that a signal can stop the search of a single line before the engine finds an answer.
+/// Checks that a signal stops a single line's search and keeps the warnings of earlier pages.
 #[test]
 fn an_interrupt_stops_backtracking_inside_a_line() -> TestResult {
     let sandbox = Sandbox::wiki()?;
+    // With one worker, the first bad page has been read and the last is still pending.
+    fs::write(sandbox.work().join("before.md"), b"\xff")?;
+    fs::write(sandbox.work().join("unread.md"), b"\xff")?;
     let page = sandbox.work().join("slow.md");
     fs::write(&page, "a".repeat(40))?;
     // The access time tells us the search reached this page. Some volumes do not update it.
@@ -278,6 +281,7 @@ fn an_interrupt_stops_backtracking_inside_a_line() -> TestResult {
 
     // Every split of the word fails the final lookbehind.
     let mut command = sandbox.command(&["match", r"(\w+\s?)+(?<!\w)$"]);
+    command.env("WIKI_THREADS", "1");
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut run = Spawned::new(command)?;
     let deadline = Instant::now() + signal::DEADLINE;
@@ -288,9 +292,10 @@ fn an_interrupt_stops_backtracking_inside_a_line() -> TestResult {
     signal::send(run.child(), "INT")?;
     let output = run.finish()?;
     assert_eq!(output.status.signal(), Some(signal::SIGINT));
-    assert!(
-        output.stdout.is_empty() && output.stderr.is_empty(),
-        "{output:?}"
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        "warning: Skipping before.md: unreadable, or not valid UTF-8\n"
     );
     Ok(())
 }
