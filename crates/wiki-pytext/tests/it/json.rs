@@ -61,6 +61,8 @@ fn strict_errors_follow_document_order(input: &str, expected: StrictLoadError) {
 }
 
 /// Checks that both readers report Python's first syntax error in code points.
+#[test_case("", "Expecting value: line 1 column 1 (char 0)"; "empty input")]
+#[test_case("{\n\"é\": [-", "Expecting value: line 2 column 7 (char 8)"; "bare minus after multibyte key")]
 #[test_case("[1,\r\n x]", "Expecting value: line 2 column 2 (char 6)"; "carriage return before newline")]
 #[test_case("{1: 2}", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"; "unquoted key")]
 #[test_case(r#"{"a" 1}"#, "Expecting ':' delimiter: line 1 column 6 (char 5)"; "missing colon")]
