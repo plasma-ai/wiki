@@ -29,10 +29,12 @@ depth below it:
    # Wiki page merge driver
    *.md merge=wiki
 
-Markdown outside the wiki is never mapped, so it keeps git's own merge and
-any rule the repository sets for it (a ``merge=union`` changelog, say). A
-wiki at the repository root has one file for both, the index block first.
-And the repository's *local* git config defines the driver:
+The index rule applies throughout the repository. For an ``_index.md``
+outside the wiki, the driver uses Git's ordinary text merge. Put any
+more specific rule for that file after the index rule or in a nearer
+``.gitattributes``. Other Markdown files outside the wiki keep their own
+rules. A wiki at the repository root has one file for both mappings, the
+index block first. The repository's *local* Git config defines the driver:
 
 .. code-block:: ini
 
@@ -100,7 +102,9 @@ Frontmatter
    cannot load, leaves the current branch's. The remaining, authored keys —
    ``title:``, ``desc:``, ``category:``, ``tags:``, ``sources:``,
    ``created:`` (ordinarily), and any custom keys — get a normal three-way
-   merge that can conflict.
+   merge that can conflict. The driver reads one timestamp policy for the
+   merge. When it cannot safely edit keys in place, as with a flow mapping
+   on one line, it leaves them for the ordinary text merge.
 
    A side whose frontmatter block cannot be detected at all — a formatter
    mangled or left unclosed the ``---`` delimiters of a block the base had —
@@ -204,6 +208,8 @@ Resolve it as usual: pick or combine the sides and delete the markers. Note
 that ``wiki update`` refuses to run while any in-scope file still carries
 conflict markers, and ``wiki lint`` reports each marked file as an issue
 (suppressing its drift diff), so resolution comes first either way.
+For a ``conflict-marker-size`` below seven, wiki requires a complete
+group with matching widths to distinguish a conflict from a quotation.
 
 Some cases get an HTML-comment hint planted above the first conflict marker;
 each hint says to delete its own line when resolving. A forgotten one is
@@ -224,9 +230,10 @@ Lost delimiter
    edits are indistinguishable. The driver refuses to guess and emits a
    whole-file conflict, with a hint to restore the ``***`` line
    (``wiki update`` repairs it), redo the merge, and delete the hint when
-   resolving. A side whose authored prose holds its own ``***`` thematic
-   break cannot be told apart this way: the driver takes the first ``***``
-   as the delimiter, so restore the delimiter line before merging.
+   resolving. This also protects an empty side. The driver checks for a
+   formatter's replacement break even if the prose contains another
+   ``***``. A paragraph that looks exactly like a generated link row can
+   still make the boundary ambiguous. Restore the delimiter before merging.
 
 After the merge
 ---------------

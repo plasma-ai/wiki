@@ -18,11 +18,10 @@ the root is resolved when you run a command without ``--path``.
 Wiki root resolution
 --------------------
 
-Every command except ``wiki install`` and ``wiki init`` operates on a wiki
-root. With ``--path <dir>`` that directory (``~`` expanded, relative paths
-resolved against the current directory) is the candidate root: it skips the
-search below but goes through the same checks, so a path inside a wiki is
-rebased upward to the enclosing root as described under those checks.
+For commands that use an existing wiki, ``--path <dir>`` names the candidate
+root. The command expands ``~`` and resolves relative paths from the current
+directory. An existing file is refused. A directory or missing path skips
+the search below but goes through the same checks for an enclosing wiki.
 Without ``--path``, the root is resolved from the working directory, in
 order:
 
@@ -156,16 +155,19 @@ Seeding and restoration are asymmetric:
 - ``wiki init`` seeds the file with the full ``naming`` defaults block (shown
   below) so the knobs are discoverable, or with the object passed via
   ``--settings '<json>'``. The seed is held to the same strict JSON and
-  validated before anything is written, and re-init never overwrites an
-  existing settings file: when ``--settings`` names something other than
-  what the file holds, ``init`` says so on stderr and exits 0 (see
-  :doc:`/cli/index`).
-- ``wiki update`` and ``wiki config`` restore a *missing* file as ``{}`` —
-  all defaults; custom policy is never re-invented — when git holds no copy
-  of it: outside a repository, or in one whose ``HEAD`` commit and index both
-  lack the file. A repository that git cannot read, or one on a machine
-  without git, counts as holding none. (``wiki update --check`` is a dry run
-  and does not restore it.)
+  validated before anything is written. ``init`` never overwrites existing
+  settings or restores a missing file on an already indexed wiki. When
+  ``--settings`` differs from what the file holds, ``init`` says so on stderr
+  and exits 0 (see :doc:`/cli/index`).
+- ``wiki update``, ``wiki new`` and ``wiki config`` restore a *missing* file
+  as ``{}`` (all defaults) when git holds no copy. This applies outside a
+  repository or when both the ``HEAD`` commit and the index lack the file.
+  A repository that git cannot read, or one on a machine without git, counts
+  as holding none. ``wiki update --check`` never restores the file.
+- On an existing wiki, ``wiki update`` waits until it has checked the sweep
+  for conflicts and hand edits before restoring settings. If ``wiki update``
+  or ``wiki new`` reads the file and then finds it missing when it rechecks,
+  it stops so you can restore the original settings.
 - A missing file that git still holds, in the ``HEAD`` commit or in the
   index, is never replaced. That includes a file ``git status`` does not
   list: one a sparse checkout leaves out, or one marked skip-worktree or
@@ -220,8 +222,8 @@ Seeding a stricter policy at scaffold time:
 
 Controls which page and folder names the wiki accepts. The default policy is
 lenient: spaces, dashes, mixed case, and unicode are all valid. Stricter
-rules are opt-in. An entry whose name breaks the policy is skipped by
-``wiki update`` (with a warning) and flagged by ``wiki lint``. ``wiki new``
+rules are opt-in. If a name breaks the policy, ``wiki update`` warns and
+omits the entry from its parent index. ``wiki lint`` flags it. ``wiki new``
 also refuses a folder name that is blank or that opens or ends with white
 space, whatever the policy (see :doc:`/guide/structure`).
 
@@ -579,6 +581,8 @@ its links.
    - An ancestor of the wiki root (``..`` for the enclosing repository)
      admits everything beneath it, sibling wikis included. Prefer the
      narrowest folder that holds what you link.
+   - A page inferred by adding ``.md`` must be a regular file under a
+     listed folder. Listing ``../manual`` does not admit ``../manual.md``.
    - Containment is byte-lexical: a link's text is joined onto the wiki
      root and compared with the entry before any stat follows. An entry
      and a link must therefore agree in case and Unicode form — ``../Src``
@@ -682,12 +686,11 @@ The config home: ``~/.wiki``
 The user's config home is ``~/.wiki``. wiki 2.0 reads and writes nothing
 there; wiki 1.x keeps its trust store for ``.wiki/wiki.py`` hooks in its
 ``settings.json``, and reads the ``WIKI_CONFIG_DIR`` environment variable as
-another folder for it, which 2.0 ignores. Both the config home and your home
-directory are exempt from root resolution, so a ``settings.json`` in either
-never declares a wiki root — where ``~/.wiki`` is a link, the folder that
-holds its target is exempt too. ``wiki init`` refuses to scaffold a wiki at
-the home directory for the same reason. A folder ``WIKI_CONFIG_DIR`` names is
-not exempt, so where it is a ``.wiki`` that holds 1.x's ``settings.json``,
+another folder for it, which 2.0 ignores. Neither your home directory nor
+the config home can serve as a wiki root. This also rules out any folder
+whose ``.wiki`` resolves to the config home. These checks apply to
+``wiki init`` and to explicit ``--path`` values. ``WIKI_CONFIG_DIR`` grants no
+exemption. If it names a ``.wiki`` that holds 1.x's ``settings.json``,
 2.0 reads the folder above it as a wiki root, and ``wiki update`` run below
 that folder would fill it with indexes and frontmatter: delete that
 ``settings.json``, which 2.0 does not read, or make ``~/.wiki`` a link to the
@@ -728,9 +731,9 @@ Environment variables
    outside a test, unset the variable. Help, ``--version`` and a command line
    that does not parse never read the variable. Neither does the git merge
    driver: its exit code is the merge's outcome, and it reads no clock. File
-   modification times stay real as well: ``wiki update`` tells a hand edit by a file's
-   modification time, so while the stamp is frozen it can report ``Restamped``
-   for the same edited file on every run and leave the file's bytes unchanged.
+   modification times stay real. With the clock frozen, ``wiki update --check``
+   can report ``Would restamp`` for a hand edit even if the resulting stamp is
+   identical. ``wiki update`` reports ``Restamped`` only for files it writes.
 
 ``WIKI_THREADS``
    A positive integer up to 256, in ASCII digits: the number of threads a
@@ -757,8 +760,9 @@ it holds:
 ``.wiki/cache/search.v2.db``
    The SQLite FTS5 index behind ``wiki search``, built on the first query
    and refreshed before each one by comparing every page's path, mtime, and
-   size. It shares the cache directory's ``.gitignore``. SQLite may leave
-   transient ``search.v2.db-wal`` and ``search.v2.db-shm`` files beside the
+   size. Search rebuilds an outdated index automatically. It shares the cache
+   directory's ``.gitignore``. SQLite may leave transient ``search.v2.db-wal``,
+   ``search.v2.db-shm`` and ``search.v2.db-journal`` files beside the
    database. To relocate the cache, move the folder and link the folder
    as a unit. To reset the index, stop all searches and move the database
    and its journals aside together. See :doc:`/guide/structure` for recovery.

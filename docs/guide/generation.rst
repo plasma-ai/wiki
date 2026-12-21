@@ -72,8 +72,9 @@ rewrites only the files that differ. It owns:
    path-derived heading in its body instead. Each adoption is announced.
 
 **Line endings.**
-   A file with CRLF line endings is rewritten to LF, even when nothing else
-   drifted.
+   Update converts CRLF line endings to LF, even when nothing else
+   drifted. Files skipped because a repair would be unsafe keep their
+   original line endings.
 
 **Formatter-damage repair on indexes.**
    An index mangled by a generic markdown formatter — the ``***`` delimiter
@@ -87,7 +88,8 @@ rewrites only the files that differ. It owns:
    ``{}`` — all defaults; custom settings are never reinvented — and a deleted
    ``.wiki/cache/`` directory is recreated, each with a notice. A missing
    settings file that git still holds is not restored: update refuses to run
-   (below).
+   (below). If settings disappear during the run, restore the file before
+   retrying. Update never replaces a policy it just read with defaults.
 
 ``wiki init`` runs the same sweep over any existing tree when it scaffolds a
 wiki, and running ``wiki update`` after a git merge regenerates the merged
@@ -106,7 +108,9 @@ Running update
 The summary line (``Updated N file(s).`` or ``Nothing to update.``) closes the
 narration on stderr, and a writing run prints nothing on stdout. Update exits
 0 after a successful run — warnings such as skipped names or files do not
-change the exit code.
+change the exit code. Reports describe changes that reached disk. If a
+write fails, earlier files stay written. Correct the error and rerun
+``wiki update`` to finish the sweep.
 
 .. list-table::
    :header-rows: 1
@@ -211,6 +215,11 @@ would destroy authored content or race a concurrent editor:
   the next update regenerates it from scratch.
 - **Entries whose names violate the naming policy** are not linked into their
   parent index (see :doc:`/configuration` for the ``naming`` settings).
+  A name containing a line break cannot supply a heading. If a folder path
+  would break the link syntax, update skips its index.
+- **A title, description or category that aliases** ``updated`` can make
+  the proposed timestamp change the heading or a parent row on every run.
+  Update leaves the file alone and warns. Give the field its own value.
 - **Symlinked files and directories** are excluded from the walk entirely; an
   index row targeting one is named as a symlink skip rather than a broken
   link when its prune is announced.
@@ -221,7 +230,9 @@ would destroy authored content or race a concurrent editor:
   row. A wiki whose root and root ``_index.md`` both read as gitignored is
   exempt — the fence never empties a deliberately unindexed wiki.
 - **Concurrent edits** are checked by reading each file again before writing
-  it. If the contents changed, update skips the file. Changes to an existing
+  it. If the contents changed or a symlink took the place of a page, index
+  or enclosing folder inside the wiki, update skips the file. It publishes
+  through the folder it opened for the last read. Changes to an existing
   file after this last read can still be overwritten. For a new index, update
   uses an exclusive rename or a hard link to claim the name. On filesystems
   that support neither, it checks the name again before an ordinary rename.
@@ -284,9 +295,8 @@ reports two kinds of problem — without writing anything:
 
    2 issues, 1 note.
 
-With ``--full``, notes stream to stderr as the walk encounters them; by
-default, the condensed note lines print once the walk completes. Issues print
-to stdout once the walk completes.
+After the walk, lint prints notes to stderr and issues to stdout.
+By default it condenses repeated notes. Use ``--full`` to see each note.
 
 Every issue line begins with the root-relative path. The output is prose for
 humans; a script must branch on the exit code (0 clean, 1 issues found,

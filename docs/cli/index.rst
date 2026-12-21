@@ -33,15 +33,18 @@ root directly. Without ``--path``, wiki uses the first root it finds.
 
 When none of these produce a wiki, the command fails with ``Could not locate
 .wiki/settings.json, _index.md, or wiki/_index.md from the current directory.``
-A path inside an existing wiki resolves upward to the enclosing root with a
-stderr notice naming it, so the habitual root-relative ``--path`` works from
-anywhere in the tree. ``wiki new`` is the exception: its name argument is a
-write target an upward-rebased root would silently relocate, so an interior
-``--path`` is refused there, naming the enclosing root to pass instead. Nested
-wikis are unsupported: resolution refuses an undeclared root that encloses a
-declared one, refuses an undeclared root that encloses an indexed wiki
-islanded from it by an unindexed folder (naming the island to pass as
-``--path``), and fails with ``Ambiguous wiki root`` when two
+
+Passing an existing file to ``--path`` exits 2. A directory inside a wiki
+resolves upward to the enclosing root with a notice on stderr. Even a
+missing path can resolve this way, so ``--path docs`` still works from
+inside a wiki named ``docs``. Use the positional ``name`` to limit scope.
+``wiki new`` refuses an interior ``--path`` and names the root to pass
+instead, since changing the root would move the write target.
+
+Nested wikis are unsupported. Resolution refuses an undeclared root that
+encloses a declared wiki or an indexed wiki separated from it by an
+unindexed folder. In the latter case it names the inner wiki to pass as
+``--path``. Resolution fails with ``Ambiguous wiki root`` when two
 ``.wiki/settings.json`` markers sit on one ancestor chain. See
 :doc:`/guide/structure` for the root and index model.
 
@@ -192,15 +195,16 @@ Rust's panic message and exits 101.
 Installs the bundled agent skill into both ``.claude/skills/`` (Claude Code)
 and ``.agents/skills/`` (Codex) under the target root — the home directory by
 default (``HOME``, or your entry in the user database where ``HOME`` is not
-set), the current directory with ``--project``. Any prior install at each
-destination is replaced. The command does not touch any wiki; after upgrading
-the package, run it again to refresh the copied skill. See :doc:`/skill` for
-what the skill does.
+set), the current directory with ``--project``. Each replacement is prepared
+before the previous install is moved aside. If a later install fails, earlier
+replacements stand. After upgrading the package, run the command again to
+refresh the copied skill. See :doc:`/skill` for what the skill does.
 
 Both agents may share a skills folder. Installation stops if replacing a
 skill would remove a directory needed to reach the other agent or the
-source. In a checkout, keep the source skills and their contents free of
-symbolic links. Empty source folders do not provide a skill.
+source. In a checkout, each source skill must have a regular ``SKILL.md``
+file at the top level. Keep the source folders and their contents free of
+symbolic links.
 
 With ``--project``, a symbolic link git tracks at ``.claude``,
 ``.claude/skills``, ``.agents`` or ``.agents/skills`` is refused before the
@@ -228,8 +232,8 @@ them. git is asked as for a wiki's own links (see
 repository is refused too, with ``Cannot install the skill: <path> is a
 symlink, and git could not tell whether it is tracked (<the line git failed
 with>).`` A link git does not track, and every link outside a repository, is
-followed. The skill's own ``wiki`` folder is removed and written anew, so a
-link there is replaced, not followed. The home install checks no link: a home
+followed. The installer replaces the entire destination skill folder or
+the link at that location. The home install skips the git check, so a home
 kept as a dotfiles repository may track links of its own, such as
 ``~/.claude/skills -> ../.agents/skills``.
 
@@ -247,12 +251,13 @@ kept as a dotfiles repository may track links of its own, such as
      - off
      - Symlink the skill of the git checkout the binary was built from
        instead of copying, so source edits apply without re-installing. A
-       binary installed from a wheel, or built from the source distribution,
-       has no checkout to link, so the option fails there with exit 2 before
-       anything is written. A binary installed from a git URL, as by
+       binary from a published wheel or a source distribution has no
+       checkout to link, so the option fails there with exit 2 before
+       anything is written. Set ``WIKI_BUILD_WHEEL=1`` when building a wheel
+       for distribution from a checkout. A git URL install, such as
        ``uv tool install git+<url>`` or ``cargo install --git <url>``, links
-       into the checkout in the installer's cache, which a cache clean
-       removes, so use one built in a development clone.
+       into the installer's cache. Clearing that cache breaks the link,
+       so use a binary built in a development clone.
 
 .. code-block:: console
 
@@ -278,9 +283,11 @@ and copying the bundled Wiki Root Links plugin from the package and enabling
 it, and seeding Obsidian's new-link format when the vault has none), and
 configures the git merge driver (see :doc:`/guide/merge-driver`).
 
-Re-running ``init`` on an initialized wiki (root ``_index.md`` present) prints
-``Wiki already initialized at: <path>`` and exits 0 without changing anything;
-``--settings`` is ignored whenever the settings file already exists.
+``init`` refuses a ``.wiki/wiki.py`` hook even on an initialized wiki.
+If the root ``_index.md`` is a regular file, re-running ``init`` prints
+``Wiki already initialized at: <path>`` and exits 0 without changing anything.
+A symlink at that path is refused. ``--settings`` is ignored whenever the
+settings file already exists.
 
 ``init`` says so when ``--settings`` was given and is not in force. If the
 object is not what the wiki's settings file holds once the command has run,
@@ -296,21 +303,18 @@ stands, as ``wiki config`` does. One stderr line names the file and the
 mapping line it lacks, under ``--quiet`` too, and the exit code stays 0; see
 :doc:`/guide/merge-driver`.
 
-``init`` refuses to scaffold inside an enclosing wiki, refuses to scaffold
-while ``.wiki/settings.json`` is missing and git still holds it (see
-:doc:`/configuration`), refuses an invalid wiki name (naming the violated
-rule) before any write, refuses a re-init sweep over merge conflict markers,
-and fails on an invalid ``OFFLINE_MODE`` value before touching the filesystem
-(``OFFLINE_MODE=true`` skips the Front Matter Title download with a warning;
-the bundled plugin needs no network; see :doc:`/configuration`). Each of its
-refusals comes before its first write, so a refused run leaves the tree as it
-was: an ``_index.md`` that is not a file of its own (see
-:doc:`/guide/structure`) or that is a folder, a file of the tree it cannot
-read, a ``.gitattributes`` it cannot read or that is a symlink, a symlink git
-tracks or cannot tell of on the path to the wiki, at ``.wiki`` or at
-``.wiki/cache`` (see :doc:`/guide/structure`), and an Obsidian install that
-would stop part way or go through such a symlink (see :doc:`/guide/obsidian`)
-among them.
+``init`` refuses to scaffold inside an enclosing wiki or to sweep a subfolder
+with its own ``.wiki/settings.json``. Excluded subfolders are outside the
+sweep. An invalid wiki name, merge conflict markers, a missing settings file
+that git still holds or an invalid ``OFFLINE_MODE`` value also stop setup.
+``OFFLINE_MODE=true`` skips the Front Matter Title download with a warning.
+The bundled plugin needs no network (see :doc:`/configuration`).
+
+Before writing to an existing tree, ``init`` checks for unreadable files,
+an ``_index.md`` that is not a file of its own, a symlink at
+``.gitattributes`` and links git tracks or cannot check on the path to the
+wiki, at ``.wiki`` or at ``.wiki/cache`` (see :doc:`/guide/structure`). It also
+checks the Obsidian installation paths (see :doc:`/guide/obsidian`).
 
 .. list-table::
    :header-rows: 1
@@ -408,8 +412,8 @@ when attached to a terminal.
 
    wiki read <name> [--path <dir>] [-l|--lines n:m] [-w|--words n:m] [-c|--chars n:m]
 
-Prints a named entry to stdout verbatim, with no appended newline — redirected
-output round-trips byte-for-byte for LF files (reads normalize CRLF endings).
+Prints a named entry to stdout with no appended newline. Reads normalize
+CRLF and lone CR endings to LF and preserve all other bytes.
 An escape sequence the page holds is printed as written, to a pipe or a file as
 to a terminal; ``match``, ``search`` and ``map`` print page text the same way.
 
@@ -482,22 +486,26 @@ is refused as an invalid slice, as any other malformed one is.
 
 Returns relevant Markdown pages from a local SQLite FTS5 index. The index lives
 at ``.wiki/cache/search.v2.db``, where the cache's own ``.gitignore`` keeps all
-derived state out of commits. Every query first compares path, mtime, and size,
-then updates only added, changed, or removed pages. No explicit build command
-is required.
+derived state out of commits. Search refreshes the whole wiki before ranking
+results, comparing path, mtime, and size to update only added, changed or
+removed pages. A subtree limits only the results. Both text and JSON keep
+paths as spelled on disk, so filenames that differ only in Unicode
+normalization stay distinct where the filesystem allows it.
 
 Ordinary queries quote each whitespace-separated term and combine the terms
 with AND, so FTS5 operators in user text are not executed. ``--prefix`` turns
 the final term into a prefix query. ``--raw`` opts into the full FTS5 query
-grammar instead. BM25 ranks title, frontmatter-desc, heading, and
-frontmatter-tag matches above body prose. Index pages are never returned:
-their generated link blocks duplicate child names and descs, which would crowd
-ranked results with navigation scaffolding. Default output prints score, path,
-and a highlighted body snippet; ``--json`` emits objects with ``path``,
-``snippet``, and ``score`` keys. The score is ordinal — higher means more
-relevant within a single result set — and is not comparable across queries or
-wikis (the text output rounds it to three decimals for display; ``--json``
-carries the full float).
+grammar. The query must be valid on its own even with ``--tag``. A blank
+query exits 2 before opening the index.
+
+BM25 ranks title, frontmatter-desc, heading, and frontmatter-tag matches
+above body prose. Search omits index pages because their generated link
+blocks duplicate child names and descs. Default output prints score, path,
+and a highlighted body snippet. ``--json`` emits one object with a ``results``
+list and a ``summary.results`` count. A higher score means a more relevant
+match within one result set. Scores cannot be compared across queries or
+wikis. Text output rounds scores to three decimals. ``--json`` keeps the
+full precision.
 
 The exit code follows the grep convention: matches exit 0; no match prints
 ``No matches found.`` on stderr and exits 1; an invalid FTS5 query, an
@@ -506,11 +514,11 @@ unresolved wiki, or an index that cannot be used exits 2. The last prints
 another process holds locked for more than 30 seconds. A page larger than
 memory holds exits 2 too, and so does a page modified after April 2262 or
 before September 1677, whose time in nanoseconds the index cannot hold
-(``cannot index <path>: its modification time is out of range``). A page it
-cannot read or decode for any other reason is skipped with a warning and keeps
-its indexed row. The binary carries its
-own SQLite, built with FTS5. With ``--json``, no match still
-prints a document on stdout, the object with an empty ``results`` list.
+(``cannot index <path>: its modification time is out of range``). If search
+cannot inspect, read or decode a page for another reason, it warns and
+keeps any previous entry, so results can include a stale match. The binary
+carries its own SQLite, built with FTS5. With ``--json``, no match still
+prints an object on stdout with an empty ``results`` list.
 
 .. list-table::
    :header-rows: 1
@@ -695,16 +703,21 @@ keeps the tool-owned surfaces in sync with the filesystem (see
 
 ``updated:`` is re-stamped only on files whose content actually changed —
 and, inside a git repository, on a tracked file edited since its last commit
-while its ``updated:`` still matches the committed one, each named in a
-``Restamped`` line (see :doc:`/guide/generation`).
+while its ``updated:`` still matches the committed one. Use ``--full`` to
+see each ``Restamped`` path (see :doc:`/guide/generation`).
 Files the sweep cannot safely fix are left alone with a notice: pages whose
 frontmatter never closes, is valid YAML but not ``key: value`` pairs, is a
 mapping with no column-0 ``key:`` lines, or would be left rejected by its own
 repair; emptied or truncated indexes (restore from git or delete to rebuild);
 symlinks; and files edited concurrently during the run (re-run to converge).
 An entry with a policy-invalid name is left out of its parent index, with a
-``Skipping`` notice, and is otherwise swept as any other: a bare page still
-gains frontmatter, and a folder its own index.
+``Skipping`` notice. A bare page can still gain frontmatter and a folder its
+own index. The sweep skips a page whose name would split its heading across
+lines and skips index generation where the folder path would break a link.
+
+Writing runs report changes only for files actually written, even if a later
+write fails. A link counts when its index is written. If concurrent edits
+prevent every planned write, the summary reads ``Updated 0 files.``
 
 Narration goes to stderr — condensed to one count line per category by
 default (e.g. ``Created 1 new index (fill in its desc)``, ``Added 2 new
@@ -746,12 +759,10 @@ not look outside its scope.
      - Dry run: writes nothing, lists ``Would update: <path>`` lines on
        stdout, ends its narration on stderr with ``N files would change (run
        without --check to apply).`` or ``Nothing to update.``, and exits 1
-       when changes are pending, 0 when clean. A nonzero exit is not
-       an error — it is a formatter-style check result. Narration words each
-       change as pending (``Would add 2 new links``; with ``--full``, ``Would
-       add link: ...``). ``--check`` never restores a missing
-       ``.wiki/settings.json``; only a writing run does, and only when git
-       holds no copy of the file.
+       when changes are pending, 0 when clean or 2 on error. The preview
+       describes pending changes (``Would add 2 new links`` or, with
+       ``--full``, ``Would add link: ...``). ``--check`` never restores a
+       missing ``.wiki/settings.json``.
    * - ``--full``
      - off
      - Print every narration line in emission order.
@@ -1009,7 +1020,8 @@ rather than a raw directory walk: each folder's ``_index.md`` rows are
 iterated in index order, so a file not yet linked (update pending) does not
 appear. An unindexed folder renders as ``name/ (unindexed)`` with no children;
 a row whose target is gone (pending prune) renders ``(broken)`` and is never
-recursed into. Each line has the shape ``[category] name[/] (count): desc``.
+recursed into. Only the first link to a folder expands its children.
+Each line has the shape ``[category] name[/] (count): desc``.
 An empty result prints ``Wiki is empty.``, or ``No entries match.`` when a
 ``name``, ``--category`` or ``--markdown``/``--no-markdown`` narrowed the run;
 an index missing its ``***`` delimiter still maps via a best-effort recovery of

@@ -10,15 +10,43 @@ releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Search returns paths as spelled on disk. The first search rebuilds the local
+  index so distinct Unicode filenames can have separate hits. Map and word
+  counts keep those files distinct too.
+- Vault setup rejects duplicate JSON keys and numbers it cannot write back
+  safely. Staged settings cannot replace a managed plugin's code or manifest.
+- An index cannot share a hard link with a page or another index in the walk.
+  Use separate files so a rewrite cannot split two names for the same content.
+- The regex size limit covers translated patterns as well as the native
+  compiler's output. A small pattern that expands beyond the limit can now
+  report a size error before compilation.
+
 ### Fixed
 
+- `wiki init` refuses an enclosed wiki and legacy hooks before adoption.
+  Explicit paths cannot turn the home configuration into a project wiki.
+- `wiki update` and `wiki new` preserve edits when pages or folders become
+  links, report only completed writes and stop if a loaded policy disappears.
+  Section creation rechecks Git exclusions before the parent sweep.
+- Repairs preserve comments and significant blank lines. A description cannot
+  introduce a conflict marker or lint directive in a parent row. A display field
+  that aliases `updated` is left for manual repair.
+- Git merges protect prose after a damaged index delimiter, preserve quoted keys
+  and multiline dates, and leave unsupported YAML to the text merge. A complete
+  conflict with short markers also blocks updates.
+- Search validates raw queries before combining them with tag filters. A failed
+  file lookup keeps the last searchable copy until the next refresh.
+- Published wheels cannot link skills to a build checkout. A skill refresh
+  stages the replacement before moving the installed copy aside.
+- Interrupted commands can stop while a descendant holds an input pipe. Trace
+  and timing output ignore special files that could block the command.
 - `wiki install` checks both agents' paths before replacing a skill. It refuses
   overlapping source and destination paths, links inside source skills and an
   empty `HOME` for a home install. Empty source directories are skipped.
 - `wiki init`, `wiki new` and `wiki update` recheck settings before writing. If
   another writer saves a different policy, rerun the command.
-- `wiki update` leaves an index alone if a symlink takes its name during the
-  update. The counts cache skips the link too.
 - Repeated leading byte order marks in frontmatter no longer shift fields during
   a timestamp rewrite, duplicate a stamp during a merge or require a second
   update.

@@ -93,12 +93,16 @@ The install is safe on a vault you already use:
 
 - Each staged plugin directory is copied over the matching
   ``.obsidian/plugins/`` directory. Other installed plugins are untouched.
+  For Front Matter Title and Wiki Root Links, setup skips staged copies of
+  ``main.js`` and ``manifest.json`` at the plugin root. A skipped or failed
+  download leaves the installed Front Matter Title code and manifest in place.
 - Each staged top-level ``.json`` file (like ``community-plugins.json``) is
-  created when absent; otherwise it is merged — arrays are union-merged
-  (staged items appended when missing) and objects deep-merged with the
-  staged side winning, so your own enabled plugins and settings survive.
-  Malformed JSON in an existing ``.obsidian/*.json`` file fails the command
-  with an error naming the file.
+  created when absent. For top-level arrays, setup appends missing staged
+  items. It merges objects recursively, with staged values winning,
+  including nested arrays. Staged and installed files read for this step
+  must pass the strict JSON checks in :doc:`/configuration`. Duplicate
+  keys, non-finite numbers and nesting 128 levels deep stop setup before
+  it writes anything.
 - A dot-named entry of ``.wiki/obsidian/``, such as an AppleDouble ``._*``
   file or ``.DS_Store``, is neither read nor copied, at the top level or
   inside a staged plugin.
@@ -137,16 +141,24 @@ The install is safe on a vault you already use:
   whether it is tracked (<the line git failed with>).`` A link git does not
   track is followed, so an ``.obsidian`` folder shared between vaults
   through a link that is not committed, such as one ``.gitignore`` lists,
-  takes the install where it leads. Outside a repository every link is
-  followed.
+  takes the install where it leads. Setup refuses a dangling link at a
+  JSON file it reads or two destination paths that lead to the same
+  folder, even outside a repository.
 - The install checks every folder it makes and every file it writes, and
-  reads and merges every top-level ``.json`` file, before its first write. A
+  plans all top-level JSON merges before its first write. A
   path of the wrong kind is refused with ``Cannot install the Obsidian
   config: <path> is not a folder.`` (or ``... is a folder.`` where it writes
   a file), and so is a staged plugin file that is not a regular file or that
   it may not read (``... is not a regular file.``, ``... cannot be read
   (<reason>).``), with nothing written. A malformed staged ``.json`` file is
   named as ``.wiki/obsidian/<name>``.
+
+For Front Matter Title and Wiki Root Links, setup replaces each file
+atomically. If installing the manifest fails, setup tries to restore the
+previous code or remove the new code on a first install. If another run
+has replaced the code, setup leaves that copy in place and reports where
+it saved any backup. A crash between the two replacements can leave
+mismatched files. Re-run ``wiki config`` to finish setup.
 
 The Front Matter Title plugin
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -223,8 +235,9 @@ is desktop only — the phone build has no filesystem access it could use, so
 stock behavior applies there. The methods it wraps are Obsidian internals,
 not a public API: when the resolver or the link-opening method is
 unavailable after an Obsidian update, the plugin says so in a notice at load
-and installs the layers it can, and on an error inside a method it wraps it
-falls back to stock behavior.
+and installs the layers it can. If it cannot read the vault registry or
+dispatch the URI, it shows the path in a notice and stops. Other errors
+inside a wrapped method fall back to stock behavior.
 
 One step cannot be automated: Obsidian gates community plugins behind
 Restricted Mode. When ``wiki init`` or ``wiki config`` completes with no

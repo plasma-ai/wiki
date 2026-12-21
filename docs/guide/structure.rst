@@ -72,7 +72,8 @@ children, and ``wiki lint`` reports the missing index.
 
 An ``_index.md`` must be a regular file of its own. A command that needs
 the index reports a broken link, a link to a file, a non-regular file such
-as a FIFO, or an index that aliases another page in the walk. For example,
+as a FIFO, or an index that shares a file with another page or index in
+the walk, even through a hard link. For example,
 ``Cannot read notes/_index.md (a symlink).`` names the offending index.
 ``wiki map`` treats a directory at the index path, including a link to a
 directory, as an unindexed folder. It checks for file links even when
