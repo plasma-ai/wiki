@@ -46,18 +46,28 @@ fn rendering_keeps_paragraphs_and_uses_only_the_first_delimiter() {
 #[test_case("---\n\n"; "formatter substituted a thematic break")]
 #[test_case("\n"; "blank line before prose")]
 fn a_missing_delimiter_only_reclaims_the_opening_run(stop: &str) {
-    let page =
-        format!("# Tea\n\n\\[\\[leaf\\_tea|Tea\\]\\]: First.\n  More.\n{stop}Body.\n[[keep|this]]");
+    let page = format!(
+        "# Tea\n\n\\[\\[leaf\\_tea|Tea\\]\\]: Use a\\_b \\[here\\].\n  More.\n\
+         {stop}Body.\n[[keep|this]]"
+    );
     let index = parse_index(&page, "***");
     assert_eq!(
         index.links,
         [Link {
             target: "leaf_tea".to_owned(),
             label: "Tea".to_owned(),
-            desc: "First.\n  More.".to_owned(),
+            desc: "Use a\\_b \\[here\\].\n  More.".to_owned(),
         }]
     );
     assert_eq!(index.user_content, "Body.\n[[keep|this]]");
+}
+
+/// Checks that a parent row cannot absorb the introduction when the delimiter is missing.
+#[test]
+fn prose_can_follow_a_parent_row_without_a_gap() {
+    let index = parse_index("# Tea\n\n[[_index|..]]\nIntro.\n\n[[a|b]]", "***");
+    assert_eq!(index.links.len(), 1);
+    assert_eq!(index.user_content, "Intro.\n\n[[a|b]]");
 }
 
 /// Checks that a body beginning with prose stays whole when the delimiter is missing.
@@ -96,13 +106,13 @@ fn an_empty_listing_keeps_the_break_in_its_prose() {
 /// Checks that a break between the paragraphs of a description cannot start the prose.
 #[test]
 fn a_break_between_rows_stays_in_the_description() {
-    let page = "[[a|a]]: First.\n\n---\n\nSecond.\n\n[[b|b]]: B.\n\n***\n\nBody.";
+    let page = "[[_index|..]]\n\n[[a|a]]: First.\n\n---\n\nSecond.\n\n[[b|b]]: B.\n\n***\n\nBody.";
     let lines: Vec<_> = page.split('\n').collect();
-    assert_eq!(Index::delimiter_line(&lines, "***"), Some(8));
+    assert_eq!(Index::delimiter_line(&lines, "***"), Some(10));
     let index = parse_index(page, "***");
-    assert_eq!(index.links.len(), 2);
-    assert_eq!(index.links[0].desc, "First.\n\n---\n\nSecond.");
-    assert_eq!(index.links[1].desc, "B.");
+    assert_eq!(index.links.len(), 3);
+    assert_eq!(index.links[1].desc, "First.\n\n---\n\nSecond.");
+    assert_eq!(index.links[2].desc, "B.");
     assert_eq!(index.user_content, "Body.");
 }
 

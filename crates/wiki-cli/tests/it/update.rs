@@ -261,6 +261,32 @@ fn a_scope_repairs_a_renamed_page_and_preserves_placeholder_descriptions() -> Te
     Ok(())
 }
 
+/// Checks that a rule in the introduction cannot stand in for a lost delimiter after a parent.
+#[test]
+fn a_parent_row_keeps_the_introduction_before_a_later_break() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let notes = root.join("notes");
+    fs::create_dir(&notes)?;
+    let index = notes.join("_index.md");
+    let prefix = format!(
+        "---\nname: notes\ndesc: Notes.\ncreated: {NOW}\nupdated: {NOW}\n---\n\n\
+        # notes\n\n[[_index|..]]"
+    );
+    let prose = "Intro.\n\n***\n\nTail.\n";
+    fs::write(&index, format!("{prefix}\n{prose}"))?;
+
+    let write = frozen(&sandbox, &["update", "notes"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert_eq!(
+        fs::read_to_string(&index)?,
+        format!("{prefix}\n\n***\n\n{prose}")
+    );
+    let check = sandbox.run(&["update", "notes", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    Ok(())
+}
+
 /// Checks that repairing a damaged delimiter and propagating marker examples converge together.
 #[test]
 fn a_description_cannot_turn_into_a_conflict_or_a_lint_region() -> TestResult {
@@ -276,7 +302,7 @@ fn a_description_cannot_turn_into_a_conflict_or_a_lint_region() -> TestResult {
         "---\nname: example\ndesc: |-\n{desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# example\n"
     );
     fs::write(&page, &source)?;
-    let prose = "Overview.  \n\n***\n\nKeep this too.";
+    let prose = "Overview.  \n\n[[example|Read the example]]\n\n***\n\nKeep this too.";
     let damaged = INDEX.replace(
         "***\n\nOverview.",
         &format!("[[example|example]]: ...\n\n---\n\n{prose}"),

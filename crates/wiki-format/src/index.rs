@@ -52,8 +52,8 @@ impl Index {
 /// The line, stripped, is read as it is first, since a name may hold a real
 /// backslash. Where that reads no row and the line opens with the shape a
 /// formatter's escapes leave (`\[\[` or `\[[`), it is read again with each
-/// escaped bracket and underscore undone, so an escaped row reads as the row
-/// it was. A continuation of a description escapes inside its brackets
+/// escaped bracket and underscore in the link undone. The description keeps
+/// its escapes. A continuation of a description escapes inside its brackets
 /// (`[\[`) and is read as no row.
 pub fn match_link_row(line: &str) -> Option<Link> {
     let stripped = text::strip(line);
@@ -63,8 +63,12 @@ pub fn match_link_row(line: &str) -> Option<Link> {
     if !stripped.starts_with("\\[") {
         return None;
     }
+    // The link ends in `]:` before a description even with escaped brackets.
+    let end = stripped.find("]:").map_or(stripped.len(), |i| i + 2);
+    let (link, desc) = stripped.split_at(end);
     // An escape is a backslash and the one character it escapes, which stays.
-    let candidate = patterns::FORMATTER_ESCAPE.sub_with(stripped, |escape| &escape.as_str()[1..]);
+    let mut candidate = patterns::FORMATTER_ESCAPE.sub_with(link, |escape| &escape.as_str()[1..]);
+    candidate.to_mut().push_str(desc);
     link_row(&candidate)
 }
 
@@ -165,8 +169,10 @@ pub fn parse_index(text: &str, delimiter: &str) -> Index {
 /// delimiter at the end of the rows, a later delimiter in prose cannot
 /// extend the last row's description. A break just below the heading can
 /// end an empty listing. Between ordinary rows a break belongs to the
-/// description. An escaped opening row points to formatter damage even
-/// where the break is attached or the prose holds an example row.
+/// description. The following row must have a colon, since a bare wikilink
+/// can be a paragraph in the prose. An escaped opening row points to
+/// formatter damage even where the break is attached or the prose holds
+/// an example row.
 fn boundary(body: &[&str], delimiter: &str) -> Option<usize> {
     let marker = body
         .iter()
@@ -174,8 +180,18 @@ fn boundary(body: &[&str], delimiter: &str) -> Option<usize> {
     let before = skip_blank(&body[..marker]);
     let rows = opening_rows(before);
     let start = marker - rows.len();
-    let first = rows.first().copied();
-    let escaped = first.is_some_and(|line| text::lstrip(line).starts_with("\\["));
+    let Some((&first, rest)) = rows.split_first() else {
+        return Some(marker);
+    };
+    // A parent has no description. Prose before the next row means the
+    // delimiter is missing and the later break belongs to the author.
+    if let Some(next) = skip_blank(rest).first()
+        && match_link_row(next).is_none()
+        && match_link_row(first).is_some_and(|link| link.label == "..")
+    {
+        return None;
+    }
+    let escaped = text::lstrip(first).starts_with("\\[");
     let mut gap = rows.len() < before.len();
     let mut earlier = None;
     for (i, line) in rows.iter().enumerate() {
@@ -192,13 +208,14 @@ fn boundary(body: &[&str], delimiter: &str) -> Option<usize> {
         } else if earlier.is_some()
             && !escaped
             && gap
-            && patterns::LINK_ROW.match_start(line).is_some()
+            && let Some(row) = patterns::LINK_ROW.match_start(line)
+            && row.get(3).is_some()
         {
             earlier = None;
         }
         gap = line.is_empty();
     }
-    if earlier.is_some() && first.and_then(match_link_row).is_some() {
+    if earlier.is_some() && match_link_row(first).is_some() {
         return earlier;
     }
     Some(marker)
@@ -250,7 +267,8 @@ pub fn reclaim_link_run<'s, 't>(body: &'s [&'t str]) -> (Vec<Link>, &'s [&'t str
             consumed = i + 1;
             break;
         }
-        if pending_blanks > 0 {
+        // A parent row has no description to continue.
+        if pending_blanks > 0 || current.label == ".." {
             break;
         }
         current.desc.push('\n');

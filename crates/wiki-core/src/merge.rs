@@ -395,13 +395,22 @@ fn generated_keys(sides: &[Vec<u8>; 3]) -> Option<Vec<&'static str>> {
         keys.push("created");
     }
     keys.push("updated");
-    // The script only recognizes bare keys. A quoted or tagged key must
-    // participate in the text merge or the script can insert a second copy.
+    // The script replaces every line that looks like a bare key. Leave the
+    // key to Git if that would miss a quoted or tagged key or overwrite a
+    // continuation of an authored value such as a multiline description.
     keys.retain(|&key| {
         blocks.iter().flatten().all(|block| {
-            block
-                .field_text(key)
-                .is_none_or(|field| text::lstrip_chars(field, "\u{feff}").starts_with(key))
+            let lines = block
+                .as_str()
+                .split('\n')
+                .enumerate()
+                .filter_map(|(i, line)| {
+                    let (name, value) = text::lstrip_chars(line, "\u{feff}").split_once(':')?;
+                    (text::rstrip_chars(name, " \t") == key
+                        && (value.is_empty() || value.starts_with([' ', '\t', '\r'])))
+                    .then_some(i + 1)
+                });
+            lines.eq(block.field_line(key))
         })
     });
     Some(keys)

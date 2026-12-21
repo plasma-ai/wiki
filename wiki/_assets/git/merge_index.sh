@@ -292,7 +292,7 @@ if [[ -s "$WORK/ours_separator" ]]; then
     # a row is a line that is one link row whole once stripped, read as
     # Python format.match_link_row reads it (mirroring format._LINK_ROW and
     # its repair): the line as written, else, when it opens on the
-    # formatter's escape-damage shape (\[), with the escapes \[ \] \_ undone,
+    # formatter's escape-damage shape (\[), with \[ \] \_ undone in the link,
     # so a desc continuation opening on a wikilink stays with its row and an
     # escaped side's rows read as wiki update reads them; a row keys on its
     # [[target prefix; continuation and blank lines ride with the row that
@@ -323,14 +323,16 @@ if [[ -s "$WORK/ours_separator" ]]; then
             sub(trailing, "", s)
             return s
         }
-        # the formatter escapes \[ \] \_ undone in one left-to-right pass,
-        # as Python format.match_link_row undoes them
+        # a backslash in the description is authored, so stop at the
+        # closing bracket before its colon, even when that bracket is escaped
         function unescape(s,   out, c, i) {
             out = ""
             for (i = 1; i <= length(s); i++) {
                 c = substr(s, i, 1)
                 if (c == "\\" && i < length(s) && index("[]_", substr(s, i + 1, 1)))
                     c = substr(s, ++i, 1)
+                if (c == "]" && substr(s, i + 1, 1) == ":")
+                    return out c substr(s, i + 1)
                 out = out c
             }
             return out

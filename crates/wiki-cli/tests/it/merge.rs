@@ -407,6 +407,35 @@ fn only_managed_pages_settle_stamps(
     Ok(())
 }
 
+/// Checks that the winning stamp's quotes alone cannot cause a conflict.
+#[test]
+fn a_quoted_page_stamp_keeps_the_shared_comment() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = format!("---\nupdated: {BASE} # reviewed\n---\n");
+    let ours = base.replace(BASE, OURS);
+    let theirs = base.replace(BASE, &format!("'{THEIRS}'"));
+    let result = merge(&sandbox, "notes.md", [&base, &ours, &theirs], 0)?;
+    assert_eq!(result, base.replace(BASE, THEIRS));
+    Ok(())
+}
+
+/// Checks that an alias still names the winning stamp after a clean merge.
+#[test_case(" &day ", ""; "anchor on the key line")]
+#[test_case("\n  &day ", ""; "anchor on the next line")]
+#[test_case(" # reviewed\n  &day ", " # reviewed"; "anchor after a comment")]
+fn a_merged_stamp_keeps_its_anchor(prefix: &str, comment: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = format!("---\nupdated:{prefix}{BASE}\nwhen: *day\n---\n");
+    let ours = base.replace(BASE, OURS);
+    let theirs = base.replace(BASE, THEIRS);
+    let result = merge(&sandbox, "notes.md", [&base, &ours, &theirs], 0)?;
+    assert_eq!(
+        result,
+        format!("---\nupdated: &day {THEIRS}{comment}\nwhen: *day\n---\n")
+    );
+    Ok(())
+}
+
 /// Checks that a timestamp read from a flow or indented mapping cannot
 /// cause a second, column-zero timestamp to be written beside it.
 #[test_case("notes.md", "{updated: 'DATE'}"; "page flow mapping")]
@@ -467,13 +496,27 @@ fn an_excluded_index_still_merges_whole_rows() -> TestResult {
     let base = "# drafts\n\n[[map.png|map]]: Map.\n\n[[plan.svg|plan]]: Plan.\n\n***\n";
     let ours = base.replace("Plan.", "Our plan.");
     let theirs = "# drafts\n\n[[map.png|map]]: County\nmap.\n\n[[plan.svg|plan]]: Their plan.\n\n\
-        \\[\\[a\\_b.png|a\\_b\\]\\]: Extra.\n\n***\n";
+        \\[\\[a\\_b.png|a\\_b\\]\\]: Extra \\[detail\\].\n\n***\n";
     let result = merge(&sandbox, "drafts/_index.md", [base, &ours, theirs], 0)?;
     assert_eq!(
         result,
-        "# drafts\n\n[[a_b.png|a_b]]: Extra.\n\n[[map.png|map]]: County\nmap.\n\n\
+        "# drafts\n\n[[a_b.png|a_b]]: Extra \\[detail\\].\n\n[[map.png|map]]: County\nmap.\n\n\
         [[plan.svg|plan]]: Our plan.\n\n***\n"
     );
+    Ok(())
+}
+
+/// Checks that escaping a row leaves the author's backslashes alone and
+/// cannot hide an asset description edit on the other branch.
+#[test]
+fn an_escaped_asset_row_keeps_the_edited_description() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = "# w\n\n[[map.png|map]]: Use a\\_b.\n\n***\n";
+    let escaped = base.replace("[[map.png|map]]", "\\[\\[map.png|map\\]\\]");
+    let edited = base.replace("a\\_b", "c\\_d");
+    for sides in [[base, &escaped, &edited], [base, &edited, &escaped]] {
+        assert_eq!(merge(&sandbox, "_index.md", sides, 0)?, edited);
+    }
     Ok(())
 }
 
@@ -531,6 +574,26 @@ fn an_index_preserves_authored_fields_across_a_prose_edit(key: &str, space: &str
         .replace("\n---\n", &format!("\n---{space}\n"));
     let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 0)?;
     assert_eq!(result, theirs.replace("Notes.", "Our notes."));
+    Ok(())
+}
+
+/// Checks that a line inside a quoted description merges as authored text
+/// even when it looks like a generated key.
+#[test_case("name"; "name also present")]
+#[test_case("updated"; "no such key")]
+fn generated_keys_inside_descriptions_survive_a_merge(key: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base =
+        format!("---\nname: w\ndesc: \"First\n{key}: last.\"\n---\n\n# w\n\n***\n\nNotes.\n");
+    let ours = base.replace("Notes.", "Our notes.");
+    let theirs = base.replace("last.", "new.");
+    let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 0)?;
+    assert_eq!(result, ours.replace("last.", "new."));
+
+    let ours = base.replace("last.", "ours.");
+    let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 1)?;
+    assert!(result.contains(&format!("{key}: ours.\"")), "{result}");
+    assert!(result.contains(&format!("{key}: new.\"")), "{result}");
     Ok(())
 }
 
@@ -734,14 +797,16 @@ fn an_empty_index_requires_resolution(ours_empty: bool) -> TestResult {
 
 /// Checks that a formatter's thematic break cannot turn authored content
 /// before a later prose delimiter into a generated row's description.
-#[test_case("[[a|a]]: A.\n\n"; "existing row")]
-#[test_case(""; "no rows")]
-fn a_prose_break_cannot_replace_a_damaged_delimiter(rows: &str) -> TestResult {
+#[test_case("[[a|a]]: A.\n\n", ""; "existing row")]
+#[test_case("", ""; "no rows")]
+#[test_case("[[a|a]]: A.\n\n", "[[a|Read A]]\n\n"; "link in the introduction")]
+fn a_prose_break_cannot_replace_a_damaged_delimiter(rows: &str, link: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
-    let base = format!("# w\n\n{rows}***\n\nIntroduction.\n\n***\n\nNotes.\n");
-    let ours = "# w\n\n[[a|a]]: Our description.\n\n***\n\nIntroduction.\n\n***\n\nNotes.\n";
+    let prose = format!("***\n\nIntroduction.\n\n{link}***\n\nNotes.\n");
+    let base = format!("# w\n\n{rows}{prose}");
+    let ours = format!("# w\n\n[[a|a]]: Our description.\n\n{prose}");
     let theirs = base.replace("***\n\nIntroduction.", "---\n\nTheir introduction.");
-    let result = merge(&sandbox, "_index.md", [&base, ours, &theirs], 1)?;
+    let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 1)?;
     assert!(result.contains("restore the *** line"), "{result}");
     assert!(result.contains("Their introduction."), "{result}");
     assert!(result.contains("Our description."), "{result}");

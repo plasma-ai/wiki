@@ -431,7 +431,14 @@ impl Frontmatter {
             return Err(RepairError::NoKeyLine(key.to_owned()));
         }
         let (tail, comments) = grammar::field_comments(indicator, body);
-        let properties = grammar::properties(indicator);
+        // A tag or anchor may follow the key on a later line, even past a
+        // comment. Read the properties before discarding the continuation.
+        let properties = if body.is_empty() {
+            grammar::properties(indicator)
+        } else {
+            let lines = text::split_lines(field).map(|line| grammar::uncommented(line, None));
+            grammar::properties(&lines.collect::<Vec<_>>().join(" "))
+        };
         let now = scalar::quote(now);
         let stamp = format!("{key}: {properties}{now}{tail}{eol}{comments}");
         Ok(self.splice(span, &stamp))

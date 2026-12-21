@@ -114,13 +114,11 @@ pub fn stamp_instant(stamp: &str, policy: &TimestampPolicy) -> Option<StampMomen
     })
 }
 
-/// Returns the texts of the two sides of a merge of a wiki's file, `ours`
-/// and `theirs`, each with the stamps it keeps, as v1's `_settle_stamps`
-/// does.
+/// Returns the two sides of a merge with competing stamps settled.
 ///
 /// Each side takes the later of the two `updated` stamps, and, where the
 /// common ancestor `base` holds no `created` stamp, the earlier of the two
-/// `created` stamps. A tie keeps ours. A key either side lacks, or whose
+/// `created` stamps. A tie keeps our value. A key either side lacks, or whose
 /// stamp either side writes in a form the policy does not read, leaves
 /// both sides as they are.
 ///
@@ -135,41 +133,55 @@ pub fn settle_stamps(
     policy: &TimestampPolicy,
 ) -> Result<(String, String), StampError> {
     let block = |text: &str| wiki_format::parse_page(text).0;
-    let read = |block: Option<&Frontmatter>, key: &str| -> Result<Option<String>, StampError> {
-        let Some(block) = block else {
-            return Ok(None);
-        };
-        Ok(block.read_field(key)?.map(|value| value.into_owned()))
+    let (Some(ours_block), Some(theirs_block)) = (block(ours), block(theirs)) else {
+        return Ok((ours.to_owned(), theirs.to_owned()));
     };
-    let (base_block, ours_block, theirs_block) = (block(base), block(ours), block(theirs));
     // `updated` takes the later stamp; `created`, churn over a base without
     // one, the earlier.
     let mut keys = vec![("updated", Ordering::Greater)];
-    if read(base_block.as_ref(), "created")?.is_none_or(|stamp| stamp.is_empty()) {
+    let base_block = block(base);
+    let created = match &base_block {
+        Some(block) => block.read_field("created")?,
+        None => None,
+    };
+    if created.is_none_or(|stamp| stamp.is_empty()) {
         keys.push(("created", Ordering::Less));
     }
     let (mut ours_settled, mut theirs_settled) = (ours_block.clone(), theirs_block.clone());
     for (key, wins) in keys {
-        let ours_stamp = read(ours_block.as_ref(), key)?;
-        let theirs_stamp = read(theirs_block.as_ref(), key)?;
+        let ours_stamp = ours_block.read_field(key)?;
+        let theirs_stamp = theirs_block.read_field(key)?;
         let (Some(ours_stamp), Some(theirs_stamp)) = (ours_stamp, theirs_stamp) else {
             continue;
         };
+        if ours_stamp == theirs_stamp {
+            // Rewriting a shared stamp can turn a one-sided comment edit
+            // into a conflict. Leave it to Git unless both spellings changed.
+            let ours = ours_block.field_text(key);
+            let theirs = theirs_block.field_text(key);
+            let base = base_block.as_ref().and_then(|block| block.field_text(key));
+            if ours == theirs || ours == base || theirs == base {
+                continue;
+            }
+        }
         let ours_moment = stamp_instant(&ours_stamp, policy);
         let theirs_moment = stamp_instant(&theirs_stamp, policy);
         let (Some(ours_moment), Some(theirs_moment)) = (ours_moment, theirs_moment) else {
             continue;
         };
-        // The winning stamp lands on the other side; a tie keeps ours.
-        if theirs_moment.key().cmp(&ours_moment.key()) == wins {
-            ours_settled = restamped(ours_settled, key, &theirs_stamp)?;
-        } else if theirs_stamp != ours_stamp {
-            theirs_settled = restamped(theirs_settled, key, &ours_stamp)?;
-        }
+        // Git compares lines, so a quoted winner must be written the same
+        // way on both sides. Each side keeps its own comments and anchors.
+        let stamp = if theirs_moment.key().cmp(&ours_moment.key()) == wins {
+            theirs_stamp
+        } else {
+            ours_stamp
+        };
+        ours_settled = ours_settled.restamp(key, &stamp)?;
+        theirs_settled = theirs_settled.restamp(key, &stamp)?;
     }
     Ok((
-        settled(ours, ours_block.as_ref(), ours_settled.as_ref()),
-        settled(theirs, theirs_block.as_ref(), theirs_settled.as_ref()),
+        settled(ours, &ours_block, &ours_settled),
+        settled(theirs, &theirs_block, &theirs_settled),
     ))
 }
 
@@ -219,23 +231,10 @@ pub fn last_write_stamped(
     Ok(modified < start.key() + STAMP_GRACE)
 }
 
-/// Returns `block` with the stamp of `key` written as `stamp`, or no block
-/// where it has none.
-fn restamped(
-    block: Option<Frontmatter>,
-    key: &str,
-    stamp: &str,
-) -> Result<Option<Frontmatter>, StampError> {
-    block
-        .map(|block| block.restamp(key, stamp))
-        .transpose()
-        .map_err(StampError::from)
-}
-
 /// Returns `text` with its block `block` written as `settled`.
-fn settled(text: &str, block: Option<&Frontmatter>, settled: Option<&Frontmatter>) -> String {
-    let rest = &text[block.map_or(0, |block| block.as_str().len())..];
-    format!("{}{rest}", settled.map_or("", Frontmatter::as_str))
+fn settled(text: &str, block: &Frontmatter, settled: &Frontmatter) -> String {
+    let rest = &text[block.as_str().len()..];
+    format!("{}{rest}", settled.as_str())
 }
 
 /// Returns the time of `modified` in seconds since the epoch, as Python's

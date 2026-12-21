@@ -184,6 +184,34 @@ fn offsets_can_reverse_the_order_on_the_clock() -> TestResult {
     Ok(())
 }
 
+/// Checks that competing stamps agree byte for byte without losing anchors or comments.
+#[test_case("2026-01-01", "'2026-01-02'", "2026-01-02"; "theirs later")]
+#[test_case("'2026-01-02'", "2026-01-01", "2026-01-02"; "ours later")]
+#[test_case("'2026-01-02'", "2026-01-02", "2026-01-02"; "same date")]
+#[test_case("'2026-01-02'", "'2026-01-02'", "'2026-01-02'"; "same spelling")]
+fn competing_stamps_merge_despite_different_quotes(
+    ours: &str,
+    theirs: &str,
+    expected: &str,
+) -> TestResult {
+    let page = |stamp: &str| format!("---\nupdated: &day {stamp} # keep\nwhen: *day\n---\n");
+    let (left, right) = stamp::settle_stamps("", &page(ours), &page(theirs), &utc("%Y-%m-%d")?)?;
+    assert_eq!(left, page(expected));
+    assert_eq!(right, page(expected));
+    Ok(())
+}
+
+/// Checks that a comment edit on a shared stamp stays a one-sided change for Git.
+#[test]
+fn a_comment_alone_keeps_the_original_quotes() -> TestResult {
+    let base = "---\nupdated: '2026-01-01'\n---\n";
+    let ours = "---\nupdated: '2026-01-01' # note\n---\n";
+    let (left, right) = stamp::settle_stamps(base, ours, base, &utc("%Y-%m-%d")?)?;
+    assert_eq!(left, ours);
+    assert_eq!(right, base);
+    Ok(())
+}
+
 /// Checks that an equal instant keeps our spelling on both sides.
 #[test]
 fn a_tie_keeps_our_offset_spelling() -> TestResult {
