@@ -807,13 +807,14 @@ mod tests {
     }
 
     /// Checks that shortening the stage never changes which names the folder accepts.
-    #[test]
-    fn a_managed_name_can_fit_in_characters_but_not_bytes() -> anyhow::Result<()> {
+    #[test_case(255 - "語.md".len(); "255 bytes")]
+    #[test_case(255 - "語.md".chars().count(); "255 characters")]
+    fn managed_writes_respect_the_volumes_name_limit(prefix: usize) -> anyhow::Result<()> {
         let top = TempDir::new()?;
         let folder = top.path();
         let parent = File::open(folder)?.into();
-        // The name spans 255 characters and 257 bytes. The stage fits either limit.
-        let target = folder.join(format!("{}語.md", "a".repeat(251)));
+        // A shortened stage fits either limit. The destination must keep its full name.
+        let target = folder.join(format!("{}語.md", "a".repeat(prefix)));
         let direct = File::create(&target);
         let stopped = AtomicBool::new(false);
         let context = Context::new(&stopped);
