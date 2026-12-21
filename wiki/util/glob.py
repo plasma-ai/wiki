@@ -83,23 +83,28 @@ class Glob:
         # before it, or count once a part has reached the end of the path
         places = {0}
         for part, fullmatch in zip(self.parts, self._segments, strict=True):
-            reached = set()
-            for start in places:
-                if part == _FOLDERS:
-                    # no folders, or a non-empty text up to a '/' that spans
-                    # no newline
-                    reached.add(start)
-                    for end in range(start, count - 1):
-                        if '\n' in segments[end]:
-                            break
-                        if (end > start) or segments[start]:
-                            reached.add(end + 1)
-                elif part == _REST:
-                    rest = '/'.join(segments[start:])
-                    if rest and ('\n' not in rest):
-                        reached.add(count)
-                elif (start < count) and fullmatch(segments[start]):
-                    reached.add(start + 1)
+            if fullmatch is not None:
+                reached = {
+                    start + 1
+                    for start in places
+                    if (start < count) and fullmatch(segments[start])
+                }
+            else:
+                # '**/' can skip all folders or end at any slash; a trailing
+                # '**' must take non-empty text through the last segment
+                reached = places.copy() if part == _FOLDERS else set()
+                stop = count - 1 if part == _FOLDERS else count
+                # the first start since a newline reaches every end a later
+                # one can; even two empty segments span a slash
+                first = None
+                for end in range(stop):
+                    if '\n' in segments[end]:
+                        first = None
+                        continue
+                    if (first is None) and (end in places):
+                        first = end
+                    if (first is not None) and ((end > first) or segments[first]):
+                        reached.add(end + 1)
             if not reached:
                 return False
             places = reached

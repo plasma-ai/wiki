@@ -7,6 +7,7 @@ import sys
 
 import pytest
 
+from tests._helpers import _env
 from wiki.util.glob import translate
 
 __all__ = [
@@ -21,7 +22,7 @@ import sys
 from wiki.util.glob import translate
 
 pattern, candidate = sys.argv[1:]
-assert not translate(pattern).match(candidate)
+sys.exit(translate(pattern).match(candidate))
 """
 
 
@@ -89,6 +90,9 @@ assert not translate(pattern).match(candidate)
         ('*\n*/b', 'x\ny/b', True),
         ('**/a/**/b', 'a/x\ny/b', False),
         ('**/a/**/b', 'a/x/b\n/b', False),
+        ('**/*/**/b', 'x/\n/y/b', True),
+        ('**/a/**/b', 'a//b', False),
+        ('**/a/**/b', 'a///b', True),
         ('**/a/**', 'x/a/b\nc', False),
         ('**/a/**/b', '/a/b', False),
         # runs of folders match wherever their segments fit, in order
@@ -98,6 +102,8 @@ assert not translate(pattern).match(candidate)
         ('a/**/a/**/b', 'a/b', False),
         ('**/a/**/b/**', 'x/a/y/b/z/c', True),
         ('**/a/**/b/**', 'a/b/', False),
+        ('**/a/**/b/**', 'a/b//', True),
+        ('**/a/**/*/**', 'a/x/\n/y', True),
         ('**/a/**/b/**', 'a/b/one\ntwo', False),
     ],
     ids=[
@@ -151,6 +157,9 @@ assert not translate(pattern).match(candidate)
         'segment-holds-a-newline',
         'two-folder-runs-never-span-a-newline',
         'two-folder-runs-before-a-newline-segment',
+        'folders-can-start-after-a-newline-segment',
+        'one-empty-folder',
+        'two-empty-folders',
         'folders-and-rest-never-span-a-newline',
         'two-folder-runs-never-empty',
         'folders-in-order',
@@ -159,6 +168,8 @@ assert not translate(pattern).match(candidate)
         'folders-too-shallow',
         'folders-with-a-trailing-subtree',
         'empty-trailing-subtree',
+        'slash-in-trailing-subtree',
+        'rest-can-start-after-a-newline-segment',
         'newline-in-trailing-subtree',
     ],
 )
@@ -176,7 +187,7 @@ def test_translate_matching(pattern: str, candidate: str, matches: bool) -> None
     argnames=('pattern', 'candidate'),
     argvalues=[
         ('*a' * 10 + '*b', 'a' * 60),
-        ('**/a/' * 14 + 'b', 'a/' * 34 + 'c'),
+        ('**/a/' * 14 + 'b/c', 'a/' * 10_000 + 'c'),
     ],
     ids=['stars-in-a-segment', 'runs-of-folders'],
 )
@@ -186,20 +197,15 @@ def test_translate_misses_a_long_candidate_at_once(
 ) -> None:
     """A glob of many stars or many runs of folders misses a long candidate at once.
 
-    Each star but the last matches up to its chunk's first place, in a
-    group no later failure re-enters, so ``*a`` ten times and then ``*b``
-    fails against sixty ``a`` at once. The match keeps the set of
-    segments the next part can start at, so fourteen ``**/a`` and then
-    ``b`` fails against a path 35 segments deep at once. Neither
-    backtracks through every way to split the candidate, as it would for
-    an exclude pattern on every page the walk judges. The probe runs in a
-    child process, so a regression fails the test at its timeout rather
-    than stalling the suite.
+    In the folder case the final segment matches, so the runs must be
+    tried before the missing ``b`` rules the path out. A child process
+    bounds the wait if a match backtracks or scans each suffix in turn.
     """
     result = subprocess.run(
         [sys.executable, '-c', _MISSES, pattern, candidate],
         capture_output=True,
         text=True,
+        env=_env(),
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
