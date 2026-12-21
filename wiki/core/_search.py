@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import functools
 import os
 import pathlib
 import re
 import sqlite3
 import stat
+import time
 import unicodedata
 from collections.abc import Callable, Iterable
 from typing import Optional
@@ -223,6 +225,35 @@ def _open(root: pathlib.Path) -> sqlite3.Connection:
     """Open the self-ignored derived index under ``.wiki/cache``."""
     cache = root / WIKI_CACHE
     cache.mkdir(parents=True, exist_ok=True)
+    try:
+        initialized = (cache / _CACHE_NAME).lstat().st_size > 0
+    except FileNotFoundError:
+        initialized = False
+    if initialized:
+        return _open_index(cache)
+    # Two first searches switching SQLite to WAL can both hold read
+    # locks. SQLite then fails the upgrade without waiting. Serialize
+    # only creation, before a peer can see a journal beside an empty file.
+    directory = os.open(cache, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        deadline = time.monotonic() + _BUSY_TIMEOUT_MS / 1000
+        while True:
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        'Timed out waiting for search index creation.'
+                    ) from None
+                time.sleep(0.01)
+        return _open_index(cache)
+    finally:
+        os.close(directory)
+
+
+def _open_index(cache: pathlib.Path) -> sqlite3.Connection:
+    """Check the database and journals together before opening the index."""
     members = _check_files(cache)
     gitignore = cache / '.gitignore'
     if not gitignore.exists():

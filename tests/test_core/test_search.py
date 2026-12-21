@@ -7,6 +7,8 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -23,6 +25,7 @@ from ._helpers import (
 
 __all__ = [
     'test_search_ranks_metadata_and_refreshes_incrementally',
+    'test_concurrent_first_searches_share_the_index',
     'test_search_serves_an_edited_page_by_its_current_text_alone',
     'test_search_ranks_desc_matches_above_body_prose',
     'test_search_orders_equal_scores_by_path',
@@ -102,6 +105,26 @@ def test_search_ranks_metadata_and_refreshes_incrementally(
     # a removed page leaves the results
     title_hit.unlink()
     assert all(path != 'core/title-hit.md' for path, _, _ in wiki.search('mnemosyne'))
+
+
+def test_concurrent_first_searches_share_the_index(tmp_path: pathlib.Path) -> None:
+    """Readers arriving together can all use the first index and its refresh."""
+    wiki = _make_wiki(tmp_path, folders={'core': ['page']})
+    start = threading.Barrier(4)
+
+    def search() -> list[str]:
+        """Search from a separate reader as soon as all readers are ready."""
+        reader = Wiki(tmp_path)
+        start.wait(timeout=10)
+        return [path for path, *_ in reader.search('content')]
+
+    with ThreadPoolExecutor(max_workers=start.parties) as pool:
+        results = [pool.submit(search) for _ in range(start.parties)]
+        for result in results:
+            assert result.result() == ['core/page.md']
+    (tmp_path / 'core' / 'page.md').write_text('Edited.\n', encoding='utf-8')
+    assert not wiki.search('content')
+    assert wiki.search('edited')[0][0] == 'core/page.md'
 
 
 def test_search_serves_an_edited_page_by_its_current_text_alone(
