@@ -14,7 +14,10 @@ releases.
 
 - Search returns paths as spelled on disk. The first search rebuilds the local
   index so distinct Unicode filenames can have separate hits. Map and word
-  counts keep those files distinct too.
+  counts keep those files distinct too. Both caches check file identity and
+  nanosecond timestamps, including change time, so restoring a modification time
+  after an edit no longer hides the change on most filesystems. Search accepts
+  the full range of file timestamps supported by the system.
 - Vault setup rejects duplicate JSON keys and numbers it cannot write back
   safely. Staged settings cannot replace a managed plugin's code or manifest.
 - An index cannot share a hard link with a page or another index in the walk.
@@ -29,7 +32,8 @@ releases.
   Explicit paths cannot turn the home configuration into a project wiki.
 - `wiki update` and `wiki new` preserve edits when pages or folders become
   links, report only completed writes and stop if a loaded policy disappears.
-  Section creation rechecks Git exclusions before the parent sweep.
+  Section creation rechecks Git exclusions and refuses to sweep a replacement
+  parent. Git checks treat scope names containing wildcard characters literally.
 - Repairs preserve comments and significant blank lines. A description cannot
   introduce a conflict marker or lint directive in a parent row. A display field
   that aliases `updated` is left for manual repair.
@@ -38,7 +42,10 @@ releases.
   conflict with short markers also blocks updates.
 - Search validates raw queries before combining them with tag filters. A failed
   file lookup keeps the last searchable copy until the next refresh. Ctrl-C
-  interrupts a refresh waiting for another writer to release the index.
+  interrupts a refresh waiting for another writer to release the index. Search
+  ranks the same snapshot it refreshed and rebuilds an index with missing
+  signatures or full-text rows.
+- Interrupting `wiki match` preserves warnings for earlier pages.
 - Published wheels cannot link skills to a build checkout. A skill refresh
   stages the replacement before moving the installed copy aside.
 - Interrupted commands can stop while a descendant holds an input pipe. Trace
