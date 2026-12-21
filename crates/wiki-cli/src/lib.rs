@@ -38,11 +38,11 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 /// Runs the command line and returns the status the process exits with.
 ///
 /// A positive outcome exits 0 and a negative one 1. A failure prints
-/// `error: <message>` and exits 2, as a usage error does; a reader that
-/// closed stdout early is not a failure and exits 0, or, for the merge
-/// driver, with the merge's code. A write to stderr that fails changes no
-/// exit code. A run that received SIGINT, SIGTERM, SIGHUP or SIGQUIT ends by
-/// that signal. A panic exits 101.
+/// `error: <message>` and exits 2, as a usage error does, or 255 when the
+/// merge program cannot run. If a reader closes stdout early, the command
+/// exits 0 or, for the merge driver, with the merge's code. A failed write
+/// to stderr changes no exit code. A run that received SIGINT, SIGTERM,
+/// SIGHUP or SIGQUIT ends by that signal. A panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
     catch_file_size_signal();
@@ -99,7 +99,13 @@ pub fn main() -> ExitCode {
         Err(CommandError::Write(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
         Err(error) => {
             output.error(&error);
-            ExitCode::from(2)
+            // Git reads a driver exit of 2 as a conflict, even when the
+            // merge program could not start.
+            if matches!(error, CommandError::Merge(_)) {
+                ExitCode::from(255)
+            } else {
+                ExitCode::from(2)
+            }
         }
     }
 }

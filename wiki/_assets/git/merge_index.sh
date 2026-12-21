@@ -156,6 +156,7 @@ split_frontmatter() {
 }
 
 # ------ leave a binary side to git
+# The script can also run directly, without the driver's input checks.
 # a side that holds a NUL byte is binary to the tools below, which read lines:
 # grep answers "Binary file ... matches" where a line number belongs, and awk
 # cuts a line at the byte -- keep ours as it is and report a conflict in git's
@@ -221,13 +222,17 @@ for SIDE in ours theirs; do
 done
 
 # ------ normalize regenerated keys
+# The frontmatter reader skips leading byte order marks on every line.
+# Match the same text, but emit the original lines, including comments.
+FIELD_START="^($BOM)*"
+
 # a base without a created: stamp (an empty add/add base, a hand-written or
 # imported index, a bare or quoted-empty created: key): both sides seed
 # created: from their own wiki update runs, so the stamps are churn, not
 # authorship -- normalize it too, in the canonical order, so a side gaining
 # both stamps takes them as ours lays them out; a stamp is a plain token or a
 # non-empty quoted scalar after the colon
-grep -Eq "^created[[:blank:]]*:[[:blank:]]+([^[:space:]#\"']|\"[^\"$CR]|'[^'$CR])" \
+grep -Eq "${FIELD_START}created[[:blank:]]*:[[:blank:]]+([^[:space:]#\"']|\"[^\"$CR]|'[^'$CR])" \
     "$WORK/base_fm" || REGENERATED_KEYS=(name created updated)
 
 # normalize the regenerated keys to ours' values on all three inputs, so the
@@ -253,22 +258,23 @@ for KEY in "${REGENERATED_KEYS[@]}"; do
     # `name :` is `name:` while a `name:core` typo is text, and a CRLF bare
     # key still matches; the extent travels through a file, as the
     # environment caps a value's size
-    awk -v key="$KEY" '
+    awk -v key="$KEY" -v prefix="$FIELD_START" '
         BEGIN {
             header = "^" key "[[:blank:]]*:[[:blank:]]*" \
                 "([&!][^[:blank:]]*[[:blank:]]+)*[|>]"
         }
-        found && /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
-        found && !block && /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
-        found && /^[[:space:]]/ {
+        { field = $0; sub(prefix, "", field) }
+        found && field ~ /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
+        found && !block && field ~ /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
+        found && field ~ /^[[:space:]]/ {
             printf "%s", pending
             pending = ""
             print
             next
         }
         found { exit }
-        $0 ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
-            block = ($0 ~ header)
+        field ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
+            block = (field ~ header)
             print
             found = 1
         }
@@ -288,16 +294,17 @@ for KEY in "${REGENERATED_KEYS[@]}"; do
         # closing one -- so the other side adding the key is no change to
         # merge; the extent path travels through the environment, as awk -v
         # would decode a backslash in it
-        HAS_KEY=$(grep -Ec "^${KEY}[[:blank:]]*:([[:blank:]$CR]|$)" "$FM" || true)
+        HAS_KEY=$(grep -Ec "${FIELD_START}${KEY}[[:blank:]]*:([[:blank:]$CR]|$)" "$FM" || true)
         EXTENT="$WORK/extent" awk -v key="$KEY" -v have_extent="$HAVE_EXTENT" \
-            -v has_key="$HAS_KEY" '
+            -v has_key="$HAS_KEY" -v prefix="$FIELD_START" '
             BEGIN {
                 header = "^" key "[[:blank:]]*:[[:blank:]]*" \
                     "([&!][^[:blank:]]*[[:blank:]]+)*[|>]"
             }
-            skipping && /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
-            skipping && !block && /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
-            skipping && /^[[:space:]]/ {
+            { field = $0; sub(prefix, "", field) }
+            skipping && field ~ /^[[:space:]]*$/ { pending = pending $0 "\n"; next }
+            skipping && !block && field ~ /^[[:space:]]*#/ { pending = pending $0 "\n"; next }
+            skipping && field ~ /^[[:space:]]/ {
                 pending = ""
                 next
             }
@@ -316,8 +323,8 @@ for KEY in "${REGENERATED_KEYS[@]}"; do
                 while ((getline line < ENVIRON["EXTENT"]) > 0) print line
                 close(ENVIRON["EXTENT"])
             }
-            $0 ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
-                block = ($0 ~ header)
+            field ~ "^" key "[[:blank:]]*:([[:blank:]\r]|$)" {
+                block = (field ~ header)
                 while ((getline line < ENVIRON["EXTENT"]) > 0) print line
                 close(ENVIRON["EXTENT"])
                 skipping = 1

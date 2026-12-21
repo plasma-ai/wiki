@@ -17,17 +17,19 @@ releases.
   empty `HOME` for a home install. Empty source directories are skipped.
 - `wiki init`, `wiki new` and `wiki update` recheck settings before writing. If
   another writer saves a different policy, rerun the command.
-- `wiki update` leaves a new index alone if a symlink takes its name during the
+- `wiki update` leaves an index alone if a symlink takes its name during the
   update. The counts cache skips the link too.
 - Repeated leading byte order marks in frontmatter no longer shift fields during
-  a timestamp rewrite or require a second update.
+  a timestamp rewrite, duplicate a stamp during a merge or require a second
+  update.
 - `wiki map` checks linked indexes even on a word-count cache hit and follows
   only listed child folders. A folder label on a page or parent link shows as
   broken. Equivalent Unicode spellings cannot redirect a child link to an
   unlisted directory.
 - Search rebuilds a damaged wiki index and leaves unrelated SQLite databases
-  intact. It refuses links to individual database or journal files. To move the
-  index, link the whole cache directory. A busy database stays in place.
+  intact. It refuses links and special files at database and journal paths. To
+  move the index, link the whole cache directory. A read-only index or log
+  triggers a temporary rebuild for that query. A busy database stays in place.
 - Commands check indirect links on the path to a wiki, its configuration and its
   caches. A missing directory before `..` stops a write.
 - Git setup skips existing attributes files whose tracking or local edits Git
@@ -46,7 +48,7 @@ releases.
   in a symlink refusal. Data on stdout keeps its original spelling.
 - `wiki _merge` checks all three original inputs before settling timestamps. A
   NUL byte causes a conflict and leaves the current branch's file intact. An I/O
-  failure stops the merge.
+  failure or a failure to start Git or Bash stops the merge (exit 255).
 - `wiki config` reads the merge driver's `.gitattributes` files before its first
   write, so one it cannot read, such as a folder or a file it may not read,
   stops it with exit 2 and the vault as it was, naming the file from the wiki
@@ -655,17 +657,15 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - A page whose path is not valid UTF-8 is merged as a file the wiki does not
   manage: git's text merge, with no stamps settled. An `_index.md` under such a
   path still takes the index merge.
-- A wiki root whose name starts with `~`, at the top of a repository, is not
-  read as a home directory.
 - A merge whose git writes to stderr while stderr is a closed pipe exits with
-  git's own code, or with 1 where git's code is above 128. 1.x exits 243, which
-  git takes as a failed merge, not a conflict: where git's code is 0 or 1, 2.0
-  settles the merge or records the conflict, and 1.x stops the merge with
+  git's own code. 1.x exits 243, which git takes as a failed merge, not a
+  conflict: where git's code is 0 or 1, 2.0 settles the merge or records the
+  conflict, and 1.x stops the merge with
   `error: failed to execute internal merge`.
 - A merge interrupted while git runs prints nothing git wrote to stderr, where
   1.x prints it before `Interrupted.`.
 - When `bash` or `git` cannot be started, the error line starts `error:` where
-  1.x prints `FileNotFoundError:`, both with exit 2. The merge's own output is
+  1.x prints `FileNotFoundError:`, both with exit 255. The merge's own output is
   passed on once it ends, with the same bytes. Bash calls the embedded script
   `merge_index.sh` in its own messages, where 1.x names its path. The
   `git_fence_unavailable` notice 1.x can print while it judges a page is not

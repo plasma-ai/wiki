@@ -163,6 +163,30 @@ fn an_index_keeps_an_edit_after_repeated_byte_order_marks() -> TestResult {
     Ok(())
 }
 
+/// Keep an authored correction to created and just one copy of the later stamp.
+#[test]
+fn an_index_merge_settles_marked_fields() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let marks = "\u{feff}\u{feff}";
+    let base = format!(
+        "---\nname: w\n{marks}created: 2026-01-02T00:00:00Z\n\
+         updated: 2026-01-03T00:00:00Z\n---\n\n# w\n\n***\n\nNotes.\n"
+    );
+    let ours = base.replace("Notes.", "Our notes.");
+    let theirs = format!(
+        "---\nname: |-\n{marks}  w\ncreated: 2026-01-01T00:00:00Z\n\
+         {marks}updated: 2026-01-04T00:00:00Z\n---\n\n# w\n\n***\n\nNotes.\n"
+    );
+    let (run, merged) = merge(&sandbox, &[], [&base, &ours, &theirs], "7", "w/_index.md")?;
+    assert_eq!(run.status.code(), Some(0), "{run}");
+    assert_eq!(
+        merged,
+        "---\nname: w\ncreated: 2026-01-01T00:00:00Z\n\
+         updated: 2026-01-04T00:00:00Z\n---\n\n# w\n\n***\n\nOur notes.\n"
+    );
+    Ok(())
+}
+
 /// Checks that a pathname that reads as a help flag is merged, not
 /// answered with help, whatever global options come before the command: a
 /// help page would exit 0 with nothing merged, which git takes for a clean
@@ -332,19 +356,27 @@ fn the_merge_programs_exit_code_reaches_git() -> TestResult {
     Ok(())
 }
 
-/// Checks that a merge program that cannot be started fails the run, and
-/// that Ctrl-C while git runs stops the merge with nothing written, each
-/// as v1 ends it.
-#[test]
-fn a_merge_that_cannot_finish_fails_the_run() -> TestResult {
+/// Git must stop the merge if no program could produce a result.
+#[test_case("f.md", "git"; "no git")]
+#[test_case("w/_index.md", "bash"; "no bash")]
+fn a_merge_program_that_cannot_start_fails_the_merge(pathname: &str, program: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
-    let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "f.md"]);
+    let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", pathname]);
     command.env("PATH", sandbox.home());
-    assert_eq!(
-        sandbox.observe(command)?.to_string(),
-        "------- stderr -------\nerror: [Errno 2] No such file or directory: 'git'\n[exit status: 2]\n"
-    );
+    let run = sandbox.observe(command)?;
+    assert_eq!(run.status.code(), Some(255), "{run}");
+    let message = format!("error: [Errno 2] No such file or directory: '{program}'\n");
+    assert_eq!(run.stderr, message);
+    assert_eq!(fs::read(sandbox.work().join(".ours"))?, b"b\n");
+    Ok(())
+}
+
+/// Ctrl-C while git runs stops the merge with nothing written.
+#[test]
+fn an_interrupt_stops_the_merge() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    lay_out(&sandbox, &[], [b"a\n", b"b\n", b"c\n"])?;
     let mut command = sandbox.command(&["_merge", ".base", ".ours", ".theirs", "7", "w/p.md"]);
     command.env("PATH", stub_git(&sandbox, "kill -INT $PPID\nsleep 5")?);
     assert_eq!(

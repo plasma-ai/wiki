@@ -54,8 +54,9 @@ mapping line it lacks:
 
 The command also skips an existing file if Git cannot confirm that it
 tracks the file and checks it for changes. This includes ignored files
-and files marked ``assume-unchanged`` or ``skip-worktree``. It still exits 0 and registers the driver config. Until the line
-is added, the files it would map merge as plain text. A symlink at
+and files marked ``assume-unchanged`` or ``skip-worktree``. The command
+still registers the driver and exits 0. Until the line is added, the files
+it would map merge as plain text. A symlink at
 ``.gitattributes``, even a broken one, stops setup before the first write.
 
 **The driver is per-clone.** The committed ``.gitattributes`` only names the
@@ -72,8 +73,7 @@ still shows both sides. That text merge refuses a binary file with an exit git
 reads as a failed driver, so there a file that holds a NUL byte stops the whole
 merge. The index merge is a bash script the binary carries, so a clone also
 needs ``bash`` and the usual POSIX tools (``awk``, ``sed``,
-``grep``) on ``PATH``; without ``bash`` an index merge exits 2, which git
-records as a conflict. An external driver never sees ``git merge -X``
+``grep``) on ``PATH``. An external driver never sees ``git merge -X``
 options, so ``-X ours`` and ``-X theirs`` do not apply to the files it
 merges.
 
@@ -269,16 +269,17 @@ it is hidden from ``--help`` and there is never a reason to run it by hand. It
 takes no help option of its own, so a pathname such as ``-h.md`` is merged
 like any other. Git hands it the base, ours, and theirs versions, the
 conflict-marker size, and the repo-relative pathname of the merging file. The
-command dispatches on
-the pathname: an ``_index.md`` below a declared wiki root (an ancestor
-holding ``.wiki/settings.json``) gets the region-aware index merge described
-above, a page the wiki manages gets its stamps settled and a three-way text
-merge, and every other file — including an ``_index.md`` outside any wiki,
-such as a static-site generator's content page — gets a plain three-way text
-merge, its conflicts labeled ``ours``/``theirs``. The driver checks
-all three inputs for NUL bytes before changing timestamps. A binary input
-causes a conflict (exit 1) and leaves the current branch's copy unchanged.
-An I/O failure stops the merge.
+command dispatches on the pathname. An ``_index.md`` below a declared wiki
+root (an ancestor holding ``.wiki/settings.json``) gets the region-aware
+index merge described above. For a page the wiki manages, the driver
+settles timestamps and runs a three-way text merge. Other files, including
+an ``_index.md`` outside a wiki, get a plain three-way text merge with
+conflicts labeled ``ours`` and ``theirs``.
+
+The driver checks all three inputs before changing timestamps. A NUL byte
+anywhere in any input causes a conflict (exit 1) and leaves the current copy
+unchanged. An I/O failure or failure to start ``git`` or ``bash`` stops the
+merge (exit 255).
 
 After a clean index merge the command sets the H1 and the row order as
 ``wiki update`` writes them — except that a wiki that holds a hook, or an
