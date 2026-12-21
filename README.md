@@ -210,10 +210,13 @@ cargo run --locked -- map --path examples/hello --no-words
 ```
 
 The lint and docs tools need uv 0.8 or newer. The plugin tests also need Node.js
-on `PATH`. Run `install.sh` with no active virtual environment to set up the
-project environment (`.venv` by default) and install the pre-commit hooks. With
-an environment active, the script syncs that environment and can remove packages
-outside the requested groups.
+on `PATH`.
+
+Run `install.sh` with no active virtual environment to sync the project
+environment (`.venv` by default, or `UV_PROJECT_ENVIRONMENT`). With an
+environment active, the script syncs it in place and can remove packages outside
+the requested groups. In a Git checkout it installs the hooks from the same
+environment. Linked worktrees share these hooks.
 
 ```bash
 ./install.sh --groups=lint,docs
