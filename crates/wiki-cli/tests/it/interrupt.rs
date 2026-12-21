@@ -1,8 +1,11 @@
 //! Signals delivered to wiki while it waits on a child or input.
 
 use std::fs;
+use std::io::Read as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::Stdio;
 use std::thread;
@@ -13,6 +16,43 @@ use crate::support::TestResult;
 use crate::support::git;
 use crate::support::signal;
 use crate::support::spawned::Spawned;
+
+/// Checks that Git's ignore rules still apply when the shell ignores SIGCHLD.
+#[test]
+fn an_ignored_sigchld_preserves_git_status() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    sandbox.git(&root, &["init", "-q"])?;
+    fs::write(root.join(".gitignore"), "draft.md\n")?;
+    fs::write(root.join("draft.md"), "needle\n")?;
+    fs::write(root.join("page.md"), "needle\n")?;
+    let output = sandbox.observe(sandbox.shell("trap '' CHLD; exec \"$0\" match needle"))?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "page.md\n");
+    assert_eq!(output.stderr, "");
+    Ok(())
+}
+
+/// Checks that a signal during the final diagnostic still ends the process by signal.
+#[test]
+fn sigterm_while_reporting_an_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let (mut stderr, writer) = UnixStream::pair()?;
+    stderr.set_read_timeout(Some(signal::DEADLINE))?;
+    let mut command = sandbox.command(&["map"]);
+    // Quoting the control bytes makes the diagnostic fill the socket.
+    command
+        .env("WIKI_THREADS", "\x01".repeat(65_536))
+        .stderr(OwnedFd::from(writer));
+    let mut run = Spawned::new(command)?;
+    let mut prefix = [0; 6];
+    stderr.read_exact(&mut prefix)?;
+    assert_eq!(&prefix, b"error:");
+    signal::send(run.child(), "TERM")?;
+    let output = run.finish()?;
+    assert_eq!(output.status.signal(), Some(signal::SIGTERM), "{output:?}");
+    Ok(())
+}
 
 /// Checks that terminating wiki alone also stops and reaps an unfinished download.
 #[test]
@@ -61,10 +101,7 @@ fn sigterm_during_config_reaps_curl_without_reporting_success() -> TestResult {
 
 #[cfg(feature = "probe")]
 mod probe {
-    use std::io::Read as _;
     use std::io::Write as _;
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
     use std::process::Command;
 
     use test_case::test_case;

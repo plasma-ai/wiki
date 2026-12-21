@@ -99,6 +99,10 @@ pub fn main() -> ExitCode {
         Err(CommandError::Write(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
         Err(error) => {
             output.error(&error);
+            // A signal can end a diagnostic blocked on a stalled reader.
+            if let Some(signal) = interrupt.signal() {
+                return interrupt::terminate(signal);
+            }
             // Git reads a driver exit of 2 as a conflict, even when the
             // merge program could not start.
             if matches!(error, CommandError::Merge(_)) {

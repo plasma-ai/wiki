@@ -2,12 +2,15 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
+use std::process::Stdio;
 
 use serde_json::Value;
 use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::spawned::Spawned;
 
 /// Reads the JSON lines, checking that each reports a stage and a duration.
 fn records(path: &Path) -> TestResult<Vec<Value>> {
@@ -52,6 +55,29 @@ fn each_run_appends_its_own_timings() -> TestResult {
             let args = row["args"].as_array().expect("git arguments");
             assert!(args.contains(&Value::from(operation)), "{row}");
         }
+    }
+    Ok(())
+}
+
+/// Checks that a readerless FIFO and /dev/null both leave the command's output intact.
+#[test_case("WIKI_TRACE" ; "identity")]
+#[test_case("WIKI_TIMINGS" ; "timings")]
+fn special_files_do_not_block_reporting(variable: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("page.md"), "Some words.\n")?;
+    let fifo = sandbox.home().join("records");
+    let made = Command::new("mkfifo").arg(&fifo).status()?;
+    anyhow::ensure!(made.success(), "mkfifo failed");
+    for path in [fifo.as_path(), Path::new("/dev/null")] {
+        let mut command = sandbox.command(&["match", "words", "--lines"]);
+        command
+            .env(variable, path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = Spawned::new(command)?.finish()?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"page.md:1: Some words.\n");
+        assert!(output.stderr.is_empty(), "{output:?}");
     }
     Ok(())
 }

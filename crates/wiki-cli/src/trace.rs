@@ -3,6 +3,7 @@
 use std::fs::OpenOptions;
 use std::io;
 use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use wiki_core::search;
@@ -25,19 +26,26 @@ pub(crate) fn append(path: &Path) {
     if search::check_full_text().is_err() {
         return;
     }
-    // A failed write leaves no record, and the missing record is the report.
-    let _ = write(path);
-}
-
-/// Writes the record in one call, so records appended to one file by several
-/// processes do not mix.
-fn write(path: &Path) -> io::Result<()> {
     // None of the three values holds a character that JSON escapes: a Cargo
     // version, and a commit id or nothing.
     let record = format!(
         "{{\"engine\": \"{ENGINE}\", \"version\": \"{}\", \"build\": \"{BUILD}\"}}\n",
         env!("CARGO_PKG_VERSION"),
     );
-    let mut file = OpenOptions::new().append(true).create(true).open(path)?;
-    file.write_all(record.as_bytes())
+    // A failed write leaves no record, and the missing record is the report.
+    let _ = write(path, &record);
+}
+
+/// Appends the assembled records to a regular file without waiting for a reader.
+pub(crate) fn write(path: &Path, records: &str) -> io::Result<()> {
+    // Open without waiting for a FIFO reader, then check the file we opened.
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(());
+    }
+    file.write_all(records.as_bytes())
 }

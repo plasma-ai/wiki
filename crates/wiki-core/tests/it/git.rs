@@ -13,10 +13,15 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 
+use rustix::io::Errno;
+use rustix::process;
+use rustix::process::Pid;
 use test_case::test_case;
 use wiki_core::Context;
+use wiki_core::child;
 use wiki_core::child::RunChildError;
 use wiki_core::git;
 use wiki_core::git::Git;
@@ -32,6 +37,69 @@ fn candidate(root: &Path, folder: &str, contents: &str, mode: u32) -> TestResult
     let file = bin.join("git");
     fs::write(&file, contents)?;
     fs::set_permissions(file, fs::Permissions::from_mode(mode))?;
+    Ok(())
+}
+
+/// Checks that a cancellation already requested prevents a mutating command from starting.
+#[test]
+fn a_stopped_run_never_starts_git() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    candidate(root, "bin", "#!/bin/sh\n: > \"$HOME/started\"\n", 0o755)?;
+    let git = Git::new(support::vars(root, root.join("bin").into_os_string()));
+    let stop = AtomicBool::new(true);
+    let result = git.run(root, &["config", "key", "value"], None, Context::new(&stop));
+    assert!(matches!(result, Err(RunChildError::Interrupted(_))));
+    assert!(!root.join("started").try_exists()?);
+    Ok(())
+}
+
+/// Checks that a descendant holding stdin open cannot block cancellation or
+/// leave the reaped parent's pid visible to a second signal.
+#[test]
+fn an_inherited_input_pipe_stays_interruptible() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let gate = root.join("gate");
+    support::fifo(&gate)?;
+    let gate = fs::File::options().read(true).write(true).open(gate)?;
+    // The subshell inherits fd 3 and reports its parent's pid only once
+    // it has opened the gate. Closing the gate lets it exit.
+    let script = r#"#!/bin/sh
+exec 3<&0 >/dev/null 2>&1
+(echo $$ > "$HOME/pid"; read -r line) < "$HOME/gate" &
+"#;
+    candidate(&root, "bin", script, 0o755)?;
+    let git = Git::new(support::vars(&root, root.join("bin").into_os_string()));
+    let ready = root.join("pid");
+    let stop = Arc::new(AtomicBool::new(false));
+    let interrupted = Arc::clone(&stop);
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let input = Some(vec![0; 2 << 20]);
+        let result = git.run(&root, &["check-ignore"], input, Context::new(&interrupted));
+        let _ = sender.send(result);
+    });
+    let start = Instant::now();
+    let pid = loop {
+        if let Ok(text) = fs::read_to_string(&ready)
+            && let Ok(raw) = text.trim().parse()
+            && let Some(pid) = Pid::from_raw(raw)
+            && process::test_kill_process(pid) == Err(Errno::SRCH)
+        {
+            break raw;
+        }
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "git was not reaped"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(!child::live().any(|registered| registered == pid));
+    stop.store(true, Ordering::Release);
+    let result = receiver.recv_timeout(Duration::from_secs(10))?;
+    drop(gate);
+    assert!(matches!(result, Err(RunChildError::Interrupted(_))));
     Ok(())
 }
 

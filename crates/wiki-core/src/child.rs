@@ -37,6 +37,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
+use rustix::io::retry_on_intr;
+use rustix::process;
+use rustix::process::Pid;
+use rustix::process::Signal;
+use rustix::process::WaitId;
+use rustix::process::WaitIdOptions;
 use wiki_pytext::codec;
 use wiki_pytext::codec::OSError;
 
@@ -63,8 +69,8 @@ const GRACE: Duration = Duration::from_millis(250);
 /// than a run ever runs together.
 const LIVE_SLOTS: usize = 16;
 
-/// The pid of each child [`run`] has started and not reaped yet, zero in a
-/// free slot.
+/// A free slot holds zero. The signal handler negates a pid while killing it,
+/// so the run cannot reap the child and free its pid during the kill.
 static LIVE: [AtomicI32; LIVE_SLOTS] = [const { AtomicI32::new(0) }; LIVE_SLOTS];
 
 /// A child that ran to its end.
@@ -156,20 +162,23 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     search_in_child(&mut command, exec);
-    let mut child = command
+    context.check_interrupt()?;
+    if context.abandoned() {
+        return Err(Interrupted.into());
+    }
+    let child = command
         .spawn()
         .map_err(|error| spawn_failure(program, error))?;
-    // The slot is freed as the run returns, once the child is reaped.
-    let _held = Held::new(child.id());
+    let mut child = Held::new(child);
     // NOTE: each reader holds a sender and sends nothing, so the channel
     // closes once both pipes are read to their end, and a wait on it wakes
     // then or at the next check of the interrupt, whichever comes first.
     let (sender, closed) = mpsc::channel::<Infallible>();
     // If a pipe worker cannot start, reap the child before returning.
     // Otherwise the child could wait forever for a reader or a writer.
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let stdin = child.process.stdin.take();
+    let stdout = child.process.stdout.take();
+    let stderr = child.process.stderr.take();
     let mut worker_error = |error| {
         let _ = abandon(&mut child);
         RunChildError::Io(error)
@@ -210,6 +219,14 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     let stdout = joined(stdout).map_err(RunChildError::Io)?;
     let stderr = joined(stderr).map_err(RunChildError::Io)?;
     if let Some(writer) = writer {
+        // A descendant can still hold stdin open without reading it.
+        while !writer.is_finished() {
+            context.check_interrupt()?;
+            if context.abandoned() {
+                return Err(Interrupted.into());
+            }
+            thread::sleep(POLL);
+        }
         join(writer).map_err(RunChildError::Io)?;
     }
     Ok(Finished {
@@ -219,39 +236,97 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     })
 }
 
-/// Returns the pid of each child the engine has started and not reaped
-/// yet, for a handler of a second signal to kill before the process ends,
-/// as Python's `subprocess` kills its child on the way out. It loads atomics
-/// alone and allocates nothing, so a signal handler may call it.
+/// Returns a snapshot of registered child pids, which may be reused after
+/// the lookup. A handler that kills children must use [`kill_live`].
 pub fn live() -> impl Iterator<Item = i32> {
     LIVE.iter()
         .map(|slot| slot.load(Ordering::Acquire))
         .filter(|&pid| pid > 0)
 }
 
-/// A slot of [`LIVE`] that holds a child's pid until it is dropped, once the
-/// child is reaped or given up. A child finds no slot only where more run
+/// Kills the registered children on a second signal. Only atomic operations
+/// and `kill` run in the handler. A slot already taken is left to its owner.
+pub fn kill_live() {
+    for slot in &LIVE {
+        kill_registered(slot);
+    }
+}
+
+/// Claims a live pid until the signal has been sent. The reaper cannot
+/// release the pid for reuse while this handler owns it.
+fn kill_registered(slot: &AtomicI32) {
+    let pid = slot.load(Ordering::Acquire);
+    if pid > 0
+        && slot
+            .compare_exchange(pid, -pid, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    {
+        if let Some(child) = Pid::from_raw(pid) {
+            let _ = process::kill_process(child, Signal::KILL);
+        }
+        slot.store(pid, Ordering::Release);
+    }
+}
+
+/// A child and its slot in [`LIVE`]. A child finds no slot only where more run
 /// at once than [`LIVE_SLOTS`], and is then not killed by a second signal.
-struct Held(Option<&'static AtomicI32>);
+struct Held {
+    process: Child,
+    slot: Option<&'static AtomicI32>,
+}
 
 impl Held {
-    /// Holds the pid `pid` in the first free slot.
-    fn new(pid: u32) -> Self {
-        Self(i32::try_from(pid).ok().and_then(|pid| {
-            LIVE.iter().find(|slot| {
-                slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-            })
-        }))
+    /// Holds the child's pid in the first free slot.
+    fn new(process: Child) -> Self {
+        let pid = Pid::from_child(&process).as_raw_pid();
+        let slot = LIVE.iter().find(|slot| {
+            slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        });
+        Self { process, slot }
+    }
+
+    /// Checks for exit without reaping, so the pid stays reserved until
+    /// the handler has given it up.
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let pid = Pid::from_child(&self.process);
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        if retry_on_intr(|| process::waitid(WaitId::Pid(pid), options))?.is_none() {
+            return Ok(None);
+        }
+        self.reap().map(Some)
+    }
+
+    /// Kills the child and reaps it.
+    fn kill(&mut self) -> io::Result<()> {
+        self.process.kill()?;
+        self.reap().map(drop)
+    }
+
+    /// Releases the slot before the operating system can reuse the pid.
+    fn reap(&mut self) -> io::Result<ExitStatus> {
+        self.release();
+        self.process.wait()
+    }
+
+    /// Waits only if the signal handler has claimed this pid.
+    fn release(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            let pid = Pid::from_child(&self.process).as_raw_pid();
+            while slot
+                .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                std::hint::spin_loop();
+            }
+        }
     }
 }
 
 impl Drop for Held {
-    /// Frees the slot.
+    /// Frees the slot on a failed wait.
     fn drop(&mut self) {
-        if let Some(slot) = self.0 {
-            slot.store(0, Ordering::Release);
-        }
+        self.release();
     }
 }
 
@@ -300,7 +375,7 @@ fn read_output<R: Read + Send + 'static>(
 ///
 /// Such a child is ending, so the wait checks for it at once and then at
 /// pauses that grow, checking the run's interrupt between them.
-fn wait(child: &mut Child, context: Context<'_>) -> Result<ExitStatus, RunChildError> {
+fn wait(child: &mut Held, context: Context<'_>) -> Result<ExitStatus, RunChildError> {
     let mut pause = FIRST_PAUSE;
     loop {
         if let Some(status) = child.try_wait().map_err(RunChildError::Io)? {
@@ -323,7 +398,7 @@ fn wait(child: &mut Child, context: Context<'_>) -> Result<ExitStatus, RunChildE
 /// The child has [`GRACE`] to end by itself, as a child that the same
 /// Ctrl-C reached does, cleaning up after itself; a child that has not
 /// ended by then is killed, with no chance to clean up.
-fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
+fn stop(child: &mut Held, interrupted: Interrupted) -> RunChildError {
     let deadline = Instant::now() + GRACE;
     let mut pause = FIRST_PAUSE;
     let stopped = loop {
@@ -332,7 +407,7 @@ fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
                 thread::sleep(pause);
                 pause = (pause * 2).min(POLL);
             }
-            Ok(None) => break child.kill().and_then(|()| child.wait()).map(drop),
+            Ok(None) => break child.kill(),
             ended => break ended.map(drop),
         }
     };
@@ -347,9 +422,9 @@ fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
 ///
 /// No signal reached the child, so it has no grace: it would not end by
 /// itself.
-fn abandon(child: &mut Child) -> RunChildError {
-    match child.kill().and_then(|()| child.wait()) {
-        Ok(_) => RunChildError::Interrupted(Interrupted),
+fn abandon(child: &mut Held) -> RunChildError {
+    match child.kill() {
+        Ok(()) => RunChildError::Interrupted(Interrupted),
         Err(error) => RunChildError::Io(error),
     }
 }
@@ -525,6 +600,7 @@ mod tests {
     use test_case::test_case;
 
     use super::Exec;
+    use super::Held;
     use super::RunChildError;
     use super::spawn_failure;
     use super::stop;
@@ -538,10 +614,26 @@ mod tests {
         reason = "checking the child's exit status requires its process handle"
     )]
     fn an_interrupted_child_can_exit_on_its_own() -> io::Result<()> {
-        let mut child = Command::new("/bin/sh").args(["-c", "exit 23"]).spawn()?;
+        let mut child = Held::new(Command::new("/bin/sh").args(["-c", "exit 23"]).spawn()?);
         let error = stop(&mut child, Interrupted);
-        assert_eq!(child.wait()?.code(), Some(23));
+        assert_eq!(child.process.wait()?.code(), Some(23));
         assert!(matches!(error, RunChildError::Interrupted(_)));
+        Ok(())
+    }
+
+    /// Checks that a second interrupt kills a registered process and the
+    /// waiting thread can still collect its signal status.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checking the child's signal status requires its process handle"
+    )]
+    fn a_second_interrupt_allows_the_child_to_be_reaped() -> io::Result<()> {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let mut child = Held::new(Command::new("/bin/sleep").arg("5").spawn()?);
+        super::kill_registered(child.slot.expect("the child should be registered"));
+        assert_eq!(child.reap()?.signal(), Some(libc::SIGKILL));
         Ok(())
     }
 
