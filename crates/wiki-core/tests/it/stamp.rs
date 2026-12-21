@@ -1,22 +1,12 @@
-//! Tests for the stamps of a block as v1 reads them back.
-//!
-//! The probe holds each reader to v1's on drawn stamps and blocks, with
-//! the times of a file's last write. These tests pin v1's test of a file
-//! edited since its stamp, which reads the period of a stamp in the
-//! policy's zone, what each reader answers at the edges no drawn case is
-//! sure to reach, and the comparison of two times on a zone's clock across
-//! a change of it, where it differs from the order of their instants.
+//! Which stamp survives a merge and which writes count as edits.
 
 use std::fs;
-use std::fs::File;
-use std::fs::FileTimes;
-use std::path::PathBuf;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use tempfile::TempDir;
 use test_case::test_case;
+use wiki_core::clock;
 use wiki_core::settings::TimestampPolicy;
 use wiki_core::stamp;
 use wiki_core::stamp::StampMoment;
@@ -25,304 +15,236 @@ use wiki_pytext::time::TzInfo;
 
 use crate::support::TestResult;
 
-/// The zone of the tests: seven hours west of UTC, as Denver's clocks are
-/// in winter, with no transition.
-const ZONE: &str = "Test/Mountain";
+const LOCAL: &str = "%Y-%m-%dT%H:%M:%S";
+const OFFSET: &str = "%Y-%m-%dT%H:%M:%S%:z";
 
-/// A zone whose clocks change: seven hours west of UTC, and six from the
-/// spring of 2020 to its autumn, as Denver's clocks were.
-const SHIFTING: &str = "Test/Shifting";
-
-/// The offset of [`ZONE`] from UTC, in seconds.
-const OFFSET: i32 = -7 * 3600;
-
-/// The offset of [`SHIFTING`] from UTC in its summer, in seconds.
-const SUMMER_OFFSET: i32 = -6 * 3600;
-
-/// The instant [`SHIFTING`]'s clocks skip from 02:00 to 03:00 on
-/// 2020-03-08, in seconds since the epoch.
-const SPRING_FORWARD: i32 = 1_583_658_000;
-
-/// The instant [`SHIFTING`]'s clocks fall back from 02:00 to 01:00 on
-/// 2020-11-01, in seconds since the epoch.
-const FALL_BACK: i32 = 1_604_217_600;
-
-/// Midnight of 2020-01-01 in [`ZONE`], in seconds since the epoch.
-const MIDNIGHT: i64 = 1_577_862_000;
-
-/// The format of a stamp to the second, with no offset.
-const SECONDS: &str = "%Y-%m-%dT%H:%M:%S";
-
-/// The format of a stamp to the second, with its offset.
-const OFFSET_SECONDS: &str = "%Y-%m-%dT%H:%M:%S%z";
-
-/// The format of the stamps the merges of the tests settle.
-const MERGE_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
-
-/// A stamp of [`MERGE_FORMAT`].
-const EARLY: &str = "2026-01-01T00:00:00Z";
-
-/// A stamp of [`MERGE_FORMAT`] a day after [`EARLY`].
-const LATE: &str = "2026-01-02T00:00:00Z";
-
-/// A temporary folder that holds a folder of zone files.
-struct Sandbox {
-    guard: TempDir,
-    /// The folder of zone files, which holds [`ZONE`] and [`SHIFTING`].
-    zones: PathBuf,
+/// Returns a policy using the given format in UTC.
+fn utc(format: &str) -> TestResult<TimestampPolicy> {
+    Ok(TimestampPolicy {
+        format: Format::new(format)?,
+        format_text: format.to_owned(),
+        zone: TzInfo::UTC,
+        zone_key: None,
+    })
 }
 
-impl Sandbox {
-    /// Makes a sandbox with its zone files.
-    fn new() -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let zones = guard.path().join("zones");
-        fs::create_dir_all(zones.join("Test"))?;
-        fs::write(zones.join(ZONE), fixed_zone(OFFSET))?;
-        fs::write(zones.join(SHIFTING), shifting_zone())?;
-        Ok(Self { guard, zones })
-    }
-
-    /// Returns the timestamp policy of `format` in [`ZONE`].
-    fn policy(&self, format: &str) -> TestResult<TimestampPolicy> {
-        self.policy_in(ZONE, format)
-    }
-
-    /// Returns the timestamp policy of `format` in `zone`.
-    fn policy_in(&self, zone: &str, format: &str) -> TestResult<TimestampPolicy> {
-        Ok(TimestampPolicy {
-            format: Format::new(format)?,
-            format_text: format.to_owned(),
-            zone: TzInfo::zoneinfo(zone, std::slice::from_ref(&self.zones))?,
-            zone_key: Some(zone.to_owned()),
-        })
-    }
-}
-
-/// Returns the TZif data of a zone of version 1 whose one local time type
-/// is `offset` seconds from UTC, named `ABC`, with no transition.
-fn fixed_zone(offset: i32) -> Vec<u8> {
+/// Returns a policy on Denver's clock for 2020, including both clock changes.
+fn mountain(format: &str) -> TestResult<TimestampPolicy> {
+    let folder = tempfile::tempdir()?;
     let mut data = b"TZif".to_vec();
     data.extend([0; 16]);
-    // The counts of the UT and standard indicators, the leap seconds, the
-    // transitions, the local time types and the bytes of the names.
-    for count in [0_u32, 0, 0, 0, 1, 4] {
-        data.extend(count.to_be_bytes());
-    }
-    data.extend(offset.to_be_bytes());
-    data.extend([0, 0]);
-    data.extend(b"ABC\0");
-    data
-}
-
-/// Returns the TZif data of [`SHIFTING`], a zone of version 1 with two
-/// transitions: to its summer time at [`SPRING_FORWARD`], and back at
-/// [`FALL_BACK`].
-fn shifting_zone() -> Vec<u8> {
-    let mut data = b"TZif".to_vec();
-    data.extend([0; 16]);
-    // The counts, as in a fixed zone's data.
+    // Two transitions and two local time types in a version 1 zone file.
     for count in [0_u32, 0, 0, 2, 2, 8] {
         data.extend(count.to_be_bytes());
     }
-    data.extend(SPRING_FORWARD.to_be_bytes());
-    data.extend(FALL_BACK.to_be_bytes());
-    // The type each transition leads to, then the two types: the offset,
-    // whether it is summer time, and where its name starts.
+    data.extend(1_583_658_000_i32.to_be_bytes()); // March 8 at 09:00 UTC
+    data.extend(1_604_217_600_i32.to_be_bytes()); // November 1 at 08:00 UTC
     data.extend([1, 0]);
-    data.extend(OFFSET.to_be_bytes());
+    data.extend((-25_200_i32).to_be_bytes());
     data.extend([0, 0]);
-    data.extend(SUMMER_OFFSET.to_be_bytes());
+    data.extend((-21_600_i32).to_be_bytes());
     data.extend([1, 4]);
     data.extend(b"MST\0MDT\0");
-    data
+    fs::write(folder.path().join("Mountain"), data)?;
+    Ok(TimestampPolicy {
+        zone: TzInfo::zoneinfo("Mountain", &[folder.path().to_owned()])?,
+        zone_key: Some("Mountain".to_owned()),
+        ..utc(format)?
+    })
 }
 
-/// Returns the time `seconds` and `nanoseconds` after the epoch.
-fn time(seconds: i64, nanoseconds: u32) -> SystemTime {
-    let whole = Duration::from_secs(seconds.unsigned_abs());
-    let second = if seconds < 0 {
-        UNIX_EPOCH - whole
-    } else {
-        UNIX_EPOCH + whole
+/// Checks that the unpinned clock reads the wall clock to the second.
+#[test]
+fn an_unpinned_run_uses_the_current_second() -> TestResult {
+    let before = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let instant = clock::now(None, &TzInfo::UTC);
+    let after = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let micros = instant.timestamp_micros().expect("UTC has an offset");
+    assert_eq!(micros % 1_000_000, 0);
+    assert!((before..=after).contains(&u64::try_from(micros / 1_000_000)?));
+    Ok(())
+}
+
+/// Checks that only a closed frontmatter block supplies the last update.
+#[test]
+fn a_stamp_in_prose_or_an_unclosed_block_is_ignored() -> TestResult {
+    for text in [None, Some("updated: body\n"), Some("---\nupdated: open\n")] {
+        assert_eq!(stamp::updated_stamp(text)?, None, "{text:?}");
+    }
+    let page = "---\nupdated: 'stored' # note\n---\nupdated: body\n";
+    assert_eq!(stamp::updated_stamp(Some(page))?.as_deref(), Some("stored"));
+    Ok(())
+}
+
+/// Checks that the grace starts at the stamped instant and excludes its sixtieth second.
+#[test]
+fn write_grace_is_half_open_after_microsecond_rounding() -> TestResult {
+    let policy = utc(OFFSET)?;
+    let stamp = "1970-01-01T01:00:00+0100";
+    let end = UNIX_EPOCH + Duration::from_secs(60);
+    for (time, stamped) in [
+        (UNIX_EPOCH - Duration::from_micros(1), false),
+        (UNIX_EPOCH, true),
+        (end - Duration::from_micros(1), true),
+        (end - Duration::from_nanos(400), false),
+        (end, false),
+    ] {
+        assert_eq!(
+            stamp::last_write_stamped(stamp, time, &policy)?,
+            stamped,
+            "{time:?}"
+        );
+    }
+    assert!(!stamp::last_write_stamped(
+        "yesterday",
+        UNIX_EPOCH,
+        &policy
+    )?);
+    Ok(())
+}
+
+/// Checks that a day stamp covers the whole local day, including the next UTC date.
+#[test]
+fn a_date_stamp_expires_at_local_midnight() -> TestResult {
+    let policy = mountain("%Y-%m-%d")?;
+    let midnight = UNIX_EPOCH + Duration::from_secs(1_577_948_400); // Jan 2, 07:00 UTC
+    assert!(stamp::last_write_stamped(
+        "2020-01-01",
+        midnight - Duration::from_secs(1),
+        &policy
+    )?);
+    assert!(!stamp::last_write_stamped("2020-01-01", midnight, &policy)?);
+    Ok(())
+}
+
+/// Checks that an offset fixes the instant while a local stamp follows the repeated hour.
+#[test]
+fn the_second_occurrence_is_in_grace_only_on_the_local_clock() -> TestResult {
+    let local = mountain(LOCAL)?;
+    let fixed = mountain(OFFSET)?;
+    let first = UNIX_EPOCH + Duration::from_secs(1_604_215_800); // 01:30 MDT
+    let second = first + Duration::from_secs(3_600); // 01:30 MST
+    let write = second + Duration::from_secs(10);
+    let minute = first + Duration::from_secs(60);
+    for (stamp, time, policy, in_grace) in [
+        ("2020-11-01T01:30:00", minute, &local, false),
+        ("2020-11-01T01:30:00", write, &local, true),
+        ("2020-11-01T01:30:00-06:00", write, &fixed, false),
+        ("2020-11-01T08:30:00Z", write, &fixed, true),
+    ] {
+        assert_eq!(
+            stamp::last_write_stamped(stamp, time, policy)?,
+            in_grace,
+            "{stamp} at {time:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that an exact match succeeds even when its grace would exceed year 9999.
+#[test]
+fn a_grace_period_can_overflow_the_last_year() -> TestResult {
+    let policy = utc(OFFSET)?;
+    let stamp = "9999-12-31T23:59:30+00:00";
+    let time = UNIX_EPOCH + Duration::from_secs(253_402_300_770);
+    assert!(!stamp::last_write_stamped(
+        stamp,
+        time - Duration::from_secs(1),
+        &policy
+    )?);
+    assert!(stamp::last_write_stamped(stamp, time, &policy)?);
+    assert!(stamp::last_write_stamped(stamp, time + Duration::from_secs(1), &policy).is_err());
+    let outside = UNIX_EPOCH + Duration::from_secs(i64::MAX.unsigned_abs());
+    assert!(stamp::last_write_stamped(stamp, outside, &policy).is_err());
+    Ok(())
+}
+
+/// Checks that a merge over an empty base takes the earliest creation and latest update.
+#[test]
+fn offsets_can_reverse_the_order_on_the_clock() -> TestResult {
+    let policy = utc(OFFSET)?;
+    // 10:30 on our clock is 08:30 UTC, half an hour before their stamp.
+    let ours = "---\r\ncreated: 2026-01-01T10:30:00+02:00\r\n\
+        updated: >- # keep\r\n  2026-01-01T10:30:00+02:00\r\n---\r\nOurs.";
+    let theirs = "---\ncreated: 2026-01-01T09:00:00Z\n\
+        updated: 2026-01-01T09:00:00Z\n---\nTheirs.\n";
+    let updated = "---\r\ncreated: 2026-01-01T10:30:00+02:00\r\n\
+        updated: 2026-01-01T09:00:00Z # keep\r\n---\r\nOurs.";
+    let created = "---\ncreated: 2026-01-01T10:30:00+02:00\n\
+        updated: 2026-01-01T09:00:00Z\n---\nTheirs.\n";
+
+    let (left, right) = stamp::settle_stamps("", ours, theirs, &policy)?;
+    assert_eq!(left, updated);
+    assert_eq!(right, created);
+
+    let base = "---\ncreated: 2025-01-01T00:00:00Z\n---\n";
+    let (left, right) = stamp::settle_stamps(base, ours, theirs, &policy)?;
+    assert_eq!(left, updated);
+    assert_eq!(right, theirs);
+    Ok(())
+}
+
+/// Checks that an equal instant keeps our spelling on both sides.
+#[test]
+fn a_tie_keeps_our_offset_spelling() -> TestResult {
+    let ours = "---\nupdated: 2026-01-01T10:00:00+0100\n---\nLeft";
+    let theirs = "---\nupdated: 2026-01-01T09:00:00Z\n---\nRight";
+    let (left, right) = stamp::settle_stamps("", ours, theirs, &utc(OFFSET)?)?;
+    assert_eq!(left, ours);
+    assert_eq!(right, "---\nupdated: 2026-01-01T10:00:00+0100\n---\nRight");
+    Ok(())
+}
+
+/// Checks that an absent or invalid stamp leaves only its own key unsettled.
+#[test_case(""; "missing update")]
+#[test_case("updated: yesterday\n"; "invalid update")]
+fn one_bad_stamp_does_not_block_the_other(update: &str) -> TestResult {
+    let ours = format!("---\ncreated: 2026-01-02\n{update}---\nLeft");
+    let theirs = "---\ncreated: 2026-01-01\nupdated: 2026-01-03\n---\nRight";
+    let (left, right) = stamp::settle_stamps("", &ours, theirs, &utc("%Y-%m-%d")?)?;
+    assert_eq!(left, format!("---\ncreated: 2026-01-01\n{update}---\nLeft"));
+    assert_eq!(right, theirs);
+    Ok(())
+}
+
+/// Checks that a page without a block neither gains nor donates stamps.
+#[test]
+fn prose_alone_cannot_settle_a_stamp() -> TestResult {
+    let ours = "updated: 2026-02-01\n";
+    let theirs = "---\nupdated: 2026-01-01\n---\nRight";
+    let (left, right) = stamp::settle_stamps("", ours, theirs, &utc("%Y-%m-%d")?)?;
+    assert_eq!(left, ours);
+    assert_eq!(right, theirs);
+    Ok(())
+}
+
+/// Checks that local stamps compare by wall time even across a skipped hour.
+#[test]
+fn a_later_local_time_can_be_an_earlier_instant() -> TestResult {
+    let policy = mountain(LOCAL)?;
+    let skipped = "2020-03-08T02:30:00";
+    let Some(StampMoment::Zoned(time)) = stamp::stamp_instant(skipped, &policy) else {
+        anyhow::bail!("a skipped time belongs to the wiki's zone");
     };
-    second + Duration::from_nanos(u64::from(nanoseconds))
-}
-
-/// Returns a page whose block holds the stamps `created` and `updated`,
-/// each where it is given.
-fn page(created: Option<&str>, updated: Option<&str>) -> String {
-    let mut lines = vec!["---".to_owned(), "name: page".to_owned()];
-    lines.extend(created.map(|stamp| format!("created: {stamp}")));
-    lines.extend(updated.map(|stamp| format!("updated: {stamp}")));
-    lines.push("---\n\n# Page\n".to_owned());
-    lines.join("\n")
-}
-
-/// Checks that a stamp of a format of the date alone names a whole day in
-/// the policy's zone: a hand edit late on that local day, already the next
-/// day in UTC, is within the stamp's period, and one on the next local day
-/// is an edit.
-#[test_case(23, false ; "same-local-day")]
-#[test_case(36, true ; "next-local-day")]
-fn update_reads_a_stamp_period_in_the_policy_zone(hours: i64, restamped: bool) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let policy = sandbox.policy("%Y-%m-%d")?;
-    let block = wiki_format::build_frontmatter("notes/edited", "2020-01-01", "2020-01-01", "...");
-    let page = sandbox.guard.path().join("edited.md");
-    fs::write(
-        &page,
-        format!("{}\n\n# notes/edited\n\nEdited.\n", block.as_str()),
-    )?;
-    let moment = time(MIDNIGHT + hours * 3600, 0);
-    File::options()
-        .write(true)
-        .open(&page)?
-        .set_times(FileTimes::new().set_modified(moment))?;
-    let text = fs::read(&page)?;
-    let stamp = stamp::updated_stamp(Some(str::from_utf8(&text)?))?
-        .ok_or_else(|| anyhow::anyhow!("the page should hold a stamp"))?;
-    assert_eq!(stamp, "2020-01-01");
-    let modified = fs::metadata(&page)?.modified()?;
-    assert_eq!(
-        !stamp::last_write_stamped(&stamp, modified, &policy)?,
-        restamped
-    );
+    assert_eq!(time.timestamp_micros(), Some(1_583_659_800_000_000)); // 09:30 UTC
+    let ours = "---\nupdated: 2020-03-08T03:10:00\n---\nLeft"; // 09:10 UTC
+    let theirs = format!("---\nupdated: {skipped}\n---\nRight");
+    let (left, right) = stamp::settle_stamps("", ours, &theirs, &policy)?;
+    assert_eq!(left, ours);
+    assert_eq!(right, "---\nupdated: 2020-03-08T03:10:00\n---\nRight");
     Ok(())
 }
 
-/// Checks that a write within the grace after a stamp's moment is the
-/// write that stamped the file, whether the stamp takes the zone's clock or
-/// names an offset of its own, and that a write at the grace's end, before
-/// the moment, hours past it or beside a stamp that does not read is not.
-/// A time is read to the microsecond, its fraction rounded half to even
-/// and carried into the next second, on either side of the epoch; and a
-/// stamp with no offset is compared on the zone's clock, which repeats an
-/// hour as it falls back.
-#[test_case(ZONE, SECONDS, "2020-01-01T00:00:00", MIDNIGHT, 0, true ; "zoned at the moment")]
-#[test_case(ZONE, SECONDS, "2020-01-01T00:00:00", MIDNIGHT + 59, 0, true ; "zoned within the grace")]
-#[test_case(ZONE, SECONDS, "2020-01-01T00:00:00", MIDNIGHT + 60, 0, false ; "zoned past the grace")]
-#[test_case(ZONE, SECONDS, "2020-01-01T00:01:00", MIDNIGHT, 0, false ; "before the moment")]
-#[test_case(ZONE, SECONDS, "not a stamp", MIDNIGHT, 0, false ; "a stamp that does not read")]
-#[test_case(ZONE, OFFSET_SECONDS, "2020-01-01T07:00:00+0000", MIDNIGHT + 30, 0, true ; "an offset of its own")]
-#[test_case(ZONE, OFFSET_SECONDS, "2020-01-01T00:00:00+0000", MIDNIGHT + 30, 0, false ; "an offset seven hours off")]
-#[test_case(ZONE, SECONDS, "2020-01-01T00:00:00", MIDNIGHT + 59, 999_999_000, true ; "a fraction short of the grace")]
-#[test_case(ZONE, SECONDS, "2020-01-01T00:00:00", MIDNIGHT + 59, 999_999_600, false ; "a fraction carried to the grace")]
-#[test_case(ZONE, SECONDS, "1969-12-31T16:59:58", -2, 0, true ; "a whole second before the epoch")]
-#[test_case(ZONE, SECONDS, "1969-12-31T16:59:30", -2, 500_000_000, true ; "a fraction before the epoch")]
-#[test_case(SHIFTING, SECONDS, "2020-11-01T01:30:00", 1_604_219_410, 0, true ; "an hour and ten seconds across the fall")]
-#[test_case(SHIFTING, SECONDS, "2020-11-01T01:30:00", 1_604_215_870, 0, false ; "seventy seconds before the fall")]
-fn a_write_within_the_grace_is_the_stamping_write(
-    zone: &str,
-    format: &str,
-    stamp: &str,
-    seconds: i64,
-    nanoseconds: u32,
-    stamped: bool,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let policy = sandbox.policy_in(zone, format)?;
-    let modified = time(seconds, nanoseconds);
-    assert_eq!(
-        stamp::last_write_stamped(stamp, modified, &policy)?,
-        stamped
-    );
-    Ok(())
-}
-
-/// Checks that a time past the years Python's `datetime` holds, or a
-/// stamp whose grace ends past them, is an error, as v1 raises.
-#[test_case(OFFSET_SECONDS, "9999-12-31T23:59:30+0000", 253_402_300_780 ; "a grace past the last second")]
-#[test_case(SECONDS, "2020-01-01T00:00:00", i64::MAX ; "a time past 64 bits of seconds")]
-fn a_time_past_the_years_python_holds_is_an_error(
-    format: &str,
-    stamp: &str,
-    seconds: i64,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let policy = sandbox.policy(format)?;
-    assert!(stamp::last_write_stamped(stamp, time(seconds, 0), &policy).is_err());
-    Ok(())
-}
-
-/// Checks that a stamp with no offset takes its zone at the offset in
-/// force before a change of the clock, inside the hour the spring skips
-/// and the hour the autumn repeats alike.
-#[test_case("2020-03-08T02:30:00", OFFSET, 1_583_659_800 ; "inside the gap")]
-#[test_case("2020-11-01T01:30:00", SUMMER_OFFSET, 1_604_215_800 ; "inside the fold")]
-fn a_stamp_takes_the_offset_before_a_change_of_the_clock(
-    stamp: &str,
-    offset: i32,
-    instant: i64,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let policy = sandbox.policy_in(SHIFTING, SECONDS)?;
-    let Some(StampMoment::Zoned(moment)) = stamp::stamp_instant(stamp, &policy) else {
-        anyhow::bail!("{stamp} should read as a time on the zone's clock");
-    };
-    let read = moment.offset().map(|offset| offset.microseconds());
-    assert_eq!(read, Some(i64::from(offset) * 1_000_000));
-    assert_eq!(moment.timestamp_micros(), Some(instant * 1_000_000));
-    Ok(())
-}
-
-/// Checks the `updated` stamp read of a text: none for no text or a text
-/// with no block, and the block's own.
-#[test_case(None, None ; "no text")]
-#[test_case(Some("Text.\n"), None ; "no block")]
-#[test_case(Some("---\nname: page\nupdated: u\n---\n"), Some("u") ; "a stamp")]
-fn a_text_reads_its_updated_stamp(text: Option<&str>, stamp: Option<&str>) -> TestResult {
-    assert_eq!(stamp::updated_stamp(text)?.as_deref(), stamp);
-    Ok(())
-}
-
-/// Checks that a merge settles each side's stamps: the later `updated`
-/// stamp and, over a base with no `created` stamp, the earlier `created`
-/// stamp land on both sides, a tie keeps both, and a side with no block or
-/// a stamp the format does not read leaves both as they are. Stamps with no
-/// offset compare on the zone's clock: across the hour the spring skips,
-/// the later by the clock wins, though it names the earlier instant.
-#[test_case(ZONE, &page(Some(EARLY), Some(EARLY)), &page(Some(EARLY), Some(EARLY)), &page(Some(EARLY), Some(LATE)), (&page(Some(EARLY), Some(LATE)), &page(Some(EARLY), Some(LATE))) ; "the later updated stamp lands on ours")]
-#[test_case(ZONE, &page(Some(EARLY), Some(EARLY)), &page(Some(EARLY), Some(LATE)), &page(Some(EARLY), Some(EARLY)), (&page(Some(EARLY), Some(LATE)), &page(Some(EARLY), Some(LATE))) ; "the later updated stamp lands on theirs")]
-#[test_case(ZONE, &page(Some(EARLY), Some(EARLY)), &page(Some(EARLY), Some(LATE)), &page(Some(EARLY), Some(LATE)), (&page(Some(EARLY), Some(LATE)), &page(Some(EARLY), Some(LATE))) ; "a tie keeps both")]
-#[test_case(ZONE, &page(None, Some(EARLY)), &page(Some(LATE), Some(EARLY)), &page(Some(EARLY), Some(EARLY)), (&page(Some(EARLY), Some(EARLY)), &page(Some(EARLY), Some(EARLY))) ; "the earlier created stamp over a base without one")]
-#[test_case(ZONE, &page(Some(EARLY), Some(EARLY)), &page(Some(LATE), Some(EARLY)), &page(Some(EARLY), Some(EARLY)), (&page(Some(LATE), Some(EARLY)), &page(Some(EARLY), Some(EARLY))) ; "a base's created stamp keeps both")]
-#[test_case(ZONE, &page(Some(EARLY), Some(EARLY)), &page(Some(EARLY), Some("yesterday")), &page(Some(EARLY), Some(LATE)), (&page(Some(EARLY), Some("yesterday")), &page(Some(EARLY), Some(LATE))) ; "a stamp the format does not read")]
-#[test_case(ZONE, &page(Some(EARLY), Some(EARLY)), "Text with no block.\n", &page(Some(EARLY), Some(LATE)), ("Text with no block.\n", &page(Some(EARLY), Some(LATE))) ; "a side with no block")]
-#[test_case(SHIFTING, &page(None, Some("2020-03-08T02:30:00")), &page(None, Some("2020-03-08T02:30:00")), &page(None, Some("2020-03-08T03:10:00")), (&page(None, Some("2020-03-08T03:10:00")), &page(None, Some("2020-03-08T03:10:00"))) ; "the later by the clock across the gap")]
-fn a_merge_settles_the_stamps_of_both_sides(
-    zone: &str,
-    base: &str,
-    ours: &str,
-    theirs: &str,
-    settled: (&str, &str),
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let format = if zone == SHIFTING {
-        SECONDS
-    } else {
-        MERGE_FORMAT
-    };
-    let policy = sandbox.policy_in(zone, format)?;
-    let (ours, theirs) = stamp::settle_stamps(base, ours, theirs, &policy)?;
-    assert_eq!((ours.as_str(), theirs.as_str()), settled);
-    Ok(())
-}
-
-/// The merge updates the stamp on its own line. The preceding field and
-/// byte order marks in the source and in the authored value stay intact.
-#[test_case("\u{feff}"; "a single mark")]
+/// Checks that byte order marks cannot move the edit onto the preceding field.
+#[test_case("\u{feff}"; "one mark")]
 #[test_case("\u{feff}\u{feff}"; "two marks")]
 #[test_case("\u{feff}\u{feff}\u{feff}"; "three marks")]
-fn settling_a_stamp_preserves_the_preceding_field(marks: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let policy = sandbox.policy(MERGE_FORMAT)?;
-    let base = page(None, Some(EARLY));
-    let ours =
-        format!("---\n{marks}\nname: page\ndesc: Keep \u{feff}this.\nupdated: {EARLY}\n---\n");
-    let theirs = page(None, Some(LATE));
-    let (left, right) = stamp::settle_stamps(&base, &ours, &theirs, &policy)?;
-    assert_eq!(left, ours.replace(EARLY, LATE));
+fn a_restamp_preserves_marks_in_the_source_and_description(marks: &str) -> TestResult {
+    let prefix = format!("---\n{marks}\nname: page\ndesc: Keep \u{feff}this.\n");
+    let ours = format!("{prefix}updated: 2026-01-01\n---\n");
+    let theirs = "---\nupdated: 2026-01-02\n---\n";
+    let (left, right) = stamp::settle_stamps("", &ours, theirs, &utc("%Y-%m-%d")?)?;
+    assert_eq!(left, format!("{prefix}updated: 2026-01-02\n---\n"));
     assert_eq!(right, theirs);
     Ok(())
 }

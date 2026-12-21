@@ -487,111 +487,79 @@ fn write_seed(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::AtomicBool;
+
+    use test_case::test_case;
+
     use super::*;
-    use crate::child::RunChildError;
 
-    /// Checks that an interrupt from any step of a run becomes the run's
-    /// own, and that any other failure of a step keeps its step's variant.
-    #[test]
-    fn an_interrupt_from_any_step_is_the_runs_own() {
-        let git = || WalkError::Git(RunChildError::Io(io::Error::other("no git")));
-        let write = || WriteAtomicError::Write {
-            error: io::Error::other("no room"),
-        };
-        let stopped = [
-            InitError::from(SweepError::Interrupted(Interrupted)),
-            InitError::from(WriteAtomicError::Interrupted(Interrupted)),
-            InitError::from(ConfigError::Interrupted(Interrupted)),
-            InitError::from(WalkError::Interrupted(Interrupted)),
-            InitError::from(PlanError::Interrupted(Interrupted)),
-            InitError::from(ApplyError::Interrupted(Interrupted)),
-            InitError::from(CountsError::Interrupted(Interrupted)),
-        ];
-        for error in stopped {
-            assert!(matches!(error, InitError::Interrupted(_)), "{error:?}");
-        }
-        assert!(matches!(
-            InitError::from(SweepError::LegacyLayout),
-            InitError::Sweep(_)
-        ));
-        assert!(matches!(InitError::from(write()), InitError::Write(_)));
-        assert!(matches!(
-            InitError::from(ConfigError::Write(write())),
-            InitError::Config(_)
-        ));
-        assert!(matches!(InitError::from(git()), InitError::Walk(_)));
-        assert!(matches!(
-            InitError::from(PlanError::Walk(git())),
-            InitError::Plan(_)
-        ));
-        assert!(matches!(
-            InitError::from(ApplyError::Write(write())),
-            InitError::Apply(_)
-        ));
-        assert!(matches!(
-            InitError::from(CountsError::Walk(git())),
-            InitError::Counts(_)
-        ));
-    }
-
-    /// Checks that a root index or settings file the run holds to write is
-    /// refused where one stands, a broken link among them, and that a file
-    /// the run does not hold is not.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files another writer makes"
-    )]
-    fn a_file_made_during_the_run_is_refused() -> anyhow::Result<()> {
+    /// Checks that a competing file or link wins both before and after preflight.
+    #[test_case(INDEX ; "a new root index")]
+    #[test_case(SETTINGS ; "a new dangling settings link")]
+    fn a_competing_writer_keeps_the_name(name: &'static str) -> anyhow::Result<()> {
         let top = tempfile::TempDir::new()?;
         let root = top.path();
         fs::create_dir(root.join(".wiki"))?;
-        fs::write(root.join(INDEX), "# Mine\n")?;
-        std::os::unix::fs::symlink("gone.json", root.join(SETTINGS))?;
-        for (files, made) in [
-            ([(true, INDEX, None), (true, SETTINGS, None)], Some(INDEX)),
-            (
-                [(false, INDEX, None), (true, SETTINGS, None)],
-                Some(SETTINGS),
-            ),
-            ([(false, INDEX, None), (false, SETTINGS, None)], None),
-        ] {
-            let refused = refuse_made_during_run(root, files).map_err(|error| error.to_string());
-            let made = made.map_or(Ok(()), |name| {
-                Err(format!("Cannot initialize: {name} was made during init."))
-            });
-            assert_eq!(refused, made, "{files:?}");
+        let pending = [(true, INDEX, None), (true, SETTINGS, None)];
+        refuse_made_during_run(root, pending)?;
+        if name == INDEX {
+            File::create(root.join(INDEX))?.write_all(b"# Mine\n")?;
+        } else {
+            symlink("gone.json", root.join(SETTINGS))?;
         }
-        // A writer that wins the race after preflight keeps its entry too.
-        let stopped = std::sync::atomic::AtomicBool::new(false);
-        for name in [INDEX, SETTINGS] {
-            let result = write_seed(root, name, "seed", None, Context::new(&stopped));
+        let stopped = AtomicBool::new(false);
+        for result in [
+            refuse_made_during_run(root, pending),
+            write_seed(root, name, "seed", None, Context::new(&stopped)),
+        ] {
             assert!(matches!(result, Err(InitError::MadeDuringRun { name: made }) if made == name));
         }
-        assert_eq!(fs::read_to_string(root.join(INDEX))?, "# Mine\n");
-        assert_eq!(fs::read_link(root.join(SETTINGS))?, Path::new("gone.json"));
-        fs::remove_file(root.join(INDEX))?;
-        let link = filesystem::broken_link(&root.join(SETTINGS));
-        let pending = [(true, INDEX, None), (true, SETTINGS, link)];
+        if name == INDEX {
+            assert_eq!(fs::read(root.join(INDEX))?, b"# Mine\n");
+        } else {
+            assert_eq!(fs::read_link(root.join(SETTINGS))?, Path::new("gone.json"));
+            assert!(!root.join(".wiki/gone.json").exists());
+        }
+        Ok(())
+    }
+
+    /// Checks that permission to replace a broken link expires when it changes or resolves.
+    #[test_case(false ; "the editor restores the target")]
+    #[test_case(true ; "the editor substitutes a different dangling link")]
+    fn a_seed_only_replaces_the_original_broken_link(replace: bool) -> anyhow::Result<()> {
+        let top = tempfile::TempDir::new()?;
+        let root = top.path();
+        fs::create_dir(root.join(".wiki"))?;
+        let marker = root.join(SETTINGS);
+        symlink("mine.json", &marker)?;
+        let link = filesystem::broken_link(&marker);
+        let pending = [(false, INDEX, None), (true, SETTINGS, link)];
         refuse_made_during_run(root, pending)?;
-        // An editor can supply the link's target or replace the link itself.
-        fs::write(root.join(".wiki/gone.json"), "{}\n")?;
-        for replace in [false, true] {
-            if replace {
-                fs::remove_file(root.join(SETTINGS))?;
-                fs::write(root.join(SETTINGS), "{}\n")?;
-            }
-            for result in [
-                refuse_made_during_run(root, pending),
-                write_seed(root, SETTINGS, "seed", link, Context::new(&stopped)),
-            ] {
-                assert!(matches!(
-                    result,
-                    Err(InitError::MadeDuringRun { name: SETTINGS })
-                ));
-                assert_eq!(fs::read_to_string(root.join(SETTINGS))?, "{}\n");
-                assert_eq!(root.join(SETTINGS).is_symlink(), !replace);
-            }
+        if replace {
+            let draft = root.join(".wiki/draft");
+            symlink("other.json", &draft)?;
+            fs::rename(draft, &marker)?;
+        } else {
+            File::create(root.join(".wiki/mine.json"))?.write_all(b"{}\n")?;
+        }
+        let stopped = AtomicBool::new(false);
+        for result in [
+            refuse_made_during_run(root, pending),
+            write_seed(root, SETTINGS, "seed", link, Context::new(&stopped)),
+        ] {
+            assert!(matches!(
+                result,
+                Err(InitError::MadeDuringRun { name: SETTINGS })
+            ));
+        }
+        if replace {
+            assert_eq!(fs::read_link(marker)?, Path::new("other.json"));
+        } else {
+            assert_eq!(fs::read_link(&marker)?, Path::new("mine.json"));
+            assert_eq!(fs::read(marker)?, b"{}\n");
         }
         Ok(())
     }

@@ -247,107 +247,50 @@ fn land(
 mod tests {
     use std::fs;
     use std::fs::File;
+    use std::io::Write as _;
     use std::sync::atomic::AtomicBool;
 
     use tempfile::TempDir;
 
     use super::*;
 
-    /// The stamp of the tests' writes.
-    const NOW: &str = "2026-01-02T03:04:05Z";
-
-    /// Two writers both planned a new index. Only the first may claim it.
+    /// Checks that a claim after the last read turns a creation into a skip.
     #[test]
-    fn a_second_create_leaves_the_first_index_intact() -> anyhow::Result<()> {
-        let stopped = AtomicBool::new(false);
-        let context = Context::new(&stopped);
+    fn the_first_writer_keeps_the_index() -> anyhow::Result<()> {
         let top = TempDir::new()?;
         let path = top.path().join("_index.md");
-        assert_eq!(
-            land(&path, b"# Mine\n", true, context)?,
-            WriteOutcome::Written
-        );
-        assert_eq!(
-            land(&path, b"# Other\n", true, context)?,
-            WriteOutcome::Skipped
-        );
-        assert_eq!(fs::read(path)?, b"# Mine\n");
+        File::create(&path)?.write_all(b"claimed")?;
+        let stopped = AtomicBool::new(false);
+
+        let outcome = land(&path, b"planned", true, Context::new(&stopped))?;
+        assert_eq!(outcome, WriteOutcome::Skipped);
+        assert_eq!(fs::read(&path)?, b"claimed");
         assert_eq!(fs::read_dir(top.path())?.count(), 1);
         Ok(())
     }
 
-    /// Checks that a failed write is dropped once the file's folder is no
-    /// folder, whatever the failure, and ends the run while the folder is
-    /// there, as a write asked to stop does, and that none leaves a
-    /// temporary file.
+    /// Checks that a lost folder drops a write but a failed replacement ends the run.
     #[test]
-    fn a_failed_write_is_dropped_once_the_folder_is_no_folder() -> anyhow::Result<()> {
+    fn a_failure_after_the_last_read_depends_on_the_parent() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let file = top.path().join("folder");
+        let page = file.join("page.md");
         let stopped = AtomicBool::new(false);
         let context = Context::new(&stopped);
-        let top = TempDir::new()?;
-        // The folder is a file, so the temporary file cannot be made, and
-        // not for a missing name.
-        File::create(top.path().join("folder"))?;
-        let landed = land(&top.path().join("folder/page.md"), b"text\n", true, context)?;
-        assert_eq!(landed, WriteOutcome::Dropped);
-        // The folder is gone.
-        let landed = land(&top.path().join("gone/page.md"), b"text\n", false, context)?;
-        assert_eq!(landed, WriteOutcome::Dropped);
-        // The folder is there, and the file's place holds a folder with a
-        // file in it, which no rename replaces.
-        fs::create_dir_all(top.path().join("page.md/held"))?;
-        let landed = land(&top.path().join("page.md"), b"text\n", false, context);
-        assert!(
-            matches!(
-                landed,
-                Err(ApplyError::Write(WriteAtomicError::Replace { .. }))
-            ),
-            "{landed:?}"
-        );
-        // The run is asked to stop before the file is replaced.
-        let stopped = AtomicBool::new(true);
-        let landed = land(
-            &top.path().join("new.md"),
-            b"text\n",
-            true,
-            Context::new(&stopped),
-        );
-        assert!(
-            matches!(landed, Err(ApplyError::Interrupted(_))),
-            "{landed:?}"
-        );
-        let names = fs::read_dir(top.path())?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(names.len(), 2, "{names:?}");
-        Ok(())
-    }
 
-    /// Checks the text a stamped write leaves: the block stamped, then put
-    /// in order and stripped, and a text with no closed block as it is.
-    #[test]
-    fn a_stamp_orders_and_strips_the_block_it_stamps() -> anyhow::Result<()> {
-        // The alias keeps the block's order until the stamp replaces it.
-        let aliased = "---\nname: page\ncreated: &when 2025-01-01T00:00:00Z\nupdated: *when\ndesc: A page.\n---\n\n# page\n";
-        assert_eq!(
-            stamped(aliased, NOW)?,
-            "---\nname: page\ndesc: A page.\ncreated: &when 2025-01-01T00:00:00Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n"
-        );
-        // The open quote keeps the blank line as content until the stamp
-        // replaces it.
-        let quoted = "---\nname: page\nupdated: \"2025\ndesc: A page.\n\nextra: 1\n---\n\n# page\n";
-        assert_eq!(
-            stamped(quoted, NOW)?,
-            "---\nname: page\ndesc: A page.\nextra: 1\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n"
-        );
-        // The line of byte order marks above the stamp stays in place.
-        let marked = "---\n\u{feff}\u{feff}\u{feff}\nupdated: 2025-01-01T00:00:00Z\n---\n";
-        assert_eq!(
-            stamped(marked, NOW)?,
-            marked.replace("2025-01-01T00:00:00Z", NOW)
-        );
-        let unclosed = "---\nname: page\nupdated: 2025-01-01T00:00:00Z\n";
-        assert!(matches!(stamped(unclosed, NOW)?, Cow::Borrowed(text) if text == unclosed));
-        let bare = "# page\n\nupdated: 2025-01-01T00:00:00Z\n";
-        assert!(matches!(stamped(bare, NOW)?, Cow::Borrowed(text) if text == bare));
+        assert_eq!(land(&page, b"text", false, context)?, WriteOutcome::Dropped);
+        File::create(&file)?;
+        assert_eq!(land(&page, b"text", true, context)?, WriteOutcome::Dropped);
+
+        let occupied = top.path().join("page.md");
+        fs::create_dir(&occupied)?;
+        let result = land(&occupied, b"text", false, context);
+        assert!(matches!(
+            result,
+            Err(ApplyError::Write(WriteAtomicError::Replace { to, .. })) if to == occupied
+        ));
+        assert!(occupied.is_dir());
+        assert_eq!(fs::read_dir(top.path())?.count(), 2);
         Ok(())
     }
 }

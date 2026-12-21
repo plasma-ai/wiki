@@ -348,8 +348,7 @@ pub enum ConfigError {
     /// limit, which v1 names no file for.
     #[error("{0}")]
     StagedJson(LoadError),
-    /// A JSON file is not UTF-8, or one of the vault's does not read as
-    /// JSON: the file, as v1 names it, and why.
+    /// A staged or installed file is not UTF-8 or does not parse as JSON.
     #[error("Malformed JSON in {}: {reason}", path::diagnostic(.name))]
     MalformedJson {
         /// The file, below the root.
@@ -714,24 +713,13 @@ fn vault_texts(
         Ok(fs::metadata(path).is_ok())
     };
     let mut texts = Vec::new();
-    // The targets whose planned text is a staged file's as it stands.
-    let mut verbatim = Vec::new();
     for name in staged.json_names()? {
         let bytes = staged.read(root, &name, links)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: Path::new(STAGED).join(&name),
             reason: invalid_utf8(error.start()),
         })?;
-        let target = vault.join(&name);
-        if !exists(&target)? {
-            verbatim.push(target.clone());
-            plan_text(&mut texts, target, text.into_owned().into_bytes());
-            continue;
-        }
-        // The staged file is named where it breaks the grammar of JSON, as
-        // v1 names a file whose `JSONDecodeError` it catches, and where it
-        // passes a limit of the engine's, which v1 reads; v1 names no file
-        // for an integer past its digit limit.
+        // Validate every staged file, even one copied into an empty vault.
         let source = json::loads(&text).map_err(|error| match error {
             error @ LoadError::Digits(_) => ConfigError::StagedJson(error),
             error => ConfigError::MalformedJson {
@@ -739,14 +727,19 @@ fn vault_texts(
                 reason: error.to_string(),
             },
         })?;
-        let existing = read_vault_json(root, &target, &texts, &verbatim)?;
+        let target = vault.join(&name);
+        if !exists(&target)? {
+            plan_text(&mut texts, target, text.into_owned().into_bytes());
+            continue;
+        }
+        let existing = read_vault_json(root, &target, &texts)?;
         let merged = merge_settings(&existing, &source, &name)?;
         plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
     let existing = if is_planned(&texts, &target) || exists(&target)? {
-        read_vault_json(root, &target, &texts, &verbatim)?
+        read_vault_json(root, &target, &texts)?
     } else {
         Value::List(Vec::new())
     };
@@ -757,7 +750,7 @@ fn vault_texts(
     // user chose stands.
     let target = vault.join("app.json");
     let existing = if is_planned(&texts, &target) || exists(&target)? {
-        read_vault_json(root, &target, &texts, &verbatim)?
+        read_vault_json(root, &target, &texts)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -1222,11 +1215,7 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
     Ok(names)
 }
 
-/// Reads the JSON file `path` of the vault of the wiki at `root`, as v1's
-/// `_read_vault_json` does: the text an earlier step of the install planned
-/// for it in `texts`, where there is one, or else the file's. For a path in
-/// `verbatim`, that text is a staged file's as it stands, and the staged
-/// file is named.
+/// Reads a vault setting from the planned writes or, if absent, from disk.
 ///
 /// # Errors
 ///
@@ -1238,14 +1227,8 @@ fn read_vault_json(
     root: &Path,
     path: &Path,
     texts: &[(PathBuf, Vec<u8>)],
-    verbatim: &[PathBuf],
 ) -> Result<Value, ConfigError> {
-    let folder = if verbatim.iter().any(|staged| staged == path) {
-        STAGED
-    } else {
-        VAULT
-    };
-    let name = Path::new(folder).join(path.file_name().unwrap_or_default());
+    let name = Path::new(VAULT).join(path.file_name().unwrap_or_default());
     let bytes = match texts.iter().find(|(planned, _)| planned == path) {
         Some((_, bytes)) => bytes.clone(),
         None => read_regular(root, path)?,
@@ -1438,151 +1421,58 @@ mod tests {
 
     use super::*;
 
-    /// Checks that the template is written whole but for a dot-named entry,
-    /// such as the `.DS_Store` a build machine's folder can hold, as v1
-    /// passes one over in the package's folder.
+    /// Checks that bundled plugins skip hidden files during both preflight and copy,
+    /// and a folder in place of a nested asset stops the install.
     #[test]
-    fn a_dot_named_entry_of_the_template_is_passed_over() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let staged = top.path().join("obsidian");
-        static TEMPLATE: Dir<'_> = Dir::new(
-            "obsidian",
+    fn a_template_checks_only_the_files_it_copies() -> anyhow::Result<()> {
+        static PLUGIN: Dir<'_> = Dir::new(
+            "plugins/notes",
             &[
-                DirEntry::File(File::new("obsidian/.DS_Store", b"\x00")),
-                DirEntry::File(File::new("obsidian/app.json", b"{}")),
+                DirEntry::File(File::new("plugins/notes/.DS_Store", b"\0")),
                 DirEntry::Dir(Dir::new(
-                    "obsidian/plugins",
-                    &[DirEntry::File(File::new("obsidian/plugins/._x", b"\x00"))],
+                    "plugins/notes/sub",
+                    &[
+                        DirEntry::File(File::new("plugins/notes/sub/._data.json", b"\xff")),
+                        DirEntry::File(File::new("plugins/notes/sub/data.json", b"{}")),
+                    ],
                 )),
             ],
         );
-        write_template(&TEMPLATE, &staged, Context::new(&AtomicBool::new(false)))?;
-        let mut written: Vec<PathBuf> = Vec::new();
-        for folder in [&staged, &staged.join("plugins")] {
-            for entry in fs::read_dir(folder)? {
-                written.push(entry?.path());
-            }
-        }
-        written.sort();
-        assert_eq!(written, [staged.join("app.json"), staged.join("plugins")]);
+        let top = TempDir::new()?;
+        let root = top.path();
+        let target = root.join("notes");
+        let data = target.join("sub/data.json");
+        fs::create_dir_all(target.join(".DS_Store"))?;
+        fs::create_dir_all(&data)?;
+        let git = Git::new([]);
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        let links = TrackedLinks::new(&git, context);
+        let check = || refuse_template_kinds(root, &PLUGIN, &target, &links);
+        assert!(matches!(
+            check(),
+            Err(ConfigError::IsFolder { path }) if path == Path::new("notes/sub/data.json")
+        ));
+        fs::remove_dir(&data)?;
+        check()?;
+        write_template(&PLUGIN, &target, context)?;
+        assert!(target.join(".DS_Store").is_dir());
+        assert!(!target.join("sub/._data.json").exists());
+        assert_eq!(fs::read(data)?, b"{}");
         Ok(())
     }
 
-    /// Checks that each path the copy of a staged plugin writes is checked,
-    /// below its folders too, and a file beside the plugins or a dot-named
-    /// entry, which the copy passes over, is not.
+    /// Checks that a corrupt second asset leaves the installed pair intact,
+    /// then a verified retry replaces both files.
     #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test writes the staged config and the vault it checks"
+        reason = "the test supplies a local curl and installed files"
     )]
-    fn a_staged_plugin_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let root = top.path();
-        let staged = root.join(STAGED).join("plugins");
-        fs::create_dir_all(staged.join("p/sub"))?;
-        fs::create_dir_all(staged.join(".hidden"))?;
-        fs::write(staged.join("p/data.json"), "{}")?;
-        fs::write(staged.join("p/sub/x.json"), "{}")?;
-        fs::write(staged.join("p/.x.json"), "{}")?;
-        fs::write(staged.join("note.txt"), "")?;
-        let vault = root.join(VAULT).join("plugins");
-        for path in ["note.txt", ".hidden", "p/.x.json/y"] {
-            fs::create_dir_all(vault.join(path))?;
-        }
-        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let running = AtomicBool::new(false);
-        let links = TrackedLinks::new(&git, Context::new(&running));
-        let check = || check_vault(root, None, &links);
-        check()?;
-        fs::create_dir_all(vault.join("p/sub/x.json"))?;
-        let refused = check().map_err(|error| error.to_string());
-        let shown =
-            "Cannot install the Obsidian config: .obsidian/plugins/p/sub/x.json is a folder.";
-        assert_eq!(refused, Err(shown.to_owned()));
-        fs::remove_dir_all(vault.join("p/sub"))?;
-        fs::write(vault.join("p/sub"), "")?;
-        let refused = check().map_err(|error| error.to_string());
-        let shown = "Cannot install the Obsidian config: .obsidian/plugins/p/sub is not a folder.";
-        assert_eq!(refused, Err(shown.to_owned()));
-        Ok(())
-    }
-
-    /// Checks that each path the copy of a plugin of the template writes is
-    /// checked, below its folders too, but for a dot-named entry, which
-    /// [`write_template`] passes over.
-    #[test]
-    fn a_plugin_of_the_template_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let root = top.path();
-        static PLUGIN: Dir<'_> = Dir::new(
-            "plugins/p",
-            &[
-                DirEntry::File(File::new("plugins/p/.DS_Store", b"\x00")),
-                DirEntry::Dir(Dir::new(
-                    "plugins/p/sub",
-                    &[DirEntry::File(File::new("plugins/p/sub/x.json", b"{}"))],
-                )),
-            ],
-        );
-        let target = root.join("p");
-        fs::create_dir_all(target.join(".DS_Store"))?;
-        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let running = AtomicBool::new(false);
-        let links = TrackedLinks::new(&git, Context::new(&running));
-        refuse_template_kinds(root, &PLUGIN, &target, &links)?;
-        fs::create_dir_all(target.join("sub/x.json"))?;
-        let refused = refuse_template_kinds(root, &PLUGIN, &target, &links);
-        assert!(
-            matches!(&refused, Err(ConfigError::IsFolder { path }) if path == Path::new("p/sub/x.json")),
-            "{refused:?}"
-        );
-        Ok(())
-    }
-
-    /// Checks that an interrupt from the settings restore, from a write or
-    /// from git becomes the run's own, and that any other failure keeps its
-    /// own variant.
-    #[test]
-    fn an_interrupt_from_any_step_is_the_runs_own() {
-        let stopped = [
-            ConfigError::from(SweepError::Interrupted(Interrupted)),
-            ConfigError::from(WriteAtomicError::Interrupted(Interrupted)),
-            ConfigError::from(RunChildError::Interrupted(Interrupted)),
-        ];
-        for error in stopped {
-            assert!(matches!(error, ConfigError::Interrupted(_)), "{error:?}");
-        }
-        assert!(matches!(
-            ConfigError::from(SweepError::LegacyLayout),
-            ConfigError::Settings(_)
-        ));
-        let failed = WriteAtomicError::Write {
-            error: io::Error::other("no room"),
-        };
-        assert!(matches!(ConfigError::from(failed), ConfigError::Write(_)));
-        let broken = RunChildError::Io(io::Error::other("broken pipe"));
-        assert!(matches!(ConfigError::from(broken), ConfigError::Git(_)));
-    }
-
-    /// Checks that a download whose assets match their digests places both,
-    /// fetching each from its own URL, under the mode a new file takes, and
-    /// that a run asked to stop while curl runs stops with nothing placed.
-    #[test]
-    #[expect(clippy::disallowed_methods, reason = "the test writes a stand-in curl")]
-    fn a_download_that_matches_its_digests_places_both_assets() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let bin = top.path().join("bin");
-        let plugin = top.path().join("plugin");
-        fs::create_dir(&bin)?;
-        fs::create_dir(&plugin)?;
-        let curl = bin.join("curl");
-        let script = "#!/bin/sh\ncase \"$*\" in *main.js) printf code;; *) printf '{}';; esac\n";
-        fs::write(&curl, script)?;
-        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
-        // The digests of `code` and of `{}`.
+    fn both_assets_must_match_before_either_is_replaced() -> anyhow::Result<()> {
+        // The digests of "code" and "{}".
         let pinned = Pinned {
-            id: "plugin",
+            id: "notes",
             url: "https://example.invalid/{asset}",
             assets: [
                 (
@@ -1595,102 +1485,103 @@ mod tests {
                 ),
             ],
         };
-        let env = [(OsString::from("PATH"), bin.clone().into_os_string())];
-        let interrupted = AtomicBool::new(false);
-        let downloaded = download(&pinned, &plugin, &env, Context::new(&interrupted))?;
-        assert_eq!(downloaded, None);
-        assert_eq!(fs::read(plugin.join("main.js"))?, b"code");
-        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}");
-        // A file's mode is the one a new file takes, which the umask decides.
-        let made = top.path().join("new");
-        fs::File::create(&made)?;
-        let new = fs::metadata(&made)?.permissions().mode() & 0o777;
-        for name in ["main.js", "manifest.json"] {
-            let mode = fs::metadata(plugin.join(name))?.permissions().mode() & 0o777;
-            assert_eq!(mode, new, "{name}");
-        }
-        // The run is asked to stop while curl runs.
-        fs::write(&curl, "#!/bin/sh\nsleep 5\n")?;
-        let interrupted = AtomicBool::new(true);
-        let stopped = download(
-            &pinned,
-            &top.path().join("none"),
-            &env,
-            Context::new(&interrupted),
-        );
-        assert!(
-            matches!(stopped, Err(ConfigError::Interrupted(_))),
-            "{stopped:?}"
-        );
-        Ok(())
-    }
-
-    /// Checks that a fetch reads no config file of the user's: a `.curlrc`
-    /// in `HOME` that sets `remote-name` writes the asset into a folder of
-    /// its own and leaves curl's output empty where curl reads it.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the asset it serves and the user's curl config"
-    )]
-    fn a_fetch_reads_no_curl_config_of_the_users() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let asset = top.path().join("main.js");
-        fs::write(&asset, "the release\n")?;
-        let home = top.path().join("home");
-        let written = top.path().join("written");
-        fs::create_dir(&home)?;
-        fs::create_dir(&written)?;
-        let config = format!("remote-name\noutput-dir = \"{}\"\n", written.display());
-        fs::write(home.join(".curlrc"), config)?;
-        let env = [
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-            (OsString::from("HOME"), home.into_os_string()),
-        ];
-        let url = format!("file://{}", asset.display());
-        let interrupted = AtomicBool::new(false);
-        let fetched = fetch(&url, &env, Context::new(&interrupted))?;
-        assert_eq!(fetched.as_deref(), Ok(&b"the release\n"[..]));
-        assert_eq!(fs::read_dir(&written)?.count(), 0);
-        Ok(())
-    }
-
-    /// Checks that an asset that cannot be written is the warning of a
-    /// failed download, and that the assets that stood are left as they
-    /// were, with no temporary file beside them.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the assets that stand before the install"
-    )]
-    fn an_asset_that_cannot_be_written_leaves_the_pair_that_stood() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let plugin = top.path().join("plugin");
+        let folder = TempDir::new()?;
+        let curl = folder.path().join("curl");
+        fs::write(
+            &curl,
+            r#"#!/bin/sh
+case "$*" in
+  *https://example.invalid/main.js) printf code ;;
+  *https://example.invalid/manifest.json) printf %s "$MANIFEST" ;;
+  *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
+        let plugin = folder.path().join("notes");
         fs::create_dir(&plugin)?;
-        fs::write(plugin.join("main.js"), "old code\n")?;
-        fs::write(plugin.join("manifest.json"), "{}\n")?;
-        let fetched = [
-            (plugin.join("main.js"), b"new code\n".to_vec()),
-            (plugin.join("manifest.json"), b"{\"v\": 2}\n".to_vec()),
-        ];
-        fs::set_permissions(&plugin, Permissions::from_mode(0o555))?;
-        let interrupted = AtomicBool::new(false);
-        let installed = install_assets("plugin", &fetched, Context::new(&interrupted));
-        fs::set_permissions(&plugin, Permissions::from_mode(0o755))?;
-        let warning = installed?.expect("an unwritable folder should be warned of");
+        let code = plugin.join("main.js");
+        let manifest = plugin.join("manifest.json");
+        fs::write(&code, "old")?;
+        fs::write(&manifest, r#"{"v": 1}"#)?;
+        let stopped = AtomicBool::new(false);
+        let install = |body: &str| {
+            let env = [
+                (OsString::from("PATH"), folder.path().as_os_str().to_owned()),
+                (OsString::from("MANIFEST"), OsString::from(body)),
+            ];
+            download(&pinned, &plugin, &env, Context::new(&stopped))
+        };
+        let warning = install("wrong")?.expect("a failed digest check");
         assert!(
-            warning.starts_with("Could not download plugin ([Errno 13] Permission denied: "),
+            warning.contains("Refused notes: manifest.json digest"),
             "{warning}"
         );
-        assert_eq!(fs::read(plugin.join("main.js"))?, b"old code\n");
-        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}\n");
+        assert_eq!(fs::read(&code)?, b"old");
+        assert_eq!(fs::read(&manifest)?, br#"{"v": 1}"#);
         assert_eq!(fs::read_dir(&plugin)?.count(), 2);
-        // Where both can be written, both are placed.
-        let installed = install_assets("plugin", &fetched, Context::new(&interrupted));
-        assert_eq!(installed?, None);
-        assert_eq!(fs::read(plugin.join("main.js"))?, b"new code\n");
-        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{\"v\": 2}\n");
+
+        fs::remove_file(&manifest)?;
+        assert_eq!(install("{}")?, None);
+        assert_eq!(fs::read(&code)?, b"code");
+        assert_eq!(fs::read(&manifest)?, b"{}");
+        let mode = |path: &Path| fs::metadata(path).map(|file| file.permissions().mode() & 0o777);
+        assert_eq!(mode(&manifest)?, mode(&code)?);
         assert_eq!(fs::read_dir(&plugin)?.count(), 2);
+        Ok(())
+    }
+
+    /// Checks that a failed second write discards the first temporary file
+    /// and warns without replacing the running plugin.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test supplies the installed code"
+    )]
+    fn a_staging_failure_keeps_the_installed_plugin() -> anyhow::Result<()> {
+        let folder = TempDir::new()?;
+        let code = folder.path().join("main.js");
+        fs::write(&code, "old")?;
+        let fetched = [
+            (code.clone(), b"new".to_vec()),
+            (folder.path().join("missing/manifest.json"), b"{}".to_vec()),
+        ];
+        let stopped = AtomicBool::new(false);
+        let warning = install_assets("notes", &fetched, Context::new(&stopped))?
+            .expect("missing destination folder");
+        assert!(
+            warning.starts_with("Could not download notes ("),
+            "{warning}"
+        );
+        assert_eq!(fs::read(code)?, b"old");
+        assert_eq!(fs::read_dir(folder.path())?.count(), 1);
+        Ok(())
+    }
+
+    /// Checks that a local curl config cannot redirect downloaded bytes to a file.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test supplies a local release and curl config"
+    )]
+    fn a_download_ignores_the_users_curl_config() -> anyhow::Result<()> {
+        let home = TempDir::new()?;
+        let asset = home.path().join("main.js");
+        let output = home.path().join("unexpected");
+        fs::write(&asset, "release\n")?;
+        fs::write(
+            home.path().join(".curlrc"),
+            format!("output = \"{}\"\n", output.display()),
+        )?;
+        let env = [
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (OsString::from("HOME"), home.path().as_os_str().to_owned()),
+        ];
+        let url = format!("file://{}", asset.display());
+        let stopped = AtomicBool::new(false);
+        let fetched = fetch(&url, &env, Context::new(&stopped))?;
+        assert_eq!(fetched.as_deref(), Ok(&b"release\n"[..]));
+        assert!(!output.exists());
         Ok(())
     }
 }

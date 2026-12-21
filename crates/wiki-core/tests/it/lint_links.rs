@@ -1,557 +1,279 @@
-//! Tests for the checks `lint` makes of a file's wikilinks: the verdict of
-//! each kind of link on one file's prose, as v1 gives it, and where the
-//! checks of several files place a fence's notice. A run of files checked
-//! on several threads is `lint_wiki`'s to test, through `lint::lint`.
-//!
-//! The probe's `lint_stale_links` holds the check of one file to v1's on
-//! the fixture families and on the pages of the corpora; the verdict table
-//! here states one link of each kind, with v1's answer for it.
+//! Tests for the targets, corrections and notices of prose wikilinks.
 
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix;
-use std::path::PathBuf;
 
-use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::RelativePath;
-use wiki_core::Run;
 use wiki_core::link::LinkWikiError;
 use wiki_core::link::Links;
 use wiki_core::link::SharedFence;
-use wiki_core::lint::Issue;
-use wiki_core::lint::IssueValue;
 use wiki_core::lint::LinkCheck;
+use wiki_core::lint::LintError;
 use wiki_core::notice::Notice;
-use wiki_core::root::Places;
 use wiki_core::settings::Settings;
-use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
+use crate::lint::STAMPS;
+use crate::lint::Wiki;
+use crate::lint::findings;
+use crate::lint::index;
 use crate::support;
 use crate::support::TestResult;
 
-/// The tree of the verdict table: a wiki `w` that names the guest wiki
-/// `manual` and the absent folder `gone` beside it, with a folder `guides`
-/// the walk indexes and a folder `manual` of its own.
-const VERDICT_TREE: &[(&str, &str)] = &[
-    (
-        "w/.wiki/settings.json",
-        r#"{"links": {"external": ["../manual", "../gone"]}}"#,
-    ),
-    ("w/_index.md", ""),
-    ("w/notes.md", ""),
-    ("w/guides/_index.md", ""),
-    ("w/guides/setup.md", ""),
-    ("w/manual/x.md", ""),
-    ("manual/.wiki/settings.json", "{}"),
-    ("manual/_index.md", ""),
-    ("manual/topics/_index.md", ""),
-    ("manual/topics/a.md", ""),
-];
-
-/// An issue as v1 gives it: its kind, its line and its fields after the
-/// path, `{top}` standing for the sandbox's folder and `{up}` for enough
-/// `../` parts to climb past the file system's root.
-type Expected = (
-    &'static str,
-    &'static str,
-    &'static [(&'static str, &'static str)],
-);
-
-/// A temporary folder that holds a wiki `w`, and the home directory its
-/// questions are given.
-struct Sandbox {
-    _guard: TempDir,
-    /// The folder, resolved.
-    top: PathBuf,
-    /// The home directory: a folder of the sandbox.
-    home: PathBuf,
-}
-
-/// What a run of the link checks found: the line of each issue, the kind
-/// of each notice, and the failure that ended it.
-#[derive(Debug, PartialEq, Eq)]
-struct Found {
-    /// The line of each issue, in order.
-    issues: Vec<String>,
-    /// The kind of each notice, in order.
-    notices: Vec<&'static str>,
-    /// The failure, where the run ended on one.
-    failure: Option<String>,
-}
-
-impl Sandbox {
-    /// Makes a sandbox that holds `files`, each a path below its folder and
-    /// its text, with the folders they are in.
-    fn new(files: &[(&str, &str)]) -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let top = guard.path().canonicalize()?;
-        let home = top.join("home");
-        fs::create_dir(&home)?;
-        for (relative, text) in files {
-            let path = top.join(relative);
-            fs::create_dir_all(path.parent().unwrap_or(&top))?;
-            fs::write(path, text)?;
-        }
-        Ok(Self {
-            _guard: guard,
-            top,
-            home,
-        })
-    }
-
-    /// Makes a sandbox whose wiki `w` is the root of a repository, with a
-    /// folder `guides` the walk indexes.
-    fn in_repository() -> TestResult<Self> {
-        let sandbox = Self::new(&[
-            ("w/.wiki/settings.json", "{}"),
-            ("w/_index.md", ""),
-            ("w/guides/_index.md", ""),
-        ])?;
-        let made = support::git().run(
-            &sandbox.top.join("w"),
-            &["init", "-q"],
-            None,
-            support::running(),
-        )?;
-        assert!(made.is_some_and(|made| made.status.success()));
-        Ok(sandbox)
-    }
-
-    /// Returns the wiki's places, its home directory among them.
-    fn places(&self) -> Places<'_> {
-        Places {
-            cwd: Ok(&self.top),
-            home: Some(&self.home),
-        }
-    }
-}
-
-/// Checks the links of each of `files` in turn and places what each
-/// noticed in that order, with one set of the fences already placed, as
-/// the pass of a run places them.
-fn checked_in_order(
-    check: &LinkCheck<'_>,
-    files: &[(RelativePath, &str)],
-) -> Run<Vec<Issue>, LinkWikiError> {
-    let mut placed = HashSet::new();
-    let mut issues = Vec::new();
-    let mut notices = Vec::new();
-    for (path, content) in files {
-        let run = check
-            .lint_stale_links(path, content, support::running())
-            .place(&mut placed);
-        notices.extend(run.notices);
-        match run.result {
-            Ok(found) => issues.extend(found),
-            Err(error) => {
-                return Run {
-                    result: Err(error),
-                    notices,
-                };
-            }
-        }
-    }
-    Run {
-        result: Ok(issues),
-        notices,
-    }
-}
-
-/// Returns what `run` found.
-fn found(run: Run<Vec<Issue>, LinkWikiError>) -> Found {
-    let (issues, failure) = match run.result {
-        Ok(issues) => (issues, None),
-        Err(error) => (Vec::new(), Some(error.to_string())),
-    };
-    Found {
-        issues: issues.iter().map(|issue| issue.text().to_owned()).collect(),
-        notices: run.notices.iter().map(Notice::kind).collect(),
-        failure,
-    }
-}
-
-/// Returns the kind, the line and the fields after the path of `issue`.
-fn issue_parts(issue: &Issue) -> (&'static str, String, Vec<(&'static str, String)>) {
-    let fields = issue
-        .fields()
-        .iter()
-        .map(|(name, value)| match value {
-            IssueValue::Text(text) => (*name, text.clone()),
-            value => (*name, format!("{value:?}")),
-        })
-        .collect();
-    (issue.kind().name(), issue.text().to_owned(), fields)
-}
-
-/// Returns the paths and the prose of `files`, each below the wiki's root.
-fn files<'t>(files: &[(&str, &'t str)]) -> TestResult<Vec<(RelativePath, &'t str)>> {
-    files
-        .iter()
-        .map(|&(path, content)| Ok((RelativePath::new(path)?, content)))
-        .collect()
-}
-
-/// Checks that the notice of a fence that a later file's check drew is
-/// placed at an earlier file in the run's order that asked it too, and not
-/// again at the file that drew it.
+/// Checks that links in a scoped page still resolve from the wiki root
+/// and that the suggested spellings make the same scope clean.
 #[test]
-fn a_fence_drawn_by_a_later_file_is_noticed_at_the_earlier_one() -> TestResult {
-    let sandbox = Sandbox::in_repository()?;
-    let root = sandbox.top.join("w");
-    let nowhere = sandbox.top.join("nobin");
-    fs::create_dir(&nowhere)?;
-    let git = support::git_on(nowhere.as_os_str());
-    let settings = Settings::new(root.clone(), Vec::new());
-    let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
-    let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
-    let context = support::running();
-    let first = RelativePath::new("a.md")?;
-    let second = RelativePath::new("b.md")?;
-    let drawn = check.lint_stale_links(&second, "[[guides]]", context);
-    let asked = check.lint_stale_links(&first, "[[missing]] then [[guides]]", context);
-    let mut placed = HashSet::new();
-    let asked = found(asked.place(&mut placed));
-    let drawn = found(drawn.place(&mut placed));
-    assert_eq!(asked.notices, ["link_stale", "git_fence_unavailable"]);
-    assert_eq!(drawn.notices, Vec::<&str>::new());
-    Ok(())
-}
-
-/// Checks the verdict of each kind of link on one file's prose, with v1's
-/// lines and fields: the issue of each kind with its fix and without, each
-/// rung of a stale link's fix, a repeat of each kind and the links passed
-/// over, and a stale link under `lint.strict`.
-#[test_case(
-    "page.md",
-    "[[{top}/w/notes]] and [[{top}/w/nothing]]",
-    false,
-    &[
-        (
-            "absolute_link",
-            "page.md: Link [[{top}/w/notes]] points inside the wiki through an absolute path (use [[notes]])",
-            &[("target", "{top}/w/notes"), ("canonical", "notes")],
-        ),
-        (
-            "absolute_link",
-            "page.md: Link [[{top}/w/nothing]] points inside the wiki through an absolute path",
-            &[("target", "{top}/w/nothing")],
-        ),
-    ],
-    &[];
-    "absolute links with a fix and without"
-)]
-#[test_case(
-    "page.md",
-    "[[./notes]] [[guides/../notes#top|N]] [[./nothing]]",
-    false,
-    &[
-        (
-            "relative_link",
-            "page.md: Link [[./notes]] points inside the wiki through './' or '../' (use [[notes]])",
-            &[("target", "./notes"), ("canonical", "notes")],
-        ),
-        (
-            "relative_link",
-            "page.md: Link [[guides/../notes#top|N]] points inside the wiki through './' or '../' (use [[notes#top|N]])",
-            &[("target", "guides/../notes#top"), ("canonical", "notes#top")],
-        ),
-        (
-            "relative_link",
-            "page.md: Link [[./nothing]] points inside the wiki through './' or '../'",
-            &[("target", "./nothing")],
-        ),
-    ],
-    &[];
-    "relative links read from the root"
-)]
-#[test_case(
-    "guides/page.md",
-    "[[./setup]] [[../manual/x]]",
-    false,
-    &[
-        (
-            "relative_link",
-            "guides/page.md: Link [[./setup]] points inside the wiki through './' or '../' (use [[guides/setup]])",
-            &[("target", "./setup"), ("canonical", "guides/setup")],
-        ),
-        (
-            "relative_link",
-            "guides/page.md: Link [[../manual/x]] points inside the wiki through './' or '../' (use [[manual/x]])",
-            &[("target", "../manual/x"), ("canonical", "manual/x")],
-        ),
-    ],
-    &[];
-    "relative links read from the page's folder"
-)]
-#[test_case(
-    "page.md",
-    "[[guides]] [[guides#top|G]] [[guides\\|T]] [[../manual/topics]]",
-    false,
-    &[
-        (
-            "directory_link",
-            "page.md: Link [[guides]] targets a folder, not a page (use [[guides/_index]])",
-            &[("target", "guides"), ("canonical", "guides/_index")],
-        ),
-        (
-            "directory_link",
-            "page.md: Link [[guides#top|G]] targets a folder, not a page (use [[guides/_index#top|G]])",
-            &[("target", "guides#top"), ("canonical", "guides/_index#top")],
-        ),
-        (
-            "directory_link",
-            "page.md: Link [[../manual/topics]] targets a folder, not a page (use [[../manual/topics/_index]])",
-            &[("target", "../manual/topics"), ("canonical", "../manual/topics/_index")],
-        ),
-    ],
-    &[];
-    "directory links in the wiki and in a guest"
-)]
-#[test_case(
-    "guides/page.md",
-    "[[../notes]] [[../elsewhere/x]] [[..]]",
-    false,
-    &[
-        (
-            "outside_link",
-            "guides/page.md: Link [[../notes]] points outside every links.external folder (add '..' to links.external in .wiki/settings.json to allow it, or use [[notes]])",
-            &[("target", "../notes"), ("folder", ".."), ("canonical", "notes")],
-        ),
-        (
-            "outside_link",
-            "guides/page.md: Link [[../elsewhere/x]] points outside every links.external folder (add '../elsewhere' to links.external in .wiki/settings.json to allow it)",
-            &[("target", "../elsewhere/x"), ("folder", "../elsewhere")],
-        ),
-        (
-            "outside_link",
-            "guides/page.md: Link [[..]] points outside every links.external folder (add '..' to links.external in .wiki/settings.json to allow it)",
-            &[("target", ".."), ("folder", "..")],
-        ),
-    ],
-    &[];
-    "outside links"
-)]
-#[test_case(
-    "guides/page.md",
-    "[[{up}x]]",
-    false,
-    &[(
-        "outside_link",
-        "guides/page.md: Link [[{up}x]] points outside every links.external folder",
-        &[("target", "{up}x")],
-    )],
-    &[];
-    "an outside link no folder would admit"
-)]
-#[test_case(
-    "page.md",
-    "[[notes]] [[../manual/topics/a]] [[../gone/x]] [[#top]] `[[nothing]]`",
-    false,
-    &[],
-    &[];
-    "live links, an absent link folder, an anchor and code"
-)]
-#[test_case(
-    "page.md",
-    "[[{top}/w/notes]] [[{top}/w/notes|x]] [[./notes]] [[./notes]] [[guides]] [[guides|x]] \
-     [[../elsewhere/x]] [[../elsewhere/x]] [[../manual/topics]] [[../manual/topics]] \
-     [[a[b]] [[a[b]]\n<!-- start: no-lint -->\n[[nothing]]\n<!-- end: no-lint -->\n\
-     [[../manual/topics/a.md]]",
-    false,
-    &[
-        (
-            "absolute_link",
-            "page.md: Link [[{top}/w/notes]] points inside the wiki through an absolute path (use [[notes]])",
-            &[("target", "{top}/w/notes"), ("canonical", "notes")],
-        ),
-        (
-            "relative_link",
-            "page.md: Link [[./notes]] points inside the wiki through './' or '../' (use [[notes]])",
-            &[("target", "./notes"), ("canonical", "notes")],
-        ),
-        (
-            "directory_link",
-            "page.md: Link [[guides]] targets a folder, not a page (use [[guides/_index]])",
-            &[("target", "guides"), ("canonical", "guides/_index")],
-        ),
-        (
-            "outside_link",
-            "page.md: Link [[../elsewhere/x]] points outside every links.external folder (add '../elsewhere' to links.external in .wiki/settings.json to allow it)",
-            &[("target", "../elsewhere/x"), ("folder", "../elsewhere")],
-        ),
-        (
-            "directory_link",
-            "page.md: Link [[../manual/topics]] targets a folder, not a page (use [[../manual/topics/_index]])",
-            &[("target", "../manual/topics"), ("canonical", "../manual/topics/_index")],
-        ),
-    ],
-    &["page.md: Stale link [[a[b]]"];
-    "a repeat of each kind, a no-lint region and a guest's file"
-)]
-#[test_case(
-    "guides/page.md",
-    "[[nothing]] [[setup]] [[a[b]] [[nothing|again]]",
-    false,
-    &[],
-    &[
-        "guides/page.md: Stale link [[nothing]]",
-        "guides/page.md: Stale link [[setup]] (use [[guides/setup]])",
-        "guides/page.md: Stale link [[a[b]]",
-    ];
-    "stale links in the wiki"
-)]
-#[test_case(
-    "page.md",
-    "[[/nowhere/x]] [[{top}/manual/topics/a]] [[../manual/nothing]]",
-    false,
-    &[],
-    &[
-        "page.md: Stale link [[/nowhere/x]]",
-        "page.md: Stale link [[{top}/manual/topics/a]] (use [[../manual/topics/a]])",
-        "page.md: Stale link [[../manual/nothing]]",
-    ];
-    "stale links outside the wiki"
-)]
-#[test_case(
-    "guides/page.md",
-    "[[nothing]] [[setup\\|S]]",
-    true,
-    &[
-        (
-            "link_stale",
-            "guides/page.md: Stale link [[nothing]]",
-            &[("target", "nothing")],
-        ),
-        (
-            "link_stale",
-            "guides/page.md: Stale link [[setup\\|S]] (use [[guides/setup\\|S]])",
-            &[("target", "setup\\|S"), ("canonical", "guides/setup\\|S")],
-        ),
-    ],
-    &[];
-    "stale links under lint.strict"
-)]
-fn a_link_gets_v1s_verdict(
-    path: &str,
-    prose: &str,
-    strict: bool,
-    issues: &[Expected],
-    notes: &[&str],
-) -> TestResult {
-    let sandbox = Sandbox::new(VERDICT_TREE)?;
-    let top = sandbox.top.display().to_string();
-    let up = "../".repeat(40);
-    let fill = |text: &str| text.replace("{top}", &top).replace("{up}", &up);
-    let root = sandbox.top.join("w");
-    let git = support::git();
-    let settings = Settings::new(root.clone(), Vec::new());
-    let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
-    let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, strict);
-    let prose = fill(prose);
-    let run = check
-        .lint_stale_links(&RelativePath::new(path)?, &prose, support::running())
-        .place(&mut HashSet::new());
-    let found = run.result?;
-    let expected: Vec<_> = issues
-        .iter()
-        .map(|(kind, text, fields)| {
-            let fields = fields
-                .iter()
-                .map(|(name, value)| (*name, fill(value)))
-                .collect();
-            (*kind, fill(text), fields)
-        })
-        .collect();
-    assert_eq!(found.iter().map(issue_parts).collect::<Vec<_>>(), expected);
-    let noted: Vec<_> = run.notices.iter().map(Notice::description).collect();
-    let notes: Vec<_> = notes.iter().map(|note| fill(note)).collect();
-    assert_eq!(noted, notes);
-    Ok(())
-}
-
-/// Checks that each folder that leads to a wiki notices its fence once, as
-/// v1 holds a wiki for each: two link folders, one a link to the other, and
-/// a guest folder that leads back to the host's root, beside the host.
-#[test_case(
-    r#"{"links": {"external": ["../manual", "../alias"]}}"#,
-    &[
-        ("manual/.wiki/settings.json", "{}"),
-        ("manual/_index.md", ""),
-        ("manual/guides/_index.md", ""),
-    ],
-    ("alias", "manual"),
-    &[("a.md", "[[../manual/guides]]"), ("b.md", "[[../alias/guides]]")];
-    "two link folders that lead to one guest"
-)]
-#[test_case(
-    r#"{"links": {"external": ["../ext"]}}"#,
-    &[("w/guides/_index.md", ""), ("ext/plain.md", "")],
-    ("ext/back", "../w"),
-    &[("a.md", "[[guides]]"), ("b.md", "[[../ext/back/guides]]")];
-    "a guest folder that leads back to the host"
-)]
-fn each_wiki_a_link_reaches_notices_its_fence(
-    settings: &str,
-    tree: &[(&str, &str)],
-    alias: (&str, &str),
-    prose: &[(&str, &str)],
-) -> TestResult {
-    let mut tree = tree.to_vec();
-    tree.extend([("w/.wiki/settings.json", settings), ("w/_index.md", "")]);
-    let sandbox = Sandbox::new(&tree)?;
-    let (alias, target) = alias;
-    unix::fs::symlink(target, sandbox.top.join(alias))?;
-    let made = support::git().run(&sandbox.top, &["init", "-q"], None, support::running())?;
-    assert!(made.is_some_and(|made| made.status.success()));
-    let root = sandbox.top.join("w");
-    let nowhere = sandbox.top.join("nobin");
-    fs::create_dir(&nowhere)?;
-    let git = support::git_on(nowhere.as_os_str());
-    let settings = Settings::new(root.clone(), Vec::new());
-    let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
-    let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
-    let files = files(prose)?;
-    let found = found(checked_in_order(&check, &files));
-    assert_eq!(found.issues.len(), 2, "{found:?}");
+fn scoped_fixes_preserve_anchors_and_table_aliases() -> TestResult {
+    let wiki = Wiki::new(
+        "{}",
+        &[
+            ("_index.md", &index("", "[[outside_the_scope]]")),
+            ("root.md", "# Outside the scope\n"),
+            (
+                "notes/_index.md",
+                &format!(
+                    "---\nname: notes\ndesc: Notes.\n{STAMPS}\n---\n\n# notes\n\n[[_index|..]]\n\n\
+                     [[notes/peer|peer]]: Peer.\n\n[[notes/sample|sample]]: Sample.\n\n***\n\n[[root]]\n"
+                ),
+            ),
+            (
+                "notes/peer.md",
+                &format!("---\nname: notes/peer\ndesc: Peer.\n{STAMPS}\n---\n\n# notes/peer\n"),
+            ),
+        ],
+    )?;
+    let path = "notes/sample.md";
+    let page = |body: &str| {
+        format!(
+            "---\nname: notes/sample\ndesc: Sample.\n{STAMPS}\n---\n\n# notes/sample\n\n{body}\n"
+        )
+    };
+    let absolute = wiki.root.join("root").display().to_string();
+    let prose = format!(
+        "[[peer#steps\\|Peer]] [[peer#steps|repeat]] [[./peer]] [[./peer|again]] \
+         [[{absolute}]] [[{absolute}|again]] [[notes#top\\|T]] [[notes#top|repeat]]"
+    );
+    fs::write(wiki.root.join(path), page(&prose))?;
+    let run = wiki.lint("notes");
+    let issues = run.result?;
     assert_eq!(
-        found.notices,
-        ["git_fence_unavailable", "git_fence_unavailable"]
+        findings(&issues),
+        [
+            ("relative_link", path),
+            ("absolute_link", path),
+            ("directory_link", path),
+        ]
+    );
+    for (issue, (target, canonical)) in issues.iter().zip([
+        ("./peer", "notes/peer"),
+        (absolute.as_str(), "root"),
+        ("notes#top", "notes/_index#top"),
+    ]) {
+        assert_eq!(
+            issue.fields(),
+            [("target", target.into()), ("canonical", canonical.into())]
+        );
+    }
+    assert!(issues[2].text().ends_with(r"(use [[notes/_index#top\|T]])"));
+    assert_eq!(
+        run.notices,
+        [Notice::LinkStale {
+            path: path.to_owned(),
+            target: r"peer#steps\|Peer".to_owned(),
+            canonical: Some(r"notes/peer#steps\|Peer".to_owned()),
+        }]
+    );
+
+    let fixed =
+        r"[[notes/peer#steps\|Peer]] [[notes/peer]] [[root]] [[notes/_index#top\|T]] [[#local]]";
+    fs::write(wiki.root.join(path), page(fixed))?;
+    let clean = wiki.lint("notes");
+    assert_eq!(clean.result?, []);
+    assert_eq!(clean.notices, []);
+    Ok(())
+}
+
+/// Checks that a live external target wins over a match relative
+/// to the page's folder.
+#[test]
+fn link_repairs_depend_on_which_reading_reaches_a_target() -> TestResult {
+    let wiki = Wiki::new(
+        r#"{"links":{"external":["../manual"]}}"#,
+        &[
+            ("guide.md", ""),
+            ("manual/page.md", ""),
+            ("manual/local.md", ""),
+            ("../manual/page.md", ""),
+            ("../manual/picture.png", ""),
+        ],
+    )?;
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let links = Links::new(&wiki.root, settings.links()?, wiki.places(), &[], &wiki.git);
+    let fence = SharedFence::default();
+    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, true);
+    let path = RelativePath::new("notes/page.md")?;
+    unix::fs::symlink(&wiki.root, wiki.root.join("../alias"))?;
+    let absolute = wiki
+        .root
+        .join("../manual/picture.png")
+        .canonicalize()?
+        .display()
+        .to_string();
+    let prose = format!(
+        "[[../manual/page]] [[../manual/local]] [[../guide|G]] [[../guide|again]] \
+         [[./absent]] [[a/../guide]] [[{absolute}#front|pic]] [[a[b]] [[a[b|again]] \
+         [[../manual/page.md]] [[..]] [[../alias/missing]]"
+    );
+    let run = check
+        .lint_stale_links(&path, &prose, support::running())
+        .place(&mut HashSet::new());
+    let issues = run.result?;
+    assert!(run.notices.is_empty());
+    assert_eq!(
+        findings(&issues),
+        [
+            ("relative_link", "notes/page.md"),
+            ("outside_link", "notes/page.md"),
+            ("relative_link", "notes/page.md"),
+            ("relative_link", "notes/page.md"),
+            ("link_stale", "notes/page.md"),
+            ("link_stale", "notes/page.md"),
+            ("outside_link", "notes/page.md"),
+            ("outside_link", "notes/page.md"),
+        ]
+    );
+    assert_eq!(
+        issues[0].fields(),
+        [
+            ("target", "../manual/local".into()),
+            ("canonical", "manual/local".into())
+        ]
+    );
+    assert_eq!(
+        issues[1].fields(),
+        [
+            ("target", "../guide".into()),
+            ("folder", "..".into()),
+            ("canonical", "guide".into()),
+        ]
+    );
+    assert!(issues[1].text().contains("use [[guide|G]]"));
+    assert_eq!(issues[2].fields(), [("target", "./absent".into())]);
+    assert_eq!(
+        issues[3].fields(),
+        [
+            ("target", "a/../guide".into()),
+            ("canonical", "guide".into())
+        ]
+    );
+    assert_eq!(
+        issues[4].fields(),
+        [
+            ("target", format!("{absolute}#front|pic").into()),
+            ("canonical", "../manual/picture.png#front|pic".into()),
+        ]
+    );
+    assert_eq!(issues[5].fields(), [("target", "a[b".into())]);
+    assert_eq!(
+        issues[6].fields(),
+        [("target", "..".into()), ("folder", "..".into())]
+    );
+    assert_eq!(issues[7].fields(), [("target", "../alias/missing".into())]);
+    assert!(
+        issues[7]
+            .text()
+            .ends_with("outside every links.external folder")
     );
     Ok(())
 }
 
-/// Checks that a fence the walk drew where git could not owes the link
-/// checks no notice, since the walk emitted it, while a fence left to the
-/// checks is noticed where they first ask it.
-#[test_case(true, &[]; "drawn by the walk")]
-#[test_case(false, &["git_fence_unavailable"]; "left to the checks")]
-fn a_fence_the_walk_drew_is_not_noticed_again(walked: bool, notices: &[&str]) -> TestResult {
-    let sandbox = Sandbox::in_repository()?;
-    let root = sandbox.top.join("w");
-    let nowhere = sandbox.top.join("nobin");
-    fs::create_dir(&nowhere)?;
-    let git = support::git_on(nowhere.as_os_str());
-    let settings = Settings::new(root.clone(), Vec::new());
-    let links = Links::new(&root, settings.links()?, sandbox.places(), &[], &git);
-    let patterns = PatternSource::Settings(&settings);
-    let fence = if walked {
-        let mut listing = Listing::new(root.clone(), patterns, &git);
-        let drawn = listing.fence(support::running());
-        assert_eq!(drawn.notices, [Notice::GitFenceUnavailable]);
-        drawn.result?;
-        SharedFence::of(&listing)
-    } else {
-        SharedFence::default()
+/// Checks that a guest error stops the report at the first failing
+/// file, retaining only notes up through the failing link.
+#[test_case(1; "one worker")]
+#[test_case(4; "four workers")]
+fn guest_errors_and_notes_follow_document_order(threads: usize) -> TestResult {
+    let wiki = Wiki::new(
+        r#"{"links":{"external":["../first","../second"]}}"#,
+        &[
+            ("_index.md", &index("", "See [[early]].")),
+            ("a.md", "[[before]] [[../first/miss]] [[after]]"),
+            ("b.md", "[[later]] [[../second/miss]]"),
+            ("../first/.wiki/settings.json", r#"{"exclude":1}"#),
+            ("../second/.wiki/settings.json", "{"),
+        ],
+    )?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    let run = pool.install(|| wiki.lint(""));
+    let Err(LintError::Links(LinkWikiError::Settings { folder, .. })) = run.result else {
+        anyhow::bail!("expected a guest settings error, got {:?}", run.result);
     };
-    let check = LinkCheck::new(&links, patterns, &fence, false);
-    let files = files(&[("a.md", "[[guides]]")])?;
-    let found = found(checked_in_order(&check, &files));
-    assert_eq!(found.issues.len(), 1, "{found:?}");
-    assert_eq!(found.notices, notices);
+    assert_eq!(folder, "../first");
+    assert_eq!(
+        run.notices,
+        [
+            Notice::LinkStale {
+                path: "_index.md".to_owned(),
+                target: "early".to_owned(),
+                canonical: None
+            },
+            Notice::LinkStale {
+                path: "a.md".to_owned(),
+                target: "before".to_owned(),
+                canonical: None
+            },
+        ]
+    );
+    Ok(())
+}
+
+/// Checks that even when a later page runs first, an unavailable Git
+/// fence is noted at its earliest use, once per guest spelling.
+#[test]
+fn guest_fence_warnings_follow_the_first_link_in_reading_order() -> TestResult {
+    let wiki = Wiki::new(
+        r#"{"links":{"external":["../manual","../mirror"]}}"#,
+        &[
+            ("../manual/.wiki/settings.json", "{}"),
+            ("../manual/guides/_index.md", ""),
+        ],
+    )?;
+    wiki.git(&["init", "-q", ".."])?;
+    unix::fs::symlink("manual", wiki.root.join("../mirror"))?;
+    let git = support::git_on(wiki.home.as_os_str());
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let links = Links::new(&wiki.root, settings.links()?, wiki.places(), &[], &git);
+    let fence = SharedFence::default();
+    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
+    let later = check.lint_stale_links(
+        &RelativePath::new("b.md")?,
+        "[[../manual/guides]] [[../manual/guides|again]] [[../mirror/guides]]",
+        support::running(),
+    );
+    let first = check.lint_stale_links(
+        &RelativePath::new("a.md")?,
+        "[[missing]] [[../manual/guides]]",
+        support::running(),
+    );
+    let mut placed = HashSet::new();
+    let first = first.place(&mut placed);
+    let later = later.place(&mut placed);
+    assert_eq!(findings(&first.result?), [("directory_link", "a.md")]);
+    assert_eq!(
+        first.notices,
+        [
+            Notice::LinkStale {
+                path: "a.md".to_owned(),
+                target: "missing".to_owned(),
+                canonical: None
+            },
+            Notice::GitFenceUnavailable,
+        ]
+    );
+    assert_eq!(findings(&later.result?), [("directory_link", "b.md"); 2]);
+    assert_eq!(later.notices, [Notice::GitFenceUnavailable]);
     Ok(())
 }

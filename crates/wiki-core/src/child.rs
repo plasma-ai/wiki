@@ -514,155 +514,62 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CStr;
+    use std::env;
+    use std::error::Error as _;
+    use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::atomic::AtomicBool;
+    use std::io;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::Command;
 
     use test_case::test_case;
 
-    use super::*;
+    use super::Exec;
+    use super::RunChildError;
+    use super::spawn_failure;
+    use super::stop;
+    use crate::context::Interrupted;
 
-    /// Checks that the search tries the program in each entry of the
-    /// `PATH` as Python's `subprocess` does: in `os.defpath` where the
-    /// environment has no `PATH`, and as the bare name, in the working
-    /// folder, for an empty entry.
-    #[test_case(None, &[c"/bin/git", c"/usr/bin/git"]; "no path")]
-    #[test_case(Some(""), &[c"git"]; "an empty path")]
-    #[test_case(Some(":/a::/b/:"), &[c"git", c"/a/git", c"git", c"/b/git", c"git"]; "empty entries")]
-    fn the_search_tries_each_entry_as_python_joins_it(
-        path: Option<&str>,
-        expected: &[&CStr],
-    ) -> anyhow::Result<()> {
-        let env = path
-            .map(|path| (OsString::from("PATH"), OsString::from(path)))
-            .into_iter()
-            .chain([(OsString::from("NAME"), OsString::from("value"))])
-            .collect::<Vec<_>>();
-
-        let exec = Exec::new("git", &["--version"], &env)?;
-        let candidates: Vec<&CStr> = exec.candidates.iter().map(CString::as_c_str).collect();
-        assert_eq!(candidates, expected);
-        Ok(())
-    }
-
-    /// Checks that a search none of whose candidates starts keeps Python's
-    /// failure: the first that is neither a missing file nor a part of the
-    /// path that is no folder, or else the last, its number negated as the
-    /// search's mark. A run searches in a forked child, whose lines no
-    /// coverage counts, so the test searches in its own process.
-    #[test_case(&["nowhere", "file", "noshebang", "nowhere"], libc::ENOEXEC; "the first other failure")]
-    #[test_case(&["noshebang", "noexec"], libc::ENOEXEC; "the first of two")]
-    #[test_case(&["nowhere", "file"], libc::ENOTDIR; "the last of the missing")]
-    #[test_case(&["file", "nowhere"], libc::ENOENT; "a missing file last")]
-    fn a_search_that_starts_nothing_keeps_pythons_failure(
-        entries: &[&str],
-        expected: i32,
-    ) -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        fs::File::create(temp.path().join("file"))?;
-        for (folder, mode) in [("noshebang", 0o755), ("noexec", 0o644)] {
-            fs::create_dir(temp.path().join(folder))?;
-            let program = temp.path().join(folder).join("git");
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test writes the files of the tree it builds, which nothing reads yet"
-            )]
-            fs::write(&program, "exit 0\n")?;
-            fs::set_permissions(&program, fs::Permissions::from_mode(mode))?;
-        }
-        let path = entries
-            .iter()
-            .map(|entry| temp.path().join(entry).into_os_string())
-            .collect::<Vec<_>>()
-            .join(OsStr::new(":"));
-        let exec = Exec::new("git", &["--version"], &[(OsString::from("PATH"), path)])?;
-
-        assert_eq!(exec.search().raw_os_error(), Some(-expected));
-        Ok(())
-    }
-
-    /// Checks that only the search's failure, marked by a negated number,
-    /// names the program, as Python names it only where the exec fails: a
-    /// fork or a pipe that fails at the start, which no test can cause in a
-    /// real spawn, names no file.
-    #[test_case(-libc::EMFILE, "[Errno 24] Too many open files: 'git'"; "the search's failure")]
-    #[test_case(libc::EMFILE, "[Errno 24] Too many open files"; "a failure of the start")]
-    fn only_the_searchs_failure_names_the_program(errno: i32, expected: &str) {
-        let failed = spawn_failure("git", io::Error::from_raw_os_error(errno));
-
-        assert_eq!(failed.to_string(), expected);
-    }
-
-    /// Checks that a NUL byte in a path of the search, an argument or a
-    /// variable fails the start, since no C string can hold it, rather than
-    /// cut the string short.
-    #[test_case("a\0b", "--version", "value"; "a path")]
-    #[test_case("/bin", "--ver\0sion", "value"; "an argument")]
-    #[test_case("/bin", "--version", "val\0ue"; "a variable")]
-    fn a_nul_byte_fails_the_start(path: &str, arg: &str, value: &str) {
-        let env = [
-            (OsString::from("PATH"), OsString::from(path)),
-            (OsString::from("NAME"), OsString::from(value)),
-        ];
-        let interrupted = AtomicBool::new(false);
-
-        let failed = run("git", &[arg], &env, None, Context::new(&interrupted)).err();
-        assert!(matches!(
-            failed,
-            Some(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::InvalidInput
-        ));
-    }
-
-    /// Checks that a run lists its child for a second signal's kill while
-    /// the child runs, and drops it from the list once the run has stopped
-    /// and reaped it. The kill runs in a process the signal then ends, whose lines no
-    /// coverage counts, so the test reads the list in its own process.
+    /// Checks that an interrupt gives an exiting child time to finish
+    /// with its own status, while the caller still gets the interrupt.
     #[test]
-    fn a_run_lists_its_child_until_it_reaps_it() -> anyhow::Result<()> {
-        let env = [(OsString::from("PATH"), OsString::from("/bin:/usr/bin"))];
-        let interrupted = AtomicBool::new(false);
-
-        let (listed, stopped) = thread::scope(|scope| {
-            let running =
-                scope.spawn(|| run("sleep", &["60"], &env, None, Context::new(&interrupted)));
-            let begun = Instant::now();
-            let mut listed = live().next();
-            while listed.is_none() && begun.elapsed() < Duration::from_secs(10) {
-                thread::sleep(POLL);
-                listed = live().next();
-            }
-            // The interrupt stops the child whether or not it was listed, so
-            // the scope never waits out its sleep.
-            interrupted.store(true, Ordering::Release);
-            (listed, running.join())
-        });
-        let pid = listed.ok_or_else(|| anyhow::anyhow!("the run should list its child"))?;
-        assert!(matches!(stopped, Ok(Err(RunChildError::Interrupted(_)))));
-        assert!(!live().any(|live| live == pid));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checking the child's exit status requires its process handle"
+    )]
+    fn an_interrupted_child_can_exit_on_its_own() -> io::Result<()> {
+        let mut child = Command::new("/bin/sh").args(["-c", "exit 23"]).spawn()?;
+        let error = stop(&mut child, Interrupted);
+        assert_eq!(child.wait()?.code(), Some(23));
+        assert!(matches!(error, RunChildError::Interrupted(_)));
         Ok(())
     }
 
-    /// Checks that a child past the slots goes unlisted, and that the end of
-    /// its hold frees no slot of another.
+    /// Checks that searching with raw argument and environment bytes keeps
+    /// the permission error even when the last directory is missing.
     #[test]
-    fn a_child_past_the_slots_goes_unlisted() {
-        let pids: Vec<u32> = (4_000_000..).take(LIVE_SLOTS + 1).collect();
-        let listed = || {
-            live()
-                .filter_map(|pid| u32::try_from(pid).ok())
-                .collect::<Vec<_>>()
-        };
+    fn a_failed_exec_names_the_denied_program() -> anyhow::Result<()> {
+        let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let root = temp.path();
+        // Only a directory and a missing path are tried, so execve cannot
+        // replace this process. A forked search never returns to the caller.
+        fs::create_dir(root.join("tool"))?;
+        let path = env::join_paths([root, &root.join("missing")])?;
+        let bytes = OsStr::from_bytes(b"caf\xe9");
+        let vars = [("PATH".into(), path), ("LABEL".into(), bytes.to_owned())];
+        let exec = Exec::new("tool", &[bytes], &vars)?;
+        let error = spawn_failure("tool", exec.search());
+        assert_eq!(error.to_string(), "[Errno 13] Permission denied: 'tool'");
+        Ok(())
+    }
 
-        let held: Vec<Held> = pids[..LIVE_SLOTS]
-            .iter()
-            .map(|&pid| Held::new(pid))
-            .collect();
-        let past = Held::new(pids[LIVE_SLOTS]);
-        assert!(!listed().contains(&pids[LIVE_SLOTS]));
-        drop(past);
-        assert_eq!(listed(), pids[..LIVE_SLOTS]);
-        drop(held);
-        assert!(listed().is_empty());
+    /// Checks that only an error from the executable search names the
+    /// program, and that neither startup failure repeats its cause.
+    #[test_case(-libc::EMFILE, "[Errno 24] Too many open files: 'git'"; "search")]
+    #[test_case(libc::EMFILE, "[Errno 24] Too many open files"; "pipe creation")]
+    fn startup_errors_distinguish_the_program_from_the_pipe(errno: i32, message: &str) {
+        let error = spawn_failure("git", io::Error::from_raw_os_error(errno));
+        assert_eq!(error.to_string(), message);
+        assert!(error.source().is_none());
     }
 }

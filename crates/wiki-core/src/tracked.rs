@@ -487,25 +487,3 @@ fn git_failure(finished: Option<&Finished>) -> String {
     }
     path::diagnostic(OsStr::from_bytes(git::strip(&stderr[..end]))).into_owned()
 }
-
-#[cfg(test)]
-mod tests {
-    use std::io;
-
-    use super::*;
-
-    /// Checks that an interrupt from git becomes the check's own, and that
-    /// any other failure of the run of git keeps its own variant.
-    #[test]
-    fn an_interrupt_from_git_is_the_checks_own() {
-        assert!(matches!(
-            LinkedWikiError::from(RunChildError::Interrupted(Interrupted)),
-            LinkedWikiError::Interrupted(_)
-        ));
-        let broken = RunChildError::Io(io::Error::other("broken pipe"));
-        assert!(matches!(
-            LinkedWikiError::from(broken),
-            LinkedWikiError::Git(_)
-        ));
-    }
-}

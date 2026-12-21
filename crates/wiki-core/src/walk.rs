@@ -1104,39 +1104,39 @@ mod tests {
 
     use super::*;
 
-    /// Checks that a folder gone after its parent is listed and before it
-    /// is listed itself walks as absent, with nothing below it, and stays
-    /// among its parent's folders, as v1's walk gives it.
+    /// Checks that a child lost between the parent and child listings stays
+    /// in the parent but contributes no subtree, and its sibling is still visited.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files of the tree it builds, which nothing reads yet"
-    )]
-    fn a_folder_gone_before_its_own_listing_walks_as_absent() -> anyhow::Result<()> {
+    fn child_disappears_during_the_walk() -> anyhow::Result<()> {
         static RUNNING: AtomicBool = AtomicBool::new(false);
         let temp = tempfile::tempdir()?;
-        let root = temp.path().join("w");
-        fs::create_dir_all(root.join("a/b"))?;
-        fs::write(root.join("a/b/page.md"), "")?;
-        fs::write(root.join("page.md"), "")?;
+        let root = temp.path();
+        fs::create_dir_all(root.join("gone/child"))?;
+        fs::create_dir(root.join("kept"))?;
         let exclusions = Exclusions::new(Vec::new());
         let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let mut listing = Listing::new(root.clone(), PatternSource::Patterns(&exclusions), &git);
-        listing.list(b"");
-        fs::remove_dir_all(root.join("a"))?;
+        let mut listing = Listing::new(
+            root.to_path_buf(),
+            PatternSource::Patterns(&exclusions),
+            &git,
+        );
 
-        let Run { result, notices } = listing.walk(&RelativePath::root(), Context::new(&RUNNING));
-        let expected = Tree {
-            folders: vec![Folder {
-                path: RelativePath::root(),
-                index: false,
-                folders: vec![RelativePath::new("a")?],
-                files: vec![RelativePath::new("page.md")?],
-            }],
-            excluded: Vec::new(),
-        };
-        assert_eq!(result?, expected);
-        assert!(notices.is_empty(), "{notices:?}");
+        // Classifying the parent would list the subtree for Git too.
+        listing.list(b"");
+        fs::remove_dir_all(root.join("gone"))?;
+        let run = listing.walk(&RelativePath::root(), Context::new(&RUNNING));
+        let tree = run.result?;
+        let paths: Vec<_> = tree
+            .folders
+            .iter()
+            .map(|folder| folder.path.as_str())
+            .collect();
+        assert_eq!(paths, ["", "kept"]);
+        assert_eq!(
+            tree.folders[0].folders,
+            [RelativePath::new("gone")?, RelativePath::new("kept")?]
+        );
+        assert!(run.notices.is_empty(), "{:?}", run.notices);
         Ok(())
     }
 }

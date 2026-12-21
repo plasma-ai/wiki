@@ -675,7 +675,11 @@ fn prepared(
     let display = name::entry_name(&root, &folder);
     let frontmatter = wiki_format::build_frontmatter(&display, &now, &now, desc);
     let text = wiki_format::render_index(&display, &frontmatter, &[], content, DELIMITER);
-    if !conflict::conflict_marker_lines(&text).is_empty() {
+    // A multiline description is indented in the child but its continuation
+    // lines start at column zero in the parent's generated link.
+    if !conflict::conflict_marker_lines(desc).is_empty()
+        || !conflict::conflict_marker_lines(&text).is_empty()
+    {
         return Err(NewError::AuthoredConflict);
     }
     let (asked, walked) = preflight(listing, settings, &scope, now, context, notices)?;

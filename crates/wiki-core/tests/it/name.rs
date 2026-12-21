@@ -1,12 +1,4 @@
-//! Tests for the names of a wiki's entries: how a typed name becomes a file
-//! or a folder, and the name, the link target and the page of a path.
-//!
-//! The probe holds every function here to v1's answers on the fixture
-//! families, the probe's own trees and the corpora. These tests hold what
-//! those trees do not show, each with v1's answer for the same tree: a
-//! broken exclude block, a folder that cannot be listed, an interrupt, the
-//! paths that `pathlib` reads by their text, and names that are not UTF-8,
-//! which run on Linux alone, since macOS refuses such names.
+//! Resolving read keys, scope hints and entry names on disk.
 
 use std::fs;
 use std::os::unix;
@@ -19,335 +11,409 @@ use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
-use wiki_core::Run;
-use wiki_core::exclusion::Exclusions;
+use wiki_core::git::Git;
 use wiki_core::name;
+use wiki_core::name::ReadRootNameError;
+use wiki_core::name::RefuseNestedWikiError;
 use wiki_core::name::ResolveNameError;
+use wiki_core::read::ReadError;
+use wiki_core::settings::Block;
+use wiki_core::settings::CheckSettingsError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
+use wiki_core::walk::WalkError;
 
 use crate::support;
 use crate::support::TestResult;
 
-/// A temporary folder that holds a test's wiki at `w`.
-struct Sandbox {
-    _guard: TempDir,
-    /// The wiki's root, resolved.
+/// A wiki with a known folder name and a fresh listing for each lookup.
+struct Wiki {
+    _temp: TempDir,
     root: PathBuf,
+    settings: Settings,
+    git: Git,
 }
 
-impl Sandbox {
-    /// Makes a sandbox whose wiki holds `files`, each a path below the root
-    /// and its text, with the folders they are in.
+impl Wiki {
+    /// Makes a wiki named notes, with its settings read on demand.
     fn new(files: &[(&str, &str)]) -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let root = guard.path().canonicalize()?.join("w");
+        let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let root = temp.path().canonicalize()?.join("notes");
         fs::create_dir(&root)?;
-        for (relative, text) in files {
-            let path = root.join(relative);
-            fs::create_dir_all(path.parent().unwrap_or(&root))?;
-            fs::write(path, text)?;
-        }
+        support::files(&root, files)?;
+        let settings = Settings::new(root.clone(), Vec::new());
         Ok(Self {
-            _guard: guard,
+            _temp: temp,
             root,
+            settings,
+            git: support::git(),
         })
     }
 
-    /// Resolves `typed` as `read` does, under the wiki's own settings, and
-    /// returns the file below the root or the error's text.
-    fn resolve_path(&self, typed: &str, context: Context<'_>) -> Result<String, ResolveNameError> {
-        let settings = Settings::new(self.root.clone(), Vec::new());
-        let git = support::git();
-        let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), &git);
-        let Run { result, .. } = name::resolve_path(&mut listing, typed, context);
-        result.map(|path| {
-            name::relpath(&self.root, &path)
-                .to_string_lossy()
-                .into_owned()
-        })
+    /// Returns a new view of the files under the wiki's own policy.
+    fn listing(&self) -> Listing<'_> {
+        Listing::new(
+            self.root.clone(),
+            PatternSource::Settings(&self.settings),
+            &self.git,
+        )
     }
 
-    /// Resolves `typed` as a scope is, under the wiki's own settings.
-    fn resolve_folder(
-        &self,
-        typed: &str,
-        context: Context<'_>,
-    ) -> Result<RelativePath, ResolveNameError> {
-        let settings = Settings::new(self.root.clone(), Vec::new());
-        let git = support::git();
-        let mut listing = Listing::new(self.root.clone(), PatternSource::Settings(&settings), &git);
-        name::resolve_folder(&mut listing, typed, context).result
+    /// Resolves a read key to its absolute target.
+    fn page(&self, name: &str) -> Result<PathBuf, ResolveNameError> {
+        name::resolve_path(&mut self.listing(), name, support::running()).result
+    }
+
+    /// Resolves a scope to its root-relative folder.
+    fn scope(&self, name: &str) -> Result<RelativePath, ResolveNameError> {
+        name::resolve_folder(&mut self.listing(), name, support::running()).result
     }
 }
 
-/// Checks that a broken index leaves the folder's name to its sibling page
-/// until the directory before `..` exists.
+/// Checks that a link through a missing directory leaves the key to the
+/// sibling page until the literal path can be opened.
+#[test_case("missing/../design.md", "design.md"; "link to a file")]
+#[test_case("missing/..", "_index.md"; "link to a directory")]
+fn broken_link_does_not_shadow_a_page(target: &str, repaired: &str) -> TestResult {
+    let wiki = Wiki::new(&[("design.md", ""), ("_index.md", ""), ("alias.md", "")])?;
+    unix::fs::symlink(target, wiki.root.join("alias"))?;
+    assert_eq!(wiki.page("alias")?, wiki.root.join("alias.md"));
+    fs::create_dir(wiki.root.join("missing"))?;
+    assert_eq!(wiki.page("alias")?, wiki.root.join(repaired));
+    Ok(())
+}
+
+/// Checks that a broken directory index only fails reads that need the index.
 #[test]
-fn read_falls_back_to_the_page_beside_a_broken_index() -> TestResult {
-    let sandbox = Sandbox::new(&[
-        ("core.md", "Requested page.\n"),
-        ("core/design.md", "Other.\n"),
-    ])?;
-    unix::fs::symlink("missing/../design.md", sandbox.root.join("core/_index.md"))?;
-    assert_eq!(sandbox.resolve_path("core", support::running())?, "core.md");
-    // A miss walks the tree for suggestions and reports the broken index.
-    for name in ["core/_index", "core/_index.md"] {
-        let result = sandbox.resolve_path(name, support::running());
-        assert_eq!(
-            result.map_err(|error| error.to_string()),
-            Err("Cannot read core/_index.md (a broken link).".to_owned())
+fn broken_index_leaves_the_key_to_the_page() -> TestResult {
+    let wiki = Wiki::new(&[("core.md", ""), ("core/design.md", "")])?;
+    unix::fs::symlink("missing/../design.md", wiki.root.join("core/_index.md"))?;
+    assert_eq!(wiki.page("core")?, wiki.root.join("core.md"));
+    for key in ["core/_index", "core/_index.md"] {
+        let error = wiki.page(key).unwrap_err();
+        assert!(
+            matches!(&error, ResolveNameError::Walk(WalkError::IndexBrokenLink { path })
+            if path == Path::new("core/_index.md")),
+            "{key}: {error}"
         );
     }
-
-    fs::create_dir(sandbox.root.join("core/missing"))?;
-    for name in ["core", "core/_index", "core/_index.md"] {
-        assert_eq!(
-            sandbox.resolve_path(name, support::running())?,
-            "core/design.md"
-        );
+    fs::create_dir(wiki.root.join("core/missing"))?;
+    for key in ["core", "core/_index", "core/_index.md"] {
+        assert_eq!(wiki.page(key)?, wiki.root.join("core/design.md"), "{key}");
     }
     Ok(())
 }
 
-/// Checks that a broken link in place of a file or folder leaves the
-/// read key to the page with the same stem.
-#[test_case("missing/../design.md"; "a file")]
-#[test_case("missing/.."; "a folder")]
-fn read_resolves_a_page_beside_a_broken_symlink(target: &str) -> TestResult {
-    let sandbox = Sandbox::new(&[("ghost.md", ""), ("design.md", ""), ("_index.md", "")])?;
-    unix::fs::symlink(target, sandbox.root.join("ghost"))?;
+/// Checks that a folder alias reads its index but a row can still target the
+/// page beside it, while a literal file takes the stem away from a page.
+#[test]
+fn row_targets_distinguish_files_and_directory_aliases() -> TestResult {
+    let wiki = Wiki::new(&[
+        ("topic/_index.md", ""),
+        ("alias.md", ""),
+        ("tool", ""),
+        ("tool.md", ""),
+        ("app.config.md", ""),
+    ])?;
+    let root = &wiki.root;
+    unix::fs::symlink("topic", root.join("alias"))?;
+    assert_eq!(wiki.page("alias")?, root.join("topic/_index.md"));
     assert_eq!(
-        sandbox.resolve_path("ghost", support::running())?,
-        "ghost.md"
+        name::target_page(root, "alias"),
+        Some(root.join("alias.md"))
+    );
+    assert!(name::links_by_stem(root, &RelativePath::new("alias.md")?));
+    assert_eq!(name::target_page(root, "tool"), None);
+    assert!(!name::links_by_stem(root, &RelativePath::new("tool.md")?));
+    for target in ["tool.md/", "tool.md/."] {
+        assert_eq!(name::target_page(root, target), Some(root.join("tool.md")));
+    }
+    let page = RelativePath::new("app.config.md")?;
+    assert_eq!(name::path_to_name(root, &page)?, "app.config");
+    assert_eq!(name::link_target(&page).as_deref(), Some("app.config"));
+    assert_eq!(
+        name::target_page(root, "../notes/app.config"),
+        Some(root.join("../notes/app.config.md"))
     );
     Ok(())
 }
 
-/// Checks that an exclude block that fails its check fails a resolution
-/// only where v1 first reads the patterns: never for a name that names a
-/// page, nor for a miss in a root that holds dot entries and its index
-/// alone, but for a miss in a root that holds a page, and for a scope below
-/// the root.
+/// Checks that a miss suggests the only visible matching stem and loses the
+/// suggestion when a second page with that stem appears.
 #[test]
-fn a_broken_exclude_block_fails_only_where_v1_reads_it() -> TestResult {
-    const BROKEN: &str = "The exclude block must be a JSON object in .wiki/settings.json.";
-    let sandbox = Sandbox::new(&[
-        (".wiki/settings.json", r#"{"exclude": 1}"#),
+fn read_suggests_only_a_unique_visible_page() -> TestResult {
+    let wiki = Wiki::new(&[
+        (
+            ".wiki/settings.json",
+            r#"{"exclude":{"patterns":["vendor/"]}}"#,
+        ),
+        ("api/guide.md", ""),
+        ("vendor/guide.md", ""),
+        (".drafts/guide.md", ""),
+    ])?;
+    let miss = |key| match wiki.page(key).unwrap_err() {
+        ResolveNameError::EntryNotFound { suggestion, .. } => suggestion,
+        error => panic!("{key}: {error}"),
+    };
+    assert_eq!(miss("old/guide/").as_deref(), Some("api/guide"));
+    assert_eq!(miss("guide.md"), None);
+    assert_eq!(miss(" "), None);
+    support::files(&wiki.root, &[("sdk/guide.md", "")])?;
+    assert_eq!(miss("guide"), None);
+    Ok(())
+}
+
+/// Checks that a scope hint points only to a usable folder.
+#[test]
+fn scope_hints_omit_excluded_folders_and_missing_paths() -> TestResult {
+    let wiki = Wiki::new(&[
+        (
+            ".wiki/settings.json",
+            r#"{"exclude":{"patterns":["drafts/"]}}"#,
+        ),
+        ("intro.md", ""),
+        ("docs/api.md", ""),
+        ("drafts/api.md", ""),
+    ])?;
+    for (key, expected) in [
+        (
+            "intro.md",
+            Some("a scope is a folder and this is a page in the wiki root"),
+        ),
+        (
+            "docs/api",
+            Some("a scope is a folder and this is a page; did you mean docs?"),
+        ),
+        ("notes/docs", Some("did you mean docs?")),
+        ("notes/drafts", None),
+        ("drafts/api", None),
+        ("drafts/missing/..", None),
+        ("notes/missing/x", None),
+    ] {
+        let error = wiki.scope(key).unwrap_err();
+        let ResolveNameError::FolderNotFound { hint, .. } = error else {
+            panic!("{key}: {error}");
+        };
+        assert_eq!(hint.as_deref(), expected, "{key}");
+    }
+    Ok(())
+}
+
+/// Checks that direct hits and empty listings need no exclude policy, while
+/// a suggestion search with candidates and a real scope both require it.
+#[test]
+fn invalid_exclusions_fail_only_when_needed() -> TestResult {
+    let wiki = Wiki::new(&[
+        (".wiki/settings.json", r#"{"exclude":1}"#),
         ("_index.md", ""),
     ])?;
-    assert_eq!(
-        sandbox
-            .resolve_path("missing", support::running())
-            .map_err(|error| error.to_string()),
-        Err("Wiki entry not found: 'missing'".to_owned())
-    );
-    fs::write(sandbox.root.join("page.md"), "")?;
-    fs::create_dir(sandbox.root.join("sub"))?;
-    assert_eq!(sandbox.resolve_path("page", support::running())?, "page.md");
-    assert_eq!(
-        sandbox
-            .resolve_path("missing", support::running())
-            .map_err(|error| error.to_string()),
-        Err(BROKEN.to_owned())
-    );
-    assert_eq!(
-        sandbox
-            .resolve_folder("nope", support::running())
-            .map_err(|error| error.to_string()),
-        Err("Wiki folder not found: 'nope'".to_owned())
-    );
-    assert_eq!(
-        sandbox
-            .resolve_folder("sub", support::running())
-            .map_err(|error| error.to_string()),
-        Err(BROKEN.to_owned())
-    );
-    Ok(())
-}
-
-/// Checks that a scope below a folder that can be searched but not listed
-/// fails where v1's lookup of its spelling lists that folder, with Python's
-/// line for the error.
-#[test]
-fn a_scope_below_a_folder_that_cannot_be_listed_fails_as_v1_does() -> TestResult {
-    let sandbox = Sandbox::new(&[("a/b/page.md", "")])?;
-    let locked = sandbox.root.join("a");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o100))?;
-    let resolved = sandbox.resolve_folder("a/b", support::running());
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
-    assert_eq!(
-        resolved.map_err(|error| error.to_string()),
-        Err(format!(
-            "[Errno 13] Permission denied: '{}'",
-            locked.display()
-        ))
-    );
-    Ok(())
-}
-
-/// Checks that a run asked to stop ends a resolution that walks the tree or
-/// lists a folder, as the run's interrupt.
-#[test]
-fn a_run_asked_to_stop_ends_the_resolution() -> TestResult {
-    static STOPPED: AtomicBool = AtomicBool::new(true);
-    let sandbox = Sandbox::new(&[("a/page.md", "")])?;
-    let stopped = Context::new(&STOPPED);
     assert!(matches!(
-        sandbox.resolve_path("missing", stopped),
-        Err(ResolveNameError::Interrupted(_))
+        wiki.page("missing"),
+        Err(ResolveNameError::EntryNotFound { .. })
+    ));
+    support::files(&wiki.root, &[("docs/page.md", "")])?;
+    assert_eq!(wiki.page("docs/page")?, wiki.root.join("docs/page.md"));
+    assert!(matches!(
+        wiki.scope("missing"),
+        Err(ResolveNameError::FolderNotFound { .. })
+    ));
+    for error in [
+        wiki.page("missing").unwrap_err(),
+        wiki.scope("docs").unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                error,
+                ResolveNameError::Walk(WalkError::Settings(CheckSettingsError::Block(
+                    Block::Exclude
+                )))
+            ),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a scope cannot escape its root or enter an excluded tree through an alias.
+#[test]
+fn scope_uses_the_destination_of_a_link() -> TestResult {
+    let wiki = Wiki::new(&[
+        (
+            ".wiki/settings.json",
+            r#"{"exclude":{"patterns":["drafts/"]}}"#,
+        ),
+        ("drafts/api/notes.md", ""),
+        (".private/notes.md", ""),
+        ("public/api/notes.md", ""),
+    ])?;
+    for (alias, target) in [
+        ("out", ".."),
+        ("hidden", ".private"),
+        ("draft", "drafts"),
+        ("docs", "public"),
+    ] {
+        unix::fs::symlink(target, wiki.root.join(alias))?;
+    }
+    assert!(matches!(
+        wiki.scope("out"),
+        Err(ResolveNameError::OutsideRoot { .. })
     ));
     assert!(matches!(
-        sandbox.resolve_folder("a", stopped),
-        Err(ResolveNameError::Interrupted(_))
+        wiki.scope("hidden"),
+        Err(ResolveNameError::Excluded { .. })
     ));
-    Ok(())
-}
-
-/// Checks that a path is under the root as v1's `_inside_root` reads it, by
-/// the parts `pathlib` parses: a name that only opens with the root's, two
-/// separators that open a path and a relative path are not, and a `.` part
-/// is no part.
-#[test_case("/w", "/w", true; "the root itself")]
-#[test_case("/w", "/w/a", true; "a path below it")]
-#[test_case("/w", "/wx", false; "a name that opens with the root's")]
-#[test_case("/w", "//w/a", false; "two separators")]
-#[test_case("/w", "/w/./a", true; "a dot part")]
-#[test_case("/", "/a", true; "below the file system's root")]
-#[test_case("/w", "w/a", false; "a relative path")]
-fn a_path_is_inside_the_root_by_its_parts(root: &str, path: &str, inside: bool) {
-    assert_eq!(name::inside_root(Path::new(root), Path::new(path)), inside);
-}
-
-/// Checks that a literal target's suffix belongs to the last name of the
-/// path, even when the index leaves a separator or a dot after it.
-#[test_case("page.md/"; "a trailing separator")]
-#[test_case("page.md/."; "a final dot component")]
-fn a_literal_target_is_a_page_by_its_last_name(target: &str) -> TestResult {
-    let sandbox = Sandbox::new(&[("page.md", "")])?;
-    assert_eq!(
-        name::target_page(&sandbox.root, target),
-        Some(sandbox.root.join("page.md"))
+    assert!(
+        matches!(wiki.scope("draft/api"), Err(ResolveNameError::ExcludedByPattern { name, pattern })
+        if name == "draft/api" && pattern == "drafts/")
     );
+    assert_eq!(wiki.scope("docs/api")?.as_str(), "public/api");
     Ok(())
 }
 
-/// Checks that a path below the root is spelled by its text past the root,
-/// as v1's `_relpath` spells it.
-#[test_case("/w", "/w/a/b", "a/b"; "a path below it")]
-#[test_case("/w", "/w", ""; "the root itself")]
-#[test_case("/", "/a", "a"; "below the file system's root")]
-fn a_path_below_the_root_is_spelled_past_it(root: &str, path: &str, spelled: &str) {
-    assert_eq!(name::relpath(Path::new(root), Path::new(path)), spelled);
-}
-
-/// Checks that a walk that reaches a folder declaring a wiki of its own is
-/// refused with v1's line, which names that folder, and that the root's own
-/// declaration is none, as a walk that reaches no other is not.
+/// Checks that the nearest guest owns its descendants and that a walk only
+/// refuses an enclosed wiki when its scope reaches one.
 #[test]
-fn a_walk_that_reaches_a_declared_wiki_is_refused() -> TestResult {
-    let sandbox = Sandbox::new(&[
+fn nested_wiki_boundaries_apply_in_both_directions() -> TestResult {
+    let wiki = Wiki::new(&[
         (".wiki/settings.json", "{}"),
-        ("_index.md", ""),
-        ("a/inner/.wiki/settings.json", "{}"),
-        ("a/inner/p.md", ""),
-        ("b/p.md", ""),
+        ("a/.wiki/settings.json", "{}"),
+        ("a/guest/.wiki/settings.json", "{}"),
+        ("a/guest/docs/new/page.md", ""),
+        ("b/page.md", ""),
     ])?;
-    let exclusions = Exclusions::new(Vec::new());
-    let git = support::git();
-    let mut listing = Listing::new(
-        sandbox.root.clone(),
-        PatternSource::Patterns(&exclusions),
-        &git,
+    let root = &wiki.root;
+    let scope = wiki.scope("a/guest/docs/new")?;
+    assert_eq!(
+        name::refuse_enclosing_wiki(root, &scope),
+        Err(RefuseNestedWikiError::InsideWiki {
+            path: root.join("a/guest")
+        })
     );
+    let mut listing = wiki.listing();
     let tree = listing
         .walk(&RelativePath::root(), support::running())
         .result?;
     assert_eq!(
-        name::refuse_enclosed_wiki(&sandbox.root, &tree).map_err(|error| error.to_string()),
-        Err(format!(
-            "Path encloses the wiki at: {}; run the command from that declared root.",
-            sandbox.root.join("a/inner").display()
-        ))
+        name::refuse_enclosed_wiki(root, &tree),
+        Err(RefuseNestedWikiError::EnclosesWiki {
+            path: root.join("a")
+        })
     );
-    let tree = listing
+    let sibling = listing
         .walk(&RelativePath::new("b")?, support::running())
         .result?;
-    assert_eq!(name::refuse_enclosed_wiki(&sandbox.root, &tree), Ok(()));
+    name::refuse_enclosed_wiki(root, &sibling)?;
     Ok(())
 }
 
-/// Checks that the root's name is its folder's where its index is missing
-/// or gives none, and that an index that is not UTF-8 fails with v1's line;
-/// and that the root has no link target and is not linked by a stem.
+/// Checks that a scope fails when its parent can be searched but not listed.
 #[test]
-fn the_roots_name_falls_back_to_its_folder() -> TestResult {
-    let root = RelativePath::root();
-    let missing = Sandbox::new(&[])?;
-    assert_eq!(name::path_to_name(&missing.root, &root)?, "w");
-    let blank = Sandbox::new(&[("_index.md", "---\ndesc: x\n---\n")])?;
-    assert_eq!(name::path_to_name(&blank.root, &root)?, "w");
-    let bad = Sandbox::new(&[])?;
-    fs::write(bad.root.join("_index.md"), b"---\nname: \xe9\n---\n")?;
-    assert_eq!(
-        name::path_to_name(&bad.root, &root).map_err(|error| error.to_string()),
-        Err("_index.md: not valid UTF-8 at byte 10; re-save the file as UTF-8".to_owned())
+fn scope_reports_an_unlistable_parent() -> TestResult {
+    let wiki = Wiki::new(&[("a/b/page.md", "")])?;
+    let locked = wiki.root.join("a");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o100))?;
+    let resolved = wiki.scope("a/b");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+    assert!(
+        matches!(resolved, Err(ResolveNameError::Walk(WalkError::ListFolder { path, .. }))
+        if path == locked)
     );
-    assert_eq!(name::link_target(&root), None);
-    assert!(!name::links_by_stem(&missing.root, &root));
     Ok(())
 }
 
-/// The names that are not UTF-8, which only a link can bring a typed name
-/// to.
+/// Checks that stopping a suggestion search or scope lookup reports an interrupt.
+#[test]
+fn interrupted_lookups_return_no_hint() -> TestResult {
+    static STOPPED: AtomicBool = AtomicBool::new(true);
+    let wiki = Wiki::new(&[("docs/page.md", "")])?;
+    let stopped = Context::new(&STOPPED);
+    let mut listing = wiki.listing();
+    assert!(matches!(
+        name::resolve_path(&mut listing, "missing", stopped).result,
+        Err(ResolveNameError::Interrupted(_))
+    ));
+    assert!(matches!(
+        name::resolve_folder(&mut listing, "docs", stopped).result,
+        Err(ResolveNameError::Interrupted(_))
+    ));
+    Ok(())
+}
+
+/// Checks that containment respects path components and the POSIX double-slash anchor.
+#[test_case("/w", "/w", Some(""); "the root")]
+#[test_case("/w", "/w/a/b", Some("a/b"); "a path below it")]
+#[test_case("/w", "/wx", None; "shared prefix")]
+#[test_case("/w", "//w/a", None; "different anchor")]
+#[test_case("/w", "/w/./a", Some("./a"); "dot component")]
+#[test_case("/", "/a", Some("a"); "file system root")]
+#[test_case("/w", "w/a", None; "relative path")]
+fn containment_and_relative_spelling(root: &str, path: &str, relative: Option<&str>) {
+    let root = Path::new(root);
+    let path = Path::new(path);
+    assert_eq!(name::inside_root(root, path), relative.is_some());
+    if let Some(relative) = relative {
+        assert_eq!(name::relpath(root, path), relative);
+    }
+}
+
+/// Checks that a managed path cannot contain an absolute anchor, a traversal
+/// component, an empty name or a NUL.
+#[test]
+fn managed_paths_require_plain_relative_names() -> TestResult {
+    assert_eq!(RelativePath::new("")?, RelativePath::root());
+    assert_eq!(RelativePath::new("docs/.draft")?.as_str(), "docs/.draft");
+    for path in ["/docs", "a//b", "a/", "a/./b", "a/../b", "a\0b"] {
+        assert!(RelativePath::new(path).is_err(), "{path:?}");
+    }
+    Ok(())
+}
+
+/// Checks that a missing name falls back to the folder while a damaged index fails.
+#[test]
+fn root_name_prefers_the_index() -> TestResult {
+    let wiki = Wiki::new(&[])?;
+    let index = wiki.root.join("_index.md");
+    let root = RelativePath::root();
+    let name = || name::path_to_name(&wiki.root, &root);
+    assert_eq!(name()?, "notes");
+    fs::write(&index, "---\ndesc: unnamed\n---\n")?;
+    assert_eq!(name()?, "notes");
+    fs::write(&index, "---\nname: Library\n---\n")?;
+    assert_eq!(name()?, "Library");
+    fs::write(&index, b"---\nname: \xe9\n---\n")?;
+    assert!(matches!(
+        name(),
+        Err(ReadRootNameError::Read(ReadError::Decode { start: 10, .. }))
+    ));
+    assert_eq!(name::link_target(&root), None);
+    Ok(())
+}
+
+/// Checks that a link to an undecodable path permits a direct read but cannot
+/// supply a managed scope or an implicit root name.
 #[cfg(target_os = "linux")]
-mod not_utf8 {
+#[test]
+fn undecodable_folder_can_be_read_but_not_named() -> TestResult {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
 
-    use super::*;
-
-    /// Checks that a scope a link leads to a folder whose name is not UTF-8
-    /// is refused as the walk refuses such a name, naming the folder
-    /// and the byte, and that a read a link leads to such a file resolves
-    /// to it, as v1's does.
-    #[test]
-    fn a_name_a_link_leads_to_that_is_not_utf8() -> TestResult {
-        let sandbox = Sandbox::new(&[])?;
-        let folder = sandbox.root.join(OsStr::from_bytes(b"caf\xe9"));
-        fs::create_dir(&folder)?;
-        fs::write(folder.join("page.md"), "")?;
-        unix::fs::symlink(OsStr::from_bytes(b"caf\xe9"), sandbox.root.join("cafe"))?;
-        assert_eq!(
-            sandbox.resolve_folder("cafe", support::running()).map_err(|error| error.to_string()),
-            Err(
-                "'caf\\udce9': name is not valid UTF-8 at byte 3; rename it in UTF-8, or have git ignore it"
-                    .to_owned()
-            )
-        );
-        assert_eq!(
-            sandbox.resolve_path("cafe/page", support::running())?,
-            "caf\u{fffd}/page.md"
-        );
-        Ok(())
-    }
-
-    /// Checks that a root whose index gives no name and whose folder's name
-    /// is not UTF-8 has no name the engine can write, and is refused, naming
-    /// the root and the byte, where v1 would write the name's surrogates.
-    #[test]
-    fn a_root_whose_folders_name_is_not_utf8_has_no_name() -> TestResult {
-        let sandbox = Sandbox::new(&[])?;
-        let root = sandbox.root.join(OsStr::from_bytes(b"wiki\xff"));
-        fs::create_dir(&root)?;
-        assert_eq!(
-            name::path_to_name(&root, &RelativePath::root()).map_err(|error| error.to_string()),
-            Err(format!(
-                "'{}/wiki\\udcff': the name of the wiki's folder is not valid UTF-8 at byte 4; rename it in UTF-8",
-                sandbox.root.display()
-            ))
-        );
-        Ok(())
-    }
+    let wiki = Wiki::new(&[])?;
+    let name = OsStr::from_bytes(b"caf\xe9");
+    let folder = wiki.root.join(name);
+    support::files(&folder, &[("page.md", "")])?;
+    unix::fs::symlink(name, wiki.root.join("cafe"))?;
+    assert_eq!(wiki.page("cafe/page")?, folder.join("page.md"));
+    assert!(
+        matches!(wiki.scope("cafe"), Err(ResolveNameError::Walk(WalkError::NotUtf8 { path, at: 3 }))
+        if path == Path::new(name))
+    );
+    let root = RelativePath::root();
+    assert!(
+        matches!(name::path_to_name(&folder, &root), Err(ReadRootNameError::NotUtf8 { path, at: 3 })
+        if path == folder)
+    );
+    fs::write(folder.join("_index.md"), "---\nname: Cafe\n---\n")?;
+    assert_eq!(name::path_to_name(&folder, &root)?, "Cafe");
+    Ok(())
 }

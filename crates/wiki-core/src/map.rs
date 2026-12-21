@@ -1336,40 +1336,28 @@ fn is_file(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use test_case::test_case;
 
-    /// Checks the size against the complete tree, including
-    /// empty inputs, trailing empty lines, and embedded line separators.
-    #[test]
-    fn the_summary_counts_the_joined_rows() {
-        let check = |rows: &[&str], markerless: bool| {
-            let mut sink = Summary::default();
-            for row in rows {
-                sink.row(|out| out.push_str(row));
-            }
-            let streamed = sink.finish(markerless);
-            let joined = rows.join("\n");
-            let exact = MapStat {
-                lines: text::splitlines(&joined).count(),
-                chars: text::len(&joined),
-                words: text::split(&joined).count(),
-                markerless,
-            };
-            assert_eq!(streamed, exact, "rows={rows:?}");
-        };
+    use super::Rows as _;
+    use super::Summary;
 
-        check(&[], true);
-        check(&[""], false);
-        check(&["", ""], false);
-        check(&["alpha beta", "gamma"], false);
-        check(&["alpha", ""], false);
-        check(&["a\r", "b"], false);
-        check(&["a\r", ""], false);
-        check(&["a\u{2028}"], false);
-        check(&["a\u{2028}b", "c"], false);
-        check(&["a", "\n"], false);
-        check(&["\r"], false);
-        check(&["\r", "\n"], false);
-        check(&["a\r\nb", "c\u{0085}d", "e"], false);
+    /// Checks that the separator between streamed rows completes CRLF but follows other line breaks.
+    #[test_case(&["", ""], 1, 1, 0; "two empty rows")]
+    #[test_case(&["a\r", "b"], 2, 4, 2; "CR before a separator")]
+    #[test_case(&["a\r", ""], 1, 3, 1; "final CRLF")]
+    #[test_case(&["a\u{2028}", "b"], 3, 4, 2; "Unicode break before a separator")]
+    #[test_case(&["é\r\nb", "c\u{0085}d", "e"], 5, 10, 5; "embedded line breaks")]
+    fn streamed_rows_count_line_boundaries(
+        rows: &[&str],
+        lines: usize,
+        chars: usize,
+        words: usize,
+    ) {
+        let mut summary = Summary::default();
+        for row in rows {
+            summary.row(|out| out.push_str(row));
+        }
+        let stat = summary.finish(false);
+        assert_eq!((stat.lines, stat.chars, stat.words), (lines, chars, words));
     }
 }

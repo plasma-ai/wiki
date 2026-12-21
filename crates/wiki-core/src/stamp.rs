@@ -296,28 +296,38 @@ fn fromtimestamp_parts(timestamp: f64) -> Option<(i64, i64)> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
-    /// Checks that a time near the epoch reads as the oracle's `st_mtime`
-    /// reads it on this target, where the two ways of rounding part.
+    /// Checks that the file time retains Python's target-specific rounding near the epoch.
     #[test]
-    fn a_time_near_the_epoch_reads_as_the_oracle_reads_it() {
-        let fused = cfg!(target_arch = "aarch64");
-        for (seconds, nanoseconds, oracle, unfused) in [
-            (5.0, 3_945_007.0, 5.003_945_007, 5.003_945_007_000_000_4),
-            (
-                -1.0,
-                999_999_999.0,
-                -9.999_999_377_184_086e-10,
-                -9.999_999_717_180_685e-10,
-            ),
+    fn modification_times_match_the_platforms_st_mtime() {
+        let after = UNIX_EPOCH + Duration::new(5, 3_945_007);
+        let before = UNIX_EPOCH - Duration::from_nanos(1);
+        // CPython on aarch64 fuses the multiply and add into a single rounding.
+        let expected: [f64; 2] = if cfg!(target_arch = "aarch64") {
+            [5.003_945_007, -9.999_999_377_184_086e-10]
+        } else {
+            [5.003_945_007_000_000_4, -9.999_999_717_180_685e-10]
+        };
+        assert_eq!(
+            [after, before].map(modified_seconds).map(f64::to_bits),
+            expected.map(f64::to_bits)
+        );
+    }
+
+    /// Checks that half microseconds round to even and a negative fraction borrows a second.
+    #[test]
+    fn fractions_round_to_the_nearest_even_microsecond() {
+        for (seconds, expected) in [
+            (0.000_000_5, (0, 0)),
+            (0.000_001_5, (0, 2)),
+            (-0.000_001_5, (-1, 999_998)),
+            (-1.5, (-2, 500_000)),
+            (-2.0, (-2, 0)),
         ] {
-            let expected = if fused { oracle } else { unfused };
-            assert_eq!(
-                st_mtime(seconds, nanoseconds).to_bits(),
-                f64::to_bits(expected),
-                "{seconds} {nanoseconds}"
-            );
+            assert_eq!(fromtimestamp_parts(seconds), Some(expected), "{seconds}");
         }
     }
 }

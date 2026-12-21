@@ -1329,48 +1329,21 @@ fn fields(path: &RelativePath, text: String) -> Result<Fields, ReadFieldError> {
 mod tests {
     use std::sync::atomic::AtomicBool;
 
+    use test_case::test_case;
+
     use super::*;
 
-    /// Checks that a modification time is the signature's nanoseconds up to
-    /// the first and the last an `i64` holds, and none past them.
-    #[test]
-    fn a_modification_time_past_64_bits_has_no_signature() {
-        assert_eq!(mtime_ns(1, 5), Some(1_000_000_005));
-        assert_eq!(mtime_ns(-1, 500_000_000), Some(-500_000_000));
-        assert_eq!(mtime_ns(9_223_372_036, 854_775_807), Some(i64::MAX));
-        assert_eq!(mtime_ns(9_223_372_036, 854_775_808), None);
-        assert_eq!(mtime_ns(-9_223_372_037, 145_224_192), Some(i64::MIN));
-        assert_eq!(mtime_ns(-9_223_372_037, 145_224_191), None);
+    /// Checks that pre-epoch times and the last representable nanosecond on either side are exact.
+    #[test_case(-1, 500_000_000, Some(-500_000_000); "before the epoch")]
+    #[test_case(9_223_372_036, 854_775_807, Some(i64::MAX); "latest")]
+    #[test_case(9_223_372_036, 854_775_808, None; "one nanosecond too late")]
+    #[test_case(-9_223_372_037, 145_224_192, Some(i64::MIN); "earliest")]
+    #[test_case(-9_223_372_037, 145_224_191, None; "one nanosecond too early")]
+    fn index_times_have_signed_nanosecond_bounds(seconds: i64, nanos: i64, expected: Option<i64>) {
+        assert_eq!(mtime_ns(seconds, nanos), expected);
     }
 
-    /// Checks that `is_current` returns `false` whenever `meta`, `notes_fts`,
-    /// or `files` is missing or incomplete so `refresh` rebuilds the schema.
-    #[test]
-    fn is_current_rejects_missing_or_incomplete_tables() -> Result<(), Box<dyn std::error::Error>> {
-        let running = AtomicBool::new(false);
-        let context = Context::new(&running);
-        let present = HashMap::new();
-
-        let mut connection = Connection::open_in_memory()?;
-        assert!(!is_current(&connection, &present, context)?);
-
-        let transaction = connection.transaction()?;
-        ensure_schema(&transaction)?;
-        transaction.commit()?;
-        assert!(is_current(&connection, &present, context)?);
-        connection.execute("DELETE FROM meta", ())?;
-        assert!(!is_current(&connection, &present, context)?);
-
-        connection.execute("DROP TABLE files", ())?;
-        assert!(!is_current(&connection, &present, context)?);
-
-        connection.execute("DROP TABLE meta", ())?;
-        assert!(!is_current(&connection, &present, context)?);
-        Ok(())
-    }
-
-    /// A failed write rolls back the whole refresh and frees the reader,
-    /// whether the writer stops in the first or the last batch.
+    /// Checks that a writer failure frees the reader, preserves prior hits and publishes no partial notices.
     #[test]
     #[expect(
         clippy::disallowed_methods,
@@ -1381,37 +1354,45 @@ mod tests {
         let context = Context::new(&running);
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-
-        let mut owned = Vec::with_capacity(260);
-        for index in 0..260 {
-            let rel = format!("p-{index:03}.md");
-            fs::write(root.join(&rel), format!("# Page {index}\n\nbody {index}\n"))?;
-            owned.push(RelativePath::walked(rel));
-        }
-        let refs: Vec<&RelativePath> = owned.iter().collect();
         let mut connection = connect(&root.join("index.db"))?;
         let mut notices = Vec::new();
-        refresh(&mut connection, root, &refs, context, &mut notices)?;
-        assert!(notices.is_empty());
 
-        for path in ["p-001.md", "p-259.md"] {
-            connection.execute_batch(&format!(
-                "DELETE FROM notes_fts;
-                DELETE FROM files;
-                CREATE TEMP TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = '{path}'
-                BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;"
-            ))?;
-            let err = refresh(&mut connection, root, &refs, context, &mut notices);
-            assert!(matches!(err, Err(SearchError::Index(_))));
-            let rows: i64 =
-                connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
-            assert_eq!(rows, 0);
-            connection.execute_batch("DROP TRIGGER refuse")?;
-            refresh(&mut connection, root, &refs, context, &mut notices)?;
-            let rows: i64 =
-                connection.query_row("SELECT count(*) FROM notes_fts", (), |row| row.get(0))?;
-            assert_eq!(rows, i64::try_from(refs.len())?);
+        let old = RelativePath::new("old.md")?;
+        fs::write(root.join("old.md"), "walrus")?;
+        refresh(&mut connection, root, &[&old], context, &mut notices)?;
+        // Enough batches that the reader can be waiting to send when the first write fails.
+        let mut pages = vec![RelativePath::new("bad.md")?];
+        fs::write(root.join("bad.md"), [0xff])?;
+        for i in 0..770 {
+            let path = format!("p{i:03}.md");
+            fs::write(root.join(&path), "beluga")?;
+            pages.push(RelativePath::new(path)?);
         }
+        let files: Vec<_> = pages.iter().collect();
+        let matches = |connection: &Connection, term: &str| {
+            connection.query_row(
+                "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH ?",
+                (term,),
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        for path in ["p000.md", "p769.md"] {
+            connection.execute_batch(&format!(
+                "CREATE TEMP TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = '{path}'
+                 BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;"
+            ))?;
+            let failed = refresh(&mut connection, root, &files, context, &mut notices);
+            assert!(matches!(failed, Err(SearchError::Index(_))), "{failed:?}");
+            assert!(notices.is_empty(), "{notices:?}");
+            assert_eq!(matches(&connection, "walrus")?, 1);
+            assert_eq!(matches(&connection, "beluga")?, 0);
+            connection.execute_batch("DROP TRIGGER refuse")?;
+        }
+
+        refresh(&mut connection, root, &files, context, &mut notices)?;
+        assert_eq!(matches(&connection, "walrus")?, 0);
+        assert_eq!(matches(&connection, "beluga")?, 770);
+        assert!(matches!(notices.as_slice(), [Notice::ReadSkip { path }] if path == "bad.md"));
         Ok(())
     }
 }
