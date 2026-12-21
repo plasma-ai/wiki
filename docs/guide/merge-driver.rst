@@ -52,8 +52,12 @@ mapping line it lacks:
 
    Skipping /repo/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
 
-The command still exits 0 and still registers the driver config. Until the
-line is added, the files it would map merge as plain text.
+The command also skips an existing file if Git cannot confirm that it
+tracks the file and checks it for changes. This includes ignored files
+and files marked ``assume-unchanged`` or ``skip-worktree``. The command
+still registers the driver and exits 0. Until the line is added, the files
+it would map merge as plain text. A symlink at
+``.gitattributes``, even a broken one, stops setup before the first write.
 
 **The driver is per-clone.** The committed ``.gitattributes`` only names the
 driver; its definition lives in each clone's local git config. Every
@@ -65,7 +69,9 @@ when the environment is rebuilt or moved), so the CLI must be on ``PATH``
 when git runs the merge — an isolated install via ``pipx`` or ``uv tool``
 takes care of that. When it is not, the driver runs git's own text merge
 instead, its conflicts marked as the wiki's are, so a merge without the CLI
-still shows both sides. An external driver never sees ``git merge -X``
+still shows both sides. That text merge refuses a binary file with an exit git
+reads as a failed driver, so there a file that holds a NUL byte stops the whole
+merge. An external driver never sees ``git merge -X``
 options, so ``-X ours`` and ``-X theirs`` do not apply to the files it
 merges.
 
@@ -267,19 +273,22 @@ it is hidden from ``--help`` and there is never a reason to run it by hand. It
 takes no help option of its own, so a pathname such as ``-h.md`` is merged
 like any other. Git hands it the base, ours, and theirs versions, the
 conflict-marker size, and the repo-relative pathname of the merging file. The
-command dispatches on
-the pathname: an ``_index.md`` below a declared wiki root (an ancestor
-holding ``.wiki/settings.json``) gets the region-aware index merge described
-above, a page the wiki manages gets its stamps settled and a three-way text
-merge, and every other file — including an ``_index.md`` outside any wiki,
-such as a static-site generator's content page — gets a plain three-way text
-merge, its conflicts labeled ``ours``/``theirs``. The exit code passes
-through to git: nonzero means conflicts were left in the file. After a clean
-index merge the command sets the H1 and the row order with the wiki's class,
-loaded as every command loads it — except that a hook it cannot load or run,
-or an index that class did not write, skips that step rather than failing
-the merge. The rewrite replaces the file whole: a write that fails leaves it
-as merged, its exit code intact.
+command dispatches on the pathname. An ``_index.md`` below a declared wiki
+root (an ancestor holding ``.wiki/settings.json``) gets the region-aware
+index merge described above. For a page the wiki manages, the driver
+settles timestamps and runs a three-way text merge. Other files, including
+an ``_index.md`` outside a wiki, get a plain three-way text merge with
+conflicts labeled ``ours`` and ``theirs``.
+
+The driver checks all three inputs before changing timestamps. A NUL byte
+anywhere in any input causes a conflict (exit 1) and leaves the current copy
+unchanged. An I/O failure or failure to start ``git`` or ``bash`` stops the
+merge (exit 255).
+
+After a clean index merge the command uses the wiki's class to set the H1
+and row order. It skips this step if a hook fails to load or run, or if
+the class did not write the index. If the rewrite fails, the merged file
+and the exit code stay intact.
 
 The index dispatch is per-file and policy-free — it never reads
 ``exclude.patterns`` (a malformed ``exclude`` block must not fail a git

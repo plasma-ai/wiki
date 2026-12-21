@@ -456,13 +456,16 @@ See `pyproject.toml` for formatter/linter config.
   first write to find the pipe closed, and an interrupt exit 1; `_merge` keeps
   its own code, which git reads. `cli()` alone catches errors around `app()`:
   help or the version that stdout refuses exits 1 with nothing on stderr
-- SIGTERM is this repository's second exception to the org's exit-code
-  convention: `cli()` runs `app()` under `guard_sigterm()` (`cli/utils.py`),
-  whose handler raises `_Terminated`, so the run unwinds as on Ctrl-C (a write
-  removes its temp file; `update`, `new` and `lint` print their notes) and then
-  ends the process by the signal, with no `Interrupted.` line, past a closed
-  stderr pipe too; `_run_past_closed_stderr` re-raises `_Terminated` as it does
-  `KeyboardInterrupt`
+- SIGTERM, SIGHUP and SIGQUIT are this repository's second exception to the
+  org's exit-code convention: `cli()` runs `app()` under `guard_stop_signals()`
+  (`cli/utils.py`), whose handler raises `_Terminated` for each signal whose
+  action the process started with is the default, so the run unwinds as on
+  Ctrl-C (a write removes its temp file; `update`, `new` and `lint` print their
+  notes) and then ends the process by the signal it recorded, with no
+  `Interrupted.` line, past a closed stderr pipe too and whatever the unwind
+  raised in the exception's place (a note printed to a terminal that hung up
+  fails with `EIO`); `_run_past_closed_stderr` re-raises `_Terminated` as it
+  does `KeyboardInterrupt`
 
 ### Errors
 
@@ -565,6 +568,18 @@ reads each file again and appends to what it holds then, so an edit committed
 during the run is kept. `_check_vault` checks every folder `update_config` makes
 and every file it writes, so a step added to `update_config` gets its check in
 `_check_vault` in the same change.
+
+### Link Check
+
+A command that writes in the wiki (`init`, `config`, `update`, `new`, `search`,
+`map`) calls `Wiki._check_links` (`core/wiki.py`) before its first write, with
+the paths `named_paths` (`cli/utils.py`) gives for its `--path` and the level of
+what it writes under `.wiki`; `init` and `config` pass the same listing to
+`_check_vault`. A run that writes nothing (`lint`, `read`, `match`,
+`update --check`, `map --no-words`) skips it and reads through every link. A
+folder or file a command writes in or through under `.wiki` gets its path in
+`_check_links` in the same change; a file written whole replaces a link and
+needs none.
 
 ### Shell Scripts
 

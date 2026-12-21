@@ -18,6 +18,10 @@ __all__ = []
 # the GIT_* variables callers set to restrict git around the wiki -- a
 # discovery ceiling, a lock-free read -- pass the environment scrub in _git
 _GIT_RESTRICTING = frozenset({'GIT_CEILING_DIRECTORIES', 'GIT_OPTIONAL_LOCKS'})
+# the options every git call takes: git refuses a bare repository it finds on
+# its own, as a clone can commit one's files, whose config names commands git
+# runs, such as core.fsmonitor (git before 2.38 ignores the setting)
+_GIT_OPTIONS = ('-c', 'safe.bareRepository=explicit')
 
 
 class GitInputs:
@@ -232,7 +236,7 @@ def _git(
     # cwd rides `-C`, handed to git rather than the OS: an fsdecoded repo
     # path round-trips through argv, where a process working directory
     # would fail outright on a path the running locale cannot name
-    full_cmd = ['git']
+    full_cmd = ['git', *_GIT_OPTIONS]
     if cwd:
         full_cmd.extend(['-C', f'{cwd}'])
     full_cmd.extend(cmd)

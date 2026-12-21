@@ -29,12 +29,16 @@ __all__ = [
     'test_write_atomic_unencodable_discards_temp',
     'test_write_atomic_interrupt_discards_temp',
     'test_write_atomic_redraws_a_taken_temp_name',
+    'test_write_atomic_writes_a_name_as_long_as_the_limit',
     'test_write_new_never_replaces_a_taken_name',
     'test_open_regular_refuses_a_file_that_is_not_regular',
+    'test_read_regular_refuses_a_symlink_unless_it_follows',
 ]
 
 # the umask the mode tests write under
 _UMASK = 0o027
+# the longest name a folder takes: 255 characters on macOS, 255 bytes elsewhere
+_NAME_MAX = 255
 
 
 def test_write_atomic_writes_lf_bytes(tmp_path: pathlib.Path) -> None:
@@ -247,6 +251,31 @@ def test_write_atomic_redraws_a_taken_temp_name(
     )
 
 
+@pytest.mark.parametrize('character', ['x', '\u8a9e'], ids=['one-byte', 'three-bytes'])
+def test_write_atomic_writes_a_name_as_long_as_the_limit(
+    tmp_path: pathlib.Path,
+    character: str,
+) -> None:
+    """A file whose name is as long as a folder takes is written new and over itself.
+
+    Its temp name would be longer than the limit, so it is cut, for the
+    temp file alone, by whole characters: the name is written whether
+    the file system counts it in bytes or in characters, and no temp
+    file is left.
+    """
+    width = 1 if sys.platform == 'darwin' else len(character.encode('utf-8'))
+    name = character * ((_NAME_MAX - 3) // width) + '.md'
+    target = tmp_path / name
+
+    write_atomic(target, 'first\n')
+    write_atomic(target, 'second\n')
+    assert target.read_text(encoding='utf-8') == 'second\n'
+    target.unlink()
+    write_new(target, 'third\n')
+    assert target.read_text(encoding='utf-8') == 'third\n'
+    assert list(tmp_path.iterdir()) == [target]
+
+
 @pytest.mark.parametrize('entry', ['none', 'file', 'dangling-link'])
 @pytest.mark.parametrize(
     argnames='links',
@@ -323,6 +352,28 @@ def test_open_regular_refuses_a_file_that_is_not_regular(
         with pytest.raises(exceptions._NotRegularFileError) as caught:
             open_regular(target)
     assert caught.value.path == target
+
+
+@pytest.mark.parametrize('reached', ['file', 'missing'])
+def test_read_regular_refuses_a_symlink_unless_it_follows(
+    tmp_path: pathlib.Path,
+    reached: str,
+) -> None:
+    """A read that follows no link refuses a symlink, naming it, and reads nothing.
+
+    A read that follows links reads the file the link reaches.
+    """
+    target = tmp_path / 'target.json'
+    if reached == 'file':
+        target.write_text('{"secret": true}\n', encoding='utf-8')
+    link = tmp_path / 'app.json'
+    link.symlink_to(target)
+    with pytest.raises(exceptions._SymlinkError) as caught:
+        filesystem.read_regular(link, encoding='utf-8', follow=False)
+    assert caught.value.path == link
+    if reached == 'file':
+        text = filesystem.read_regular(link, encoding='utf-8')
+        assert text == '{"secret": true}\n'
 
 
 # ------ helpers

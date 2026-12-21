@@ -35,6 +35,7 @@ __all__ = [
     'test_new_writes_multi_line_desc_as_block_scalar',
     'test_new_refuses_unauthored_inputs',
     'test_new_refuses_unreachable_targets',
+    'test_new_requires_a_folder_before_dot_dot',
     'test_new_preflights_sweep_refusals_before_writing',
     'test_new_refuses_an_index_that_is_not_a_file_of_its_own_before_writing',
     'test_new_never_replaces_an_index_written_during_its_preflight',
@@ -326,6 +327,24 @@ def test_new_refuses_unreachable_targets(tmp_path: pathlib.Path) -> None:
     with pytest.raises(ValueError, match=r"exclude\.patterns 'vendor'"):
         Wiki(tmp_path).new('vendor', desc='A real desc.', content='Real content.')
     assert not (tmp_path / 'vendor').exists()
+
+
+def test_new_requires_a_folder_before_dot_dot(tmp_path: pathlib.Path) -> None:
+    """A missing folder before ``..`` stops both creation and the parent sweep."""
+    wiki = _make_wiki(tmp_path, folders={'notes': []})
+    notes = tmp_path / 'notes'
+    (notes / 'raw').mkdir()
+    name = 'notes/missing/../new'
+    with pytest.raises(ValueError, match='Parent folder does not exist'):
+        wiki.new(name, desc='A real desc.', content='Real content.')
+    assert not (notes / 'new').exists()
+    assert not (notes / 'raw' / '_index.md').exists()
+
+    # with the folder in place the same name reaches the new index
+    (notes / 'missing').mkdir()
+    created = wiki.new(name, desc='A real desc.', content='Real content.')
+    assert created == 'notes/new/_index.md'
+    assert (notes / 'raw' / '_index.md').is_file()
 
 
 def test_new_preflights_sweep_refusals_before_writing(

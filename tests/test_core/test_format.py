@@ -52,6 +52,7 @@ from ._oracle import (
 
 __all__ = [
     'test_plain_multiline_desc_propagates',
+    'test_update_removes_repeated_byte_order_marks_in_one_pass',
     'test_format_functions_memoize_inside_a_run_only',
     'test_operation_frees_its_memo_at_its_end',
     'test_operation_composes_each_text_once',
@@ -72,6 +73,11 @@ __all__ = [
     'test_repair_keeps_a_keep_chomping_item_blank',
     'test_repair_keeps_the_name_tail_comment',
     'test_restamp_keeps_a_quoted_stamp_whole',
+    'test_restamp_keeps_the_field_above_a_stamp_after_byte_order_marks',
+    'test_restamp_keeps_marked_comments_and_the_document_end',
+    'test_restamp_replaces_a_marked_stamp_under_the_line_grammar',
+    'test_marked_comments_stay_out_of_field_values',
+    'test_line_grammar_reads_marked_fields',
     'test_frontmatter_issues_word_a_second_document_as_a_sentence',
     'test_frontmatter_issues_locate_an_unclosed_flow_collection',
     'test_frontmatter_issues_name_a_nested_duplicate_key',
@@ -155,6 +161,32 @@ def test_plain_multiline_desc_propagates(tmp_path: pathlib.Path) -> None:
     core_index = (tmp_path / 'core' / '_index.md').read_text(encoding='utf-8')
     assert 'A plain multi-line scalar value.' in core_index
     assert wiki.update() == []
+
+
+@pytest.mark.parametrize(
+    argnames='title_marks',
+    argvalues=['', '\ufeff\ufeff\ufeff'],
+    ids=['first-field', 'both-fields'],
+)
+def test_update_removes_repeated_byte_order_marks_in_one_pass(
+    tmp_path: pathlib.Path,
+    title_marks: str,
+) -> None:
+    """Only the marks that open frontmatter lines go on the first update."""
+    wiki = _make_wiki(tmp_path)
+    page = tmp_path / 'page.md'
+    desc = 'Keep \ufeffthis.'
+    block = f'---\n\ufeff\ufeffdesc: {desc}\n{title_marks}title: Page\n---'
+    content = '\n# Page\n\n\ufeff\ufeffBody.\n'
+    page.write_text(format.render_page(block, content), encoding='utf-8')
+    assert format.read_frontmatter_desc(block) == desc
+    assert format.read_frontmatter_title(block) == 'Page'
+
+    wiki.update()
+    repaired, body = format.parse_page(page.read_text(encoding='utf-8'))
+    assert f'\ntitle: Page\ndesc: {desc}\n' in repaired
+    assert body == content
+    assert wiki.update(check=True) == []
 
 
 # ------ run memo
@@ -897,6 +929,49 @@ def test_restamp_keeps_a_quoted_stamp_whole() -> None:
     assert (
         format.restamp_updated(text, NOW) == f'---\nname: x\nupdated: !!str {NOW}\n---'
     )
+
+
+@pytest.mark.parametrize('marks', ['\ufeff', '\ufeff\ufeff', '\ufeff\ufeff\ufeff'])
+def test_restamp_keeps_the_field_above_a_stamp_after_byte_order_marks(
+    marks: str,
+) -> None:
+    """Byte order marks in the block must not shift a write onto the preceding field."""
+    text = f'---\n{marks}\nname: page\ndesc: Keep \ufeffthis.\nupdated: old\n---'
+    assert format.restamp_updated(text, NOW) == text.replace('old', NOW)
+
+
+@pytest.mark.parametrize('ending', ['\n', '\r\n'], ids=['lf', 'crlf'])
+def test_restamp_keeps_marked_comments_and_the_document_end(ending: str) -> None:
+    """Only the stamp changes when byte order marks precede comments and the epilogue."""
+    marks = '\ufeff\ufeff\ufeff'
+    text = (
+        f'---\nname: page\nupdated: old\n{marks}# Keep my note\n'
+        f'{marks}...\n{marks}# Epilogue\n---'
+    ).replace('\n', ending)
+    assert format.restamp_updated(text, NOW) == text.replace('old', NOW)
+
+
+def test_restamp_replaces_a_marked_stamp_under_the_line_grammar() -> None:
+    """A malformed neighbor still leaves just the winning stamp after a restamp."""
+    text = '---\nname: [page\n\ufeff\ufeffupdated: 2026-01-02T00:00:00Z\n---'
+    restamped = format.restamp_updated(text, NOW)
+    assert restamped.count('updated:') == 1
+    assert format.read_frontmatter_field(restamped, 'updated') == NOW
+
+
+def test_marked_comments_stay_out_of_field_values() -> None:
+    """A line of its own behind byte order marks neither cuts the desc nor adds a tag."""
+    marks = '\ufeff\ufeff\ufeff'
+    text = f'---\ndesc: Kiwi\n{marks}  # note\ntags: [orbit]\n{marks}# private\n---'
+    assert not format.comment_cuts_desc(text)
+    assert format.read_frontmatter_field(text, 'tags') == '[orbit]'
+
+
+def test_line_grammar_reads_marked_fields() -> None:
+    """A malformed neighbor leaves marked field values readable."""
+    text = '---\nname: [page\n\ufeff\ufeffdesc: Kiwi\n\ufeff\ufefftitle: Fruit\n---'
+    assert format.read_frontmatter_desc(text) == 'Kiwi'
+    assert format.read_frontmatter_title(text) == 'Fruit'
 
 
 def test_frontmatter_issues_word_a_second_document_as_a_sentence() -> None:

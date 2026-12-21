@@ -56,10 +56,10 @@ __all__ = [
     'test_update_ignores_wikis_above_the_root',
     'test_update_refuses_conflict_markers',
     'test_update_refuses_an_index_that_is_not_a_file_of_its_own',
-    'test_update_takes_an_index_linked_out_of_the_wiki',
+    'test_update_refuses_an_index_linked_to_a_file_it_does_not_keep',
     'test_scoped_update_refuses_an_index_beside_its_scope_first',
     'test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh',
-    'test_update_fails_at_the_read_of_an_index_link_it_may_not_follow',
+    'test_update_refuses_an_index_link_it_may_not_follow',
     'test_update_survives_backslash_digit_name',
     'test_repair_frontmatter_survives_backslash_timestamp',
     'test_update_accepts_block_scalar_desc',
@@ -98,6 +98,7 @@ __all__ = [
     'test_update_blank_line_in_desc_row_converges_quietly',
     'test_update_converges_on_wrap_mangled_desc',
     'test_update_converges_on_every_grammar_shape',
+    'test_update_refuses_an_unreachable_scope',
     'test_update_scoped',
     'test_reclaimed_index_keeps_link_shaped_continuation',
     'test_body_edits_never_dirty_the_tree',
@@ -621,32 +622,48 @@ def test_update_refuses_an_index_that_is_not_a_file_of_its_own(
     assert after == before
 
 
-def test_update_takes_an_index_linked_out_of_the_wiki(tmp_path: pathlib.Path) -> None:
-    """An index linked to a file outside the wiki is read, not refused.
+@pytest.mark.parametrize(
+    argnames='target',
+    argvalues=['../../outside.md', '../.git/config', '../.drafts/note.md'],
+    ids=['outside-the-wiki', 'in-git', 'in-a-dot-folder'],
+)
+def test_update_refuses_an_index_linked_to_a_file_it_does_not_keep(
+    tmp_path: pathlib.Path,
+    target: str,
+) -> None:
+    """An index that is a symlink to a file the walk does not keep refuses the run.
 
-    The file is no file the walk keeps, so the index is a file of its own:
-    the run reads it through the link, says it holds no frontmatter, and
-    writes no page or index, the link and the file it reaches included.
+    A write would copy the text of the file the link reaches, such as a
+    private one outside the wiki or one in ``.git``, into the regular
+    index it writes in the link's place, where the next commit takes it.
+    The write and the dry run refuse alike, naming the index, and nothing
+    is written, the link and the file it reaches included.
     """
     root = tmp_path / 'wiki'
     root.mkdir()
     wiki = _make_wiki(root, folders={'core': ['design']})
-    outside = tmp_path / 'outside.md'
-    outside.write_text('# Outside\n', encoding='utf-8')
+    for reached in (
+        tmp_path / 'outside.md',
+        root / '.git' / 'config',
+        root / '.drafts' / 'note.md',
+    ):
+        reached.parent.mkdir(exist_ok=True)
+        reached.write_text(
+            '---\nname: secret\ndesc: Private.\n---\n\n# Secret\n', encoding='utf-8'
+        )
     index = root / 'core' / '_index.md'
     index.unlink()
-    index.symlink_to('../../outside.md')
-    before = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    index.symlink_to(target)
+    before = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
 
-    # the run names the index it read and writes no page or index
-    notices = _capture_notices(wiki)
-    assert wiki.update() == []
-    err = '\n'.join(event.description for event in notices)
-    assert 'Empty or truncated index (no frontmatter) in core/_index.md' in err
-    after = {path: path.read_bytes() for path in root.rglob('*.md') if path.is_file()}
+    error = re.escape('Cannot read core/_index.md (a symlink).')
+    with pytest.raises(ValueError, match=error):
+        wiki.update(check=True)
+    with pytest.raises(ValueError, match=error):
+        wiki.update()
+    after = {path: path.read_bytes() for path in tmp_path.rglob('*') if path.is_file()}
     assert after == before
-    assert os.readlink(index) == '../../outside.md'
-    assert outside.read_text(encoding='utf-8') == '# Outside\n'
+    assert os.readlink(index) == target
 
 
 @pytest.mark.parametrize(
@@ -711,13 +728,13 @@ def test_scoped_update_meets_a_folder_it_cannot_list_at_the_refresh(
 
 
 @_needs_unprivileged
-def test_update_fails_at_the_read_of_an_index_link_it_may_not_follow(
+def test_update_refuses_an_index_link_it_may_not_follow(
     tmp_path: pathlib.Path,
 ) -> None:
     """An index linked through a folder the run may not enter is no broken link.
 
-    The link may reach a file, so the walk takes it and the run fails where
-    it reads the index, naming it, before anything is written.
+    The link may reach a file, so the walk names the symlink without
+    calling it broken, before anything is written.
     """
     root = tmp_path / 'wiki'
     root.mkdir()
@@ -731,7 +748,10 @@ def test_update_fails_at_the_read_of_an_index_link_it_may_not_follow(
     before = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
     os.chmod(locked, 0o000)
     try:
-        with pytest.raises(PermissionError, match=r'notes/_index\.md'):
+        error = re.escape('Cannot read notes/_index.md (a symlink).')
+        with pytest.raises(ValueError, match=error):
+            wiki.update(check=True)
+        with pytest.raises(ValueError, match=error):
             wiki.update()
     finally:
         os.chmod(locked, 0o700)
@@ -1986,6 +2006,24 @@ def test_update_converges_on_every_grammar_shape(tmp_path: pathlib.Path) -> None
         'invalid_yaml',
     }
     assert [issue for issue in Wiki(tmp_path).lint() if issue.kind in pending] == []
+
+
+@pytest.mark.parametrize('scope', ['missing/..', 'alias'])
+def test_update_refuses_an_unreachable_scope(
+    tmp_path: pathlib.Path,
+    scope: str,
+) -> None:
+    """A missing folder before ``..`` must never turn a scope into a root update."""
+    wiki = _make_wiki(tmp_path)
+    draft = tmp_path / 'draft.md'
+    draft.write_bytes(b'Draft.\n')
+    (tmp_path / 'alias').symlink_to('missing/..', target_is_directory=True)
+    with pytest.raises(FileNotFoundError, match='Wiki folder not found'):
+        wiki.update(scope)
+    assert draft.read_bytes() == b'Draft.\n'
+
+    (tmp_path / 'missing').mkdir()
+    assert 'draft.md' in wiki.update(scope)
 
 
 def test_update_scoped(tmp_path: pathlib.Path) -> None:

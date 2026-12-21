@@ -6,6 +6,8 @@ import functools
 import pathlib
 from typing import Any
 
+from wiki.util.str import diagnostic
+
 __all__ = ['PageDecodeError']
 
 
@@ -43,7 +45,9 @@ class PageDecodeError(UnicodeDecodeError):
 
     def __str__(self: PageDecodeError) -> str:
         """Return the error line: the path, the byte and the remedy."""
-        return f'{self.path}: {_invalid_utf8(self)}; re-save the file as UTF-8'
+        return (
+            f'{diagnostic(self.path)}: {_invalid_utf8(self)}; re-save the file as UTF-8'
+        )
 
 
 # ------ helper classes
@@ -60,8 +64,27 @@ class _NotRegularFileError(OSError):
 
     def __init__(self: _NotRegularFileError, *, path: pathlib.Path) -> None:
         """Bind the file's ``path`` and name it in the message."""
-        super().__init__(f'Not a regular file: {path}')
+        super().__init__(f'Not a regular file: {diagnostic(path)}')
         self.path = path
+
+
+class _SymlinkError(OSError):
+    """A file opened for reading with no link followed is a symlink.
+
+    Its ``path`` names the link, for a caller that shows it its own way.
+    """
+
+    #: the link opened for reading
+    path: pathlib.Path
+
+    def __init__(self: _SymlinkError, *, path: pathlib.Path) -> None:
+        """Bind the link's ``path`` and name it in the message."""
+        super().__init__(f'A symlink: {diagnostic(path)}')
+        self.path = path
+
+
+class _IndexLinkError(ValueError):
+    """A managed index is a symlink or names the same file as a page."""
 
 
 class _PluginChecksumError(ValueError):
@@ -69,7 +92,7 @@ class _PluginChecksumError(ValueError):
 
 
 class _Terminated(BaseException):
-    """Raised by the SIGTERM handler of ``guard_sigterm`` when SIGTERM arrives."""
+    """Raised by the handler of ``guard_stop_signals`` when a stop signal arrives."""
 
 
 # ------ helper functions

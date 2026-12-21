@@ -94,8 +94,16 @@ Each run replaces any prior install at the destinations, so re-running
 ``wiki install`` after upgrading the package refreshes the copied skill.
 A ``--link`` install tracks the package automatically and needs no refresh.
 
-``wiki install`` touches only the skill directories — it never reads or
-modifies a wiki.
+``wiki install`` touches only the skill directories. It refuses symlinks
+inside the bundled skills because a link may point into a directory the
+install replaces. If your package manager linked the individual files
+from its cache, reinstall the package in copy mode.
+
+A project's agent folders come with its repository, so ``--project`` refuses
+a symbolic link git tracks at ``.claude``, ``.claude/skills``, ``.agents`` or
+``.agents/skills``, before its first write, and follows one you made, and a
+committed skills folder that leads to the other agent's in the same project,
+so both agents share one folder; see :doc:`/cli/index`.
 
 When the skill triggers
 -----------------------

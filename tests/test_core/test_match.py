@@ -21,6 +21,7 @@ from ._helpers import _capture_notices, _make_wiki, _set_exclude_patterns
 __all__ = [
     'test_body_includes_h1_for_counts_and_match',
     'test_match_field_matches_value_only',
+    'test_match_skips_byte_order_marks_before_a_field_key',
     'test_all_files_matches_non_markdown_whole',
     'test_match_skips_excluded_paths',
     'test_match_survives_page_deleted_mid_scan',
@@ -146,6 +147,22 @@ def test_match_field_matches_value_only(tmp_path: pathlib.Path) -> None:
     hits = wiki.match('^two', field='desc')
     assert [relpath for relpath, _, _ in hits] == ['core/quoted.md']
     assert wiki.match('^three', field='desc') == []
+
+
+@pytest.mark.parametrize('name', ['page', '[page'], ids=['composed', 'line-grammar'])
+def test_match_skips_byte_order_marks_before_a_field_key(
+    tmp_path: pathlib.Path,
+    name: str,
+) -> None:
+    """A field match sees the value alone and reports the original marked line."""
+    wiki = _make_wiki(tmp_path)
+    line = '\ufeff\ufeffdesc: Kiwi'
+    (tmp_path / 'page.md').write_text(
+        f'---\nname: {name}\n{line}\n---\n\n# page\n',
+        encoding='utf-8',
+    )
+    assert wiki.match('^Kiwi$', field='desc') == [('page.md', 3, line)]
+    assert wiki.match('desc:', field='desc') == []
 
 
 def test_all_files_matches_non_markdown_whole(tmp_path: pathlib.Path) -> None:

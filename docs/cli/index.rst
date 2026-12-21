@@ -52,6 +52,18 @@ exit 2) in every command that takes the option, ``wiki init`` included. It is
 never read as no ``--path``, so a script that passes an unset variable does not
 run on the wiki the current directory resolves to.
 
+A command that writes in the wiki — ``init``, ``config``, ``update``, ``new``,
+``search`` and ``map`` — refuses, before its first write and with exit 2, a
+symbolic link git tracks, or one git cannot tell of inside a repository, on
+the path it names the wiki by (its ``--path``, or the current directory as the
+shell reached it, from ``PWD``) or at ``.wiki`` and the cache folder and files
+it writes there: ``Cannot write to the wiki: <path> is a symlink git
+tracks.`` This includes links reached through other links. You can use a
+local, untracked link to a directory. Keep the search database and its
+journals together as regular files. Read-only commands still enforce
+the rules for index files and paths outside the wiki. See
+:doc:`/guide/structure`.
+
 If the resolved wiki carries a ``.wiki/wiki.py`` hook that has not been
 trusted, every command that resolves the wiki — reads included — refuses to
 run and points at ``wiki trust``. There is no silent fallback.
@@ -92,8 +104,11 @@ exits 2, as does invalid option usage — mutually exclusive flags, a bad
 slice/``--depth``/``--desc-limit`` value, or malformed ``--settings`` JSON,
 which prints a usage message; a closed downstream pipe exits 0 silently, and an
 interrupted command (Ctrl-C) prints ``Interrupted.`` to stderr and exits 130. A
-command sent SIGTERM unwinds as after Ctrl-C, removing the temporary file of a
-write in progress, and then ends by the signal, with no ``Interrupted.`` line.
+command sent SIGTERM, one whose terminal closed (SIGHUP) or one told to quit
+(SIGQUIT) unwinds as after Ctrl-C, removing the temporary file of a write in
+progress, and then ends by the signal, with no ``Interrupted.`` line. A signal
+the command started with ignored, as ``nohup`` starts it with SIGHUP, stays
+ignored.
 Exit 1 is left to each command's own nonzero outcome, documented in its
 section: ``search`` and ``match`` follow the grep convention (0 match, 1 no
 match, 2 error), ``update --check`` exits 1 when changes are pending, and
@@ -113,6 +128,42 @@ default, the current directory with ``--project``. Any prior install at each
 destination is replaced. The command does not touch any wiki; after upgrading
 the package, run it again to refresh the copied skill. See :doc:`/skill` for
 what the skill does.
+
+Both agents may share a skills folder. Installation stops if replacing a
+skill would remove a directory needed to reach the other agent or the
+source. In a checkout, keep the source skills and their contents free of
+symbolic links. Empty source folders do not provide a skill.
+
+With ``--project``, a symbolic link git tracks at ``.claude``,
+``.claude/skills``, ``.agents`` or ``.agents/skills`` is refused before the
+first write, with exit 2 and ``Cannot install the skill: <path> is a symlink
+git tracks.``, which goes on to say where the link leads, quoted as Python's
+``repr`` shows it, and, if the user made the link, that a folder can be
+shared through a symlink git does not track. So is a link git tracks on the
+current directory as the shell reached it, read from ``PWD`` as the wiki's
+commands read it (see :doc:`/guide/structure`): its path is quoted as its
+``repr``, and its refusal says, if the user made the link, to enter its folder
+with ``cd -P``. A clone's committed link there would otherwise have the
+install write, and replace, the skill wherever it leads, outside the
+repository. One committed link is followed: a skills folder that leads to the
+other agent's skills folder in the same project,
+``.claude/skills -> ../.agents/skills`` or the reverse, the layout that shares
+one folder between both agents. The link must lead to that folder itself,
+compared by device and inode, or, where the folder is not made yet, by its
+resolved path. A counterpart that is itself a link counts only where git does
+not track it, as the user's own, which its own check follows; one git tracks,
+or cannot tell of, is no shared folder. The other agent's folder and skills
+folder are checked as any are. Every other committed link is refused,
+``.claude -> .agents`` and a link to another project's skills folder among
+them. git is asked as for a wiki's own links (see
+:doc:`/guide/structure`), so a link where git cannot tell inside a
+repository is refused too, with ``Cannot install the skill: <path> is a
+symlink, and git could not tell whether it is tracked (<the line git failed
+with>).`` A link git does not track, and every link outside a repository, is
+followed. The skill's own ``wiki`` folder is removed and written anew, so a
+link there is replaced, not followed. The home install checks no link: a home
+kept as a dotfiles repository may track links of its own, such as
+``~/.claude/skills -> ../.agents/skills``.
 
 .. list-table::
    :header-rows: 1
@@ -182,8 +233,11 @@ the bundled plugin needs no network; see :doc:`/configuration`). Each of its
 refusals comes before its first write, so a refused run leaves the tree as it
 was: an ``_index.md`` that is not a file of its own (see
 :doc:`/guide/structure`) or that is a folder, a file of the tree it cannot
-read, a ``.gitattributes`` it cannot read, and an Obsidian install that would
-stop part way (see :doc:`/guide/obsidian`) among them.
+read, a ``.gitattributes`` it cannot read or that is a symlink, a symlink git
+tracks or cannot tell of on the path to the wiki, at ``.wiki`` or at
+``.wiki/cache`` (see :doc:`/guide/structure`), and an Obsidian install that
+would stop part way or go through such a symlink (see :doc:`/guide/obsidian`)
+among them.
 
 .. list-table::
    :header-rows: 1
@@ -246,9 +300,12 @@ download failures (network, ``OFFLINE_MODE=true``, a digest mismatch) are
 stderr warnings, never the exit code; re-run online to finish setup, while
 the bundled plugin installs either way. It fails (exit 2) on an
 unresolvable wiki, malformed ``.obsidian/*.json`` or ``.wiki/obsidian/*.json``,
-an untrusted ``.wiki/wiki.py`` hook, a ``.gitattributes`` it cannot read, or
-an install that would stop part way: a path it makes or writes that stands as
-the wrong kind, or a staged plugin file it cannot read, refused with
+an untrusted ``.wiki/wiki.py`` hook, a ``.gitattributes`` it cannot read or
+that is a symlink, a symlink git tracks or cannot tell of on the path to the
+wiki or at ``.wiki`` (see :doc:`/guide/structure`), or an install that would
+stop part way or go through such a symlink: a path it makes or writes that
+stands as the wrong kind, a staged plugin file it cannot read, or such a
+symlink where it writes in a folder or reads a file, refused with
 ``Cannot install the Obsidian config: <path> ...`` (see
 :doc:`/guide/obsidian`). Each refusal comes before its first write.
 Obsidian's Restricted Mode step is manual; the reminder prints on stderr only
