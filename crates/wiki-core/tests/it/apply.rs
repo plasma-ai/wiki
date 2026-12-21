@@ -91,6 +91,27 @@ fn write(root: &Path, plan: &Plan, written: &[&str], skipped: &[&str]) -> TestRe
     Ok(())
 }
 
+/// Checks that a caller cannot write the root index to the root directory itself.
+#[test]
+fn the_wiki_root_is_never_a_file_destination() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let pending = plan(&root)?;
+    let (_, index) = pending.changes().next().expect("the root index");
+
+    let result = apply::write_file(&root, &RelativePath::root(), index, NOW, support::running());
+    assert!(
+        matches!(
+            result,
+            Err(ApplyError::Read(ReadError::NotFile { ref path })) if path == Path::new("")
+        ),
+        "{result:?}"
+    );
+    assert_eq!(fs::read_to_string(root.join("_index.md"))?, INDEX);
+    assert_eq!(fs::read_dir(root)?.count(), 2);
+    Ok(())
+}
+
 /// Checks that an edit, a deletion and a competing index survive until the next plan.
 #[test]
 fn a_retry_keeps_concurrent_edits_and_prunes_deletions() -> TestResult {

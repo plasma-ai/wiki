@@ -463,6 +463,7 @@ fn replacements_after_the_walk_are_not_planned(replacement: Replacement) -> Test
             "_index.md",
             concat!(
                 "---\nname: book\ndesc: Book.\ncreated: c\nupdated: u\n---\n\n# book\n\n",
+                "[[../outside-link|outside]]: Old.\n\n",
                 "[[notes/_index|notes/]]: Section.\n\n",
                 "[[post|post]]: Post.\n\n",
                 "[[stay|stay]]: Keep.\n\n***\n",
@@ -475,6 +476,8 @@ fn replacements_after_the_walk_are_not_planned(replacement: Replacement) -> Test
             "---\nname: stay\ndesc: Keep.\ncreated: c\nupdated: u\n---\n",
         ),
     ])?;
+    // The outside link is pruned without asking why the walk omitted it.
+    unix::fs::symlink("secret.md", wiki.dir.path().join("outside-link.md"))?;
     let tree = wiki.walk()?;
     let folder = wiki.root.join("notes");
     let page = wiki.root.join("post.md");
@@ -510,7 +513,10 @@ fn replacements_after_the_walk_are_not_planned(replacement: Replacement) -> Test
             )
         )]
     );
-    let mut notices = vec!["Pruned link: [[notes/_index|notes/]] from _index.md"];
+    let mut notices = vec![
+        "Pruned link: [[../outside-link|outside]] from _index.md",
+        "Pruned link: [[notes/_index|notes/]] from _index.md",
+    ];
     if matches!(replacement, Replacement::Symlink) {
         notices.push(
             "Link targets a symlink: [[post|post]] in _index.md (symlinked files are not indexed)",

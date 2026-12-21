@@ -1726,6 +1726,35 @@ esac
         Ok(())
     }
 
+    /// Checks that a read-only plugin folder leaves the previous release
+    /// available at the backup path named by the rollback error.
+    #[test]
+    fn a_failed_rollback_keeps_the_reported_backup() -> anyhow::Result<()> {
+        if rustix::process::geteuid().is_root() {
+            return Ok(());
+        }
+        let folder = TempDir::new()?;
+        let saved = TempDir::new_in(folder.path())?;
+        let backup = saved.path().join("main.js");
+        let code = folder.path().join("main.js");
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        filesystem::write_atomic(&backup, b"old", context)?;
+        let staged = filesystem::write_staged(&code, b"new")?;
+        let identity = staged.identity()?;
+        staged.replace(context)?;
+
+        let permissions = fs::metadata(folder.path())?.permissions();
+        fs::set_permissions(folder.path(), Permissions::from_mode(0o555))?;
+        let result = restore_code(&code, identity, Some((saved, backup.clone())));
+        fs::set_permissions(folder.path(), permissions)?;
+        let error = result.expect_err("the folder is read-only");
+        assert!(error.to_string().contains(&path::py_repr(&backup)));
+        assert_eq!(fs::read(backup)?, b"old");
+        assert_eq!(fs::read(code)?, b"new");
+        Ok(())
+    }
+
     /// A second install between our code rename and rollback keeps both
     /// of its files. A previous release stays at the reported backup path.
     #[test_case(false ; "first install")]

@@ -202,6 +202,33 @@ fn a_removed_marker_stops_creation() -> TestResult {
     wiki.assert_pending()
 }
 
+/// Checks that a sweep cannot replace settings twice if they disappear after restoration.
+#[test]
+fn a_lost_restore_stops_the_parent_sweep() -> TestResult {
+    let mut wiki = Wiki::new()?;
+    let marker = wiki.root.join(".wiki/settings.json");
+    fs::remove_file(&marker)?;
+    wiki.on_git("status", r#"rm "$wiki/.wiki/settings.json""#)?;
+    let Run { result, notices } = wiki.create("notes/fresh");
+    assert!(
+        matches!(
+            result,
+            Err(NewError::Update(UpdateError::Settings(
+                CheckSettingsError::Changed
+            )))
+        ),
+        "{result:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::SettingsRestore { .. }))
+    );
+    assert!(!marker.try_exists()?);
+    assert!(fs::read_to_string(wiki.root.join("notes/fresh/_index.md"))?.ends_with("Overview.\n"));
+    wiki.assert_pending()
+}
+
 /// Checks that a later refusal leaves the complete draft but no parent edits.
 #[test_case("status", r#"rm "$wiki/.wiki/policy""#, "settings" ; "the marker loses its target")]
 #[test_case("status", r#"echo '<<<<<<< HEAD' > "$wiki/notes/bare.md""#, "conflict" ; "a neighboring page acquires a conflict")]

@@ -44,6 +44,7 @@ fn a_broken_stdout_pipe_is_not_an_error() -> TestResult {
         &["--help"][..],
         &["--version"],
         &["read", "b"],
+        &["lint", "--json"],
         &["completion", "bash"],
     ] {
         let mut command = sandbox.command(args);
@@ -96,14 +97,18 @@ fn a_missing_stdout_descriptor_preserves_the_preview_status() -> TestResult {
 #[test]
 fn an_unwritable_stdout_is_an_error() -> TestResult {
     let sandbox = draft()?;
-    for closed in [false, true] {
-        let mut command = sandbox.command(&["read", "b"]);
+    for (args, closed) in [
+        (&["read", "b"][..], false),
+        (&["read", "b"], true),
+        (&["lint", "--json"], false),
+    ] {
+        let mut command = sandbox.command(args);
         command.stdout(fs::File::open(sandbox.work().join("b.md"))?);
         if closed {
             command.stderr(closed_pipe()?);
         }
         let output = sandbox.observe(command)?;
-        assert_eq!(output.status.code(), Some(2), "{output}");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
         if !closed {
             assert_eq!(output.stderr, "error: [Errno 9] Bad file descriptor\n");
         }

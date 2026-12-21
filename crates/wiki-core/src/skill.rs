@@ -892,6 +892,28 @@ mod tests {
         Ok(())
     }
 
+    /// Checks that losing the staged link leaves the previous skill in place.
+    #[test]
+    fn a_failed_replacement_restores_the_installed_skill() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let installed = root.path().join("wiki");
+        fs::create_dir(&installed)?;
+        let draft = installed.join("SKILL.md");
+        fs::File::create(&draft)?.write_all(b"unpublished")?;
+
+        let checked = fs::metadata(root.path())?;
+        let error = replace(&installed, &checked, |next| {
+            unix::fs::symlink("checkout", next).with_path(next)?;
+            fs::remove_file(next).with_path(next)
+        })
+        .expect_err("the staged link disappeared");
+        assert_eq!(error.path, installed);
+        assert_eq!(error.source.kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(draft)?, b"unpublished");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+
     /// Checks that a lossy conversion of a source name cannot select another skill.
     #[cfg(target_os = "linux")]
     #[test]

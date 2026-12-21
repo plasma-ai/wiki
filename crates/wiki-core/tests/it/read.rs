@@ -80,7 +80,7 @@ fn only_regular_files_can_supply_page_text_or_line_endings() -> TestResult {
     let root = guard.path();
     fs::create_dir(root.join("folder"))?;
     support::fifo(&root.join("pipe.md"))?;
-    for name in ["folder", "pipe.md"] {
+    for name in ["", "folder", "pipe.md"] {
         let path = RelativePath::new(name)?;
         for result in [
             read::read_text(root, &path).map(drop),

@@ -773,6 +773,78 @@ mod tests {
         Ok(())
     }
 
+    /// Checks that no publication method mistakes lost access to the open folder for a claim.
+    #[test]
+    fn a_denied_lookup_stops_publication() -> anyhow::Result<()> {
+        if rustix::process::geteuid().is_root() {
+            return Ok(());
+        }
+        let top = TempDir::new()?;
+        let folder = top.path();
+        let parent = File::open(folder)?.into();
+        let name = OsStr::new("_index.md");
+        File::create(folder.join(".stage"))?.write_all(b"planned")?;
+        File::create(folder.join(name))?.write_all(b"claimed")?;
+        let mut pending = Pending {
+            parent: &parent,
+            name: OsStr::new(".stage"),
+            remove: true,
+        };
+        let permissions = fs::metadata(folder)?.permissions();
+        fs::set_permissions(folder, Permissions::from_mode(0o000))?;
+        let create = pending.publish(name, true);
+        let link = pending.link(name);
+        let fallback = pending.rename_if_free(name);
+        fs::set_permissions(folder, permissions)?;
+        drop(pending);
+
+        assert_eq!(create, Err(Errno::ACCESS));
+        assert_eq!(link, Err(Errno::ACCESS));
+        assert_eq!(fallback, Err(Errno::ACCESS));
+        assert_eq!(fs::read(folder.join(name))?, b"claimed");
+        assert_eq!(fs::read_dir(folder)?.count(), 1);
+        Ok(())
+    }
+
+    /// Checks that shortening the stage never changes which names the folder accepts.
+    #[test]
+    fn a_managed_name_can_fit_in_characters_but_not_bytes() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let folder = top.path();
+        let parent = File::open(folder)?.into();
+        // The name spans 255 characters and 257 bytes. The stage fits either limit.
+        let target = folder.join(format!("{}語.md", "a".repeat(251)));
+        let direct = File::create(&target);
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        let create = write_managed(&parent, &target, b"new", true, context);
+        let replace = write_managed(&parent, &target, b"edited", false, context);
+
+        match direct {
+            Ok(_) => {
+                assert!(!create?);
+                assert!(replace?);
+                assert_eq!(fs::read(target)?, b"edited");
+                assert_eq!(fs::read_dir(folder)?.count(), 1);
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidFilename);
+                assert!(matches!(
+                    create,
+                    Err(WriteAtomicError::Replace { to, error, .. })
+                        if to == target && error.kind() == io::ErrorKind::InvalidFilename
+                ));
+                assert!(matches!(
+                    replace,
+                    Err(WriteAtomicError::Os { path, error })
+                        if path == target && error.kind() == io::ErrorKind::InvalidFilename
+                ));
+                assert_eq!(fs::read_dir(folder)?.count(), 0);
+            }
+        }
+        Ok(())
+    }
+
     /// Checks that the fallback rechecks both files and dangling links before renaming.
     #[test_case(libc::ENOTSUP; "unsupported")]
     #[test_case(libc::EPERM; "hard links denied")]

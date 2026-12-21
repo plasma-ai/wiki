@@ -232,6 +232,43 @@ fn staged_assets_cannot_replace_a_managed_release(offline: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that a failed bundled update never leaves staged code or a
+/// staged manifest in place of the installed release.
+#[test_case("main.js", "manifest.json" ; "blocked code")]
+#[test_case("manifest.json", "main.js" ; "blocked manifest")]
+fn a_failed_bundled_update_preserves_the_other_asset(blocked: &str, other: &str) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let plugin = "plugins/wiki-root-links";
+    let installed = root.join(".obsidian").join(plugin);
+    support::files(root, &[(".wiki/settings.json", "{}")])?;
+    support::files(&installed, &[(other, "release")])?;
+    support::files(
+        &root.join(".wiki/obsidian").join(plugin),
+        &[
+            ("main.js", "staged"),
+            ("manifest.json", "staged"),
+            ("data.json", "{}"),
+        ],
+    )?;
+    let git = support::git();
+    let context = support::running();
+    let offline = Some(OsStr::new("true"));
+    obsidian::check_vault(root, offline, &TrackedLinks::new(&git, context))?;
+
+    let draft = installed.join(blocked).join("draft");
+    fs::create_dir(installed.join(blocked))?;
+    fs::write(&draft, "unpublished")?;
+    let error = obsidian::update_config(&git, root, offline, &[], context)
+        .result
+        .expect_err("a folder appeared after preflight");
+    assert!(error.to_string().contains(blocked), "{error}");
+    assert_eq!(fs::read(draft)?, b"unpublished");
+    assert_eq!(fs::read(installed.join(other))?, b"release");
+    assert_eq!(fs::read(installed.join("data.json"))?, b"{}");
+    Ok(())
+}
+
 /// Checks that a late error in a direct install preserves completed writes and
 /// notices, but no pending JSON merge is published until they all succeed.
 #[test]

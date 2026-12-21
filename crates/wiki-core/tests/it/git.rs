@@ -48,16 +48,19 @@ fn a_stopped_run_never_starts_git() -> TestResult {
     candidate(root, "bin", "#!/bin/sh\n: > \"$HOME/started\"\n", 0o755)?;
     let git = Git::new(support::vars(root, root.join("bin").into_os_string()));
     let stop = AtomicBool::new(true);
-    let result = git.run(root, &["config", "key", "value"], None, Context::new(&stop));
-    assert!(matches!(result, Err(RunChildError::Interrupted(_))));
-    assert!(!root.join("started").try_exists()?);
+    for context in [Context::new(&stop), support::running().with_abandon(&stop)] {
+        let result = git.run(root, &["config", "key", "value"], None, context);
+        assert!(matches!(result, Err(RunChildError::Interrupted(_))));
+        assert!(!root.join("started").try_exists()?);
+    }
     Ok(())
 }
 
 /// Checks that a descendant holding stdin open cannot block cancellation or
 /// leave the reaped parent's pid visible to a second signal.
-#[test]
-fn an_inherited_input_pipe_stays_interruptible() -> TestResult {
+#[test_case(false; "interrupted run")]
+#[test_case(true; "abandoned request")]
+fn an_inherited_input_pipe_stays_interruptible(abandon: bool) -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let gate = root.join("gate");
@@ -73,11 +76,16 @@ exec 3<&0 >/dev/null 2>&1
     let git = Git::new(support::vars(&root, root.join("bin").into_os_string()));
     let ready = root.join("pid");
     let stop = Arc::new(AtomicBool::new(false));
-    let interrupted = Arc::clone(&stop);
+    let flag = Arc::clone(&stop);
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let input = Some(vec![0; 2 << 20]);
-        let result = git.run(&root, &["check-ignore"], input, Context::new(&interrupted));
+        let context = if abandon {
+            support::running().with_abandon(&flag)
+        } else {
+            Context::new(&flag)
+        };
+        let result = git.run(&root, &["check-ignore"], input, context);
         let _ = sender.send(result);
     });
     let start = Instant::now();

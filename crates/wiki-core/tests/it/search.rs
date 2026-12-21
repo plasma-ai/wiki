@@ -109,6 +109,7 @@ impl Wiki {
 #[test_case("DROP TABLE notes_fts_config"; "configuration")]
 #[test_case("DELETE FROM notes_fts_config WHERE k = 'version'"; "FTS version")]
 #[test_case("DROP TABLE notes_fts_content"; "content")]
+#[test_case("DELETE FROM notes_fts_content"; "match missing its content")]
 #[test_case("DROP TABLE notes_fts_data"; "data")]
 #[test_case("DROP TABLE notes_fts_idx"; "postings")]
 #[test_case("DROP TABLE notes_fts_docsize"; "document sizes")]
@@ -284,14 +285,22 @@ fn a_linked_cache_protects_an_unknown_header() -> TestResult {
     Ok(())
 }
 
-/// Checks that cancellation can break a wait for a live writer without
-/// rolling it back or losing a pending edit on the next refresh.
-#[test]
-fn a_locked_refresh_is_interruptible() -> TestResult {
+/// Checks that cancellation stops a wait for creation or refresh without
+/// publishing a new index, rolling back a writer or losing a pending edit.
+#[test_case(false; "creation")]
+#[test_case(true; "refresh")]
+fn a_locked_refresh_is_interruptible(warm: bool) -> TestResult {
     let wiki = Wiki::new()?;
-    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
-    let writer = Connection::open(&wiki.database)?;
-    writer.execute_batch("BEGIN IMMEDIATE")?;
+    let cache = fs::File::open(wiki.root.join(".wiki/cache"))?;
+    let writer = if warm {
+        assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+        let writer = Connection::open(&wiki.database)?;
+        writer.execute_batch("BEGIN IMMEDIATE")?;
+        Some(writer)
+    } else {
+        cache.lock()?;
+        None
+    };
     fs::write(wiki.root.join("ice.md"), "beluga whale\n")?;
 
     let stop = AtomicBool::new(false);
@@ -311,7 +320,10 @@ fn a_locked_refresh_is_interruptible() -> TestResult {
         let blocked = receive.recv_timeout(Duration::from_millis(200));
         stop.store(true, Ordering::Release);
         let result = receive.recv_timeout(Duration::from_secs(3));
-        writer.execute_batch("ROLLBACK")?;
+        drop(cache);
+        if let Some(writer) = writer {
+            writer.execute_batch("ROLLBACK")?;
+        }
         assert!(
             matches!(blocked, Err(mpsc::RecvTimeoutError::Timeout)),
             "{blocked:?}"
@@ -322,6 +334,7 @@ fn a_locked_refresh_is_interruptible() -> TestResult {
         matches!(result, Err(SearchError::Interrupted(_))),
         "{result:?}"
     );
+    assert_eq!(wiki.database.try_exists()?, warm);
     assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
     Ok(())
 }
@@ -405,7 +418,7 @@ fn a_non_file_substituted_after_listing_is_skipped(link: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that a failed stat after the walk preserves the last readable text.
+/// Checks that a failed stat preserves the last readable text until the page is known to be gone.
 #[test]
 fn a_page_that_cannot_be_statted_keeps_its_hit() -> TestResult {
     let wiki = Wiki::new()?;
@@ -425,6 +438,13 @@ fn a_page_that_cannot_be_statted_keeps_its_hit() -> TestResult {
     assert!(
         matches!(run.notices.as_slice(), [Notice::ReadSkip { path }] if path == "notes/seal.md")
     );
+
+    fs::remove_file(&folder)?;
+    let run = search::search(&mut listing, &wiki.settings, &WALRUS, "", None, context);
+    let found = run.result?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "ice.md");
+    assert!(run.notices.is_empty(), "{:?}", run.notices);
     assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
     Ok(())
 }
