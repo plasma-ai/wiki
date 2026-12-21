@@ -726,7 +726,7 @@ commands match 1.11 apart from them and the output changes under Breaking.
   `wiki search` index in `.wiki/cache/search.v2.db`. Neither version reads or
   changes the other's files.
 
-## [1.11.0] - 2026-12-10
+## [1.11.0] - 2026-12-21
 
 ### Breaking
 
@@ -771,6 +771,15 @@ commands match 1.11 apart from them and the output changes under Breaking.
   `re.error`, or `OverflowError` or `RecursionError` for a repeat count or a
   nesting past the parser's limits. A caller that catches `re.error` catches
   `ValueError` instead. The `wiki match` command still exits 2.
+- Commands that write through a symlink tracked by Git refuse the write. Use the
+  real wiki path or a local link outside the Git index. Keep `_index.md` and
+  files inside bundled skills as regular files. If a package installer symlinked
+  the skill files, reinstall the package in copy mode.
+- Python callers of `wiki.cli.utils.guard_sigterm()` should use
+  `guard_stop_signals()`. It also handles SIGHUP and SIGQUIT.
+- `wiki.util.glob.translate(pattern)` returns a compiled glob. Call
+  `translate(pattern).match(path)` to get a boolean. Passing the result of
+  `translate` to `re.compile` no longer works.
 
 ### Added
 
@@ -873,6 +882,39 @@ commands match 1.11 apart from them and the output changes under Breaking.
 
 ### Fixed
 
+- Diagnostics on stderr quote names that contain control characters, line or
+  paragraph separators, bidirectional controls or bytes outside UTF-8. A file
+  name cannot add lines to a diagnostic or send a command to the terminal. Names
+  in command output on stdout, including JSON, stay unchanged.
+- `wiki install` checks both agents' paths before replacing a skill. It refuses
+  overlapping source and destination paths, links inside source skills and an
+  empty `HOME` for a home install. Empty source directories are skipped.
+- `wiki init`, `wiki new` and `wiki update` recheck settings before writing. If
+  another writer saves a different policy, rerun the command.
+- `wiki update` leaves an index alone if a symlink takes its name during the
+  update. The counts cache skips the link too.
+- Repeated leading byte order marks in frontmatter no longer shift fields during
+  a timestamp rewrite, duplicate a stamp during a merge or require a second
+  update.
+- `wiki map` checks linked indexes even on a word-count cache hit and follows
+  only listed child folders. A folder label on a page or parent link shows as
+  broken. Equivalent Unicode spellings cannot redirect a child link to an
+  unlisted directory.
+- Search rebuilds a damaged wiki index and leaves unrelated SQLite databases
+  intact. It refuses links and special files at database and journal paths. To
+  move the index, link the whole cache directory. A read-only index or log
+  triggers a temporary rebuild for that query. A busy database stays in place.
+- Commands check indirect links on the path to a wiki, its configuration and its
+  caches. A missing directory before `..` stops a write.
+- Git setup skips existing attributes files whose tracking or local edits Git
+  cannot confirm. Regex and search diagnostics escape control characters.
+- A command that would write through a symlink refuses it when Git names a
+  different working tree for the enclosing repository. This protects checkouts
+  where two submodules share a Git directory on a case-insensitive volume.
+- `wiki read folder` refuses an `_index.md` link that leads outside the wiki,
+  just as `wiki read folder/_index.md` does.
+- `timestamp.timezone` rejects a `..` path component before looking up a zone
+  file.
 - A settings error shows the wrong value as JSON: `got null` and
   `got {"a": true}`, where it printed Python's `None` and `{'a': True}`. A value
   longer than 80 characters is cut there with `...`. An entry of
@@ -1120,6 +1162,342 @@ commands match 1.11 apart from them and the output changes under Breaking.
   entries, and the second was read or, nested past the interpreter's stack,
   stopped a command that reads the counts, such as `wiki map`, with Python's
   error.
+- `wiki update` stamps a tracked file saved with CRLF line ends that differs
+  from the last commit as edited, however soon after its `updated:` stamp it was
+  saved, and writes it once. Before, an edit saved within a minute of the stamp
+  was rewritten for its line ends alone, which moved its modification time, so
+  the next run stamped it and wrote it again.
+- `wiki update` leaves a frontmatter block it reports as malformed as written,
+  even in a file edited since its stamp. Before, it stamped the block, put it in
+  order and stripped its blank lines, which could leave a block the next run
+  repaired and wrote again.
+- A file that `wiki update`, `wiki new`, `wiki init` or `wiki config` writes for
+  the first time takes the mode any new file gets in its folder. On Linux, a
+  folder's default ACL sets that mode in place of the umask: under
+  `u::rwx,g::rwx,o::---` and umask `022` a new `_index.md` is `0660`. Before,
+  wiki set it to `0666` less the umask, `0644`. A file that already exists keeps
+  its mode, as before. The same holds for the Obsidian template that `init` and
+  `config` copy into `.wiki/obsidian/`, and for the staged plugin settings
+  `config` copies into `.obsidian/plugins/`, folders included. Before, the
+  template kept the modes it has in the package, and each copied file took the
+  mode of the file it was copied from.
+- `wiki init` and `wiki config` replace a file they copy into `.obsidian/` that
+  stands there as a symbolic link with a regular file, and leave the link's
+  target as it was. Each file they copy, into `.obsidian/` or `.wiki/obsidian/`,
+  takes the time of its copy. Before, `config` wrote through the link, and each
+  copy kept the source file's modification time.
+- A SIGINT or SIGTERM that arrives while a file is written leaves no
+  `.<name>.XXXXXXXX` temporary file beside it. A SIGTERM now unwinds the run as
+  a SIGINT does, so `update`, `new` and `lint` print their notes, and then ends
+  the process by the signal, with no `Interrupted.` line. Before, a SIGINT that
+  landed just as the temporary file was made, or any SIGTERM during a write,
+  left the temporary file behind.
+- `wiki new` never replaces an `_index.md` that appears while it checks the
+  parent folder, such as one another `wiki new` run or an editor writes. It
+  refuses with
+  `Index already exists: <path> (edit it; the generator never overwrites).` and
+  exits 2, as it does for an index that was there from the start. Before, both
+  runs printed `Created` and one index was lost. An `_index.md` that appears as
+  a dangling symlink in that time counts as an index too.
+- On a case-insensitive file system, `wiki new` reads a target typed in another
+  case, such as `notes/x` for the folder `Notes`, as the folder on disk spells
+  it: its name, exclusion and gitignore checks, the scope it sweeps, and the new
+  index's path and `name` all use that spelling. Before,
+  `exclude.patterns: ["Notes"]` did not stop `wiki new notes/x`, the new index
+  was named `notes/x`, and the run checked the excluded folder as its scope.
+- On a file system that also takes a composed and a decomposed accent as one
+  name, such as APFS, a folder or scope typed in another case finds its folder
+  however the accents of either name are composed. Before, `wiki new café/x` or
+  `wiki update café` typed composed, for a folder `Café` stored decomposed,
+  rewrote the `name`, heading and links of the folder's pages as `café`.
+- Every read of a page or an index refuses a file that is not a regular file,
+  such as a FIFO, a socket or a folder, with
+  `Cannot read <path> (not a regular file).` and exit 2, before it reads a byte.
+  A page swapped for a FIFO just before a command reads it, such as between the
+  plan and the write of `wiki update` or after the walk of `wiki match`, stops
+  the command that way, and `wiki update` writes nothing from the page on;
+  `wiki search` skips the page with its note on a page it cannot read. A root
+  `_index.md` that is a FIFO stops `wiki map --no-words`, which reads it for the
+  wiki's name. A word-count cache that is a FIFO is rebuilt, as a corrupt one
+  is, by `wiki map` and `wiki update`. Before, each of these waited for a writer
+  to open the FIFO, and a page swapped for a folder failed with Python's
+  `Is a directory` error.
+- `wiki init` and `wiki config` pass over a dot-named file or folder in
+  `.wiki/obsidian/`, such as the `._<name>` AppleDouble files macOS keeps on an
+  exFAT or SMB volume, and `.DS_Store`: none is read or copied into
+  `.obsidian/`. Before, `._community-plugins.json` stopped both commands with a
+  malformed JSON error, and a dot-named file in a staged plugin's folder was
+  copied into the vault.
+- `wiki config` and `wiki init` refuse a staged plugin file that is a FIFO or a
+  socket with
+  `Cannot install the Obsidian config: <path> is not a regular file.`, and a
+  JSON file `config` reads in `.wiki/obsidian/` or `.obsidian/` that is not a
+  regular file, such as a FIFO or a folder, with
+  `Cannot read <path> (not a regular file).`, the path relative to the wiki
+  root, and exit 2, before either writes anything. Before, such a plugin file
+  stopped the install with Python's copy error, `config` waited for a writer to
+  open such a JSON file that is a FIFO, and failed with
+  `[Errno 21] Is a directory` for a folder.
+- `wiki new` refuses an `_index.md` from the wiki root down to the new folder's
+  parent that is neither a regular file nor a folder, such as a FIFO, with
+  `Cannot read <path> (not a regular file).` and exit 2, before it writes
+  anything. Before, a FIFO root index above a parent below the root was left
+  alone, and the new index and its parent's row were written.
+- `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki lint`,
+  `wiki map`, `wiki search` and `wiki match` refuse an attributes or ignore file
+  that their git calls read and that is a FIFO, or a link to one, with
+  `Cannot read <path> (not a regular file).` and exit 2, before they write
+  anything. Another kind of file there is left to git, which reads the null
+  device, such as a `core.excludesFile` set to `/dev/null`, as empty and a
+  folder as no rules. git reads the `.gitattributes` and `.gitignore` of the
+  repository's top folder and of each folder down to each path it looks at, the
+  `info/attributes` and `info/exclude` files of the repository's git folder, and
+  the user's global attributes and ignore files (`core.attributesFile` and
+  `core.excludesFile`, by default `git/attributes` and `git/ignore` under
+  `$XDG_CONFIG_HOME`, or under `~/.config/` when it is unset or empty). A folder
+  the walk leaves out, such as an excluded, gitignored or dot folder, counts for
+  `update` and `new` when it holds a tracked file, since `git status` reads its
+  attributes. The path is relative to the wiki root, or in full for a global
+  file or a git folder outside the repository's folder. Before, `config` waited
+  for a writer to open a FIFO `.gitattributes`, `lint` waited inside
+  `git check-attr`, `update` and `new` inside `git status`, `new` with its new
+  index written, and every command that walks the wiki inside
+  `git check-ignore`, `init` with its first files written.
+- An `_index.md` that is not a file of its own stops every command that walks
+  the wiki with an error that names it, and exit 2, before the command writes
+  anything. One that is the same file as another file of the walk, through a
+  symlink or a name that differs only in case on a case-insensitive filesystem,
+  gives `Cannot read notes/_index.md (the same file as notes/page.md).` Before,
+  `wiki update` replaced such a symlink with a regular index built from the
+  page's text, so the folder's index took the page's `desc` and body; under a
+  name that differs only in case, the index and the page overwrote each other on
+  alternate runs, so `wiki update` never settled. One that is a broken link, a
+  symlink that reaches no file, gives
+  `Cannot read notes/_index.md (a broken link).` Before, `wiki update` and
+  `wiki init` swept such an index into a fresh one, and `wiki new` replaced one
+  at its target with a file. One that is a symlink to any other file, such as
+  one outside the wiki or in `.git`, gives
+  `Cannot read notes/_index.md (a symlink).` Before, `wiki update` read such a
+  link and wrote the text of the file it reaches, where that file held a
+  frontmatter block, into a regular index in the tree, where the next commit
+  takes it. The commands that walk the wiki are `wiki update`, `wiki new`,
+  `wiki lint`, `wiki search`, `wiki match`, `wiki init` when it sweeps a tree,
+  and `wiki read` of a name it does not find. `wiki map` checks linked indexes
+  when reading them or computing counts. `wiki update` of a subtree and
+  `wiki new` stop for such an index anywhere in the wiki, one that is a FIFO
+  included, since they refresh the word counts of the whole wiki; before, they
+  wrote the folder first, then exited 0, or waited for a writer at a FIFO.
+  `wiki update --check` of a subtree looks at its scope alone. `Wiki` raises the
+  error as a `ValueError`.
+- `wiki init` runs every check that can refuse it before its first write, so a
+  refused run exits 2 and leaves the tree as it was. It checks for an
+  `_index.md` that is not a file of its own, or that is a folder, which its
+  sweep cannot read (`Cannot read notes/_index.md (not a regular file).`); a
+  page or index with merge conflict markers, or one that is not UTF-8 or that it
+  may not read; a `.obsidian/` or `.wiki/obsidian/` JSON file that does not read
+  or merge; a `.gitattributes` that is a folder or that it may not read; and the
+  Obsidian install, as the next entry says. Before, it wrote `.wiki/` and the
+  root `_index.md` first, and for the files it read later also the swept
+  indexes, the Obsidian config and git's merge config; at an index that is a
+  FIFO it then waited for a writer, and at one that is a folder it stopped with
+  `[Errno 21] Is a directory`. A root `_index.md` or settings file that another
+  writer makes while `wiki init` reads the tree is refused with
+  `Cannot initialize: _index.md was made during init.`, not written over. A
+  write that fails, such as one into a folder it may not write in, still stops
+  it part way.
+- `wiki init` and `wiki config` check the whole Obsidian install before their
+  first write, and `wiki config` reads the merge driver's `.gitattributes` files
+  first too, so a refused run exits 2 and writes nothing. A path the install
+  makes that stands as the wrong kind, such as a file at `.obsidian/plugins` or
+  `.wiki/obsidian`, is refused with
+  `Cannot install the Obsidian config: .obsidian/plugins is not a folder.`, and
+  a folder where it writes a file with `... is a folder.`: at a bundled plugin's
+  `main.js`, or, in a run online, at a downloaded plugin's `main.js` or
+  `manifest.json`, in the vault or staged under `.wiki/obsidian/plugins/`. A
+  staged plugin file it may not read gives
+  `... cannot be read (Permission denied).`, and a `.wiki/obsidian/` folder it
+  may not list gives Python's `[Errno 13] Permission denied` line. `wiki config`
+  reads and merges every top-level `.obsidian/` JSON file before it writes any
+  of them, and names a malformed JSON file staged in `.wiki/obsidian/` as that
+  file, as in `Malformed JSON in .wiki/obsidian/app.json: ...`. A run offline
+  downloads nothing, so it passes over a folder at a downloaded plugin's
+  `main.js` and says to re-run `wiki config` online. Before, each of these
+  stopped the run part way, a `.gitattributes` that is a folder with
+  `[Errno 21] Is a directory` after the whole vault was written; a
+  `.wiki/obsidian` that is a file, or a staged folder it may not list, was
+  passed over, and the run exited 0 with part of the config installed; and a
+  malformed staged file was named as the vault file the install had just written
+  with its text, or not named at all.
+- A word-count cache, `.wiki/cache/word_counts.json`, that holds an integer of
+  more than 4,300 digits is discarded and rebuilt, as a corrupt cache is.
+  Before, `wiki map`, `wiki init`, `wiki update` and `wiki new` stopped with
+  exit 2 and Python's
+  `Exceeds the limit (4300 digits) for integer string conversion` message, which
+  told the user to call `sys.set_int_max_str_digits()`.
+- `wiki init` and `wiki config` wire the merge driver in a repository whose top
+  folder's name ends in white space, such as a space. Before, they read the name
+  without it: where a folder of that shorter name beside it held a repository,
+  they wrote git's merge config and the index mapping there, and else they
+  stopped with exit 2, `wiki init` after it had written the wiki.
+- `wiki init` refuses a new root index or settings file that another writer
+  creates after the initial checks. `wiki update` skips a new index or missing
+  settings file if another writer claims its name first. On filesystems without
+  hard links, wiki rechecks the name just before the final rename, which narrows
+  the race but cannot eliminate it.
+- `wiki init` and `wiki config` skip an untracked `.gitattributes` even when git
+  ignores it or `status.showUntrackedFiles` hides it. They also skip the file
+  when `git status` fails. The warning names the missing mappings. A symlink at
+  that path, even a broken one, stops the run before the first write.
+- The merge driver git runs, `wiki _merge`, reads a wiki in a folder at the top
+  of the repository whose name starts with `~`, such as `~`, as that folder.
+  Before, it read the home folder's settings in its place, so a merge of the
+  wiki's pages and indexes ignored its own settings, such as its timezone, and
+  two sides whose zoned `updated:` stamps differed conflicted on the stamp.
+- `wiki _merge` checks all three original inputs before settling timestamps. A
+  NUL byte causes a conflict and leaves the current branch's file intact. An I/O
+  failure or a failure to start Git or Bash stops the merge (exit 255).
+- Every command that writes a file writes one whose name is within 10 characters
+  of the longest a folder takes, such as a page of 82 CJK characters on Linux,
+  where a name is at most 255 bytes. The temporary file of a write adds 10
+  characters to the file's name, so where that is too long, its own name is cut
+  short. Before, every `wiki update` failed with `File name too long` and wrote
+  nothing.
+- `wiki search` reads a page again on the next search where a read failed for a
+  reason that can pass with no change to the page, such as a mode it may not be
+  read under or too many open files, and prints its `Skipping` warning each
+  time. Before, a page that had never been read was left out of every later
+  search until its time or size changed, which `chmod` changes neither of. A
+  page that is not UTF-8 or not a regular file is still read again only once it
+  changes.
+- SIGHUP, such as from a terminal that closes or an ssh session that drops, and
+  SIGQUIT (`Ctrl-\`) stop a command as SIGTERM does: it unwinds as after a
+  SIGINT, removes the temporary file of a write in progress, prints the notes it
+  holds where stderr still takes them and ends by the signal, with no
+  `Interrupted.` line. Before, either signal ended the process at once, and one
+  during a write could leave a temporary `.<name>.XXXXXXXX` file beside the file
+  written. A signal the command started with ignored, as `nohup` starts it with
+  SIGHUP, stays ignored.
+- `wiki init` and `wiki config` refuse a symlink git tracks where the Obsidian
+  install writes in a folder or reads a file, with exit 2 and
+  `Cannot install the Obsidian config: <path> is a symlink git tracks.`, which
+  goes on to say a folder or file can be shared through a symlink git does not
+  track, before their first write: `.wiki/obsidian`, `.obsidian`,
+  `.obsidian/plugins`, a plugin's folder, a file or folder of a staged plugin,
+  and a top-level `.json` file of `.wiki/obsidian/` or `.obsidian/` that the
+  install reads, as the wiki's folder and `.wiki` fall under the rule of every
+  command that writes in the wiki (below). git tracks a link that the index of a
+  repository enclosing the link's folder holds, one a clone checked out or one
+  the user added: the wiki's own repository, a submodule, a repository cloned
+  inside the wiki, and the repository around a submodule. They run git only in
+  each folder that holds a `.git`, from the link's folder up, the innermost
+  first, so git finds that `.git` first and never a bare repository whose files
+  a clone commits elsewhere, whatever git's version. git reads each folder's
+  index with that folder as its working tree, whatever the repository's own
+  settings name, so a submodule whose module folder another submodule's settings
+  point elsewhere is still read; a bare clone's `.git` file names a repository
+  that holds no index of its own, and so lists no link. The link counts under
+  any name the volume finds at the path, such as `.OBSIDIAN` or `Wiki/.obsidian`
+  for `wiki/.obsidian` where it folds case. A tracked link that stays inside the
+  wiki is refused too, as it can lead to a file git does not track, such as one
+  in `.git`. A link below a `.git` where git cannot tell whether it tracks the
+  link, as where git is missing from the `PATH`, refuses the repository for its
+  owner, or finds no repository in a stray `.git` above the wiki, is refused the
+  same way, with
+  `Cannot install the Obsidian config: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, such as an `.obsidian` folder
+  shared between vaults, and they follow it, as they follow every link in a wiki
+  outside a repository. Before, they followed each link: a clone's committed
+  `.obsidian` link to a folder outside the wiki had `wiki config` merge the
+  staged JSON into the files there, such as a tool's settings, and a committed
+  link to a private file had its text copied into the vault, where the next
+  commit takes it. A file the install copies that stands in the vault as a
+  symlink is still replaced with a regular file.
+- `wiki init`, `wiki config`, `wiki update`, `wiki new`, `wiki search` and
+  `wiki map` refuse a symlink git tracks where they would write through one,
+  before their first write, with exit 2 and
+  `Cannot write to the wiki: <path> is a symlink git tracks.`: each link on the
+  path the command names the wiki by, `.wiki`, `.wiki/cache` for each of them
+  but `wiki config`, which writes no cache, and the files of the search index
+  there for `wiki search`, its rollback journal among them, which SQLite writes
+  through a link. For a link on the path that names the wiki, the refusal goes
+  on to say where the link leads and, if the user made it, to name the wiki by
+  its real path or enter its folder with `cd -P`, as where a home folder kept as
+  a repository tracks the user's own `work -> ../ext/work`, with the path and
+  where its link leads quoted as Python's `repr` shows them, so a line end or an
+  escape sequence a clone puts in either prints as text; for one below the
+  wiki's root, it says a folder can be shared through a symlink git does not
+  track. The path a command names the wiki by is its `--path`, read from the
+  current directory where it is relative, or the current directory and, where
+  the wiki is the `wiki/` folder under it, that folder. The current directory is
+  read as the shell reached it, from `PWD` where `PWD` names it, so a shell that
+  changes into a wiki through a committed link has the link refused; a command
+  started in a folder with no such `PWD` sees only the folder the link leads to.
+  git is asked as for the Obsidian install, and a link below a `.git` where git
+  cannot tell whether it tracks the link is refused the same way, with
+  `Cannot write to the wiki: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A local link to a folder can still point to a wiki kept elsewhere. Read-only
+  commands enforce their own traversal and index rules.
+- `wiki install --project` refuses a symlink git tracks at `.claude`,
+  `.claude/skills`, `.agents` or `.agents/skills`, with or without `--link`,
+  before its first write, with exit 2 and
+  `Cannot install the skill: <path> is a symlink git tracks.`, which goes on to
+  say where the link leads, quoted as Python's `repr` shows it, and, if the user
+  made the link, that a folder can be shared through a symlink git does not
+  track. So is a link git tracks on the current directory as the shell reached
+  it, read from `PWD` as the wiki's commands read it, so a shell that changes
+  into a project through a committed link has the link refused, its path quoted
+  as its `repr` and, if the user made it, the advice to enter its folder with
+  `cd -P`. A link below a `.git` where git cannot tell whether it tracks the
+  link is refused the same way, with
+  `Cannot install the skill: <path> is a symlink, and git could not tell whether it is tracked (<the line git failed with>).`
+  A link git does not track is the user's own, and the install follows it, as it
+  follows every link outside a repository. One committed link is followed too: a
+  skills folder that leads to the other agent's skills folder in the same
+  project, `.claude/skills -> ../.agents/skills` or the reverse, so both agents
+  share one folder. Its target must be that folder itself, compared by device
+  and inode, or, where the folder is not made yet, by its resolved path. A
+  counterpart that is itself a link counts only where git does not track it, as
+  the user's own, which its own check follows; one git tracks, or cannot tell
+  of, is no shared folder. The other agent's folders are checked as any are.
+  Every other committed link is refused, `.claude -> .agents` and a link to
+  another project's skills folder among them. The skill's own `wiki` folder is
+  removed and written anew, so a link there is still replaced. The home install,
+  without `--project`, checks no link, as a home kept as a dotfiles repository
+  may track its own, such as `~/.claude/skills -> ../.agents/skills`. Before, a
+  clone that committed `.claude` or `.agents`, or a skills folder in either, as
+  a link had `wiki install --project` remove and write `skills/wiki` wherever
+  the link led.
+- Every command that runs git passes it `safe.bareRepository=explicit`, so where
+  a clone commits the files git reads as a bare repository at the wiki root,
+  whose config names a command, such as `core.fsmonitor`, git 2.38 or later
+  refuses that repository and runs no command, and `wiki update`, `wiki lint`
+  and the other commands go on as where git gives no answer. Before, git read
+  that repository and ran the command. git before 2.38 ignores the setting and
+  still runs it.
+- `wiki init` and `wiki config` refuse a `.gitattributes` the merge driver's
+  wiring reads that is a symlink, with exit 2 and
+  `Cannot read <path> (a symlink).`, before their first write, as git reads none
+  through a link. Before, they copied the text of the file the link reaches into
+  a regular `.gitattributes` in its place, where the next commit takes it.
+- A JSON file `wiki init` or `wiki config` merges, in `.obsidian/` or
+  `.wiki/obsidian/`, that is nested more than 512 levels deep or that holds a
+  lone surrogate escape, one no other escape pairs, such as `"\ud800"`, is
+  refused with exit 2 before any write, as
+  `Malformed JSON in <path>: nested more than 512 levels deep: ...` or
+  `Malformed JSON in <path>: lone surrogate '\ud800' in a string: ...`. Before,
+  the file was read as deep as the Python running wiki allows, about 990 levels
+  on 3.11 and 3.12 and about 10,000 on 3.13, so whether it merged depended on
+  the Python, and a lone surrogate was merged and written back. A staged file
+  with no vault copy is still copied as it stands.
+- An `exclude.patterns` glob that holds many stars in one segment, such as
+  `*a*a*a*a*a*a*a*a*b`, judges a name in time linear in its length. Before, a
+  run of stars backtracked through every way to split a name it did not match,
+  so every command that walks the wiki could run for minutes, or without end, on
+  one page with a long name.
+- An `exclude.patterns` glob that holds many `**` segments, such as fourteen
+  `**/a/` and then `b`, judges a deep path at once. Before, the runs backtracked
+  through every way to place them in a path they did not match, so every command
+  that walks the wiki could run without end on one page deep in folders.
 
 ## [1.10.0] - 2026-11-27
 
