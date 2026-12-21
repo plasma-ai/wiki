@@ -345,6 +345,27 @@ fn the_first_refusal_in_v1s_order_is_named(
     Ok(())
 }
 
+/// Checks that a missing folder before `..` stops both creation and the
+/// parent sweep, and the same name works once the folder exists.
+#[test]
+fn new_requires_a_folder_before_dot_dot() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let name = "notes/missing/../new";
+    let Run { result, .. } = sandbox.create(name, "D.", "C.");
+    assert!(
+        matches!(result, Err(NewError::NoParent { .. })),
+        "{result:?}"
+    );
+    assert!(!sandbox.path("notes/new").exists());
+    assert!(!sandbox.path("notes/raw/_index.md").exists());
+
+    fs::create_dir(sandbox.path("notes/missing"))?;
+    let Run { result, .. } = sandbox.create(name, "D.", "C.");
+    assert_eq!(result?.as_str(), "notes/new/_index.md");
+    assert!(sandbox.path("notes/raw/_index.md").is_file());
+    Ok(())
+}
+
 /// Checks that an index from the root down to the target that is no file
 /// of its own is refused before anything is written, naming it, as v1
 /// refuses it: the sweep would read it once the index is written. A FIFO

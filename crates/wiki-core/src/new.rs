@@ -626,6 +626,17 @@ fn prepared(
             parent: shown(&scope),
         });
     }
+    // Check the typed parent too where joining the path as text can hide
+    // a missing folder before `..`.
+    let literal = path::PurePath::new(name);
+    if literal.parts().any(|part| part == "..") {
+        let parent = literal.parent();
+        if !fs::metadata(root.join(parent.as_str())).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(NewError::NoParent {
+                parent: parent.as_str().to_owned(),
+            });
+        }
+    }
     if !scope.is_root()
         && !fs::metadata(parent_path.join(INDEX)).is_ok_and(|metadata| metadata.is_file())
     {

@@ -1320,7 +1320,7 @@ fn concurrent_updates_report_one_settings_restore() -> TestResult {
 /// let the default plan adopt a newly excluded page.
 #[test_case("exclude" ; "new exclusions")]
 #[test_case("defaults" ; "same defaults")]
-#[test_case("seed" ; "explicit naming defaults")]
+#[test_case("seed" ; "reordered naming defaults")]
 fn a_competing_settings_save_governs_the_write(policy: &str) -> TestResult {
     let sandbox = Sandbox::new(&[])?;
     let marker = sandbox.path(".wiki/settings.json");
@@ -1336,7 +1336,10 @@ fn a_competing_settings_save_governs_the_write(policy: &str) -> TestResult {
         "defaults" => "{ }\n".to_owned(),
         "seed" => json::dumps(
             &Value::Dict(init::naming_defaults()),
-            json::DumpOptions::default(),
+            json::DumpOptions {
+                sort_keys: true,
+                ..json::DumpOptions::default()
+            },
         ),
         "exclude" => r#"{"exclude": {"patterns": ["secret"]}}"#.to_owned(),
         _ => anyhow::bail!("unknown policy {policy}"),

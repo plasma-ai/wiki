@@ -403,13 +403,18 @@ impl Settings {
             return Ok(());
         }
         // A restore's {} and init's explicit naming defaults agree.
-        let defaults = crate::init::naming_defaults();
-        let overrides = |entry: &&(String, Value)| !defaults.contains(entry);
-        if !current
-            .iter()
-            .filter(overrides)
-            .eq(planned.iter().filter(overrides))
-        {
+        // As in init, ignore the order of keys even in nested objects.
+        let sorted = DumpOptions {
+            sort_keys: true,
+            ..DumpOptions::default()
+        };
+        let policy = |mut members: Members| {
+            if get(&members, Block::Naming.name()).is_none() {
+                members.extend(crate::init::naming_defaults());
+            }
+            json::dumps(&Value::Dict(members), sorted)
+        };
+        if policy(current) != policy(planned.to_vec()) {
             return Err(CheckSettingsError::Changed);
         }
         Ok(())
