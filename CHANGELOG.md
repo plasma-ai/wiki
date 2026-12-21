@@ -7,7 +7,7 @@ may include breaking changes, each listed under a Breaking heading.
 
 ## [Unreleased]
 
-## [1.11.0] - 2026-12-10
+## [1.11.0] - 2026-12-21
 
 ### Breaking
 
