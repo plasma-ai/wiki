@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix;
 use std::os::unix::fs::FileTypeExt as _;
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
@@ -272,9 +273,10 @@ fn one_refresh_picks_up_edits_additions_deletions_and_moves() -> TestResult {
 }
 
 /// Checks that restoring a page's length and mtime still refreshes its hits.
-#[test_case(false; "in-place edit")]
-#[test_case(true; "atomic replacement")]
-fn restoring_the_modification_time_refreshes_search(replace: bool) -> TestResult {
+#[test_case(false, false; "in-place edit")]
+#[test_case(false, true; "in-place edit followed by chmod")]
+#[test_case(true, false; "atomic replacement")]
+fn restoring_the_modification_time_refreshes_search(replace: bool, read_only: bool) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let page = sandbox.work().join("ice.md");
     fs::write(&page, "red fox\n")?;
@@ -298,6 +300,9 @@ fn restoring_the_modification_time_refreshes_search(replace: bool) -> TestResult
         .set_modified(modified)?;
     if replace {
         fs::rename(target, &page)?;
+    }
+    if read_only {
+        fs::set_permissions(&page, fs::Permissions::from_mode(0o444))?;
     }
     let after = fs::metadata(&page)?;
     assert_eq!(before.modified()?, after.modified()?);

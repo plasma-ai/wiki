@@ -244,9 +244,12 @@ result intact. The cache directory carries its own ``.gitignore``. You can
 delete the word-count cache while Wiki is idle.
 
 Search refreshes ``.wiki/cache/search.v2.db`` before each query and ranks
-pages using the same snapshot it checked. Reserve that path for the index.
-Wiki rebuilds damaged tables
-it recognizes and treats an unreadable SQLite header at the local cache
+pages using the same snapshot it checked. A permission change can make
+Wiki reread a page. If the searchable fields are unchanged, Wiki updates
+the file signature and keeps the existing full-text entry.
+
+Reserve that path for the index. Wiki rebuilds damaged tables it
+recognizes and treats an unreadable SQLite header at the local cache
 path as corruption. If the index or its write-ahead log is read-only,
 Wiki builds a temporary index for the query. Restore write access to
 reuse the index between searches.

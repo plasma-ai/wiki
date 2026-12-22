@@ -105,6 +105,7 @@ impl Wiki {
 #[test_case("DROP TABLE files"; "signatures")]
 #[test_case("DELETE FROM files"; "missing signature row")]
 #[test_case("DELETE FROM notes_fts"; "missing full text row")]
+#[test_case("UPDATE files SET fts_rowid = fts_rowid + 1"; "broken full text reference")]
 #[test_case("DROP TABLE meta; DELETE FROM notes_fts"; "metadata")]
 #[test_case("DELETE FROM meta; DELETE FROM notes_fts"; "schema version")]
 #[test_case("DROP TABLE notes_fts_config"; "configuration")]
@@ -491,6 +492,36 @@ fn a_page_that_cannot_be_statted_keeps_its_hit() -> TestResult {
     assert_eq!(found[0].path, "ice.md");
     assert!(run.notices.is_empty(), "{:?}", run.notices);
     assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that marking pages read-only keeps their existing full-text entries.
+#[test]
+fn making_pages_read_only_does_not_reindex_them() -> TestResult {
+    let wiki = Wiki::new()?;
+    fs::write(wiki.root.join("sea.md"), "beluga\n")?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    // The file signatures may change, but the FTS5 index blocks should not.
+    let observer = Connection::open(&wiki.database)?;
+    let postings = || {
+        observer.query_row(
+            "SELECT group_concat(hex(block) ORDER BY id) FROM notes_fts_data",
+            (),
+            |row| row.get::<_, String>(0),
+        )
+    };
+    let original = postings()?;
+    for name in ["ice.md", "sea.md"] {
+        fs::set_permissions(wiki.root.join(name), fs::Permissions::from_mode(0o444))?;
+    }
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    assert_eq!(postings()?, original);
+
+    // The next search should find the refreshed signatures without writing.
+    let version = || observer.query_row("PRAGMA data_version", (), |row| row.get::<_, i64>(0));
+    let refreshed = version()?;
+    assert_eq!(wiki.paths("beluga")?, ["sea.md"]);
+    assert_eq!(version()?, refreshed);
     Ok(())
 }
 

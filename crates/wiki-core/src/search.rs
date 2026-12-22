@@ -32,6 +32,7 @@ use std::time::Instant;
 use rusqlite::Connection;
 use rusqlite::ErrorCode;
 use rusqlite::OpenFlags;
+use rusqlite::OptionalExtension as _;
 use rusqlite::Transaction;
 use rusqlite::TransactionBehavior;
 use rusqlite::params_from_iter;
@@ -245,6 +246,9 @@ pub enum SearchError {
          Stop searches and move the database and its journals aside to rebuild."
     )]
     UnknownDatabase,
+    /// A signature refers to a missing full-text row or a different page.
+    #[error("The search index has a broken reference to a page.")]
+    MissingDocument,
     /// SQLite fails on the index.
     #[error("cannot use the search index")]
     Index(#[source] rusqlite::Error),
@@ -506,7 +510,7 @@ fn searched(
     let ranked = match run() {
         // Retry corruption once. A lock or a permissions failure never
         // justifies unlinking a database another search may be using.
-        Err(SearchError::Index(error)) if is_curable(&error) => {
+        Err(error) if is_curable(&error) => {
             drop(lock);
             let _recovery = lock_index(&cache, context, fs::File::try_lock)?;
             if let Some(original) = original {
@@ -571,13 +575,17 @@ fn match_expression(query: &Query<'_>) -> Result<String, SearchError> {
     Ok(expression)
 }
 
-/// Returns whether a new index cures `error`: SQLite finds the index
-/// corrupt or not a database. A lock or a disk fault leaves it in place.
-fn is_curable(error: &rusqlite::Error) -> bool {
-    matches!(
-        error.sqlite_error_code(),
-        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
-    )
+/// A missing full-text row referenced by a signature is damage too.
+/// A lock or a disk fault leaves the index in place.
+fn is_curable(error: &SearchError) -> bool {
+    match error {
+        SearchError::MissingDocument => true,
+        SearchError::Index(error) => matches!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        ),
+        _ => false,
+    }
 }
 
 /// Returns the pages `query` matches within `scope` in the snapshot the
@@ -789,7 +797,7 @@ fn check_recovery(cache: &Path, connection: &mut Connection) -> Result<(), Searc
         {
             Ok(())
         }
-        Err(SearchError::Index(error)) if is_curable(&error) => Err(SearchError::UnknownDatabase),
+        Err(error) if is_curable(&error) => Err(SearchError::UnknownDatabase),
         result => result.map(|_| ()),
     }
 }
@@ -1148,21 +1156,18 @@ fn refresh_changes<'a>(
         transaction.execute_batch(&format!("PRAGMA cache_size=-{kib};"))?;
     }
     let hashsize = hashsize_bytes.unwrap_or(1_048_576);
-    if existing_rows == 0 || hashsize_bytes.is_some() {
-        transaction.execute(
-            "INSERT INTO notes_fts(notes_fts, rank) VALUES('hashsize', ?)",
-            (i64::from(hashsize),),
-        )?;
-    }
 
     if !removed.is_empty() {
         removed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        let mut delete_fts = transaction.prepare("DELETE FROM notes_fts WHERE rowid = ?")?;
+        let mut delete_fts =
+            transaction.prepare("DELETE FROM notes_fts WHERE rowid = ? AND path = ?")?;
         let mut delete_file = transaction.prepare("DELETE FROM files WHERE path = ?")?;
         for (path, rowid) in &removed {
             context.check_interrupt()?;
-            if let Some(rowid) = rowid {
-                delete_fts.execute((*rowid,))?;
+            if let Some(rowid) = rowid
+                && delete_fts.execute((*rowid, path))? == 0
+            {
+                return Err(SearchError::MissingDocument);
             }
             delete_file.execute((path.as_str(),))?;
         }
@@ -1194,7 +1199,8 @@ fn refresh_changes<'a>(
     };
 
     if !changed.is_empty() {
-        let mut statements = WriteStatements::prepare(transaction)?;
+        let configure = (existing_rows == 0 || hashsize_bytes.is_some()).then_some(hashsize);
+        let mut statements = WriteStatements::prepare(transaction, configure)?;
         let read = |paths: &[&str]| {
             context.time(|| Stage::Read, || parallel::map(paths, context, read_one))
         };
@@ -1266,19 +1272,28 @@ fn page_batches<'p, 'a>(
 
 /// Prepared SQLite statements reused across batched FTS5 writes.
 struct WriteStatements<'tx> {
-    /// Deletes an existing `notes_fts` row by rowid.
-    delete_fts: rusqlite::Statement<'tx>,
+    /// Set the hash budget only if the refresh writes full-text rows.
+    hashsize: Option<u32>,
+    /// Checks all the columns of an existing full-text row.
+    same_fts: rusqlite::Statement<'tx>,
     /// Inserts or updates a row in `files`.
     upsert_file: rusqlite::Statement<'tx>,
-    /// Inserts a row into `notes_fts`.
-    insert_fts: rusqlite::Statement<'tx>,
+    /// Reuses a page's rowid, or lets SQLite choose one for a new page.
+    replace_fts: rusqlite::Statement<'tx>,
 }
 
 impl<'tx> WriteStatements<'tx> {
     /// Prepares the SQLite statements needed to write page batches.
-    fn prepare(transaction: &'tx Transaction<'_>) -> Result<Self, rusqlite::Error> {
+    fn prepare(
+        transaction: &'tx Transaction<'_>,
+        hashsize: Option<u32>,
+    ) -> Result<Self, rusqlite::Error> {
         Ok(Self {
-            delete_fts: transaction.prepare("DELETE FROM notes_fts WHERE rowid = ?")?,
+            hashsize,
+            same_fts: transaction.prepare(
+                "SELECT title IS ? AND desc IS ? AND headings IS ? AND tags IS ? \
+                AND body IS ? AND folder IS ? FROM notes_fts WHERE path = ? AND rowid = ?",
+            )?,
             upsert_file: transaction.prepare(
                 "INSERT INTO files(path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
                     size, dev, ino, fts_rowid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1288,9 +1303,9 @@ impl<'tx> WriteStatements<'tx> {
                     size=excluded.size, dev=excluded.dev, ino=excluded.ino,
                     fts_rowid=excluded.fts_rowid",
             )?,
-            insert_fts: transaction.prepare(
-                "INSERT INTO notes_fts(title, desc, headings, tags, body, path, folder) \
-                VALUES (?, ?, ?, ?, ?, ?, ?)",
+            replace_fts: transaction.prepare(
+                "INSERT OR REPLACE INTO notes_fts(title, desc, headings, tags, body, folder, path, rowid) \
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )?,
         })
     }
@@ -1310,19 +1325,36 @@ fn write_batch_stmts<'a>(
         let entry = present[path];
         let fts_rowid = match read {
             Read::Fields(fields) => {
-                if let Some(rowid) = entry.fts_rowid {
-                    statements.delete_fts.execute((rowid,))?;
-                }
-                statements.insert_fts.execute((
+                let row = (
                     &fields.title,
                     &fields.desc,
                     &fields.headings,
                     &fields.tags,
                     fields.body(),
-                    path,
                     PurePath::parent_of(path),
-                ))?;
-                Some(transaction.last_insert_rowid())
+                    path,
+                    entry.fts_rowid,
+                );
+                // Both chmod and an edit that restores mtime change ctime.
+                // Reread either way, but only retokenize changed text.
+                if entry.fts_rowid.is_some()
+                    && statements
+                        .same_fts
+                        .query_row(row, |row| row.get(0))
+                        .optional()?
+                        .ok_or(SearchError::MissingDocument)?
+                {
+                    entry.fts_rowid
+                } else {
+                    if let Some(bytes) = statements.hashsize.take() {
+                        transaction.execute(
+                            "INSERT INTO notes_fts(notes_fts, rank) VALUES('hashsize', ?)",
+                            (i64::from(bytes),),
+                        )?;
+                    }
+                    statements.replace_fts.execute(row)?;
+                    Some(transaction.last_insert_rowid())
+                }
             }
             Read::Unreadable | Read::Failed => {
                 skipped.insert(path);
