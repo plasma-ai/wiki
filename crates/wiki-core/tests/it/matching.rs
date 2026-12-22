@@ -81,6 +81,7 @@ fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestRes
         ("links/broken.md", "hit old"),
         ("links/inner.md", "hit old"),
         ("links/outer.md", "hit old"),
+        ("moved/sub/_index.md", "hit old"),
         ("moved/sub/page.md", "hit old"),
     ])?;
     let context = support::running();

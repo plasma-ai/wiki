@@ -261,7 +261,7 @@ pub fn count(
     cache: Cache,
     context: Context<'_>,
 ) -> Result<Counted, CountsError> {
-    let recounted = parallel::map(&survey.files, context, |file| {
+    let recount = |buffer: &mut read::ReadBuffer, file: &Surveyed| {
         // A link to the original index has its signature. Let the reader
         // refuse it as it would with an empty cache.
         let path = Path::new(file.path.as_str());
@@ -272,7 +272,7 @@ pub fn count(
         {
             return Ok(Recount::Fresh(entry.words));
         }
-        match read::read_text(root, &file.path) {
+        match buffer.read_text(root, &file.path) {
             Ok(text) => Ok(Recount::Counted(
                 u64::try_from(wiki_format::body_words(&text))
                     .expect("a count of words should fit 64 bits"),
@@ -283,16 +283,15 @@ pub fn count(
             }
             Err(error) => Err(CountsError::Read(error)),
         }
-    })?;
-    if let Some(stopped) = survey.stopped {
-        return Err(CountsError::Walk(stopped));
-    }
+    };
+    let recounted =
+        parallel::map_with_scratch(&survey.files, context, read::ReadBuffer::default, recount);
     let mut dirty = false;
     let mut entries = cache.entries;
     let mut counts = Counts::with_capacity(survey.files.len());
     for (file, recount) in survey.files.into_iter().zip(recounted) {
         let key = file.path.as_str();
-        let words = match recount {
+        let words = match recount? {
             Recount::Fresh(words) => words,
             Recount::Counted(words) => {
                 dirty = true;
@@ -308,6 +307,9 @@ pub fn count(
             Recount::Gone => continue,
         };
         counts.insert(key.to_owned(), words);
+    }
+    if let Some(stopped) = survey.stopped {
+        return Err(CountsError::Walk(stopped));
     }
     // Every counted key now has an entry. Any others have left the tree.
     if entries.len() != counts.len() {

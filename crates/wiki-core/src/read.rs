@@ -8,9 +8,9 @@
 //! it. A message names the file so, and a plan's staged text is found under
 //! that spelling.
 //!
-//! Every read of a file goes through one opener, `ReadBuffer::read_regular`, which
-//! refuses a file that is not regular, such as a FIFO standing as an index
-//! or raced into a page's place, whose read would wait for a writer.
+//! Every read uses `READ_FLAGS` and passes the open handle to
+//! `ReadBuffer::read_regular`, which refuses a file that is not regular,
+//! such as a FIFO standing as an index or raced into a page's place.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -54,6 +54,12 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::walk::INDEX;
 use crate::walk::Listing;
+
+/// Opening a FIFO must not wait for a writer. The flag does not affect
+/// reads from a regular file.
+const READ_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
 
 /// A word of a page's body, as `read` slices the body by words: a run of
 /// characters that are not white space.
@@ -241,7 +247,8 @@ pub(crate) fn read_source_at(
     parent: &OwnedFd,
 ) -> Result<Source, ReadError> {
     let mut buffer = ReadBuffer::default();
-    let read = buffer.read_regular(root, Path::new(relative.as_str()), Some(parent));
+    let path = Path::new(relative.as_str());
+    let read = buffer.read_regular(root, path, open_page_at(parent, path));
     source(relative, read.map(|()| buffer.bytes))
 }
 
@@ -388,6 +395,14 @@ pub(crate) fn open_folder(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Resul
     }
 }
 
+/// Opens a managed file through a directory already checked for links.
+fn open_page_at(parent: &OwnedFd, relative: &Path) -> rustix::io::Result<OwnedFd> {
+    let name = relative
+        .file_name()
+        .expect("a file below the root should have a name");
+    openat(parent, name, READ_FLAGS | OFlags::NOFOLLOW, Mode::empty())
+}
+
 /// Reads a walked file or the resolved target of an explicit read.
 fn read_page(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
     let mut buffer = ReadBuffer::default();
@@ -395,9 +410,11 @@ fn read_page(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
     Ok(buffer.bytes)
 }
 
-/// The bytes a worker reuses across reads.
+/// The path and bytes a worker reuses across reads.
 #[derive(Debug, Default)]
 pub(crate) struct ReadBuffer {
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+    path: PathBuf,
     bytes: Vec<u8>,
 }
 
@@ -424,22 +441,45 @@ impl ReadBuffer {
                 path: relative.to_path_buf(),
             });
         }
+        // Let the kernel check every component in one open. Holding a parent
+        // between reads could keep reading a folder after its replacement.
+        // Intel Macs can run systems older than macOS 11's O_NOFOLLOW_ANY.
+        #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            self.path.clear();
+            self.path.push(root);
+            self.path.push(relative);
+            #[cfg(target_os = "linux")]
+            let opened = rustix::fs::openat2(
+                CWD,
+                &self.path,
+                READ_FLAGS,
+                Mode::empty(),
+                rustix::fs::ResolveFlags::NO_SYMLINKS,
+            );
+            #[cfg(target_os = "macos")]
+            let opened = open(&self.path, READ_FLAGS | OFlags::NOFOLLOW_ANY, Mode::empty());
+            match opened {
+                // Walk by hand on older or restricted kernels, for long paths
+                // and to distinguish a linked index from a linked ancestor.
+                Err(Errno::NOSYS | Errno::PERM | Errno::NAMETOOLONG | Errno::LOOP) => {}
+                file => return self.read_regular(root, relative, file),
+            }
+        }
         let parent = open_parent(root, relative).map_err(|error| ReadError::Os {
             path: root.join(relative),
             error,
         })?;
-        self.read_regular(root, relative, Some(&parent))
+        self.read_regular(root, relative, open_page_at(&parent, relative))
     }
 
-    /// Opens a file without waiting (`O_NONBLOCK`), as an open of a FIFO
-    /// waits for a writer, and the file is judged on the open handle, which
-    /// no later swap of its name changes. A regular file is read on that
-    /// handle: `O_NONBLOCK` changes no read of a regular file, so the flag stays.
+    /// Checks and reads the same open handle, which no later swap of the
+    /// file's name changes.
     fn read_regular(
         &mut self,
         root: &Path,
         relative: &Path,
-        parent: Option<&OwnedFd>,
+        opened: rustix::io::Result<OwnedFd>,
     ) -> Result<(), ReadError> {
         // A single large file should not set the buffer size for the rest
         // of the walk.
@@ -449,21 +489,8 @@ impl ReadBuffer {
         } else {
             self.bytes.clear();
         }
-        let index = relative.ends_with(INDEX);
-        let mut read = || -> io::Result<bool> {
-            let mut flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-            if parent.is_some() || index {
-                flags |= OFlags::NOFOLLOW;
-            }
-            let fd = if let Some(parent) = parent {
-                let name = relative
-                    .file_name()
-                    .expect("a file below the root should have a name");
-                openat(parent, name, flags, Mode::empty())?
-            } else {
-                open(root.join(relative), flags, Mode::empty())?
-            };
-            let mut file = File::from(fd);
+        let read = || -> io::Result<bool> {
+            let mut file = File::from(opened?);
             if !file.metadata()?.is_file() {
                 return Ok(false);
             }
@@ -478,7 +505,9 @@ impl ReadBuffer {
             Ok(false) => Err(ReadError::NotFile {
                 path: relative.to_path_buf(),
             }),
-            Err(error) if index && error.raw_os_error() == Some(libc::ELOOP) => {
+            Err(error)
+                if relative.ends_with(INDEX) && error.raw_os_error() == Some(libc::ELOOP) =>
+            {
                 Err(ReadError::IndexLink {
                     path: relative.to_path_buf(),
                 })
@@ -501,7 +530,12 @@ impl ReadBuffer {
 /// is gone and one larger than memory holds among them.
 pub(crate) fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
     let mut buffer = ReadBuffer::default();
-    buffer.read_regular(root, relative, None)?;
+    let mut flags = READ_FLAGS;
+    if relative.ends_with(INDEX) {
+        flags |= OFlags::NOFOLLOW;
+    }
+    let opened = open(root.join(relative), flags, Mode::empty());
+    buffer.read_regular(root, relative, opened)?;
     Ok(buffer.bytes)
 }
 
