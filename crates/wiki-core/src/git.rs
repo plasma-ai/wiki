@@ -668,6 +668,12 @@ pub(crate) fn gitignore_matches(
     payload: Vec<u8>,
     context: Context<'_>,
 ) -> Result<IgnoreProbe, InputError> {
+    let inputs = git.inputs(root, false, context)?;
+    // Outside a repository, check-ignore would exit without reading the
+    // paths. Keep probing a visible repository even if rev-parse failed.
+    if inputs.depth.is_none() && !in_repository(git, root) {
+        return Ok(IgnoreProbe::NoRepository);
+    }
     // An ignore file the probe reads that is a FIFO would hold it until a
     // writer came: git reads that of each folder from
     // the top down to each candidate's, and the probe pins the global one
@@ -677,8 +683,7 @@ pub(crate) fn gitignore_matches(
         .filter(|entry| !entry.is_empty())
         .map(|entry| walk::parent(entry.strip_prefix(b"./").unwrap_or(entry)));
     let folders = enclosing_folders(parents);
-    git.inputs(root, false, context)?
-        .refuse(Input::Ignores, &folders, false)?;
+    inputs.refuse(Input::Ignores, &folders, false)?;
     let finished = git.run(root, &CHECK_IGNORE, Some(payload), context)?;
     let Some(finished) = finished.filter(|finished| matches!(finished.status.code(), Some(0 | 1)))
     else {

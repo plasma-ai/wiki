@@ -57,8 +57,7 @@ const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 /// interrupt.
 const POLL: Duration = Duration::from_millis(20);
 
-/// The first pause of the wait for a child that has closed its pipes but is
-/// not reaped yet; each pause doubles, up to [`POLL`].
+/// The first pause while a child or its pipe worker finishes.
 const FIRST_PAUSE: Duration = Duration::from_micros(50);
 
 /// How long a child the run stops has to end by itself before it is killed,
@@ -219,13 +218,15 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     let stdout = joined(stdout).map_err(RunChildError::Io)?;
     let stderr = joined(stderr).map_err(RunChildError::Io)?;
     if let Some(writer) = writer {
-        // A descendant can still hold stdin open without reading it.
+        // The writer usually finishes as the child exits, but a descendant
+        // can hold stdin open without reading it. Keep checking for interrupts.
+        let mut pause = FIRST_PAUSE;
         while !writer.is_finished() {
             context.check_interrupt()?;
             if context.abandoned() {
                 return Err(Interrupted.into());
             }
-            thread::sleep(POLL);
+            backoff(&mut pause);
         }
         join(writer).map_err(RunChildError::Io)?;
     }
@@ -371,6 +372,12 @@ fn read_output<R: Read + Send + 'static>(
     })
 }
 
+/// Double the pause until it reaches the interrupt polling interval.
+fn backoff(pause: &mut Duration) {
+    thread::sleep(*pause);
+    *pause = (*pause * 2).min(POLL);
+}
+
 /// Waits for a child that has closed its pipes, and returns how it ended.
 ///
 /// Such a child is ending, so the wait checks for it at once and then at
@@ -387,8 +394,7 @@ fn wait(child: &mut Held, context: Context<'_>) -> Result<ExitStatus, RunChildEr
         if context.abandoned() {
             return Err(abandon(child));
         }
-        thread::sleep(pause);
-        pause = (pause * 2).min(POLL);
+        backoff(&mut pause);
     }
 }
 
@@ -404,8 +410,7 @@ fn stop(child: &mut Held, interrupted: Interrupted) -> RunChildError {
     let stopped = loop {
         match child.try_wait() {
             Ok(None) if Instant::now() < deadline => {
-                thread::sleep(pause);
-                pause = (pause * 2).min(POLL);
+                backoff(&mut pause);
             }
             Ok(None) => break child.kill(),
             ended => break ended.map(drop),
