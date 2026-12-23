@@ -75,7 +75,23 @@ const PAGE_CANDIDATES: &str = "), ranked AS (
     FROM scored
 ), selected AS (
     SELECT * FROM ranked ORDER BY position > 1, score, path, ordinal LIMIT ?
-) SELECT id, score FROM selected ORDER BY score, path, ordinal";
+)";
+
+const RANKED_CHUNKS: &str = " SELECT id, score FROM selected ORDER BY score, path, ordinal";
+
+/// A short description can outrank the passage it quotes. Find the best
+/// match that contains it under the same query and filters. Only look up
+/// descriptions that made the candidate cut.
+const RANKED_EXCERPTS: &str = "
+    SELECT s.id, s.score, excerpt.id, excerpt.text
+    FROM selected s JOIN chunks c ON c.id = s.id
+    LEFT JOIN chunks excerpt ON excerpt.id = (
+        SELECT body.id FROM scored hit JOIN chunks body ON body.id = hit.id
+        WHERE c.match_field = 'desc' AND hit.page_id = c.page_id
+          AND body.match_field IS NULL AND instr(body.text, c.text) > 0
+        ORDER BY hit.score, hit.ordinal LIMIT 1
+    )
+    ORDER BY s.score, s.path, s.ordinal";
 
 /// Chunk BM25 weights: `title = 3.0, heading = 5.0, tags = 2.0, body = 1.0, desc = 2.0`.
 const CHUNK_BM25_WEIGHTS: &str = "3.0, 5.0, 2.0, 1.0, 2.0";
@@ -571,6 +587,7 @@ struct PassageQuery<'a> {
     eligibility: Eligibility<'a>,
     limit: i64,
     use_porter: bool,
+    raw: bool,
 }
 
 impl PassageQuery<'_> {
@@ -761,14 +778,47 @@ impl PassageQuery<'_> {
         self.eligibility.append(&mut sql, &mut params);
 
         sql.push_str(PAGE_CANDIDATES);
+        sql.push_str(if self.raw {
+            RANKED_CHUNKS
+        } else {
+            RANKED_EXCERPTS
+        });
         params.push(Value::Integer(limit));
 
         let rows = (|| {
             let mut stmt = self.connection.prepare(&sql)?;
-            let mapped = stmt.query_map(params_from_iter(params), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
-            })?;
-            mapped.collect::<Result<Vec<_>, _>>()
+            let mut highlight = self.connection.prepare(&format!(
+                "SELECT highlight({table_name}, ?1, ?2, ?3)
+                 FROM {table_name} WHERE rowid = ?4 AND {table_name} MATCH ?5"
+            ))?;
+            let mut rows = stmt.query(params_from_iter(params))?;
+            let mut hits = Vec::new();
+            let mut seen = HashSet::new();
+            while let Some(row) = rows.next()? {
+                let mut id = row.get::<_, i64>(0)?;
+                if !self.raw
+                    && let Some(body) = row.get::<_, Option<i64>>(2)?
+                {
+                    // A description can end mid-word. Only replace it if
+                    // the tokenizer found the same matches in the copy.
+                    let text = row.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
+                    let (start, end) = choose_sentinels(&[text]);
+                    let mut marked = |chunk, column| {
+                        highlight.query_row((column, &start, &end, chunk, expression), |r| {
+                            r.get::<_, String>(0)
+                        })
+                    };
+                    if marked(body, 3)?.contains(&marked(id, 4)?) {
+                        id = body;
+                    }
+                }
+                // The full passage can also rank on its own. Count it
+                // once, at the stronger of the two ranks.
+                if self.raw || seen.insert(id) {
+                    hits.push((id, row.get::<_, f64>(1)?));
+                }
+            }
+            Ok(hits)
         })();
 
         map_passage_query_error(rows, expression)
@@ -1017,6 +1067,7 @@ fn search_passages_inner(
         eligibility,
         limit: i64::try_from(candidate_limit).unwrap_or(i64::MAX),
         use_porter: options.stem && retrieval_index::is_porter_enabled(&connection)?,
+        raw: query.raw,
     };
     // A date can supply candidates on its own only for a calendar lookup.
     let calendar =
@@ -1672,6 +1723,7 @@ fn query_calendar_chunks(
     let mut params = Vec::new();
     eligibility.append(&mut sql, &mut params);
     sql.push_str(PAGE_CANDIDATES);
+    sql.push_str(RANKED_CHUNKS);
     params.push(Value::Integer(limit));
     let mut stmt = connection.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, i64>(0))?;

@@ -173,6 +173,64 @@ fn metadata_is_evidence_in_its_own_right() -> TestResult {
     Ok(())
 }
 
+/// A description copied from the body keeps its rank but the reader gets
+/// the passage that continues it, even with room for only one candidate.
+#[test]
+fn a_repeated_description_keeps_the_rest_of_the_passage() -> TestResult {
+    let sandbox = wiki(&[(
+        "trip.md",
+        "---\ndesc: Island ferry\nevent_date: 2024-01-01\n---\n\
+         ## 2024-04-01\nIsland ferry departs at noon.\n",
+    )])?;
+    let saved = sandbox.run(&["update", "--snapshot"])?;
+    let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
+    let search = |options: &[&str]| {
+        let mut args = vec!["search", "--snapshot", id];
+        args.extend_from_slice(options);
+        document(&sandbox, &args)
+    };
+    for candidates in ["1", "10"] {
+        let result = search(&["ferry", "--any", "--stem", "--candidates", candidates])?;
+        let passages = result["results"][0]["passages"]
+            .as_array()
+            .expect("passages");
+        assert_eq!(passages.len(), 1);
+        assert_eq!(
+            passages[0]["text"],
+            "## 2024-04-01\nIsland ferry departs at noon."
+        );
+        assert_eq!(passages[0]["event_date"], "2024-04-01");
+    }
+
+    // An excluded passage cannot replace a match in the description.
+    for args in [
+        &["ferry", "--before", "2024-02-01"][..],
+        &["--raw", "desc:ferry"],
+    ] {
+        let result = search(args)?;
+        let hit = &result["results"][0]["passages"][0];
+        assert_eq!(hit["match_field"], "desc");
+        assert_eq!(hit["text"], "Island ferry");
+    }
+    Ok(())
+}
+
+/// A truncated word matters only when it supplies a match.
+#[test]
+fn a_longer_number_cannot_replace_the_requested_number() -> TestResult {
+    let body = "Paid\0invoice 150 on Friday.";
+    let source = format!("---\ndesc: invoice 15\n---\n{body}\n");
+    let sandbox = wiki(&[("bill.md", &source)])?;
+    for (query, expected) in [("invoice 15", "invoice 15"), ("invoice", body)] {
+        let result = document(
+            &sandbox,
+            &["search", query, "--any", "--stem", "--candidates", "1"],
+        )?;
+        assert_eq!(result["results"][0]["passages"][0]["text"], expected);
+    }
+    Ok(())
+}
+
 /// A page tag filters the results even when the page title postdates the requested evidence.
 #[test_case("--stem"; "stemmed")]
 #[test_case("--conversation"; "conversation")]

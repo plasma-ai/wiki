@@ -687,6 +687,11 @@ A title, name, filename, description or tag list can match as a separate
 passage. Each uses the page date. The ``--tag`` filter applies to the whole
 page, even when a dated section supplies the matching text.
 
+When a description quotes a matching passage, Wiki can show the passage
+in its place. The passage must contain the same matched words and pass
+the filters on its own. Use ``--raw 'desc:ferry'`` to search the description
+itself.
+
 Wiki ranks passages in a separate index. It considers the best passage
 from each page before filling the candidate pool with additional passages.
 It returns up to two passages per page by default. ``--passages`` adjusts
