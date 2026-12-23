@@ -20,6 +20,10 @@ use wiki_pytext::time::Format;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::unicode;
 
+use crate::settings::TimestampPolicy;
+use crate::stamp::StampMoment;
+use crate::stamp::stamp_instant;
+
 /// Microseconds in one second.
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
@@ -206,21 +210,33 @@ fn timestamp_prefix(matched: &Match<'_, '_>, rest: &str) -> Option<DateRange> {
 
 /// Extracts the event date from the first recognized field or the page title.
 /// Document creation and update timestamps have their own filters.
-pub(crate) fn extract_page_dates(frontmatter: Option<&Frontmatter>, title: &str) -> PageDates {
-    let field = |key| {
-        let value = frontmatter?.read_field(key).ok()??;
-        extract_inline_date(&value)
+pub(crate) fn extract_page_dates(
+    frontmatter: Option<&Frontmatter>,
+    title: &str,
+    policy: &TimestampPolicy,
+) -> PageDates {
+    let field = |key| frontmatter?.read_field(key).ok().flatten();
+    // Read managed stamps on the wiki's clock first. A page may also
+    // supply a plain ISO date or timestamp outside that format.
+    let stamp = |key| {
+        let value = field(key)?;
+        match stamp_instant(&value, policy) {
+            Some(StampMoment::Zoned(moment) | StampMoment::Fixed(moment)) => {
+                moment.timestamp_micros()
+            }
+            None => parse_bound(&value).ok(),
+        }
     };
     let event = ["event_at", "event_date", "session_date", "date"]
         .into_iter()
-        .find_map(field)
+        .find_map(|key| extract_inline_date(&field(key)?))
         .or_else(|| extract_inline_date(title));
     let (event_date, event_at) = event.unzip();
     PageDates {
         event_date,
         event_at,
-        created_at: field("created").map(|(_, ts)| ts),
-        updated_at: field("updated").map(|(_, ts)| ts),
+        created_at: stamp("created"),
+        updated_at: stamp("updated"),
     }
 }
 
@@ -650,6 +666,7 @@ mod tests {
     use super::parse_as_of_bound;
     use super::parse_bound;
     use super::resolve_relative_dates;
+    use crate::settings::Settings;
 
     /// Checks that dates and equivalent times use one UTC timeline.
     #[test]
@@ -754,7 +771,12 @@ mod tests {
         let (fm, _) = wiki_format::parse_page(
             "---\ntitle: Session (2023/05/12)\ncreated: '2024-01-01'\nupdated: '2024-01-02'\n---\nbody\n",
         );
-        let dates = extract_page_dates(fm.as_ref(), "Session (2023/05/12)");
+        let settings = Settings::seeded(Default::default(), Vec::new(), Vec::new());
+        let dates = extract_page_dates(
+            fm.as_ref(),
+            "Session (2023/05/12)",
+            settings.timestamp().expect("default timestamp policy"),
+        );
         assert_eq!(dates.event_date.as_deref(), Some("2023-05-12"));
         assert!(dates.created_at.is_some());
         assert!(dates.updated_at.is_some());

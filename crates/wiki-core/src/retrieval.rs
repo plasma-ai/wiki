@@ -395,6 +395,7 @@ fn rebuild_retrieval_inner(
     retrieval_index::rebuild(
         root,
         &files,
+        settings.timestamp().map_err(SearchError::Settings)?,
         include_porter,
         write_snapshot,
         context,
@@ -405,6 +406,7 @@ fn rebuild_retrieval_inner(
 /// Keep the whole index current even when querying a single folder.
 fn open_index(
     listing: &mut Listing<'_>,
+    settings: &Settings,
     name: &str,
     need_porter: bool,
     context: Context<'_>,
@@ -431,8 +433,9 @@ fn open_index(
     let tree = result?;
     let files = tree.markdown_pages();
     let root = listing.root();
+    let policy = settings.timestamp().map_err(SearchError::Settings)?;
     let connection =
-        retrieval_index::open_and_refresh(root, &files, need_porter, context, notices)?;
+        retrieval_index::open_and_refresh(root, &files, policy, need_porter, context, notices)?;
     Ok((connection, scope))
 }
 
@@ -904,7 +907,7 @@ fn search_passages_inner(
         let scope = snapshot_scope(&conn, name)?;
         (conn, scope)
     } else {
-        open_index(listing, name, options.stem, context, notices)?
+        open_index(listing, settings, name, options.stem, context, notices)?
     };
 
     let eligibility = Eligibility {
@@ -1298,13 +1301,14 @@ fn append_eligibility_filters(
         params.push(Value::Integer(before));
     }
     if let Some(as_of) = version.as_of {
-        // Both the page version and its chunk must be known by the cutoff.
+        // Creation, the page event and the chunk must all be known by the cutoff.
         // A dated heading can supply the only date on an otherwise undated page.
         sql.push_str(
-            " AND COALESCE(p.event_us, p.created_us, c.event_us) <= ? \
+            " AND (p.created_us IS NULL OR p.created_us <= ?) \
+              AND (p.event_us IS NULL OR p.event_us <= ?) \
               AND COALESCE(c.event_us, p.event_us, p.created_us) <= ?",
         );
-        params.extend([Value::Integer(as_of), Value::Integer(as_of)]);
+        params.extend(std::iter::repeat_n(Value::Integer(as_of), 3));
     }
     if let Some(changed_since) = version.changed_since {
         sql.push_str(" AND COALESCE(p.updated_us, p.event_us, p.created_us) >= ?");
@@ -1982,7 +1986,7 @@ fn map_entities_inner(
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<EntitySummary>, SearchError> {
     settings.validate().map_err(SearchError::Settings)?;
-    let (connection, scope) = open_index(listing, name, false, context, notices)?;
+    let (connection, scope) = open_index(listing, settings, name, false, context, notices)?;
 
     let version = VersionFilter {
         time,
@@ -2078,7 +2082,7 @@ fn map_topics_inner(
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<TopicSummary>, SearchError> {
     settings.validate().map_err(SearchError::Settings)?;
-    let (connection, scope) = open_index(listing, name, false, context, notices)?;
+    let (connection, scope) = open_index(listing, settings, name, false, context, notices)?;
 
     let version = VersionFilter {
         time,

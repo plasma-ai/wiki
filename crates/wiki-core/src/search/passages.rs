@@ -40,12 +40,18 @@ use crate::evidence::extract_body_passages;
 use crate::evidence::locate_highlighted_spans;
 use crate::read;
 use crate::relative::RelativePath;
+use crate::settings::TimestampPolicy;
 use crate::temporal::TimeFilter;
 
 /// Rank and highlight against one snapshot, then attach physical source spans.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the page search parameters and the index snapshot used to rank them"
+)]
 pub(super) fn extract(
     connection: &Connection,
     root: &Path,
+    policy: &TimestampPolicy,
     scope: &RelativePath,
     query: &Query<'_>,
     limit: NonZeroU64,
@@ -117,7 +123,7 @@ pub(super) fn extract(
             let (frontmatter, body) = wiki_format::parse_page(&line_map.text);
             let body_offset = line_map.text.len() - body.len();
 
-            let (meta, page_dates) = page_meta(&row.path, frontmatter.as_ref());
+            let (meta, page_dates) = page_meta(&row.path, frontmatter.as_ref(), policy);
 
             let (start_sentinel, end_sentinel) = choose_sentinels(&line_map.text);
             let highlight = if let Some(projection) = &dated {
@@ -225,7 +231,9 @@ pub(super) fn extract(
             mode: QueryMode::Any,
             ..*options
         };
-        return extract(connection, root, scope, query, limit, &fallback, context);
+        return extract(
+            connection, root, policy, scope, query, limit, &fallback, context,
+        );
     }
     Ok(EvidenceReport {
         order_chronologically: false,

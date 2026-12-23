@@ -29,6 +29,7 @@ use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::search::SearchError;
 use crate::search::lock_index;
+use crate::settings::TimestampPolicy;
 
 /// The live passage index in the cache folder.
 pub const RETRIEVAL_DATABASE: &str = "retrieval.v7.db";
@@ -83,6 +84,7 @@ pub(crate) fn open_snapshot(
 pub(crate) fn rebuild(
     root: &Path,
     files: &[&RelativePath],
+    policy: &TimestampPolicy,
     include_porter: bool,
     write_snapshot: bool,
     context: Context<'_>,
@@ -97,13 +99,8 @@ pub(crate) fn rebuild(
         .transpose()?;
     let connection = store::open(&cache, true, context)?;
     let transaction = begin_write(&connection, context)?;
-    transaction.execute_batch(
-        "DELETE FROM notes_chunks_fts;
-         DELETE FROM notes_porter_fts;
-         DELETE FROM pages;
-         DELETE FROM entities;",
-    )?;
-    survey.refresh(&transaction, root, include_porter, context)?;
+    reset(&transaction, &store::timestamp_key(policy))?;
+    survey.refresh(&transaction, root, policy, include_porter, context)?;
     transaction.execute(
         "UPDATE meta SET value = ? WHERE key = 'porter_enabled'",
         [if include_porter { "1" } else { "0" }],
@@ -133,6 +130,7 @@ pub(crate) fn rebuild(
 pub(crate) fn open_and_refresh(
     root: &Path,
     files: &[&RelativePath],
+    policy: &TimestampPolicy,
     need_porter: bool,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
@@ -144,11 +142,28 @@ pub(crate) fn open_and_refresh(
     let connection = store::open(&cache, false, context)?;
     connection.execute_batch("BEGIN")?;
     let porter = is_porter_enabled(&connection)?;
-    survey.reconcile(&connection, context)?;
-    if !survey.pending.is_empty() || !survey.removed.is_empty() || need_porter && !porter {
+    let key = store::timestamp_key(policy);
+    let same_policy: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meta WHERE key='timestamp' AND value=?)",
+        [&key],
+        |row| row.get(0),
+    )?;
+    // A different clock can change passage and revision dates without
+    // changing any file's signature or digest.
+    if same_policy {
+        survey.reconcile(&connection, context)?;
+    }
+    if !same_policy
+        || !survey.pending.is_empty()
+        || !survey.removed.is_empty()
+        || need_porter && !porter
+    {
         connection.execute_batch("ROLLBACK")?;
         let transaction = begin_write(&connection, context)?;
-        survey.refresh(&transaction, root, porter, context)?;
+        if !same_policy {
+            reset(&transaction, &key)?;
+        }
+        survey.refresh(&transaction, root, policy, porter, context)?;
         if need_porter && !porter {
             transaction.execute_batch(
                 "INSERT INTO notes_porter_fts(rowid, title, heading, tags, body, desc)
@@ -162,6 +177,21 @@ pub(crate) fn open_and_refresh(
     }
     survey.report(notices);
     Ok(connection)
+}
+
+/// Clear the old postings and record the policy used for the new dates.
+fn reset(transaction: &Transaction<'_>, key: &str) -> rusqlite::Result<()> {
+    transaction.execute_batch(
+        "DELETE FROM notes_chunks_fts;
+         DELETE FROM notes_porter_fts;
+         DELETE FROM pages;
+         DELETE FROM entities;",
+    )?;
+    transaction.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES('timestamp', ?)",
+        [key],
+    )?;
+    Ok(())
 }
 
 /// Checks for an interrupt between short waits for a SQLite writer.
@@ -292,6 +322,7 @@ impl<'a> Survey<'a> {
         &mut self,
         transaction: &Transaction<'_>,
         root: &Path,
+        policy: &TimestampPolicy,
         porter: bool,
         context: Context<'_>,
     ) -> Result<(), SearchError> {
@@ -317,7 +348,7 @@ impl<'a> Survey<'a> {
             let (batch, rest) = remaining.split_at(count);
             remaining = rest;
             let reads = parallel::map(batch, context, |entry| {
-                Ok::<_, SearchError>(chunks::extract(root, entry.file))
+                Ok::<_, SearchError>(chunks::extract(root, entry.file, policy))
             })?;
             for (entry, page) in batch.iter().zip(reads) {
                 context.check_interrupt()?;
@@ -487,14 +518,16 @@ impl<'tx> WriteStatements<'tx> {
             page.revision.memory_id
         ])?;
 
-        // A successor retires the old version at the first instant that
-        // both the page and one of its chunks qualify for an as-of query.
-        let page_date = page.event_us.or(page.created_us);
+        // A successor retires the old version when its first body passage
+        // is available. Only a page without content relies on metadata alone.
+        let page_date = page.event_us.max(page.created_us);
         let effective = page
             .chunks
             .iter()
+            .filter(|chunk| chunk.field.is_none())
             .filter_map(|chunk| page_date.max(chunk.event_us))
-            .min();
+            .min()
+            .or(page_date);
         for older in &page.revision.supersedes {
             if page.revision.memory_id.as_ref() != Some(older) {
                 self.revision.execute((page_id, older, effective))?;
@@ -610,6 +643,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use super::*;
+    use crate::settings::Settings;
 
     /// A referring page stays unchanged as the linked page appears and
     /// disappears. Each live reader must see one complete graph throughout.
@@ -628,8 +662,11 @@ mod tests {
         let target = RelativePath::new("target.md")?;
         fs::write(root.join(source.as_str()), "See [[target]]")?;
         let mut notices = Vec::new();
-        let mut read =
-            |files: &[&RelativePath]| open_and_refresh(&root, files, false, context, &mut notices);
+        let settings = Settings::new(root.clone(), Vec::new());
+        let policy = settings.timestamp()?;
+        let mut read = |files: &[&RelativePath]| {
+            open_and_refresh(&root, files, policy, false, context, &mut notices)
+        };
         let links = |connection: &Connection| {
             connection.query_row(
                 "SELECT count(*) FROM edges WHERE kind='wikilink'",

@@ -44,6 +44,7 @@ use crate::run::Run;
 use crate::search::page_meta;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
+use crate::settings::TimestampPolicy;
 use crate::temporal::TimeFilter;
 use crate::timing::Stage;
 use crate::walk::Listing;
@@ -62,8 +63,8 @@ pub struct Hit {
 }
 
 /// What detail each matching file should return to the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MatchMode {
+#[derive(Debug, Clone, Copy)]
+pub enum MatchMode<'a> {
     /// Only whether a file matched (no line numbers or line text retained).
     Paths,
     /// Matching 1-based line numbers (no line text retained).
@@ -71,7 +72,7 @@ pub enum MatchMode {
     /// Matching 1-based line numbers and line text.
     Lines,
     /// Matching lines grouped with their surrounding context.
-    Context(MatchOptions),
+    Context(MatchOptions, &'a TimestampPolicy),
 }
 
 /// The matches found inside one file under [`match_mode`].
@@ -318,7 +319,7 @@ pub fn match_mode(
     name: &str,
     fields: Option<&[String]>,
     all_files: bool,
-    mode: MatchMode,
+    mode: MatchMode<'_>,
     context: Context<'_>,
 ) -> Run<Vec<FileMatch>, MatchError> {
     let mut notices = Vec::new();
@@ -342,7 +343,7 @@ pub fn match_mode(
         let searched = search_all(listing.root(), &files, search, fields, mode, context);
         let mut files = matches(files.into_iter().map(Cow::Owned), searched, &mut notices)?;
         // A stable sort keeps the walk and line order for equal dates.
-        if let MatchMode::Context(options) = mode
+        if let MatchMode::Context(options, _) = mode
             && options.sort == MatchSort::Recent
         {
             files.sort_by_key(|file| match file {
@@ -459,7 +460,7 @@ fn search_all(
     files: &[RelativePath],
     search: &LineSearch,
     fields: Option<&[String]>,
-    mode: MatchMode,
+    mode: MatchMode<'_>,
     context: Context<'_>,
 ) -> Vec<Result<Searched, MatchError>> {
     let fields: Option<Vec<&str>> =
@@ -496,7 +497,7 @@ fn search_file(
     path: &RelativePath,
     search: &LineSearch,
     fields: Option<&[&str]>,
-    mode: &MatchMode,
+    mode: &MatchMode<'_>,
     context: Context<'_>,
     scratch: &mut ReadBuffer,
 ) -> Result<Searched, MatchError> {
@@ -543,9 +544,13 @@ fn search_file(
     let start = frontmatter.map_or(0, |(_, line_count)| line_count);
     let block = frontmatter.map(|(block, _)| block);
     if fields.is_none()
-        && let MatchMode::Context(options) = mode
+        && let MatchMode::Context(options, policy) = mode
     {
-        return groups(path, block, body, start, options, context, found);
+        let meta = (is_page(path) && options.needs_metadata()).then(|| {
+            let frontmatter = block.map(Frontmatter::new);
+            page_meta(path.as_str(), frontmatter.as_ref(), policy).0
+        });
+        return groups(path, meta.as_ref(), body, start, options, context, found);
     }
 
     // A later line may still fail on the backtracking engine. Only stop at
@@ -563,7 +568,7 @@ fn search_file(
                 MatchMode::Paths => return Ok(stop_at_hit),
                 MatchMode::LineNumbers => line_numbers.push(number),
                 MatchMode::Lines => hit_lines.push((number, line.to_owned())),
-                MatchMode::Context(options) => {
+                MatchMode::Context(options, _) => {
                     hit_lines.push((number, line.to_owned()));
                     return Ok(options
                         .max_count
@@ -579,9 +584,9 @@ fn search_file(
             return Ok(Searched::None);
         };
         let frontmatter = Frontmatter::new(block);
-        if let MatchMode::Context(options) = mode {
+        if let MatchMode::Context(options, policy) = mode {
             if options.needs_metadata() {
-                meta = Some(page_meta(path.as_str(), Some(&frontmatter)).0);
+                meta = Some(page_meta(path.as_str(), Some(&frontmatter), policy).0);
             }
             if !options.time.matches(group_time(meta.as_ref(), None)) {
                 return Ok(Searched::None);
@@ -617,7 +622,7 @@ fn search_file(
         MatchMode::Paths => Searched::Matched,
         MatchMode::LineNumbers => Searched::LineNumbers(line_numbers),
         MatchMode::Lines => Searched::Lines(hit_lines),
-        MatchMode::Context(options) => {
+        MatchMode::Context(options, _) => {
             // A field search only returns the requested keys. Its surrounding
             // lines could belong to a different field.
             let mut group = MatchGroup::new(path, meta.as_ref(), None, options);
@@ -669,22 +674,17 @@ impl MatchGroup {
 /// match needs them and keep only lines that have not already been emitted.
 fn groups(
     path: &RelativePath,
-    block: Option<&str>,
+    meta: Option<&PageMeta>,
     body: &str,
     start: usize,
     options: &MatchOptions,
     context: Context<'_>,
     found: impl Fn(&str) -> Result<bool, MatchError>,
 ) -> Result<Searched, MatchError> {
-    let page = is_page(path);
-    let meta = (page && options.needs_metadata()).then(|| {
-        let frontmatter = block.map(Frontmatter::new);
-        page_meta(path.as_str(), frontmatter.as_ref()).0
-    });
     let mut headings =
-        (page && (options.with_heading || meta.is_some())).then(HeadingTracker::default);
+        (is_page(path) && (options.with_heading || meta.is_some())).then(HeadingTracker::default);
     let mut heading = None;
-    let mut eligible = options.time.matches(group_time(meta.as_ref(), None));
+    let mut eligible = options.time.matches(group_time(meta, None));
     let mut groups: Vec<MatchGroup> = Vec::new();
     let mut before: VecDeque<(usize, &str)> = VecDeque::new();
     let mut after = 0;
@@ -701,9 +701,7 @@ fn groups(
             before.clear();
             after = 0;
             new_group = true;
-            eligible = options
-                .time
-                .matches(group_time(meta.as_ref(), Some(&record)));
+            eligible = options.time.matches(group_time(meta, Some(&record)));
             heading = Some(record);
         }
         if remaining == 0 && after == 0 {
@@ -726,12 +724,7 @@ fn groups(
             continue;
         }
         if new_group {
-            groups.push(MatchGroup::new(
-                path,
-                meta.as_ref(),
-                heading.as_ref(),
-                options,
-            ));
+            groups.push(MatchGroup::new(path, meta, heading.as_ref(), options));
             new_group = false;
         }
         let group = groups.last_mut().expect("a match should have a group");

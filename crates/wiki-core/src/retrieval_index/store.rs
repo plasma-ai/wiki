@@ -30,6 +30,7 @@ use crate::counts::GITIGNORE;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::search::SearchError;
+use crate::settings::TimestampPolicy;
 
 /// Keep the link target even while that page is absent. A refresh can
 /// add the target without rereading the page that links to it.
@@ -213,7 +214,8 @@ fn validate(connection: &Connection, path: &Path) -> Result<(), SearchError> {
     let owned: bool = connection.query_row(
         "SELECT application_id = 0 AND user_version = 0
          AND EXISTS(SELECT 1 FROM meta WHERE key = 'schema_version' AND value = ?)
-         AND NOT EXISTS(SELECT 1 FROM meta WHERE key IS NULL OR key NOT IN ('schema_version', 'porter_enabled'))
+         AND NOT EXISTS(SELECT 1 FROM meta WHERE key IS NULL
+                        OR key NOT IN ('schema_version', 'porter_enabled', 'timestamp'))
          FROM pragma_application_id, pragma_user_version",
         [RETRIEVAL_SCHEMA_VERSION],
         |row| row.get(0),
@@ -336,12 +338,26 @@ pub(super) fn snapshot_dir(cache: &Path) -> Result<PathBuf, SearchError> {
     Ok(folder)
 }
 
+/// A wiki's settings and zone file together determine the instant a stamp names.
+pub(super) fn timestamp_key(policy: &TimestampPolicy) -> String {
+    let mut hash = Sha256::new();
+    hash.update(&policy.format_text);
+    hash.update([0]);
+    hash.update(policy.zone.tzif());
+    hex(hash)
+}
+
 /// Hash the indexed content in path order. Re-reading live file metadata
 /// after indexing would name a different revision if an editor raced us.
 fn manifest(connection: &Connection, context: Context<'_>) -> Result<String, SearchError> {
     let mut hash = Sha256::new();
     hash.update(RETRIEVAL_SCHEMA_VERSION);
     hash.update([u8::from(is_porter_enabled(connection)?)]);
+    let key: String =
+        connection.query_row("SELECT value FROM meta WHERE key='timestamp'", (), |row| {
+            row.get(0)
+        })?;
+    hash.update(key);
     let mut statement = connection.prepare("SELECT path, digest FROM pages ORDER BY path")?;
     let mut rows = statement.query(())?;
     while let Some(row) = rows.next()? {
@@ -350,11 +366,16 @@ fn manifest(connection: &Connection, context: Context<'_>) -> Result<String, Sea
         hash.update([0]);
         hash.update(row.get::<_, [u8; 32]>(1)?);
     }
+    Ok(hex(hash))
+}
+
+/// Finish a digest and write its lowercase hexadecimal representation.
+fn hex(hash: Sha256) -> String {
     let mut id = String::with_capacity(64);
     for byte in hash.finalize() {
         write!(id, "{byte:02x}").expect("writing to a string cannot fail");
     }
-    Ok(id)
+    id
 }
 
 /// Opens only a complete snapshot whose contents identify it by the requested name.

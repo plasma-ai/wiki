@@ -165,8 +165,8 @@ impl MatchArgs {
             || self.show_meta
     }
 
-    /// Keep the simple scans for ordinary output, even with a byte limit.
-    fn mode(&self) -> Result<MatchMode, CommandError> {
+    /// Check contextual options before resolving the wiki.
+    fn options(&self) -> Result<MatchOptions, CommandError> {
         if self.lineno {
             for (option, value) in [
                 ("--context", self.context),
@@ -181,7 +181,7 @@ impl MatchArgs {
                 }
             }
         }
-        let options = MatchOptions {
+        Ok(MatchOptions {
             before: self.before_context.or(self.context).unwrap_or_default(),
             after: self.after_context.or(self.context).unwrap_or_default(),
             max_count: self.max_count,
@@ -195,15 +195,6 @@ impl MatchArgs {
                 after: self.after.as_deref().map(parse_bound).transpose()?,
                 before: self.before.as_deref().map(parse_bound).transpose()?,
             },
-        };
-        Ok(if options != MatchOptions::default() {
-            MatchMode::Context(options)
-        } else if self.show_lines() {
-            MatchMode::Lines
-        } else if self.lineno {
-            MatchMode::LineNumbers
-        } else {
-            MatchMode::Paths
         })
     }
 }
@@ -233,7 +224,7 @@ pub(crate) fn run(
             second: "--lineno",
         });
     }
-    let mode = args.mode()?;
+    let options = args.options()?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     let pattern = if args.normalize_flags && args.ignore_case {
         Cow::Owned(normalize_inline_ignore_case(&args.pattern))
@@ -249,6 +240,16 @@ pub(crate) fn run(
         }
     }
     let search = compiled?;
+    // Keep the simple scans for ordinary output, even with a byte limit.
+    let mode = if options != MatchOptions::default() {
+        MatchMode::Context(options, settings.timestamp().map_err(MatchError::Settings)?)
+    } else if args.show_lines() {
+        MatchMode::Lines
+    } else if args.lineno {
+        MatchMode::LineNumbers
+    } else {
+        MatchMode::Paths
+    };
     let fields = args.field.as_deref().map(fields);
     let mut listing = Listing::new(
         resolved.root,

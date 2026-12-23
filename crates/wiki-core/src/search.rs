@@ -70,6 +70,7 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
+use crate::settings::TimestampPolicy;
 use crate::temporal::PageDates;
 use crate::temporal::TimeFilter;
 use crate::temporal::extract_page_dates;
@@ -442,8 +443,16 @@ pub fn search_with_options(
             if !options.time.is_empty() {
                 // A match and an eligible date in unrelated sections do not
                 // establish a dated hit. Use the same windows as evidence mode.
-                let report =
-                    passages::extract(connection, root, scope, query, limit, options, context)?;
+                let report = passages::extract(
+                    connection,
+                    root,
+                    settings.timestamp().map_err(SearchError::Settings)?,
+                    scope,
+                    query,
+                    limit,
+                    options,
+                    context,
+                )?;
                 return Ok(report
                     .hits
                     .into_iter()
@@ -520,6 +529,7 @@ pub fn search_evidence(
             passages::extract(
                 connection,
                 root,
+                settings.timestamp().map_err(SearchError::Settings)?,
                 scope,
                 query,
                 limit.unwrap_or(DEFAULT_LIMIT),
@@ -963,9 +973,10 @@ fn term_coverage(query_terms: &[String], snippet: &str, path: &str) -> f64 {
 pub(crate) fn page_meta(
     path: &str,
     frontmatter: Option<&wiki_format::Frontmatter>,
+    policy: &TimestampPolicy,
 ) -> (PageMeta, PageDates) {
     let title = resolve_display_title(path, frontmatter);
-    let page_dates = extract_page_dates(frontmatter, &title);
+    let page_dates = extract_page_dates(frontmatter, &title, policy);
     let meta = PageMeta {
         title,
         event_date: page_dates.event_date.clone(),

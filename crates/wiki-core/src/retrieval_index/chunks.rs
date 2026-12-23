@@ -21,6 +21,7 @@ use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::search::page_meta;
+use crate::settings::TimestampPolicy;
 
 /// Prefer paragraph or turn boundaries after 160 words. At 256 words
 /// carry up to 48 words from the preceding lines of the same section.
@@ -53,7 +54,11 @@ pub(super) struct Page {
 }
 
 /// Read once through the same link and regular-file checks as page search.
-pub(super) fn extract(root: &Path, relative: &RelativePath) -> Result<Page, ReadError> {
+pub(super) fn extract(
+    root: &Path,
+    relative: &RelativePath,
+    policy: &TimestampPolicy,
+) -> Result<Page, ReadError> {
     let raw = read::read_bytes(root, relative)?;
     let lines = LineMap::from_raw_bytes(&raw).map_err(|start| ReadError::Decode {
         path: relative.clone(),
@@ -67,7 +72,7 @@ pub(super) fn extract(root: &Path, relative: &RelativePath) -> Result<Page, Read
             .line_index_for_decoded_offset(lines.text.len() - body.len())
             .expect("the body contains at least one line")
     };
-    let (meta, dates) = page_meta(relative.as_str(), frontmatter.as_ref());
+    let (meta, dates) = page_meta(relative.as_str(), frontmatter.as_ref(), policy);
     let revision = extract_revision_spec(frontmatter.as_ref());
     let mut chunks = split(&lines, first, dates.event_at);
     append_fields(
