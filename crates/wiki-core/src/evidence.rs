@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use wiki_format::patterns;
 use wiki_pytext::codec;
 use wiki_pytext::text;
 
@@ -347,36 +348,17 @@ pub(crate) fn parse_atx_heading(line: &str) -> Option<(u8, String)> {
 
 /// Detects an opening fenced code block (` ``` ` or `~~~`, 3+ repeated chars).
 pub(crate) fn opening_fence(line: &str) -> Option<(u8, usize)> {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len() - trimmed.len() > 3 {
-        return None;
-    }
-    let first = *trimmed.as_bytes().first()?;
-    if first != b'`' && first != b'~' {
-        return None;
-    }
-    let count = trimmed.bytes().take_while(|&byte| byte == first).count();
-    if count < 3 {
-        return None;
-    }
     // CommonMark forbids backticks in the info string of a backtick fence.
-    if first == b'`' && trimmed[count..].contains('`') {
-        return None;
-    }
-    Some((first, count))
+    let span = patterns::FENCE_OPEN.match_start(line)?;
+    Some((line.as_bytes()[span.start], span.len()))
 }
 
 /// Detects a closing fence matching `(fence_char, fence_len)`.
 pub(crate) fn is_closing_fence(line: &str, fence_char: u8, fence_len: usize) -> bool {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len() - trimmed.len() > 3 {
-        return false;
-    }
-    let count = trimmed
-        .bytes()
-        .take_while(|&byte| byte == fence_char)
-        .count();
-    count >= fence_len && text::strip(&trimmed[count..]).is_empty()
+    patterns::FENCE_CLOSE
+        .match_start(line)
+        .and_then(|close| close.get(1))
+        .is_some_and(|run| run.len() >= fence_len && run.as_bytes()[0] == fence_char)
 }
 
 /// Chooses collision-free start/end highlight sentinel strings guaranteed not

@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use test_case::test_case;
+
 use crate::support::Sandbox;
 use crate::support::TestResult;
 
@@ -22,13 +24,18 @@ fn byte_limits_preserve_the_selected_output_format() -> TestResult {
         (&[][..], "a.md\n", "b.md\n"),
         (&["--lineno"], "a.md:2\n", "a.md:4\nb.md:2\n"),
         (
+            &["--lineno", "--show-meta", "--with-heading"],
+            "a.md:2\n",
+            "a.md:4\nb.md:2\n",
+        ),
+        (
             &["--lines"],
             "a.md:2: hit café\n",
             "a.md:4: hit old\nb.md:2: hit revised\n",
         ),
         (&["--sort", "recent"], "b.md\n", "a.md\n"),
         (
-            &["--sort", "recent", "--lineno", "-m", "1"],
+            &["--sort", "recent", "--lineno", "--with-heading", "-m", "1"],
             "b.md:2\n",
             "a.md:2\n",
         ),
@@ -59,6 +66,33 @@ fn byte_limits_preserve_the_selected_output_format() -> TestResult {
         output.stderr,
         format!("Output truncated at {budget} bytes.\n")
     );
+    Ok(())
+}
+
+/// Checks that each separate group keeps its page title and enclosing heading.
+#[test]
+fn separated_groups_repeat_the_header_for_their_section() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(
+        sandbox.work().join("a.md"),
+        "---\ntitle: Trip\n---\n## 2025-03-01\nhit one\ngap\nhit two\n## 2025-04-01\nhit three\n",
+    )?;
+    let output = sandbox.run(&[
+        "match",
+        "hit",
+        "--show-meta",
+        "--with-heading",
+        "--sort",
+        "recent",
+    ])?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(
+        output.stdout,
+        "a.md  2025-04-01  Trip\n8  ## 2025-04-01\n9: hit three\n\n\
+         a.md  2025-03-01  Trip\n4  ## 2025-03-01\n5: hit one\n\n\
+         a.md  2025-03-01  Trip\n4  ## 2025-03-01\n7: hit two\n"
+    );
+    assert_eq!(output.stderr, "");
     Ok(())
 }
 
@@ -209,7 +243,7 @@ fn normalization_removes_only_redundant_global_flags() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     fs::write(
         sandbox.work().join("a.md"),
-        "(?i)\n]\ni\n?\nX\nCase\ncase\nWORD\n",
+        "(?i)\n]\ni\n?\nX\nCase\ncase\nWORD\naa\na{2}\n",
     )?;
     for (pattern, expected) in [
         (
@@ -226,6 +260,8 @@ fn normalization_removes_only_redundant_global_flags() -> TestResult {
             "a.md:2: ]\na.md:3: i\na.md:4: ?\na.md:8: WORD\n",
         ),
         ("(?x)# [\n^(?i)word$", "a.md:8: WORD\n"),
+        ("^a{2(?i)}$", "a.md:10: a{2}\n"),
+        ("^a(?i){2}$", "a.md:9: aa\n"),
     ] {
         let output = sandbox.run(&["match", pattern, "-i", "--normalize-flags", "--lines"])?;
         assert!(output.status.success(), "{pattern}: {output}");
@@ -251,15 +287,18 @@ fn normalization_removes_only_redundant_global_flags() -> TestResult {
 }
 
 /// A malformed fence must not hide a session. Heading-like code and
-/// indented closing markers cannot move a match into another session.
-#[test]
-fn dates_follow_markdown_headings_outside_fences() -> TestResult {
+/// invalid closing markers cannot move a match into another session.
+#[test_case("    ~~~"; "indented marker")]
+#[test_case("~~~\u{a0}"; "trailing nonbreaking space")]
+fn dates_follow_markdown_headings_outside_fences(marker: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     fs::write(
         sandbox.work().join("trip.md"),
-        "``inline``\n```bad`info\n## [2025-03-01] Crossing\n\
-         #not-a-heading\n###   \n~~~text\n    ~~~\n## [2025-04-01] Example\n\
-         ferry example\n~~~\nferry note\n## [2025-04-01] Return\nferry home\n",
+        format!(
+            "``inline``\n```bad`info\n## [2025-03-01] Crossing\n\
+             #not-a-heading\n###   \n~~~text\n{marker}\n## [2025-04-01] Example\n\
+             ferry example\n~~~ \t\nferry note\n## [2025-04-01] Return\nferry home\n"
+        ),
     )?;
     let output = sandbox.run(&["match", "ferry", "--lines", "--before", "2025-04-01"])?;
     assert!(output.status.success(), "{output}");
@@ -267,5 +306,6 @@ fn dates_follow_markdown_headings_outside_fences() -> TestResult {
         output.stdout,
         "trip.md:9: ferry example\n--\ntrip.md:11: ferry note\n"
     );
+    assert_eq!(output.stderr, "");
     Ok(())
 }

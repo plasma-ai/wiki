@@ -185,8 +185,8 @@ impl MatchArgs {
             before: self.before_context.or(self.context).unwrap_or_default(),
             after: self.after_context.or(self.context).unwrap_or_default(),
             max_count: self.max_count,
-            with_heading: self.with_heading,
-            show_meta: self.show_meta,
+            with_heading: self.with_heading && !self.lineno,
+            show_meta: self.show_meta && !self.lineno,
             sort: match self.sort.unwrap_or(SortArg::Walk) {
                 SortArg::Walk => MatchSort::Walk,
                 SortArg::Recent => MatchSort::Recent,
@@ -243,10 +243,10 @@ pub(crate) fn run(
     // Keep the simple scans for ordinary output, even with a byte limit.
     let mode = if options != MatchOptions::default() {
         MatchMode::Context(options, settings.timestamp().map_err(MatchError::Settings)?)
-    } else if args.show_lines() {
-        MatchMode::Lines
     } else if args.lineno {
         MatchMode::LineNumbers
+    } else if args.show_lines() {
+        MatchMode::Lines
     } else {
         MatchMode::Paths
     };
@@ -372,7 +372,7 @@ fn render_group(
             }
         }
         out.push('\n');
-        if let Some((number, heading)) = &group.heading
+        if let Some((number, heading)) = group.heading.as_deref()
             && group
                 .lines
                 .first()

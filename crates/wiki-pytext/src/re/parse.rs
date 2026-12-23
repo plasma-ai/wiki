@@ -252,6 +252,9 @@ pub fn normalize_inline_ignore_case(text: &str) -> Cow<'_, str> {
     let mut start = 0;
     for end in ends {
         out.push_str(&text[start..end - "(?i)".len()]);
+        // A comment keeps tokens apart in a{2(?i)} but, like the flag,
+        // leaves the preceding item for a quantifier in a(?i){2}.
+        out.push_str("(?#)");
         start = end;
     }
     out.push_str(&text[start..]);

@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 
 use wiki_format::Frontmatter;
 use wiki_format::LineKey;
@@ -151,11 +152,11 @@ pub struct ContextLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchGroup {
     /// File path below the wiki root.
-    pub path: RelativePath,
+    pub path: Arc<RelativePath>,
     /// Page metadata when `--show-meta` was requested.
-    pub meta: Option<PageMeta>,
+    pub meta: Option<Arc<PageMeta>>,
     /// Line number and text of the enclosing heading when requested.
-    pub heading: Option<(usize, String)>,
+    pub heading: Option<Arc<(usize, String)>>,
     /// Event date associated with this group (heading date, else page date).
     pub event_date: Option<String>,
     /// Event timestamp in UTC microseconds used for sorting and filtering.
@@ -641,47 +642,26 @@ fn group_time(meta: Option<&PageMeta>, heading: Option<&HeadingRecord>) -> Optio
         .or_else(|| meta.and_then(|m| m.event_at.or(m.created_at)))
 }
 
-impl MatchGroup {
-    fn new(
-        path: &RelativePath,
-        meta: Option<&PageMeta>,
-        heading: Option<&HeadingRecord>,
-        options: &MatchOptions,
-    ) -> Self {
-        let event_at = group_time(meta, heading);
-        Self {
-            path: path.clone(),
-            event_date: event_at.and_then(format_date),
-            event_at,
-            meta: meta.filter(|_| options.show_meta).cloned(),
-            heading: heading
-                .filter(|_| options.with_heading)
-                .map(|h| (h.line_number, h.text.clone())),
-            lines: Vec::new(),
-        }
-    }
-}
-
 /// The context groups and remaining match allowance for a single file.
 struct Groups<'a> {
-    path: &'a RelativePath,
+    path: Arc<RelativePath>,
     options: &'a MatchOptions,
-    meta: Option<PageMeta>,
+    meta: Option<Arc<PageMeta>>,
     remaining: usize,
     matches: Vec<MatchGroup>,
 }
 
 impl<'a> Groups<'a> {
     fn new(
-        path: &'a RelativePath,
+        path: &RelativePath,
         frontmatter: Option<&Frontmatter>,
         options: &'a MatchOptions,
         policy: &TimestampPolicy,
     ) -> Self {
         let meta = (is_page(path) && options.needs_metadata())
-            .then(|| page_meta(path.as_str(), frontmatter, policy).0);
+            .then(|| Arc::new(page_meta(path.as_str(), frontmatter, policy).0));
         Self {
-            path,
+            path: Arc::new(path.clone()),
             options,
             meta,
             remaining: options.max_count.map_or(usize::MAX, NonZeroUsize::get),
@@ -701,7 +681,7 @@ impl<'a> Groups<'a> {
         let mut sections = Vec::new();
         let mut heading = None;
         let mut first = 0;
-        if is_page(self.path) && (self.options.with_heading || self.meta.is_some()) {
+        if is_page(&self.path) && (self.options.with_heading || self.meta.is_some()) {
             let mut tracker = HeadingTracker::default();
             let mut offset = 0;
             for (index, line) in text::split_lines(body).enumerate() {
@@ -717,7 +697,7 @@ impl<'a> Groups<'a> {
         sections.push((heading, &body[first..]));
         if self.options.sort == MatchSort::Recent && self.options.max_count.is_some() {
             sections.sort_by_key(|(heading, _)| {
-                Reverse(group_time(self.meta.as_ref(), heading.as_ref()))
+                Reverse(group_time(self.meta.as_deref(), heading.as_ref()))
             });
         }
         for (heading, section) in sections {
@@ -725,7 +705,7 @@ impl<'a> Groups<'a> {
             let lines = text::split_lines(section)
                 .enumerate()
                 .map(|(index, line)| (first + index, line));
-            self.section(heading.as_ref(), lines, context, |_, line| found(line))?;
+            self.section(heading, lines, context, |_, line| found(line))?;
             if self.remaining == 0 {
                 break;
             }
@@ -737,18 +717,21 @@ impl<'a> Groups<'a> {
     /// lines until a match needs them and never emit the same line twice.
     fn section<'l>(
         &mut self,
-        heading: Option<&HeadingRecord>,
+        heading: Option<HeadingRecord>,
         lines: impl Iterator<Item = (usize, &'l str)>,
         context: Context<'_>,
         found: impl Fn(usize, &str) -> Result<bool, MatchError>,
     ) -> Result<(), MatchError> {
         let options = self.options;
-        if !options
-            .time
-            .matches(group_time(self.meta.as_ref(), heading))
-        {
+        let event_at = group_time(self.meta.as_deref(), heading.as_ref());
+        if !options.time.matches(event_at) {
             return Ok(());
         }
+        // Disjoint groups can share a long heading and page title, even
+        // when a byte limit will keep most groups out of the output.
+        let heading = heading
+            .filter(|_| options.with_heading)
+            .map(|h| Arc::new((h.line_number, h.text)));
         let mut before: VecDeque<(usize, &str)> = VecDeque::new();
         let mut after = 0;
         let mut new_group = true;
@@ -771,12 +754,14 @@ impl<'a> Groups<'a> {
                 continue;
             }
             if new_group {
-                self.matches.push(MatchGroup::new(
-                    self.path,
-                    self.meta.as_ref(),
-                    heading,
-                    options,
-                ));
+                self.matches.push(MatchGroup {
+                    path: Arc::clone(&self.path),
+                    event_date: event_at.and_then(format_date),
+                    event_at,
+                    meta: self.meta.as_ref().filter(|_| options.show_meta).cloned(),
+                    heading: heading.clone(),
+                    lines: Vec::new(),
+                });
                 new_group = false;
             }
             let group = self
