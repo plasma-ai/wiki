@@ -260,14 +260,15 @@ database, it leaves the files in place. Stop all searches and move
 to a backup folder. The next search builds a fresh index.
 
 Passage search, topic maps and entity maps share a separate index at
-``.wiki/cache/retrieval.v6.db``. A read-only database or unreadable header
+``.wiki/cache/retrieval.v7.db``. A read-only database or unreadable header
 can cause a query to use a temporary index. An explicit rebuild must be
 able to write the index. Wiki refuses to replace an unrecognized database.
 For recovery, stop all users of the cache, move the database and its
 journals aside together and run ``wiki update --rebuild-retrieval``.
 
 ``wiki update --snapshot`` saves a read-only copy of the passage index
-under ``.wiki/cache/snapshots/<id>.v6.db``. The ID identifies the contents.
+under ``.wiki/cache/snapshots/<id>.v7.db``. The ID identifies the indexed source
+paths, their contents and the indexing settings.
 A snapshot can retain text you have since edited or deleted. Protect it
 like the original pages. Deleting it can make saved queries impossible
 to repeat. The snapshots folder must be a real directory.

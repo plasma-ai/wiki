@@ -47,8 +47,7 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         event_us INTEGER,
         created_us INTEGER,
         updated_us INTEGER,
-        memory_id TEXT,
-        sequence INTEGER
+        memory_id TEXT
     );
     CREATE INDEX pages_event ON pages(event_us, id);
     CREATE INDEX pages_updated ON pages(updated_us, id);
@@ -65,8 +64,7 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         heading TEXT NOT NULL,
         heading_line INTEGER,
         event_us INTEGER,
-        sequence INTEGER,
-        role TEXT,
+        match_field TEXT,
         text TEXT NOT NULL,
         UNIQUE(page_id, ordinal),
         CHECK(byte_start <= byte_end),
@@ -79,6 +77,7 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         heading,
         tags,
         body,
+        desc,
         tokenize='unicode61 remove_diacritics 2',
         prefix='2 3'
     );
@@ -88,6 +87,7 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         heading,
         tags,
         body,
+        desc,
         tokenize='porter unicode61 remove_diacritics 2'
     );
 
@@ -387,7 +387,7 @@ pub(super) fn publish(
 ) -> Result<String, SearchError> {
     let id = manifest(connection, context)?;
     fs::create_dir_all(folder).map_err(failure(folder))?;
-    let file = folder.join(format!("{id}.v6.db"));
+    let file = folder.join(format!("{id}.v7.db"));
     if inspect(&file, true)?.populated {
         snapshot(&file, &id, context)?;
         return Ok(id);

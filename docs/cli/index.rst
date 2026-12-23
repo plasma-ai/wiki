@@ -675,10 +675,15 @@ report exits 2 with no stdout.
 Ranking passages
 ~~~~~~~~~~~~~~~~
 
-Use ``--unit passage`` when the terms should occur close together in a
-long page. Wiki ranks passages in a separate index, groups hits by page
-and returns up to two passages per page by default. ``--passages``
-adjusts that count. ``--limit`` still counts pages.
+Use ``--unit passage`` when the terms should occur together in a passage.
+A title, name, filename, description or tag list can match as a separate
+passage. Each uses the page date. The ``--tag`` filter applies to the whole
+page, even when a dated section supplies the matching text.
+
+Wiki ranks passages in a separate index. It considers the best passage
+from each page before filling the candidate pool with additional passages.
+It returns up to two passages per page by default. ``--passages`` adjusts
+that count. ``--limit`` still counts pages.
 
 .. code-block:: console
 
@@ -726,8 +731,9 @@ Dates and versions
 
 These filters use versions in the index. They cannot recover overwritten
 files. Use ``--snapshot ID`` to search a saved index without reading live
-pages (see `Saving a search snapshot`_). The folder scope applies to paths
-in the snapshot.
+pages (see `Saving a search snapshot`_). A folder scope must contain at
+least one indexed page in the snapshot. Wiki tries the exact spelling
+first and accepts a unique case-insensitive match.
 
 Conversation excerpts
 ~~~~~~~~~~~~~~~~~~~~~

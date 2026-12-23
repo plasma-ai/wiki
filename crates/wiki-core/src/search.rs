@@ -904,7 +904,8 @@ pub(crate) fn append_scope_filter(
 }
 
 /// Passage queries search individual headings and have no description column.
-const PASSAGE_PROBE: &str = "CREATE VIRTUAL TABLE notes_fts USING fts5(title, heading, tags, body)";
+const PASSAGE_PROBE: &str =
+    "CREATE VIRTUAL TABLE notes_fts USING fts5(title, heading, tags, body, desc)";
 
 /// Check a failed passage query against its own set of searchable columns.
 pub(crate) fn map_passage_query_error<T>(

@@ -767,7 +767,7 @@ it holds:
    as a unit. To reset the index, stop all searches and move the database
    and its journals aside together. See :doc:`/guide/structure` for recovery.
 
-``.wiki/cache/retrieval.v6.db``
+``.wiki/cache/retrieval.v7.db``
    The separate SQLite index for passage search and entity and topic maps.
    Wiki refreshes it on demand. Keep its journals with it as for the page
    index.

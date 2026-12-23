@@ -1,4 +1,4 @@
-//! Schema v6 passage retrieval, temporal/supersession filtering, Porter
+//! Schema v7 passage retrieval, temporal/supersession filtering, Porter
 //! stemming, bounded two-hop graph traversal, RRF fusion, and derived-cache
 //! entity/topic maps.
 
@@ -52,8 +52,8 @@ use crate::temporal::resolve_relative_dates;
 use crate::timing::Stage;
 use crate::walk::Listing;
 
-/// Chunk BM25 weights: `title = 3.0, heading = 5.0, tags = 2.0, body = 1.0`.
-const CHUNK_BM25_WEIGHTS: &str = "3.0, 5.0, 2.0, 1.0";
+/// Chunk BM25 weights: `title = 3.0, heading = 5.0, tags = 2.0, body = 1.0, desc = 2.0`.
+const CHUNK_BM25_WEIGHTS: &str = "3.0, 5.0, 2.0, 1.0, 2.0";
 
 /// RRF smoothing constant (`k = 60`).
 const RRF_K: f64 = 60.0;
@@ -168,7 +168,7 @@ pub enum ResultOrder {
     Adaptive,
 }
 
-/// Options controlling Schema v6 passage retrieval in [`search_passages`].
+/// Options controlling Schema v7 passage retrieval in [`search_passages`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PassageSearchOptions {
     /// Multi-term query combination mode (`All`, `Relaxed`, `Any`).
@@ -266,7 +266,7 @@ pub struct TopicSummary {
     pub score: f64,
 }
 
-/// Rebuilds or refreshes `.wiki/cache/retrieval.v6.db` (including Porter
+/// Rebuilds or refreshes `.wiki/cache/retrieval.v7.db` (including Porter
 /// stemming and structural anchors/edges) and optionally publishes an
 /// immutable `--snapshot` ID.
 ///
@@ -292,7 +292,7 @@ pub fn rebuild_retrieval(
     Run { result, notices }
 }
 
-/// Executes Schema v6 sub-document passage retrieval with optional Porter
+/// Executes Schema v7 sub-document passage retrieval with optional Porter
 /// stemming, temporal/revision filtering, bounded two-hop graph expansion,
 /// neighbor merging, and RRF fusion.
 ///
@@ -323,7 +323,7 @@ pub fn search_passages(
     Run { result, notices }
 }
 
-/// Lists top entities from the derived Schema v6 cache without modifying wiki
+/// Lists top entities from the derived Schema v7 cache without modifying wiki
 /// markdown files.
 ///
 /// # Errors
@@ -353,7 +353,7 @@ pub fn map_entities(
 }
 
 /// Lists corpus-weighted topics (`ln(1 + occ) * ln((1 + N) / (1 + df))`) from
-/// the derived Schema v6 cache.
+/// the derived Schema v7 cache.
 ///
 /// # Errors
 ///
@@ -436,6 +436,49 @@ fn open_index(
     Ok((connection, scope))
 }
 
+/// Resolve scopes against saved paths, even after the live folder is gone.
+/// Prefer the original spelling and reject ambiguous case-insensitive matches.
+fn snapshot_scope(connection: &Connection, name: &str) -> Result<RelativePath, SearchError> {
+    if name.starts_with('/') {
+        return Err(SearchError::InvalidSnapshotScope(name.to_owned()));
+    }
+    let parts: Vec<_> = name
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    let requested = RelativePath::new(parts.join("/"))
+        .map_err(|_error| SearchError::InvalidSnapshotScope(name.to_owned()))?;
+    if requested.is_root() {
+        return Ok(requested);
+    }
+    let mut statement = connection.prepare("SELECT DISTINCT folder FROM pages")?;
+    let folders = statement.query_map([], |row| row.get::<_, String>(0))?;
+    let mut matches = BTreeSet::new();
+    let folded = name::casefolded(requested.as_str().as_bytes());
+    for folder in folders {
+        let folder = folder?;
+        let path = folder
+            .split('/')
+            .take(parts.len())
+            .collect::<Vec<_>>()
+            .join("/");
+        if path == requested.as_str() {
+            return Ok(requested);
+        }
+        if name::casefolded(path.as_bytes()) == folded {
+            matches.insert(path);
+        }
+    }
+    if matches.len() == 1 {
+        return RelativePath::new(matches.pop_first().expect("one folder"))
+            .map_err(|_error| SearchError::InvalidSnapshotScope(name.to_owned()));
+    }
+    Err(SearchError::Scope(name::ResolveNameError::FolderNotFound {
+        name: name.to_owned(),
+        hint: None,
+    }))
+}
+
 /// Loaded metadata for a chunk fetched from SQLite.
 #[derive(Debug, Clone)]
 struct ChunkRow {
@@ -455,6 +498,7 @@ struct ChunkRow {
     created_us: Option<i64>,
     updated_us: Option<i64>,
     text: String,
+    match_field: Option<String>,
 }
 
 /// Accumulate the contributions of the enabled channels by chunk ID.
@@ -611,7 +655,7 @@ impl PassageQuery<'_> {
             candidates.add_matches(&stemmed, WEIGHT_STEM);
         }
         if options.facets && !query.raw {
-            let facets = extract_query_facets(query.text, query.tag);
+            let facets = extract_query_facets(query.text);
             candidates.add_facets(&facets, self, use_porter)?;
         }
 
@@ -678,27 +722,25 @@ impl PassageQuery<'_> {
         limit: i64,
     ) -> Result<Vec<(i64, f64)>, SearchError> {
         let mut sql = format!(
-            "SELECT c.id, bm25({table_name}, {CHUNK_BM25_WEIGHTS}) \
-         FROM {table_name} \
-         JOIN chunks c ON c.id = {table_name}.rowid \
-         JOIN pages p ON p.id = c.page_id \
-         WHERE {table_name} MATCH ?"
+            "WITH scored AS MATERIALIZED (
+                SELECT c.id, c.page_id, p.path, c.ordinal, bm25({table_name}, {CHUNK_BM25_WEIGHTS}) AS score \
+                FROM {table_name} JOIN chunks c ON c.id = {table_name}.rowid \
+                JOIN pages p ON p.id = c.page_id WHERE {table_name} MATCH ?"
         );
         let mut params = vec![Value::Text(expression.to_owned())];
-        if table_name == "notes_porter_fts" {
-            // A tag is a literal constraint even when the body is stemmed.
-            self.eligibility.append(&mut sql, &mut params);
-        } else {
-            append_eligibility_filters(
-                &mut sql,
-                &mut params,
-                self.eligibility.scope,
-                self.eligibility.version,
-            );
-        }
-        sql.push_str(&format!(
-            " ORDER BY bm25({table_name}, {CHUNK_BM25_WEIGHTS}), p.path, c.ordinal LIMIT ?"
-        ));
+        self.eligibility.append(&mut sql, &mut params);
+
+        // Reserve a place for each page's strongest passage, then use any
+        // spare capacity for more passages. Restore relevance order before
+        // combining rankings so the reservation never changes the scores.
+        sql.push_str(
+            "), ranked AS (
+                SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score, ordinal) AS position
+                FROM scored
+            ), selected AS (
+                SELECT * FROM ranked ORDER BY position > 1, score, path, ordinal LIMIT ?
+            ) SELECT id, score FROM selected ORDER BY score, path, ordinal"
+        );
         params.push(Value::Integer(limit));
 
         let rows = (|| {
@@ -840,7 +882,14 @@ fn search_passages_inner(
     } else {
         options.mode
     };
-    let plan = build_match_expressions(query, effective_mode)?;
+    // A tag restricts the page, independently of which field matched.
+    let plan = build_match_expressions(
+        &Query {
+            tag: None,
+            ..*query
+        },
+        effective_mode,
+    )?;
 
     let temporal_intent = if options.temporal_intent && !options.version.has_bounds() && !query.raw
     {
@@ -851,17 +900,8 @@ fn search_passages_inner(
     let effective_version = effective_version(query, options, temporal_intent.as_ref());
 
     let (connection, scope) = if let Some(snapshot_id) = options.snapshot.as_deref() {
-        let scope = if name.is_empty() {
-            RelativePath::root()
-        } else {
-            if name.starts_with('/') {
-                return Err(SearchError::InvalidSnapshotScope(name.to_owned()));
-            }
-            let trimmed = text::rstrip_chars(name, "/");
-            RelativePath::new(trimmed)
-                .map_err(|_error| SearchError::InvalidSnapshotScope(name.to_owned()))?
-        };
         let conn = retrieval_index::open_snapshot(listing.root(), snapshot_id, context)?;
+        let scope = snapshot_scope(&conn, name)?;
         (conn, scope)
     } else {
         open_index(listing, name, options.stem, context, notices)?
@@ -1088,7 +1128,9 @@ fn search_passages_inner(
             created_at: first_row.created_us,
             updated_at: first_row.updated_us,
         };
-        let mut passages = if let Some(conversation) = &conversation {
+        let mut passages = if let Some(conversation) = &conversation
+            && first_row.match_field.is_none()
+        {
             conversation.passages(first_row, &bucket, &meta, budget)?
         } else {
             Vec::new()
@@ -1287,8 +1329,7 @@ fn append_eligibility_filters(
     }
 }
 
-/// The same filters must apply to evidence discovered without a lexical
-/// query. FTS queries already carry the tag in their match expression.
+/// Use the same page and time filters for direct and related passages.
 #[derive(Clone, Copy)]
 struct Eligibility<'a> {
     scope: &'a RelativePath,
@@ -1299,9 +1340,10 @@ struct Eligibility<'a> {
 impl Eligibility<'_> {
     fn append(self, sql: &mut String, params: &mut Vec<Value>) {
         append_eligibility_filters(sql, params, self.scope, self.version);
-        if let Some(tag) = self.tag.map(text::strip).filter(|tag| !tag.is_empty()) {
+        if let Some(tag) = self.tag {
             sql.push_str(
-                " AND c.id IN (SELECT rowid FROM notes_chunks_fts WHERE notes_chunks_fts MATCH ?)",
+                " AND c.page_id IN (SELECT t.page_id FROM notes_chunks_fts \
+                 JOIN chunks t ON t.id = notes_chunks_fts.rowid WHERE notes_chunks_fts MATCH ?)",
             );
             params.push(Value::Text(format!(
                 "tags:\"{}\"",
@@ -1479,7 +1521,7 @@ fn fetch_eligible_neighbors(
 const CHUNK_ROWS: &str = "SELECT c.id, c.page_id, c.ordinal, p.path, p.title, \
     c.byte_start, c.byte_end, c.line_start, c.line_end, \
     c.heading, c.heading_line, c.event_us, p.event_us, \
-    p.created_us, p.updated_us, c.text FROM chunks c \
+    p.created_us, p.updated_us, c.text, c.match_field FROM chunks c \
     JOIN pages p ON p.id = c.page_id";
 
 /// Keep even an unbounded candidate request below SQLite's parameter limit.
@@ -1527,6 +1569,7 @@ fn map_chunk_row(row: &rusqlite::Row<'_>) -> Result<ChunkRow, rusqlite::Error> {
         created_us: row.get(13)?,
         updated_us: row.get(14)?,
         text: row.get(15)?,
+        match_field: row.get(16)?,
     })
 }
 
@@ -1556,7 +1599,9 @@ fn indexed_passages(
         return Ok(passages);
     }
     let radius = i64::try_from(options.neighbors).unwrap_or(i64::MAX);
-    let mut sql = format!("{CHUNK_ROWS} WHERE c.page_id = ? AND c.ordinal BETWEEN ? AND ?");
+    let mut sql = format!(
+        "{CHUNK_ROWS} WHERE c.page_id = ? AND c.ordinal BETWEEN ? AND ? AND c.match_field IS NULL"
+    );
     let mut filters = Vec::new();
     append_eligibility_filters(
         &mut sql,
@@ -1570,6 +1615,15 @@ fn indexed_passages(
     for &(_, _, anchor) in bucket {
         if passages.len() >= max_passages || budget == 0 {
             break;
+        }
+        if anchor.match_field.is_some() {
+            passages.push(merge_neighbor_chunks(
+                std::slice::from_ref(anchor),
+                anchor,
+                options,
+                &mut budget,
+            ));
+            continue;
         }
         if covered.contains(&anchor.ordinal) {
             continue;
@@ -1672,7 +1726,7 @@ fn merge_neighbor_chunks(
         event_date: event_at.and_then(format_date),
         event_at,
         text: merged_text,
-        match_field: None,
+        match_field: anchor.match_field.clone(),
         role: None,
         resolved_dates,
     }
@@ -1742,7 +1796,7 @@ fn select_page_diverse_seeds(
 ///
 /// Protects calendar date commas (`September 15, 2035`) from splitting and
 /// skips pure comparison-framing clauses (`"Which happened first"`).
-fn extract_query_facets(query_text: &str, tag: Option<&str>) -> Vec<String> {
+fn extract_query_facets(query_text: &str) -> Vec<String> {
     const FRAMING_ONLY: &[&str] = &[
         "happened",
         "occurred",
@@ -1847,16 +1901,7 @@ fn extract_query_facets(query_text: &str, tag: Option<&str>) -> Vec<String> {
             .take(6)
             .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
             .collect();
-        let mut expr = quoted.join(" OR ");
-        if let Some(t) = tag
-            && !text::strip(t).is_empty()
-        {
-            expr = format!(
-                "({expr}) AND tags:\"{}\"",
-                text::strip(t).replace('"', "\"\"")
-            );
-        }
-        facets.push(expr);
+        facets.push(quoted.join(" OR "));
         if facets.len() >= 4 {
             break;
         }
@@ -2043,7 +2088,7 @@ fn map_topics_inner(
         "SELECT c.page_id, c.text, c.line_start, c.line_end, c.byte_start, c.byte_end \
          FROM chunks c \
          JOIN pages p ON p.id = c.page_id \
-         WHERE 1 = 1",
+         WHERE c.match_field IS NULL",
     );
     let mut params = Vec::new();
     append_eligibility_filters(&mut sql, &mut params, &scope, version);
@@ -2148,7 +2193,7 @@ fn query_chunks_in_date_range(
 ) -> Result<Vec<i64>, SearchError> {
     let mut sql = String::from(
         "SELECT c.id FROM chunks c JOIN pages p ON p.id = c.page_id \
-         WHERE COALESCE(c.event_us, p.event_us, p.created_us) BETWEEN ? AND ?",
+         WHERE c.match_field IS NULL AND COALESCE(c.event_us, p.event_us, p.created_us) BETWEEN ? AND ?",
     );
     let mut params = vec![Value::Integer(start_us), Value::Integer(end_us)];
     eligibility.append(&mut sql, &mut params);
@@ -2169,14 +2214,14 @@ fn sample_page_outline_spans(
 ) -> Result<Vec<(u64, u64)>, SearchError> {
     const BUCKETS: i64 = 8;
     let total: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM chunks WHERE page_id = ?",
+        "SELECT COUNT(*) FROM chunks WHERE page_id = ? AND match_field IS NULL",
         (page_id,),
         |row| row.get(0),
     )?;
     let step = (total / BUCKETS).max(1);
     let mut sql = String::from(
         "SELECT c.byte_start, c.byte_end FROM chunks c JOIN pages p ON p.id = c.page_id \
-         WHERE c.page_id = ? AND c.ordinal = ?",
+         WHERE c.page_id = ? AND c.ordinal = ? AND c.match_field IS NULL",
     );
     let mut filters = Vec::new();
     append_eligibility_filters(

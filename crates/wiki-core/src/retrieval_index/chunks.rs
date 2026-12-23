@@ -5,6 +5,8 @@ use std::path::Path;
 
 use sha2::Digest as _;
 use sha2::Sha256;
+use wiki_format::Frontmatter;
+use wiki_pytext::path::PurePath;
 use wiki_pytext::text;
 use wiki_pytext::unicode;
 
@@ -34,13 +36,12 @@ pub(super) struct Chunk {
     pub(super) heading: String,
     pub(super) heading_line: Option<usize>,
     pub(super) event_us: Option<i64>,
-    pub(super) role: Option<&'static str>,
+    pub(super) field: Option<&'static str>,
     pub(super) text: String,
 }
 
 pub(super) struct Page {
     pub(super) title: String,
-    pub(super) tags: String,
     pub(super) digest: [u8; 32],
     pub(super) event_us: Option<i64>,
     pub(super) created_us: Option<i64>,
@@ -67,18 +68,19 @@ pub(super) fn extract(root: &Path, relative: &RelativePath) -> Result<Page, Read
             .expect("the body contains at least one line")
     };
     let (meta, dates) = page_meta(relative.as_str(), frontmatter.as_ref());
-    let tags = frontmatter
-        .as_ref()
-        .and_then(|fm| fm.read_field("tags").ok().flatten())
-        .map(Cow::into_owned)
-        .unwrap_or_default();
     let revision = extract_revision_spec(frontmatter.as_ref());
-    let chunks = split(&lines, first, dates.event_at);
+    let mut chunks = split(&lines, first, dates.event_at);
+    append_fields(
+        &mut chunks,
+        &lines,
+        frontmatter.as_ref(),
+        relative,
+        dates.event_at,
+    );
     let (anchors, wikilinks) = extract_anchors(body, first + 1);
 
     Ok(Page {
         title: meta.title,
-        tags,
         digest: Sha256::digest(&raw).into(),
         event_us: dates.event_at,
         created_us: dates.created_at,
@@ -126,24 +128,68 @@ fn split(lines: &LineMap<'_>, first: usize, event: Option<i64>) -> Vec<Chunk> {
     if start < lines.lines.len() {
         append(&mut chunks, lines, start, lines.lines.len() - 1, event);
     }
-    // An empty body can still match a title or a tag.
-    if chunks.is_empty() {
-        let end = lines.lines.last().map_or(0, |line| line.raw_end);
+    chunks
+}
+
+/// Index each searchable field once, at its source location and page date.
+/// A filename is searchable even on an empty page, but has no source bytes.
+fn append_fields(
+    chunks: &mut Vec<Chunk>,
+    lines: &LineMap<'_>,
+    frontmatter: Option<&Frontmatter>,
+    path: &RelativePath,
+    event_us: Option<i64>,
+) {
+    let stem = PurePath::stem_of(path.as_str());
+    let name = frontmatter.and_then(|fm| fm.name().ok().flatten());
+    let title = frontmatter.and_then(|fm| fm.title().ok());
+    let mut add = |field, text: String, span| {
         chunks.push(Chunk {
-            span: SourceSpan {
-                byte_start: end,
-                byte_end: end,
-                line_start: first + 1,
-                line_end: first + 1,
-            },
+            span,
             heading: String::new(),
             heading_line: None,
-            event_us: event,
-            role: None,
-            text: String::new(),
+            event_us,
+            field: Some(field),
+            text,
         });
+    };
+    if name.as_deref() != Some(stem) && title.as_deref() != Some(stem) {
+        add(
+            "title",
+            stem.to_owned(),
+            SourceSpan {
+                byte_start: 0,
+                byte_end: 0,
+                line_start: 1,
+                line_end: 1,
+            },
+        );
     }
-    chunks
+    let Some(fm) = frontmatter else { return };
+    let desc = fm.desc().ok().flatten().map(Cow::into_owned);
+    let tags = fm.read_field("tags").ok().flatten().map(Cow::into_owned);
+    let name = name.filter(|name| Some(name) != title.as_ref());
+    for (key, value) in [
+        ("title", title),
+        ("name", name),
+        ("desc", desc),
+        ("tags", tags),
+    ] {
+        let Some(text) = value.filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let Some(range) = fm.field_span(key) else {
+            continue;
+        };
+        let Some(first) = lines.line_index_for_decoded_offset(range.start) else {
+            continue;
+        };
+        let Some(last) = lines.line_index_for_decoded_offset(range.end - 1) else {
+            continue;
+        };
+        let field = if key == "name" { "title" } else { key };
+        add(field, text, lines.span_for_lines(first, last));
+    }
 }
 
 /// A multi-line chunk fits by construction. A single oversized line has
@@ -164,7 +210,6 @@ fn append(
     let event_us = heading
         .and_then(|h| h.date.as_ref().map(|(_, time)| *time))
         .or(event);
-    let role = text::split_lines(content).take(4).find_map(speaker);
     let mut offset = 0;
     while offset < content.len() {
         let mut end = content.floor_char_boundary((offset + MAX_BYTES).min(content.len()));
@@ -192,28 +237,25 @@ fn append(
             }),
             heading_line: heading.map(|h| h.line_number),
             event_us,
-            role,
+            field: None,
             text: content[offset..end].to_owned(),
         });
         offset = end;
     }
 }
 
-/// The speaker of a labeled conversation turn.
-fn speaker(line: &str) -> Option<&'static str> {
-    let line = text::lower(text::strip(line));
-    if line.starts_with("user:") || line.starts_with("**user**") {
-        Some("user")
-    } else if line.starts_with("assistant:") || line.starts_with("**assistant**") {
-        Some("assistant")
-    } else {
-        None
-    }
-}
-
 fn is_turn(line: &str) -> bool {
     let line = text::lower(text::strip(line));
-    line.starts_with("system:") || line.starts_with("from:") || speaker(&line).is_some()
+    [
+        "system:",
+        "from:",
+        "user:",
+        "**user**",
+        "assistant:",
+        "**assistant**",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
 }
 
 #[cfg(test)]

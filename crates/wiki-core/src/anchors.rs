@@ -75,8 +75,6 @@ pub(crate) struct RevisionSpec {
     pub(crate) memory_id: Option<String>,
     /// Explicit list of older `memory_id` values superseded by this page.
     pub(crate) supersedes: Vec<String>,
-    /// Optional monotonic turn/message sequence number.
-    pub(crate) sequence: Option<i64>,
 }
 
 /// Prose wikilink matcher (`[[target]]` or `[[target|alias]]`), matching
@@ -289,7 +287,7 @@ pub(crate) fn normalize_entity_name(value: &str) -> String {
     text::lower(&nfc)
 }
 
-/// Extracts explicit revision metadata (`memory_id`, `supersedes`, `sequence`)
+/// Extracts explicit revision metadata (`memory_id`, `supersedes`)
 /// from frontmatter.
 #[must_use]
 pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> RevisionSpec {
@@ -308,15 +306,9 @@ pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> Revisi
         .flatten()
         .map(|raw| parse_supersedes_list(&raw))
         .unwrap_or_default();
-    let sequence = fm
-        .read_field("sequence")
-        .ok()
-        .flatten()
-        .and_then(|v| strip_scalar(&v).parse::<i64>().ok());
     RevisionSpec {
         memory_id,
         supersedes,
-        sequence,
     }
 }
 
@@ -531,13 +523,11 @@ Inside transcript container: service-router and INC-902.\n\
             ("['m1', \"m2\", m1]", vec!["m1", "m2"]),
             ("\n  - m1 # initial draft\n  - m2", vec!["m1", "m2"]),
         ] {
-            let page =
-                format!("---\nmemory_id: m3\nsupersedes: {value}\nsequence: 42\n---\nbody\n");
+            let page = format!("---\nmemory_id: m3\nsupersedes: {value}\n---\nbody\n");
             let (fm, _) = wiki_format::parse_page(&page);
             let revision = extract_revision_spec(fm.as_ref());
             assert_eq!(revision.memory_id.as_deref(), Some("m3"));
             assert_eq!(revision.supersedes, expected, "{value}");
-            assert_eq!(revision.sequence, Some(42));
         }
     }
 

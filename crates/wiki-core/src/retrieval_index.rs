@@ -32,13 +32,13 @@ use crate::search::SearchError;
 use crate::search::lock_index;
 
 /// The live passage index in the cache folder.
-pub const RETRIEVAL_DATABASE: &str = "retrieval.v6.db";
+pub const RETRIEVAL_DATABASE: &str = "retrieval.v7.db";
 
 /// The directory of immutable passage indexes in the cache folder.
 pub(crate) const SNAPSHOTS_DIR: &str = "snapshots";
 
 /// Version of the passage tables and the data extracted into them.
-pub const RETRIEVAL_SCHEMA_VERSION: &str = "6";
+pub const RETRIEVAL_SCHEMA_VERSION: &str = "7";
 
 /// A larger page is extracted alone. Limit the file count too, in case
 /// many files are empty.
@@ -76,7 +76,7 @@ pub(crate) fn open_snapshot(
         return Err(SearchError::InvalidSnapshotId(id.to_owned()));
     }
     let folder = store::snapshot_dir(&store::cache_dir(root)?)?;
-    store::snapshot(&folder.join(format!("{id}.v6.db")), id, context)
+    store::snapshot(&folder.join(format!("{id}.v7.db")), id, context)
 }
 
 /// Rebuilds the index from scratch and optionally publishes a snapshot
@@ -152,8 +152,8 @@ pub(crate) fn open_and_refresh(
         survey.refresh(&transaction, root, porter, context)?;
         if need_porter && !porter {
             transaction.execute_batch(
-                "INSERT INTO notes_porter_fts(rowid, title, heading, tags, body)
-                 SELECT rowid, title, heading, tags, body FROM notes_chunks_fts;
+                "INSERT INTO notes_porter_fts(rowid, title, heading, tags, body, desc)
+                 SELECT rowid, title, heading, tags, body, desc FROM notes_chunks_fts;
                  UPDATE meta SET value='1' WHERE key='porter_enabled';",
             )?;
         }
@@ -423,8 +423,8 @@ impl<'tx> WriteStatements<'tx> {
         Ok(Self {
             page: transaction.prepare(
                 "INSERT INTO pages(path, folder, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
-                    dev, ino, size, digest, title, event_us, created_us, updated_us, memory_id, sequence)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    dev, ino, size, digest, title, event_us, created_us, updated_us, memory_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )?,
             revision: transaction.prepare(
                 "INSERT OR IGNORE INTO revisions(newer_id, older_memory_id, effective_us)
@@ -432,17 +432,17 @@ impl<'tx> WriteStatements<'tx> {
             )?,
             chunk: transaction.prepare(
                 "INSERT INTO chunks(page_id, ordinal, byte_start, byte_end, line_start, line_end,
-                    heading, heading_line, event_us, sequence, role, text)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    heading, heading_line, event_us, match_field, text)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )?,
             fts: transaction.prepare(
-                "INSERT INTO notes_chunks_fts(rowid, title, heading, tags, body)
-                 VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO notes_chunks_fts(rowid, title, heading, tags, body, desc)
+                 VALUES (?, ?, ?, ?, ?, ?)",
             )?,
             porter: if porter {
                 Some(transaction.prepare(
-                    "INSERT INTO notes_porter_fts(rowid, title, heading, tags, body)
-                     VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO notes_porter_fts(rowid, title, heading, tags, body, desc)
+                     VALUES (?, ?, ?, ?, ?, ?)",
                 )?)
             } else {
                 None
@@ -451,16 +451,14 @@ impl<'tx> WriteStatements<'tx> {
                 "INSERT INTO edges(src, dst, kind, weight)
                  VALUES (?1, ?2, 'next', 0.6), (?2, ?1, 'previous', 0.6)",
             )?,
-            entity: transaction.prepare(
-                "INSERT OR IGNORE INTO entities(kind, normalized) VALUES (?, ?)",
-            )?,
+            entity: transaction
+                .prepare("INSERT OR IGNORE INTO entities(kind, normalized) VALUES (?, ?)")?,
             mention: transaction.prepare(
                 "INSERT OR IGNORE INTO mentions(entity_id, chunk_id, line, display)
                  SELECT id, ?, ?, ? FROM entities WHERE kind=? AND normalized=?",
             )?,
-            wikilink: transaction.prepare(
-                "INSERT OR IGNORE INTO wikilinks(src, target) VALUES (?, ?)",
-            )?,
+            wikilink: transaction
+                .prepare("INSERT OR IGNORE INTO wikilinks(src, target) VALUES (?, ?)")?,
         })
     }
 
@@ -487,8 +485,7 @@ impl<'tx> WriteStatements<'tx> {
             page.event_us,
             page.created_us,
             page.updated_us,
-            page.revision.memory_id,
-            page.revision.sequence
+            page.revision.memory_id
         ])?;
 
         // A successor retires the old version at the first instant that
@@ -518,14 +515,25 @@ impl<'tx> WriteStatements<'tx> {
                 chunk.heading,
                 chunk.heading_line.map(sql_index),
                 chunk.event_us,
-                page.revision.sequence,
-                chunk.role,
+                chunk.field,
                 chunk.text
             ])?;
-            let fields = (id, &page.title, &chunk.heading, &page.tags, &chunk.text);
+            let value = |field| (chunk.field == field).then_some(chunk.text.as_str());
+            let fields = (
+                id,
+                value(Some("title")),
+                &chunk.heading,
+                value(Some("tags")),
+                value(None),
+                value(Some("desc")),
+            );
             self.fts.execute(fields)?;
             if let Some(porter) = &mut self.porter {
                 porter.execute(fields)?;
+            }
+            // Only body chunks are adjacent or contain links and mentions.
+            if chunk.field.is_some() {
+                continue;
             }
             if let Some(&previous) = ids.last() {
                 self.adjacent.execute((previous, id))?;
@@ -535,9 +543,8 @@ impl<'tx> WriteStatements<'tx> {
 
         // Overlapping chunks share some lines. Keep the first match.
         let containing = |line| {
-            let index = page
-                .chunks
-                .partition_point(|chunk| chunk.span.line_end < line);
+            let index =
+                page.chunks[..ids.len()].partition_point(|chunk| chunk.span.line_end < line);
             ids.get(index).copied()
         };
         for anchor in &page.anchors {

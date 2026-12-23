@@ -132,6 +132,91 @@ fn metadata_hits_credit_the_field(query: &str, field: &str) -> TestResult {
     Ok(())
 }
 
+/// Passage hits cite the matching field, including when the live page has gone away.
+#[test]
+fn metadata_is_evidence_in_its_own_right() -> TestResult {
+    let source = "---\r\nname: Shuttle\r\ntitle: Ferry\r\ntags: [boats]\r\ndesc: Island crossings\r\n---\r\n";
+    let sandbox = wiki(&[("timing.md", source)])?;
+    let saved = sandbox.run(&["update", "--snapshot"])?;
+    let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
+    fs::remove_file(sandbox.work().join("timing.md"))?;
+    for (term, field, line) in [
+        ("shuttle", "title", 2),
+        ("ferry", "title", 3),
+        ("boats", "tags", 4),
+        ("island", "desc", 5),
+        ("timing", "title", 1),
+    ] {
+        let result = document(
+            &sandbox,
+            &["search", term, "--snapshot", id, "--neighbors", "1"],
+        )?;
+        let passages = result["results"][0]["passages"]
+            .as_array()
+            .expect("passages");
+        assert_eq!(passages.len(), 1);
+        let hit = &passages[0];
+        assert_eq!(hit["match_field"], field);
+        assert_eq!(hit["line_start"], line);
+        assert_eq!(hit["line_end"], line);
+        let start = usize::try_from(hit["byte_start"].as_u64().expect("start"))?;
+        let end = usize::try_from(hit["byte_end"].as_u64().expect("end"))?;
+        if term == "timing" {
+            assert_eq!((start, end), (0, 0));
+        } else {
+            assert_eq!(
+                &source[start..end],
+                source.lines().nth(line - 1).expect("field")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A page tag filters the results even when the page title postdates the requested evidence.
+#[test_case("--stem"; "stemmed")]
+#[test_case("--conversation"; "conversation")]
+fn a_later_title_cannot_supply_an_earlier_match(mode: &str) -> TestResult {
+    let sandbox = wiki(&[(
+        "log.md",
+        "---\ntitle: Cancelled\nevent_date: 2024-07-01\ntags: [sea]\n---\n## 2024-01-01\nFerry boarding.\n",
+    )])?;
+    let search = |query: &str| {
+        sandbox.run(&[
+            "search",
+            query,
+            mode,
+            "--before",
+            "2024-02-01",
+            "--tag",
+            "sea",
+        ])
+    };
+    let valid = search("ferry")?;
+    assert!(valid.stdout.contains("Ferry boarding."), "{valid}");
+    for query in ["cancelled", "ferry cancelled", "sea"] {
+        let result = search(query)?;
+        assert_eq!(result.status.code(), Some(1), "{result}");
+    }
+    Ok(())
+}
+
+/// Repeated matches in one page cannot exhaust the default pool before the page limit.
+#[test]
+fn passage_candidates_keep_distinct_pages() -> TestResult {
+    let log = "## Log\nFerry ferry ferry.\n".repeat(80);
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("dock.md", "The ferry arrives on time.\n"),
+    ])?;
+    let result = document(
+        &sandbox,
+        &["search", "ferry", "--unit", "passage", "--limit", "2"],
+    )?;
+    assert_eq!(paths(&result), ["log.md", "dock.md"]);
+    Ok(())
+}
+
 /// Checks that dates filter hits before the per-page limit and also bound the surrounding context.
 #[test]
 fn context_stays_within_the_requested_dates() -> TestResult {
@@ -470,7 +555,11 @@ fn stemming_and_snapshots_use_a_separate_index() -> TestResult {
         &["search", "purchased", "ops", "--snapshot", id, "--stem"],
     )?;
     assert_eq!(saved, stemmed);
-    for scope in ["../other", "/ops"] {
+    for scope in ["./ops", "ops/", ".", "OPS"] {
+        let saved = document(&sandbox, &["search", "purchasing", scope, "--snapshot", id])?;
+        assert_eq!(paths(&saved), ["ops/tools.md"]);
+    }
+    for scope in ["../other", "/ops", "ops/tools.md", "missing"] {
         let invalid = sandbox.run(&["search", "purchased", scope, "--snapshot", id])?;
         assert_eq!(invalid.status.code(), Some(2), "{invalid}");
         assert_eq!(invalid.stdout, "");
@@ -485,7 +574,7 @@ fn unreadable_database_header_survives_a_search() -> TestResult {
     let sandbox = wiki(&[("a.md", "We are purchasing chairs.\n")])?;
     let cache = sandbox.work().join(".wiki/cache");
     fs::create_dir_all(&cache)?;
-    let database = cache.join("retrieval.v6.db");
+    let database = cache.join("retrieval.v7.db");
     fs::write(&database, "unrecognized database")?;
     let result = document(&sandbox, &["search", "purchasing", "--unit", "passage"])?;
     assert_eq!(paths(&result), ["a.md"]);
