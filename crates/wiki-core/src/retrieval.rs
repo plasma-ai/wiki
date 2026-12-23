@@ -4,8 +4,10 @@ mod graph;
 mod maps;
 mod terms;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
 use std::ops::Range;
@@ -17,19 +19,18 @@ use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 use sha2::Digest as _;
 use sha2::Sha256;
-use wiki_pytext::text;
 
 use crate::context::Context;
 use crate::evidence::ConversationEvidence;
 use crate::evidence::ConversationOptions;
 use crate::evidence::EvidenceHit;
+use crate::evidence::LineMap;
 use crate::evidence::PageMeta;
 use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
 use crate::evidence::build_conversation_passages;
 use crate::evidence::choose_sentinels;
 use crate::evidence::clip_around;
-use crate::evidence::contains_term_boundary;
 use crate::evidence::locate_highlighted_spans;
 use crate::evidence::match_anchor;
 use crate::evidence::parse_atx_heading;
@@ -461,6 +462,7 @@ struct Candidate {
 #[derive(Default)]
 struct Candidates {
     chunks: HashMap<i64, Candidate>,
+    facet_expressions: Vec<String>,
     mode_used: QueryMode,
 }
 
@@ -483,9 +485,8 @@ impl Candidates {
 
     fn add_facets(
         &mut self,
-        expressions: &[String],
+        expressions: Vec<String>,
         search: &PassageQuery<'_>,
-        use_porter: bool,
     ) -> Result<(), SearchError> {
         if expressions.len() < 2 {
             return Ok(());
@@ -493,7 +494,7 @@ impl Candidates {
         let limit = (search.limit / 2).max(40).min(search.limit);
         for (index, expression) in expressions.iter().enumerate() {
             let mut hits = search.fts("notes_chunks_fts", expression, limit)?;
-            if use_porter {
+            if search.use_porter {
                 let porter = search.fts("notes_porter_fts", expression, limit)?;
                 append_distinct(&mut hits, porter);
             }
@@ -503,7 +504,32 @@ impl Candidates {
                 chunk.rank_score += rank_score(0.35, rank + 1);
             }
         }
+        self.facet_expressions = expressions;
         Ok(())
+    }
+
+    /// Highlight only the expressions that contributed this chunk. Each
+    /// facet is already a disjunction, as is the fallback for partial hits.
+    fn expression<'a>(&self, id: i64, plan: &'a MatchPlan) -> Cow<'a, str> {
+        let chunk = &self.chunks[&id];
+        let query = if chunk.strict {
+            &plan.primary
+        } else {
+            plan.fallback.as_ref().unwrap_or(&plan.primary)
+        };
+        if chunk.facets == 0 {
+            return Cow::Borrowed(query);
+        }
+        let mut expressions = Vec::new();
+        if chunk.lexical {
+            expressions.push(query.as_str());
+        }
+        for (i, facet) in self.facet_expressions.iter().enumerate() {
+            if chunk.facets & (1 << i) != 0 {
+                expressions.push(facet);
+            }
+        }
+        Cow::Owned(expressions.join(" OR "))
     }
 
     fn add_recency(&mut self, rows: &[ChunkRow], lexical_only: bool) {
@@ -544,9 +570,18 @@ struct PassageQuery<'a> {
     connection: &'a Connection,
     eligibility: Eligibility<'a>,
     limit: i64,
+    use_porter: bool,
 }
 
 impl PassageQuery<'_> {
+    fn tables(&self) -> &'static [&'static str] {
+        if self.use_porter {
+            &["notes_chunks_fts", "notes_porter_fts"]
+        } else {
+            &["notes_chunks_fts"]
+        }
+    }
+
     fn collect(
         &self,
         query: &Query<'_>,
@@ -568,7 +603,7 @@ impl PassageQuery<'_> {
             }
             return Ok(candidates);
         }
-        let use_porter = options.stem && retrieval_index::is_porter_enabled(self.connection)?;
+        let use_porter = self.use_porter;
         let mut lexical = self.fts("notes_chunks_fts", &plan.primary, self.limit)?;
         let mut stemmed = if use_porter {
             self.fts("notes_porter_fts", &plan.primary, self.limit)?
@@ -602,8 +637,8 @@ impl PassageQuery<'_> {
             candidates.add_matches(&stemmed, WEIGHT_STEM);
         }
         if options.facets && !query.raw {
-            let facets = terms::facets(query.text);
-            candidates.add_facets(&facets, self, use_porter)?;
+            let facets = terms::facets(query.text, query.prefix);
+            candidates.add_facets(facets, self)?;
         }
 
         let expansion = options.expansion;
@@ -643,10 +678,10 @@ impl PassageQuery<'_> {
         &self,
         row: &ChunkRow,
         plan: &MatchPlan,
-        stem: bool,
+        candidates: &Candidates,
     ) -> Result<Highlights, SearchError> {
         let (start, end) = choose_sentinels(&[&row.text, &row.heading]);
-        let mut heading_match = None;
+        let mut heading_matches = Vec::new();
         // The positions follow the FTS columns used by both tokenizers.
         let column = match row.match_field.as_deref() {
             Some("title") => 0,
@@ -654,47 +689,49 @@ impl PassageQuery<'_> {
             Some("desc") => 4,
             _ => 3,
         };
-        for expression in std::iter::once(&plan.primary).chain(&plan.fallback) {
-            for table in ["notes_chunks_fts", "notes_porter_fts"] {
-                if !stem && table == "notes_porter_fts" {
-                    continue;
-                }
-                let sql = format!(
-                    "SELECT highlight({table}, {column}, ?1, ?2), highlight({table}, 1, ?1, ?2) \
-                     FROM {table} WHERE rowid = ?3 AND {table} MATCH ?4"
-                );
-                let highlighted: Option<(String, String)> = self
-                    .connection
-                    .query_row(&sql, (&start, &end, row.chunk_id, expression), |r| {
-                        Ok((r.get(0)?, r.get(1)?))
-                    })
-                    .optional()?;
-                let Some((value, heading)) = highlighted else {
-                    continue;
-                };
-                let spans = locate_highlighted_spans(&value, &start, &end);
-                // The first chunk also includes the heading in its body.
-                // Prefer a match outside that line, even from the stemmed index.
-                if let Some(span) = row.heading_span
-                    && spans
-                        .iter()
-                        .all(|&(_, end)| row.byte_start + end as u64 <= span.byte_end)
-                {
-                    let matches = locate_highlighted_spans(&heading, &start, &end);
-                    if !matches.is_empty() {
-                        heading_match = Some(Highlights::Heading(
-                            span,
-                            match_anchor(&row.heading, &matches),
-                        ));
-                        continue;
-                    }
-                }
-                if !spans.is_empty() {
-                    return Ok(Highlights::Text(spans));
-                }
+        let expression = candidates.expression(row.chunk_id, plan);
+        let mut matches = Vec::new();
+        for table in self.tables() {
+            let sql = format!(
+                "SELECT highlight({table}, {column}, ?1, ?2), highlight({table}, 1, ?1, ?2) \
+                 FROM {table} WHERE rowid = ?3 AND {table} MATCH ?4"
+            );
+            let highlighted: Option<(String, String)> = self
+                .connection
+                .query_row(&sql, (&start, &end, row.chunk_id, &expression), |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            if let Some((value, heading)) = highlighted {
+                matches.extend(locate_highlighted_spans(&value, &start, &end));
+                heading_matches.extend(locate_highlighted_spans(&heading, &start, &end));
             }
         }
-        Ok(heading_match.unwrap_or_else(|| Highlights::Text(Vec::new())))
+        // The first chunk also includes the heading in its body. Prefer a
+        // match outside that line, even if only the stemmed index found it.
+        if let Some(span) = row.heading_span
+            && !heading_matches.is_empty()
+            && matches
+                .iter()
+                .all(|&(_, end)| row.byte_start + end as u64 <= span.byte_end)
+        {
+            heading_matches.sort_unstable();
+            return Ok(Highlights::Heading(
+                span,
+                match_anchor(&row.heading, &heading_matches),
+            ));
+        }
+        // Keep matches from both indexes in source order. A phrase on one
+        // index can overlap a single-word highlight on the other.
+        matches.sort_unstable();
+        matches.dedup_by(|next, previous| {
+            if next.0 >= previous.1 {
+                return false;
+            }
+            previous.1 = previous.1.max(next.1);
+            true
+        });
+        Ok(Highlights::Text(matches))
     }
 
     /// Runs a scope-, temporal-, and revision-filtered FTS5 query against
@@ -780,7 +817,7 @@ fn score_candidates<'a>(
     rows: &'a [ChunkRow],
     intent: Option<&TemporalIntent>,
     min_score: Option<f64>,
-    attributes: &[String],
+    unsupported: &HashSet<i64>,
 ) -> Vec<ScoredChunk<'a>> {
     let mut scores = Vec::with_capacity(rows.len());
     let mut best_strict = 0.0_f64;
@@ -803,14 +840,8 @@ fn score_candidates<'a>(
 
         // Downweight identity-only or graph-only chunks that don't
         // mention a requested attribute.
-        if !attributes.is_empty() && !matches!(intent, Some(TemporalIntent::OnDate { .. })) {
-            let body = text::lower(&row.text);
-            let title = text::lower(&row.title);
-            if !attributes.iter().any(|term| {
-                contains_term_boundary(&body, term) || contains_term_boundary(&title, term)
-            }) {
-                score *= 0.62;
-            }
+        if unsupported.contains(&row.chunk_id) {
+            score *= 0.62;
         }
         scores.push((score, chunk.strict, row));
     }
@@ -976,6 +1007,7 @@ fn search_passages_inner(
         connection: &connection,
         eligibility,
         limit: i64::try_from(candidate_limit).unwrap_or(i64::MAX),
+        use_porter: options.stem && retrieval_index::is_porter_enabled(&connection)?,
     };
     // A date can supply candidates on its own only for a calendar lookup.
     let calendar =
@@ -996,19 +1028,20 @@ fn search_passages_inner(
     let chunk_rows = load_chunks_by_ids(&connection, &ids)?;
 
     // Only focused and support-aware queries need corpus term frequencies.
-    let conv_query_terms: Vec<String> = if !calendar
+    let words = if !calendar
         && !query.raw
         && (options.conversation || options.focused || options.support_aware)
     {
-        terms::content_words(query.text)
+        terms::content_words(query.text, query.prefix)
     } else {
         Vec::new()
     };
-    let terms = if (options.focused || options.support_aware) && !conv_query_terms.is_empty() {
-        terms::document_frequencies(&connection, &conv_query_terms)?
+    let terms = if (options.focused || options.support_aware) && !words.is_empty() {
+        terms::document_frequencies(&connection, &words, search.tables())?
     } else {
         terms::Weights::default()
     };
+    let conv_query_terms: Vec<_> = words.into_iter().map(|word| word.text).collect();
 
     // Temporal recency rank is applied when an explicit/inferred cutoff is active,
     // or gently as a lexical-only tie-breaker for current-state adaptive queries.
@@ -1019,17 +1052,19 @@ fn search_passages_inner(
     if effective_version.has_bounds() || current_state_recency {
         candidates.add_recency(&chunk_rows, current_state_recency);
     }
-    let attributes = if options.support_aware {
-        terms.specific_attrs.as_slice()
+    let unsupported = if options.support_aware
+        && !matches!(temporal_intent, Some(TemporalIntent::OnDate { .. }))
+    {
+        terms.unsupported(&connection, &chunk_rows)?
     } else {
-        &[]
+        HashSet::new()
     };
     let scored_chunks = score_candidates(
         &candidates,
         &chunk_rows,
         temporal_intent.as_ref(),
         options.min_score,
-        attributes,
+        &unsupported,
     );
 
     // Group winning chunks by source page, preserving page rank order and
@@ -1060,10 +1095,11 @@ fn search_passages_inner(
             connection: &connection,
             eligibility,
             query_terms: &conv_query_terms,
+            weights: &terms,
             options: ConversationOptions {
                 max_passages: options.passages,
                 resolve_dates: options.resolve_dates,
-                weighted_terms: &terms.weighted_terms,
+                weighted_terms: &[],
                 focused: options.focused,
                 prefer_operands: options.focused && terms::operand(query.text),
                 prefer_assistant: options.focused && terms::assistant_recall(query.text),
@@ -1100,7 +1136,7 @@ fn search_passages_inner(
         let highlights = |row: &ChunkRow| {
             let clipping = options.conversation || (options.anchor_first && hits.is_empty());
             if !calendar && (clipping || row.heading_span.is_some()) {
-                search.highlights(row, &plan, options.stem)
+                search.highlights(row, &plan, &candidates)
             } else {
                 Ok(Highlights::Text(Vec::new()))
             }
@@ -1163,6 +1199,7 @@ struct Conversation<'a> {
     connection: &'a Connection,
     eligibility: Eligibility<'a>,
     query_terms: &'a [String],
+    weights: &'a terms::Weights,
     options: ConversationOptions<'a>,
 }
 
@@ -1209,12 +1246,19 @@ impl Conversation<'_> {
             matches,
             scored_spans: &scored_spans,
         };
+        let Ok(map) = LineMap::from_raw_bytes(&raw) else {
+            return Ok(Vec::new());
+        };
+        let terms = self
+            .weights
+            .conversation_terms(self.connection, first.page_id, &map)?;
         let options = ConversationOptions {
+            weighted_terms: &terms,
             outline_buckets,
             ..self.options
         };
         Ok(build_conversation_passages(
-            &raw,
+            &map,
             &evidence,
             self.query_terms,
             meta,

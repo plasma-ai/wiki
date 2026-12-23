@@ -1,11 +1,19 @@
 //! Interpret natural-language queries for the optional ranking modes.
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 use rusqlite::Connection;
 use wiki_pytext::text;
 use wiki_pytext::unicode;
 
+use super::ChunkRow;
+use super::coordinate;
+use crate::evidence::ConversationTerm;
+use crate::evidence::LineMap;
+use crate::evidence::choose_sentinels;
+use crate::evidence::locate_highlighted_spans;
 use crate::search::SearchError;
 use crate::temporal::TemporalIntent;
 
@@ -15,7 +23,7 @@ use crate::temporal::TemporalIntent;
 ///
 /// Protects calendar date commas (`September 15, 2035`) from splitting and
 /// skips pure comparison-framing clauses (`"Which happened first"`).
-pub(super) fn facets(query_text: &str) -> Vec<String> {
+pub(super) fn facets(query_text: &str, prefix: bool) -> Vec<String> {
     const FRAMING_ONLY: &[&str] = &[
         "happened",
         "occurred",
@@ -95,32 +103,31 @@ pub(super) fn facets(query_text: &str) -> Vec<String> {
 
     let mut facets: Vec<String> = Vec::new();
     let mut seen_facets = BTreeSet::new();
-    for clause in clauses {
-        let terms = content_words(&clause);
+    let count = clauses.len();
+    for (i, clause) in clauses.into_iter().enumerate() {
+        let terms = content_words(&clause, prefix && i + 1 == count);
         if terms.is_empty() {
             continue;
         }
         // Skip pure comparison-framing clauses like "Which happened first".
         if terms
             .iter()
-            .all(|t| FRAMING_ONLY.contains(&t.to_ascii_lowercase().as_str()))
+            .all(|t| !t.prefix && FRAMING_ONLY.contains(&t.text.to_ascii_lowercase().as_str()))
         {
             continue;
         }
-        let key = terms
-            .iter()
-            .map(|t| t.to_ascii_lowercase())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !seen_facets.insert(key) {
+        // Keep the final prefix even when the clause has more than six words.
+        let mut quoted: Vec<_> = terms.iter().take(6).map(Word::expression).collect();
+        if terms.len() > 6
+            && let Some(last) = terms.last().filter(|word| word.prefix)
+        {
+            quoted[5] = last.expression();
+        }
+        let expression = quoted.join(" OR ");
+        if !seen_facets.insert(expression.to_ascii_lowercase()) {
             continue;
         }
-        let quoted: Vec<String> = terms
-            .iter()
-            .take(6)
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        facets.push(quoted.join(" OR "));
+        facets.push(expression);
         if facets.len() >= 4 {
             break;
         }
@@ -128,10 +135,26 @@ pub(super) fn facets(query_text: &str) -> Vec<String> {
     facets
 }
 
+/// A content word keeps the prefix flag of its source term for every index lookup.
+pub(super) struct Word {
+    pub(super) text: String,
+    prefix: bool,
+}
+
+impl Word {
+    fn expression(&self) -> String {
+        let mut expression = format!("\"{}\"", self.text.replace('"', "\"\""));
+        if self.prefix {
+            expression.push('*');
+        }
+        expression
+    }
+}
+
 /// Extracts clean content terms for conversational turn scoring and facet
 /// building, intentionally preserving negations and temporal operators
 /// (`not`, `before`, `after`, `between`, `never`).
-pub(super) fn content_words(query_text: &str) -> Vec<String> {
+pub(super) fn content_words(query_text: &str, prefix: bool) -> Vec<Word> {
     const STOP: &[&str] = &[
         "a", "about", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been",
         "being", "both", "but", "by", "can", "could", "did", "do", "does", "doing", "done", "each",
@@ -146,9 +169,14 @@ pub(super) fn content_words(query_text: &str) -> Vec<String> {
     ];
     let mut terms = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut cur = String::new();
-    let flush = |cur: &mut String, terms: &mut Vec<String>, seen: &mut BTreeSet<String>| {
-        let trimmed = cur.trim_matches(|c| matches!(c, '\'' | '\u{2019}' | '-' | '_'));
+    let punctuation = |c| matches!(c, '\'' | '\u{2019}' | '-' | '_');
+    let mut words = query_text
+        .split(|ch| !unicode::ALNUM.contains(ch) && !punctuation(ch))
+        .map(|word| word.trim_matches(punctuation))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    while let Some(trimmed) = words.next() {
+        let prefix = prefix && words.peek().is_none();
         // Strip English possessive suffix (`Donald's` -> `Donald`) so DF lookups
         // and token-boundary matching align with FTS5 unicode61 tokenization.
         let stripped = trimmed
@@ -157,30 +185,17 @@ pub(super) fn content_words(query_text: &str) -> Vec<String> {
             .or_else(|| trimmed.strip_suffix("\u{2019}s"))
             .or_else(|| trimmed.strip_suffix("\u{2019}S"))
             .unwrap_or(trimmed);
-        let tok = stripped
-            .trim_matches(|c| matches!(c, '\'' | '\u{2019}' | '-' | '_'))
-            .to_owned();
-        cur.clear();
-        if tok.len() < 2 {
-            return;
+        let tok = stripped.trim_matches(punctuation);
+        if tok.is_empty() || !prefix && tok.len() < 2 {
+            continue;
         }
         let low = tok.to_ascii_lowercase();
-        if STOP.contains(&low.as_str()) {
-            return;
+        if prefix || !STOP.contains(&low.as_str()) && seen.insert(low) {
+            terms.push(Word {
+                text: tok.to_owned(),
+                prefix,
+            });
         }
-        if seen.insert(low) {
-            terms.push(tok);
-        }
-    };
-    for ch in query_text.chars() {
-        if unicode::ALNUM.contains(ch) || matches!(ch, '\'' | '\u{2019}' | '-' | '_') {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            flush(&mut cur, &mut terms, &mut seen);
-        }
-    }
-    if !cur.is_empty() {
-        flush(&mut cur, &mut terms, &mut seen);
     }
     terms
 }
@@ -188,8 +203,9 @@ pub(super) fn content_words(query_text: &str) -> Vec<String> {
 /// How strongly each query term distinguishes pages in this wiki.
 #[derive(Default)]
 pub(super) struct Weights {
-    pub(super) weighted_terms: Vec<(String, f64)>,
-    pub(super) specific_attrs: Vec<String>,
+    tables: &'static [&'static str],
+    weighted_terms: Vec<(String, f64)>,
+    specific_attrs: Vec<String>,
 }
 
 /// Computes exact corpus-IDF weights for `terms` using the existing SQLite
@@ -197,7 +213,8 @@ pub(super) struct Weights {
 /// attribute/relation terms for `--support-aware`.
 pub(super) fn document_frequencies(
     connection: &Connection,
-    terms: &[String],
+    terms: &[Word],
+    tables: &'static [&'static str],
 ) -> Result<Weights, SearchError> {
     const NON_ATTRIBUTE_FRAMING: &[&str] = &[
         "january",
@@ -295,18 +312,15 @@ pub(super) fn document_frequencies(
         "other",
     ];
     let total_pages: f64 = connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
-    let mut stmt = connection.prepare(
-        "SELECT COUNT(DISTINCT c.page_id) \
-         FROM notes_chunks_fts \
-         JOIN chunks c ON c.id = notes_chunks_fts.rowid \
-         WHERE notes_chunks_fts MATCH ?1",
-    )?;
-
+    let hits = matching_chunks(tables);
+    let mut stmt = connection.prepare(&format!(
+        "SELECT COUNT(DISTINCT c.page_id) FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
+    ))?;
     let mut weighted = Vec::with_capacity(terms.len());
     let mut specific_attrs = Vec::new();
     for term in terms {
-        let low = text::lower(term);
-        let fts_expr = format!("\"{}\"", low.replace('"', "\"\""));
+        let low = text::lower(&term.text);
+        let fts_expr = term.expression();
         let df: f64 = stmt.query_row((&fts_expr,), |r| r.get(0))?;
         let df_ratio = df / total_pages;
 
@@ -317,24 +331,125 @@ pub(super) fn document_frequencies(
         } else {
             (((total_pages + 1.0) / (df + 1.0)).ln() + 1.0).clamp(0.5, 4.5)
         };
-        if term.chars().any(|c| c.is_ascii_digit()) {
+        if term.text.chars().any(|c| c.is_ascii_digit()) {
             weight += 0.4;
         }
-        weighted.push((low.clone(), weight));
-
         let is_pure_digits = low.bytes().all(|b| b.is_ascii_digit());
         if !is_pure_digits
             && low.len() >= 3
             && !NON_ATTRIBUTE_FRAMING.contains(&low.as_str())
             && df_ratio <= 0.45
         {
-            specific_attrs.push(low);
+            specific_attrs.push(fts_expr.clone());
         }
+        weighted.push((fts_expr, weight));
     }
     Ok(Weights {
+        tables,
         weighted_terms: weighted,
         specific_attrs,
     })
+}
+
+/// Both indexes use the same chunk ids. A page counts once even if a
+/// term matches through both tokenizers.
+fn matching_chunks(tables: &[&str]) -> String {
+    tables
+        .iter()
+        .map(|table| format!("SELECT rowid FROM {table} WHERE {table} MATCH ?1"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+}
+
+impl Weights {
+    /// Check the requested facts in one lookup across all candidates. A
+    /// matching display title supports every chunk of the page.
+    pub(super) fn unsupported(
+        &self,
+        connection: &Connection,
+        rows: &[ChunkRow],
+    ) -> Result<HashSet<i64>, SearchError> {
+        if self.specific_attrs.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let mut missing: HashSet<_> = rows.iter().map(|row| row.chunk_id).collect();
+        let mut pending_titles: HashMap<_, _> = rows
+            .iter()
+            .map(|row| (row.page_id, row.title.as_str()))
+            .collect();
+        let hits = matching_chunks(self.tables);
+        let mut stmt = connection.prepare(&format!(
+            "SELECT c.id, c.page_id, CASE WHEN c.match_field = 'title' THEN c.text END
+             FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
+        ))?;
+        let mut matches = stmt.query([self.specific_attrs.join(" OR ")])?;
+        while let Some(hit) = matches.next()? {
+            missing.remove(&hit.get::<_, i64>(0)?);
+            if let Some(title) = hit.get::<_, Option<String>>(2)? {
+                let page = hit.get::<_, i64>(1)?;
+                if pending_titles.get(&page).copied() == Some(title.as_str()) {
+                    pending_titles.remove(&page);
+                }
+            }
+        }
+        for row in rows {
+            if !pending_titles.contains_key(&row.page_id) {
+                missing.remove(&row.chunk_id);
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Keep the tokenizer's byte positions for turn and sentence scoring.
+    /// Restrict each lookup to the selected page's range of chunk ids.
+    pub(super) fn conversation_terms(
+        &self,
+        connection: &Connection,
+        page: i64,
+        map: &LineMap<'_>,
+    ) -> Result<Vec<(ConversationTerm, f64)>, SearchError> {
+        if self.weighted_terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (first, last): (i64, i64) = connection.query_row(
+            "SELECT min(id), max(id) FROM chunks WHERE page_id = ?",
+            [page],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let (start, end) = choose_sentinels(&[&map.text]);
+        let mut terms = Vec::with_capacity(self.weighted_terms.len());
+        let mut statements = Vec::new();
+        for table in self.tables {
+            statements.push(connection.prepare(&format!(
+                "SELECT c.byte_start, highlight({table}, 3, ?, ?)
+                 FROM {table} JOIN chunks c ON c.id = {table}.rowid
+                 WHERE {table} MATCH ? AND {table}.rowid BETWEEN ? AND ? AND c.page_id = ?"
+            ))?);
+        }
+        for (term, weight) in &self.weighted_terms {
+            let mut spans = Vec::new();
+            let expression = format!("body:{term}");
+            for stmt in &mut statements {
+                let mut hits = stmt.query((&start, &end, &expression, first, last, page))?;
+                while let Some(hit) = hits.next()? {
+                    let Some(base) = map.decoded_offset(coordinate(hit, 0)?) else {
+                        return Err(SearchError::MissingDocument);
+                    };
+                    let highlighted = hit.get::<_, String>(1)?;
+                    for (left, right) in locate_highlighted_spans(&highlighted, &start, &end) {
+                        if map.text.get(base + left..base + right).is_some() {
+                            spans.push((base + left, base + right));
+                        }
+                    }
+                }
+            }
+            // Overlapping chunks and the second tokenizer can report the same match.
+            spans.sort_unstable();
+            spans.dedup();
+            terms.push((ConversationTerm::Indexed(spans), *weight));
+        }
+        Ok(terms)
+    }
 }
 
 /// Match complete words or phrases, including when punctuation follows.

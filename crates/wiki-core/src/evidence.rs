@@ -20,8 +20,8 @@ mod conversation;
 
 pub(crate) use conversation::ConversationEvidence;
 pub(crate) use conversation::ConversationOptions;
+pub(crate) use conversation::ConversationTerm;
 pub(crate) use conversation::build_conversation_passages;
-pub(crate) use conversation::contains_term_boundary;
 
 /// Original-file byte and physical-line coordinates of an evidence passage.
 ///
@@ -246,6 +246,16 @@ impl<'a> LineMap<'a> {
             lines,
             headings,
         })
+    }
+
+    /// Translate the raw start of an indexed chunk to a decoded byte offset.
+    /// A long line can contribute several chunks.
+    pub(crate) fn decoded_offset(&self, raw: u64) -> Option<usize> {
+        let index = self.lines.partition_point(|line| line.raw_start <= raw);
+        let line = self.lines[index.checked_sub(1)?];
+        let delta = usize::try_from(raw - line.raw_start).ok()?;
+        let offset = line.decoded_start.checked_add(delta)?;
+        (offset <= line.decoded_end && self.text.is_char_boundary(offset)).then_some(offset)
     }
 
     /// Returns the 0-based line index containing decoded byte offset `offset`.

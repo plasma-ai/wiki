@@ -2,6 +2,8 @@
 
 use std::fs;
 
+use test_case::test_case;
+
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::retrieval::document;
@@ -154,6 +156,94 @@ fn comparison_covers_distinct_topics_within_the_selected_tag() -> TestResult {
         hits.contains(&"permits.md") || hits.contains(&"duplicate.md"),
         "{result}"
     );
+    Ok(())
+}
+
+/// Both pages match only a facet. Clipping needs the expression that
+/// found each page, including the prefix on the last query term.
+#[test_case("ferry and railway", &[]; "exact")]
+#[test_case("ferry and rail", &["--prefix"]; "prefix")]
+#[test_case("ferries and railway", &["--stem"]; "stem")]
+fn clipped_facets_keep_the_matches(query: &str, options: &[&str]) -> TestResult {
+    let lead = "Earlier background. ".repeat(40);
+    let sandbox = wiki(&[
+        ("boat.md", &format!("{lead}Take the ferry.")),
+        ("train.md", &format!("{lead}Take the railway.")),
+        ("other.md", "Buy a ferryboat."),
+    ])?;
+    let mut args = vec!["search", query, "--facets", "--turn-budget", "70"];
+    args.extend(options);
+    let result = document(&sandbox, &args)?;
+    let mut hits = paths(&result);
+    hits.sort_unstable();
+    assert_eq!(hits, ["boat.md", "train.md"]);
+    for hit in result["results"].as_array().expect("results") {
+        let text = hit["passages"][0]["text"].as_str().expect("excerpt");
+        assert!(
+            text.contains("Take the ferry") || text.contains("Take the railway"),
+            "{hit}"
+        );
+    }
+    Ok(())
+}
+
+/// A similar English inflection is never support unless stemming is enabled.
+#[test]
+fn support_requires_a_tokenizer_match() -> TestResult {
+    let sandbox = wiki(&[
+        ("log.md", "Harbor gardening."),
+        ("other.md", "Harbor tickets."),
+        ("third.md", "Harbor visitors."),
+    ])?;
+    let args = [
+        "search",
+        "harbor garden",
+        "--any",
+        "--support-aware",
+        "--min-score",
+        "0.75",
+    ];
+    let result = sandbox.run(&args)?;
+    assert_eq!(result.status.code(), Some(1), "{result}");
+    let stemmed = document(&sandbox, &[&args[..], &["--stem"]].concat())?;
+    assert_eq!(paths(&stemmed), ["log.md"]);
+    Ok(())
+}
+
+/// The rare term gives the passage full support and selects the turn
+/// containing the fact, even when the spelling differs from the query.
+#[test_case("Élan", "Élan", &[]; "capital")]
+#[test_case("cafe", "Café", &[]; "accent")]
+#[test_case("rail", "railway", &["--prefix"]; "prefix")]
+#[test_case("run", "running", &["--stem"]; "stem")]
+fn support_and_focus_use_the_indexed_match(
+    query: &str,
+    word: &str,
+    options: &[&str],
+) -> TestResult {
+    let log = format!("user: Busy harbor.\r\nassistant: Yes.\r\nuser: Try {word}.\r\n");
+    let sandbox = wiki(&[
+        ("logs/chat.md", &log),
+        ("other.md", "Harbor tickets."),
+        ("third.md", "Harbor visitors."),
+    ])?;
+    let query = format!("harbor {query}");
+    let mut args = vec![
+        "search",
+        &query,
+        "logs",
+        "--any",
+        "--focused",
+        "--turn-budget",
+        "24",
+        "--support-aware",
+        "--min-score",
+        "1",
+    ];
+    args.extend(options);
+    let result = document(&sandbox, &args)?;
+    let passage = &result["results"][0]["passages"][0];
+    assert_eq!(passage["text"], format!("user: Try {word}."));
     Ok(())
 }
 

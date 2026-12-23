@@ -31,6 +31,8 @@ struct ConversationTurn<'a> {
     text: &'a str,
     /// Highlight from the top-ranked chunk, relative to this turn.
     anchor: Range<usize>,
+    /// Start in the decoded page, for looking up indexed word positions.
+    offset: usize,
     /// Lowercase copy for lexical scoring.
     lower: String,
 }
@@ -62,13 +64,34 @@ pub(crate) struct ConversationEvidence<'a> {
     pub(crate) scored_spans: &'a [(u64, u64, f64)],
 }
 
+/// Ordinary conversation search scores literal substrings. Corpus-weighted
+/// searches use token positions in the decoded page.
+#[derive(Debug, Clone)]
+pub(crate) enum ConversationTerm {
+    Literal(String),
+    Indexed(Vec<(usize, usize)>),
+}
+
+impl ConversationTerm {
+    fn find(&self, lower: &str, offset: usize) -> Option<usize> {
+        match self {
+            Self::Literal(term) => lower.find(term),
+            Self::Indexed(spans) => {
+                let first = spans.partition_point(|&(start, _)| start < offset);
+                let &(start, end) = spans.get(first)?;
+                (end <= offset + lower.len()).then_some(start - offset)
+            }
+        }
+    }
+}
+
 /// Options controlling focused conversational evidence reconstruction,
 /// multi-window sentence clipping, and deterministic chronological outlines.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConversationOptions<'a> {
-    /// Pre-weighted `(lowercase_term, idf_weight)` query terms (when non-empty,
+    /// Pre-weighted `(term, idf_weight)` query terms (when non-empty,
     /// overrides heuristic length/case weights).
-    pub(crate) weighted_terms: &'a [(String, f64)],
+    pub(crate) weighted_terms: &'a [(ConversationTerm, f64)],
     /// Enable focused turn selection (token-boundary matching, IDF
     /// weights, rank-proportional chunk overlap, multi-window clipping).
     pub(crate) focused: bool,
@@ -88,7 +111,7 @@ pub(crate) struct ConversationOptions<'a> {
 /// Selects eligible speaker turns in relevance order. If the indexed
 /// match is outside the dialogue, keep the original chunk instead.
 pub(crate) fn build_conversation_passages(
-    raw_bytes: &[u8],
+    line_map: &LineMap<'_>,
     evidence: &ConversationEvidence<'_>,
     query_terms: &[String],
     meta: &PageMeta,
@@ -96,10 +119,7 @@ pub(crate) fn build_conversation_passages(
     opts: &ConversationOptions<'_>,
     eligible: impl Fn(Option<i64>) -> bool,
 ) -> Vec<Passage> {
-    let Ok(line_map) = LineMap::from_raw_bytes(raw_bytes) else {
-        return Vec::new();
-    };
-    let turns = parse_conversation_turns(&line_map, evidence, eligible);
+    let turns = parse_conversation_turns(line_map, evidence, eligible);
     if max_chars == 0 || !turns.iter().any(|turn| !turn.anchor.is_empty()) {
         return Vec::new();
     }
@@ -114,7 +134,7 @@ pub(crate) fn build_conversation_passages(
 }
 
 /// Without corpus frequencies, favor longer terms, names and numbers.
-fn weight_query_terms(query_terms: &[String]) -> Vec<(String, f64)> {
+fn weight_query_terms(query_terms: &[String]) -> Vec<(ConversationTerm, f64)> {
     query_terms
         .iter()
         .filter(|term| term.len() >= 2)
@@ -126,7 +146,7 @@ fn weight_query_terms(query_terms: &[String]) -> Vec<(String, f64)> {
             {
                 weight += 0.5;
             }
-            (term.to_ascii_lowercase(), weight)
+            (ConversationTerm::Literal(term.to_ascii_lowercase()), weight)
         })
         .collect()
 }
@@ -141,7 +161,7 @@ struct Score {
 /// an indexed chunk with the evidence.
 fn score_turns(
     turns: &[ConversationTurn<'_>],
-    terms: &[(String, f64)],
+    terms: &[(ConversationTerm, f64)],
     evidence: &ConversationEvidence<'_>,
     opts: &ConversationOptions<'_>,
 ) -> Vec<Score> {
@@ -149,7 +169,7 @@ fn score_turns(
     for turn in turns {
         let lexical = terms
             .iter()
-            .filter(|(term, _)| find_term(&turn.lower, term, opts.focused).is_some())
+            .filter(|(term, _)| term.find(&turn.lower, turn.offset).is_some())
             .map(|(_, weight)| *weight)
             .sum::<f64>();
         let overlap = evidence
@@ -210,7 +230,7 @@ fn score_turns(
 fn select_turns(
     turns: &[ConversationTurn<'_>],
     scores: &[Score],
-    terms: &[(String, f64)],
+    terms: &[(ConversationTerm, f64)],
     budget: usize,
     opts: &ConversationOptions<'_>,
 ) -> BTreeMap<usize, Excerpt> {
@@ -304,7 +324,7 @@ fn select_turns(
 fn outline(
     turns: &[ConversationTurn<'_>],
     scores: &[Score],
-    terms: &[(String, f64)],
+    terms: &[(ConversationTerm, f64)],
     budget: usize,
     opts: &ConversationOptions<'_>,
 ) -> BTreeMap<usize, Excerpt> {
@@ -462,11 +482,9 @@ fn parse_conversation_turns<'a>(
 
     // The chunk starts at a raw file offset, possibly inside a very long
     // line. Its highlights and the turn text both use normalized newlines.
-    let offset = evidence.chunk_start;
-    let index = map.lines.partition_point(|line| line.raw_start <= offset);
-    let line = map.lines[index - 1];
-    let base = line.decoded_start
-        + usize::try_from(offset - line.raw_start).expect("the whole file fits in memory");
+    let Some(base) = map.decoded_offset(evidence.chunk_start) else {
+        return Vec::new();
+    };
     let mut turns = Vec::new();
     let mut covered = 0;
     for (i, &(start, role)) in starts.iter().enumerate() {
@@ -506,6 +524,7 @@ fn parse_conversation_turns<'a>(
             heading,
             span: map.span_for_lines(start, end),
             text,
+            offset: at,
             lower: text.to_ascii_lowercase(),
         });
     }
@@ -599,7 +618,7 @@ fn detect_named_speaker(line: &str) -> Option<String> {
 /// in focused mode. Grow the windows evenly, keeping the speaker label.
 fn clip_turn(
     turn: &ConversationTurn<'_>,
-    terms: &[(String, f64)],
+    terms: &[(ConversationTerm, f64)],
     max_chars: usize,
     opts: &ConversationOptions<'_>,
 ) -> Excerpt {
@@ -665,7 +684,9 @@ fn clip_turn(
         let matched = terms
             .iter()
             .enumerate()
-            .filter_map(|(i, (term, _))| find_term(&lower, term, opts.focused).map(|pos| (i, pos)))
+            .filter_map(|(i, (term, _))| {
+                term.find(&lower, turn.offset + offset).map(|pos| (i, pos))
+            })
             .collect();
         sentences.push(Sentence {
             offset,
@@ -739,7 +760,7 @@ struct Sentence<'a> {
 /// gains the most from terms the excerpt does not yet include.
 fn select_sentences(
     sentences: &[Sentence<'_>],
-    terms: &[(String, f64)],
+    terms: &[(ConversationTerm, f64)],
     budget: usize,
     focused: bool,
 ) -> BTreeSet<usize> {
@@ -803,53 +824,6 @@ fn select_sentences(
             return selected;
         }
     }
-}
-
-/// Match whole words, including simple English inflections for long
-/// terms. Both inputs use ASCII lowercase, preserving byte offsets.
-pub(crate) fn contains_term_boundary(lower: &str, term: &str) -> bool {
-    find_term(lower, term, true).is_some()
-}
-
-fn find_term(lower: &str, term: &str, focused: bool) -> Option<usize> {
-    if term.is_empty() {
-        return None;
-    }
-    if !focused {
-        return lower.find(term);
-    }
-    const SUFFIXES: [&str; 7] = ["ing", "es", "ed", "er", "ly", "s", "d"];
-    let long = |word: &str| word.chars().nth(4).is_some();
-    let boundary = |tail: &str| {
-        tail.chars()
-            .next()
-            .is_none_or(|c| !unicode::ALNUM.contains(c))
-    };
-    let find = |word: &str| {
-        lower.match_indices(word).find_map(|(i, _)| {
-            if lower[..i]
-                .chars()
-                .next_back()
-                .is_some_and(|c| unicode::ALNUM.contains(c))
-            {
-                return None;
-            }
-            let tail = &lower[i + word.len()..];
-            let ends_word = boundary(tail)
-                || (long(word)
-                    && SUFFIXES
-                        .iter()
-                        .any(|suffix| tail.strip_prefix(suffix).is_some_and(boundary)));
-            ends_word.then_some(i)
-        })
-    };
-    find(term).or_else(|| {
-        SUFFIXES
-            .iter()
-            .filter_map(|suffix| term.strip_suffix(suffix))
-            .filter(|stem| long(stem))
-            .find_map(find)
-    })
 }
 
 /// Returns whether `lower` contains a numeric quantity, currency amount,
@@ -917,7 +891,7 @@ mod tests {
     use super::ConversationEvidence;
     use super::ConversationOptions;
     use super::build_conversation_passages;
-    use super::contains_term_boundary;
+    use crate::evidence::LineMap;
     use crate::evidence::PageMeta;
     use crate::temporal::parse_bound;
 
@@ -932,7 +906,7 @@ mod tests {
         let before = parse_bound("2024-03-12").expect("valid cutoff");
         let at = source.replace("\r\n", "\n").find("ferry").expect("match");
         let passages = build_conversation_passages(
-            source.as_bytes(),
+            &LineMap::from_raw_bytes(source.as_bytes()).expect("valid text"),
             &ConversationEvidence {
                 chunk_start: 0,
                 matches: &[(at, at + "ferry".len())],
@@ -971,7 +945,7 @@ mod tests {
                 ..ConversationOptions::default()
             };
             let passages = build_conversation_passages(
-                source.as_bytes(),
+                &LineMap::from_raw_bytes(source.as_bytes()).expect("valid text"),
                 &ConversationEvidence {
                     chunk_start: 0,
                     matches: &[(start, start + "schedule".len())],
@@ -989,24 +963,6 @@ mod tests {
                 .collect();
             assert_eq!(headings, expected);
             assert!(passages.iter().all(|p| p.role.as_deref() == Some("mixed")));
-        }
-    }
-
-    /// Checks that inflections match but a prefix of a longer word does not.
-    #[test]
-    fn focused_terms_match_whole_words() {
-        for (word, term, expected) in [
-            ("career", "car", false),
-            ("café", "caf", false),
-            ("my car", "car", true),
-            ("gardening", "garden", true),
-            ("garden", "gardening", true),
-        ] {
-            assert_eq!(
-                contains_term_boundary(word, term),
-                expected,
-                "{word}, {term}"
-            );
         }
     }
 }
