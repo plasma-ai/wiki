@@ -69,6 +69,7 @@ cache-keys = [
     { file = "crates/**/*.rs" },
     { file = "wiki/skills/**/*" },
     { file = "wiki/_assets/**/*" },
+    { env = "WIKI_BUILD_WHEEL" },
     { git = { commit = true } },
 ]
 

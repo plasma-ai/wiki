@@ -6,6 +6,7 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 
 #[expect(
     clippy::disallowed_methods,
@@ -13,11 +14,15 @@ use std::path::Path;
 )]
 fn main() -> io::Result<()> {
     const SKILLS: &str = "../../wiki/skills";
-    // A branch switch can leave the skills in place without the crate.
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+    // Cargo can reuse the compiled build script in another worktree.
+    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .expect("cargo should set `CARGO_MANIFEST_DIR` for a build script");
+    let checkout = manifest_dir
         .ancestors()
         .nth(2)
         .expect("the crate should sit two levels below the workspace root");
+    // A branch switch can leave the skills in place without the crate.
     // A wheel's build path can name an unrelated checkout on the user's
     // machine. A source distribution has no checkout to link to either.
     println!("cargo::rerun-if-env-changed=WIKI_BUILD_WHEEL");

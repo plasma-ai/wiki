@@ -109,8 +109,8 @@ fails CI.
 
 Build wheels for distribution with
 `WIKI_BUILD_WHEEL=1 maturin build --release --locked`. Pass the variable into
-build containers too. Leave it unset for development builds so
-`wiki install --link` can use the checkout. The
+build containers too. Any value selects a wheel build. Leave it unset for
+development builds so `wiki install --link` can use the checkout. The
 [build workflow](.github/workflows/build.yaml) checks the binary's build ID
 against the commit, verifies license files and uses the Amazon ECR mirror for
 the musl smoke test.
