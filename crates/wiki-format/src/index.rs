@@ -7,6 +7,7 @@
 //! damaged index back as the index it was.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::iter;
 
 use wiki_pytext::text;
@@ -15,6 +16,9 @@ use crate::frontmatter;
 use crate::frontmatter::Frontmatter;
 use crate::patterns;
 use crate::scan;
+
+/// An index reader without a listing can only check the shape of a row.
+type Lookup<'a> = dyn FnMut(&str) -> Option<String> + 'a;
 
 /// One link row of an index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +63,7 @@ impl Index {
     /// frontmatter. A formatter's thematic break between paragraphs can
     /// end the rows before a literal delimiter in the author's prose.
     pub fn delimiter_line(body: &[&str], delimiter: &str) -> Option<usize> {
-        match index_boundary(body, delimiter, |_| Some(String::new())) {
+        match boundary(body, delimiter, None) {
             IndexDelimiter::Literal(line) => Some(line),
             _ => None,
         }
@@ -107,7 +111,7 @@ pub fn match_link_row(line: &str) -> Option<Link> {
 /// and the rest is the user content. Either way the user content has no line
 /// break at either end.
 pub fn parse_index(text: &str, delimiter: &str) -> Index {
-    parse_index_with(text, delimiter, |_| Some(String::new())).0
+    read_index(text, delimiter, None).0
 }
 
 /// Reads an index as [`parse_index`] does, using child descriptions to
@@ -117,7 +121,16 @@ pub fn parse_index(text: &str, delimiter: &str) -> Index {
 pub fn parse_index_with(
     text: &str,
     delimiter: &str,
-    child: impl FnMut(&str) -> Option<String>,
+    mut child: impl FnMut(&str) -> Option<String>,
+) -> (Index, IndexDelimiter) {
+    read_index(text, delimiter, Some(&mut child))
+}
+
+/// Reads an index with or without access to the listing.
+fn read_index(
+    text: &str,
+    delimiter: &str,
+    child: Option<&mut Lookup<'_>>,
 ) -> (Index, IndexDelimiter) {
     let lines: Vec<&str> = text.split('\n').collect();
     let (frontmatter, line_number) = match frontmatter::extract_frontmatter(&lines) {
@@ -125,7 +138,7 @@ pub fn parse_index_with(
         None => (None, 0),
     };
     let body = &lines[line_number..];
-    let boundary = index_boundary(body, delimiter, child);
+    let boundary = boundary(body, delimiter, child);
     let marker = match boundary {
         IndexDelimiter::Literal(i)
         | IndexDelimiter::Rewritten(i)
@@ -220,6 +233,11 @@ pub fn index_boundary(
     delimiter: &str,
     mut child: impl FnMut(&str) -> Option<String>,
 ) -> IndexDelimiter {
+    boundary(body, delimiter, Some(&mut child))
+}
+
+/// Finds the boundary with or without access to the listing.
+fn boundary(body: &[&str], delimiter: &str, mut child: Option<&mut Lookup<'_>>) -> IndexDelimiter {
     let (marker, fallback) = match body.iter().position(|line| text::rstrip(line) == delimiter) {
         Some(line) => (line, IndexDelimiter::Literal(line)),
         None => (body.len(), IndexDelimiter::Missing),
@@ -241,6 +259,7 @@ pub fn index_boundary(
     let escaped = text::lstrip(first).starts_with("\\[");
     let mut gap = rows.len() < before.len();
     let mut earlier = None;
+    let mut unique = None;
     for (i, line) in rows.iter().enumerate() {
         let line = text::rstrip(line);
         if (gap || escaped)
@@ -260,12 +279,26 @@ pub fn index_boundary(
             && let Some(row) = match_link_row(line)
             && (!row.desc.is_empty() || line.ends_with(':'))
         {
+            // A repeated target cannot confirm where the listing ends:
+            // accepting it could replace the only copy of an asset description.
+            let unique = unique.get_or_insert_with(|| {
+                let mut targets = HashSet::new();
+                rows.iter()
+                    .filter_map(|line| match_link_row(line))
+                    .all(|link| targets.insert(link.target))
+            });
+            // Only a complete, unescaped row can confirm the listing.
+            let complete = skip_blank(&rows[i + 1..])
+                .first()
+                .is_none_or(|line| match_link_row(line).is_some());
+            let next = (*unique && complete && line.starts_with("[[")).then_some(&row);
             if let Some(end) = disputed(
                 &body[..start + i],
                 at,
                 fallback,
                 escaped,
-                Some(&row.target),
+                delimiter,
+                next,
                 &mut child,
             ) {
                 return end;
@@ -275,7 +308,15 @@ pub fn index_boundary(
         gap = line.is_empty();
     }
     if let Some(at) = earlier
-        && let Some(end) = disputed(&body[..marker], at, fallback, escaped, None, &mut child)
+        && let Some(end) = disputed(
+            &body[..marker],
+            at,
+            fallback,
+            escaped,
+            delimiter,
+            None,
+            &mut child,
+        )
     {
         return end;
     }
@@ -290,8 +331,9 @@ fn disputed(
     at: usize,
     fallback: IndexDelimiter,
     escaped: bool,
-    next: Option<&str>,
-    child: &mut impl FnMut(&str) -> Option<String>,
+    delimiter: &str,
+    next: Option<&Link>,
+    child: &mut Option<&mut Lookup<'_>>,
 ) -> Option<IndexDelimiter> {
     let (start, link) = body[..at]
         .iter()
@@ -299,39 +341,61 @@ fn disputed(
         .rev()
         .find_map(|(i, line)| Some((i, match_link_row(line)?)))?;
     let lines = iter::once(link.desc.as_str()).chain(body[start + 1..].iter().copied());
-    let desc = child(&link.target);
+    let desc = child.as_mut().and_then(|lookup| lookup(&link.target));
     if let Some(desc) = desc
         .as_deref()
         .filter(|desc| !desc.is_empty() && *desc != "...")
     {
-        // Ignore a formatter's wrapping. If the child itself contains
-        // breaks, the one immediately after its last word ends the rows.
-        let mut words = (start..)
-            .zip(lines.clone())
-            .flat_map(|(i, line)| text::split(line).map(move |word| (i, word)));
-        if text::split(desc).all(|word| words.next().is_some_and(|(_, found)| found == word)) {
-            let (end, _) = words.next()?;
-            if end >= at
-                && patterns::THEMATIC_BREAK
-                    .fullmatch(text::rstrip(body[end]))
-                    .is_some()
+        // A row can hold the original description or the escapes the
+        // writer added. Ignore a formatter's wrapping in either spelling.
+        let rendered = escape_desc(text::strip(desc), delimiter);
+        for candidate in [desc, &rendered] {
+            let mut words = (start..)
+                .zip(lines.clone())
+                .flat_map(|(i, line)| text::split(line).map(move |word| (i, word)));
+            if text::split(candidate)
+                .all(|word| words.next().is_some_and(|(_, found)| found == word))
             {
-                return Some(IndexDelimiter::Rewritten(end));
+                let (end, _) = words.next()?;
+                if end >= at
+                    && patterns::THEMATIC_BREAK
+                        .fullmatch(text::rstrip(body[end]))
+                        .is_some()
+                {
+                    return Some(IndexDelimiter::Rewritten(end));
+                }
             }
         }
     }
     // Without a literal delimiter, keep reclaiming only the opening
     // run unless the child itself identifies the replacement break.
     if fallback == IndexDelimiter::Missing {
+        // Reclaiming the opening run would split a retained description
+        // at its first blank line and put the escaped break in the prose.
+        if body[start + 1..at].iter().any(|line| {
+            text::strip(line)
+                .strip_prefix('\\')
+                .is_some_and(|line| patterns::THEMATIC_BREAK.fullmatch(line).is_some())
+        }) {
+            return Some(IndexDelimiter::Ambiguous(at));
+        }
         return Some(fallback);
     }
     if escaped || lines.take(at - start).flat_map(text::split).eq(["..."]) {
         return Some(IndexDelimiter::Rewritten(at));
     }
-    if matches!(desc.as_deref(), Some("" | "..."))
-        && next.is_some_and(|target| child(target).is_some())
-    {
-        return None;
+    if let Some(next) = next {
+        // Without a listing the reader has only the row's shape. When
+        // one is available, require the following child's own words.
+        let lookup = child.as_mut()?;
+        if matches!(desc.as_deref(), Some("" | "..."))
+            && let Some(desc) = lookup(&next.target)
+            && !desc.is_empty()
+            && desc != "..."
+            && text::split(&desc).eq(text::split(&next.desc))
+        {
+            return None;
+        }
     }
     Some(IndexDelimiter::Ambiguous(at))
 }

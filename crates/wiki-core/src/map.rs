@@ -1077,7 +1077,9 @@ fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -
             return Some(String::new());
         }
         let page = read::read_text(root, &RelativePath::walked(path)).ok()?;
-        let block = wiki_format::parse_page(&page).0?;
+        let Some(block) = wiki_format::parse_page(&page).0 else {
+            return Some(String::new());
+        };
         Some(block.desc().ok()?.unwrap_or_default().into_owned())
     });
     let warning = entries

@@ -411,12 +411,16 @@ fn a_thematic_break_stays_with_its_page(following: &str) -> TestResult {
     assert_eq!(issues[0]["kind"], "requires_update", "{lint}");
     let write = frozen(&sandbox, &["update"], NOW)?;
     assert!(write.status.success(), "{write}");
-    assert_eq!(
-        fs::read_to_string(&index)?,
-        INDEX
-            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-            .replace("***", &rows.replace("---", "\\---"))
-    );
+    let expected = INDEX
+        .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+        .replace("***", &rows.replace("---", "\\---"));
+    assert_eq!(fs::read_to_string(&index)?, expected);
+
+    // A formatter can also damage the delimiter after the row was escaped.
+    fs::write(&index, expected.replace("***", "---"))?;
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert_eq!(fs::read_to_string(&index)?, expected);
     let check = sandbox.run(&["update", "--check"])?;
     assert!(check.status.success(), "{check}");
     assert_eq!(check.stdout, "");
@@ -464,19 +468,57 @@ fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
     Ok(())
 }
 
-/// Checks that removing the last row cannot move an asset description into the prose.
-#[test]
-fn an_asset_description_stays_together_when_the_following_row_goes() -> TestResult {
+/// Checks that an example in the prose cannot replace an asset's only description.
+#[test_case("\\[\\[map.png|map.png\\]\\]: Example."; "escaped duplicate")]
+#[test_case("[[map.png|map.png]]: Example."; "duplicate")]
+#[test_case("\\[\\[legend|legend\\]\\]: Key."; "escaped example of a listed page")]
+#[test_case("[[legend|legend]]: Example."; "listed page with a different description")]
+#[test_case("[[legend|legend]]: Key.\n\nImportant."; "example with further prose")]
+fn an_example_cannot_confirm_the_end_of_an_asset_description(example: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
     let index = root.join("_index.md");
-    let row = "[[a.png|a.png]]: First.\n\n---\n\nSecond.";
-    fs::write(root.join("a.png"), "")?;
+    fs::write(root.join("map.png"), "")?;
+    fs::write(
+        root.join("legend.md"),
+        "---\nname: legend\ndesc: Key.\n---\n\n# legend\n",
+    )?;
+    let original = INDEX.replace(
+        "***",
+        &format!("[[map.png|map.png]]: Keep.\n\n---\n\nImportant.\n\n{example}\n\n***"),
+    );
+    fs::write(&index, &original)?;
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert_eq!(fs::read_to_string(index)?, original);
+    assert!(
+        write.stderr.contains("Ambiguous index delimiter"),
+        "{write}"
+    );
+    Ok(())
+}
+
+/// Checks that removing the last row cannot move a retained description into the prose.
+#[test_case("a.png", "a.png"; "asset")]
+#[test_case("a.md", "a"; "bare page")]
+fn a_retained_description_stays_together_when_the_following_row_goes(
+    file: &str,
+    target: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    let row = format!("[[{target}|{target}]]: First.\n\n---\n\nSecond.");
+    fs::write(root.join(file), "An attachment.")?;
     fs::write(root.join("b.md"), "---\nname: b\ndesc: B.\n---\n\n# b\n")?;
     fs::write(
         &index,
         INDEX.replace("***", &format!("{row}\n\n[[b|b]]: B.\n\n***")),
     )?;
+    let map = sandbox.run(&["map", "--no-words"])?;
+    assert!(map.status.success(), "{map}");
+    assert_eq!(map.stderr, "");
+    assert_eq!(map.stdout, format!("{target}: First. --- Second.\nb: B.\n"));
     let write = frozen(&sandbox, &["update"], NOW)?;
     assert!(write.status.success(), "{write}");
     fs::remove_file(root.join("b.md"))?;
@@ -488,20 +530,24 @@ fn an_asset_description_stays_together_when_the_following_row_goes() -> TestResu
         fs::read_to_string(&index)?,
         INDEX
             .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-            .replace("***", "[[a.png|a.png]]: First.\n\n\\---\n\nSecond.\n\n***")
+            .replace(
+                "***",
+                &format!("[[{target}|{target}]]: First.\n\n\\---\n\nSecond.\n\n***")
+            )
     );
     Ok(())
 }
 
 /// Checks that update leaves an ambiguous index alone when no page confirms either reading.
-#[test]
-fn an_ambiguous_delimiter_keeps_the_original_index() -> TestResult {
+#[test_case("First.\n\n---\n\nSecond.\n\n***"; "literal delimiter")]
+#[test_case("First.\n\n\\---\n\nSecond.\n\n---"; "escaped description without a literal delimiter")]
+fn an_ambiguous_delimiter_keeps_the_original_index(tail: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
     let index = root.join("_index.md");
     fs::write(root.join("a.md"), "---\nname: a\ndesc: ...\n---\n\n# a\n")?;
     let original = INDEX
-        .replace("***", "[[a|a]]: First.\n\n---\n\nSecond.\n\n***")
+        .replace("***", &format!("[[a|a]]: {tail}"))
         .replace('\n', "\r\n");
     fs::write(&index, &original)?;
     let lint = sandbox.run(&["lint", "--json"])?;
