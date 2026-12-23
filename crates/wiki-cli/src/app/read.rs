@@ -199,7 +199,8 @@ pub(crate) fn run(
                 None => output.data(&format!("==> {} <==", entry.path))?,
             }
             write_text(output, &entry.text, context)?;
-            if !entry.text.ends_with('\n') {
+            // Ranges contain separators only. A trailing separator starts a blank line.
+            if entry.lines.is_some() || !entry.text.ends_with('\n') {
                 output.data("")?;
             }
         }

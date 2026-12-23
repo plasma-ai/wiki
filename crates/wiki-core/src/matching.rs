@@ -46,6 +46,7 @@ use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 use crate::settings::TimestampPolicy;
 use crate::temporal::TimeFilter;
+use crate::temporal::format_date;
 use crate::timing::Stage;
 use crate::walk::Listing;
 use crate::walk::WalkError;
@@ -543,15 +544,6 @@ fn search_file(
     };
     let start = frontmatter.map_or(0, |(_, line_count)| line_count);
     let block = frontmatter.map(|(block, _)| block);
-    if fields.is_none()
-        && let MatchMode::Context(options, policy) = mode
-    {
-        let meta = (is_page(path) && options.needs_metadata()).then(|| {
-            let frontmatter = block.map(Frontmatter::new);
-            page_meta(path.as_str(), frontmatter.as_ref(), policy).0
-        });
-        return groups(path, meta.as_ref(), body, start, options, context, found);
-    }
 
     // A later line may still fail on the backtracking engine. Only stop at
     // the first hit when every remaining line runs on the automaton.
@@ -568,45 +560,60 @@ fn search_file(
                 MatchMode::Paths => return Ok(stop_at_hit),
                 MatchMode::LineNumbers => line_numbers.push(number),
                 MatchMode::Lines => hit_lines.push((number, line.to_owned())),
-                MatchMode::Context(options, _) => {
-                    hit_lines.push((number, line.to_owned()));
-                    return Ok(options
-                        .max_count
-                        .is_some_and(|limit| hit_lines.len() >= limit.get()));
-                }
+                MatchMode::Context(..) => unreachable!("context scans a section at a time"),
             }
         }
         Ok(false)
     };
-    let mut meta = None;
     if let Some(fields) = fields {
         let Some(block) = block else {
             return Ok(Searched::None);
         };
         let frontmatter = Frontmatter::new(block);
-        if let MatchMode::Context(options, policy) = mode {
-            if options.needs_metadata() {
-                meta = Some(page_meta(path.as_str(), Some(&frontmatter), policy).0);
-            }
-            if !options.time.matches(group_time(meta.as_ref(), None)) {
-                return Ok(Searched::None);
-            }
-        }
         let lines: Vec<&str> = text::split_lines(block).collect();
         // Where the composed block names its key lines, a line it does not
         // name opens no key, and the line grammar reads any other block.
         let keys = frontmatter.line_keys();
-        for number in frontmatter.field_line_ranges(&lines, fields) {
-            let line = lines[number - 1];
-            let key = match keys.get(&number) {
-                Some(key) => LineKey::Composed(key),
-                None if keys.is_empty() => LineKey::Grammar,
-                None => LineKey::Unkeyed,
+        let key = |number: usize| match keys.get(&number) {
+            Some(key) => LineKey::Composed(key),
+            None if keys.is_empty() => LineKey::Grammar,
+            None => LineKey::Unkeyed,
+        };
+        let value = |number: usize| wiki_format::field_value(lines[number - 1], key(number));
+        let selected = frontmatter.field_line_ranges(&lines, fields);
+        if let MatchMode::Context(options, policy) = mode {
+            let mut groups = Groups::new(path, Some(&frontmatter), options, policy);
+            // An adjacent selected key still opens its own field.
+            let continuation = |number| match key(number) {
+                LineKey::Composed(_) => false,
+                LineKey::Unkeyed => true,
+                LineKey::Grammar => {
+                    let line = text::lstrip_chars(lines[number - 1], "\u{feff}");
+                    wiki_format::key_of(line).is_none()
+                }
             };
-            if visit(number, line, &wiki_format::field_value(line, key))? {
+            let selected: Vec<_> = selected.into_iter().collect();
+            for field in selected.chunk_by(|&a, &b| b == a + 1 && continuation(b)) {
+                let source = field.iter().map(|&number| (number, lines[number - 1]));
+                groups.section(None, source, context, |number, _| found(&value(number)))?;
+                if groups.remaining == 0 {
+                    break;
+                }
+            }
+            return Ok(Searched::Groups(groups.matches));
+        }
+        for number in selected {
+            if visit(number, lines[number - 1], &value(number))? {
                 break;
             }
         }
+    } else if let MatchMode::Context(options, policy) = mode {
+        let frontmatter = block
+            .filter(|_| options.needs_metadata())
+            .map(Frontmatter::new);
+        let mut groups = Groups::new(path, frontmatter.as_ref(), options, policy);
+        groups.body(body, start, context, found)?;
+        return Ok(Searched::Groups(groups.matches));
     } else {
         // Both the frontmatter and body count lines by `\n` alone.
         for (index, line) in text::split_lines(body).enumerate() {
@@ -622,20 +629,7 @@ fn search_file(
         MatchMode::Paths => Searched::Matched,
         MatchMode::LineNumbers => Searched::LineNumbers(line_numbers),
         MatchMode::Lines => Searched::Lines(hit_lines),
-        MatchMode::Context(options, _) => {
-            // A field search only returns the requested keys. Its surrounding
-            // lines could belong to a different field.
-            let mut group = MatchGroup::new(path, meta.as_ref(), None, options);
-            group.lines = hit_lines
-                .into_iter()
-                .map(|(number, text)| ContextLine {
-                    number,
-                    text,
-                    matched: true,
-                })
-                .collect();
-            Searched::Groups(vec![group])
-        }
+        MatchMode::Context(..) => unreachable!("context returns groups directly"),
     })
 }
 
@@ -654,13 +648,11 @@ impl MatchGroup {
         heading: Option<&HeadingRecord>,
         options: &MatchOptions,
     ) -> Self {
-        let date = heading.and_then(|heading| heading.date.as_ref());
+        let event_at = group_time(meta, heading);
         Self {
             path: path.clone(),
-            event_date: date
-                .map(|(date, _)| date.clone())
-                .or_else(|| meta?.event_date.clone()),
-            event_at: group_time(meta, heading),
+            event_date: event_at.and_then(format_date),
+            event_at,
             meta: meta.filter(|_| options.show_meta).cloned(),
             heading: heading
                 .filter(|_| options.with_heading)
@@ -670,84 +662,148 @@ impl MatchGroup {
     }
 }
 
-/// Collects overlapping windows in one pass. Borrow leading lines until a
-/// match needs them and keep only lines that have not already been emitted.
-fn groups(
-    path: &RelativePath,
-    meta: Option<&PageMeta>,
-    body: &str,
-    start: usize,
-    options: &MatchOptions,
-    context: Context<'_>,
-    found: impl Fn(&str) -> Result<bool, MatchError>,
-) -> Result<Searched, MatchError> {
-    let mut headings =
-        (is_page(path) && (options.with_heading || meta.is_some())).then(HeadingTracker::default);
-    let mut heading = None;
-    let mut eligible = options.time.matches(group_time(meta, None));
-    let mut groups: Vec<MatchGroup> = Vec::new();
-    let mut before: VecDeque<(usize, &str)> = VecDeque::new();
-    let mut after = 0;
-    let mut remaining = options.max_count.map_or(usize::MAX, NonZeroUsize::get);
-    let mut new_group = true;
-    for (index, line) in text::split_lines(body).enumerate() {
-        context.check_interrupt()?;
-        let number = start + index + 1;
-        if let Some(headings) = &mut headings
-            && let Some(record) = headings.visit(number, line)
-        {
-            // Keep context in its section. A neighboring section might be
-            // excluded by a time bound, even when the windows overlap.
-            before.clear();
-            after = 0;
-            new_group = true;
-            eligible = options.time.matches(group_time(meta, Some(&record)));
-            heading = Some(record);
-        }
-        if remaining == 0 && after == 0 {
-            break;
-        }
-        if !eligible {
-            continue;
-        }
-        let matched = remaining > 0 && found(line)?;
-        if !matched && after == 0 {
-            // Dropping a leading line leaves a gap between this window
-            // and the next, including when no leading context is wanted.
-            if before.len() == options.before {
-                new_group = true;
-                before.pop_front();
-            }
-            if options.before > 0 {
-                before.push_back((number, line));
-            }
-            continue;
-        }
-        if new_group {
-            groups.push(MatchGroup::new(path, meta, heading.as_ref(), options));
-            new_group = false;
-        }
-        let group = groups.last_mut().expect("a match should have a group");
-        for (number, text) in before.drain(..) {
-            group.lines.push(ContextLine {
-                number,
-                text: text.to_owned(),
-                matched: false,
-            });
-        }
-        group.lines.push(ContextLine {
-            number,
-            text: line.to_owned(),
-            matched,
-        });
-        if matched {
-            remaining -= 1;
-            after = options.after;
-        } else {
-            after -= 1;
+/// The context groups and remaining match allowance for a single file.
+struct Groups<'a> {
+    path: &'a RelativePath,
+    options: &'a MatchOptions,
+    meta: Option<PageMeta>,
+    remaining: usize,
+    matches: Vec<MatchGroup>,
+}
+
+impl<'a> Groups<'a> {
+    fn new(
+        path: &'a RelativePath,
+        frontmatter: Option<&Frontmatter>,
+        options: &'a MatchOptions,
+        policy: &TimestampPolicy,
+    ) -> Self {
+        let meta = (is_page(path) && options.needs_metadata())
+            .then(|| page_meta(path.as_str(), frontmatter, policy).0);
+        Self {
+            path,
+            options,
+            meta,
+            remaining: options.max_count.map_or(usize::MAX, NonZeroUsize::get),
+            matches: Vec::new(),
         }
     }
-    Ok(Searched::Groups(groups))
+
+    /// A per-file limit in recent order must consider later sections before
+    /// choosing the first hit. Equal dates retain source order.
+    fn body(
+        &mut self,
+        body: &str,
+        start: usize,
+        context: Context<'_>,
+        found: impl Fn(&str) -> Result<bool, MatchError>,
+    ) -> Result<(), MatchError> {
+        let mut sections = Vec::new();
+        let mut heading = None;
+        let mut first = 0;
+        if is_page(self.path) && (self.options.with_heading || self.meta.is_some()) {
+            let mut tracker = HeadingTracker::default();
+            let mut offset = 0;
+            for (index, line) in text::split_lines(body).enumerate() {
+                context.check_interrupt()?;
+                if let Some(record) = tracker.visit(start + index + 1, line) {
+                    sections.push((heading, &body[first..offset]));
+                    heading = Some(record);
+                    first = offset;
+                }
+                offset += line.len() + 1;
+            }
+        }
+        sections.push((heading, &body[first..]));
+        if self.options.sort == MatchSort::Recent && self.options.max_count.is_some() {
+            sections.sort_by_key(|(heading, _)| {
+                Reverse(group_time(self.meta.as_ref(), heading.as_ref()))
+            });
+        }
+        for (heading, section) in sections {
+            let first = heading.as_ref().map_or(start + 1, |h| h.line_number);
+            let lines = text::split_lines(section)
+                .enumerate()
+                .map(|(index, line)| (first + index, line));
+            self.section(heading.as_ref(), lines, context, |_, line| found(line))?;
+            if self.remaining == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Collects overlapping windows in one section or field. Borrow leading
+    /// lines until a match needs them and never emit the same line twice.
+    fn section<'l>(
+        &mut self,
+        heading: Option<&HeadingRecord>,
+        lines: impl Iterator<Item = (usize, &'l str)>,
+        context: Context<'_>,
+        found: impl Fn(usize, &str) -> Result<bool, MatchError>,
+    ) -> Result<(), MatchError> {
+        let options = self.options;
+        if !options
+            .time
+            .matches(group_time(self.meta.as_ref(), heading))
+        {
+            return Ok(());
+        }
+        let mut before: VecDeque<(usize, &str)> = VecDeque::new();
+        let mut after = 0;
+        let mut new_group = true;
+        for (number, line) in lines {
+            context.check_interrupt()?;
+            if self.remaining == 0 && after == 0 {
+                break;
+            }
+            let matched = self.remaining > 0 && found(number, line)?;
+            if !matched && after == 0 {
+                // Dropping a leading line leaves a gap between this window
+                // and the next, including when no leading context is wanted.
+                if before.len() == options.before {
+                    new_group = true;
+                    before.pop_front();
+                }
+                if options.before > 0 {
+                    before.push_back((number, line));
+                }
+                continue;
+            }
+            if new_group {
+                self.matches.push(MatchGroup::new(
+                    self.path,
+                    self.meta.as_ref(),
+                    heading,
+                    options,
+                ));
+                new_group = false;
+            }
+            let group = self
+                .matches
+                .last_mut()
+                .expect("a match should have a group");
+            for (number, text) in before.drain(..) {
+                group.lines.push(ContextLine {
+                    number,
+                    text: text.to_owned(),
+                    matched: false,
+                });
+            }
+            group.lines.push(ContextLine {
+                number,
+                text: line.to_owned(),
+                matched,
+            });
+            if matched {
+                self.remaining -= 1;
+                after = options.after;
+            } else {
+                after -= 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Returns whether the file `path` is a page, a file whose suffix is `.md`.

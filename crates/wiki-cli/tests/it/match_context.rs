@@ -127,6 +127,82 @@ fn fields_use_the_page_date_and_sections_use_the_heading_date() -> TestResult {
     Ok(())
 }
 
+/// Checks that a field's context uses source lines and stops at the next key.
+#[test]
+fn context_stays_inside_each_selected_field() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(
+        sandbox.work().join("a.md"),
+        "---\ntitle: Trip\ndesc: |\n  before\n  hit\n  between\n  hit\n  after\n\
+         other: unrelated\nprivate: hidden\n---\nhit\n",
+    )?;
+    for (options, expected) in [
+        (
+            &["-C", "2"][..],
+            "a.md-3- desc: |\na.md-4-   before\na.md:5:   hit\na.md-6-   between\n\
+             a.md:7:   hit\na.md-8-   after\n",
+        ),
+        (
+            &["-A", "2", "-m", "1"],
+            "a.md:5:   hit\na.md-6-   between\na.md-7-   hit\n",
+        ),
+    ] {
+        let args = [&["match", "^hit$", "-f", "desc,other"][..], options].concat();
+        let output = sandbox.run(&args)?;
+        assert!(output.status.success(), "{args:?}: {output}");
+        assert_eq!(output.stdout, expected, "{args:?}");
+        assert_eq!(output.stderr, "", "{args:?}");
+    }
+    Ok(())
+}
+
+/// Checks that the date in a match header is the UTC day used to filter and sort.
+#[test]
+fn metadata_shows_the_creation_date_when_there_is_no_event() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(
+        sandbox.work().join("a.md"),
+        "---\ntitle: Trip\ncreated: 2026-03-08T00:00:00+01:00\ndesc: hit\n---\nhit\n",
+    )?;
+    for (options, expected) in [(&[][..], "6: hit"), (&["-f", "desc"], "4: desc: hit")] {
+        let args = [
+            &["match", "hit", "--show-meta", "--before", "2026-03-08"][..],
+            options,
+        ]
+        .concat();
+        let output = sandbox.run(&args)?;
+        assert!(output.status.success(), "{args:?}: {output}");
+        assert_eq!(
+            output.stdout,
+            format!("a.md  2026-03-07  Trip\n{expected}\n")
+        );
+        assert_eq!(output.stderr, "", "{args:?}");
+    }
+    Ok(())
+}
+
+/// Checks that a per-file limit selects the newest eligible hits before adding context.
+#[test]
+fn recent_limits_apply_after_sorting() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(
+        sandbox.work().join("a.md"),
+        "hit undated\n## 2025-01-01\nhit first\n## 2025-04-01\nhit newest\n\
+         hit tied\nhit extra\n## 2025-05-01\nhit excluded\n",
+    )?;
+    let args = ["match", "hit", "--sort", "recent", "--before", "2025-05-01"];
+    let first = sandbox.run(&[&args[..], &["--lineno", "-m", "1"]].concat())?;
+    assert!(first.status.success(), "{first}");
+    assert_eq!(first.stdout, "a.md:5\n");
+    let lines = sandbox.run(&[&args[..], &["-m", "2", "-A", "2"]].concat())?;
+    assert!(lines.status.success(), "{lines}");
+    assert_eq!(
+        lines.stdout,
+        "a.md:5: hit newest\na.md:6: hit tied\na.md-7- hit extra\n"
+    );
+    Ok(())
+}
+
 /// Checks that flag normalization preserves literal text, comments, classes and scoped flags.
 #[test]
 fn normalization_removes_only_redundant_global_flags() -> TestResult {
@@ -144,6 +220,12 @@ fn normalization_removes_only_redundant_global_flags() -> TestResult {
             r"^(?#(?i)(?-i:Case)$|^(?i)word$",
             "a.md:6: Case\na.md:8: WORD\n",
         ),
+        ("(?x)# [\n^[](?i)]$", "a.md:2: ]\na.md:3: i\na.md:4: ?\n"),
+        (
+            "(?x:# [\n^[](?i)]$)|^(?i)word$",
+            "a.md:2: ]\na.md:3: i\na.md:4: ?\na.md:8: WORD\n",
+        ),
+        ("(?x)# [\n^(?i)word$", "a.md:8: WORD\n"),
     ] {
         let output = sandbox.run(&["match", pattern, "-i", "--normalize-flags", "--lines"])?;
         assert!(output.status.success(), "{pattern}: {output}");
@@ -160,6 +242,11 @@ fn normalization_removes_only_redundant_global_flags() -> TestResult {
              the expression at position 4\n"
         );
     }
+    // Inside a case-sensitive scope, the flag is not redundant.
+    let scoped = sandbox.run(&["match", "(?-i:Ca(?i)se)", "-i", "--normalize-flags"])?;
+    assert_eq!(scoped.status.code(), Some(2), "{scoped}");
+    assert_eq!(scoped.stdout, "");
+    assert!(scoped.stderr.contains("global flags not at the start"));
     Ok(())
 }
 

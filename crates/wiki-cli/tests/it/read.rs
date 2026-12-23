@@ -14,6 +14,21 @@ use crate::support::signal;
 use crate::support::spawned::Spawned;
 use crate::support::tree::tree;
 
+/// Checks that each physical line in a range gets a terminator, including a final blank line.
+#[test]
+fn ranges_keep_trailing_blank_lines() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("a.md"), "first\r\n\rsecond\r\r")?;
+    let output = sandbox.run(&["read", "--range", "a", "1:2", "--range", "a", "3:5"])?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(
+        output.stdout,
+        "==> a.md:1-2 <==\nfirst\n\n\n==> a.md:3-4 <==\nsecond\n\n"
+    );
+    assert_eq!(output.stderr, "");
+    Ok(())
+}
+
 /// Checks that a dotted stem returns the normalized page verbatim until a bound requests a slice.
 #[test]
 fn slicing_counts_body_units_and_preserves_the_header_and_inner_spacing() -> TestResult {

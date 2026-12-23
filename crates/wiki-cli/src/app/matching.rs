@@ -227,7 +227,7 @@ pub(crate) fn run(
     let options = args.options()?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     let pattern = if args.normalize_flags && args.ignore_case {
-        Cow::Owned(normalize_inline_ignore_case(&args.pattern))
+        re::normalize_inline_ignore_case(&args.pattern)
     } else {
         Cow::Borrowed(args.pattern.as_str())
     };
@@ -397,41 +397,6 @@ fn render_group(
         out.push('\n');
     }
     Ok(out)
-}
-
-/// Strips redundant standalone `(?i)` flags outside character classes and
-/// comments. Keep escaped characters, scoped flags and multi-flag blocks.
-fn normalize_inline_ignore_case(pattern: &str) -> String {
-    let mut chars = pattern.chars();
-    let mut out = String::with_capacity(pattern.len());
-    let mut in_class = false;
-    let mut in_comment = false;
-    while let Some(ch) = chars.next() {
-        if ch == '(' && !in_class && !in_comment {
-            if let Some(rest) = chars.as_str().strip_prefix("?i)") {
-                chars = rest.chars();
-                continue;
-            }
-            in_comment = chars.as_str().starts_with("?#");
-        }
-        out.push(ch);
-        match ch {
-            '\\' => out.extend(chars.next()),
-            ')' => in_comment = false,
-            '[' if !in_class && !in_comment => {
-                in_class = true;
-                // The first ] after [ or [^ is a literal.
-                for prefix in ['^', ']'] {
-                    if chars.as_str().starts_with(prefix) {
-                        out.extend(chars.next());
-                    }
-                }
-            }
-            ']' => in_class = false,
-            _ => {}
-        }
-    }
-    out
 }
 
 /// Returns the line `wiki match` prints for `hint`, in v1's words.
