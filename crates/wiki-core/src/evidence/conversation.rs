@@ -16,11 +16,14 @@ use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
 use crate::evidence::clip_around;
 use crate::evidence::match_anchor;
+use crate::search::SearchError;
 use crate::temporal::resolve_relative_dates;
 
 /// One parsed speaker turn inside a conversational Markdown document.
 #[derive(Debug, Clone)]
 struct ConversationTurn<'a> {
+    /// Position before removing excluded or overlapping turns.
+    ordinal: usize,
     /// Normalized role (`"user"`, `"assistant"`, or `"system"`).
     role: &'static str,
     /// The heading that begins this section, if any.
@@ -46,6 +49,14 @@ struct Excerpt {
 }
 
 impl ConversationTurn<'_> {
+    fn follows(&self, previous: &Self) -> bool {
+        self.ordinal == previous.ordinal + 1 && self.heading == previous.heading
+    }
+
+    fn overlaps(&self, span: &SourceSpan) -> bool {
+        self.span.byte_start < span.byte_end && self.span.byte_end > span.byte_start
+    }
+
     fn whole(&self) -> Excerpt {
         Excerpt {
             text: self.text.to_owned(),
@@ -58,6 +69,7 @@ impl ConversationTurn<'_> {
 /// Source locations for a single page. The tokenizer reports matches
 /// relative to the decoded chunk, while chunk offsets are raw file bytes.
 pub(crate) struct ConversationEvidence<'a> {
+    pub(crate) query_terms: &'a [String],
     pub(crate) chunk_start: u64,
     pub(crate) matches: &'a [(usize, usize)],
     /// Ranked chunks and outline samples, as (start, end, relevance).
@@ -108,29 +120,79 @@ pub(crate) struct ConversationOptions<'a> {
     pub(crate) max_passages: Option<NonZeroUsize>,
 }
 
-/// Selects eligible speaker turns in relevance order. If the indexed
-/// match is outside the dialogue, keep the original chunk instead.
+/// Selects eligible turns around a match. An indexed passage outside
+/// the dialogue keeps its own attribution and uses the same page budget.
 pub(crate) fn build_conversation_passages(
     line_map: &LineMap<'_>,
     evidence: &ConversationEvidence<'_>,
-    query_terms: &[String],
+    indexed: impl FnOnce() -> Result<Vec<Passage>, SearchError>,
     meta: &PageMeta,
     max_chars: usize,
     opts: &ConversationOptions<'_>,
     eligible: impl Fn(Option<i64>) -> bool,
-) -> Vec<Passage> {
-    let turns = parse_conversation_turns(line_map, evidence, eligible);
-    if max_chars == 0 || !turns.iter().any(|turn| !turn.anchor.is_empty()) {
-        return Vec::new();
+) -> Result<Vec<Passage>, SearchError> {
+    let mut turns = parse_conversation_turns(line_map, eligible);
+    if turns.is_empty() || max_chars == 0 {
+        return indexed();
     }
-    let terms = if opts.weighted_terms.is_empty() {
-        Cow::Owned(weight_query_terms(query_terms))
-    } else {
-        Cow::Borrowed(opts.weighted_terms)
+
+    let limit = opts.max_passages.map_or(usize::MAX, NonZeroUsize::get);
+    let remaining = |passages: &[Passage]| {
+        // Reserve a separator before each additional excerpt.
+        passages.iter().fold(max_chars, |budget, passage| {
+            budget.saturating_sub(passage.text.chars().count() + 1)
+        })
     };
-    let scores = score_turns(&turns, &terms, evidence, opts);
-    let selected = select_turns(&turns, &scores, &terms, max_chars, opts);
-    passages(&turns, selected, &scores, meta, opts)
+    let dialogue = |turns: &[ConversationTurn<'_>], budget| {
+        let terms = if opts.weighted_terms.is_empty() {
+            Cow::Owned(weight_query_terms(evidence.query_terms))
+        } else {
+            Cow::Borrowed(opts.weighted_terms)
+        };
+        let scores = score_turns(turns, &terms, evidence, opts);
+        let selected = select_turns(turns, &scores, &terms, budget, opts);
+        passages(turns, selected, &scores, meta, opts)
+    };
+
+    if anchor_turns(line_map, &mut turns, evidence) {
+        let mut result = dialogue(&turns, max_chars);
+        result.truncate(limit);
+        if !opts.focused || result.len() == limit || evidence.scored_spans.len() == 1 {
+            return Ok(result);
+        }
+
+        // A separate section can also match. Keep the exchange first and
+        // only add passages that fit without displacing a speaker.
+        let mut budget = remaining(&result);
+        if budget > 0 {
+            for passage in indexed()?.into_iter().skip(1) {
+                let size = passage.text.chars().count();
+                if size > budget || turns.iter().any(|turn| turn.overlaps(&passage.span)) {
+                    continue;
+                }
+                result.push(passage);
+                budget = budget.saturating_sub(size + 1);
+                if result.len() == limit || budget == 0 {
+                    break;
+                }
+            }
+        }
+        return Ok(result);
+    }
+
+    // A heading or introduction supplied part of the match. Reserve the
+    // indexed passages first and never quote their contents twice.
+    let mut result = indexed()?;
+    if !opts.focused || result.len() >= limit {
+        return Ok(result);
+    }
+    let budget = remaining(&result);
+    if budget > 0 {
+        turns.retain(|turn| !result.iter().any(|passage| turn.overlaps(&passage.span)));
+        result.extend(dialogue(&turns, budget));
+        result.truncate(limit);
+    }
+    Ok(result)
 }
 
 /// Without corpus frequencies, favor longer terms, names and numbers.
@@ -207,7 +269,7 @@ fn score_turns(
 
     // A directly matched question and its reply are useful together.
     for i in 1..turns.len() {
-        if turns[i - 1].heading != turns[i].heading {
+        if !turns[i].follows(&turns[i - 1]) {
             continue;
         }
         if scores[i].direct {
@@ -244,7 +306,13 @@ fn select_turns(
             .cmp(&turns[b].anchor.is_empty())
             .then_with(|| scores[b].total.total_cmp(&scores[a].total))
     });
-    let first = order[0];
+    let Some(first) = order
+        .iter()
+        .copied()
+        .find(|&i| !turns[i].anchor.is_empty() || scores[i].direct)
+    else {
+        return BTreeMap::new();
+    };
     let turn = &turns[first];
     let cap = if turn.text.chars().count() <= budget {
         budget
@@ -255,12 +323,10 @@ fn select_turns(
     // Each additional turn needs one separator before its text.
     let mut used = excerpt.text.chars().count();
     let mut selected = BTreeMap::from([(first, excerpt)]);
-    for (i, excerpt) in outline(turns, scores, terms, budget, opts) {
-        let cost = excerpt.text.chars().count() + 1;
-        if i != first && used + cost <= budget {
-            selected.insert(i, excerpt);
-            used += cost;
-        }
+    let allowance = (budget.saturating_mul(45) / 100).min(budget - used);
+    for (i, excerpt) in outline(turns, scores, terms, first, allowance, opts) {
+        used += excerpt.text.chars().count() + 1;
+        selected.insert(i, excerpt);
     }
 
     let user_pct = if opts.prefer_assistant { 55 } else { 70 };
@@ -280,8 +346,9 @@ fn select_turns(
     }
 
     let paired_score = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
-        let paired = |j: usize| selected.contains_key(&j) && turns[i].heading == turns[j].heading;
-        let adjacent = (i > 0 && paired(i - 1)) || paired(i + 1);
+        let adjacent =
+            (i > 0 && selected.contains_key(&(i - 1)) && turns[i].follows(&turns[i - 1]))
+                || (selected.contains_key(&(i + 1)) && turns[i + 1].follows(&turns[i]));
         scores[i].total + if adjacent { 1.5 } else { 0.0 }
     };
     order.retain(|i| !selected.contains_key(i));
@@ -325,19 +392,26 @@ fn outline(
     turns: &[ConversationTurn<'_>],
     scores: &[Score],
     terms: &[(ConversationTerm, f64)],
-    budget: usize,
+    first: usize,
+    allowance: usize,
     opts: &ConversationOptions<'_>,
 ) -> BTreeMap<usize, Excerpt> {
     let mut selected = BTreeMap::new();
     if opts.outline_buckets < 3 || turns.len() < 8 {
         return selected;
     }
-    let buckets = opts.outline_buckets.min(turns.len() / 2).clamp(3, 12);
-    let allowance = budget.saturating_mul(45) / 100;
-    let per_bucket = (allowance / buckets).clamp(180, 480);
+    // Keep enough room for a speaker label and a short sentence.
+    let buckets = opts
+        .outline_buckets
+        .min(turns.len() / 2)
+        .min(12)
+        .min(allowance / 64);
+    let mut remaining = allowance;
     let mut seen = BTreeSet::new();
-    let mut used = 0;
     for bucket in 0..buckets {
+        // Leave room for every later interval, including its separator.
+        // A short turn leaves the rest of its share for later excerpts.
+        let share = (remaining / (buckets - bucket)).min(480);
         let start = bucket * turns.len() / buckets;
         let end = (bucket + 1) * turns.len() / buckets;
         let mut best = None;
@@ -356,13 +430,13 @@ fn outline(
             }
         }
         let (i, _) = best.expect("each bucket spans at least two turns");
-        let excerpt = clip_turn(&turns[i], terms, per_bucket, opts);
-        let cost = excerpt.text.chars().count() + 1;
-        if used + cost <= allowance {
-            seen.extend(novelty_tokens(&excerpt.text.to_ascii_lowercase()).map(str::to_owned));
-            selected.insert(i, excerpt);
-            used += cost;
+        if i == first {
+            continue;
         }
+        let excerpt = clip_turn(&turns[i], terms, share - 1, opts);
+        remaining -= excerpt.text.chars().count() + 1;
+        seen.extend(novelty_tokens(&excerpt.text.to_ascii_lowercase()).map(str::to_owned));
+        selected.insert(i, excerpt);
     }
     selected
 }
@@ -383,8 +457,8 @@ fn passages(
         let turn = &turns[idx];
         let heading = turn.heading;
         let heading_line = heading.map(|h| h.line_number);
-        let adjacent = previous == idx.checked_sub(1);
-        previous = Some(idx);
+        let adjacent = previous.is_some_and(|last| turn.follows(last));
+        previous = Some(turn);
         let resolve = |passage: &mut Passage| {
             if opts.resolve_dates
                 && let Some(timestamp) = passage.event_at.or(meta.created_at)
@@ -399,7 +473,6 @@ fn passages(
         };
         if let Some((score, last)) = groups.last_mut()
             && adjacent
-            && last.heading_line == heading_line
         {
             if !anchor.is_empty() && (last.anchor.is_empty() || scores[idx].total > *score) {
                 let base = last.text.len() + 1;
@@ -444,9 +517,6 @@ fn passages(
             .cmp(&b.1.anchor.is_empty())
             .then_with(|| b.0.total_cmp(&a.0))
     });
-    if let Some(limit) = opts.max_passages {
-        groups.truncate(limit.get());
-    }
     groups.into_iter().map(|(_, passage)| passage).collect()
 }
 
@@ -454,7 +524,6 @@ fn passages(
 /// such as "Pros:" or "Example:" cannot split a turn.
 fn parse_conversation_turns<'a>(
     map: &'a LineMap<'_>,
-    evidence: &ConversationEvidence<'_>,
     eligible: impl Fn(Option<i64>) -> bool,
 ) -> Vec<ConversationTurn<'a>> {
     let mut starts = Vec::new();
@@ -480,13 +549,7 @@ fn parse_conversation_turns<'a>(
         starts = names;
     }
 
-    // The chunk starts at a raw file offset, possibly inside a very long
-    // line. Its highlights and the turn text both use normalized newlines.
-    let Some(base) = map.decoded_offset(evidence.chunk_start) else {
-        return Vec::new();
-    };
     let mut turns = Vec::new();
-    let mut covered = 0;
     for (i, &(start, role)) in starts.iter().enumerate() {
         let heading = map.heading_for_line(start);
         let timestamp = heading.and_then(|h| h.date.as_ref().map(|(_, time)| *time));
@@ -504,23 +567,10 @@ fn parse_conversation_turns<'a>(
         }
         let text = map.slice_lines(start, end);
         let at = map.lines[start].decoded_start;
-        let end_offset = at + text.len();
-        let remaining = &evidence.matches[covered..];
-        let count = remaining.partition_point(|&(_, stop)| base + stop <= end_offset);
-        let anchor = if let Some(&(pos, _)) = remaining[..count].first() {
-            // The heading or an introduction supplied a required term.
-            if base + pos < at {
-                return Vec::new();
-            }
-            let hit = match_anchor(&map.text[base..], &remaining[..count]);
-            base + hit.start - at..base + hit.end - at
-        } else {
-            0..0
-        };
-        covered += count;
         turns.push(ConversationTurn {
+            ordinal: i,
             role,
-            anchor,
+            anchor: 0..0,
             heading,
             span: map.span_for_lines(start, end),
             text,
@@ -528,10 +578,34 @@ fn parse_conversation_turns<'a>(
             lower: text.to_ascii_lowercase(),
         });
     }
-    if covered != evidence.matches.len() {
-        return Vec::new();
-    }
     turns
+}
+
+/// Every highlight must belong to a speaker to replace the indexed
+/// passage. Chunk offsets are raw bytes, while highlights and turn
+/// text use normalized newlines.
+fn anchor_turns(
+    map: &LineMap<'_>,
+    turns: &mut [ConversationTurn<'_>],
+    evidence: &ConversationEvidence<'_>,
+) -> bool {
+    let Some(base) = map.decoded_offset(evidence.chunk_start) else {
+        return false;
+    };
+    let mut remaining = evidence.matches;
+    for turn in turns {
+        let end = turn.offset + turn.text.len();
+        let count = remaining.partition_point(|&(_, stop)| base + stop <= end);
+        if let Some(&(pos, _)) = remaining[..count].first() {
+            if base + pos < turn.offset {
+                return false;
+            }
+            let hit = match_anchor(&map.text[base..], &remaining[..count]);
+            turn.anchor = base + hit.start - turn.offset..base + hit.end - turn.offset;
+            remaining = &remaining[count..];
+        }
+    }
+    !evidence.matches.is_empty() && remaining.is_empty()
 }
 
 /// Detects an explicit column-0 standard role marker (`user:`, `human:`,
@@ -908,16 +982,18 @@ mod tests {
         let passages = build_conversation_passages(
             &LineMap::from_raw_bytes(source.as_bytes()).expect("valid text"),
             &ConversationEvidence {
+                query_terms: &["ferry".to_owned()],
                 chunk_start: 0,
                 matches: &[(at, at + "ferry".len())],
                 scored_spans: &[(0, source.len() as u64, 1.0)],
             },
-            &["ferry".to_owned()],
+            || Ok(Vec::new()),
             &PageMeta::default(),
             source.len(),
             &ConversationOptions::default(),
             |date| date.is_some_and(|time| time < before),
-        );
+        )
+        .expect("conversation passages");
         assert_eq!(passages.len(), 1);
         let turn = &passages[0];
         assert_eq!(turn.role.as_deref(), Some("user"));
@@ -947,16 +1023,18 @@ mod tests {
             let passages = build_conversation_passages(
                 &LineMap::from_raw_bytes(source.as_bytes()).expect("valid text"),
                 &ConversationEvidence {
+                    query_terms: &terms,
                     chunk_start: 0,
                     matches: &[(start, start + "schedule".len())],
                     scored_spans: &[(0, source.len() as u64, 1.0)],
                 },
-                &terms,
+                || Ok(Vec::new()),
                 &PageMeta::default(),
                 source.len(),
                 &options,
                 |_| true,
-            );
+            )
+            .expect("conversation passages");
             let headings: Vec<_> = passages
                 .iter()
                 .filter_map(|p| p.heading.as_deref())

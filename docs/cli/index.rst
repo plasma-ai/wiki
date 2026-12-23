@@ -694,8 +694,9 @@ itself.
 
 Wiki ranks passages in a separate index. It considers the best passage
 from each page before filling the candidate pool with additional passages.
-It returns up to two passages per page by default. ``--passages`` adjusts
-that count. ``--limit`` still counts pages.
+By default Wiki returns up to two indexed passages per page. Conversation
+mode can also include groups of speaker turns. ``--passages`` limits the
+combined count per page. ``--limit`` still counts pages.
 
 .. code-block:: console
 
@@ -774,9 +775,12 @@ Each of these options also enables conversation mode.
 - ``--turn-budget N`` caps dialogue at N characters per page (default 4000).
   ``--context-budget N`` shares a character budget across pages by rank.
   Use ``--max-bytes`` for a strict limit on the whole response.
-- ``--focused`` selects relevant excerpts from long turns.
-  ``--outline`` includes a chronological outline for queries about
-  sequence or summaries.
+- ``--focused`` selects relevant excerpts from long turns. If a match
+  falls outside the dialogue, Wiki keeps the indexed passages and uses
+  the remaining space for related turns. A heading starts a new section,
+  so the text beneath it stays separate from the preceding speaker.
+- ``--outline`` spreads excerpts across the conversation for queries
+  about sequence or summaries.
 
 ``wiki match``
 --------------

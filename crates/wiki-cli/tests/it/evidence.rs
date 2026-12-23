@@ -465,6 +465,47 @@ fn conversation_respects_the_passage_limit() -> TestResult {
     Ok(())
 }
 
+/// Checks that long early turns cannot exhaust an outline before the final stop.
+#[test_case(600)]
+#[test_case(1_100)]
+#[test_case(1_200)]
+fn a_short_outline_reaches_the_end_of_the_trip(budget: usize) -> TestResult {
+    let details = "The crew took readings of the wind and tides. ".repeat(8);
+    let crossing = format!("user: We kept sailing south. {details}\nassistant: Duly noted.\n");
+    let log = format!(
+        "user: Our voyage began in Lisbon.\nassistant: Safe travels.\n\
+         {}user: We finally arrived in Dakar. {details}\nassistant: Welcome ashore.\n",
+        crossing.repeat(8)
+    );
+    let sandbox = wiki(&[("log.md", &log)])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "Summarize our voyage",
+            "--blend",
+            "--focused",
+            "--outline",
+            "--turn-budget",
+            &budget.to_string(),
+        ],
+    )?;
+    let outline = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages")
+        .iter()
+        .map(|p| p["text"].as_str().expect("text"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(outline.chars().count() <= budget, "{outline}");
+    let (_, later) = outline.split_once("Lisbon").expect("departure");
+    assert!(
+        later.contains("user: We finally arrived in Dakar."),
+        "{outline}"
+    );
+    Ok(())
+}
+
 /// Checks that conversations and unlabelled prose share the same character budget.
 #[test]
 fn context_budget_counts_passages_across_pages() -> TestResult {

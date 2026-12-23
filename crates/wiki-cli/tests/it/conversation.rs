@@ -275,6 +275,116 @@ fn an_introduction_cannot_be_replaced_by_dialogue(query: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that a policy under its own heading stays separate from the
+/// related exchange and never picks up a later revision.
+#[test]
+fn focused_search_keeps_the_match_and_the_related_exchange() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let exchange = "user: I paid $20 for the ferry.\nassistant: Here are the terms.";
+    let policy = "### Terms\nThe ferry refund takes three days.";
+    let log = format!(
+        "## 2024-03-11\n{exchange}\n{policy}\n\
+         ## 2024-03-12\nuser: My ferry refund took a week.\n"
+    );
+    fs::write(sandbox.work().join("log.md"), log)?;
+    let saved = sandbox.run(&["update", "--snapshot"])?;
+    let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
+    let args = [
+        "search",
+        "ferry refund",
+        "--focused",
+        "--before",
+        "2024-03-12",
+        "--order",
+        "chronological",
+    ];
+    let result = document(&sandbox, &args)?;
+    let hits = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert_eq!(hits[0]["text"], exchange);
+    assert_eq!(hits[0]["role"], "mixed");
+    assert_eq!(hits[1]["text"], policy);
+    assert!(hits[1].get("role").is_none());
+
+    // The policy alone matches both terms in the index.
+    for options in [&["--passages", "1"][..], &["--raw"], &["--snapshot", id]] {
+        let result = document(&sandbox, &[&args[..], options].concat())?;
+        assert_eq!(
+            result["results"][0]["passages"],
+            json!([hits[1]]),
+            "{options:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A quoted speaker and a separate policy can both answer the question.
+#[test]
+fn a_matching_exchange_keeps_the_policy_in_another_section() -> TestResult {
+    let page = "---\ndesc: Island ferry\n---\n## Questions\n\
+        user: Island ferry tickets were expensive. Can I get my money back?\n\
+        assistant: Let me check.\n## Terms\nFerry refunds close Friday.";
+    let hits = passages(page, &["ferry", "--focused", "--passages", "3"])?;
+    let hits = hits.as_array().expect("passages");
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert_eq!(hits[0]["role"], "mixed");
+    assert!(
+        hits[0]["text"]
+            .as_str()
+            .expect("text")
+            .contains("Island ferry")
+    );
+    assert_eq!(hits[1]["text"], "## Terms\nFerry refunds close Friday.");
+    assert!(hits[1].get("role").is_none());
+    Ok(())
+}
+
+/// Speaker labels in a comment do not turn notes into dialogue.
+#[test]
+fn comments_do_not_supply_related_turns() -> TestResult {
+    let page = "## Notes\n<!--\nuser: I paid $50 for the ferry.\nassistant: Noted.\n-->\n\
+        ## Terms\nFerry refunds close Friday.";
+    let hits = passages(page, &["ferry refunds", "--focused"])?;
+    assert_eq!(hits.as_array().expect("passages").len(), 1, "{hits}");
+    assert_eq!(hits[0]["text"], "## Terms\nFerry refunds close Friday.");
+    Ok(())
+}
+
+/// Dialogue can supplement the indexed sections without replacing either.
+#[test_case("user: My ferry ticket cost $20.", true)]
+#[test_case("user: What time is lunch?", false)]
+fn an_outline_keeps_both_policies(question: &str, related: bool) -> TestResult {
+    let page = format!(
+        "## Refunds\nFerry refunds take three days.\n\
+         ## Deadline\nFerry refunds close Friday.\n\
+         ## Questions\n{question}\nassistant: Let me check."
+    );
+    let hits = passages(
+        &page,
+        &[
+            "Summarize ferry refunds",
+            "--blend",
+            "--focused",
+            "--outline",
+        ],
+    )?;
+    let text = hits
+        .as_array()
+        .expect("passages")
+        .iter()
+        .map(|p| p["text"].as_str().expect("text"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("three days") && text.contains("Friday"),
+        "{text}"
+    );
+    assert_eq!(text.contains(question), related, "{text}");
+    Ok(())
+}
+
 /// Checks that byte selection keeps the qualifying exchange ahead of
 /// earlier context, even when the output is requested in date order.
 #[test]

@@ -183,7 +183,7 @@ pub(crate) struct LineRecord {
     pub(crate) raw_end: u64,
     /// Index into [`LineMap::headings`] of the enclosing heading at this line.
     pub(crate) enclosing_heading: Option<usize>,
-    /// A speaker label may only start a turn in the body outside a code fence.
+    /// A speaker label may only start a turn outside frontmatter, fences and comments.
     prose: bool,
 }
 
@@ -219,7 +219,7 @@ impl<'a> LineMap<'a> {
         for (idx, line) in text::split_lines(&text).enumerate() {
             let raw_end = raw_start + line.len();
             let decoded_end = decoded_start + line.len();
-            let prose = idx >= skip && tracker.fence.is_none();
+            let prose = idx >= skip && tracker.fence.is_none() && !tracker.comment;
             if idx >= skip
                 && let Some(heading) = tracker.visit(idx + 1, line)
             {
@@ -232,7 +232,7 @@ impl<'a> LineMap<'a> {
                 raw_start: raw_start as u64,
                 raw_end: raw_end as u64,
                 enclosing_heading: headings.len().checked_sub(1),
-                prose: prose && tracker.fence.is_none(),
+                prose: prose && tracker.fence.is_none() && !tracker.comment,
             });
 
             // Only CRLF consumes two raw bytes for one decoded newline.

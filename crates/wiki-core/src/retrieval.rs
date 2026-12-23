@@ -459,6 +459,7 @@ struct ChunkRow {
 }
 
 /// A match belongs to the chunk text, or solely to its enclosing heading.
+#[derive(Clone)]
 enum Highlights {
     Text(Vec<(usize, usize)>),
     Heading(SourceSpan, Range<usize>),
@@ -1202,18 +1203,9 @@ fn search_passages_inner(
             }
         };
         let matches = highlights(first_row)?;
-        let mut passages = if let Some(conversation) = &conversation
-            && first_row.match_field.is_none()
-            && let Highlights::Text(spans) = &matches
-            && !spans.is_empty()
-        {
-            conversation.passages(first_row, &bucket, &meta, budget, spans)?
-        } else {
-            Vec::new()
-        };
-        if passages.is_empty() {
+        let indexed = |matches| {
             let mut first = Some(matches);
-            passages = indexed_passages(
+            indexed_passages(
                 &connection,
                 eligibility,
                 &bucket,
@@ -1224,8 +1216,17 @@ fn search_passages_inner(
                     Some(matches) => Ok(matches),
                     None => highlights(row),
                 },
-            )?;
-        }
+            )
+        };
+        let passages = if let Some(conversation) = &conversation
+            && first_row.match_field.is_none()
+        {
+            conversation.passages(&bucket, &meta, budget, &matches, || {
+                indexed(matches.clone())
+            })?
+        } else {
+            indexed(matches)?
+        };
 
         hits.push(EvidenceHit {
             path: first_row.path.clone(),
@@ -1266,17 +1267,23 @@ struct Conversation<'a> {
 impl Conversation<'_> {
     fn passages(
         &self,
-        first: &ChunkRow,
         bucket: &[ScoredChunk<'_>],
         meta: &PageMeta,
         budget: usize,
-        matches: &[(usize, usize)],
+        highlights: &Highlights,
+        indexed: impl FnOnce() -> Result<Vec<Passage>, SearchError>,
     ) -> Result<Vec<Passage>, SearchError> {
+        let matches = match highlights {
+            Highlights::Text(spans) if !spans.is_empty() => spans.as_slice(),
+            Highlights::Heading(..) if self.options.focused => &[],
+            _ => return indexed(),
+        };
+        let first = bucket[0].row;
         let Ok(relative) = RelativePath::new(first.path.as_str()) else {
             return Err(SearchError::MissingDocument);
         };
         let Ok(raw) = read::read_bytes(self.root, &relative) else {
-            return Ok(Vec::new());
+            return indexed();
         };
         let digest: Vec<u8> = self.connection.query_row(
             "SELECT digest FROM pages WHERE id = ?",
@@ -1285,7 +1292,7 @@ impl Conversation<'_> {
         )?;
         let actual: [u8; 32] = Sha256::digest(&raw).into();
         if digest != actual {
-            return Ok(Vec::new());
+            return indexed();
         }
 
         let mut scored_spans: Vec<_> = bucket
@@ -1302,12 +1309,13 @@ impl Conversation<'_> {
             outline_buckets = 0;
         }
         let evidence = ConversationEvidence {
+            query_terms: self.query_terms,
             chunk_start: first.byte_start,
             matches,
             scored_spans: &scored_spans,
         };
         let Ok(map) = LineMap::from_raw_bytes(&raw) else {
-            return Ok(Vec::new());
+            return indexed();
         };
         let terms = self
             .weights
@@ -1317,10 +1325,10 @@ impl Conversation<'_> {
             outline_buckets,
             ..self.options
         };
-        Ok(build_conversation_passages(
+        build_conversation_passages(
             &map,
             &evidence,
-            self.query_terms,
+            indexed,
             meta,
             budget.min(raw.len()),
             &options,
@@ -1329,7 +1337,7 @@ impl Conversation<'_> {
                     .version
                     .includes_event(date.or(meta.event_at).or(meta.created_at))
             },
-        ))
+        )
     }
 }
 
@@ -1343,7 +1351,7 @@ pub fn order_hits(hits: &mut [EvidenceHit], chronological: bool) {
                 let date = p.event_at.or(page_date);
                 (date.is_none(), date, p.span.byte_start)
             });
-        } else if hit.passages.first().is_some_and(|p| p.role.is_some()) {
+        } else if hit.passages.iter().any(|p| p.role.is_some()) {
             hit.passages.sort_by_key(|p| p.span.byte_start);
         }
     }
