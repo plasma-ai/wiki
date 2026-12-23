@@ -231,6 +231,17 @@ pub(crate) fn run(
     } else {
         Cow::Borrowed(args.pattern.as_str())
     };
+    // Normalization preserves character positions. Report the original
+    // spelling on both compile and search failures.
+    let original_pattern = |mut error| {
+        if let MatchError::Invalid { pattern, .. }
+        | MatchError::Unsupported { pattern, .. }
+        | MatchError::Search { pattern, .. } = &mut error
+        {
+            pattern.clone_from(&args.pattern);
+        }
+        error
+    };
     let hints = re::hints(&pattern).map_err(MatchError::Digits)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let compiled = matching::compile(&settings, &pattern, args.ignore_case);
@@ -239,7 +250,7 @@ pub(crate) fn run(
             output.hint(hint_line(hint))?;
         }
     }
-    let search = compiled?;
+    let search = compiled.map_err(original_pattern)?;
     // Keep the simple scans for ordinary output, even with a byte limit.
     let mode = if options != MatchOptions::default() {
         MatchMode::Context(options, settings.timestamp().map_err(MatchError::Settings)?)
@@ -271,7 +282,7 @@ pub(crate) fn run(
             output.event(&notice)?;
         }
     }
-    let matched = result?;
+    let matched = result.map_err(original_pattern)?;
     // grep's convention: no match is the answer no, told on stderr.
     if matched.is_empty() {
         output.notice("No matches found.")?;

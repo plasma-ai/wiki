@@ -286,6 +286,29 @@ fn normalization_removes_only_redundant_global_flags() -> TestResult {
     Ok(())
 }
 
+/// Checks that diagnostics point into the pattern as entered, counting characters.
+#[test]
+fn normalization_preserves_the_pattern_in_errors() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    for (pattern, expected) in [
+        (
+            "é(?i)[",
+            "error: Invalid regex 'é(?i)[': unterminated character set at position 5\n",
+        ),
+        (
+            "a(?i)(?>b)",
+            "error: 'a(?i)(?>b)' is a regex this engine does not run: \
+             unsupported construct: atomic group\n",
+        ),
+    ] {
+        let output = sandbox.run(&["match", pattern, "-i", "--normalize-flags"])?;
+        assert_eq!(output.status.code(), Some(2), "{pattern}: {output}");
+        assert_eq!(output.stdout, "", "{pattern}");
+        assert_eq!(output.stderr, expected, "{pattern}");
+    }
+    Ok(())
+}
+
 /// A malformed fence must not hide a session. Heading-like code and
 /// invalid closing markers cannot move a match into another session.
 #[test_case("    ~~~"; "indented marker")]
