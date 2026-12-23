@@ -210,6 +210,33 @@ fn support_requires_a_tokenizer_match() -> TestResult {
     Ok(())
 }
 
+/// A section can be in range even when the only mention of the
+/// requested fact is in a title outside that range.
+#[test_case("event_date: 2024-07-01", "--before", "2024-02-01"; "later title")]
+#[test_case("created: 2023-12-01", "--after", "2024-01-01"; "earlier title")]
+#[test_case("", "--as-of", "2024-02-01"; "undated title")]
+fn support_requires_an_eligible_title(date: &str, bound: &str, cutoff: &str) -> TestResult {
+    let log = format!("---\ntitle: Café\n{date}\n---\n## 2024-01-15\nFerry boarding.\n");
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("other.md", "Ferry tickets."),
+        ("third.md", "Ferry visitors."),
+    ])?;
+    let args = [
+        "search",
+        "ferry cafe",
+        "--any",
+        bound,
+        cutoff,
+        "--support-aware",
+    ];
+    let result = document(&sandbox, &args)?;
+    assert_eq!(paths(&result), ["log.md"]);
+    let filtered = sandbox.run(&[&args[..], &["--min-score", "0.75"]].concat())?;
+    assert_eq!(filtered.status.code(), Some(1), "{filtered}");
+    Ok(())
+}
+
 /// The rare term gives the passage full support and selects the turn
 /// containing the fact, even when the spelling differs from the query.
 #[test_case("Élan", "Élan", &[]; "capital")]

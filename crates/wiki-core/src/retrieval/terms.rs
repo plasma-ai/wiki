@@ -9,6 +9,7 @@ use wiki_pytext::text;
 use wiki_pytext::unicode;
 
 use super::ChunkRow;
+use super::VersionFilter;
 use super::coordinate;
 use crate::evidence::ConversationTerm;
 use crate::evidence::LineMap;
@@ -363,11 +364,13 @@ fn matching_chunks(tables: &[&str]) -> String {
 
 impl Weights {
     /// Check the requested facts in one lookup across all candidates. A
-    /// matching display title supports every chunk of the page.
+    /// matching display title supports the page's chunks only if its own
+    /// date is eligible, independently of any section date.
     pub(super) fn unsupported(
         &self,
         connection: &Connection,
         rows: &[ChunkRow],
+        version: VersionFilter,
     ) -> Result<HashSet<i64>, SearchError> {
         if self.specific_attrs.is_empty() {
             return Ok(HashSet::new());
@@ -393,7 +396,9 @@ impl Weights {
             }
         }
         for row in rows {
-            if !pending_titles.contains_key(&row.page_id) {
+            if !pending_titles.contains_key(&row.page_id)
+                && version.includes_event(row.page_event_us.or(row.created_us))
+            {
                 missing.remove(&row.chunk_id);
             }
         }

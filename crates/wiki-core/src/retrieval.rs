@@ -1064,7 +1064,7 @@ fn search_passages_inner(
     let unsupported = if options.support_aware
         && !matches!(temporal_intent, Some(TemporalIntent::OnDate { .. }))
     {
-        terms.unsupported(&connection, &chunk_rows)?
+        terms.unsupported(&connection, &chunk_rows, effective_version)?
     } else {
         HashSet::new()
     };
