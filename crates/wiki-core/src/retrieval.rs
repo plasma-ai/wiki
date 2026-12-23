@@ -44,8 +44,9 @@ use crate::search::build_match_expressions;
 use crate::search::map_passage_query_error;
 use crate::settings::Settings;
 use crate::temporal::TemporalIntent;
+use crate::temporal::TemporalMode;
+use crate::temporal::TemporalQuery;
 use crate::temporal::TimeFilter;
-use crate::temporal::extract_explicit_as_of;
 use crate::temporal::extract_temporal_intent;
 use crate::temporal::format_date;
 use crate::temporal::resolve_relative_dates;
@@ -130,27 +131,19 @@ impl VersionFilter {
 fn effective_version(
     query: &Query<'_>,
     options: &PassageSearchOptions,
-    intent: Option<&TemporalIntent>,
-) -> VersionFilter {
+) -> (VersionFilter, TemporalQuery) {
     let mut version = options.version;
-    if version.has_bounds() || query.raw {
-        return version;
+    if version.has_bounds() || query.raw || !(options.temporal_intent || options.auto_as_of) {
+        return (version, TemporalQuery::default());
     }
-    version.as_of = match intent {
-        Some(TemporalIntent::StateAsOf { cutoff_us }) => Some(*cutoff_us),
-        Some(TemporalIntent::Before {
-            day_start_us,
-            day_end_us,
-            allow_anchor_day,
-        }) => Some(if *allow_anchor_day {
-            *day_end_us
-        } else {
-            day_start_us.saturating_sub(1)
-        }),
-        None if options.auto_as_of => extract_explicit_as_of(query.text),
-        _ => None,
+    let mode = if options.temporal_intent {
+        TemporalMode::Intent
+    } else {
+        TemporalMode::AutoAsOf
     };
-    version
+    let temporal = extract_temporal_intent(query.text, mode, options.reference_date);
+    version.as_of = temporal.as_of;
+    (version, temporal)
 }
 
 /// Output ordering of top-K hits selected by relevance.
@@ -885,22 +878,17 @@ fn search_passages_inner(
     } else {
         options.mode
     };
-    // A tag restricts the page, independently of which field matched.
-    let plan = build_match_expressions(
-        &Query {
-            tag: None,
-            ..*query
-        },
-        effective_mode,
-    )?;
-
-    let temporal_intent = if options.temporal_intent && !options.version.has_bounds() && !query.raw
-    {
-        extract_temporal_intent(query.text, options.reference_date)
-    } else {
-        None
+    let (effective_version, temporal) = effective_version(query, options);
+    let temporal_intent = temporal.intent;
+    // The tag restricts the page independently of which field matched.
+    let tag = query.tag;
+    let original = query.text;
+    let query = &Query {
+        text: temporal.terms.as_deref().unwrap_or(original),
+        tag: None,
+        ..*query
     };
-    let effective_version = effective_version(query, options, temporal_intent.as_ref());
+    let plan = build_match_expressions(query, effective_mode)?;
 
     let (connection, scope) = if let Some(snapshot_id) = options.snapshot.as_deref() {
         let conn = retrieval_index::open_snapshot(listing.root(), snapshot_id, context)?;
@@ -913,7 +901,7 @@ fn search_passages_inner(
     let eligibility = Eligibility {
         scope: &scope,
         version: effective_version,
-        tag: query.tag,
+        tag,
     };
     let limit_u64 = limit.unwrap_or(DEFAULT_LIMIT);
     let (default_mult, default_floor) = if options.facets || options.blend {
@@ -935,7 +923,11 @@ fn search_passages_inner(
         eligibility,
         limit: i64::try_from(candidate_limit).unwrap_or(i64::MAX),
     };
-    let mut candidates = search.collect(query, plan, options, temporal_intent.as_ref(), context)?;
+    // A date can supply candidates on its own only for a calendar lookup.
+    let calendar = temporal_intent
+        .as_ref()
+        .filter(|_| temporal.terms.is_none());
+    let mut candidates = search.collect(query, plan, options, calendar, context)?;
     let mode_used = candidates.mode_used;
     let evaluated_candidates = candidates.chunks.len();
     if evaluated_candidates == 0 {
@@ -1175,7 +1167,7 @@ fn search_passages_inner(
     let chronological = match options.order {
         ResultOrder::Relevance => false,
         ResultOrder::Chronological => true,
-        ResultOrder::Adaptive => should_order_chronologically(query.text, temporal_intent.as_ref()),
+        ResultOrder::Adaptive => should_order_chronologically(original, temporal_intent.as_ref()),
     };
     if chronological && !options.defer_sort {
         sort_hits_chronologically(&mut hits);

@@ -124,8 +124,17 @@ fn date_windows_rank_matches_and_cutoffs_exclude_later_events() -> TestResult {
         hits[..2].contains(&"dock.md") && hits[..2].contains(&"return.md"),
         "{range}"
     );
-    // A date can also find a report whose wording omits the query term.
-    assert!(hits.contains(&"repair.md"), "{range}");
+    assert!(!hits.contains(&"repair.md"), "{range}");
+
+    // Asking for the period alone includes every report in it.
+    let calendar = search("between 2024-03-10 and 2024-03-11")?;
+    let mut reports = paths(&calendar);
+    reports.sort_unstable();
+    assert_eq!(reports, ["dock.md", "repair.md", "return.md"]);
+
+    let absent = sandbox.run(&["search", "avalanche on March 10, 2024", "--temporal-intent"])?;
+    assert_eq!(absent.status.code(), Some(1), "{absent}");
+    assert_eq!(absent.stdout, "");
 
     for query in [
         "ferry as of 2024-03-10",

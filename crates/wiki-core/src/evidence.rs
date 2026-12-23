@@ -111,17 +111,31 @@ pub(crate) struct HeadingRecord {
 #[derive(Debug, Default)]
 pub(crate) struct HeadingTracker {
     fence: Option<(u8, usize)>,
+    comment: bool,
     /// Dated ancestors, from the outermost to the innermost heading.
     dates: Vec<(u8, String, i64)>,
 }
 
 impl HeadingTracker {
-    /// Returns any heading on this line, ignoring fenced code.
+    /// Returns any heading outside fenced code and HTML comment blocks.
     pub(crate) fn visit(&mut self, line_number: usize, line: &str) -> Option<HeadingRecord> {
         if let Some((marker, length)) = self.fence {
             if is_closing_fence(line, marker, length) {
                 self.fence = None;
             }
+            return None;
+        }
+        // As in wiki_format::find_heading, a fence inside a comment is
+        // text, and so is a comment inside a fence.
+        if self.comment {
+            self.comment = !line.contains("-->");
+            return None;
+        }
+        let start = text::lstrip_chars(line, " ");
+        if line.len() - start.len() <= 3
+            && let Some(rest) = start.strip_prefix("<!--")
+        {
+            self.comment = !rest.contains("-->");
             return None;
         }
         if let Some(opened) = opening_fence(line) {

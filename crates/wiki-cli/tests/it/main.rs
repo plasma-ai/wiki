@@ -32,6 +32,7 @@ mod search;
 mod skills;
 mod streams;
 mod support;
+mod temporal;
 mod threads;
 mod timings;
 mod trace;
