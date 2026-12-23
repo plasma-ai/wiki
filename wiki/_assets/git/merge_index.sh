@@ -126,10 +126,9 @@ for SIDE in ours theirs; do
     if [[ ! -s "$WORK/${SIDE}_separator" ]] \
         && [[ -s "$WORK/base_separator" || -s "$WORK/ours_separator" || -s "$WORK/theirs_separator" ]]; then
         merge_region "$OURS" /dev/null "$THEIRS" "$WORK/result_conflict"
-        HINT='<!-- index *** separator missing on one side: likely'
-        HINT+=' formatter damage; restore the *** line (wiki update'
-        HINT+=' repairs it), redo the merge, and delete this line when'
-        HINT+=' resolving -->'
+        HINT='<!-- index *** separator missing on one side: place or'
+        HINT+=' restore the *** line between the rows and the prose,'
+        HINT+=' redo the merge, and delete this line when resolving -->'
         MARKER=$(printf '%*s' "$MARKER_SIZE" '' | tr ' ' '<')
         # Against an empty base, a truncated side reads as unchanged.
         # Show the empty side explicitly so the deletion needs a decision.

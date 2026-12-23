@@ -802,10 +802,10 @@ fn an_add_add_conflict_survives_until_the_author_resolves_it() -> TestResult {
 
 /// Checks that losing a delimiter surfaces both versions of the entire
 /// region, with a single repair hint above the first marker.
-#[test]
-fn a_lost_delimiter_makes_a_whole_file_conflict() -> TestResult {
+#[test_case("# w\n\n***\n\nNotes.\n"; "delimiter lost")]
+#[test_case("# w\n\nNotes.\n"; "delimiter added on one side")]
+fn a_missing_delimiter_makes_a_whole_file_conflict(base: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
-    let base = "# w\n\n***\n\nNotes.\n";
     let ours = "# w\n\n[[a|a]]: A.\n\n***\n\nOurs.\n";
     let theirs = "# w\n\n[[b|b]]: B.\n\n---\n\nTheirs.\n";
     let result = merge(&sandbox, "_index.md", [base, ours, theirs], 1)?;
@@ -813,7 +813,8 @@ fn a_lost_delimiter_makes_a_whole_file_conflict() -> TestResult {
     let (before, after) = result
         .split_once("<<<<<<<<<<< ours\n")
         .expect("an opening marker");
-    assert!(before.contains("restore the *** line"), "{result}");
+    assert!(before.contains("the *** line"), "{result}");
+    assert!(!before.contains("formatter damage"), "{result}");
     assert!(
         before.ends_with("delete this line when resolving -->\n"),
         "{result}"

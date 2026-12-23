@@ -70,8 +70,7 @@ pub enum WriteOutcome {
     /// The file or a folder on its path changed, so the writer leaves it
     /// alone. `update` says so with [`Notice::WriteSkip`].
     Skipped,
-    /// The file's folder is gone, so the write has nowhere to land, and is
-    /// dropped.
+    /// The folder for a new file is gone, so the write has nowhere to land.
     Dropped,
     /// The file is written.
     Written,
@@ -119,7 +118,7 @@ pub fn apply(root: &Path, plan: &Plan, context: Context<'_>) -> Run<Vec<Relative
 /// close the quote that kept a blank line as content.
 ///
 /// A new file whose folder is gone has nowhere to land. Its write is
-/// dropped, as is a write that fails after the open folder is removed.
+/// dropped. An existing file that disappears counts as a change instead.
 ///
 /// # Errors
 ///
@@ -244,7 +243,7 @@ fn stamped<'t>(planned: &'t str, now: &str) -> Result<Cow<'t, str>, StampError> 
 }
 
 /// Skips a claimed name or a replacement that is no longer a regular file.
-/// A write that fails because its folder vanished is dropped.
+/// Report a vanished folder just as when opening it before the last read.
 fn land(
     parent: &OwnedFd,
     file: &Path,
@@ -266,7 +265,11 @@ fn land(
         | WriteAtomicError::Replace { error, .. } => error.kind() == io::ErrorKind::NotFound,
     };
     if missing || rustix::fs::fstat(parent).is_ok_and(|stat| stat.st_nlink == 0) {
-        Ok(WriteOutcome::Dropped)
+        Ok(if creating {
+            WriteOutcome::Dropped
+        } else {
+            WriteOutcome::Skipped
+        })
     } else {
         Err(ApplyError::Write(failure))
     }
@@ -327,7 +330,7 @@ mod tests {
         Ok(())
     }
 
-    /// Checks that a lost folder drops a write but a new directory in a page's place is skipped.
+    /// A lost folder drops only a new file. Report a missing or replaced page.
     #[test]
     fn a_failure_after_the_last_read_depends_on_the_parent() -> anyhow::Result<()> {
         let top = TempDir::new()?;
@@ -341,7 +344,7 @@ mod tests {
         fs::remove_dir(&file)?;
         assert_eq!(
             land(&parent, &page, b"text", false, context)?,
-            WriteOutcome::Dropped
+            WriteOutcome::Skipped
         );
         File::create(&file)?;
         assert_eq!(
