@@ -741,9 +741,12 @@ Dates and versions
   that cutoff. For example, “ferry before March 1, 2024” with
   ``--after 2024-01-01`` searches January and February.
   Explicit filters take precedence over ranking cues. A calendar lookup
-  keeps only sessions that satisfy the filters.
+  keeps only sessions that satisfy the filters. A date by itself selects
+  that UTC day. With a cutoff such as “before 2026-03-01” and no subject,
+  Wiki selects the most recent eligible sessions first.
   ``--reference-date`` enables this option and sets the starting date for
-  relative expressions.
+  relative expressions. For example, “in the past week” with the reference
+  date ``2026-03-15`` includes March 8 through March 15.
 - ``--resolve-dates`` uses each passage's timestamp to interpret phrases
   such as “yesterday”. Text output shows the date below the passage.
   JSON includes it in ``resolved_dates``.

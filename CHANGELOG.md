@@ -47,12 +47,16 @@ releases.
   links, report only completed writes and stop if a loaded policy disappears.
   Section creation rechecks Git exclusions and refuses to sweep a replacement
   parent. Git checks treat scope names containing wildcard characters literally.
-- Repairs preserve comments and significant blank lines. A description cannot
-  introduce a conflict marker or lint directive in a parent row. A display field
-  that aliases `updated` is left for manual repair.
-- Git merges protect prose after a damaged index delimiter, preserve quoted keys
-  and multiline dates, and leave unsupported YAML to the text merge. A complete
-  conflict with short markers also blocks updates.
+- Repairs preserve YAML comments and significant blank lines. Pages skipped for
+  manual repair keep their original line endings. A description cannot introduce
+  a conflict marker or lint directive in a parent row. A display field that
+  aliases `updated` is left for manual repair.
+- When a thematic break could belong to either a description or the overview,
+  `wiki update` warns and leaves the index alone. Check the last row and restore
+  the `***` delimiter before the overview.
+- Git merges preserve authored asset descriptions, quoted and anchored timestamp
+  keys and multiline dates. They leave unsupported YAML to the text merge. A
+  complete conflict with short markers also blocks updates.
 - Search validates raw queries before combining them with tag filters. A failed
   file lookup keeps the last searchable copy until the next refresh. Ctrl-C
   interrupts a refresh waiting for another writer to release the index. Search
@@ -696,11 +700,10 @@ commands match 1.11 apart from them and the output changes under Breaking.
 - A page whose path is not valid UTF-8 is merged as a file the wiki does not
   manage: git's text merge, with no stamps settled. An `_index.md` under such a
   path still takes the index merge.
-- A merge whose git writes to stderr while stderr is a closed pipe exits with
-  git's own code. 1.x exits 243, which git takes as a failed merge, not a
-  conflict: where git's code is 0 or 1, 2.0 settles the merge or records the
-  conflict, and 1.x stops the merge with
-  `error: failed to execute internal merge`.
+- When Git writes to a closed stderr pipe, the merge driver keeps Git's exit
+  code except for 128, which becomes 255 so Git stops the merge. For exit 0 or
+  1, 2.0 settles the merge or records the conflict. In 1.x the driver exits 243
+  and Git stops with `error: failed to execute internal merge`.
 - A merge interrupted while git runs prints nothing git wrote to stderr, where
   1.x prints it before `Interrupted.`.
 - When `bash` or `git` cannot be started, the error line starts `error:` where

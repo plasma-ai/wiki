@@ -471,7 +471,12 @@ its meaning:
 ``Index missing *** delimiter``
    The generated/authored boundary is gone; when a ``---``-style thematic
    break stands in its place, the message names likely formatter damage.
-   Update repairs the index.
+   Update repairs the index when it can identify the boundary.
+
+``Ambiguous index delimiter``
+   A thematic break could be part of the description or the start of the
+   overview. Check the last generated row. Restore the ``***`` delimiter or
+   escape the break in the description before running ``wiki update``.
 
 ``Hyphen dangle (line N)`` / ``Wrapped list marker (line N)``
    Hand-wrapping artifacts: a line break inside a hyphenated word, or a
