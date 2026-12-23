@@ -9,20 +9,25 @@
 mod build_script;
 mod clock;
 mod completion;
+mod conversation;
 mod evidence;
 mod init;
 mod interrupt;
 mod links;
 mod lint;
 mod map;
+mod match_context;
 mod matching;
 mod merge;
 mod new;
 #[cfg(feature = "probe")]
 mod probe;
+mod ranking;
 mod read;
+mod relations;
 mod retrieval;
 mod retrieval_cache;
+mod retrieval_workflows;
 mod search;
 mod skills;
 mod streams;

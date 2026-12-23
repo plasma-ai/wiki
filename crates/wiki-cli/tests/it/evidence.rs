@@ -304,3 +304,121 @@ fn metadata_spans_refer_to_source_lines() -> TestResult {
     }
     Ok(())
 }
+
+/// Checks that relaxed title matches distinguish a filename from dated frontmatter.
+#[test]
+fn title_hits_report_only_the_metadata_the_page_supplies() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("ferry.md"), "No sailing on Sundays.\n")?;
+    fs::write(
+        sandbox.work().join("schedule.md"),
+        "---\ntitle: Ferry schedule\nevent_date: '1970-01-01'\n\
+         created: '1970-01-01T01:00:01+01:00'\nupdated: '1970-01-01T00:00:02.125Z'\n\
+         ---\nSee the departures board.\n",
+    )?;
+    let search = |options: &[&str]| {
+        let mut command = sandbox.command(&[
+            "search",
+            "timetable for fer",
+            "--prefix",
+            "--relaxed",
+            "--limit",
+            "2",
+        ]);
+        command.args(options);
+        sandbox.observe(command)
+    };
+    let text = search(&["--with-heading", "--show-meta"])?;
+    assert!(text.status.success(), "{text}");
+    assert!(text.stdout.contains("L2-2 (title) [1970-01-01]"), "{text}");
+    let output = search(&["--with-heading", "--show-meta", "--json"])?;
+    assert!(output.status.success(), "{output}");
+    let document: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(document["summary"]["mode"], "any");
+    let hits = document["results"].as_array().expect("results");
+    let hit = |path: &str| hits.iter().find(|hit| hit["path"] == path).expect("page");
+    assert_eq!(hit("ferry.md")["meta"], json!({"title": "ferry"}));
+    assert_eq!(
+        hit("schedule.md")["meta"],
+        json!({
+            "title": "Ferry schedule",
+            "event_date": "1970-01-01",
+            "event_at": 0,
+            "created_at": 1_000_000,
+            "updated_at": 2_125_000
+        })
+    );
+    for hit in hits {
+        let passage = &hit["passages"][0];
+        assert_eq!(passage["match_field"], "title");
+        assert!(passage.get("heading").is_none());
+        assert!(passage.get("heading_line").is_none());
+    }
+
+    // Neither page mentions a timetable. The score floor applies to both
+    // snippets and evidence even when the query falls back to any term.
+    for options in [
+        &["--min-score", "1"][..],
+        &["--min-score", "1", "--show-meta"],
+    ] {
+        let strict = search(options)?;
+        assert_eq!(strict.status.code(), Some(1), "{strict}");
+        assert_eq!(strict.stdout, "");
+    }
+    Ok(())
+}
+
+/// Checks that a byte budget selects the strongest hits before sorting them by date.
+#[test]
+fn chronological_text_keeps_the_most_relevant_pages() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    for (path, date, title, heading) in [
+        ("early.md", "2024-01-03", "Notes", "Departure"),
+        ("middle.md", "2024-01-05", "Wildlife", "Walrus"),
+        ("late.md", "2024-01-07", "Walrus", "Walrus sightings"),
+    ] {
+        fs::write(
+            sandbox.work().join(path),
+            format!(
+                "---\ntitle: {title}\nevent_date: '{date}'\n---\n## {heading}\n\
+                 We saw a walrus yesterday.\n"
+            ),
+        )?;
+    }
+    let search = |options: &[&str]| {
+        let mut command = sandbox.command(&[
+            "search",
+            "walrus",
+            "--with-heading",
+            "--show-meta",
+            "--resolve-dates",
+        ]);
+        command.args(options);
+        sandbox.observe(command)
+    };
+    let ranked = search(&["--limit", "2"])?;
+    assert!(ranked.status.success(), "{ranked}");
+    let budget = ranked.stdout.len();
+    let clipped = search(&[
+        "--order",
+        "chronological",
+        "--max-bytes",
+        &budget.to_string(),
+    ])?;
+    assert!(clipped.status.success(), "{clipped}");
+    assert_eq!(clipped.stdout.len(), budget);
+    assert_eq!(
+        clipped.stderr,
+        format!("Output truncated at {budget} bytes.\n")
+    );
+    assert!(!clipped.stdout.contains("early.md"), "{clipped}");
+    let (first, last) = clipped.stdout.split_once("late.md").expect("latest page");
+    assert!(
+        first.contains("middle.md  [2024-01-05]  Wildlife"),
+        "{clipped}"
+    );
+    assert!(first.contains("5: ## Walrus"), "{clipped}");
+    assert!(first.contains("yesterday = 2024-01-04"), "{clipped}");
+    assert!(last.contains("yesterday = 2024-01-06"), "{clipped}");
+    Ok(())
+}

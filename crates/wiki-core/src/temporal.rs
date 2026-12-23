@@ -814,6 +814,41 @@ mod tests {
         assert!(edge_pairs.contains(&("next monday", "2023-05-29")));
 
         assert!(resolve_relative_dates("yesterdayé and 2–3 weeks ago", anchor).is_empty());
+        assert!(resolve_relative_dates("today", i64::MAX).is_empty());
+
+        // A weekday matching the anchor means a full week earlier or later.
+        for (phrase, date) in [
+            ("last Thursday", "2023-05-18"),
+            ("last Wednesday", "2023-05-24"),
+            ("tomorrow", "2023-05-26"),
+            ("next Friday", "2023-05-26"),
+            ("next Saturday", "2023-05-27"),
+            ("next Sunday", "2023-05-28"),
+            ("next Thursday", "2023-06-01"),
+        ] {
+            let dates = resolve_relative_dates(phrase, anchor);
+            assert_eq!(
+                dates.first().map(|d| d.date.as_str()),
+                Some(date),
+                "{phrase}"
+            );
+        }
+    }
+
+    /// Checks that spelled-out month counts cross the year without inventing a day.
+    #[test]
+    fn resolves_months_across_new_year() {
+        let anchor = parse_bound("2024-01-31").expect("end of January");
+        let counts = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve",
+        ];
+        for (index, count) in counts.iter().enumerate() {
+            let unit = if index == 0 { "month" } else { "months" };
+            let phrase = format!("{count} {unit} ago");
+            let dates = resolve_relative_dates(&phrase, anchor);
+            assert_eq!(dates[0].date, format!("2023-{:02}", 12 - index), "{phrase}");
+        }
     }
 
     /// Checks that deadlines and ordinary mentions do not force a historical cutoff.
@@ -824,6 +859,14 @@ mod tests {
             ("Status as of 2024-03-10 please", "2024-03-10"),
             ("Where did I live up to Feb 2024?", "2024-02-29"),
             ("Status as of the 5th of Nov 2026", "2026-11-05"),
+            ("as of Jan 2024", "2024-01-31"),
+            ("as of April 2024", "2024-04-30"),
+            ("as of May 2024", "2024-05-31"),
+            ("as of Jun. 2024", "2024-06-30"),
+            ("as of July 2024", "2024-07-31"),
+            ("as of August 2024", "2024-08-31"),
+            ("as of Oct 2024", "2024-10-31"),
+            ("as of December 2024", "2024-12-31"),
         ] {
             assert_eq!(
                 extract_explicit_as_of(query),
@@ -834,6 +877,7 @@ mod tests {
         for query in [
             "as of the café—wait",
             "as of 2024-03-105",
+            "as of May +1, 2024",
             "Did I finish training by April 15, 2024?",
             "I lived in Boston until 5 Nov 2026",
             "Which happened first, the concert on May 10, 2023 or the trip?",
@@ -930,13 +974,6 @@ mod tests {
                     end_us: parse_as_of_bound("2024-11-30").expect("last day"),
                 },
             ),
-            (
-                "Changes in the last two months?",
-                TemporalIntent::RelativeWindow {
-                    start_us: parse_bound("2024-01-10").expect("start of lookback window"),
-                    end_us: end,
-                },
-            ),
         ] {
             assert_eq!(
                 extract_temporal_intent(query, Some(start)),
@@ -944,9 +981,34 @@ mod tests {
                 "{query}"
             );
         }
-        assert_eq!(
-            extract_temporal_intent("Did I finish training by April 15, 2024?", None),
-            None
-        );
+        for query in [
+            "Did I finish training by April 15, 2024?",
+            "Status before launch",
+            "Notes from last summer",
+            "Differences between blue and green",
+            "Changes between December and January 2024",
+            "Changes in the last",
+            "Changes in the past few days",
+        ] {
+            assert_eq!(extract_temporal_intent(query, Some(start)), None, "{query}");
+        }
+
+        // A partial reference day still names the entire day.
+        for (query, first) in [
+            ("in the past day", "2024-03-11"),
+            ("over the last two weeks", "2024-02-27"),
+            ("in the last two months", "2024-01-10"),
+            ("during the past year", "2023-03-12"),
+        ] {
+            assert_eq!(
+                extract_temporal_intent(query, Some(start + DAY / 2)),
+                Some(TemporalIntent::RelativeWindow {
+                    start_us: parse_bound(first).expect("first day of window"),
+                    end_us: end,
+                }),
+                "{query}"
+            );
+            assert_eq!(extract_temporal_intent(query, None), None, "{query}");
+        }
     }
 }

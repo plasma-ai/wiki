@@ -388,9 +388,10 @@ fn render_entities_text(entities: &[EntitySummary]) -> String {
 fn render_topics_text(topics: &[TopicSummary]) -> String {
     let mut out = String::new();
     for topic in topics {
+        let plural = if topic.pages == 1 { "" } else { "s" };
         let _ = writeln!(
             out,
-            "{:<28}  {:>6.3}  ({} occ, {} pages)",
+            "{:<28}  {:>6.3}  ({} occ, {} page{plural})",
             topic.term, topic.score, topic.occurrences, topic.pages
         );
     }

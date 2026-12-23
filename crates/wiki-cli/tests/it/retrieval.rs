@@ -2,43 +2,13 @@
 
 use std::fs;
 
-use serde_json::Value;
 use serde_json::json;
 use test_case::test_case;
 
-use crate::support::Sandbox;
 use crate::support::TestResult;
-
-/// Creates a declared wiki containing the given pages.
-fn wiki(pages: &[(&str, &str)]) -> TestResult<Sandbox> {
-    let sandbox = Sandbox::wiki()?;
-    for (name, text) in pages {
-        let path = sandbox.work().join(name);
-        fs::create_dir_all(path.parent().expect("page directory"))?;
-        fs::write(path, text)?;
-    }
-    Ok(sandbox)
-}
-
-/// Reads one successful command's JSON document.
-fn document(sandbox: &Sandbox, args: &[&str]) -> TestResult<Value> {
-    let mut command = sandbox.command(args);
-    command.arg("--json");
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{args:?}: {output}");
-    assert_eq!(output.stderr, "", "{args:?}");
-    Ok(serde_json::from_str(&output.stdout)?)
-}
-
-/// Returns the result paths in display order.
-fn paths(document: &Value) -> Vec<&str> {
-    document["results"]
-        .as_array()
-        .expect("results")
-        .iter()
-        .map(|hit| hit["path"].as_str().expect("path"))
-        .collect()
-}
+use crate::support::retrieval::document;
+use crate::support::retrieval::paths;
+use crate::support::retrieval::wiki;
 
 /// Checks that relaxed search broadens only an unsuccessful query and retains the scope and tag.
 #[test]
@@ -500,9 +470,11 @@ fn stemming_and_snapshots_use_a_separate_index() -> TestResult {
         &["search", "purchased", "ops", "--snapshot", id, "--stem"],
     )?;
     assert_eq!(saved, stemmed);
-    let invalid = sandbox.run(&["search", "purchased", "../other", "--snapshot", id])?;
-    assert_eq!(invalid.status.code(), Some(2), "{invalid}");
-    assert_eq!(invalid.stdout, "");
+    for scope in ["../other", "/ops"] {
+        let invalid = sandbox.run(&["search", "purchased", scope, "--snapshot", id])?;
+        assert_eq!(invalid.status.code(), Some(2), "{invalid}");
+        assert_eq!(invalid.stdout, "");
+    }
     assert!(!sandbox.work().join(".wiki/cache/search.v2.db").exists());
     Ok(())
 }
@@ -749,5 +721,106 @@ fn invalid_retrieval_options_leave_stdout_empty() -> TestResult {
             "{args:?}: {output}"
         );
     }
+    Ok(())
+}
+
+/// Checks that adaptive order presents a timeline by date but keeps the best reminder first.
+#[test]
+fn adaptive_order_distinguishes_timelines_from_reminders() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "early.md",
+            "---\nevent_date: '2024-01-01'\n---\nThe morning ferry leaves at six.\n",
+        ),
+        (
+            "late.md",
+            "---\nevent_date: '2024-04-01'\n---\nThe harbor ferry leaves at noon.\n",
+        ),
+    ])?;
+    let search = |query: &str, limit: &str| {
+        document(
+            &sandbox,
+            &[
+                "search", query, "--any", "--order", "adaptive", "--limit", limit,
+            ],
+        )
+    };
+    let timeline = search("When did the harbor ferry leave?", "2")?;
+    assert_eq!(paths(&timeline), ["early.md", "late.md"]);
+    let reminder = search("Remind me when the harbor ferry leaves.", "2")?;
+    assert_eq!(paths(&reminder), ["late.md", "early.md"]);
+    let latest = search("What is the latest harbor ferry departure?", "1")?;
+    assert_eq!(paths(&latest), ["late.md"]);
+    Ok(())
+}
+
+/// Checks that a long run of similar matches cannot crowd the answer out of a short excerpt.
+#[test]
+fn focused_search_keeps_the_answer_after_repeated_delays() -> TestResult {
+    let mut log = "## Delayed\nuser: The ferry trial was postponed.\n".repeat(34);
+    log.push_str("## Opening\nuser: Ferry service began in 2019.\n");
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("ticket.md", "I bought a ferry ticket.\n"),
+        ("crew.md", "Ferry crew shifts.\n"),
+    ])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "What year did ferry service start?",
+            "--any",
+            "--focused",
+            "--candidates",
+            "80",
+            "--turn-budget",
+            "130",
+        ],
+    )?;
+    assert_eq!(paths(&result)[0], "log.md");
+    let passages = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    let answer = passages.last().expect("opening");
+    assert_eq!(answer["text"], "user: Ferry service began in 2019.");
+    Ok(())
+}
+
+/// Checks that a multi-megabyte outline reaches later stops without crossing the cutoff.
+#[test]
+fn large_outlines_sample_only_eligible_sessions() -> TestResult {
+    let mut log = "## [2024-01-15]\nuser: The voyage began in Lisbon.\n".to_owned();
+    let reply = "-".repeat(24 * 1024);
+    for (month, port) in [(2, "Madeira"), (3, "Tenerife"), (4, "Dakar")] {
+        let entry =
+            format!("## [2024-{month:02}-01]\nuser: We explored {port}.\nassistant: {reply}\n");
+        log.push_str(&entry.repeat(32));
+    }
+    let sandbox = wiki(&[("log.md", &log)])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "Summarize our voyage.",
+            "--any",
+            "--outline",
+            "--turn-budget",
+            "800",
+            "--before",
+            "2024-04-01",
+        ],
+    )?;
+    let passages = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    let dates: Vec<_> = passages
+        .iter()
+        .map(|p| p["event_date"].as_str().expect("date"))
+        .collect();
+    assert!(
+        dates.contains(&"2024-02-01") && dates.contains(&"2024-03-01"),
+        "{dates:?}"
+    );
+    assert!(!dates.contains(&"2024-04-01"), "{dates:?}");
     Ok(())
 }

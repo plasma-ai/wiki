@@ -632,3 +632,28 @@ fn search_never_replaces_an_obstructed_cache() -> TestResult {
     assert!(wiki.database.is_dir());
     Ok(())
 }
+
+/// An orphaned full-text path cannot redirect evidence reads outside the page set.
+#[test]
+fn evidence_reads_only_the_walked_file_for_a_hit() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    fs::write(
+        wiki.root.join(".wiki/private.txt"),
+        "walrus and private data\n",
+    )?;
+    Connection::open(&wiki.database)?
+        .execute("UPDATE notes_fts SET path = '.wiki/private.txt'", ())?;
+    let report = search::search_evidence(
+        &mut wiki.listing(),
+        &wiki.settings,
+        &WALRUS,
+        "",
+        None,
+        &search::SearchOptions::default(),
+        support::running(),
+    )
+    .result?;
+    assert!(report.hits.is_empty());
+    Ok(())
+}

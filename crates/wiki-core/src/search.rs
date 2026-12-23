@@ -807,51 +807,38 @@ fn match_expressions(
     if text::strip(query.text).is_empty() {
         return Err(SearchError::EmptyQuery);
     }
-    if query.raw || mode == QueryMode::All {
-        return Ok(MatchPlan {
-            primary: match_expression(query, schema)?,
-            primary_mode: QueryMode::All,
-            fallback: None,
-        });
-    }
-    let disjunctive = match_or_expression(query)?;
-    match mode {
-        QueryMode::All => unreachable!("handled above"),
-        QueryMode::Any => Ok(MatchPlan {
-            primary: disjunctive,
-            primary_mode: QueryMode::Any,
-            fallback: None,
-        }),
-        QueryMode::Relaxed => {
-            let strict = match_expression(query, schema)?;
-            let fallback = (disjunctive != strict).then_some(disjunctive);
-            Ok(MatchPlan {
-                primary: strict,
-                primary_mode: QueryMode::All,
-                fallback,
-            })
-        }
-    }
+    let mode = if query.raw { QueryMode::All } else { mode };
+    let primary = match mode {
+        QueryMode::Any => match_or_expression(query),
+        QueryMode::All | QueryMode::Relaxed => match_expression(query, schema)?,
+    };
+    let fallback = (mode == QueryMode::Relaxed)
+        .then(|| match_or_expression(query))
+        .filter(|expression| expression != &primary);
+    Ok(MatchPlan {
+        primary,
+        primary_mode: if mode == QueryMode::Any {
+            QueryMode::Any
+        } else {
+            QueryMode::All
+        },
+        fallback,
+    })
 }
 
 /// Builds a stopword-filtered disjunctive (`OR`) FTS5 expression for `query`,
 /// keeping deduplicated terms in first-occurrence order, preserving negations,
 /// numbers, identifiers, and starred prefix terms, and applying `--tag` outside
 /// the parenthesized OR group.
-fn match_or_expression(query: &Query<'_>) -> Result<String, SearchError> {
+fn match_or_expression(query: &Query<'_>) -> String {
     let quoted = |term: &str| format!("\"{}\"", term.replace('"', "\"\""));
     let terms: Vec<&str> = text::split(query.text).collect();
-    if terms.is_empty() {
-        return Err(SearchError::EmptyQuery);
-    }
-    let last_index = terms.len() - 1;
-
     // Collect deduplicated entries preserving first-occurrence order, marking
     // whether each term is a stopword (the starred prefix term is always kept).
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut ordered: Vec<(String, bool, bool)> = Vec::with_capacity(terms.len());
     for (idx, &term) in terms.iter().enumerate() {
-        let is_prefix_term = query.prefix && idx == last_index;
+        let is_prefix_term = query.prefix && idx + 1 == terms.len();
         let lower = text::lower(term);
         if !is_prefix_term && !seen.insert(lower.clone()) {
             continue;
@@ -877,7 +864,7 @@ fn match_or_expression(query: &Query<'_>) -> Result<String, SearchError> {
     if let Some(tag) = query.tag {
         expression = format!("({expression}) AND tags:{}", quoted(tag));
     }
-    Ok(expression)
+    expression
 }
 
 impl MatchPlan {
@@ -945,26 +932,13 @@ fn map_fts_query_error<T>(
 /// Extracts lowercase non-stopword query terms for normalized coverage scoring.
 fn normalized_query_terms(query: &Query<'_>) -> Vec<String> {
     let mut seen = BTreeSet::new();
-    let mut terms = Vec::new();
-    for raw in text::split(query.text) {
-        let cleaned = text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch)));
-        if cleaned.is_empty() {
-            continue;
-        }
-        if OR_STOPWORDS.binary_search(&cleaned.as_str()).is_ok() {
-            continue;
-        }
-        if seen.insert(cleaned.clone()) {
-            terms.push(cleaned);
-        }
-    }
-    if terms.is_empty() {
-        for raw in text::split(query.text) {
-            let cleaned = text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch)));
-            if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
-                terms.push(cleaned);
-            }
-        }
+    let mut terms: Vec<_> = text::split(query.text)
+        .map(|raw| text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch))))
+        .filter(|term| !term.is_empty() && seen.insert(term.clone()))
+        .collect();
+    let has_content = |term: &String| OR_STOPWORDS.binary_search(&term.as_str()).is_err();
+    if terms.iter().any(has_content) {
+        terms.retain(has_content);
     }
     terms
 }

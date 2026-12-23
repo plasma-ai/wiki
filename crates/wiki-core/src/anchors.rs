@@ -470,7 +470,6 @@ fn parse_supersedes_list(raw: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::AnchorKind;
     use super::extract_anchors;
     use super::extract_revision_spec;
     use super::extract_topic_terms;
@@ -493,16 +492,16 @@ Inside transcript container: service-router and INC-902.\n\
         assert_eq!(links[0].line, 5);
         let mentions: Vec<_> = anchors
             .iter()
-            .map(|a| (a.line, a.kind, a.normalized.as_str()))
+            .map(|a| (a.line, a.kind.as_str(), a.normalized.as_str()))
             .collect();
         for expected in [
-            (5, AnchorKind::Wikilink, "platform team"),
-            (5, AnchorKind::Email, "alice@example.com"),
-            (5, AnchorKind::Handle, "@oncall-eng"),
-            (6, AnchorKind::Ticket, "proj-1234"),
-            (6, AnchorKind::Identifier, "service-router"),
-            (6, AnchorKind::Proper, "sarah chen"),
-            (11, AnchorKind::Ticket, "inc-902"),
+            (5, "wikilink", "platform team"),
+            (5, "email", "alice@example.com"),
+            (5, "handle", "@oncall-eng"),
+            (6, "ticket", "proj-1234"),
+            (6, "identifier", "service-router"),
+            (6, "proper", "sarah chen"),
+            (11, "ticket", "inc-902"),
         ] {
             assert!(mentions.contains(&expected), "{expected:?}");
         }
@@ -513,7 +512,7 @@ Inside transcript container: service-router and INC-902.\n\
     #[test]
     fn keeps_the_first_alias_on_each_line() {
         let (anchors, links) = extract_anchors(
-            "[[a|Café]] [[b|CAFE\u{301}]] 2024-03-17\n[[#local]] [[bad[x]] [[   ]]",
+            "[[a|Café]] [[b|CAFE\u{301}]] 2024-03-17 a-b\n[[#local]] [[bad[x]] [[   ]]",
             1,
         );
         assert_eq!(links.len(), 2);

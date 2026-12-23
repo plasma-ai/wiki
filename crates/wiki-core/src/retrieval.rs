@@ -572,7 +572,6 @@ impl PassageQuery<'_> {
     ) -> Result<Candidates, SearchError> {
         let mut candidates = Candidates {
             mode_used: primary_mode,
-            max_score: rank_score(WEIGHT_BM25_REL, 1),
             ..Candidates::default()
         };
         let use_porter = options.stem && retrieval_index::is_porter_enabled(self.connection)?;
@@ -767,7 +766,10 @@ fn score_candidates<'a>(
         Some(TemporalIntent::RelativeWindow { .. }) => 0.40,
         _ => 0.0,
     };
-    let max_score = candidates.max_score + rank_score(max_date_weight, 1);
+    // Add the weights in the same order as each chunk so a perfect
+    // match scores exactly one, including at the strictest score floor.
+    let max_score =
+        candidates.max_score + rank_score(WEIGHT_BM25_REL, 1) + rank_score(max_date_weight, 1);
 
     let mut scored = Vec::with_capacity(rows.len());
     let mut has_support = false;
