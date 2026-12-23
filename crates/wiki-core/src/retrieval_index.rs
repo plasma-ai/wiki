@@ -24,6 +24,7 @@ use wiki_pytext::path::PurePath;
 use self::chunks::Page;
 use crate::cache::Signature;
 use crate::context::Context;
+use crate::evidence::fts_text;
 use crate::notice::Notice;
 use crate::parallel;
 use crate::read::ReadError;
@@ -519,8 +520,8 @@ impl<'tx> WriteStatements<'tx> {
             )?,
             chunk: transaction.prepare(
                 "INSERT INTO chunks(page_id, ordinal, byte_start, byte_end, line_start, line_end,
-                    heading, heading_line, event_us, match_field, text)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    heading, heading_line, heading_start, heading_end, event_us, match_field, text)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )?,
             fts: transaction.prepare(
                 "INSERT INTO notes_chunks_fts(rowid, title, heading, tags, body, desc)
@@ -602,16 +603,20 @@ impl<'tx> WriteStatements<'tx> {
                 sql_index(chunk.span.line_start),
                 sql_index(chunk.span.line_end),
                 chunk.heading,
-                chunk.heading_line.map(sql_index),
+                chunk.heading_span.map(|span| sql_index(span.line_start)),
+                chunk.heading_span.map(|span| span.byte_start.cast_signed()),
+                chunk.heading_span.map(|span| span.byte_end.cast_signed()),
                 chunk.event_us,
                 chunk.field,
                 chunk.text
             ])?;
-            let value = |field| (chunk.field == field).then_some(chunk.text.as_str());
+            let heading = fts_text(&chunk.heading);
+            let text = fts_text(&chunk.text);
+            let value = |field| (chunk.field == field).then_some(text.as_ref());
             let fields = (
                 id,
                 value(Some("title")),
-                &chunk.heading,
+                &heading,
                 value(Some("tags")),
                 value(None),
                 value(Some("desc")),

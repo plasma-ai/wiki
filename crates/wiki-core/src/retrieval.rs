@@ -32,6 +32,7 @@ use crate::evidence::clip_around;
 use crate::evidence::contains_term_boundary;
 use crate::evidence::locate_highlighted_spans;
 use crate::evidence::match_anchor;
+use crate::evidence::parse_atx_heading;
 use crate::name;
 use crate::notice::Notice;
 use crate::read;
@@ -432,13 +433,19 @@ struct ChunkRow {
     line_start: usize,
     line_end: usize,
     heading: String,
-    heading_line: Option<usize>,
+    heading_span: Option<SourceSpan>,
     event_us: Option<i64>,
     page_event_us: Option<i64>,
     created_us: Option<i64>,
     updated_us: Option<i64>,
     text: String,
     match_field: Option<String>,
+}
+
+/// A match belongs to the chunk text, or solely to its enclosing heading.
+enum Highlights {
+    Text(Vec<(usize, usize)>),
+    Heading(SourceSpan, Range<usize>),
 }
 
 /// Accumulate the contributions of the enabled channels by chunk ID.
@@ -638,8 +645,9 @@ impl PassageQuery<'_> {
         row: &ChunkRow,
         plan: &MatchPlan,
         stem: bool,
-    ) -> Result<Vec<(usize, usize)>, SearchError> {
-        let (start, end) = choose_sentinels(&row.text);
+    ) -> Result<Highlights, SearchError> {
+        let (start, end) = choose_sentinels(&[&row.text, &row.heading]);
+        let mut heading_match = None;
         // The positions follow the FTS columns used by both tokenizers.
         let column = match row.match_field.as_deref() {
             Some("title") => 0,
@@ -653,24 +661,41 @@ impl PassageQuery<'_> {
                     continue;
                 }
                 let sql = format!(
-                    "SELECT highlight({table}, {column}, ?, ?) FROM {table} \
-                     WHERE rowid = ? AND {table} MATCH ?"
+                    "SELECT highlight({table}, {column}, ?1, ?2), highlight({table}, 1, ?1, ?2) \
+                     FROM {table} WHERE rowid = ?3 AND {table} MATCH ?4"
                 );
-                let highlighted: Option<String> = self
+                let highlighted: Option<(String, String)> = self
                     .connection
-                    .query_row(&sql, (&start, &end, row.chunk_id, expression), |r| r.get(0))
+                    .query_row(&sql, (&start, &end, row.chunk_id, expression), |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
                     .optional()?;
-                // A heading can match literally while only the stemmed
-                // index can locate the word in the body.
-                if let Some(value) = highlighted {
-                    let spans = locate_highlighted_spans(&value, &start, &end);
-                    if !spans.is_empty() {
-                        return Ok(spans);
+                let Some((value, heading)) = highlighted else {
+                    continue;
+                };
+                let spans = locate_highlighted_spans(&value, &start, &end);
+                // The first chunk also includes the heading in its body.
+                // Prefer a match outside that line, even from the stemmed index.
+                if let Some(span) = row.heading_span
+                    && spans
+                        .iter()
+                        .all(|&(_, end)| row.byte_start + end as u64 <= span.byte_end)
+                {
+                    let matches = locate_highlighted_spans(&heading, &start, &end);
+                    if !matches.is_empty() {
+                        heading_match = Some(Highlights::Heading(
+                            span,
+                            match_anchor(&row.heading, &matches),
+                        ));
+                        continue;
                     }
+                }
+                if !spans.is_empty() {
+                    return Ok(Highlights::Text(spans));
                 }
             }
         }
-        Ok(Vec::new())
+        Ok(heading_match.unwrap_or_else(|| Highlights::Text(Vec::new())))
     }
 
     /// Runs a scope-, temporal-, and revision-filtered FTS5 query against
@@ -1072,20 +1097,26 @@ fn search_passages_inner(
             created_at: first_row.created_us,
             updated_at: first_row.updated_us,
         };
-        let matches = if options.conversation || (options.defer_sort && hits.is_empty()) {
-            search.highlights(first_row, &plan, options.stem)?
-        } else {
-            Vec::new()
+        let highlights = |row: &ChunkRow| {
+            let clipping = options.conversation || (options.defer_sort && hits.is_empty());
+            if !calendar && (clipping || row.heading_span.is_some()) {
+                search.highlights(row, &plan, options.stem)
+            } else {
+                Ok(Highlights::Text(Vec::new()))
+            }
         };
+        let matches = highlights(first_row)?;
         let mut passages = if let Some(conversation) = &conversation
             && first_row.match_field.is_none()
-            && !matches.is_empty()
+            && let Highlights::Text(spans) = &matches
+            && !spans.is_empty()
         {
-            conversation.passages(first_row, &bucket, &meta, budget, &matches)?
+            conversation.passages(first_row, &bucket, &meta, budget, spans)?
         } else {
             Vec::new()
         };
         if passages.is_empty() {
+            let mut first = Some(matches);
             passages = indexed_passages(
                 &connection,
                 eligibility,
@@ -1093,15 +1124,9 @@ fn search_passages_inner(
                 max_passages,
                 options,
                 budget,
-                |row| {
-                    if row.chunk_id == first_row.chunk_id {
-                        Ok(match_anchor(&row.text, &matches))
-                    } else if options.conversation {
-                        let spans = search.highlights(row, &plan, options.stem)?;
-                        Ok(match_anchor(&row.text, &spans))
-                    } else {
-                        Ok(0..0)
-                    }
+                |row| match first.take() {
+                    Some(matches) => Ok(matches),
+                    None => highlights(row),
                 },
             )?;
         } else if options.resolve_dates {
@@ -1320,7 +1345,7 @@ impl Eligibility<'_> {
 const CHUNK_ROWS: &str = "SELECT c.id, c.page_id, c.ordinal, p.path, p.title, \
     c.byte_start, c.byte_end, c.line_start, c.line_end, \
     c.heading, c.heading_line, c.event_us, p.event_us, \
-    p.created_us, p.updated_us, c.text, c.match_field FROM chunks c \
+    p.created_us, p.updated_us, c.text, c.match_field, c.heading_start, c.heading_end FROM chunks c \
     JOIN pages p ON p.id = c.page_id";
 
 /// Keep even an unbounded candidate request below SQLite's parameter limit.
@@ -1346,6 +1371,18 @@ fn coordinate<T: TryFrom<i64>>(row: &rusqlite::Row<'_>, column: usize) -> rusqli
 
 /// Maps one SQLite row into [`ChunkRow`].
 fn map_chunk_row(row: &rusqlite::Row<'_>) -> Result<ChunkRow, rusqlite::Error> {
+    let heading_span = if let Some(value) = row.get::<_, Option<i64>>(10)? {
+        let line = usize::try_from(value)
+            .map_err(|_error| rusqlite::Error::IntegralValueOutOfRange(10, value))?;
+        Some(SourceSpan {
+            byte_start: coordinate(row, 17)?,
+            byte_end: coordinate(row, 18)?,
+            line_start: line,
+            line_end: line,
+        })
+    } else {
+        None
+    };
     Ok(ChunkRow {
         chunk_id: row.get(0)?,
         page_id: row.get(1)?,
@@ -1357,12 +1394,7 @@ fn map_chunk_row(row: &rusqlite::Row<'_>) -> Result<ChunkRow, rusqlite::Error> {
         line_start: coordinate(row, 7)?,
         line_end: coordinate(row, 8)?,
         heading: row.get(9)?,
-        heading_line: row
-            .get::<_, Option<i64>>(10)?
-            .map(|v| {
-                usize::try_from(v).map_err(|_error| rusqlite::Error::IntegralValueOutOfRange(10, v))
-            })
-            .transpose()?,
+        heading_span,
         event_us: row.get(11)?,
         page_event_us: row.get(12)?,
         created_us: row.get(13)?,
@@ -1381,54 +1413,51 @@ fn indexed_passages(
     max_passages: usize,
     options: &PassageSearchOptions,
     mut budget: usize,
-    match_in: impl Fn(&ChunkRow) -> Result<Range<usize>, SearchError>,
+    mut match_in: impl FnMut(&ChunkRow) -> Result<Highlights, SearchError>,
 ) -> Result<Vec<Passage>, SearchError> {
     let mut passages = Vec::new();
-    if options.neighbors == 0 {
-        for hit in bucket.iter().take(max_passages) {
-            let anchor = hit.row;
-            if budget == 0 {
-                break;
-            }
-            passages.push(merge_neighbor_chunks(
-                std::slice::from_ref(anchor),
-                anchor,
-                options,
-                &mut budget,
-                match_in(anchor)?,
-            ));
-        }
-        return Ok(passages);
-    }
     let radius = i64::try_from(options.neighbors).unwrap_or(i64::MAX);
-    let mut sql = format!(
-        "{CHUNK_ROWS} WHERE c.page_id = ? AND c.ordinal BETWEEN ? AND ? AND c.match_field IS NULL"
-    );
     let mut filters = Vec::new();
-    append_eligibility_filters(
-        &mut sql,
-        &mut filters,
-        eligibility.scope,
-        eligibility.version,
-    );
-    sql.push_str(" ORDER BY c.ordinal");
-    let mut statement = connection.prepare(&sql)?;
+    let mut statement = if options.neighbors > 0 {
+        let mut sql = format!(
+            "{CHUNK_ROWS} WHERE c.page_id = ? AND c.ordinal BETWEEN ? AND ? AND c.match_field IS NULL"
+        );
+        append_eligibility_filters(
+            &mut sql,
+            &mut filters,
+            eligibility.scope,
+            eligibility.version,
+        );
+        sql.push_str(" ORDER BY c.ordinal");
+        Some(connection.prepare(&sql)?)
+    } else {
+        None
+    };
     let mut covered = BTreeSet::new();
+    let mut headings = BTreeSet::new();
     for hit in bucket {
-        let anchor = hit.row;
         if passages.len() >= max_passages || budget == 0 {
             break;
         }
-        if anchor.match_field.is_some() {
+        let anchor = hit.row;
+        let matches = match_in(anchor)?;
+        if let Highlights::Heading(span, _) = &matches
+            && !headings.insert(span.line_start)
+        {
+            continue;
+        }
+        // A field or heading stands alone, even when the user requests neighbors.
+        let body = anchor.match_field.is_none() && matches!(matches, Highlights::Text(_));
+        let Some(statement) = statement.as_mut().filter(|_| body) else {
             passages.push(merge_neighbor_chunks(
                 std::slice::from_ref(anchor),
                 anchor,
                 options,
                 &mut budget,
-                match_in(anchor)?,
+                matches,
             ));
             continue;
-        }
+        };
         if covered.contains(&anchor.ordinal) {
             continue;
         }
@@ -1457,7 +1486,7 @@ fn indexed_passages(
             anchor,
             options,
             &mut budget,
-            match_in(anchor)?,
+            matches,
         ));
     }
     Ok(passages)
@@ -1481,11 +1510,29 @@ fn merge_neighbor_chunks(
     anchor: &ChunkRow,
     options: &PassageSearchOptions,
     budget: &mut usize,
-    mut matched: Range<usize>,
+    matches: Highlights,
 ) -> Passage {
     let first = &neighbors[0];
     let last = &neighbors[neighbors.len() - 1];
-    let mut merged_text = first.text.clone();
+    let (mut merged_text, mut matched, span, match_field) = match matches {
+        Highlights::Heading(span, matched) => (
+            anchor.heading.clone(),
+            matched,
+            span,
+            Some("heading".to_owned()),
+        ),
+        Highlights::Text(spans) => (
+            first.text.clone(),
+            match_anchor(&anchor.text, &spans),
+            SourceSpan {
+                byte_start: first.byte_start,
+                byte_end: last.byte_end,
+                line_start: first.line_start,
+                line_end: last.line_end,
+            },
+            anchor.match_field.clone(),
+        ),
+    };
     let mut sections = Vec::new();
     let mut start = 0;
     for pair in neighbors.windows(2) {
@@ -1543,20 +1590,16 @@ fn merge_neighbor_chunks(
         }
     }
     let event_at = anchor.event_us.or(anchor.page_event_us);
+    let heading = anchor.heading_span.filter(|_| match_field.is_none());
     Passage {
-        span: SourceSpan {
-            byte_start: first.byte_start,
-            byte_end: last.byte_end,
-            line_start: first.line_start,
-            line_end: last.line_end,
-        },
-        heading: (!anchor.heading.is_empty()).then(|| anchor.heading.clone()),
-        heading_line: anchor.heading_line,
+        span,
+        heading: heading.and_then(|_| parse_atx_heading(&anchor.heading).map(|(_, text)| text)),
+        heading_line: heading.map(|span| span.line_start),
         event_date: event_at.and_then(format_date),
         event_at,
         text: merged_text,
         anchor: matched,
-        match_field: anchor.match_field.clone(),
+        match_field,
         role: None,
         resolved_dates,
     }

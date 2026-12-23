@@ -45,6 +45,7 @@ use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
 use crate::evidence::choose_sentinels;
 use crate::evidence::extract_body_passages;
+use crate::evidence::fts_text;
 use crate::evidence::locate_highlighted_spans;
 use crate::evidence::match_anchor;
 use crate::read;
@@ -169,7 +170,7 @@ pub(super) fn extract(
         } else {
             id
         };
-        let (start, end) = choose_sentinels(&page.map.text);
+        let (start, end) = choose_sentinels(&[&page.map.text]);
         let Some(fields) = highlight
             .query_row((&start, &end, &expression, id), HighlightedRow::from_row)
             .optional()?
@@ -585,7 +586,15 @@ impl<'a> Page<'a> {
         projection.execute(
             "INSERT OR REPLACE INTO notes_fts(rowid, path, title, desc, headings, tags, body) \
              VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (target, &row.path, title, desc, headings, tags, body),
+            (
+                target,
+                &row.path,
+                title,
+                desc,
+                fts_text(&headings),
+                tags,
+                fts_text(body),
+            ),
         )?;
         Ok(())
     }
@@ -718,6 +727,10 @@ impl<'a> Page<'a> {
             let prefix = start - map.lines[line].decoded_start;
             let (left, right) = matches[first];
             let anchor = prefix + left.saturating_sub(base)..prefix + right.min(end) - base;
+            let source = map.slice_lines(line, line);
+            if source.get(anchor.clone()).is_none() {
+                continue;
+            }
             passages.push(Passage {
                 span: map.span_for_lines(line, line),
                 heading: None,
@@ -726,7 +739,7 @@ impl<'a> Page<'a> {
                     .map(|(date, _)| date.clone())
                     .or_else(|| dates.event_date.clone()),
                 event_at: date.map(|(_, at)| *at).or(dates.event_at),
-                text: map.slice_lines(line, line).to_owned(),
+                text: source.to_owned(),
                 anchor,
                 match_field: Some("headings".to_owned()),
                 role: None,

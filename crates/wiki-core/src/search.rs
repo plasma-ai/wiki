@@ -58,6 +58,7 @@ use crate::counts::CACHE;
 use crate::counts::GITIGNORE;
 use crate::evidence::EvidenceHit;
 use crate::evidence::PageMeta;
+use crate::evidence::fts_text;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::name;
@@ -1792,12 +1793,14 @@ fn write_batch_stmts<'a>(
         let entry = present[path];
         let fts_rowid = match read {
             Read::Fields(fields) => {
+                let headings = fts_text(&fields.headings);
+                let body = fts_text(fields.body());
                 let row = (
                     &fields.title,
                     &fields.desc,
-                    &fields.headings,
+                    &headings,
                     &fields.tags,
-                    fields.body(),
+                    &body,
                     PurePath::parent_of(path),
                     path,
                     entry.fts_rowid,

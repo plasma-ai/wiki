@@ -250,10 +250,80 @@ fn a_folder_name_does_not_raise_the_relevance_score() -> TestResult {
     Ok(())
 }
 
+/// Checks that embedded NULs cannot move a match across a heading or into a UTF-8 character.
+#[test_case("seahorse", &["--section"]; "page")]
+#[test_case("seahorse", &["--section", "--after", "2024-01-01"]; "dated projection")]
+#[test_case("seahorse", &["--unit", "passage"]; "passage")]
+#[test_case("seahorses", &["--stem"]; "stemmed passage")]
+fn nul_bytes_preserve_the_source_of_a_match(query: &str, options: &[&str]) -> TestResult {
+    let section = "## 2024-03-10\r\npreamble\0雪雪雪 seahorse";
+    let source = format!("## 2024-01-01\r\nWrong\0 section.\r\n{section}\r\n");
+    let sandbox = Sandbox::wiki()?;
+    let args = [&["search", query, "--max-bytes", "1000"][..], options].concat();
+    for prefix in ["", "More notes.\r\n"] {
+        let page = format!("{prefix}{source}");
+        fs::write(sandbox.work().join("log.md"), &page)?;
+        let result = document(&sandbox, &args)?;
+        let hit = &result["results"][0]["passages"][0];
+        assert_eq!(hit["event_date"], "2024-03-10");
+        assert_eq!(hit["text"], section.replace("\r\n", "\n"));
+        let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
+        let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
+        assert_eq!(&page[start..end], section);
+    }
+    Ok(())
+}
+
+/// Checks that repeated heading matches cite the original heading once, even in a snapshot.
+#[test]
+fn a_heading_match_cites_its_own_line_across_chunks() -> TestResult {
+    let heading = "  ##\t2024-03-10 \0雪 Ferry  ";
+    let padding = "padding ".repeat(175);
+    let source =
+        format!("雪\r\n{heading}\r\n{padding}\r\n\r\nuser: What time?\r\nassistant: Noon.");
+    let sandbox = wiki(&[("log.md", &source)])?;
+    let mixed = document(&sandbox, &["search", "ferry noon", "--unit", "passage"])?;
+    let hit = &mixed["results"][0]["passages"][0];
+    assert_eq!(hit["text"], "user: What time?\nassistant: Noon.");
+
+    let check = |args: &[&str]| -> TestResult {
+        let result = document(&sandbox, args)?;
+        let hits = result["results"][0]["passages"]
+            .as_array()
+            .expect("passages");
+        assert_eq!(hits.len(), 1, "{args:?}");
+        let hit = &hits[0];
+        assert_eq!(hit["match_field"], "heading");
+        assert_eq!(hit["event_date"], "2024-03-10");
+        assert_eq!(hit["text"], heading);
+        assert_eq!(hit["line_start"], 2);
+        assert_eq!(hit["line_end"], 2);
+        let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
+        let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
+        assert_eq!(&source[start..end], heading);
+        Ok(())
+    };
+    check(&["search", "ferry", "--unit", "passage"])?;
+    check(&["search", "ferry", "--conversation", "--passages", "1"])?;
+
+    let saved = sandbox.run(&["update", "--snapshot"])?;
+    let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
+    fs::remove_file(sandbox.work().join("log.md"))?;
+    check(&[
+        "search",
+        "heading:ferry",
+        "--raw",
+        "--snapshot",
+        id,
+        "--neighbors",
+        "1",
+    ])
+}
+
 /// Checks that each cited heading carries only its own text, date and range.
 #[test]
 fn raw_heading_hits_keep_distinct_sources() -> TestResult {
-    let source = "## 2024-01-01 Budget $100\r\nOriginal.\r\n## 2024-03-01 Budget $250\r\n";
+    let source = "## 2024-01-01\0 Budget $100\r\nOriginal.\r\n## 2024-03-01 Budget $250\r\n";
     let sandbox = wiki(&[("log.md", source)])?;
     let report = document(
         &sandbox,

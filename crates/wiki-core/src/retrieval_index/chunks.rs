@@ -38,7 +38,7 @@ const OVERLAP_BYTES: usize = MAX_BYTES * OVERLAP / MAX_WORDS;
 pub(super) struct Chunk {
     pub(super) span: SourceSpan,
     pub(super) heading: String,
-    pub(super) heading_line: Option<usize>,
+    pub(super) heading_span: Option<SourceSpan>,
     pub(super) event_us: Option<i64>,
     pub(super) field: Option<&'static str>,
     pub(super) text: String,
@@ -168,7 +168,7 @@ fn append_fields(
         chunks.push(Chunk {
             span,
             heading: String::new(),
-            heading_line: None,
+            heading_span: None,
             event_us,
             field: Some(field),
             text,
@@ -228,6 +228,16 @@ fn append(
     let event_us = heading
         .and_then(|h| h.date.as_ref().map(|(_, time)| *time))
         .or(event);
+    // Each chunk indexes its enclosing heading, including those starting
+    // far below it. A heading-only hit cites that line in the original file.
+    let (heading, heading_span) = if let Some(heading) = heading {
+        let line = heading.line_number - 1;
+        let source = lines.slice_lines(line, line);
+        let text = &source[..source.floor_char_boundary(MAX_BYTES)];
+        (text, Some(lines.span_for_lines(line, line)))
+    } else {
+        ("", None)
+    };
     let mut offset = 0;
     while offset < content.len() {
         let mut end = content.floor_char_boundary((offset + MAX_BYTES).min(content.len()));
@@ -250,10 +260,8 @@ fn append(
                 line_start: span.line_start,
                 line_end: span.line_end,
             },
-            heading: heading.map_or_else(String::new, |h| {
-                h.text[..h.text.floor_char_boundary(MAX_BYTES)].to_owned()
-            }),
-            heading_line: heading.map(|h| h.line_number),
+            heading: heading.to_owned(),
+            heading_span,
             event_us,
             field: None,
             text: content[offset..end].to_owned(),

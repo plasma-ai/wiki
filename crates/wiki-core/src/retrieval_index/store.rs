@@ -69,6 +69,8 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         line_end INTEGER NOT NULL,
         heading TEXT NOT NULL,
         heading_line INTEGER,
+        heading_start INTEGER,
+        heading_end INTEGER,
         event_us INTEGER,
         match_field TEXT,
         text TEXT NOT NULL,

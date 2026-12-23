@@ -73,8 +73,8 @@ pub struct Passage {
     pub text: String,
     /// Byte range of the match in the displayed text, empty for context.
     pub(crate) anchor: Range<usize>,
-    /// Metadata field name (`"title"`, `"desc"`, `"headings"`, `"tags"`) when
-    /// the query matched metadata rather than body text.
+    /// Indexed field name for a metadata match. The page index calls its
+    /// heading column `"headings"`, the passage index `"heading"`.
     pub match_field: Option<String>,
     /// Speaker attribution (`"user"`, `"assistant"`, `"mixed"`, etc.) when
     /// opt-in `--conversation` turn reconstruction is enabled.
@@ -361,10 +361,19 @@ pub(crate) fn is_closing_fence(line: &str, fence_char: u8, fence_len: usize) -> 
         .is_some_and(|run| run.len() >= fence_len && run.as_bytes()[0] == fence_char)
 }
 
-/// Chooses collision-free start/end highlight sentinel strings guaranteed not
-/// to occur inside `text`.
+/// FTS5 tokenizes past NUL, but `highlight()` and `snippet()` stop copying at
+/// that byte. Use a one-byte separator in the index and cite the original text.
+pub(crate) fn fts_text(source: &str) -> Cow<'_, str> {
+    if source.contains('\0') {
+        Cow::Owned(source.replace('\0', " "))
+    } else {
+        Cow::Borrowed(source)
+    }
+}
+
+/// Chooses highlight markers absent from all the columns being highlighted.
 #[must_use]
-pub(crate) fn choose_sentinels(text_haystack: &str) -> (String, String) {
+pub(crate) fn choose_sentinels(columns: &[&str]) -> (String, String) {
     for suffix in 0_u32.. {
         let start = if suffix == 0 {
             "\u{E000}\u{00AB}".to_owned()
@@ -376,7 +385,10 @@ pub(crate) fn choose_sentinels(text_haystack: &str) -> (String, String) {
         } else {
             format!("\u{00BB}E{suffix}\u{E001}")
         };
-        if !text_haystack.contains(&start) && !text_haystack.contains(&end) {
+        if columns
+            .iter()
+            .all(|text| !text.contains(&start) && !text.contains(&end))
+        {
             return (start, end);
         }
     }
@@ -414,14 +426,17 @@ pub(crate) fn locate_highlighted_spans(
 /// When only a few words fit, center the excerpt on the least repeated
 /// match. A frequent subject can otherwise displace the requested detail.
 pub(crate) fn match_anchor(source: &str, matches: &[(usize, usize)]) -> Range<usize> {
+    let terms = matches.iter().filter_map(|&(start, end)| {
+        let span = start..end;
+        Some((source.get(span.clone())?, span))
+    });
     let mut counts = BTreeMap::new();
-    for &(start, end) in matches {
-        *counts.entry(&source[start..end]).or_insert(0_usize) += 1;
+    for (term, _) in terms.clone() {
+        *counts.entry(term).or_insert(0_usize) += 1;
     }
-    matches
-        .iter()
-        .min_by_key(|&&(start, end)| counts[&source[start..end]])
-        .map_or(0..0, |&(start, end)| start..end)
+    terms
+        .min_by_key(|(term, _)| counts[term])
+        .map_or(0..0, |(_, span)| span)
 }
 
 /// A match from SQLite's highlighted body, in source order.
