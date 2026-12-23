@@ -6,7 +6,9 @@ use std::ffi::c_int;
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::Run;
+use wiki_core::notice::Level;
 use wiki_core::notice::Notice;
+use wiki_core::retrieval;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::tracked::TrackedLinks;
@@ -42,6 +44,10 @@ use crate::interrupt::Interrupt;
         failed run as one. A missing .wiki/settings.json that git still holds is not \
         restored: the command stops and says to restore it from git."
 )]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "CLI flag struct maps directly to user-facing command-line flags"
+)]
 pub(crate) struct UpdateArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it.
@@ -62,6 +68,16 @@ pub(crate) struct UpdateArgs {
             (the default)"
     )]
     count: bool,
+    #[arg(
+        long,
+        help = "Rebuild the opt-in retrieval v5 cache (chunks, Porter FTS, anchors, graph)"
+    )]
+    rebuild_retrieval: bool,
+    #[arg(
+        long,
+        help = "Publish an immutable retrieval v5 snapshot and print its ID on stdout"
+    )]
+    snapshot: bool,
 }
 
 /// Runs the `update` command: writes the files a plan of the wiki changes
@@ -91,11 +107,30 @@ pub(crate) fn run(
             second: "--count",
         });
     }
+    if args.check && args.rebuild_retrieval {
+        return Err(CommandError::ExclusiveOptions {
+            first: "--check",
+            second: "--rebuild-retrieval",
+        });
+    }
+    if args.check && args.snapshot {
+        return Err(CommandError::ExclusiveOptions {
+            first: "--check",
+            second: "--snapshot",
+        });
+    }
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     // A write goes through no symlink git tracks; a check writes nothing.
     if !args.check {
         let links = TrackedLinks::new(&config.git, context);
-        resolved.refuse_linked(Writes::Cache, &links)?;
+        resolved.refuse_linked(
+            if args.rebuild_retrieval || args.snapshot {
+                Writes::Retrieval
+            } else {
+                Writes::Cache
+            },
+            &links,
+        )?;
     }
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
@@ -103,6 +138,24 @@ pub(crate) fn run(
         PatternSource::Settings(&settings),
         &config.git,
     );
+    if args.rebuild_retrieval || args.snapshot {
+        let Run { result, notices } =
+            retrieval::rebuild_retrieval(&mut listing, &settings, true, args.snapshot, context);
+        for notice in notices {
+            if notice.level() == Level::Warning {
+                output.event(&notice)?;
+            }
+        }
+        let stats = result?;
+        if let Some(snapshot_id) = &stats.snapshot_id {
+            output.data(snapshot_id)?;
+        }
+        output.status(&format!(
+            "Rebuilt retrieval v5 index: {} pages, {} chunks, {} entities, {} edges.",
+            stats.pages, stats.chunks, stats.entities, stats.edges
+        ))?;
+        return Ok(CommandOutcome::Success);
+    }
     let name = args.name.as_deref().unwrap_or_default();
     let pinned = clock::pinned_now(config)?;
     let Run { result, notices } = if args.check {

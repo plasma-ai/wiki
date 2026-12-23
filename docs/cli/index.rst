@@ -152,6 +152,7 @@ Everything else goes to stderr: progress lines, such as ``Updated 2 files.``
 and the count line of ``update --check``; notices; warnings, after
 ``warning:``; hints, after ``hint:``; and errors. A command that changes files
 (``update``, ``new``, ``init``, ``config``, ``install``) prints nothing on
+stdout, except ``update --snapshot``, which prints the published snapshot ID on
 stdout.
 
 On stderr, wiki quotes names and paths containing control characters,
@@ -410,10 +411,15 @@ when attached to a terminal.
 
 .. code-block:: text
 
-   wiki read <name> [--path <dir>] [-l|--lines n:m] [-w|--words n:m] [-c|--chars n:m]
+   wiki read [name]... [--path <dir>] [-l|--lines n:m] [-w|--words n:m]
+             [-c|--chars n:m] [--range <path> <first:last>]... [--json]
 
-Prints a named entry to stdout with no appended newline. Reads normalize
-CRLF and lone CR endings to LF and preserve all other bytes.
+Prints one or more named entries to stdout. A single unsliced entry prints with
+no appended newline. Reads normalize CRLF and lone CR endings to LF and
+preserve all other bytes. Passing multiple names, ``--range``, or ``--json``
+switches to batched or structured output without changing single-entry default
+output. Slice options (``-l``, ``-w``, ``-c``) are mutually exclusive with
+``--range``, ``--json``, and multiple positional names.
 An escape sequence the page holds is printed as written, to a pipe or a file as
 to a terminal; ``match``, ``search`` and ``map`` print page text the same way.
 
@@ -444,9 +450,9 @@ is refused as an invalid slice, as any other malformed one is.
    * - Argument / option
      - Default
      - Behavior
-   * - ``name`` (positional, required)
+   * - ``name`` (positional, required unless ``--range`` is given)
      - —
-     - File or directory path to read, relative to the wiki root.
+     - One or more file or directory paths to read, relative to the wiki root.
    * - ``--path``
      - the enclosing wiki root
      - Wiki root directory (see `Wiki root resolution`_).
@@ -459,6 +465,16 @@ is refused as an invalid slice, as any other malformed one is.
    * - ``-c``, ``--chars``
      - none
      - Slice the body by character range.
+   * - ``--range``
+     - none
+     - Read a 1-based inclusive physical line range ``FIRST:LAST`` from ``PATH``
+       (repeatable; includes frontmatter and matches the line numbering of
+       ``wiki match --lines``; mutually exclusive with ``-l``/``-w``/``-c``).
+   * - ``--json``
+     - off
+     - Emit structured JSON results (``results`` with ``path``, optional
+       ``line_start``/``line_end``, and ``text``, plus ``summary.results``;
+       mutually exclusive with ``-l``/``-w``/``-c``).
 
 .. code-block:: console
 
@@ -482,15 +498,39 @@ is refused as an invalid slice, as any other malformed one is.
 .. code-block:: text
 
    wiki search <query> [name] [--path <dir>] [--limit <n>] [--tag <tag>]
-               [--prefix] [--raw] [--json]
+               [--prefix] [--raw | --relaxed | --any] [--snippet-tokens <n>]
+               [--candidates <n>] [--passages <n>] [--section] [--with-heading]
+               [--show-meta] [--min-score <f>] [--after <date>] [--before <date>]
+               [--max-bytes <n>] [--json]
+               [--unit <page|passage>] [--stem] [--neighbors <n>] [--hops <n>]
+               [--entities] [--snapshot <id>] [--as-of <time>]
+               [--changed-since <time>] [--current-only] [--blend] [--facets]
+               [--conversation] [--turn-budget <n>]
+               [--order <relevance|chronological|adaptive>] [--resolve-dates]
+               [--auto-as-of] [--focused] [--reference-date <date>]
+               [--temporal-intent] [--support-aware] [--outline]
+               [--context-budget <n>]
 
-Returns relevant Markdown pages from a local SQLite FTS5 index. The index lives
-at ``.wiki/cache/search.v2.db``, where the cache's own ``.gitignore`` keeps all
-derived state out of commits. Search refreshes the whole wiki before ranking
-results. It checks file identity, size, modification time and change time
-to find added, changed and removed pages. A subtree limits only the results.
-Text and JSON preserve paths as spelled on disk. Filenames that differ
-only in Unicode normalization stay distinct where the filesystem allows it.
+Returns relevant Markdown pages from a local SQLite FTS5 index. The default
+index lives at ``.wiki/cache/search.v2.db``, where the cache's own
+``.gitignore`` keeps all derived state out of commits. Search refreshes the
+whole wiki before ranking results. It checks file identity, size, modification
+time and change time to find added, changed and removed pages. A subtree limits
+only the results. Text and JSON preserve paths as spelled on disk. Filenames
+that differ only in Unicode normalization stay distinct where the filesystem
+allows it.
+
+All passage-level, temporal, conversational, and graph retrieval flags are
+strictly opt-in. When none of the retrieval v5 flags are active (including
+default ``--unit page`` and ``--order relevance``), ``wiki search`` runs
+exclusively against ``.wiki/cache/search.v2.db`` with identical default
+behavior and never creates ``.wiki/cache/retrieval.v5.db``. Passing an active
+retrieval v5 option incrementally maintains a separate disposable cache at
+``.wiki/cache/retrieval.v5.db`` (chunked passages, secondary Porter-stemmed FTS5,
+temporal anchors, and wikilink/entity graph edges) without altering
+``search.v2.db``; ``--snapshot <id>`` instead opens an existing immutable
+snapshot at ``.wiki/cache/snapshots/<id>.v5.db`` read-only without rebuilding
+``retrieval.v5.db``.
 
 Ordinary queries quote each whitespace-separated term and combine the terms
 with AND, so FTS5 operators in user text are not executed. ``--prefix`` turns
@@ -546,12 +586,154 @@ prints an object on stdout with an empty ``results`` list.
        with ``--raw``).
    * - ``--raw``
      - off
-     - Interpret ``query`` as raw FTS5 syntax.
+     - Interpret ``query`` as raw FTS5 syntax (mutually exclusive with
+       ``--prefix``, ``--relaxed``, and ``--any``).
+   * - ``--relaxed``
+     - off
+     - Try strict AND first, falling back to stopword-filtered OR on zero hits
+       (mutually exclusive with ``--raw`` and ``--any``).
+   * - ``--any``
+     - off
+     - Combine query terms with stopword-filtered OR immediately (mutually
+       exclusive with ``--raw`` and ``--relaxed``).
+   * - ``--snippet-tokens``
+     - ``12``
+     - Tokens per snippet or passage window (``1``–``64``; ignored when a
+       retrieval v5 option is active).
+   * - ``--candidates``
+     - auto
+     - Internal BM25 candidate pool depth before filtering (at least 1).
+   * - ``--passages``
+     - ``1`` (v2) / ``2`` (v5)
+     - Extract up to ``N`` distinct evidence passages per matching page (at
+       least 1; floored at 4 in ``--conversation`` mode, and up to 24 anchors
+       under ``--conversation --focused``).
+   * - ``--section``
+     - off
+     - Return the enclosing Markdown section for each hit (``search.v2.db``
+       evidence mode; ignored when a retrieval v5 option is active).
+   * - ``--with-heading``
+     - off
+     - Include the nearest enclosing Markdown heading and line number.
+   * - ``--show-meta``
+     - off
+     - Include page title and event/created/updated metadata.
+   * - ``--min-score``
+     - none
+     - Minimum normalized relevance score in ``[0.0, 1.0]``.
+   * - ``--after`` / ``--before``
+     - none
+     - Filter entries on or after ``--after`` / strictly before ``--before``
+       (ISO-8601 date or timestamp).
+   * - ``--max-bytes``
+     - none
+     - Maximum serialized output size in bytes (at least 1); prints a
+       truncation notice on stderr and exits 0 when hits were truncated.
    * - ``--json``
      - off
-     - Emit one JSON object for agents and scripts: the ranked pages under
-       ``results``, each with ``path``, ``snippet`` and ``score``, and their
-       count under ``summary.results``.
+     - Emit one JSON object for agents and scripts. Default mode emits
+       ``results`` entries with ``path``, ``snippet``, and ``score`` plus
+       ``summary.results``. Evidence and retrieval v5 modes (triggered by
+       ``--passages``, ``--section``, ``--with-heading``, ``--show-meta``,
+       ``--max-bytes``, or any active retrieval v5 flag) replace ``snippet``
+       with ``results`` entries containing ``path``, ``score``,
+       ``normalized_score``, optional ``meta``, and ``passages`` (each with
+       ``line_start``, ``line_end``, ``byte_start``, ``byte_end``, ``text``,
+       and optional ``heading``, ``heading_line``, ``event_date``,
+       ``match_field``, ``role``, ``resolved_dates``), plus ``summary`` keys
+       ``results``, ``candidates``, ``mode``, and ``truncated``.
+
+**Opt-in retrieval v5 options** (activates ``.wiki/cache/retrieval.v5.db``;
+``--unit page`` and ``--order relevance`` stay on ``search.v2.db``, and
+``--snapshot <id>`` reads ``.wiki/cache/snapshots/<id>.v5.db`` directly):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 16 56
+
+   * - Option
+     - Default
+     - Behavior
+   * - ``--unit``
+     - ``page``
+     - Retrieval unit: ``page`` (whole page) or ``passage`` (sub-document chunks).
+   * - ``--stem``
+     - off
+     - Enable secondary Porter-stemmed FTS5 retrieval fused via reciprocal rank
+       fusion.
+   * - ``--neighbors``
+     - ``0``
+     - Include ``N`` adjacent passages before and after each hit (at least 0).
+   * - ``--hops``
+     - ``0``
+     - Bounded structural wikilink graph expansion hops (``0``–``2``).
+   * - ``--entities``
+     - off
+     - Include entity co-mention neighbors during graph expansion.
+   * - ``--snapshot``
+     - none
+     - Query an immutable retrieval v5 snapshot ID directly without walking disk.
+   * - ``--as-of``
+     - none
+     - Include only versions known by this ISO-8601 date or timestamp.
+   * - ``--changed-since``
+     - none
+     - Include only pages modified on or after this ISO-8601 date or timestamp.
+   * - ``--current-only``
+     - off
+     - Exclude pages explicitly superseded within the active snapshot.
+   * - ``--blend``
+     - off
+     - Run single-process strict AND plus disjunctive OR passage union.
+   * - ``--facets``
+     - off
+     - Decompose compound queries into lexical facets with submodular coverage.
+   * - ``--conversation``
+     - off
+     - Reconstruct complete, speaker-balanced conversational turns around
+       matched spans (falls back to indexed chunks when ``--snapshot`` is
+       active).
+   * - ``--turn-budget``
+     - ``4000``
+     - Maximum character budget per page in live ``--conversation`` mode (at
+       least 1; ignored with ``--snapshot``).
+   * - ``--order``
+     - ``relevance``
+     - Presentation order of selected top-K hits: ``relevance``,
+       ``chronological`` (earliest to latest), or ``adaptive``.
+   * - ``--resolve-dates``
+     - off
+     - Attach deterministic relative-date anchors resolved against passage
+       timestamps.
+   * - ``--auto-as-of``
+     - off
+     - Automatically apply explicit historical cutoffs (``as of`` / ``up to``)
+       found in the query.
+   * - ``--focused``
+     - off
+     - Enable IDF-weighted focused turn selection, adaptive mega-session
+       anchors, facet turn reservation, and multi-window clipping.
+   * - ``--reference-date``
+     - none
+     - Reference ISO-8601 date or timestamp for relative temporal planning
+       (takes effect with ``--temporal-intent``).
+   * - ``--temporal-intent``
+     - off
+     - Enable multi-mode temporal query planning (``as of`` / ``by`` /
+       ``before`` / ``on`` / ``after`` / ``between``).
+   * - ``--support-aware``
+     - off
+     - Downweight identity-only or graph-only hits lacking requested attribute
+       term support.
+   * - ``--outline``
+     - off
+     - Add deterministic budgeted chronological outlines for ordering and
+       summarization queries (requires live ``--conversation`` mode, without
+       ``--snapshot``).
+   * - ``--context-budget``
+     - none
+     - Rank-decayed total character budget across delivered hits in live
+       ``--conversation`` mode (at least 1; without ``--snapshot``).
 
 .. code-block:: console
 
@@ -576,6 +758,10 @@ prints an object on stdout with an empty ``results`` list.
 
    wiki match <pattern> [name] [--path <dir>] [-f|--field <fields>]
               [-i|--ignore-case] [-a|--all] [--lines | --lineno]
+              [-C|--context <n>] [-B|--before-context <n>]
+              [-A|--after-context <n>] [-m|--max-count <n>] [--with-heading]
+              [--show-meta] [--sort <walk|recent>] [--after <date>]
+              [--before <date>] [--max-bytes <n>] [--normalize-flags]
 
 Matches wiki content lines against a regular expression in Python's ``re``
 syntax. The exit code
@@ -656,7 +842,49 @@ may hold is never reported as no match in silence.
    * - ``--lineno``
      - off
      - Print ``path:lineno`` for each match (mutually exclusive with
-       ``--lines``).
+       ``--lines``, ``-C``/``--context``, ``-B``/``--before-context``, and
+       ``-A``/``--after-context``).
+   * - ``-C``, ``--context``
+     - none
+     - Show ``N`` lines of leading and trailing context around each match
+       (``>= 0``, implies ``--lines``).
+   * - ``-B``, ``--before-context``
+     - none
+     - Show ``N`` lines of leading context before each match (``>= 0``,
+       implies ``--lines``, overrides ``-C``).
+   * - ``-A``, ``--after-context``
+     - none
+     - Show ``N`` lines of trailing context after each match (``>= 0``,
+       implies ``--lines``, overrides ``-C``).
+   * - ``-m``, ``--max-count``
+     - none
+     - Stop after ``N`` matching lines per file (at least 1; switches from
+       path-only output to line-content output unless ``--lineno`` is set).
+   * - ``--with-heading``
+     - off
+     - Show the nearest enclosing Markdown heading for each match group
+       (switches to line-content output; ignored with ``--lineno``).
+   * - ``--show-meta``
+     - off
+     - Show page date and title once per match group (switches to line-content
+       output; ignored with ``--lineno``).
+   * - ``--sort``
+     - ``walk``
+     - Order match groups by ``walk`` order or ``recent`` (event date
+       descending, undated last).
+   * - ``--after`` / ``--before``
+     - none
+     - Include matches on or after ``--after`` / strictly before ``--before``
+       (ISO-8601 date or timestamp).
+   * - ``--max-bytes``
+     - none
+     - Maximum serialized output size in bytes (at least 1); prints
+       ``Output truncated at N bytes.`` on stderr and exits 0 when matches were
+       truncated.
+   * - ``--normalize-flags``
+     - off
+     - Strip redundant standalone ``(?i)`` inline flags when ``-i`` /
+       ``--ignore-case`` is set.
 
 .. code-block:: console
 
@@ -670,6 +898,7 @@ may hold is never reported as no match in silence.
 .. code-block:: text
 
    wiki update [name] [--path <dir>] [--check] [--full | --count]
+               [--rebuild-retrieval] [--snapshot]
 
 Rewrites whatever drifted from the generated form — the maintenance sweep that
 keeps the tool-owned surfaces in sync with the filesystem (see
@@ -724,7 +953,10 @@ one skip of a kind keeps its own line, which names the file (``Skipping
 <path>: invalid name (<rule>)``); two or more print a count line (``Skipped 3
 invalid names``), and the narration then ends with ``Run with --full to list
 each line.`` The narration ends with ``Updated N file(s).`` or ``Nothing to
-update.``, and nothing goes to stdout. A setting ``.wiki/settings.json`` holds to no effect draws a
+update.``, and nothing goes to stdout (unless ``--rebuild-retrieval`` or
+``--snapshot`` is given, which skip the file update sweep, print rebuild counts
+on stderr, and—for ``--snapshot``—print the snapshot ID on stdout). A setting
+``.wiki/settings.json`` holds to no effect draws a
 settings warning on stderr before the narration, ``--check`` included (see
 :doc:`/configuration`).
 
@@ -768,6 +1000,19 @@ not look outside its scope.
      - on (the default behavior)
      - Print one line per narration category: its count, or a lone skip
        (mutually exclusive with ``--full``).
+   * - ``--rebuild-retrieval``
+     - off
+     - Rebuild only the opt-in retrieval v5 cache
+       (``.wiki/cache/retrieval.v5.db``: chunks, Porter FTS, anchors, and graph
+       edges) and exit without running the Markdown/index update sweep
+       (mutually exclusive with ``--check``; ignores ``name``, ``--full``, and
+       ``--count``). Prints rebuild counts on stderr.
+   * - ``--snapshot``
+     - off
+     - Implies ``--rebuild-retrieval``, publishes an immutable snapshot under
+       ``.wiki/cache/snapshots/<id>.v5.db``, and prints the snapshot ID on
+       stdout for ``wiki search --snapshot <id>`` (mutually exclusive with
+       ``--check``; skips the Markdown/index update sweep).
 
 .. code-block:: console
 
@@ -1012,6 +1257,8 @@ pair is itself an issue and suppresses nothing.
    wiki map [name] [--path <dir>] [--depth N] [--desc/--no-desc]
             [--desc-limit N] [--category <list>] [--markdown/--no-markdown]
             [--words/--no-words] [--stat]
+            [--entities | --entity <name> | --topics] [--limit N]
+            [--after <date>] [--before <date>] [--json]
 
 Prints an indented tree overview of the wiki, driven by the index link blocks
 rather than a raw directory walk: each folder's ``_index.md`` rows are
@@ -1070,6 +1317,33 @@ its link block, with a stderr warning to run ``wiki update``.
      - Print a one-line size summary (lines, chars, words) of the tree the
        same flags would render, instead of the tree — the cheap probe before
        dumping a large wiki.
+   * - ``--entities``
+     - off
+     - List extracted entities from the derived retrieval v5 cache (mutually
+       exclusive with ``--topics``; writes ``retrieval.v5.db`` even with
+       ``--no-words``).
+   * - ``--topics``
+     - off
+     - List corpus-weighted topics from the derived retrieval v5 cache
+       (mutually exclusive with ``--entities`` and ``--entity``; writes
+       ``retrieval.v5.db`` even with ``--no-words``).
+   * - ``--entity``
+     - none
+     - Inspect mentions of one named entity from the derived retrieval v5 cache
+       (mutually exclusive with ``--topics``; may be used alone or combined with
+       ``--entities``; writes ``retrieval.v5.db`` even with ``--no-words``).
+   * - ``--limit``
+     - ``40`` (entities) / ``20`` (topics)
+     - Maximum number of entities or topics to return (at least 1).
+   * - ``--after`` / ``--before``
+     - none
+     - Include entity or topic mentions on or after ``--after`` / strictly
+       before ``--before`` (ISO-8601 date or timestamp).
+   * - ``--json``
+     - off
+     - Emit structured JSON for ``--entities``/``--entity`` (``entities`` and
+       ``summary.entities``) or ``--topics`` (``topics`` and
+       ``summary.topics``).
 
 .. code-block:: console
 

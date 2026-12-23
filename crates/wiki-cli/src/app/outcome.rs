@@ -21,6 +21,7 @@ use wiki_core::search::SearchError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
 use wiki_core::skill::ProjectLinkError;
+use wiki_core::temporal::ParseDateError;
 use wiki_core::tracked::LinkedWikiError;
 use wiki_core::update::UpdateError;
 use wiki_pytext::codec;
@@ -105,6 +106,19 @@ pub(crate) enum CommandError {
         /// The least value it takes.
         bound: i64,
     },
+    /// An option received an invalid value (such as an out-of-range score,
+    /// invalid range syntax, or missing target).
+    #[error("Invalid value: {option} {reason}.")]
+    InvalidOptionValue {
+        /// The option name.
+        option: &'static str,
+        /// Why the value is invalid.
+        reason: String,
+    },
+    /// A temporal filter flag (`--after` / `--before`) received an unparseable
+    /// date or timestamp.
+    #[error("Invalid value: {0}")]
+    InvalidDate(#[from] ParseDateError),
     /// The wiki a command runs on is not found, or is refused.
     #[error(transparent)]
     ResolveWiki(ResolveWikiError),
@@ -207,6 +221,8 @@ impl CommandError {
             | Self::JsonWithOutputMode
             | Self::InvalidSlice { .. }
             | Self::BelowBound { .. }
+            | Self::InvalidOptionValue { .. }
+            | Self::InvalidDate(_)
             | Self::ResolveWiki(_)
             | Self::ResolveRoot(_)
             | Self::RefuseInit(_)
@@ -280,6 +296,8 @@ impl CommandError {
             | Self::JsonWithOutputMode
             | Self::InvalidSlice { .. }
             | Self::BelowBound { .. }
+            | Self::InvalidOptionValue { .. }
+            | Self::InvalidDate(_)
             | Self::ResolveWiki(_)
             | Self::ResolveRoot(_)
             | Self::RefuseInit(_)

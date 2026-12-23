@@ -20,6 +20,7 @@ mod new;
 #[cfg(feature = "probe")]
 mod probe;
 mod read;
+mod retrieval;
 mod search;
 mod skills;
 mod streams;

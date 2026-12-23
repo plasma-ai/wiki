@@ -43,6 +43,36 @@ For both `search` and `match`, exit 0 means a hit, 1 means none, and 2 means the
 command failed. Inspect warnings about skipped pages before concluding that
 something is absent.
 
+### Opt-in evidence and retrieval flags
+
+When exploring large wikis or long conversational histories, opt-in flags let an
+agent fetch bounded evidence in fewer round-trips without changing default CLI
+behavior:
+
+```bash
+wiki search 'parser migration' --relaxed --passages 2 --with-heading --max-bytes 16000 --json
+wiki match -i 'migration' -C 3 -m 5 --with-heading --max-bytes 12000
+wiki read --range guides/setup 10:40 --range guides/api 1:25 --json
+```
+
+- **Relaxed and disjunctive queries:** `--relaxed` tries strict AND first and
+  falls back to stopword-filtered OR on zero hits; `--any` runs
+  stopword-filtered OR immediately.
+- **Bounded passages and context:** `--passages`, `--section`, `--with-heading`,
+  `--show-meta`, and `--max-bytes` return self-contained excerpts directly from
+  `wiki search`. `wiki match` supports `-C`/`-B`/`-A`, `-m`, `--with-heading`,
+  `--sort recent`, and `--max-bytes`. `wiki read` accepts multiple names or
+  repeatable `--range PATH FIRST:LAST` with `--json`.
+- **Retrieval v5 cache (opt-in):** Passing `--unit passage`, `--stem`,
+  `--blend`, `--facets`, `--conversation`, `--focused`, `--temporal-intent`,
+  `--hops`, or `wiki map --entities`/`--topics` builds a separate disposable
+  cache at `.wiki/cache/retrieval.v5.db` (leaving `search.v2.db` untouched). Use
+  `wiki update --snapshot` to publish an immutable snapshot under
+  `.wiki/cache/snapshots/<id>.v5.db` and print its ID on stdout, then query it
+  read-only with `wiki search --snapshot <id>`. In evidence or retrieval v5
+  modes, `--json` returns `passages[]` and `normalized_score` instead of
+  `snippet`.
+
 ## Write and check pages
 
 1. Read the relevant index and pages. Check `wiki update --check` for pending

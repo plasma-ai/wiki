@@ -33,6 +33,8 @@ use crate::git;
 use crate::git::Git;
 use crate::path_error::IoResultExt as _;
 use crate::path_error::PathError;
+use crate::retrieval_index::RETRIEVAL_DATABASE;
+use crate::retrieval_index::SNAPSHOTS_DIR;
 use crate::search::DATABASE;
 use crate::settings::WIKI_DIR;
 
@@ -55,6 +57,9 @@ pub enum Writes {
     /// `.wiki` and the search index's files in `.wiki/cache`, which SQLite
     /// writes through a link, as `search` writes them.
     Index,
+    /// `.wiki`, the opt-in retrieval v5 database files, and `.wiki/cache/snapshots`,
+    /// which retrieval v5 queries, rebuilds, and snapshots write through a link.
+    Retrieval,
 }
 
 /// A path a command writes in the wiki through is a symlink git tracks or
@@ -334,6 +339,14 @@ pub fn refuse_linked_wiki(
                 .iter()
                 .map(|suffix| Path::new(CACHE).join(format!("{DATABASE}{suffix}"))),
         );
+    }
+    if writes == Writes::Retrieval {
+        written.extend(
+            INDEX_SUFFIXES
+                .iter()
+                .map(|suffix| Path::new(CACHE).join(format!("{RETRIEVAL_DATABASE}{suffix}"))),
+        );
+        written.push(Path::new(CACHE).join(SNAPSHOTS_DIR));
     }
     for relative in &written {
         links.check_path(root, relative, |path, tracking| {

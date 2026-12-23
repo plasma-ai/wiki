@@ -10,6 +10,32 @@ releases.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in evidence delivery and retrieval v5 engine
+  (`.wiki/cache/retrieval.v5.db`, separate from `.wiki/cache/search.v2.db` and
+  untouched unless requested; zero new Cargo dependencies and zero `unsafe`
+  code):
+  - `wiki search`: adds `--relaxed` (AND with stopword-filtered OR fallback),
+    `--any` (disjunctive OR), `--snippet-tokens`, `--candidates`, `--passages`,
+    `--section`, `--with-heading`, `--show-meta`, `--min-score`, `--after`,
+    `--before`, and `--max-bytes`, plus opt-in retrieval v5 modes
+    (`--unit passage`, `--stem`, `--neighbors`, `--hops`, `--entities`,
+    `--snapshot`, `--as-of`, `--changed-since`, `--current-only`, `--blend`,
+    `--facets`, `--conversation`, `--turn-budget`, `--order`, `--resolve-dates`,
+    `--auto-as-of`, `--focused`, `--reference-date`, `--temporal-intent`,
+    `--support-aware`, `--outline`, `--context-budget`).
+  - `wiki match`: adds contextual windows (`-C`/`--context`,
+    `-B`/`--before-context`, `-A`/`--after-context`), per-file caps
+    (`-m`/`--max-count`), `--with-heading`, `--show-meta`, `--sort walk|recent`,
+    `--after`/`--before`, `--max-bytes`, and `--normalize-flags`.
+  - `wiki read`: adds multi-path batch reads, repeatable 1-based physical line
+    ranges (`--range PATH FIRST:LAST`), and `--json` output.
+  - `wiki map`: adds `--entities`, `--topics`, `--entity`, `--limit`,
+    `--after`/`--before`, and `--json` over the derived retrieval v5 cache.
+  - `wiki update`: adds `--rebuild-retrieval` and `--snapshot` to rebuild or
+    publish immutable retrieval v5 snapshots.
+
 ### Changed
 
 - Search returns paths as spelled on disk. The first search rebuilds the local

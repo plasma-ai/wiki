@@ -140,7 +140,14 @@ Otherwise pass `--path` with the folder holding `.wiki/settings.json`. Use
 `wiki search` indexes Markdown pages directly, excluding indexes. It requires
 all query terms by default and ranks hits in titles, headings, descriptions and
 tags above body text. Both commands maintain disposable caches under
-`.wiki/cache/`.
+`.wiki/cache/`. For agentic retrieval over large or conversational wikis, opt-in
+flags (`--relaxed`, `--any`, `--passages`, `--max-bytes`, `wiki match`
+`-C`/`-m`, batched `wiki read` with `--range PATH FIRST:LAST` and `--json`, and
+the separate `.wiki/cache/retrieval.v5.db` passage/temporal/graph cache via
+`--unit passage`, `--conversation`, `--focused`, `--temporal-intent`, and
+immutable snapshots) deliver bounded evidence without altering default CLI
+output. See the [CLI reference](https://docs.plasma.ai/wiki/cli/index.html) for
+every option.
 
 **Editing.** Move the file to change its `name`. Set `title` in the YAML
 frontmatter to override its heading. The tool sets `created` and `updated`.
