@@ -26,6 +26,9 @@ const ROUND_POWERS: Range<u32> = 20..usize::BITS - 1;
 /// lookarounds, or whose filter the automaton does not compile, is searched
 /// without one.
 ///
+/// For alternatives with gaps, a cheaper filter can reject a page or line
+/// when every alternative lacks at least one of its required literal runs.
+///
 /// A search on the backtracking engine runs in rounds, so a caller can stop
 /// it between them (see [`Self::try_is_match_checking`]).
 #[derive(Debug)]
@@ -61,12 +64,15 @@ impl LineSearch {
     /// must check the lines individually. Only `\n` ends a line, as in
     /// [`crate::text::split_lines`].
     pub fn text_match(&self, text: &str) -> Option<bool> {
-        match self.text_filter.as_ref()? {
-            TextFilter::Exact => Some(self.pattern.is_match(text)),
-            TextFilter::Candidates(filter) => match filter.is_match(text) {
-                Ok(false) => Some(false),
-                Ok(true) | Err(_) => None,
-            },
+        let filter = match self.text_filter.as_ref()? {
+            TextFilter::Exact => return Some(self.pattern.is_match(text)),
+            TextFilter::Line => self.filter.as_ref()?,
+            TextFilter::Literals(filter) => return (!filter.is_match(text)).then_some(false),
+            TextFilter::Candidates(filter) => filter,
+        };
+        match filter.is_match(text) {
+            Ok(false) => Some(false),
+            Ok(true) | Err(_) => None,
         }
     }
 
@@ -108,6 +114,12 @@ impl LineSearch {
         line: &str,
         mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<Result<bool, SearchError>, E> {
+        if let Some(TextFilter::Literals(literals)) = &self.text_filter
+            && !line.ends_with('\n')
+            && !literals.is_match(line)
+        {
+            return Ok(Ok(false));
+        }
         if let Some(filter) = &self.filter
             && !line.ends_with('\n')
         {

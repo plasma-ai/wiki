@@ -124,6 +124,8 @@ fn full_match_retries_an_alternative() -> TestResult {
 #[test_case("(a*)?", "", &[(0..0, Some(0..0))]; "empty capture participates once")]
 #[test_case("(a+)*", "aaa", &[(0..3, Some(0..3)), (3..3, None)]; "no participation at end")]
 #[test_case(r"(?i)(?-i:(a)\1)", "aa aA AA", &[(0..2, Some(0..1))]; "backreference outside ignore case")]
+#[test_case(r"\ba\b|\bab\b", "ab é a", &[(0..2, None), (6..7, None)]; "shared boundaries retry a longer alternative")]
+#[test_case(r"\Baa\B|\Bbb\B", "aaa xbbx", &[(5..7, None)]; "shared nonboundaries")]
 #[test_case(r"(a+?)*a(?=)", "aaaa", &[(0..4, Some(2..3))]; "lazy repeat under star")]
 #[test_case(r"(a+?)*?b(?=)", "aaab", &[(0..4, Some(2..3))]; "lazy repeat under lazy star")]
 #[test_case(r"(a+?)*b|(?=x)", "aaab", &[(0..4, Some(2..3))]; "repeat beside lookahead")]
@@ -389,14 +391,23 @@ fn size_limits_apply_to_the_pattern_itself() -> TestResult {
 }
 
 /// Checks that Unicode boundary expansion counts toward the native size limit.
-#[test]
-fn expanded_assertions_can_exceed_the_size_limit() {
-    let source = r"\b\B".repeat(2_048);
-    let error = Pattern::new(&source, Flags::default()).expect_err("oversized translation");
+#[test_case(&r"\b\B".repeat(2_048); "consecutive assertions")]
+#[test_case(&vec![r"\bword\b"; 2_048].join("|"); "shared boundaries")]
+fn expanded_assertions_can_exceed_the_size_limit(source: &str) {
+    let error = Pattern::new(source, Flags::default()).expect_err("oversized translation");
     let CompileError::Native(cause) = error else {
         panic!("expected a size error, got {error:?}");
     };
     assert!(cause.to_string().contains("size limit"), "{cause}");
+}
+
+/// Checks that counted word alternatives still compile within the size limit.
+#[test]
+fn counted_word_alternatives_compile() -> TestResult {
+    let source = vec![r"\b\w{1,255}"; 64].join("|");
+    let pattern = Pattern::new(&source, Flags::default())?;
+    assert!(pattern.is_match("é"));
+    Ok(())
 }
 
 /// Checks that a line search can be cancelled and can still finish the same search later.
@@ -451,6 +462,11 @@ fn dollar_allows_one_final_newline(line: &str, expected: bool) -> TestResult {
 #[test_case(r"^$", "a\n\n", true; "internal empty line")]
 #[test_case(r"(?<=a)b", "a\nbc", false; "unsatisfied assertion")]
 #[test_case(r"(\w)\1", "ab\néé", true; "backreference")]
+#[test_case(r"(?i)\bgo\b.{0,16}\bkis\b|\bskip\b.{0,16}\bfox\b", "other\ngo Kıſ", true; "folded literals in one alternative")]
+#[test_case(r"planet.{0,8}moon|moon.{0,8}lake", "planet\nmoon", false; "required literals on separate lines")]
+#[test_case(r"(?:planet.{0,8}moon|moon.{0,8}lake)?fox", "fox", true; "optional alternatives")]
+#[test_case(r"planet.{0,8}moon|(?:never.{1,4}here)?fox", "fox", true; "one arm lacks a required pair")]
+#[test_case(r"\bgo.{0,8}west\b|\bcat.{0,8}dog\B", "cat dogs", true; "different trailing boundaries")]
 fn whole_file_decisions_agree_with_line_matches(
     source: &str,
     text: &str,

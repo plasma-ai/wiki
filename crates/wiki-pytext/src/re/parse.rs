@@ -676,10 +676,8 @@ impl Parser<'_> {
 
     /// Python's `_parse_sub`: the branches of an alternation.
     ///
-    /// Python then moves a prefix all branches share out of them and turns
-    /// branches of one character each into a class. Neither changes what
-    /// the pattern matches, in which order or how wide, so the tree keeps
-    /// the branches as written.
+    /// Python also factors common prefixes and combines single characters
+    /// into classes. Only common word boundaries need factoring here.
     fn alternation(&mut self, mut scope: Scope, nested: usize) -> Result<Sub, CompileError> {
         let mut branches = Vec::new();
         loop {
@@ -706,7 +704,7 @@ impl Parser<'_> {
             nodes.push(branch.node);
         }
         Ok(Sub {
-            node: Node::Branch(nodes),
+            node: branch(nodes),
             width,
         })
     }
@@ -1648,6 +1646,56 @@ pub(super) fn template(
 /// Returns the character of a code point up to U+00FF.
 fn latin(code: u32) -> char {
     char::from(u8::try_from(code).expect("an octal escape should be checked to fit a byte"))
+}
+
+/// A word boundary expands to four copies of the Unicode word class.
+/// Share it across literal alternatives, keeping the original count in
+/// `Uses` for the size check. Leave complex arms separate: merging their
+/// automata can put a counted repeat over the engine's size limit.
+fn branch(mut arms: Vec<Node>) -> Node {
+    let boundaries = |arm: &Node| {
+        let Node::Concat(items) = arm else {
+            return None;
+        };
+        let (start, items) = match items.as_slice() {
+            [Node::At(at @ (At::Boundary | At::NotBoundary)), rest @ ..] => (Some(*at), rest),
+            items => (None, items),
+        };
+        let (end, word) = match items {
+            [rest @ .., Node::At(at @ (At::Boundary | At::NotBoundary))] => (Some(*at), rest),
+            items => (None, items),
+        };
+        if start.is_none() && end.is_none() || word.is_empty() {
+            return None;
+        }
+        word.iter()
+            .all(|node| matches!(node, Node::Literal { negated: false, .. }))
+            .then_some((start, end))
+    };
+    let Some((start, end)) = boundaries(&arms[0]) else {
+        return Node::Branch(arms);
+    };
+    if arms[1..]
+        .iter()
+        .any(|arm| boundaries(arm) != Some((start, end)))
+    {
+        return Node::Branch(arms);
+    }
+    for arm in &mut arms {
+        if let Node::Concat(items) = arm {
+            if start.is_some() {
+                items.remove(0);
+            }
+            if end.is_some() {
+                items.pop();
+            }
+        }
+    }
+    let mut nodes = Vec::with_capacity(3);
+    nodes.extend(start.map(Node::At));
+    nodes.push(Node::Branch(arms));
+    nodes.extend(end.map(Node::At));
+    Node::Concat(nodes)
 }
 
 /// Builds the item of an anchor or a boundary.

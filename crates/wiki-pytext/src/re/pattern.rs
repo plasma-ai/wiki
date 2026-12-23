@@ -16,10 +16,12 @@ use crate::re::translate::Dollar;
 use crate::repr;
 use crate::unicode;
 
-/// The byte limit for each of the translated text, the compiled pattern
-/// and the cache of its lazy automaton. A form fitted to a text that runs
-/// over the limit falls back to the exact one.
+/// The byte limit for each of the translated text and the compiled pattern.
+/// A form fitted to a text that runs over the limit falls back to the exact one.
 pub(super) const SIZE_LIMIT: usize = 100 * (1 << 20);
+
+/// Each worker may fill a lazy automaton cache for each compiled form.
+const DFA_LIMIT: usize = 8 * (1 << 20);
 
 /// Why an operation that returns no [`SearchError`] may expect none: its
 /// caller passes text no repeat runs over for long enough (see [`Pattern`],
@@ -498,20 +500,24 @@ impl Pattern {
         if uses.backreference || self.tree.width.lo == 0 {
             return None;
         }
-        if translate::within_line(&self.tree.root) {
-            return Some(TextFilter::Exact);
-        }
         // If the line filter did not compile, a miss on a line that needs
         // backtracking could still report a search error.
         if line_filter.is_none() && (uses.boundaries > 0 || !self.is_automaton_for_lines("")) {
             return None;
         }
-        let engine = compile(
-            &translate::text_filter(&self.tree).ok()?,
-            Native::Automaton,
-            SIZE_LIMIT,
-        )
-        .ok()?;
+        if let Some(filter) = LiteralFilter::new(&self.tree) {
+            return Some(TextFilter::Literals(filter));
+        }
+        if translate::within_line(&self.tree.root) {
+            return Some(TextFilter::Exact);
+        }
+        let native = translate::text_filter(&self.tree).ok()?;
+        if let Some(Engine::Automaton(filter)) = line_filter
+            && filter.as_str() == native
+        {
+            return Some(TextFilter::Line);
+        }
+        let engine = compile(&native, Native::Automaton, SIZE_LIMIT).ok()?;
         Some(TextFilter::Candidates(engine))
     }
 
@@ -816,8 +822,50 @@ enum Native {
 pub(super) enum TextFilter {
     /// The pattern itself decides whether a line matches.
     Exact,
+    /// A miss rules out both a page and a line before the full line filter.
+    Literals(LiteralFilter),
+    /// The line filter also works across newlines.
+    Line,
     /// Only a miss of the filter rules out every line.
     Candidates(Engine),
+}
+
+/// Before running a pattern with wide gaps, check that at least one arm
+/// has all of its required literals, in any order.
+#[derive(Debug)]
+pub(super) struct LiteralFilter {
+    words: regex::RegexSet,
+    arms: Vec<Range<usize>>,
+}
+
+impl LiteralFilter {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the filter compiles only translated literal runs"
+    )]
+    fn new(tree: &Tree) -> Option<Self> {
+        let groups = translate::literal_groups(&tree.root)?;
+        let words = regex::RegexSetBuilder::new(groups.iter().flatten())
+            .size_limit(SIZE_LIMIT)
+            .dfa_size_limit(DFA_LIMIT)
+            .build()
+            .ok()?;
+        let mut arms = Vec::with_capacity(groups.len());
+        let mut start = 0;
+        for group in groups {
+            let end = start + group.len();
+            arms.push(start..end);
+            start = end;
+        }
+        Some(Self { words, arms })
+    }
+
+    pub(super) fn is_match(&self, text: &str) -> bool {
+        let found = self.words.matches(text);
+        self.arms
+            .iter()
+            .any(|arm| arm.clone().all(|i| found.matched(i)))
+    }
 }
 
 /// A compiled native pattern.
@@ -946,7 +994,7 @@ fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, Na
         Native::Automaton => Ok(Engine::Automaton(
             regex::RegexBuilder::new(native)
                 .size_limit(size_limit)
-                .dfa_size_limit(SIZE_LIMIT)
+                .dfa_size_limit(DFA_LIMIT)
                 .build()?,
         )),
         Native::Backtracking {
@@ -956,7 +1004,7 @@ fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, Na
             fancy_regex::RegexBuilder::new(native)
                 .backtrack_limit(backtrack_limit)
                 .delegate_size_limit(size_limit)
-                .delegate_dfa_size_limit(SIZE_LIMIT)
+                .delegate_dfa_size_limit(DFA_LIMIT)
                 .find_not_empty(not_empty)
                 .optimize(false)
                 .build()?,
