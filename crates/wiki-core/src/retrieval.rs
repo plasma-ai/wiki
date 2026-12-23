@@ -1063,6 +1063,7 @@ fn search_passages_inner(
             query_terms: &conv_query_terms,
             options: ConversationOptions {
                 max_passages: options.passages,
+                resolve_dates: options.resolve_dates,
                 weighted_terms: &terms.weighted_terms,
                 focused: options.focused,
                 prefer_operands: options.focused && terms::operand(query.text),
@@ -1129,12 +1130,6 @@ fn search_passages_inner(
                     None => highlights(row),
                 },
             )?;
-        } else if options.resolve_dates {
-            for passage in &mut passages {
-                if let Some(anchor) = passage.event_at.or(meta.event_at).or(meta.created_at) {
-                    passage.resolved_dates = resolve_relative_dates(&passage.text, anchor);
-                }
-            }
         }
 
         hits.push(EvidenceHit {
@@ -1558,13 +1553,17 @@ fn merge_neighbor_chunks(
     if options.resolve_dates {
         sections.push((start, merged_text.len(), last.event_us));
     }
-    let original_start = matched.start;
+    let mut visible = 0..merged_text.len();
+    let mut clipped = None;
     if options.conversation {
         if let Some((cut, _)) = merged_text.char_indices().nth(*budget) {
             if matched.end <= cut {
-                merged_text.truncate(cut);
+                visible.end = cut;
             } else {
-                (merged_text, matched) = clip_around(&merged_text, matched, *budget);
+                let clip = clip_around(&merged_text, matched, *budget);
+                clipped = Some(clip.text);
+                matched = clip.anchor;
+                visible = clip.source;
             }
             *budget = 0;
         } else {
@@ -1572,23 +1571,25 @@ fn merge_neighbor_chunks(
         }
     }
     let mut resolved_dates = Vec::new();
-    if options.resolve_dates {
-        let visible = |offset: usize| {
-            (offset + matched.start)
-                .saturating_sub(original_start)
-                .min(merged_text.len())
-        };
-        for (start, end, date) in sections {
-            if let Some(timestamp) = date.or(anchor.page_event_us).or(anchor.created_us) {
-                let section = &merged_text[visible(start)..visible(end)];
-                for resolved in resolve_relative_dates(section, timestamp) {
-                    if !resolved_dates.contains(&resolved) {
-                        resolved_dates.push(resolved);
-                    }
+    for (start, end, date) in sections {
+        if start < visible.end
+            && visible.start < end
+            && let Some(timestamp) = date.or(anchor.page_event_us).or(anchor.created_us)
+        {
+            let window = visible.start.max(start) - start..visible.end.min(end) - start;
+            let mut dates = Vec::new();
+            resolve_relative_dates(&merged_text[start..end], timestamp, &[window], &mut dates);
+            for date in dates {
+                if !resolved_dates.contains(&date) {
+                    resolved_dates.push(date);
                 }
             }
         }
     }
+    let text = clipped.unwrap_or_else(|| {
+        merged_text.truncate(visible.end);
+        merged_text
+    });
     let event_at = anchor.event_us.or(anchor.page_event_us);
     let heading = anchor.heading_span.filter(|_| match_field.is_none());
     Passage {
@@ -1597,7 +1598,7 @@ fn merge_neighbor_chunks(
         heading_line: heading.map(|span| span.line_start),
         event_date: event_at.and_then(format_date),
         event_at,
-        text: merged_text,
+        text,
         anchor: matched,
         match_field,
         role: None,
@@ -1717,6 +1718,12 @@ fn allocate_page_budgets(num_pages: usize, options: &PassageSearchOptions) -> Ve
     let Some(total) = options.context_budget else {
         return budgets;
     };
+    // A user-supplied per-turn budget and its product with the page
+    // count can span the entire usize range.
+    let mut remaining = total.get() as u128;
+    if remaining >= cap as u128 * num_pages as u128 {
+        return budgets;
+    }
     if num_pages > 10 {
         let first = cap.min(3_600);
         for (rank, budget) in budgets.iter_mut().enumerate() {
@@ -1727,10 +1734,7 @@ fn allocate_page_budgets(num_pages: usize, options: &PassageSearchOptions) -> Ve
             };
         }
     }
-    // A user-supplied per-turn budget and its product with the page
-    // count can span the entire usize range.
     let mut sum: u128 = budgets.iter().map(|&b| b as u128).sum();
-    let mut remaining = total.get() as u128;
     if remaining < sum {
         for budget in &mut budgets {
             let original = *budget as u128;

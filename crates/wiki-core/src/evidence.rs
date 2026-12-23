@@ -542,7 +542,8 @@ pub(crate) fn extract_body_passages(
             let (text, anchor) = if options.section {
                 (source.to_owned(), anchor)
             } else {
-                clip_around(source, anchor, (tokens * 16).max(320))
+                let clip = clip_around(source, anchor, (tokens * 16).max(320));
+                (clip.text, clip.anchor)
             };
             Passage {
                 span: line_map.span_for_lines(start, end),
@@ -638,21 +639,33 @@ fn count_tokens(value: &str) -> usize {
     text::split(value).count()
 }
 
+/// A single window, with the match in display bytes and the verbatim
+/// range in source bytes (excluding any added ellipses).
+pub(crate) struct Clip {
+    pub(crate) text: String,
+    pub(crate) anchor: Range<usize>,
+    pub(crate) source: Range<usize>,
+}
+
 /// Keeps the match in view even if a single line consumes the entire budget.
 /// Both the anchor and each cut are UTF-8 boundaries.
-pub(crate) fn clip_around(
-    value: &str,
-    anchor: Range<usize>,
-    max_chars: usize,
-) -> (String, Range<usize>) {
+pub(crate) fn clip_around(value: &str, anchor: Range<usize>, max_chars: usize) -> Clip {
     if value.chars().nth(max_chars).is_none() {
-        return (value.to_owned(), anchor);
+        return Clip {
+            text: value.to_owned(),
+            anchor,
+            source: 0..value.len(),
+        };
     }
     let width = value[anchor.clone()].chars().count();
     if width > max_chars {
         let text: String = value[anchor.start..].chars().take(max_chars).collect();
         let end = text.len();
-        return (text, 0..end);
+        return Clip {
+            text,
+            anchor: 0..end,
+            source: anchor.start..anchor.start + end,
+        };
     }
     // Leave space for both gap markers when the match itself permits it.
     let markers = max_chars >= width.max(1) + 6;
@@ -683,7 +696,11 @@ pub(crate) fn clip_around(
     if markers && end != value.len() {
         result.push_str("...");
     }
-    (result, kept)
+    Clip {
+        text: result,
+        anchor: kept,
+        source: start..end,
+    }
 }
 
 /// Fits a ranked result to a byte limit, giving each page one passage before
@@ -770,10 +787,10 @@ fn clip_first_hit(
     let mut best = None;
     while low <= high {
         let mid = low + (high - low) / 2;
-        let (text, kept) = clip_around(&original, anchor.clone(), mid);
-        hit.passages[0].text = text;
+        let clip = clip_around(&original, anchor.clone(), mid);
+        hit.passages[0].text = clip.text;
         if measure(std::slice::from_ref(&hit), true) <= max_bytes {
-            best = Some((std::mem::take(&mut hit.passages[0].text), kept));
+            best = Some((std::mem::take(&mut hit.passages[0].text), clip.anchor));
             low = mid + 1;
         } else {
             high = mid - 1;

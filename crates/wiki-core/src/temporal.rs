@@ -6,7 +6,7 @@
 //! that day onward and `--before YYYY-MM-DD` excludes everything from the
 //! start of that day onward.
 
-use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use wiki_format::Frontmatter;
@@ -270,16 +270,20 @@ pub struct ResolvedDate {
 }
 
 /// Resolves relative temporal phrases against the enclosing passage's UTC
-/// timestamp. A month or year stays at that precision. Vague phrases
-/// such as "recently" stay unresolved.
-pub(crate) fn resolve_relative_dates(body: &str, anchor_us: i64) -> Vec<ResolvedDate> {
+/// timestamp. Only complete phrases in the visible source ranges count.
+/// An empty list of ranges keeps the whole body. A month or year stays
+/// at that precision. Vague phrases such as "recently" stay unresolved.
+pub(crate) fn resolve_relative_dates(
+    body: &str,
+    anchor_us: i64,
+    windows: &[Range<usize>],
+    resolved: &mut Vec<ResolvedDate>,
+) {
     let Some(anchor) = utc_day(anchor_us) else {
-        return Vec::new();
+        return;
     };
     let lower = body.to_ascii_lowercase();
     let words = tokenize_words(&lower);
-    let mut resolved = Vec::new();
-    let mut seen = BTreeSet::new();
     let mut index = 0;
     while index < words.len() && resolved.len() < 12 {
         // "2–3 weeks ago" is ambiguous even though the latter half parses.
@@ -294,15 +298,27 @@ pub(crate) fn resolve_relative_dates(body: &str, anchor_us: i64) -> Vec<Resolved
             index += 1;
             continue;
         };
-        let phrase = words[index..index + length].join(" ");
-        if let Some(date) = date.label()
-            && seen.insert(phrase.clone())
-        {
-            resolved.push(ResolvedDate { phrase, date });
+        // Only words can begin or end a phrase. ASCII case folding
+        // preserves their byte offsets in the original text.
+        let offset = |i: usize| {
+            lower
+                .substr_range(words[i])
+                .expect("a word comes from the body")
+        };
+        let span = offset(index).start..offset(index + length - 1).end;
+        let visible = windows.is_empty()
+            || windows
+                .iter()
+                .any(|window| window.start <= span.start && span.end <= window.end);
+        if visible && let Some(date) = date.label() {
+            let phrase = words[index..index + length].join(" ");
+            let item = ResolvedDate { phrase, date };
+            if !resolved.contains(&item) {
+                resolved.push(item);
+            }
         }
         index += length;
     }
-    resolved
 }
 
 /// "Last month" names the whole month for filtering and has no day to
@@ -853,7 +869,6 @@ mod tests {
     use super::extract_temporal_intent;
     use super::parse_as_of_bound;
     use super::parse_bound;
-    use super::resolve_relative_dates;
     use crate::settings::Settings;
 
     /// Checks that dates and equivalent times use one UTC timeline.
@@ -1002,6 +1017,13 @@ mod tests {
         assert!(!filter.matches(Some(day_18)));
         assert!(!filter.matches(None));
         assert!(TimeFilter::default().matches(None));
+    }
+
+    /// Resolves dates in the entire body without clipping.
+    fn resolve_relative_dates(body: &str, anchor_us: i64) -> Vec<super::ResolvedDate> {
+        let mut dates = Vec::new();
+        super::resolve_relative_dates(body, anchor_us, &[], &mut dates);
+        dates
     }
 
     /// Checks that relative phrases respect punctuation and word boundaries.

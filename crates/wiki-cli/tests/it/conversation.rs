@@ -8,6 +8,7 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::retrieval::document;
 
 /// Searches a single page and returns its passages in display order.
 fn passages(source: &str, args: &[&str]) -> TestResult<Value> {
@@ -43,6 +44,53 @@ fn repeated_speakers_are_distinct_from_field_labels() -> TestResult {
     let prose = passages(notes, &args)?;
     assert!(prose[0].get("role").is_none());
     assert_eq!(prose[0]["text"], notes);
+    Ok(())
+}
+
+/// Checks that only the newline between speakers counts against the budget.
+#[test_case(""; "no final newline")]
+#[test_case("\n"; "final newline")]
+fn an_exact_fit_keeps_the_reply(ending: &str) -> TestResult {
+    let exchange = "user: How much is the ferry?\nassistant: It costs $85 per person.";
+    let page = format!("{exchange}{ending}");
+    let budget = exchange.len().to_string();
+    for options in [
+        &["ferry", "--conversation"][..],
+        &["ferry", "--turn-budget", &budget],
+    ] {
+        let hits = passages(&page, options)?;
+        assert_eq!(hits[0]["text"], exchange);
+        assert_eq!(hits[0]["role"], "mixed");
+    }
+    Ok(())
+}
+
+/// Checks that all pages keep their full allowance when the total covers it.
+#[test]
+fn a_generous_context_budget_keeps_long_replies() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let exchange = format!("user: Ferry report?\nassistant: {}", "clear ".repeat(640));
+    for page in 1..=12 {
+        fs::write(sandbox.work().join(format!("log{page}.md")), &exchange)?;
+    }
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry",
+            "--limit",
+            "12",
+            "--turn-budget",
+            "4000",
+            "--context-budget",
+            "48000",
+        ],
+    )?;
+    let hits = result["results"].as_array().expect("results");
+    assert_eq!(hits.len(), 12);
+    for hit in hits {
+        assert_eq!(hit["passages"][0]["text"], exchange);
+    }
     Ok(())
 }
 
@@ -102,10 +150,51 @@ fn a_neighbor_keeps_its_own_reference_date() -> TestResult {
     Ok(())
 }
 
-/// Checks that derived dates yield to the original exchange when the
-/// byte limit only allows the passage itself.
+/// Checks that cutting through a number cannot change the date, even
+/// when another complete phrase remains in the same excerpt.
+#[test_case("--turn-budget", "38", "\nassistant: OK."; "dialogue")]
+#[test_case("--context-budget", "32", ""; "indexed prose")]
+fn clipped_dates_must_be_complete(option: &str, budget: &str, reply: &str) -> TestResult {
+    let log = format!("## 2024-03-10\nuser: We left port 12 days ago by ferry. Today{reply}");
+    let hits = passages(&log, &["ferry", option, budget, "--resolve-dates"])?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(text.contains("...2 days ago by ferry. Today"), "{text}");
+    assert_eq!(
+        hits[0]["resolved_dates"],
+        json!([{"phrase": "today", "date": "2024-03-10"}])
+    );
+
+    let full = passages(&log, &["ferry", "--conversation", "--resolve-dates"])?;
+    assert_eq!(
+        full[0]["resolved_dates"][0],
+        json!({"phrase": "12 days ago", "date": "2024-02-27"})
+    );
+    Ok(())
+}
+
+/// Checks that a word cut at the end of a passage cannot become a date.
 #[test]
-fn the_source_exchange_takes_priority_over_derived_dates() -> TestResult {
+fn a_partial_word_is_not_a_date() -> TestResult {
+    let prefix = "## 2024-03-10\nFerry service starts today";
+    let log = format!("{prefix}ish.");
+    let hits = passages(
+        &log,
+        &[
+            "ferry",
+            "--turn-budget",
+            &prefix.len().to_string(),
+            "--resolve-dates",
+        ],
+    )?;
+    assert_eq!(hits[0]["text"], prefix);
+    assert!(hits[0].get("resolved_dates").is_none());
+    Ok(())
+}
+
+/// Checks that derived dates yield to the source text under a byte limit.
+#[test_case(true; "full exchange")]
+#[test_case(false; "clipped excerpt")]
+fn the_source_exchange_takes_priority_over_derived_dates(whole: bool) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let exchange = "user: I bought ferry tickets yesterday.\nassistant: Thanks!";
     fs::write(
@@ -115,7 +204,10 @@ fn the_source_exchange_takes_priority_over_derived_dates() -> TestResult {
     let args = ["search", "ferry", "--conversation", "--json"];
     let plain = sandbox.run(&args)?;
     assert!(plain.status.success(), "{plain}");
-    let budget = plain.stdout.len();
+    let mut budget = plain.stdout.len();
+    if !whole {
+        budget -= exchange.len() - "ferry".len();
+    }
     let mut command = sandbox.command(&args);
     command.args(["--resolve-dates", "--max-bytes", &budget.to_string()]);
     let output = sandbox.observe(command)?;
@@ -125,7 +217,15 @@ fn the_source_exchange_takes_priority_over_derived_dates() -> TestResult {
     assert_eq!(document["summary"]["truncated"], true);
     let hit = &document["results"][0]["passages"][0];
     assert!(hit.get("resolved_dates").is_none());
-    assert_eq!(hit["text"], exchange);
+    if whole {
+        assert_eq!(hit["text"], exchange);
+    } else {
+        let excerpt = hit["text"].as_str().expect("excerpt");
+        assert!(
+            excerpt.contains("ferry") && !excerpt.contains("yesterday"),
+            "{excerpt}"
+        );
+    }
     Ok(())
 }
 

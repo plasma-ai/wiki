@@ -16,6 +16,7 @@ use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
 use crate::evidence::clip_around;
 use crate::evidence::match_anchor;
+use crate::temporal::resolve_relative_dates;
 
 /// One parsed speaker turn inside a conversational Markdown document.
 #[derive(Debug, Clone)]
@@ -38,6 +39,8 @@ struct ConversationTurn<'a> {
 struct Excerpt {
     text: String,
     anchor: Range<usize>,
+    /// Verbatim byte ranges in the turn, empty for a whole turn.
+    windows: Vec<Range<usize>>,
 }
 
 impl ConversationTurn<'_> {
@@ -45,6 +48,7 @@ impl ConversationTurn<'_> {
         Excerpt {
             text: self.text.to_owned(),
             anchor: self.anchor.clone(),
+            windows: Vec::new(),
         }
     }
 }
@@ -75,6 +79,8 @@ pub(crate) struct ConversationOptions<'a> {
     /// Reserve chronological outline buckets across the conversation for
     /// ordering/summarization queries.
     pub(crate) outline_buckets: usize,
+    /// Resolve dates against the unclipped speaker turns.
+    pub(crate) resolve_dates: bool,
     /// Explicit per-page limit on groups of adjacent turns.
     pub(crate) max_passages: Option<NonZeroUsize>,
 }
@@ -104,7 +110,7 @@ pub(crate) fn build_conversation_passages(
     };
     let scores = score_turns(&turns, &terms, evidence, opts);
     let selected = select_turns(&turns, &scores, &terms, max_chars, opts);
-    passages(&turns, selected, &scores, meta, opts.max_passages)
+    passages(&turns, selected, &scores, meta, opts)
 }
 
 /// Without corpus frequencies, favor longer terms, names and numbers.
@@ -226,7 +232,8 @@ fn select_turns(
         (budget.saturating_mul(65) / 100).max(256).min(budget)
     };
     let excerpt = clip_turn(turn, terms, cap, opts);
-    let mut used = excerpt.text.chars().count() + 1;
+    // Each additional turn needs one separator before its text.
+    let mut used = excerpt.text.chars().count();
     let mut selected = BTreeMap::from([(first, excerpt)]);
     for (i, excerpt) in outline(turns, scores, terms, budget, opts) {
         let cost = excerpt.text.chars().count() + 1;
@@ -275,7 +282,7 @@ fn select_turns(
     }
 
     // Use spare room for one oversized turn, such as a long reply.
-    let remaining = budget.saturating_sub(used);
+    let remaining = budget.saturating_sub(used + 1);
     if remaining >= 256
         && let Some(i) = order
             .into_iter()
@@ -347,16 +354,29 @@ fn passages(
     selected: BTreeMap<usize, Excerpt>,
     scores: &[Score],
     meta: &PageMeta,
-    limit: Option<NonZeroUsize>,
+    opts: &ConversationOptions<'_>,
 ) -> Vec<Passage> {
     let mut groups: Vec<(f64, Passage)> = Vec::new();
     let mut previous = None;
-    for (idx, Excerpt { text, anchor }) in selected {
+    for (idx, excerpt) in selected {
+        let (text, anchor) = (excerpt.text, excerpt.anchor);
         let turn = &turns[idx];
         let heading = turn.heading;
         let heading_line = heading.map(|h| h.line_number);
         let adjacent = previous == idx.checked_sub(1);
         previous = Some(idx);
+        let resolve = |passage: &mut Passage| {
+            if opts.resolve_dates
+                && let Some(timestamp) = passage.event_at.or(meta.created_at)
+            {
+                resolve_relative_dates(
+                    turn.text,
+                    timestamp,
+                    &excerpt.windows,
+                    &mut passage.resolved_dates,
+                );
+            }
+        };
         if let Some((score, last)) = groups.last_mut()
             && adjacent
             && last.heading_line == heading_line
@@ -373,13 +393,14 @@ fn passages(
             if last.role.as_deref() != Some(turn.role) {
                 last.role = Some("mixed".to_owned());
             }
+            resolve(last);
             continue;
         }
         let (event_date, event_at) = heading.and_then(|h| h.date.as_ref()).map_or_else(
             || (meta.event_date.clone(), meta.event_at),
             |(date, time)| (Some(date.clone()), Some(*time)),
         );
-        let passage = Passage {
+        let mut passage = Passage {
             span: turn.span,
             heading: heading.map(|h| h.text.clone()),
             heading_line,
@@ -391,6 +412,7 @@ fn passages(
             role: Some(turn.role.to_owned()),
             resolved_dates: Vec::new(),
         };
+        resolve(&mut passage);
         groups.push((scores[idx].total, passage));
     }
 
@@ -402,7 +424,7 @@ fn passages(
             .cmp(&b.1.anchor.is_empty())
             .then_with(|| b.0.total_cmp(&a.0))
     });
-    if let Some(limit) = limit {
+    if let Some(limit) = opts.max_passages {
         groups.truncate(limit.get());
     }
     groups.into_iter().map(|(_, passage)| passage).collect()
@@ -591,14 +613,35 @@ fn clip_turn(
     };
     // Reserve room for a leading and a trailing ellipsis.
     let budget = max_chars.saturating_sub(prefix.chars().count() + 8);
+
+    // A lexical score can favor a substring, or miss a folded accent.
+    // Keep the actual indexed match even then, using its source offset.
+    let centered = |focus: Range<usize>| {
+        let (prefix, body) = if budget > 0
+            && focus.start >= prefix.len()
+            && source[focus.clone()].chars().count() <= budget
+        {
+            (prefix, body)
+        } else {
+            ("", source)
+        };
+        let at = focus.start - prefix.len()..focus.end - prefix.len();
+        let mut clip = clip_around(body, at, max_chars - prefix.chars().count());
+        clip.text.insert_str(0, prefix);
+        let window = prefix.len() + clip.source.start..prefix.len() + clip.source.end;
+        Excerpt {
+            text: clip.text,
+            anchor: prefix.len() + clip.anchor.start..prefix.len() + clip.anchor.end,
+            windows: vec![window],
+        }
+    };
     if budget == 0 || text::strip(body).is_empty() {
         let anchor = if source[turn.anchor.clone()].chars().count() > max_chars {
             0..0
         } else {
             turn.anchor.clone()
         };
-        let (text, anchor) = clip_around(source, anchor, max_chars);
-        return Excerpt { text, anchor };
+        return centered(anchor);
     }
     // Split only before whitespace and keep the original separators.
     // Punctuation inside a price, URL or abbreviation belongs to the text.
@@ -633,24 +676,9 @@ fn clip_turn(
         });
     }
     let selected = select_sentences(&sentences, terms, budget, opts.focused);
-    // A lexical score can favor a substring, or miss a folded accent.
-    // Keep the actual indexed match even then, using its source offset.
-    let centered = |focus: Range<usize>| {
-        let (text, anchor) =
-            if focus.start >= prefix.len() && source[focus.clone()].chars().count() <= budget {
-                let at = focus.start - prefix.len()..focus.end - prefix.len();
-                let (text, anchor) = clip_around(body, at, max_chars - prefix.chars().count());
-                (
-                    format!("{prefix}{text}"),
-                    anchor.start + prefix.len()..anchor.end + prefix.len(),
-                )
-            } else {
-                clip_around(source, focus, max_chars)
-            };
-        Excerpt { text, anchor }
-    };
     let mut text = String::from(prefix);
     let mut anchor = 0..0;
+    let mut windows: Vec<Range<usize>> = Vec::new();
     let mut next = 0;
     for i in selected {
         let sentence = &sentences[i];
@@ -671,9 +699,15 @@ fn clip_turn(
         if i > next {
             text.push_str(if next == 0 { "... " } else { " ... " });
         }
-        if sentence.offset <= turn.anchor.start
-            && turn.anchor.end <= sentence.offset + sentence.text.len()
+        let end = sentence.offset + sentence.text.len();
+        if let Some(window) = windows.last_mut()
+            && i == next
         {
+            window.end = end;
+        } else {
+            windows.push(sentence.offset..end);
+        }
+        if sentence.offset <= turn.anchor.start && turn.anchor.end <= end {
             let start = text.len() + turn.anchor.start - sentence.offset;
             anchor = start..start + turn.anchor.len();
         }
@@ -686,7 +720,11 @@ fn clip_turn(
     if anchor.is_empty() && !turn.anchor.is_empty() {
         return centered(turn.anchor.clone());
     }
-    Excerpt { text, anchor }
+    Excerpt {
+        text,
+        anchor,
+        windows,
+    }
 }
 
 struct Sentence<'a> {
