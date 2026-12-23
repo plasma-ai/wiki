@@ -188,7 +188,7 @@ pub enum ResultOrder {
     Adaptive,
 }
 
-/// Options controlling Schema v7 passage retrieval in [`search_passages`].
+/// Options controlling passage retrieval in [`search_passages`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PassageSearchOptions {
     /// Multi-term query combination mode (`All`, `Relaxed`, `Any`).
@@ -247,7 +247,7 @@ pub struct PassageSearchOptions {
     pub defer_sort: bool,
 }
 
-/// Rebuilds or refreshes `.wiki/cache/retrieval.v7.db` (including Porter
+/// Rebuilds or refreshes the live passage index (including Porter
 /// stemming and structural anchors/edges) and optionally publishes an
 /// immutable `--snapshot` ID.
 ///
@@ -273,7 +273,7 @@ pub fn rebuild_retrieval(
     Run { result, notices }
 }
 
-/// Executes Schema v7 sub-document passage retrieval with optional Porter
+/// Executes passage retrieval with optional Porter
 /// stemming, temporal/revision filtering, bounded two-hop graph expansion,
 /// neighbor merging, and RRF fusion.
 ///

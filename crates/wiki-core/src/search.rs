@@ -66,6 +66,7 @@ use crate::parallel;
 use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
+use crate::retrieval_index::RetrievalFileError;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
@@ -95,7 +96,7 @@ pub(crate) const DATABASE: &str = "search.v2.db";
 /// The version of the index's tables and of what fills them. A change to the
 /// columns, the tokenizer or the fields of a page changes it, so an index of
 /// another version is dropped and filled again on the next search.
-const SCHEMA_VERSION: &str = "7";
+const SCHEMA_VERSION: &str = "8";
 
 /// The signatures before version 4 did not hold the rowid.
 const FILES_V3: &str = "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, \
@@ -328,6 +329,15 @@ pub enum SearchError {
         /// The error of the step that failed.
         #[source]
         error: io::Error,
+    },
+    /// A passage database, snapshot or journal cannot be used.
+    #[error("cannot use the passage index at {}", path::diagnostic(.path))]
+    RetrievalFile {
+        /// The file or directory that failed validation.
+        path: PathBuf,
+        /// Why the file was refused.
+        #[source]
+        error: RetrievalFileError,
     },
     /// The `.gitignore` of the cache folder cannot be written.
     #[error(transparent)]
@@ -1337,7 +1347,7 @@ fn schema(connection: &Transaction<'_>) -> Result<Schema, SearchError> {
             (legacy.as_deref(), version),
             (Some(FILES_V3), Some("3"))
                 | (Some(FILES_V4), Some("4" | "5" | "6"))
-                | (None, Some(SCHEMA_VERSION))
+                | (None, Some("7" | SCHEMA_VERSION))
         );
         if !tables.contains("files") || !known {
             return Err(SearchError::UnknownDatabase);

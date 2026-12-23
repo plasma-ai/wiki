@@ -32,7 +32,7 @@ use crate::git;
 use crate::git::Git;
 use crate::path_error::IoResultExt as _;
 use crate::path_error::PathError;
-use crate::retrieval_index::RETRIEVAL_DATABASE;
+use crate::retrieval_index;
 use crate::retrieval_index::SNAPSHOTS_DIR;
 use crate::search::DATABASE;
 use crate::settings::WIKI_DIR;
@@ -333,8 +333,8 @@ pub fn refuse_linked_wiki(
         written.push(PathBuf::from(CACHE));
     }
     let database = match writes {
-        Writes::Index => Some(DATABASE),
-        Writes::Retrieval | Writes::PublishSnapshot => Some(RETRIEVAL_DATABASE),
+        Writes::Index => Some(DATABASE.to_owned()),
+        Writes::Retrieval | Writes::PublishSnapshot => Some(retrieval_index::database_name(None)),
         Writes::Settings | Writes::Cache | Writes::Snapshot => None,
     };
     if let Some(database) = database {

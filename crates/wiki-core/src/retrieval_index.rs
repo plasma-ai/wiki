@@ -32,14 +32,11 @@ use crate::search::lock_index;
 use crate::settings::TimestampPolicy;
 use crate::settings::WIKI_DIR;
 
-/// The live passage index in the cache folder.
-pub const RETRIEVAL_DATABASE: &str = "retrieval.v7.db";
-
 /// The directory of immutable passage indexes in the cache folder.
 pub(crate) const SNAPSHOTS_DIR: &str = "snapshots";
 
 /// Version of the passage tables and the data extracted into them.
-pub const RETRIEVAL_SCHEMA_VERSION: &str = "7";
+pub const RETRIEVAL_SCHEMA_VERSION: &str = "8";
 
 /// A larger page is extracted alone. Limit the file count too, in case
 /// many files are empty.
@@ -63,6 +60,63 @@ pub struct RetrievalBuildStats {
     pub snapshot_id: Option<String>,
 }
 
+/// Why a passage index or snapshot cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum RetrievalFileError {
+    /// A link may point at a database outside the cache.
+    #[error("linked retrieval file")]
+    Linked,
+    /// SQLite needs a regular file.
+    #[error("not a regular file")]
+    NotFile,
+    /// The journal cannot be identified as part of this index.
+    #[error(
+        "unexpected SQLite journal. Stop searches and move the database and its journals aside together."
+    )]
+    Journal,
+    /// The tables or metadata do not identify this index.
+    #[error("unrecognized retrieval database")]
+    Unrecognized,
+    /// SQLite cannot read the database header.
+    #[error(
+        "unreadable header. Stop searches and move the database and its journals aside to rebuild it."
+    )]
+    Header,
+    /// An explicit rebuild needs write access.
+    #[error("read-only retrieval index")]
+    ReadOnly,
+    /// Snapshots cannot move independently of the cache.
+    #[error("linked snapshot directory")]
+    LinkedDirectory,
+    /// Another file occupies the snapshot directory.
+    #[error("not a directory")]
+    NotDirectory,
+    /// The requested snapshot is missing or empty.
+    #[error("retrieval snapshot not found")]
+    MissingSnapshot,
+    /// The contents do not match the requested ID.
+    #[error("retrieval snapshot has a different ID")]
+    SnapshotId,
+    /// SQLite needs a text path for the snapshot.
+    #[error("snapshot path is not valid UTF-8")]
+    SnapshotPath,
+}
+
+impl RetrievalFileError {
+    fn at(self, path: &Path) -> SearchError {
+        SearchError::RetrievalFile {
+            path: path.to_owned(),
+            error: self,
+        }
+    }
+}
+
+/// Names the live passage index or a snapshot of the same schema.
+pub(crate) fn database_name(snapshot: Option<&str>) -> String {
+    let stem = snapshot.unwrap_or("retrieval");
+    format!("{stem}.v{RETRIEVAL_SCHEMA_VERSION}.db")
+}
+
 /// Opens a snapshot without walking the wiki or reading the live cache.
 pub(crate) fn open_snapshot(
     root: &Path,
@@ -77,7 +131,7 @@ pub(crate) fn open_snapshot(
         return Err(SearchError::InvalidSnapshotId(id.to_owned()));
     }
     let folder = store::snapshot_dir(&store::cache_dir(root)?)?;
-    store::snapshot(&folder.join(format!("{id}.v7.db")), id, context)
+    store::snapshot(&folder.join(database_name(Some(id))), id, context)
 }
 
 /// Rebuilds the index from scratch and optionally publishes a snapshot

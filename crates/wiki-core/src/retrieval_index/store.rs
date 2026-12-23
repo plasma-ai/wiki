@@ -23,9 +23,10 @@ use sha2::Sha256;
 use tempfile::NamedTempFile;
 use wiki_pytext::path;
 
-use super::RETRIEVAL_DATABASE;
 use super::RETRIEVAL_SCHEMA_VERSION;
+use super::RetrievalFileError;
 use super::SNAPSHOTS_DIR;
+use super::database_name;
 use super::is_porter_enabled;
 use crate::context::Context;
 use crate::counts::CACHE;
@@ -189,16 +190,12 @@ fn inspect(path: &Path, snapshot: bool) -> Result<Files, SearchError> {
             Err(error) => return Err(failure(&file)(error)),
         };
         if metadata.is_symlink() || metadata.is_file() && metadata.nlink() > 1 {
-            return Err(failure(&file)(io::Error::other("linked retrieval file")));
+            return Err(RetrievalFileError::Linked.at(&file));
         }
         if !metadata.is_file() {
-            return Err(failure(&file)(io::Error::other("not a regular file")));
+            return Err(RetrievalFileError::NotFile.at(&file));
         }
-        let unexpected = || {
-            failure(&file)(io::Error::other(
-                "unexpected SQLite journal. Stop searches and move the database and its journals aside together.",
-            ))
-        };
+        let unexpected = || RetrievalFileError::Journal.at(&file);
         match suffix {
             "" => files.populated = metadata.len() > 0,
             "-wal" if !snapshot && files.populated => {
@@ -246,7 +243,7 @@ fn validate(connection: &Connection, path: &Path) -> Result<(), SearchError> {
         let tables = definitions(&reference)?;
         EXPECTED.get_or_init(|| tables)
     };
-    let invalid = || failure(path)(io::Error::other("unrecognized retrieval database"));
+    let invalid = || RetrievalFileError::Unrecognized.at(path);
     if &definitions(connection)? != expected {
         return Err(invalid());
     }
@@ -301,7 +298,8 @@ pub(super) fn open(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Connection, SearchError> {
-    let path = cache.join(RETRIEVAL_DATABASE);
+    let database = database_name(None);
+    let path = cache.join(&database);
     let mut files = inspect(&path, false)?;
     // SQLite needs write access to the directory to create its journals.
     files.readonly |= matches!(
@@ -315,8 +313,11 @@ pub(super) fn open(
         match read_only(&path, &files) {
             Ok(_) => {}
             Err(SearchError::Index(error))
-                if !rebuild && error.sqlite_error_code() == Some(ErrorCode::NotADatabase) =>
+                if error.sqlite_error_code() == Some(ErrorCode::NotADatabase) =>
             {
+                if rebuild {
+                    return Err(RetrievalFileError::Header.at(&path));
+                }
                 fallback = Some(
                     "has an unreadable header. Stop searches and move the database and its \
                      journals aside to rebuild it.",
@@ -326,13 +327,11 @@ pub(super) fn open(
         }
     }
     if files.readonly && rebuild {
-        return Err(failure(&path)(io::Error::other(
-            "read-only retrieval index",
-        )));
+        return Err(RetrievalFileError::ReadOnly.at(&path));
     }
     let connection = if let Some(reason) = fallback {
         notices.push(Notice::TemporaryRetrievalIndex {
-            path: format!("{CACHE}/{RETRIEVAL_DATABASE}"),
+            path: format!("{CACHE}/{database}"),
             reason: reason.to_owned(),
         });
         Connection::open("")?
@@ -382,12 +381,10 @@ pub(super) fn snapshot_dir(cache: &Path) -> Result<PathBuf, SearchError> {
     let folder = cache.join(SNAPSHOTS_DIR);
     match fs::symlink_metadata(&folder) {
         Ok(metadata) if metadata.is_symlink() => {
-            return Err(failure(&folder)(io::Error::other(
-                "linked snapshot directory",
-            )));
+            return Err(RetrievalFileError::LinkedDirectory.at(&folder));
         }
         Ok(metadata) if !metadata.is_dir() => {
-            return Err(failure(&folder)(io::Error::other("not a directory")));
+            return Err(RetrievalFileError::NotDirectory.at(&folder));
         }
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
             return Err(failure(&folder)(error));
@@ -445,15 +442,11 @@ pub(super) fn snapshot(
 ) -> Result<Connection, SearchError> {
     let files = inspect(file, true)?;
     if !files.populated {
-        return Err(failure(file)(io::Error::other(
-            "retrieval snapshot not found",
-        )));
+        return Err(RetrievalFileError::MissingSnapshot.at(file));
     }
     let connection = read_only(file, &files)?;
     if manifest(&connection, context)? != id {
-        return Err(failure(file)(io::Error::other(
-            "retrieval snapshot has a different ID",
-        )));
+        return Err(RetrievalFileError::SnapshotId.at(file));
     }
     Ok(connection)
 }
@@ -467,7 +460,7 @@ pub(super) fn publish(
 ) -> Result<String, SearchError> {
     let id = manifest(connection, context)?;
     fs::create_dir_all(folder).map_err(failure(folder))?;
-    let file = folder.join(format!("{id}.v7.db"));
+    let file = folder.join(database_name(Some(&id)));
     if inspect(&file, true)?.populated {
         snapshot(&file, &id, context)?;
         return Ok(id);
@@ -476,7 +469,7 @@ pub(super) fn publish(
     let name = staged
         .path()
         .to_str()
-        .ok_or_else(|| failure(folder)(io::Error::other("snapshot path is not valid UTF-8")))?;
+        .ok_or_else(|| RetrievalFileError::SnapshotPath.at(folder))?;
     connection.execute("VACUUM INTO ?", [name])?;
     snapshot(staged.path(), &id, context)?;
     staged

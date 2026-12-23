@@ -102,6 +102,8 @@ impl Wiki {
 
 /// Checks that rebuilding a partial index restores unchanged pages once and later edits replace them.
 #[test_case("DROP TABLE notes_fts"; "full text")]
+#[test_case("UPDATE meta SET value = '7'; UPDATE notes_fts SET body = ''"; "old text extraction")]
+#[test_case("UPDATE meta SET value = '7'; DROP TABLE notes_fts"; "prior schema without postings")]
 #[test_case("DROP TABLE files"; "signatures")]
 #[test_case("DELETE FROM files"; "missing signature row")]
 #[test_case("DELETE FROM notes_fts"; "missing full text row")]
