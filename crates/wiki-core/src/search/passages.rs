@@ -44,6 +44,7 @@ use crate::evidence::SourceSpan;
 use crate::evidence::choose_sentinels;
 use crate::evidence::extract_body_passages;
 use crate::evidence::locate_highlighted_spans;
+use crate::evidence::match_anchor;
 use crate::read;
 use crate::relative::RelativePath;
 use crate::settings::TimestampPolicy;
@@ -651,6 +652,7 @@ impl<'a> Page<'a> {
                     heading_line: None,
                     event_date: self.dates.event_date.clone(),
                     event_at: self.dates.event_at,
+                    anchor: match_anchor(&plain, &matches),
                     text: plain,
                     match_field: Some(field.to_owned()),
                     role: None,
@@ -687,6 +689,7 @@ impl<'a> Page<'a> {
             if !time.matches(line_date(map, line, dates.event_at.or(dates.created_at))) {
                 continue;
             }
+            let base = offset;
             let end = offset + capture.len();
             let first = matches.partition_point(|&(_, end)| end <= offset);
             offset = end + 1;
@@ -697,6 +700,10 @@ impl<'a> Page<'a> {
                 continue;
             }
             let date = map.heading_for_line(line).and_then(|h| h.date.as_ref());
+            // A phrase can span two captures in the headings column.
+            let prefix = start - map.lines[line].decoded_start;
+            let (left, right) = matches[first];
+            let anchor = prefix + left.saturating_sub(base)..prefix + right.min(end) - base;
             passages.push(Passage {
                 span: map.span_for_lines(line, line),
                 heading: None,
@@ -706,6 +713,7 @@ impl<'a> Page<'a> {
                     .or_else(|| dates.event_date.clone()),
                 event_at: date.map(|(_, at)| *at).or(dates.event_at),
                 text: map.slice_lines(line, line).to_owned(),
+                anchor,
                 match_field: Some("headings".to_owned()),
                 role: None,
                 resolved_dates: Vec::new(),

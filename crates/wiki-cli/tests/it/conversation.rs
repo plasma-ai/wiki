@@ -128,3 +128,156 @@ fn the_source_exchange_takes_priority_over_derived_dates() -> TestResult {
     assert_eq!(hit["text"], exchange);
     Ok(())
 }
+
+/// Checks that the excluded term in a raw expression cannot select a turn.
+#[test_case("--conversation")]
+#[test_case("--focused")]
+fn raw_expressions_keep_the_matching_chunk(mode: &str) -> TestResult {
+    let active = "## Active\nuser: The ferry is running.\nassistant: OK.";
+    let log = format!(
+        "{active}\n## Archived\nuser: The ferry is not running, cancelled.\nassistant: Fine.\n"
+    );
+    let hits = passages(&log, &["ferry NOT cancelled", "--raw", mode])?;
+    assert_eq!(hits.as_array().expect("passages").len(), 1);
+    assert_eq!(hits[0]["text"], active);
+    assert!(hits[0].get("role").is_none());
+    Ok(())
+}
+
+/// Checks that a match in the introduction stays visible when the same
+/// chunk contains a conversation about something else.
+#[test_case("ferry")]
+#[test_case("ferry lunch")]
+fn an_introduction_cannot_be_replaced_by_dialogue(query: &str) -> TestResult {
+    let log = "The ferry costs $4.\nuser: What time is lunch?\nassistant: Noon.";
+    let hits = passages(log, &[query, "--conversation"])?;
+    assert_eq!(hits[0]["text"], log);
+    assert!(hits[0].get("role").is_none());
+    Ok(())
+}
+
+/// Checks that byte selection keeps the qualifying exchange ahead of
+/// earlier context, even when the output is requested in date order.
+#[test]
+fn a_byte_budget_favors_the_complete_match() -> TestResult {
+    let approval = "user: Ticket refund for the ferry?\nassistant: Approved.";
+    let log = format!(
+        "## 2025-01-01\nuser: About the ferry.\nassistant: Maybe.\n## 2025-05-01\n{approval}\n"
+    );
+    let hits = passages(
+        &log,
+        &[
+            "ferry ticket refund",
+            "--conversation",
+            "--order",
+            "chronological",
+            "--max-bytes",
+            "550",
+        ],
+    )?;
+    assert_eq!(hits[0]["text"], approval);
+    assert_eq!(hits[0]["line_start"], 5);
+    Ok(())
+}
+
+/// Checks that sentence clipping preserves punctuation and spacing.
+#[test_case("--conversation")]
+#[test_case("--focused")]
+fn a_price_and_a_url_survive_sentence_clipping(mode: &str) -> TestResult {
+    let quote = "The ferry costs $12.50.  Book on boats.example.com.";
+    let log = format!(
+        "user: How much?\nassistant: {quote} {}\n",
+        "Details from the ticket counter. ".repeat(140)
+    );
+    let hits = passages(&log, &["ferry", mode])?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(text.contains(quote), "{text}");
+    assert!(text.ends_with("..."), "{text}");
+    Ok(())
+}
+
+/// Checks that dated exchanges within a single page run earliest first.
+#[test_case(&["ferry bus", "--any", "--conversation", "--order", "chronological"])]
+#[test_case(&["Summarize ferry bus", "--any", "--outline"])]
+fn dated_turns_follow_the_timeline(args: &[&str]) -> TestResult {
+    let log = "## 2025-03-01\nuser: Tell me about it.\nassistant: The ferry costs $12.50.\n\
+               ## 2025-01-01\nuser: Tell me about the bus.\nassistant: It costs $18.\n";
+    let hits = passages(log, args)?;
+    assert_eq!(hits[0]["event_date"], "2025-01-01");
+    assert_eq!(hits[1]["event_date"], "2025-03-01");
+    Ok(())
+}
+
+/// Checks that the sole match near the end of a long line survives
+/// character and serialized byte limits.
+#[test_case(&["--conversation"])]
+#[test_case(&["--passages", "1", "--max-bytes", "480"])]
+#[test_case(&["--unit", "passage", "--max-bytes", "480"])]
+#[test_case(&["--focused", "--turn-budget", "75", "--max-bytes", "480"])]
+fn a_clipped_passage_stays_centered_on_the_match(options: &[&str]) -> TestResult {
+    let line = format!(
+        "{}The café is open.",
+        "These are earlier notes. ".repeat(200)
+    );
+    let mut args = vec!["cafe"];
+    args.extend(options);
+    let hits = passages(&line, &args)?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(text.contains("café"), "{text}");
+    Ok(())
+}
+
+/// Checks that the indexed word survives both budgets even when many
+/// similar substrings precede it and the turn spans multiple chunks.
+#[test_case("--conversation")]
+#[test_case("--focused")]
+fn a_long_answer_keeps_the_whole_word_match(mode: &str) -> TestResult {
+    let log = format!(
+        "user: Is there any news?\r\nassistant: {} The car is green.",
+        "Her career is progressing. ".repeat(1400)
+    );
+    let hits = passages(
+        &log,
+        &["car", mode, "--turn-budget", "100", "--max-bytes", "480"],
+    )?;
+    let text = hits[0]["text"].as_str().expect("answer");
+    assert!(text.contains("The car is green."), "{text}");
+    assert_eq!(hits[0]["role"], "assistant");
+    Ok(())
+}
+
+/// Checks that a common word early in one answer cannot consume the
+/// entire byte allowance when a later sentence contains all the terms.
+#[test]
+fn byte_clipping_keeps_the_distinguishing_terms() -> TestResult {
+    let log = format!(
+        "user: When?\nassistant: The ferry is nearby. {}The ferry ticket refund was approved.",
+        "Details. ".repeat(250)
+    );
+    let hits = passages(
+        &log,
+        &["ferry ticket refund", "--focused", "--max-bytes", "490"],
+    )?;
+    let text = hits[0]["text"].as_str().expect("answer");
+    assert!(text.contains("ferry ticket refund"), "{text}");
+    Ok(())
+}
+
+/// Checks that truncating the second indexed excerpt keeps its own match
+/// and resolves only the dates that remain visible.
+#[test]
+fn indexed_excerpts_keep_their_own_matches() -> TestResult {
+    let page = format!(
+        "## 2025-03-01\nFerry.\n## 2025-03-02\nYesterday, {}the ferry left today.",
+        "we waited. ".repeat(50)
+    );
+    let hits = passages(&page, &["ferry", "--turn-budget", "80", "--resolve-dates"])?;
+    let second = &hits[1];
+    let text = second["text"].as_str().expect("second excerpt");
+    assert!(text.contains("the ferry left today."), "{text}");
+    assert_eq!(
+        second["resolved_dates"],
+        json!([{"phrase": "today", "date": "2025-03-02"}])
+    );
+    Ok(())
+}

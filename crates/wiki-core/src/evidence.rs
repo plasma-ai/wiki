@@ -2,7 +2,9 @@
 //! for rich search and contextual match results.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use wiki_pytext::codec;
 use wiki_pytext::text;
@@ -67,6 +69,8 @@ pub struct Passage {
     /// Passage text (verbatim lines for body passages, or field text when
     /// matched only in metadata).
     pub text: String,
+    /// Byte range of the match in the displayed text, empty for context.
+    pub(crate) anchor: Range<usize>,
     /// Metadata field name (`"title"`, `"desc"`, `"headings"`, `"tags"`) when
     /// the query matched metadata rather than body text.
     pub match_field: Option<String>,
@@ -423,10 +427,23 @@ pub(crate) fn locate_highlighted_spans(
     spans
 }
 
+/// When only a few words fit, center the excerpt on the least repeated
+/// match. A frequent subject can otherwise displace the requested detail.
+pub(crate) fn match_anchor(source: &str, matches: &[(usize, usize)]) -> Range<usize> {
+    let mut counts = BTreeMap::new();
+    for &(start, end) in matches {
+        *counts.entry(&source[start..end]).or_insert(0_usize) += 1;
+    }
+    matches
+        .iter()
+        .min_by_key(|&&(start, end)| counts[&source[start..end]])
+        .map_or(0..0, |&(start, end)| start..end)
+}
+
 /// A match from SQLite's highlighted body, in source order.
 struct BodyHit {
     line: usize,
-    offset: usize,
+    span: Range<usize>,
     term: String,
 }
 
@@ -461,7 +478,7 @@ pub(crate) fn extract_body_passages(
         if options.time.matches(timestamp) {
             hits.push(BodyHit {
                 line,
-                offset,
+                span: offset..body_offset + end,
                 term: text::lower(term),
             });
         }
@@ -490,7 +507,7 @@ pub(crate) fn extract_body_passages(
             after - first,
             start,
             end,
-            hits[first].offset,
+            hits[first].span.clone(),
         ));
     }
     scored.sort_by(|a, b| {
@@ -500,7 +517,7 @@ pub(crate) fn extract_body_passages(
     });
 
     let mut chosen = Vec::new();
-    for (_, _, start, end, offset) in scored {
+    for (_, _, start, end, span) in scored {
         if chosen.len() >= max_passages {
             break;
         }
@@ -510,21 +527,22 @@ pub(crate) fn extract_body_passages(
         {
             continue;
         }
-        chosen.push((start, end, offset));
+        chosen.push((start, end, span));
     }
     chosen
         .into_iter()
-        .map(|(start, end, offset)| {
+        .map(|(start, end, span)| {
             let heading = line_map.heading_for_line(start);
             let (event_date, event_at) = heading.and_then(|h| h.date.as_ref()).map_or_else(
                 || (page_dates.event_date.clone(), page_dates.event_at),
                 |(date, time)| (Some(date.clone()), Some(*time)),
             );
             let source = line_map.slice_lines(start, end);
-            let text = if options.section {
-                source.to_owned()
+            let base = line_map.lines[start].decoded_start;
+            let anchor = span.start - base..(span.end - base).min(source.len());
+            let (text, anchor) = if options.section {
+                (source.to_owned(), anchor)
             } else {
-                let anchor = offset - line_map.lines[start].decoded_start;
                 clip_around(source, anchor, (tokens * 16).max(320))
             };
             Passage {
@@ -534,6 +552,7 @@ pub(crate) fn extract_body_passages(
                 event_date,
                 event_at,
                 text,
+                anchor,
                 match_field: None,
                 role: None,
                 resolved_dates: Vec::new(),
@@ -622,38 +641,50 @@ fn count_tokens(value: &str) -> usize {
 
 /// Keeps the match in view even if a single line consumes the entire budget.
 /// Both the anchor and each cut are UTF-8 boundaries.
-fn clip_around(value: &str, anchor: usize, max_chars: usize) -> String {
+pub(crate) fn clip_around(
+    value: &str,
+    anchor: Range<usize>,
+    max_chars: usize,
+) -> (String, Range<usize>) {
     if value.chars().nth(max_chars).is_none() {
-        return value.to_owned();
+        return (value.to_owned(), anchor);
     }
-    if max_chars <= 6 {
-        return value.chars().take(max_chars).collect();
+    let width = value[anchor.clone()].chars().count();
+    if width > max_chars {
+        let text: String = value[anchor.start..].chars().take(max_chars).collect();
+        let end = text.len();
+        return (text, 0..end);
     }
-    let mut start = value[..anchor]
+    // Leave space for both gap markers when the match itself permits it.
+    let markers = max_chars >= width.max(1) + 6;
+    let room = max_chars - if markers { 6 } else { 0 };
+    let mut start = value[..anchor.start]
         .char_indices()
         .rev()
-        .nth((max_chars - 6) / 2)
-        .map_or(0, |(at, _)| at);
-    let available = max_chars - if start == 0 { 3 } else { 6 };
-    let end = if let Some((offset, _)) = value[start..].char_indices().nth(available) {
-        start + offset
-    } else {
-        start = value
-            .char_indices()
-            .rev()
-            .nth(max_chars - 4)
-            .map_or(0, |(at, _)| at);
-        value.len()
+        .take((room - width) / 2)
+        .last()
+        .map_or(anchor.start, |(at, _)| at);
+    let end = match value[start..].char_indices().nth(room) {
+        Some((offset, _)) => start + offset,
+        None => {
+            start = value
+                .char_indices()
+                .rev()
+                .nth(room - 1)
+                .map_or(0, |(at, _)| at);
+            value.len()
+        }
     };
     let mut result = String::new();
-    if start != 0 {
+    if markers && start != 0 {
         result.push_str("...");
     }
+    let kept = anchor.start - start + result.len()..anchor.end - start + result.len();
     result.push_str(&value[start..end]);
-    if end != value.len() {
+    if markers && end != value.len() {
         result.push_str("...");
     }
-    result
+    (result, kept)
 }
 
 /// Fits a ranked result to a byte limit, giving each page one passage before
@@ -715,8 +746,8 @@ pub fn enforce_byte_budget(
     }
 }
 
-/// Finds the longest fitting prefix of the first passage. Escaping depends
-/// on the actual string, so measure each prefix in the final output format.
+/// Fits an excerpt around the match. Escaping depends on the actual
+/// string, so measure each candidate in the final output format.
 fn clip_first_hit(
     mut hit: EvidenceHit,
     max_bytes: usize,
@@ -731,28 +762,26 @@ fn clip_first_hit(
             return Some(hit);
         }
     }
-    let original = std::mem::take(&mut hit.passages[0].text);
-    let mut low = 0;
-    let mut high = original.floor_char_boundary(max_bytes);
-    while low < high {
-        let mid = original.ceil_char_boundary(low + (high - low).div_ceil(2));
-        let text = &mut hit.passages[0].text;
-        text.clear();
-        text.push_str(&original[..mid]);
-        text.push_str("...");
+    let passage = &mut hit.passages[0];
+    let original = std::mem::take(&mut passage.text);
+    let anchor = passage.anchor.clone();
+    let mut low = original[anchor.clone()].chars().count().max(1);
+    let mut high = original.len().min(max_bytes);
+    let mut best = None;
+    while low <= high {
+        let mid = low + (high - low) / 2;
+        let (text, kept) = clip_around(&original, anchor.clone(), mid);
+        hit.passages[0].text = text;
         if measure(std::slice::from_ref(&hit), true) <= max_bytes {
-            low = mid;
+            best = Some((std::mem::take(&mut hit.passages[0].text), kept));
+            low = mid + 1;
         } else {
-            high = original.floor_char_boundary(mid - 1);
+            high = mid - 1;
         }
     }
-    if low == 0 {
-        return None;
-    }
-    let text = &mut hit.passages[0].text;
-    text.clear();
-    text.push_str(&original[..low]);
-    text.push_str("...");
+    let (text, anchor) = best?;
+    hit.passages[0].text = text;
+    hit.passages[0].anchor = anchor;
     Some(hit)
 }
 

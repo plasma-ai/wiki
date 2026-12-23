@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -26,7 +27,11 @@ use crate::evidence::PageMeta;
 use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
 use crate::evidence::build_conversation_passages;
+use crate::evidence::choose_sentinels;
+use crate::evidence::clip_around;
 use crate::evidence::contains_term_boundary;
+use crate::evidence::locate_highlighted_spans;
+use crate::evidence::match_anchor;
 use crate::name;
 use crate::notice::Notice;
 use crate::read;
@@ -703,6 +708,43 @@ impl PassageQuery<'_> {
         Ok(candidates)
     }
 
+    /// Ask the matching tokenizer for the matching byte offsets. A prefix,
+    /// folded accent or Porter match need not appear literally in the text.
+    fn highlights(
+        &self,
+        row: &ChunkRow,
+        plan: &(String, QueryMode, Option<String>),
+        stem: bool,
+    ) -> Result<Vec<(usize, usize)>, SearchError> {
+        let (start, end) = choose_sentinels(&row.text);
+        // The positions follow the FTS columns used by both tokenizers.
+        let column = match row.match_field.as_deref() {
+            Some("title") => 0,
+            Some("tags") => 2,
+            Some("desc") => 4,
+            _ => 3,
+        };
+        for expression in std::iter::once(&plan.0).chain(&plan.2) {
+            for table in ["notes_chunks_fts", "notes_porter_fts"] {
+                if !stem && table == "notes_porter_fts" {
+                    continue;
+                }
+                let sql = format!(
+                    "SELECT highlight({table}, {column}, ?, ?) FROM {table} \
+                     WHERE rowid = ? AND {table} MATCH ?"
+                );
+                let highlighted: Option<String> = self
+                    .connection
+                    .query_row(&sql, (&start, &end, row.chunk_id, expression), |r| r.get(0))
+                    .optional()?;
+                if let Some(value) = highlighted {
+                    return Ok(locate_highlighted_spans(&value, &start, &end));
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+
     /// Runs a scope-, temporal-, and revision-filtered FTS5 query against
     /// `table_name` (`notes_chunks_fts` or `notes_porter_fts`).
     fn fts(
@@ -918,7 +960,7 @@ fn search_passages_inner(
     let calendar = temporal_intent
         .as_ref()
         .filter(|_| temporal.terms.is_none());
-    let mut candidates = search.collect(query, plan, options, calendar, context)?;
+    let mut candidates = search.collect(query, plan.clone(), options, calendar, context)?;
     let mode_used = candidates.mode_used;
     let evaluated_candidates = candidates.chunks.len();
     if evaluated_candidates == 0 {
@@ -935,7 +977,7 @@ fn search_passages_inner(
 
     // Only focused and support-aware queries need corpus term frequencies.
     let conv_query_terms: Vec<String> =
-        if options.conversation || options.focused || options.support_aware {
+        if !query.raw && (options.conversation || options.focused || options.support_aware) {
             extract_conversation_query_terms(query.text)
         } else {
             Vec::new()
@@ -1054,25 +1096,30 @@ fn search_passages_inner(
         max_passages.max(4)
     };
     let page_budgets = allocate_page_budgets(num_pages, options);
-    let conversation = (options.conversation && options.snapshot.is_none()).then(|| Conversation {
-        root: listing.root(),
-        connection: &connection,
-        eligibility,
-        query_terms: &conv_query_terms,
-        options: ConversationOptions {
-            max_passages: options.passages,
-            weighted_terms: &terms.weighted_terms,
-            scored_spans: &[],
-            focused: options.focused,
-            prefer_operands: options.focused && is_operand_query(query.text),
-            prefer_assistant: options.focused && is_assistant_recall_query(query.text),
-            outline_buckets: if options.outline && is_outline_query(query.text) {
-                if num_pages <= 6 { 10 } else { 4 }
-            } else {
-                0
+    let outline = options.outline && !query.raw && is_outline_query(query.text);
+    // Raw expressions may include negation or field restrictions. Only
+    // the indexed passage is known to satisfy those constraints.
+    let conversation =
+        (options.conversation && !query.raw && options.snapshot.is_none()).then(|| Conversation {
+            root: listing.root(),
+            connection: &connection,
+            eligibility,
+            query_terms: &conv_query_terms,
+            options: ConversationOptions {
+                max_passages: options.passages,
+                weighted_terms: &terms.weighted_terms,
+                scored_spans: &[],
+                matches: &[],
+                focused: options.focused,
+                prefer_operands: options.focused && is_operand_query(query.text),
+                prefer_assistant: options.focused && is_assistant_recall_query(query.text),
+                outline_buckets: if outline {
+                    if num_pages <= 6 { 10 } else { 4 }
+                } else {
+                    0
+                },
             },
-        },
-    });
+        });
 
     let mut hits = Vec::with_capacity(page_order.len());
     for (page_id, budget) in page_order.into_iter().zip(page_budgets) {
@@ -1100,10 +1147,16 @@ fn search_passages_inner(
             created_at: first_row.created_us,
             updated_at: first_row.updated_us,
         };
+        let matches = if options.conversation || (options.defer_sort && hits.is_empty()) {
+            search.highlights(first_row, &plan, options.stem)?
+        } else {
+            Vec::new()
+        };
         let mut passages = if let Some(conversation) = &conversation
             && first_row.match_field.is_none()
+            && !matches.is_empty()
         {
-            conversation.passages(first_row, &bucket, &meta, budget)?
+            conversation.passages(first_row, &bucket, &meta, budget, &matches)?
         } else {
             Vec::new()
         };
@@ -1115,21 +1168,23 @@ fn search_passages_inner(
                 max_passages,
                 options,
                 budget,
+                |row| {
+                    if row.chunk_id == first_row.chunk_id {
+                        Ok(match_anchor(&row.text, &matches))
+                    } else if options.conversation {
+                        let spans = search.highlights(row, &plan, options.stem)?;
+                        Ok(match_anchor(&row.text, &spans))
+                    } else {
+                        Ok(0..0)
+                    }
+                },
             )?;
-        } else {
-            let mut remaining = budget;
-            passages.retain_mut(|passage| {
-                if remaining == 0 {
-                    return false;
-                }
-                limit_characters(&mut passage.text, &mut remaining);
-                if options.resolve_dates
-                    && let Some(anchor) = passage.event_at.or(meta.event_at).or(meta.created_at)
-                {
+        } else if options.resolve_dates {
+            for passage in &mut passages {
+                if let Some(anchor) = passage.event_at.or(meta.event_at).or(meta.created_at) {
                     passage.resolved_dates = resolve_relative_dates(&passage.text, anchor);
                 }
-                true
-            });
+            }
         }
 
         hits.push(EvidenceHit {
@@ -1141,13 +1196,16 @@ fn search_passages_inner(
         });
     }
 
-    let chronological = match options.order {
-        ResultOrder::Relevance => false,
-        ResultOrder::Chronological => true,
-        ResultOrder::Adaptive => should_order_chronologically(original, temporal_intent.as_ref()),
-    };
-    if chronological && !options.defer_sort {
-        sort_hits_chronologically(&mut hits);
+    let chronological = outline
+        || match options.order {
+            ResultOrder::Relevance => false,
+            ResultOrder::Chronological => true,
+            ResultOrder::Adaptive => {
+                should_order_chronologically(original, temporal_intent.as_ref())
+            }
+        };
+    if !options.defer_sort {
+        order_hits(&mut hits, chronological);
     }
 
     Ok(EvidenceReport {
@@ -1176,6 +1234,7 @@ impl Conversation<'_> {
         bucket: &[(f64, f64, &ChunkRow)],
         meta: &PageMeta,
         budget: usize,
+        matches: &[(usize, usize)],
     ) -> Result<Vec<Passage>, SearchError> {
         let Ok(relative) = RelativePath::new(first.path.as_str()) else {
             return Err(SearchError::MissingDocument);
@@ -1207,6 +1266,7 @@ impl Conversation<'_> {
             outline_buckets = 0;
         }
         let options = ConversationOptions {
+            matches,
             scored_spans: &scored_spans,
             outline_buckets,
             ..self.options
@@ -1226,20 +1286,20 @@ impl Conversation<'_> {
     }
 }
 
-/// Limits delivered text, including the indexed fallback for ordinary
-/// prose or a conversation unavailable on disk.
-fn limit_characters(text: &mut String, remaining: &mut usize) {
-    if let Some((offset, _)) = text.char_indices().nth(*remaining) {
-        text.truncate(offset);
-        *remaining = 0;
-    } else {
-        *remaining -= text.chars().count();
+/// Restores dialogue order after selecting by relevance. Chronological
+/// output sorts passages within each page, then pages by their first date.
+pub fn order_hits(hits: &mut [EvidenceHit], chronological: bool) {
+    for hit in &mut *hits {
+        if chronological {
+            hit.passages
+                .sort_by_key(|p| (p.event_at.is_none(), p.event_at, p.span.byte_start));
+        } else if hit.passages.first().is_some_and(|p| p.role.is_some()) {
+            hit.passages.sort_by_key(|p| p.span.byte_start);
+        }
     }
-}
-
-/// Sort delivered hits by their first passage date, falling back to the
-/// page date and creation time, with undated hits last.
-pub fn sort_hits_chronologically(hits: &mut [EvidenceHit]) {
+    if !chronological {
+        return;
+    }
     let key = |hit: &EvidenceHit| {
         let date = hit
             .passages
@@ -1555,6 +1615,7 @@ fn indexed_passages(
     max_passages: usize,
     options: &PassageSearchOptions,
     mut budget: usize,
+    match_in: impl Fn(&ChunkRow) -> Result<Range<usize>, SearchError>,
 ) -> Result<Vec<Passage>, SearchError> {
     let mut passages = Vec::new();
     if options.neighbors == 0 {
@@ -1567,6 +1628,7 @@ fn indexed_passages(
                 anchor,
                 options,
                 &mut budget,
+                match_in(anchor)?,
             ));
         }
         return Ok(passages);
@@ -1595,6 +1657,7 @@ fn indexed_passages(
                 anchor,
                 options,
                 &mut budget,
+                match_in(anchor)?,
             ));
             continue;
         }
@@ -1621,7 +1684,13 @@ fn indexed_passages(
             .find(|group| group.iter().any(|row| row.ordinal == anchor.ordinal))
             .ok_or(SearchError::MissingDocument)?;
         covered.extend(run.iter().map(|row| row.ordinal));
-        passages.push(merge_neighbor_chunks(run, anchor, options, &mut budget));
+        passages.push(merge_neighbor_chunks(
+            run,
+            anchor,
+            options,
+            &mut budget,
+            match_in(anchor)?,
+        ));
     }
     Ok(passages)
 }
@@ -1644,6 +1713,7 @@ fn merge_neighbor_chunks(
     anchor: &ChunkRow,
     options: &PassageSearchOptions,
     budget: &mut usize,
+    mut matched: Range<usize>,
 ) -> Passage {
     let first = &neighbors[0];
     let last = &neighbors[neighbors.len() - 1];
@@ -1664,20 +1734,38 @@ fn merge_neighbor_chunks(
             merged_text.push('\n');
             merged_text.push_str(fresh_lines(&next.text, next.line_start, previous.line_end));
         }
+        if next.chunk_id == anchor.chunk_id {
+            let base = merged_text.len() - next.text.len();
+            matched = base + matched.start..base + matched.end;
+        }
     }
 
+    if options.resolve_dates {
+        sections.push((start, merged_text.len(), last.event_us));
+    }
+    let original_start = matched.start;
     if options.conversation {
-        limit_characters(&mut merged_text, budget);
+        if let Some((cut, _)) = merged_text.char_indices().nth(*budget) {
+            if matched.end <= cut {
+                merged_text.truncate(cut);
+            } else {
+                (merged_text, matched) = clip_around(&merged_text, matched, *budget);
+            }
+            *budget = 0;
+        } else {
+            *budget -= merged_text.chars().count();
+        }
     }
     let mut resolved_dates = Vec::new();
     if options.resolve_dates {
-        sections.push((start, merged_text.len(), last.event_us));
+        let visible = |offset: usize| {
+            (offset + matched.start)
+                .saturating_sub(original_start)
+                .min(merged_text.len())
+        };
         for (start, end, date) in sections {
-            if start >= merged_text.len() {
-                break;
-            }
             if let Some(timestamp) = date.or(anchor.page_event_us).or(anchor.created_us) {
-                let section = &merged_text[start..end.min(merged_text.len())];
+                let section = &merged_text[visible(start)..visible(end)];
                 for resolved in resolve_relative_dates(section, timestamp) {
                     if !resolved_dates.contains(&resolved) {
                         resolved_dates.push(resolved);
@@ -1699,6 +1787,7 @@ fn merge_neighbor_chunks(
         event_date: event_at.and_then(format_date),
         event_at,
         text: merged_text,
+        anchor: matched,
         match_field: anchor.match_field.clone(),
         role: None,
         resolved_dates,
