@@ -888,7 +888,7 @@ pub(crate) fn append_scope_filter(
     }
 }
 
-/// Passage queries search individual headings and have no description column.
+/// Validate raw passage expressions against the same columns as the passage index.
 const PASSAGE_PROBE: &str =
     "CREATE VIRTUAL TABLE notes_fts USING fts5(title, heading, tags, body, desc)";
 
@@ -1072,18 +1072,18 @@ fn check_expression(expression: &str, schema: &str) -> Result<(), SearchError> {
     }
 }
 
-/// Searches share the directory lock until SQLite closes. Creation and
-/// recovery take it exclusively so a peer cannot open a half-replaced set.
+/// Lock the directory that coordinates access to this index. Page searches
+/// share the cache lock. Passage refreshes take a separate exclusive lock.
 pub(crate) fn lock_index(
-    cache: &Path,
+    path: &Path,
     context: Context<'_>,
     acquire: fn(&fs::File) -> Result<(), fs::TryLockError>,
 ) -> Result<fs::File, SearchError> {
     let failure = |error| SearchError::Cache {
-        path: cache.to_path_buf(),
+        path: path.to_path_buf(),
         error,
     };
-    let directory = fs::File::open(cache).map_err(failure)?;
+    let directory = fs::File::open(path).map_err(failure)?;
     let deadline = Instant::now() + BUSY_TIMEOUT;
     loop {
         context.check_interrupt()?;
@@ -1091,6 +1091,12 @@ pub(crate) fn lock_index(
             Ok(()) => return Ok(directory),
             Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(10));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(failure(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the index is busy, retry after the other operation finishes",
+                )));
             }
             Err(error) => return Err(failure(error.into())),
         }

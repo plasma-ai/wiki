@@ -49,6 +49,15 @@ impl ConversationTurn<'_> {
     }
 }
 
+/// Source locations for a single page. The tokenizer reports matches
+/// relative to the decoded chunk, while chunk offsets are raw file bytes.
+pub(crate) struct ConversationEvidence<'a> {
+    pub(crate) chunk_start: u64,
+    pub(crate) matches: &'a [(usize, usize)],
+    /// Ranked chunks and outline samples, as (start, end, relevance).
+    pub(crate) scored_spans: &'a [(u64, u64, f64)],
+}
+
 /// Options controlling focused conversational evidence reconstruction,
 /// multi-window sentence clipping, and deterministic chronological outlines.
 #[derive(Debug, Clone, Default)]
@@ -56,10 +65,6 @@ pub(crate) struct ConversationOptions<'a> {
     /// Pre-weighted `(lowercase_term, idf_weight)` query terms (when non-empty,
     /// overrides heuristic length/case weights).
     pub(crate) weighted_terms: &'a [(String, f64)],
-    /// Rank-scored matched chunk spans `(byte_start, byte_end, norm_score)`.
-    pub(crate) scored_spans: &'a [(u64, u64, f64)],
-    /// FTS5 highlights in the decoded text of the first scored chunk.
-    pub(crate) matches: &'a [(usize, usize)],
     /// Enable focused turn selection (token-boundary matching, IDF
     /// weights, rank-proportional chunk overlap, multi-window clipping).
     pub(crate) focused: bool,
@@ -78,6 +83,7 @@ pub(crate) struct ConversationOptions<'a> {
 /// match is outside the dialogue, keep the original chunk instead.
 pub(crate) fn build_conversation_passages(
     raw_bytes: &[u8],
+    evidence: &ConversationEvidence<'_>,
     query_terms: &[String],
     meta: &PageMeta,
     max_chars: usize,
@@ -87,7 +93,7 @@ pub(crate) fn build_conversation_passages(
     let Ok(line_map) = LineMap::from_raw_bytes(raw_bytes) else {
         return Vec::new();
     };
-    let turns = parse_conversation_turns(&line_map, opts, eligible);
+    let turns = parse_conversation_turns(&line_map, evidence, eligible);
     if max_chars == 0 || !turns.iter().any(|turn| !turn.anchor.is_empty()) {
         return Vec::new();
     }
@@ -96,7 +102,7 @@ pub(crate) fn build_conversation_passages(
     } else {
         Cow::Borrowed(opts.weighted_terms)
     };
-    let scores = score_turns(&turns, &terms, opts);
+    let scores = score_turns(&turns, &terms, evidence, opts);
     let selected = select_turns(&turns, &scores, &terms, max_chars, opts);
     passages(&turns, selected, &scores, meta, opts.max_passages)
 }
@@ -130,6 +136,7 @@ struct Score {
 fn score_turns(
     turns: &[ConversationTurn<'_>],
     terms: &[(String, f64)],
+    evidence: &ConversationEvidence<'_>,
     opts: &ConversationOptions<'_>,
 ) -> Vec<Score> {
     let mut scores = Vec::with_capacity(turns.len());
@@ -139,7 +146,7 @@ fn score_turns(
             .filter(|(term, _)| find_term(&turn.lower, term, opts.focused).is_some())
             .map(|(_, weight)| *weight)
             .sum::<f64>();
-        let overlap = opts
+        let overlap = evidence
             .scored_spans
             .iter()
             .filter(|&&(start, end, _)| turn.span.byte_start < end && turn.span.byte_end > start)
@@ -405,7 +412,7 @@ fn passages(
 /// such as "Pros:" or "Example:" cannot split a turn.
 fn parse_conversation_turns<'a>(
     map: &'a LineMap<'_>,
-    opts: &ConversationOptions<'_>,
+    evidence: &ConversationEvidence<'_>,
     eligible: impl Fn(Option<i64>) -> bool,
 ) -> Vec<ConversationTurn<'a>> {
     let mut starts = Vec::new();
@@ -433,9 +440,7 @@ fn parse_conversation_turns<'a>(
 
     // The chunk starts at a raw file offset, possibly inside a very long
     // line. Its highlights and the turn text both use normalized newlines.
-    let Some(&(offset, _, _)) = opts.scored_spans.first() else {
-        return Vec::new();
-    };
+    let offset = evidence.chunk_start;
     let index = map.lines.partition_point(|line| line.raw_start <= offset);
     let line = map.lines[index - 1];
     let base = line.decoded_start
@@ -460,7 +465,7 @@ fn parse_conversation_turns<'a>(
         let text = map.slice_lines(start, end);
         let at = map.lines[start].decoded_start;
         let end_offset = at + text.len();
-        let remaining = &opts.matches[covered..];
+        let remaining = &evidence.matches[covered..];
         let count = remaining.partition_point(|&(_, stop)| base + stop <= end_offset);
         let anchor = if let Some(&(pos, _)) = remaining[..count].first() {
             // The heading or an introduction supplied a required term.
@@ -482,7 +487,7 @@ fn parse_conversation_turns<'a>(
             lower: text.to_ascii_lowercase(),
         });
     }
-    if covered != opts.matches.len() {
+    if covered != evidence.matches.len() {
         return Vec::new();
     }
     turns
@@ -871,6 +876,7 @@ fn novelty_tokens(lower: &str) -> impl Iterator<Item = &str> {
 mod tests {
     use std::num::NonZeroUsize;
 
+    use super::ConversationEvidence;
     use super::ConversationOptions;
     use super::build_conversation_passages;
     use super::contains_term_boundary;
@@ -889,14 +895,15 @@ mod tests {
         let at = source.replace("\r\n", "\n").find("ferry").expect("match");
         let passages = build_conversation_passages(
             source.as_bytes(),
+            &ConversationEvidence {
+                chunk_start: 0,
+                matches: &[(at, at + "ferry".len())],
+                scored_spans: &[(0, source.len() as u64, 1.0)],
+            },
             &["ferry".to_owned()],
             &PageMeta::default(),
             source.len(),
-            &ConversationOptions {
-                matches: &[(at, at + "ferry".len())],
-                scored_spans: &[(0, source.len() as u64, 1.0)],
-                ..ConversationOptions::default()
-            },
+            &ConversationOptions::default(),
             |date| date.is_some_and(|time| time < before),
         );
         assert_eq!(passages.len(), 1);
@@ -922,13 +929,16 @@ mod tests {
             (2, &["# Departure", "# Booking"][..]),
         ] {
             let options = ConversationOptions {
-                matches: &[(start, start + "schedule".len())],
-                scored_spans: &[(0, source.len() as u64, 1.0)],
                 max_passages: NonZeroUsize::new(count),
                 ..ConversationOptions::default()
             };
             let passages = build_conversation_passages(
                 source.as_bytes(),
+                &ConversationEvidence {
+                    chunk_start: 0,
+                    matches: &[(start, start + "schedule".len())],
+                    scored_spans: &[(0, source.len() as u64, 1.0)],
+                },
                 &terms,
                 &PageMeta::default(),
                 source.len(),

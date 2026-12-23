@@ -194,7 +194,11 @@ fn inspect(path: &Path, snapshot: bool) -> Result<Files, SearchError> {
         if !metadata.is_file() {
             return Err(failure(&file)(io::Error::other("not a regular file")));
         }
-        let unexpected = || failure(&file)(io::Error::other("unexpected SQLite journal"));
+        let unexpected = || {
+            failure(&file)(io::Error::other(
+                "unexpected SQLite journal. Stop searches and move the database and its journals aside together.",
+            ))
+        };
         match suffix {
             "" => files.populated = metadata.len() > 0,
             "-wal" if !snapshot && files.populated => {

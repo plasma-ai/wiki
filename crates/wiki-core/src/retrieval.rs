@@ -20,6 +20,7 @@ use sha2::Sha256;
 use wiki_pytext::text;
 
 use crate::context::Context;
+use crate::evidence::ConversationEvidence;
 use crate::evidence::ConversationOptions;
 use crate::evidence::EvidenceHit;
 use crate::evidence::PageMeta;
@@ -62,6 +63,16 @@ use crate::temporal::format_date;
 use crate::temporal::resolve_relative_dates;
 use crate::timing::Stage;
 use crate::walk::Listing;
+
+/// Both full-text and calendar queries rank the best passage from each
+/// page before filling spare slots. Return those rows in their original
+/// order so the reservation affects only which passages make the cut.
+const PAGE_CANDIDATES: &str = "), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score, ordinal) AS position
+    FROM scored
+), selected AS (
+    SELECT * FROM ranked ORDER BY position > 1, score, path, ordinal LIMIT ?
+) SELECT id, score FROM selected ORDER BY score, path, ordinal";
 
 /// Chunk BM25 weights: `title = 3.0, heading = 5.0, tags = 2.0, body = 1.0, desc = 2.0`.
 const CHUNK_BM25_WEIGHTS: &str = "3.0, 5.0, 2.0, 1.0, 2.0";
@@ -143,7 +154,7 @@ fn effective_version(
     options: &PassageSearchOptions,
 ) -> (VersionFilter, TemporalQuery) {
     let mut version = options.version;
-    if version.has_bounds() || query.raw || !(options.temporal_intent || options.auto_as_of) {
+    if query.raw || !(options.temporal_intent || options.auto_as_of) {
         return (version, TemporalQuery::default());
     }
     let mode = if options.temporal_intent {
@@ -151,8 +162,14 @@ fn effective_version(
     } else {
         TemporalMode::AutoAsOf
     };
-    let temporal = extract_temporal_intent(query.text, mode, options.reference_date);
-    version.as_of = temporal.as_of;
+    let mut temporal = extract_temporal_intent(query.text, mode, options.reference_date);
+    if !version.has_bounds() {
+        version.as_of = temporal.as_of;
+    } else if temporal.terms.is_some() {
+        // An explicit filter replaces the inferred dates, but leaves the
+        // subject intact. A date-only query still needs its calendar window.
+        temporal.intent = None;
+    }
     (version, temporal)
 }
 
@@ -655,8 +672,13 @@ impl PassageQuery<'_> {
                     .connection
                     .query_row(&sql, (&start, &end, row.chunk_id, expression), |r| r.get(0))
                     .optional()?;
+                // A heading can match literally while only the stemmed
+                // index can locate the word in the body.
                 if let Some(value) = highlighted {
-                    return Ok(locate_highlighted_spans(&value, &start, &end));
+                    let spans = locate_highlighted_spans(&value, &start, &end);
+                    if !spans.is_empty() {
+                        return Ok(spans);
+                    }
                 }
             }
         }
@@ -680,17 +702,7 @@ impl PassageQuery<'_> {
         let mut params = vec![Value::Text(expression.to_owned())];
         self.eligibility.append(&mut sql, &mut params);
 
-        // Reserve a place for each page's strongest passage, then use any
-        // spare capacity for more passages. Restore relevance order before
-        // combining rankings so the reservation never changes the scores.
-        sql.push_str(
-            "), ranked AS (
-                SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score, ordinal) AS position
-                FROM scored
-            ), selected AS (
-                SELECT * FROM ranked ORDER BY position > 1, score, path, ordinal LIMIT ?
-            ) SELECT id, score FROM selected ORDER BY score, path, ordinal"
-        );
+        sql.push_str(PAGE_CANDIDATES);
         params.push(Value::Integer(limit));
 
         let rows = (|| {
@@ -1038,8 +1050,6 @@ fn search_passages_inner(
             options: ConversationOptions {
                 max_passages: options.passages,
                 weighted_terms: &terms.weighted_terms,
-                scored_spans: &[],
-                matches: &[],
                 focused: options.focused,
                 prefer_operands: options.focused && terms::operand(query.text),
                 prefer_assistant: options.focused && terms::assistant_recall(query.text),
@@ -1189,14 +1199,18 @@ impl Conversation<'_> {
             scored_spans.extend(sampled.into_iter().map(|(start, end)| (start, end, 0.35)));
             outline_buckets = 0;
         }
-        let options = ConversationOptions {
+        let evidence = ConversationEvidence {
+            chunk_start: first.byte_start,
             matches,
             scored_spans: &scored_spans,
+        };
+        let options = ConversationOptions {
             outline_buckets,
             ..self.options
         };
         Ok(build_conversation_passages(
             &raw,
+            &evidence,
             self.query_terms,
             meta,
             budget.min(raw.len()),
@@ -1566,12 +1580,15 @@ fn query_chunks_in_date_range(
     limit: i64,
 ) -> Result<Vec<i64>, SearchError> {
     let mut sql = String::from(
-        "SELECT c.id FROM chunks c JOIN pages p ON p.id = c.page_id \
-         WHERE c.match_field IS NULL AND COALESCE(c.event_us, p.event_us, p.created_us) BETWEEN ? AND ?",
+        "WITH scored AS (
+            SELECT c.id, c.page_id, p.path, c.ordinal,
+                   COALESCE(c.event_us, p.event_us, p.created_us) AS score
+            FROM chunks c JOIN pages p ON p.id = c.page_id
+            WHERE c.match_field IS NULL AND COALESCE(c.event_us, p.event_us, p.created_us) BETWEEN ? AND ?",
     );
     let mut params = vec![Value::Integer(start_us), Value::Integer(end_us)];
     eligibility.append(&mut sql, &mut params);
-    sql.push_str(" ORDER BY COALESCE(c.event_us, p.event_us, p.created_us) ASC, p.path ASC, c.ordinal ASC LIMIT ?");
+    sql.push_str(PAGE_CANDIDATES);
     params.push(Value::Integer(limit));
     let mut stmt = connection.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, i64>(0))?;

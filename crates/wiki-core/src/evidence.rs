@@ -17,6 +17,7 @@ use crate::temporal::extract_inline_date;
 
 mod conversation;
 
+pub(crate) use conversation::ConversationEvidence;
 pub(crate) use conversation::ConversationOptions;
 pub(crate) use conversation::build_conversation_passages;
 pub(crate) use conversation::contains_term_boundary;
@@ -766,7 +767,8 @@ fn clip_first_hit(
     let passage = &mut hit.passages[0];
     let original = std::mem::take(&mut passage.text);
     let anchor = passage.anchor.clone();
-    let mut low = original[anchor.clone()].chars().count().max(1);
+    // A long identifier may only fit as a prefix of the match.
+    let mut low = 1;
     let mut high = original.len().min(max_bytes);
     let mut best = None;
     while low <= high {

@@ -356,6 +356,7 @@ pub(crate) fn extract_anchors(
         }
 
         let line = if fence.is_some() { line } else { prose };
+        // Examples in no-lint regions contribute neither mentions nor links.
         if suppressed.contains(&(offset + 1)) {
             continue;
         }

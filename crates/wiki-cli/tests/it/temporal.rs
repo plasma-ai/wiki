@@ -25,18 +25,36 @@ fn historical_cutoffs_apply_across_the_whole_query(cues: &str) -> TestResult {
         ),
     ])?;
     let query = format!("budget {cues}");
-    let mut args = vec![
-        "search",
-        &query,
-        "--any",
-        "--current-only",
-        "--temporal-intent",
-    ];
+    let mut args = vec!["search", &query, "--current-only", "--temporal-intent"];
     assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
     args.push("--auto-as-of");
     assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
+    // With an explicit cutoff, the date phrases still aren't search terms.
     args.extend(["--as-of", "2024-03-15"]);
     assert_eq!(paths(&document(&sandbox, &args)?), ["revision.md"]);
+    Ok(())
+}
+
+/// A long session cannot take another page's place in a calendar lookup.
+#[test]
+fn calendar_results_include_distinct_pages_before_more_sections() -> TestResult {
+    let log = "## 2024-03-10\nMaintenance.\n".repeat(5);
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("repair.md", "## 2024-03-10\nBroken rudder.\n"),
+    ])?;
+    let mut args = vec![
+        "search",
+        "on March 10, 2024",
+        "--temporal-intent",
+        "--limit",
+        "2",
+        "--candidates",
+        "2",
+    ];
+    assert_eq!(paths(&document(&sandbox, &args)?), ["log.md", "repair.md"]);
+    args.extend(["--after", "2024-03-01"]);
+    assert_eq!(paths(&document(&sandbox, &args)?), ["log.md", "repair.md"]);
     Ok(())
 }
 

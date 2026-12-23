@@ -629,7 +629,10 @@ Query terms and filters
   The cap applies separately to each ranking method, so a combined
   search may consider more than N candidates. A small pool can leave
   fewer than ``--limit`` pages. ``--min-score`` filters by relevance on
-  a scale from 0 to 1 within the query.
+  a scale from 0 to 1 within the query. Page scores combine relative
+  BM25 with term coverage. Passage scores compare the combined ranking
+  signals with the strongest available match. A lone partial match can
+  score 1.
 - ``--after`` and ``--before`` restrict the dates of the results (see
   `Date filters`_).
 
@@ -728,11 +731,14 @@ Dates and versions
   with ``supersedes``. Use a YAML list for multiple IDs. With ``--as-of``,
   the earlier version stays current until the successor's first body
   passage is available. A page with no body uses its metadata date.
+  Without a historical cutoff, the latest version remains current even
+  if a folder, tag or date filter excludes it from the results.
 - ``--temporal-intent`` interprets dates in a query. “Before 2026-03-01”
   sets a strict cutoff. “On”, “after” and “between” affect ranking.
   Wiki searches for the remaining words. A date alone can find a session,
-  but a date match cannot replace a requested subject. Explicit date
-  filters override inferred dates.
+  but a date match cannot replace a requested subject. For a subject
+  search, explicit filters override inferred dates. For a calendar lookup,
+  the selected day or range must also satisfy any explicit filters.
   ``--reference-date`` enables this option and sets the starting date for
   relative expressions.
 - ``--resolve-dates`` uses each passage's timestamp to interpret phrases

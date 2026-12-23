@@ -227,6 +227,42 @@ fn a_clipped_passage_stays_centered_on_the_match(options: &[&str]) -> TestResult
     Ok(())
 }
 
+/// An exact heading match can also have an inflected body match in a
+/// later chunk. Clip around the word the reader will see.
+#[test]
+fn a_heading_match_does_not_hide_the_stemmed_body_match() -> TestResult {
+    let page = format!(
+        "## Deploy\n{}\nuser: {}project deployed.\nassistant: Done!\n",
+        "notes ".repeat(200),
+        "more ".repeat(48),
+    );
+    let hits = passages(
+        &page,
+        &[
+            "deploy NOT notes",
+            "--raw",
+            "--stem",
+            "--focused",
+            "--turn-budget",
+            "90",
+        ],
+    )?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(text.contains("deployed"), "{text}");
+    Ok(())
+}
+
+/// A single identifier can be wider than the available text budget.
+#[test]
+fn a_long_identifier_keeps_a_citable_prefix() -> TestResult {
+    let identifier = "Abcdefg".repeat(100);
+    let hits = passages(&identifier, &[&identifier, "--max-bytes", "512"])?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(!text.is_empty() && identifier.starts_with(text), "{text}");
+    assert!(text.len() < identifier.len());
+    Ok(())
+}
+
 /// Checks that the indexed word survives both budgets even when many
 /// similar substrings precede it and the turn spans multiple chunks.
 #[test_case("--conversation")]

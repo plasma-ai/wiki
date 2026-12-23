@@ -270,7 +270,7 @@ struct PassageArgs {
     #[arg(
         long,
         conflicts_with = "raw",
-        help = "Interpret date ranges and time cues in the query"
+        help = "Apply 'before' and 'as of' cutoffs and use other dates to rank matches"
     )]
     temporal_intent: bool,
     #[arg(long, help = "Favor passages that support the requested facts")]
