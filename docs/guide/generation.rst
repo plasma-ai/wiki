@@ -83,6 +83,13 @@ rewrites only the files that differ. It owns:
    index structure only; escaped wikilinks in page prose are a human fix that
    ``wiki lint`` flags.
 
+   If Wiki cannot tell where the last description ends and your prose
+   begins, it leaves the index alone. Check the row against the child page
+   or the last committed index. Restore ``***`` on a line of its own before
+   the overview. If a line such as ``---`` belongs inside the description,
+   escape it as ``\---`` in the index row. Run ``wiki update`` and check
+   the overview in the diff.
+
 **Tool housekeeping.**
    A missing ``.wiki/settings.json`` (the declared-root marker) is restored as
    ``{}`` — all defaults; custom settings are never reinvented — and a deleted

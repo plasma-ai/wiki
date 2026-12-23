@@ -883,6 +883,9 @@ Context and limits
   ``-A`` or ``--after-context N`` overrides the number after it. These
   options imply ``--lines`` and cannot be combined with ``--lineno``.
   Overlapping groups merge. A colon marks a hit and a dash marks context.
+  When context, a date filter, a per-file limit or recent-first sorting
+  groups the lines, a line containing only ``--`` separates groups in plain
+  line output. With headings or metadata, a blank line separates groups.
 - ``--with-heading`` shows the nearest Markdown heading. ``--show-meta``
   shows the title and date once per group. Both imply line output unless
   ``--lineno`` suppresses all content. Context stays within a section
@@ -926,9 +929,12 @@ sync with the filesystem (see :doc:`/guide/generation`). An update:
 - **Rewrites the H1** to the authored ``title`` or the path-derived name.
 - **Adopts bare pages** — a markdown page with no frontmatter gains a fresh
   block, seeding ``title:`` from its authored H1 when one exists.
-- **Normalizes CRLF endings** to LF, without re-stamping ``updated:``.
+- **Normalizes CRLF endings** to LF without re-stamping ``updated:``.
+  A file skipped because a repair is unsafe keeps its original line endings.
 - **Repairs formatter-mangled indexes** (an escaped link block or a rewritten
-  ``***`` delimiter) in place.
+  ``***`` delimiter) in place. If a break could belong to the last
+  description or mark the start of authored prose, Wiki warns and leaves
+  the index for manual repair. See :doc:`/guide/generation`.
 - **Restores a missing** ``.wiki/settings.json`` as ``{}``, when git holds no
   copy of it, and recreates a deleted ``.wiki/cache/``.
 

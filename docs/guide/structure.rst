@@ -269,7 +269,10 @@ journals aside together and run ``wiki update --rebuild-retrieval``.
 
 ``wiki update --snapshot`` saves a read-only copy of the passage index
 under ``.wiki/cache/snapshots/<id>.v8.db``. The ID identifies the indexed source
-paths, their contents and the indexing settings.
+paths, their contents and the indexing settings. A snapshot belongs to
+the version of the index format that created it. To query a snapshot from
+a different format, use the matching Wiki build. To save the current
+pages in the new format, run ``wiki update --snapshot`` again.
 A snapshot can retain text you have since edited or deleted. Protect it
 like the original pages. Deleting it can make saved queries impossible
 to repeat. The snapshots folder must be a real directory.
