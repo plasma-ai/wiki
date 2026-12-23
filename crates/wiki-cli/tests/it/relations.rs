@@ -108,6 +108,31 @@ fn overlapping_mentions_expand_both_passages_and_count_once() -> TestResult {
     Ok(())
 }
 
+/// The same eight links in an overlap should not make the adjacent chunk
+/// outrank one of their destinations when all eight neighbors would fit.
+#[test]
+fn overlapping_links_do_not_reinforce_their_own_passage() -> TestResult {
+    let log = format!(
+        "boarding\n{}[[a]] [[b]] [[c]] [[d]] [[e]] [[f]] [[g]] [[h]]\nlanding\n",
+        "entry\n".repeat(247)
+    );
+    let sandbox = wiki(&[("log.md", &log)])?;
+    for letter in 'a'..='h' {
+        fs::write(sandbox.work().join(format!("{letter}.md")), "Paid.\n")?;
+    }
+    let result = document(
+        &sandbox,
+        &["search", "boarding", "--entities", "--limit", "9"],
+    )?;
+    assert_eq!(
+        paths(&result),
+        [
+            "log.md", "a.md", "b.md", "c.md", "d.md", "e.md", "f.md", "g.md", "h.md"
+        ]
+    );
+    Ok(())
+}
+
 /// A split line yields only the links and mentions in the matching part.
 #[test]
 fn graph_expansion_uses_the_original_bytes_of_long_lines() -> TestResult {

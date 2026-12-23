@@ -147,13 +147,17 @@ fn fetch_eligible_neighbors(
 
     // 2. On-demand entity co-mention neighbors (inverted index; zero quadratic cliques).
     if include_entities {
+        // Overlapping chunks can carry the same mention. Only a different
+        // source line or page gives a second mention of the entity.
         let mut ent_sql = String::from(
             "SELECT p.path, c.ordinal, c.id, COUNT(DISTINCT m2.entity_id) AS shared \
              FROM mentions m1 \
+             JOIN chunks src ON src.id = m1.chunk_id \
              JOIN mentions m2 ON m2.entity_id = m1.entity_id AND m2.chunk_id != m1.chunk_id \
              JOIN chunks c ON c.id = m2.chunk_id \
              JOIN pages p ON p.id = c.page_id \
              WHERE m1.chunk_id = ? \
+               AND (src.page_id != c.page_id OR m1.line != m2.line) \
                AND (SELECT COUNT(DISTINCT c3.page_id) FROM mentions m3 JOIN chunks c3 ON c3.id = m3.chunk_id WHERE m3.entity_id = m1.entity_id) <= ?",
         );
         let mut ent_params = vec![Value::Integer(src_chunk), Value::Integer(max_entity_df)];
