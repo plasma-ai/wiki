@@ -556,6 +556,22 @@ fn an_escaped_asset_row_keeps_the_edited_description(desc: &str, formatted: &str
     Ok(())
 }
 
+/// Checks that a backslash added to a description is an edit when the
+/// asset link was already escaped in the common ancestor.
+#[test]
+fn an_escaped_base_row_keeps_a_new_description_escape() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = "# w\n\n\\[\\[map.png|map\\]\\]: Use a_b.\n\n***\n\nNotes.\n";
+    let ours = base.replace("Notes.", "Our notes.");
+    let theirs = base.replace("a_b", "a\\_b");
+    let result = merge(&sandbox, "_index.md", [base, &ours, &theirs], 0)?;
+    assert_eq!(
+        result,
+        "# w\n\n[[map.png|map]]: Use a\\_b.\n\n***\n\nOur notes.\n"
+    );
+    Ok(())
+}
+
 /// Checks that both independently added assets survive, including a
 /// multiline description on an incoming row indented with Unicode space.
 #[test_case("\u{a0}"; "nonbreaking space")]

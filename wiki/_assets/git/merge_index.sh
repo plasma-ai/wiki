@@ -364,15 +364,16 @@ if [[ -s "$WORK/ours_separator" ]]; then
             while (s ~ /\r?\n[[:blank:]]*\r?\n$/) sub(/[[:blank:]]*\r?\n$/, "", s)
             return s
         }
-        # Only a formatter-escaped row can gain escapes in the description
-        # without counting as an edit. Match every byte of base, including
-        # authored backslashes, and leave the text to be printed alone.
-        function same(side, base,   repaired, i, j, c) {
+        # Ignore new description escapes only when the link itself gained
+        # escapes since base. Match every byte of base, including authored
+        # backslashes, and leave the text to be printed alone.
+        function same(side, base,   repaired, repaired_base, i, j, c) {
             side = body(side)
-            base = body(repair(base))
+            base = body(base)
             repaired = repair(side)
-            if (repaired == base) return 1
-            if (repaired == side) return 0
+            repaired_base = repair(base)
+            if (repaired == repaired_base) return 1
+            if (repaired == side || repaired_base != base) return 0
             for (i = j = 1; i <= length(base); i++) {
                 c = substr(base, i, 1)
                 if (index("[]_", c) && substr(repaired, j, 1) == "\\") j++
