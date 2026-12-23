@@ -7,6 +7,7 @@
 //! holds, and a warning stands for a place past a construct the gateway
 //! refuses.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -234,9 +235,36 @@ impl Width {
     }
 }
 
+/// Removes standalone `(?i)` flags from a pattern run under ignore-case.
+/// Only the parser knows which occurrences are flags in the current scope.
+#[must_use]
+pub fn normalize_inline_ignore_case(text: &str) -> Cow<'_, str> {
+    let mut ends = Vec::new();
+    let flags = Flags {
+        ignore_case: true,
+        ..Flags::default()
+    };
+    parse_pattern(text, flags, Some(&mut ends));
+    if ends.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    for end in ends {
+        out.push_str(&text[start..end - "(?i)".len()]);
+        start = end;
+    }
+    out.push_str(&text[start..]);
+    Cow::Owned(out)
+}
+
 /// Parses `text` under `flags`. A pattern that names a character is refused,
 /// whatever error it holds.
 pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
+    parse_pattern(text, flags, None)
+}
+
+fn parse_pattern(text: &str, flags: Flags, redundant: Option<&mut Vec<usize>>) -> Parsed {
     let source = match Tokenizer::new(text) {
         Ok(source) => source,
         Err(error) => {
@@ -248,6 +276,7 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
     };
     let mut parser = Parser {
         source,
+        redundant,
         ignore_case: flags.ignore_case,
         multiline: flags.multiline,
         dot_all: flags.dot_all,
@@ -577,6 +606,8 @@ enum InlineFlags {
 
 struct Parser<'a> {
     source: Tokenizer<'a>,
+    /// Byte offsets past redundant `(?i)` flags when normalizing a pattern.
+    redundant: Option<&'a mut Vec<usize>>,
     // The flags of the whole pattern: the ones given, and the ones an
     // inline group at the start of the pattern sets.
     ignore_case: bool,
@@ -1193,6 +1224,13 @@ impl Parser<'_> {
                     .inline_flags(letter)?
                 {
                     InlineFlags::Global => {
+                        if scope.ignore_case
+                            && let Some(ends) = &mut self.redundant
+                            && self.source.text[..self.source.start].ends_with("(?i)")
+                        {
+                            ends.push(self.source.start);
+                            return Ok(None);
+                        }
                         if !first {
                             return Err(self.error(
                                 "global flags not at the start of the expression",

@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 mod build_script;
 pub(crate) mod git;
+pub(crate) mod retrieval;
 mod shell;
 pub(crate) mod signal;
 pub(crate) mod spawned;

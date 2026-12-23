@@ -1,0 +1,319 @@
+//! Speaker attribution and the context kept around a search hit.
+
+use std::fs;
+
+use serde_json::Value;
+use serde_json::json;
+use test_case::test_case;
+
+use crate::support::Sandbox;
+use crate::support::TestResult;
+
+/// Searches a single page and returns its passages in display order.
+fn passages(source: &str, args: &[&str]) -> TestResult<Value> {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("log.md"), source)?;
+    let mut command = sandbox.command(&["search", "--json"]);
+    command.args(args);
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    let mut document: Value = serde_json::from_str(&output.stdout)?;
+    Ok(document["results"][0]["passages"].take())
+}
+
+/// Checks that a repeated name identifies a transcript while prose labels do not.
+#[test]
+fn repeated_speakers_are_distinct_from_field_labels() -> TestResult {
+    let args = ["ferry", "--conversation"];
+    let chat = "Session timestamp: 2024-03-11 16:40\n## Crew\n\
+        Alice Baker: Our ferry leaves at noon.\n\nBob: I'll get the tickets.\n\n\
+        Alice Baker: See you at the dock.\n";
+    let turns = passages(chat, &args)?;
+    assert_eq!(turns[0]["role"], "user");
+    assert_eq!(turns[0]["line_start"], 3);
+    assert_eq!(turns[0]["line_end"], 7);
+    assert_eq!(
+        turns[0]["text"],
+        "Alice Baker: Our ferry leaves at noon.\nBob: I'll get the tickets.\n\
+         Alice Baker: See you at the dock."
+    );
+
+    let notes = "## Plans\nNote: We need ferry tickets.\nNote: See the website.\n\
+        https://ferry.example\nWhen the tickets were last checked: yesterday\nteam: operations";
+    let prose = passages(notes, &args)?;
+    assert!(prose[0].get("role").is_none());
+    assert_eq!(prose[0]["text"], notes);
+    Ok(())
+}
+
+/// Checks that a long answer keeps its speaker and the match near the end
+/// of a single sentence. Even a tiny excerpt must end at a character boundary.
+#[test_case(150, "Torx screwdriver"; "matched tool")]
+#[test_case(5, "雪"; "first multibyte character")]
+fn recalling_a_recommendation_clips_the_assistant_reply(cap: usize, expected: &str) -> TestResult {
+    let chat = format!(
+        "system: Keep replies brief.\nHuman: Which tool did you choose?\nAI:\n\
+         {} I recommended the Torx screwdriver in 2023.\n",
+        "雪".repeat(700)
+    );
+    let turns = passages(
+        &chat,
+        &[
+            "Remind me which Torx screwdriver you recommended",
+            "--blend",
+            "--focused",
+            "--turn-budget",
+            &cap.to_string(),
+        ],
+    )?;
+    assert_eq!(turns[0]["role"], "assistant");
+    let text = turns[0]["text"].as_str().expect("reply");
+    assert!(text.contains(expected), "{text}");
+    assert!(text.chars().count() <= cap, "{text}");
+    Ok(())
+}
+
+/// Checks that overlapping snippets merge within a section but never pull
+/// in the next heading or surrounding blank lines.
+#[test]
+fn nearby_hits_share_one_excerpt() -> TestResult {
+    let timetable = "Ferry departures\n    # Updated weekly\nFerry arrivals\nCheck the gate";
+    let page = format!("\n{timetable}\n\n## Holiday hours\nFerry canceled\n");
+    let hits = passages(
+        &page,
+        &["ferry", "--passages", "1", "--snippet-tokens", "8"],
+    )?;
+    assert_eq!(hits[0]["text"], timetable);
+    assert_eq!(hits[0]["line_start"], 2);
+    assert_eq!(hits[0]["line_end"], 5);
+    Ok(())
+}
+
+/// Checks that a date in a neighboring section uses its own heading.
+#[test]
+fn a_neighbor_keeps_its_own_reference_date() -> TestResult {
+    let page = "## 2024-03-10\nI booked yesterday.\n## 2024-03-11\nThe ferry departed.\n";
+    let hits = passages(page, &["ferry", "--neighbors", "1", "--resolve-dates"])?;
+    assert_eq!(hits[0]["event_date"], "2024-03-11");
+    assert_eq!(
+        hits[0]["resolved_dates"],
+        json!([{"phrase": "yesterday", "date": "2024-03-09"}])
+    );
+    Ok(())
+}
+
+/// Checks that derived dates yield to the original exchange when the
+/// byte limit only allows the passage itself.
+#[test]
+fn the_source_exchange_takes_priority_over_derived_dates() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let exchange = "user: I bought ferry tickets yesterday.\nassistant: Thanks!";
+    fs::write(
+        sandbox.work().join("log.md"),
+        format!("## [2024-03-11] Booking\n{exchange}\n"),
+    )?;
+    let args = ["search", "ferry", "--conversation", "--json"];
+    let plain = sandbox.run(&args)?;
+    assert!(plain.status.success(), "{plain}");
+    let budget = plain.stdout.len();
+    let mut command = sandbox.command(&args);
+    command.args(["--resolve-dates", "--max-bytes", &budget.to_string()]);
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    assert!(output.stdout.len() <= budget);
+    let document: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(document["summary"]["truncated"], true);
+    let hit = &document["results"][0]["passages"][0];
+    assert!(hit.get("resolved_dates").is_none());
+    assert_eq!(hit["text"], exchange);
+    Ok(())
+}
+
+/// Checks that the excluded term in a raw expression cannot select a turn.
+#[test_case("--conversation")]
+#[test_case("--focused")]
+fn raw_expressions_keep_the_matching_chunk(mode: &str) -> TestResult {
+    let active = "## Active\nuser: The ferry is running.\nassistant: OK.";
+    let log = format!(
+        "{active}\n## Archived\nuser: The ferry is not running, cancelled.\nassistant: Fine.\n"
+    );
+    let hits = passages(&log, &["ferry NOT cancelled", "--raw", mode])?;
+    assert_eq!(hits.as_array().expect("passages").len(), 1);
+    assert_eq!(hits[0]["text"], active);
+    assert!(hits[0].get("role").is_none());
+    Ok(())
+}
+
+/// Checks that a match in the introduction stays visible when the same
+/// chunk contains a conversation about something else.
+#[test_case("ferry")]
+#[test_case("ferry lunch")]
+fn an_introduction_cannot_be_replaced_by_dialogue(query: &str) -> TestResult {
+    let log = "The ferry costs $4.\nuser: What time is lunch?\nassistant: Noon.";
+    let hits = passages(log, &[query, "--conversation"])?;
+    assert_eq!(hits[0]["text"], log);
+    assert!(hits[0].get("role").is_none());
+    Ok(())
+}
+
+/// Checks that byte selection keeps the qualifying exchange ahead of
+/// earlier context, even when the output is requested in date order.
+#[test]
+fn a_byte_budget_favors_the_complete_match() -> TestResult {
+    let approval = "user: Ticket refund for the ferry?\nassistant: Approved.";
+    let log = format!(
+        "## 2025-01-01\nuser: About the ferry.\nassistant: Maybe.\n## 2025-05-01\n{approval}\n"
+    );
+    let hits = passages(
+        &log,
+        &[
+            "ferry ticket refund",
+            "--conversation",
+            "--order",
+            "chronological",
+            "--max-bytes",
+            "550",
+        ],
+    )?;
+    assert_eq!(hits[0]["text"], approval);
+    assert_eq!(hits[0]["line_start"], 5);
+    Ok(())
+}
+
+/// Checks that sentence clipping preserves punctuation and spacing.
+#[test_case("--conversation")]
+#[test_case("--focused")]
+fn a_price_and_a_url_survive_sentence_clipping(mode: &str) -> TestResult {
+    let quote = "The ferry costs $12.50.  Book on boats.example.com.";
+    let log = format!(
+        "user: How much?\nassistant: {quote} {}\n",
+        "Details from the ticket counter. ".repeat(140)
+    );
+    let hits = passages(&log, &["ferry", mode])?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(text.contains(quote), "{text}");
+    assert!(text.ends_with("..."), "{text}");
+    Ok(())
+}
+
+/// Checks that dated exchanges within a single page run earliest first.
+#[test_case(&["ferry bus", "--any", "--conversation", "--order", "chronological"])]
+#[test_case(&["Summarize ferry bus", "--any", "--outline"])]
+fn dated_turns_follow_the_timeline(args: &[&str]) -> TestResult {
+    let log = "## 2025-03-01\nuser: Tell me about it.\nassistant: The ferry costs $12.50.\n\
+               ## 2025-01-01\nuser: Tell me about the bus.\nassistant: It costs $18.\n";
+    let hits = passages(log, args)?;
+    assert_eq!(hits[0]["event_date"], "2025-01-01");
+    assert_eq!(hits[1]["event_date"], "2025-03-01");
+    Ok(())
+}
+
+/// Checks that the sole match near the end of a long line survives
+/// character and serialized byte limits.
+#[test_case(&["--conversation"])]
+#[test_case(&["--passages", "1", "--max-bytes", "480"])]
+#[test_case(&["--unit", "passage", "--max-bytes", "480"])]
+#[test_case(&["--focused", "--turn-budget", "75", "--max-bytes", "480"])]
+fn a_clipped_passage_stays_centered_on_the_match(options: &[&str]) -> TestResult {
+    let line = format!(
+        "{}The café is open.",
+        "These are earlier notes. ".repeat(200)
+    );
+    let mut args = vec!["cafe"];
+    args.extend(options);
+    let hits = passages(&line, &args)?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(text.contains("café"), "{text}");
+    Ok(())
+}
+
+/// An exact heading match can also have an inflected body match in a
+/// later chunk. Clip around the word the reader will see.
+#[test]
+fn a_heading_match_does_not_hide_the_stemmed_body_match() -> TestResult {
+    let page = format!(
+        "## Deploy\n{}\nuser: {}project deployed.\nassistant: Done!\n",
+        "notes ".repeat(200),
+        "more ".repeat(48),
+    );
+    let hits = passages(
+        &page,
+        &[
+            "deploy NOT notes",
+            "--raw",
+            "--stem",
+            "--focused",
+            "--turn-budget",
+            "90",
+        ],
+    )?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(text.contains("deployed"), "{text}");
+    Ok(())
+}
+
+/// A single identifier can be wider than the available text budget.
+#[test]
+fn a_long_identifier_keeps_a_citable_prefix() -> TestResult {
+    let identifier = "Abcdefg".repeat(100);
+    let hits = passages(&identifier, &[&identifier, "--max-bytes", "512"])?;
+    let text = hits[0]["text"].as_str().expect("excerpt");
+    assert!(!text.is_empty() && identifier.starts_with(text), "{text}");
+    assert!(text.len() < identifier.len());
+    Ok(())
+}
+
+/// Checks that the indexed word survives both budgets even when many
+/// similar substrings precede it and the turn spans multiple chunks.
+#[test_case("--conversation")]
+#[test_case("--focused")]
+fn a_long_answer_keeps_the_whole_word_match(mode: &str) -> TestResult {
+    let log = format!(
+        "user: Is there any news?\r\nassistant: {} The car is green.",
+        "Her career is progressing. ".repeat(1400)
+    );
+    let hits = passages(
+        &log,
+        &["car", mode, "--turn-budget", "100", "--max-bytes", "480"],
+    )?;
+    let text = hits[0]["text"].as_str().expect("answer");
+    assert!(text.contains("The car is green."), "{text}");
+    assert_eq!(hits[0]["role"], "assistant");
+    Ok(())
+}
+
+/// Checks that a common word early in one answer cannot consume the
+/// entire byte allowance when a later sentence contains all the terms.
+#[test]
+fn byte_clipping_keeps_the_distinguishing_terms() -> TestResult {
+    let log = format!(
+        "user: When?\nassistant: The ferry is nearby. {}The ferry ticket refund was approved.",
+        "Details. ".repeat(250)
+    );
+    let hits = passages(
+        &log,
+        &["ferry ticket refund", "--focused", "--max-bytes", "490"],
+    )?;
+    let text = hits[0]["text"].as_str().expect("answer");
+    assert!(text.contains("ferry ticket refund"), "{text}");
+    Ok(())
+}
+
+/// Checks that truncating the second indexed excerpt keeps its own match
+/// and resolves only the dates that remain visible.
+#[test]
+fn indexed_excerpts_keep_their_own_matches() -> TestResult {
+    let page = format!(
+        "## 2025-03-01\nFerry.\n## 2025-03-02\nYesterday, {}the ferry left today.",
+        "we waited. ".repeat(50)
+    );
+    let hits = passages(&page, &["ferry", "--turn-budget", "80", "--resolve-dates"])?;
+    let second = &hits[1];
+    let text = second["text"].as_str().expect("second excerpt");
+    assert!(text.contains("the ferry left today."), "{text}");
+    assert_eq!(
+        second["resolved_dates"],
+        json!([{"phrase": "today", "date": "2025-03-02"}])
+    );
+    Ok(())
+}

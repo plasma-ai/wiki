@@ -3,20 +3,34 @@
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 
+use clap::ArgGroup;
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::map;
 use wiki_core::map::DescLimit;
 use wiki_core::map::MapOptions;
+use wiki_core::notice::Level;
+use wiki_core::retrieval;
+use wiki_core::retrieval::EntitySummary;
+use wiki_core::retrieval::TopicSummary;
 use wiki_core::root::Inside;
+use wiki_core::search::SearchError;
 use wiki_core::settings::Settings;
+use wiki_core::temporal::TimeFilter;
+use wiki_core::temporal::parse_bound;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
+use wiki_pytext::json;
+use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::Int;
+use wiki_pytext::json::Value;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
@@ -28,10 +42,15 @@ use crate::config::Config;
 /// The arguments of `map`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Print a compact tree overview of the wiki",
-    long_about = "Print a compact tree overview of the wiki\n\n\
-        --stat sizes the dump instead of printing it -- the cheap probe before \
-        dumping a large wiki."
+    about = "Print a tree of the wiki or list its entities or topics",
+    long_about = "Print a tree of the wiki or list its entities or topics\n\n\
+        Use --stat to check the size of a tree before printing it. \
+        For a list of entities or topics, choose --entities, --entity NAME or \
+        --topics and omit the tree options.",
+    group(ArgGroup::new("retrieval")
+        .args(["entities", "topics", "entity"])
+        .conflicts_with_all(["depth", "desc", "no_desc", "desc_limit", "category",
+            "markdown", "no_markdown", "words", "no_words", "stat"]))
 )]
 pub(crate) struct MapArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
@@ -103,6 +122,43 @@ pub(crate) struct MapArgs {
             words) instead of the tree itself"
     )]
     stat: bool,
+    #[arg(long, help = "List extracted entities and their source lines")]
+    entities: bool,
+    #[arg(long, help = "List topics ranked by frequency and specificity")]
+    topics: bool,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Show mentions of entities matching NAME"
+    )]
+    entity: Option<String>,
+    #[arg(
+        long,
+        requires = "retrieval",
+        value_name = "INTEGER",
+        help = "Maximum number of results (default 40 entities or 20 topics)"
+    )]
+    limit: Option<NonZeroUsize>,
+    #[arg(
+        long,
+        requires = "retrieval",
+        value_name = "DATE",
+        help = "Include mentions on or after this ISO date or timestamp"
+    )]
+    after: Option<String>,
+    #[arg(
+        long,
+        requires = "retrieval",
+        value_name = "DATE",
+        help = "Include mentions strictly before this ISO date or timestamp"
+    )]
+    before: Option<String>,
+    #[arg(
+        long,
+        requires = "retrieval",
+        help = "Emit structured JSON for --entities, --entity, or --topics"
+    )]
+    json: bool,
 }
 
 /// Runs the `map` command: prints the tree of the wiki, or with `--stat` the
@@ -133,6 +189,10 @@ pub(crate) fn run(
             bound: -1,
         });
     }
+    let time = TimeFilter {
+        after: args.after.as_deref().map(parse_bound).transpose()?,
+        before: args.before.as_deref().map(parse_bound).transpose()?,
+    };
     let depth = args.depth.map(|depth| {
         u64::try_from(depth).expect("a depth that passed its check should not be negative")
     });
@@ -157,11 +217,16 @@ pub(crate) fn run(
         words: flag(args.words, args.no_words).unwrap_or(true),
     };
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
-    // A run that counts words writes the counts cache through no symlink git
-    // tracks; one that counts none writes nothing.
-    if options.words {
+    // Protect the cache used by this view. A tree without counts writes nothing.
+    let retrieval = args.entities || args.entity.is_some() || args.topics;
+    if retrieval || options.words {
         let links = TrackedLinks::new(&config.git, context);
-        resolved.refuse_linked(Writes::Cache, &links)?;
+        let writes = if retrieval {
+            Writes::Retrieval
+        } else {
+            Writes::Cache
+        };
+        resolved.refuse_linked(writes, &links)?;
     }
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
@@ -170,6 +235,46 @@ pub(crate) fn run(
         &config.git,
     );
     let name = args.name.as_deref().unwrap_or_default();
+    if retrieval {
+        let limit = args.limit.map(NonZeroUsize::get);
+        if args.topics {
+            let topics = retrieval::map_topics(
+                &mut listing,
+                &settings,
+                name,
+                limit.unwrap_or(20),
+                time,
+                context,
+            );
+            print_retrieval(
+                output,
+                topics,
+                args.json,
+                "topics",
+                topics_document,
+                render_topics_text,
+            )?;
+        } else {
+            let entities = retrieval::map_entities(
+                &mut listing,
+                &settings,
+                name,
+                args.entity.as_deref(),
+                limit.unwrap_or(40),
+                time,
+                context,
+            );
+            print_retrieval(
+                output,
+                entities,
+                args.json,
+                "entities",
+                entities_document,
+                render_entities_text,
+            )?;
+        }
+        return Ok(CommandOutcome::Success);
+    }
     if args.stat {
         let Run { result, notices } =
             map::map_stat(&mut listing, &settings, name, &options, context);
@@ -221,4 +326,128 @@ fn format_summary(lines: usize, chars: usize, words: usize) -> String {
         plural(chars),
         plural(words)
     )
+}
+
+/// Prints the warnings before the result, including on a failed refresh.
+fn print_retrieval<T>(
+    output: &mut Output,
+    run: Run<Vec<T>, SearchError>,
+    json: bool,
+    kind: &str,
+    document: fn(&[T]) -> Vec<Value>,
+    render: fn(&[T]) -> String,
+) -> Result<(), CommandError> {
+    for notice in run.notices {
+        if notice.level() == Level::Warning {
+            output.event(&notice)?;
+        }
+    }
+    let items = run.result?;
+    if json {
+        let options = DumpOptions {
+            indent: Some(2),
+            ensure_ascii: false,
+            ..DumpOptions::default()
+        };
+        let summary = Value::Dict(vec![(kind.to_owned(), Value::Int(Int::from(items.len())))]);
+        let value = Value::Dict(vec![
+            (kind.to_owned(), Value::List(document(&items))),
+            ("summary".to_owned(), summary),
+        ]);
+        output.data(&json::dumps(&value, options))?;
+    } else if items.is_empty() {
+        output.data(&format!("No {kind} found."))?;
+    } else {
+        output.data_text(&render(&items))?;
+    }
+    Ok(())
+}
+
+/// Renders derived-cache entities as evidence-backed plain text.
+fn render_entities_text(entities: &[EntitySummary]) -> String {
+    let mut out = String::new();
+    for entity in entities {
+        let plural = if entity.mentions_count == 1 { "" } else { "s" };
+        let _ = writeln!(
+            out,
+            "{:<36}  {:>4} mention{plural}  [{}]",
+            entity.display, entity.mentions_count, entity.kind
+        );
+        for mention in &entity.mentions {
+            if let Some(date) = &mention.event_date {
+                let _ = writeln!(out, "  {date}  {}:{}", mention.path, mention.line);
+            } else {
+                let _ = writeln!(out, "  {}:{}", mention.path, mention.line);
+            }
+        }
+    }
+    out
+}
+
+/// Renders corpus-weighted topics as aligned plain text.
+fn render_topics_text(topics: &[TopicSummary]) -> String {
+    let mut out = String::new();
+    for topic in topics {
+        let plural = if topic.pages == 1 { "" } else { "s" };
+        let _ = writeln!(
+            out,
+            "{:<28}  {:>6.3}  ({} occ, {} page{plural})",
+            topic.term, topic.score, topic.occurrences, topic.pages
+        );
+    }
+    out
+}
+
+/// Builds the JSON document for `wiki map --entities --json` / `--entity`.
+fn entities_document(entities: &[EntitySummary]) -> Vec<Value> {
+    entities
+        .iter()
+        .map(|entity| {
+            let mentions = entity
+                .mentions
+                .iter()
+                .map(|m| {
+                    let mut fields = vec![
+                        ("path".to_owned(), Value::Str(m.path.clone())),
+                        ("line".to_owned(), Value::Int(Int::from(m.line))),
+                    ];
+                    if let Some(date) = &m.event_date {
+                        fields.push(("event_date".to_owned(), Value::Str(date.clone())));
+                    }
+                    Value::Dict(fields)
+                })
+                .collect();
+            Value::Dict(vec![
+                ("kind".to_owned(), Value::Str(entity.kind.clone())),
+                (
+                    "normalized".to_owned(),
+                    Value::Str(entity.normalized.clone()),
+                ),
+                ("display".to_owned(), Value::Str(entity.display.clone())),
+                (
+                    "mentions_count".to_owned(),
+                    Value::Int(Int::from(entity.mentions_count)),
+                ),
+                ("mentions".to_owned(), Value::List(mentions)),
+            ])
+        })
+        .collect()
+}
+
+/// Builds the JSON document for `wiki map --topics --json`.
+fn topics_document(topics: &[TopicSummary]) -> Vec<Value> {
+    topics
+        .iter()
+        .map(|topic| {
+            Value::Dict(vec![
+                ("term".to_owned(), Value::Str(topic.term.clone())),
+                ("score".to_owned(), Value::Float(topic.score)),
+                (
+                    "occurrences".to_owned(),
+                    Value::Int(Int::from(topic.occurrences)),
+                ),
+                ("pages".to_owned(), Value::Int(Int::from(topic.pages))),
+            ])
+        })
+        .collect()
 }

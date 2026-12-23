@@ -22,6 +22,7 @@ mod translate;
 pub use crate::re::line::LineSearch;
 pub use crate::re::parse::ParseWarning;
 pub use crate::re::parse::ParseWarningKind;
+pub use crate::re::parse::normalize_inline_ignore_case;
 pub use crate::re::pattern::CompileError;
 pub use crate::re::pattern::Construct;
 pub use crate::re::pattern::Flags;

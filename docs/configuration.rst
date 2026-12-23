@@ -758,7 +758,7 @@ it holds:
    Safe to delete at any time; it is rebuilt on demand.
 
 ``.wiki/cache/search.v2.db``
-   The SQLite FTS5 index behind ``wiki search``, built on the first query
+   The SQLite FTS5 index for page search, built on the first query
    and refreshed before each one. Search rebuilds an outdated index
    automatically. It shares the cache directory's ``.gitignore``.
    SQLite may leave transient ``search.v2.db-wal``,
@@ -766,6 +766,15 @@ it holds:
    database. To relocate the cache, move the folder and link the folder
    as a unit. To reset the index, stop all searches and move the database
    and its journals aside together. See :doc:`/guide/structure` for recovery.
+
+``.wiki/cache/retrieval.v7.db``
+   The separate SQLite index for passage search and entity and topic maps.
+   Wiki refreshes it on demand. Keep its journals with it as for the page
+   index.
+
+``.wiki/cache/snapshots/``
+   Read-only copies of the passage index created by ``wiki update --snapshot``.
+   Save any you need before clearing the cache. See :doc:`/guide/structure`.
 
 ``.wiki/cache/word_counts.json`` and ``.wiki/cache/search.db``
    The word-count cache and ``wiki search`` index of wiki 1.x, present only

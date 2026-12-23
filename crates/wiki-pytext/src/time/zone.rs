@@ -26,6 +26,7 @@ const DEFAULT_TZPATH: &str =
 pub struct TzInfo {
     zone: TimeZone,
     walls: Walls,
+    tzif: Vec<u8>,
 }
 
 impl TzInfo {
@@ -33,6 +34,7 @@ impl TzInfo {
     pub const UTC: Self = Self {
         zone: TimeZone::UTC,
         walls: Walls::NONE,
+        tzif: Vec::new(),
     };
 
     /// Returns the zone of the key `key`, as v1 gives the zone a
@@ -95,7 +97,14 @@ impl TzInfo {
         Ok(Self {
             zone,
             walls: block.walls(),
+            tzif: data,
         })
+    }
+
+    /// Returns the zone file used to interpret local stamps, empty for UTC.
+    /// The rules can change while the name of the zone stays the same.
+    pub fn tzif(&self) -> &[u8] {
+        &self.tzif
     }
 
     /// Returns the zone, for the offset from UTC at an instant, and at a

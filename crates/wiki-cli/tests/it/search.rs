@@ -16,6 +16,9 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::retrieval::document;
+use crate::support::retrieval::paths;
+use crate::support::retrieval::wiki;
 use crate::support::spawned::Spawned;
 
 /// Checks the result count and returns the hits in the order the command printed.
@@ -492,5 +495,31 @@ fn a_page_modified_after_2262_is_searchable() -> TestResult {
     if page.metadata()?.modified()? == late {
         search(&sandbox, &["walrus"], &["future.md"])?;
     }
+    Ok(())
+}
+
+/// The pool can be wider than the display limit, even for common words.
+#[test]
+fn candidate_and_result_limits_apply_at_different_stages() -> TestResult {
+    let sandbox = wiki(&[
+        ("log.md", "---\nname: Harbor\n---\nThe ferry.\n"),
+        ("note.md", "The next sailing leaves at noon.\n"),
+    ])?;
+    search(&sandbox, &["the", "--min-score", "1"], &["log.md"])?;
+    let report = document(
+        &sandbox,
+        &[
+            "search",
+            "the",
+            "--show-meta",
+            "--candidates",
+            "2",
+            "--limit",
+            "1",
+        ],
+    )?;
+    assert_eq!(report["summary"]["candidates"], 2);
+    assert_eq!(paths(&report), ["log.md"]);
+    assert_eq!(report["results"][0]["meta"]["title"], "Harbor");
     Ok(())
 }

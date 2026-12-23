@@ -199,6 +199,7 @@ fn note_row(note: &Notice) -> Option<Row> {
         | Notice::SettingsRestore { .. }
         | Notice::SettingsWarning { .. }
         | Notice::CacheRestore { .. }
+        | Notice::TemporaryRetrievalIndex { .. }
         | Notice::ResolverNotice { .. } => return None,
     };
     Some(Row::Note(many))
@@ -335,6 +336,7 @@ fn row(notice: &Notice) -> Option<Row> {
         | Notice::SettingsRestore { .. }
         | Notice::SettingsWarning { .. }
         | Notice::CacheRestore { .. }
+        | Notice::TemporaryRetrievalIndex { .. }
         | Notice::DescMissing { .. }
         | Notice::DescLong { .. }
         | Notice::ContentEmpty { .. }

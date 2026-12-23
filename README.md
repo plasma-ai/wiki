@@ -131,7 +131,9 @@ Otherwise pass `--path` with the folder holding `.wiki/settings.json`. Use
 | ------------------------------------------- | --------------------------------------------------------------- |
 | Browse one section                          | `wiki map guides --depth 1`                                     |
 | Find the five most relevant pages           | `wiki search 'parser design' --limit 5 --json`                  |
-| Find matching lines by regex                | `wiki match -i 'parsers?' --lines`                              |
+| Find passages in long pages                 | `wiki search 'parser design' --unit passage --with-heading`     |
+| Find matching lines with context            | `wiki match -i 'parsers?' -C 2`                                 |
+| Check lines 10 through 15 of the file       | `wiki read --range guides/setup 10:15`                          |
 | Read the first ten body lines               | `wiki read guides/setup --lines :10`                            |
 | Add a folder, description and introduction  | `wiki new notes --desc 'Design notes.' --content 'Start here.'` |
 | Check generated files and validate the wiki | `wiki update --check && wiki lint --json`                       |
@@ -139,8 +141,9 @@ Otherwise pass `--path` with the folder holding `.wiki/settings.json`. Use
 `wiki map` displays the index rows, so an unlinked page will be missing.
 `wiki search` indexes Markdown pages directly, excluding indexes. It requires
 all query terms by default and ranks hits in titles, headings, descriptions and
-tags above body text. Both commands maintain disposable caches under
-`.wiki/cache/`.
+tags above body text. Both commands maintain indexes under `.wiki/cache/`. If
+you use `wiki update --snapshot`, keep the snapshots there to repeat searches
+after pages change.
 
 **Editing.** Move the file to change its `name`. Set `title` in the YAML
 frontmatter to override its heading. The tool sets `created` and `updated`.

@@ -1,8 +1,8 @@
 //! The reads of a wiki's files, as v1's `Wiki` reads them (`_read_text`,
 //! `_has_crlf` and `_current_text`): text as UTF-8 with every line end
-//! written as `\n`, and the bytes of a file only where a carriage return in
-//! them is asked about. And the `read` operation, v1's `Wiki.read` with its
-//! `_slice`: the text of the entry a name names, whole or a slice of it.
+//! written as `\n`, and raw bytes for checking line endings and recording
+//! source offsets. The `read` operation returns a whole entry or a slice of
+//! its body. A batch may also request physical line ranges.
 //!
 //! A file is named by its path below the wiki's root, as v1's walk spells
 //! it. A message names the file so, and a plan's staged text is found under
@@ -18,7 +18,9 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::io::Read as _;
+use std::num::NonZeroUsize;
 use std::ops::Range;
+use std::ops::RangeInclusive;
 use std::os::fd::AsFd as _;
 use std::os::fd::BorrowedFd;
 use std::os::fd::OwnedFd;
@@ -90,6 +92,36 @@ pub struct Slice {
     pub start: Option<i64>,
     /// The unit after the last, or the end of the body where `None`.
     pub stop: Option<i64>,
+}
+
+/// A 1-based inclusive physical line range matching the coordinates reported
+/// by `wiki match` and `wiki search` evidence passages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceLines {
+    /// First 1-based physical line (inclusive).
+    pub first: NonZeroUsize,
+    /// Last 1-based physical line (inclusive, `>= first`).
+    pub last: NonZeroUsize,
+}
+
+/// One entry in a batched [`read_many`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadRequest<'a> {
+    /// File or directory path relative to the wiki root.
+    pub name: &'a str,
+    /// Optional 1-based inclusive physical line range.
+    pub range: Option<SourceLines>,
+}
+
+/// One resolved entry returned by [`read_many`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadResult {
+    /// Resolved path relative to the wiki root.
+    pub path: String,
+    /// Full entry content or requested physical line slice.
+    pub text: String,
+    /// Physical lines returned for a range request, empty past the last line.
+    pub lines: Option<RangeInclusive<usize>>,
 }
 
 /// The failure of [`read`].
@@ -174,7 +206,7 @@ pub enum ReadError {
 /// [`ReadError::Os`] where the file cannot be read, a file that is gone
 /// among them.
 pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
-    let bytes = read_page(root, Path::new(relative.as_str()))?;
+    let bytes = read_bytes(root, relative)?;
     codec::read_text_owned(bytes).map_err(|error| ReadError::Decode {
         path: relative.clone(),
         start: error.start(),
@@ -192,7 +224,7 @@ pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadErr
 /// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] where the file is there and cannot be read.
 pub fn has_crlf(root: &Path, relative: &RelativePath) -> Result<bool, ReadError> {
-    match read_page(root, Path::new(relative.as_str())) {
+    match read_bytes(root, relative) {
         Ok(bytes) => Ok(bytes.contains(&b'\r')),
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
@@ -237,7 +269,7 @@ pub fn current_text(
 /// [`ReadError::IndexLink`] for a symlink at a managed index, and
 /// [`ReadError::Os`] for a file there that cannot be read.
 pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source, ReadError> {
-    source(relative, read_page(root, Path::new(relative.as_str())))
+    source(relative, read_bytes(root, relative))
 }
 
 /// Reads the source through the folder the caller will write into.
@@ -304,6 +336,93 @@ pub fn read(
         .map_err(ReadEntryError::from)
         .and_then(|path| read_entry(listing.root(), &path, slice, context));
     Run { result, notices }
+}
+
+/// Reads entries in request order, sharing one listing and reading each
+/// resolved file once. A physical line range includes frontmatter.
+///
+/// # Errors
+///
+/// Returns the first [`ReadEntryError`] in request order, keeping notices
+/// up to that point and returning no partial results.
+pub fn read_many(
+    listing: &mut Listing<'_>,
+    requests: &[ReadRequest<'_>],
+    context: Context<'_>,
+) -> Run<Vec<ReadResult>, ReadEntryError> {
+    // Keep a file's text only until its last request, even when several
+    // names resolve to it. A batch taking one excerpt from each page
+    // only needs to hold one whole page at a time.
+    let mut files = HashMap::new();
+    let mut plan = Vec::with_capacity(requests.len());
+    for (index, request) in requests.iter().enumerate() {
+        let run = name::resolve_path(listing, request.name, context);
+        let failed = run.result.is_err();
+        if let Ok(path) = &run.result {
+            files.insert(path.clone(), (index, None));
+        }
+        plan.push((run, request.range));
+        if failed || context.check_interrupt().is_err() {
+            break;
+        }
+    }
+    // Deliver each resolution's warnings and errors in order with its read.
+    let mut notices = Vec::new();
+    let result = plan
+        .into_iter()
+        .enumerate()
+        .map(|(index, (run, range))| {
+            context.check_interrupt()?;
+            notices.extend(run.notices);
+            let path = run.result?;
+            let relative = name::relpath(listing.root(), &path);
+            let shown = path::py_display(Path::new(relative));
+            let (last, cached) = files
+                .get_mut(&path)
+                .expect("the plan should include every resolved file");
+            let content = match cached.take() {
+                Some(content) => content,
+                None => read_entry(listing.root(), &path, None, context)?,
+            };
+            let content = if index == *last {
+                Cow::Owned(content)
+            } else {
+                Cow::Borrowed(cached.insert(content).as_str())
+            };
+            let (text, lines) = match range {
+                Some(range) => {
+                    let (text, lines) = slice_physical_lines(&content, range);
+                    (text, Some(lines))
+                }
+                None => (content.into_owned(), None),
+            };
+            Ok(ReadResult {
+                path: shown,
+                text,
+                lines,
+            })
+        })
+        .collect();
+    Run { result, notices }
+}
+
+/// Takes physical lines without a trailing line terminator, stopping at
+/// the requested end or the last line of the file, whichever comes first.
+fn slice_physical_lines(content: &str, range: SourceLines) -> (String, RangeInclusive<usize>) {
+    let first = range.first.get();
+    let mut last = first - 1;
+    let mut text = String::new();
+    for line in text::split_lines(content)
+        .take(range.last.get())
+        .skip(first - 1)
+    {
+        if last >= first {
+            text.push('\n');
+        }
+        text.push_str(line);
+        last += 1;
+    }
+    (text, first..=last)
 }
 
 /// Reads the resolved file `path` below the wiki's root `root`, and slices
@@ -401,6 +520,12 @@ fn open_page_at(parent: &OwnedFd, relative: &Path) -> rustix::io::Result<OwnedFd
         .file_name()
         .expect("a file below the root should have a name");
     openat(parent, name, READ_FLAGS | OFlags::NOFOLLOW, Mode::empty())
+}
+
+/// Reads the original bytes of a managed file, preserving line endings for
+/// callers that report byte offsets into the source.
+pub(crate) fn read_bytes(root: &Path, relative: &RelativePath) -> Result<Vec<u8>, ReadError> {
+    read_page(root, Path::new(relative.as_str()))
 }
 
 /// Reads a walked file or the resolved target of an explicit read.

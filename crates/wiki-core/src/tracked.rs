@@ -1,10 +1,9 @@
 //! The symlinks git tracks, which a run refuses where it would write or read
 //! through one, as v1's `_link_tracking` and the functions it calls judge
 //! them: a clone's committed link would lead the run out of the repository.
-//! A link git does not track is the user's own, and a run follows it. A
-//! command that writes in the wiki checks the links on its way there first
-//! ([`refuse_linked_wiki`]), and the Obsidian install checks those it writes
-//! through or reads.
+//! A link git does not track is the user's own. Commands check links before
+//! writing in the wiki or opening a saved snapshot ([`refuse_linked_wiki`]),
+//! and the Obsidian install checks those it writes through or reads.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -33,17 +32,16 @@ use crate::git;
 use crate::git::Git;
 use crate::path_error::IoResultExt as _;
 use crate::path_error::PathError;
+use crate::retrieval_index::RETRIEVAL_DATABASE;
+use crate::retrieval_index::SNAPSHOTS_DIR;
 use crate::search::DATABASE;
 use crate::settings::WIKI_DIR;
 
-/// The suffixes of the search index's files that SQLite writes through a
-/// link: the index's own, its write-ahead log's two, and the rollback
-/// journal's, which it opens as it sets the index up.
-const INDEX_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
+/// The files SQLite may open for either index, including the write-ahead
+/// log, shared memory and the rollback journal used during setup.
+pub(crate) const INDEX_SUFFIXES: [&str; 4] = ["", "-wal", "-shm", "-journal"];
 
-/// What a command writes below the wiki's root, which says the paths there
-/// that [`refuse_linked_wiki`] checks, as the `writes` of v1's
-/// `Wiki._check_links` does.
+/// The settings and cache paths [`refuse_linked_wiki`] checks for a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Writes {
     /// The settings file and the staged Obsidian config, in `.wiki`, as
@@ -55,9 +53,16 @@ pub enum Writes {
     /// `.wiki` and the search index's files in `.wiki/cache`, which SQLite
     /// writes through a link, as `search` writes them.
     Index,
+    /// The retrieval index and its journals, for passage search and maps.
+    Retrieval,
+    /// The retrieval index and the directory a new snapshot goes into.
+    PublishSnapshot,
+    /// The directory of a saved snapshot. Reading one leaves the live
+    /// retrieval index alone.
+    Snapshot,
 }
 
-/// A path a command writes in the wiki through is a symlink git tracks or
+/// A path a command uses in the wiki is a symlink git tracks or
 /// cannot tell of ([`refuse_linked_wiki`]).
 #[derive(Debug, thiserror::Error)]
 pub enum LinkedWikiError {
@@ -290,17 +295,16 @@ impl<'a> TrackedLinks<'a> {
     }
 }
 
-/// Refuses, before a command's first write, a symlink git tracks, or one
-/// git cannot tell of, that the command would write in the wiki at `root`
-/// through, as v1's `Wiki._check_links` does: a clone's committed link at
+/// Refuses a symlink git tracks, or one git cannot tell of, before writing
+/// in the wiki at `root` or reading a snapshot. A clone's committed link at
 /// the wiki's folder, at `.wiki` or at `.wiki/cache` would have it write
 /// pages, indexes, settings or caches wherever the link leads, outside the
 /// repository. Each part of each path in `named`, the paths the command
 /// names the wiki by, absolute, is checked where it is a symlink, and so is
-/// each path below the root the command writes in or through, as `writes`
-/// says. A file the command writes whole, such as the settings file,
-/// replaces a link and is not checked. A link git does not track is the
-/// user's own, and the command follows it.
+/// each path below the root specified by `writes`. A file the command writes
+/// whole, such as the settings file, replaces a link and is not checked.
+/// This check allows untracked links. The retrieval store also checks the
+/// files themselves and refuses even local links to individual databases.
 ///
 /// # Errors
 ///
@@ -323,17 +327,25 @@ pub fn refuse_linked_wiki(
             refuse_link(path, tracking, Place::OnPath)
         })?;
     }
-    // The paths below the root the command writes in or through.
+    // The paths below the root the command uses.
     let mut written = vec![PathBuf::from(WIKI_DIR)];
     if writes != Writes::Settings {
         written.push(PathBuf::from(CACHE));
     }
-    if writes == Writes::Index {
+    let database = match writes {
+        Writes::Index => Some(DATABASE),
+        Writes::Retrieval | Writes::PublishSnapshot => Some(RETRIEVAL_DATABASE),
+        Writes::Settings | Writes::Cache | Writes::Snapshot => None,
+    };
+    if let Some(database) = database {
         written.extend(
             INDEX_SUFFIXES
                 .iter()
-                .map(|suffix| Path::new(CACHE).join(format!("{DATABASE}{suffix}"))),
+                .map(|suffix| Path::new(CACHE).join(format!("{database}{suffix}"))),
         );
+    }
+    if matches!(writes, Writes::PublishSnapshot | Writes::Snapshot) {
+        written.push(Path::new(CACHE).join(SNAPSHOTS_DIR));
     }
     for relative in &written {
         links.check_path(root, relative, |path, tracking| {

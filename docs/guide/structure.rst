@@ -205,8 +205,8 @@ never author content there. Contents:
    from git (see :doc:`/configuration`).
 
 ``cache/``
-   Derived state: the word-counts cache and the ``wiki search`` index (see
-   below). Safe to delete at any time.
+   Word counts, search indexes and any saved snapshots. Keep snapshots
+   you need when clearing the cache (see below).
 
 ``obsidian/``
    The staged Obsidian configuration template, copied into ``.obsidian/`` by
@@ -243,8 +243,8 @@ or incompatible cache on demand. A failed cache write leaves the command's
 result intact. The cache directory carries its own ``.gitignore``. You can
 delete the word-count cache while Wiki is idle.
 
-Search refreshes ``.wiki/cache/search.v2.db`` before each query and ranks
-pages using the same snapshot it checked. A permission change can make
+Page search refreshes ``.wiki/cache/search.v2.db`` before each query and
+ranks pages using the same snapshot it checked. A permission change can make
 Wiki reread a page. If the searchable fields are unchanged, Wiki updates
 the file signature and keeps the existing full-text entry.
 
@@ -259,6 +259,21 @@ database, it leaves the files in place. Stop all searches and move
 ``search.v2.db`` and its ``-wal``, ``-shm`` and ``-journal`` files together
 to a backup folder. The next search builds a fresh index.
 
+Passage search, topic maps and entity maps share a separate index at
+``.wiki/cache/retrieval.v7.db``. A read-only database or unreadable header
+can cause a query to use a temporary index. Wiki prints a warning when
+this happens. An explicit rebuild needs write access. Wiki refuses to
+replace an unrecognized database.
+For recovery, stop all users of the cache, move the database and its
+journals aside together and run ``wiki update --rebuild-retrieval``.
+
+``wiki update --snapshot`` saves a read-only copy of the passage index
+under ``.wiki/cache/snapshots/<id>.v7.db``. The ID identifies the indexed source
+paths, their contents and the indexing settings.
+A snapshot can retain text you have since edited or deleted. Protect it
+like the original pages. Deleting it can make saved queries impossible
+to repeat. The snapshots folder must be a real directory.
+
 To move this cache, move the entire cache folder while Wiki is idle and
 point an untracked directory link at the new location. Keep a separate
 cache for each wiki. SQLite expects its database and journal files together.
@@ -271,11 +286,10 @@ A command that writes in the wiki — ``init``, ``config``, ``update``,
 ``new``, ``search`` and ``map`` — refuses a symbolic link git tracks where it
 would write through one, before its first write: each link on the path it
 names the wiki by, ``.wiki``, ``.wiki/cache`` for each of them but
-``config``, which writes no cache, and the files of the search index there
-for ``search``, its rollback journal among them, which SQLite writes through
-a link. A clone's committed link there, such as a wiki folder committed as
-``wiki -> ../elsewhere``, would otherwise have the command write pages,
-indexes, settings or caches wherever the link leads, outside the repository.
+``config``, which writes no cache, and the files of each index it writes,
+including SQLite's journals. A committed link such as
+``wiki -> ../elsewhere`` could otherwise direct writes to pages, indexes,
+settings or caches outside the repository.
 The refusal is ``Cannot write to the wiki: <path> is a symlink git
 tracks.``, with exit 2 and a ``hint:`` line. For a link on the path that
 names the wiki, the hint says where the link leads and, if the user made the

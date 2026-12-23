@@ -108,12 +108,30 @@ number for a number option (``--desc-limit -1``).
 Number arguments
 ~~~~~~~~~~~~~~~~
 
-A number on the command line — a bound of a ``wiki read`` slice, ``map
---depth``, ``map --desc-limit`` or ``search --limit`` — is an optional sign
-followed by ASCII digits, within the signed 64-bit range. Anything else is a
+A bound of a ``wiki read`` body slice and the values of ``map --depth``,
+``map --desc-limit`` and ``search --limit`` take an optional sign followed
+by ASCII digits, within the signed 64-bit range. Anything else is a
 usage error: a padded ``' 10'``, ``1_0``, ``1.0``, or a digit of another
-script. A number option given more than once must be a number each time; the
-last value wins.
+script. Repeated number options take the last value. Each must be valid.
+
+Result limits, candidate counts, passage counts and output budgets must
+be positive integers. Context sizes and ``--neighbors`` may be zero.
+
+Date filters
+~~~~~~~~~~~~
+
+Use ``--after`` (inclusive) and ``--before`` (exclusive) with ``search``,
+``match`` or a topic or entity map. Use a calendar date like ``2026-03-01`` for
+midnight UTC or a timestamp like ``2026-03-01T10:30:00-05:00`` for an
+instant. A timestamp without an offset uses UTC. To include all of March,
+use ``--after 2026-03-01 --before 2026-04-01``.
+
+Wiki looks for a page date in ``event_at``, ``event_date``, ``session_date``
+and ``date`` in frontmatter, in that order, then in the title. It falls
+back to ``created``. Wiki reads its own ``created`` and ``updated`` stamps
+using the wiki's timestamp format and time zone. A dated Markdown heading
+gives its section a date that subsections inherit unless they have a date
+of their own. Either bound excludes undated entries.
 
 Global options
 ~~~~~~~~~~~~~~
@@ -147,12 +165,12 @@ Output streams
 stdout carries only a command's output, the data a script reads: a page from
 ``read``, the tree from ``map``, the results of ``search`` and ``match``, the
 issues of ``lint``, the ``Would update: <path>`` lines of ``update --check``,
-every ``--json`` document, the help page, the version and a completion script.
+the ID from ``update --snapshot``, every ``--json`` document, the help page,
+the version and a completion script.
 Everything else goes to stderr: progress lines, such as ``Updated 2 files.``
 and the count line of ``update --check``; notices; warnings, after
-``warning:``; hints, after ``hint:``; and errors. A command that changes files
-(``update``, ``new``, ``init``, ``config``, ``install``) prints nothing on
-stdout.
+``warning:``; hints, after ``hint:``; and errors. A command that edits pages
+or configuration prints nothing on stdout.
 
 On stderr, wiki quotes names and paths containing control characters,
 Unicode line or paragraph separators, bidirectional controls or bytes that
@@ -411,9 +429,11 @@ when attached to a terminal.
 .. code-block:: text
 
    wiki read <name> [--path <dir>] [-l|--lines n:m] [-w|--words n:m] [-c|--chars n:m]
+   wiki read [<name> | --batch <name>...] [--range <name> FIRST:LAST]...
+             [--json] [--path <dir>]
 
-Prints a named entry to stdout with no appended newline. Reads normalize
-CRLF and lone CR endings to LF and preserve all other bytes.
+``wiki read <name>`` prints the entry without appending a newline. Reads
+normalize CRLF and lone CR endings to LF and preserve all other bytes.
 An escape sequence the page holds is printed as written, to a pipe or a file as
 to a terminal; ``match``, ``search`` and ``map`` print page text the same way.
 
@@ -432,10 +452,9 @@ The slice options are pairwise mutually exclusive and share the format
 body only: the frontmatter is lifted off, structural leading and trailing
 blank lines are stripped, the slice is taken, and the output re-emits the
 frontmatter plus the slice — with a trailing newline appended, unlike an
-unsliced read. Non-markdown files slice as a whole. ``--lines`` counts lines as
-``wiki match`` numbers them: a line ends at a newline and at nothing else, so a
-form feed stays inside its line and comes back unchanged. An empty slice value
-is refused as an invalid slice, as any other malformed one is.
+unsliced read. Non-markdown files slice as a whole. As in ``wiki match``,
+a line ends only at a newline. A form feed stays inside its line and comes
+back unchanged. An empty slice value is invalid.
 
 .. list-table::
    :header-rows: 1
@@ -444,8 +463,8 @@ is refused as an invalid slice, as any other malformed one is.
    * - Argument / option
      - Default
      - Behavior
-   * - ``name`` (positional, required)
-     - —
+   * - ``name`` (positional)
+     - required unless using ``--batch`` or ``--range``
      - File or directory path to read, relative to the wiki root.
    * - ``--path``
      - the enclosing wiki root
@@ -476,19 +495,47 @@ is refused as an invalid slice, as any other malformed one is.
 
    Body prose for the example page.
 
+Physical lines and batch reads
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``--range <name> FIRST:LAST`` to read the line numbers from a match
+or a search result. Count from 1 across the whole file, including the
+frontmatter and blank lines. Both endpoints are required and included.
+A range stops at the end of the file and yields empty text if it starts
+past the end.
+
+.. code-block:: console
+
+   $ wiki read --range topics/example 10:12
+   $ wiki read --batch topics/example topics/parser --json
+
+Repeat ``--range`` to read several excerpts. You can also request one
+whole entry by name or several with ``--batch``. Whole entries come
+first, then ranges in request order. If a read fails, nothing is printed
+on stdout. Batch and range output has a header for each result.
+
+``--json`` works for one entry, a batch or ranges. Each object in
+``results`` has ``path`` and ``text``. A range also includes ``line_start``
+and ``line_end``. The count is in ``summary.results``. You cannot combine
+``--batch``, ``--range`` or ``--json`` with a body slice.
+
 ``wiki search``
 ---------------
 
 .. code-block:: text
 
    wiki search <query> [name] [--path <dir>] [--limit <n>] [--tag <tag>]
-               [--prefix] [--raw] [--json]
+               [--prefix] [--any | --relaxed | --raw] [--json]
+               [--unit page|passage] [--passages <n>] [--with-heading]
+               [--show-meta] [--after <date>] [--before <date>]
+               [--max-bytes <n>]
 
-Returns relevant Markdown pages from a local SQLite FTS5 index. The index lives
-at ``.wiki/cache/search.v2.db``, where the cache's own ``.gitignore`` keeps all
-derived state out of commits. Search refreshes the whole wiki before ranking
-results. It checks file identity, size, modification time and change time
-to find added, changed and removed pages. A subtree limits only the results.
+By default, search ranks Markdown pages using a local SQLite FTS5 index.
+The page index lives at ``.wiki/cache/search.v2.db``, where the cache's
+own ``.gitignore`` keeps it out of commits. Page search refreshes the whole
+wiki before ranking results. It checks file identity, size, modification
+time and change time to find added, changed and removed pages.
+A subtree limits only the results.
 Text and JSON preserve paths as spelled on disk. Filenames that differ
 only in Unicode normalization stay distinct where the filesystem allows it.
 
@@ -546,12 +593,14 @@ prints an object on stdout with an empty ``results`` list.
        with ``--raw``).
    * - ``--raw``
      - off
-     - Interpret ``query`` as raw FTS5 syntax.
+     - Interpret ``query`` as raw FTS5 syntax. Excludes ``--prefix``,
+       ``--any``, ``--relaxed``, ``--blend``, ``--facets``, ``--auto-as-of``,
+       ``--temporal-intent`` and ``--reference-date``.
    * - ``--json``
      - off
-     - Emit one JSON object for agents and scripts: the ranked pages under
-       ``results``, each with ``path``, ``snippet`` and ``score``, and their
-       count under ``summary.results``.
+     - Emit one JSON object with the ranked pages under ``results`` and their
+       count under ``summary.results``. By default each page has ``path``,
+       ``snippet`` and ``score``.
 
 .. code-block:: console
 
@@ -569,6 +618,156 @@ prints an object on stdout with an empty ``results`` list.
      }
    }
 
+Query terms and filters
+~~~~~~~~~~~~~~~~~~~~~~~
+
+- ``--relaxed`` tries all terms first and retries with any significant
+  term if the first query finds no hits. ``--any`` starts with that wider
+  query. The wider query skips common English words unless that would
+  leave no terms. Either mode works with ``--prefix``.
+- ``--candidates N`` limits the candidates considered before filtering.
+  The cap applies separately to each ranking method, so a combined
+  search may consider more than N candidates. A small pool can leave
+  fewer than ``--limit`` pages. ``--min-score`` filters by relevance on
+  a scale from 0 to 1 within the query. Page scores combine relative
+  BM25 with term coverage. Passage scores compare the combined ranking
+  signals with the strongest available match. A lone partial match can
+  score 1.
+- ``--after`` and ``--before`` restrict the dates of the results (see
+  `Date filters`_).
+
+Excerpts and source locations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``--passages N`` to show up to N excerpts per ranked page. Page search
+returns one excerpt by default when you request source locations. Set
+``--snippet-tokens`` to adjust the snippet or excerpt length (1–64 tokens,
+default 12). Choose ``--section`` for the enclosing Markdown section.
+These two options are mutually exclusive.
+
+.. code-block:: console
+
+   $ wiki search 'parser architecture' --relaxed --passages 2 --json
+   $ wiki read --range topics/parser 10:15
+
+Any of ``--passages``, ``--section``, ``--with-heading``, ``--show-meta``
+and ``--max-bytes`` switches to output with source locations. Add
+``--with-heading`` for the enclosing heading and its line number, or
+``--show-meta`` for the page title and dates. In JSON, ``meta`` uses
+UTC microseconds since the Unix epoch for ``event_at``, ``created_at``
+and ``updated_at`` when available.
+
+With ``--json``, each page has ``normalized_score`` and a ``passages``
+array in place of ``snippet``. Each passage has ``text`` and the following
+coordinates in the original file. The text may be shorter than its source.
+
+- ``line_start`` and ``line_end`` count from 1 and include both endpoints.
+  Use them with ``wiki read --range`` on the same file version.
+- ``byte_start`` counts from 0 and ``byte_end`` is exclusive.
+
+For a metadata match, ``match_field`` names the indexed field. The
+coordinates point to the source field or heading. The title index also
+includes the filename. A filename-only hit has an empty byte range
+from 0 to 0 at line 1.
+
+The summary includes ``candidates``, the query ``mode`` and ``truncated``.
+``--max-bytes N`` caps all of stdout, including JSON formatting and the
+last newline. If results are trimmed to fit, ``summary.truncated`` is
+true or, for text output, stderr reports the truncation. A hit still
+exits 0 even if no results fit. A limit too small for an empty JSON
+report exits 2 with no stdout.
+
+Ranking passages
+~~~~~~~~~~~~~~~~
+
+Use ``--unit passage`` when the terms should occur together in a passage.
+A title, name, filename, description or tag list can match as a separate
+passage. Each uses the page date. The ``--tag`` filter applies to the whole
+page, even when a dated section supplies the matching text.
+
+Wiki ranks passages in a separate index. It considers the best passage
+from each page before filling the candidate pool with additional passages.
+It returns up to two passages per page by default. ``--passages`` adjusts
+that count. ``--limit`` still counts pages.
+
+.. code-block:: console
+
+   $ wiki search 'parser' --unit passage --neighbors 1 --after 2026-03-01
+   $ wiki search 'parser design' --blend --hops 1 --with-heading
+
+The options in this and the next two sections select passage search
+automatically. They cannot be combined with ``--unit page``,
+``--snippet-tokens`` or ``--section``.
+
+- ``--stem`` also matches related word forms using Porter stemming.
+  ``--blend`` returns all-term hits first, then fills the remaining places
+  with partial matches. It excludes ``--any``.
+  ``--facets`` favors coverage of distinct parts of a compound query.
+  ``--support-aware`` favors matches that also address the facts being
+  asked about.
+- ``--neighbors N`` adds up to N adjacent passages on each side.
+  ``--hops N`` follows connections such as wikilinks up to N steps
+  (0–2, default 0). ``--entities`` also follows shared mentions and
+  enables at least one step. Wikilinks name indexed paths from the wiki
+  root, with exact spelling and an optional ``.md`` extension. Related
+  passages must pass the same filters as the initial hits.
+- ``--order chronological`` presents the top hits in date order.
+  ``--order adaptive`` does so for time-sensitive queries.
+  The default ``--order relevance`` works with either index.
+
+Dates and versions
+~~~~~~~~~~~~~~~~~~
+
+- ``--as-of`` keeps versions known by a timestamp or by the end of the
+  given UTC day. The passage must have a date by then. A later page date
+  or creation stamp excludes the whole page, even if a heading describes
+  an earlier event. Use ``--before`` to filter by event alone.
+  ``--auto-as-of`` detects cutoffs such as “as of” and “up to” in the query.
+- ``--changed-since`` selects pages changed on or after a date or
+  timestamp. It checks ``updated``, falling back to the event date or
+  ``created``.
+- ``--current-only`` excludes superseded versions when pages
+  identify themselves with ``memory_id`` and link to earlier versions
+  with ``supersedes``. Use a YAML list for multiple IDs. With ``--as-of``,
+  the earlier version stays current until the successor's first body
+  passage is available. A page with no body uses its metadata date.
+  Without a historical cutoff, the latest version remains current even
+  if a folder, tag or date filter excludes it from the results.
+- ``--temporal-intent`` interprets dates in a query. “Before 2026-03-01”
+  sets a strict cutoff. “On”, “after” and “between” affect ranking.
+  Wiki searches for the remaining words. A date alone can find a session,
+  but a date match cannot replace a requested subject. An explicit
+  ``--as-of`` replaces an inferred cutoff. Other filters apply alongside
+  that cutoff. For example, “ferry before March 1, 2024” with
+  ``--after 2024-01-01`` searches January and February.
+  Explicit filters take precedence over ranking cues. A calendar lookup
+  keeps only sessions that satisfy the filters.
+  ``--reference-date`` enables this option and sets the starting date for
+  relative expressions.
+- ``--resolve-dates`` uses each passage's timestamp to interpret phrases
+  such as “yesterday”. Text output shows the date below the passage.
+  JSON includes it in ``resolved_dates``.
+
+These filters use versions in the index. They cannot recover overwritten
+files. Use ``--snapshot ID`` to search a saved index without reading live
+pages (see `Saving a search snapshot`_). A folder scope must contain at
+least one indexed page in the snapshot. Wiki tries the exact spelling
+first and accepts a unique case-insensitive match.
+
+Conversation excerpts
+~~~~~~~~~~~~~~~~~~~~~
+
+``--conversation`` selects dialogue turns around a match. It falls back
+to indexed passages when turns are unavailable, including for snapshots.
+Each of these options also enables conversation mode.
+
+- ``--turn-budget N`` caps dialogue at N characters per page (default 4000).
+  ``--context-budget N`` shares a character budget across pages by rank.
+  Use ``--max-bytes`` for a strict limit on the whole response.
+- ``--focused`` selects relevant excerpts from long turns.
+  ``--outline`` includes a chronological outline for queries about
+  sequence or summaries.
+
 ``wiki match``
 --------------
 
@@ -576,6 +775,9 @@ prints an object on stdout with an empty ``results`` list.
 
    wiki match <pattern> [name] [--path <dir>] [-f|--field <fields>]
               [-i|--ignore-case] [-a|--all] [--lines | --lineno]
+              [--normalize-flags] [-C <n>] [-B <n>] [-A <n>] [-m <n>]
+              [--with-heading] [--show-meta] [--sort walk|recent]
+              [--after <date>] [--before <date>] [--max-bytes <n>]
 
 Matches wiki content lines against a regular expression in Python's ``re``
 syntax. The exit code
@@ -646,6 +848,10 @@ may hold is never reported as no match in silence.
    * - ``-i``, ``--ignore-case``
      - off
      - Case-insensitive matching.
+   * - ``--normalize-flags``
+     - off
+     - With ``-i``, strip redundant standalone ``(?i)`` flags from the
+       pattern.
    * - ``-a``, ``--all``
      - off
      - Include non-markdown files, matched whole (``--field`` never matches
@@ -664,16 +870,43 @@ may hold is never reported as no match in silence.
    topics/example.md
    topics/parser.md
 
+Context and limits
+~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ wiki match 'parser' topics -C 2 -m 3 --with-heading
+   $ wiki match 'parser' --after 2026-03-01 --sort recent --show-meta
+
+- ``-C`` or ``--context N`` shows up to N lines on each side of a hit.
+  ``-B`` or ``--before-context N`` overrides the number before it.
+  ``-A`` or ``--after-context N`` overrides the number after it. These
+  options imply ``--lines`` and cannot be combined with ``--lineno``.
+  Overlapping groups merge. A colon marks a hit and a dash marks context.
+- ``--with-heading`` shows the nearest Markdown heading. ``--show-meta``
+  shows the title and date once per group. Both imply line output unless
+  ``--lineno`` suppresses all content. Context stays within a section
+  when headings or dates determine groups.
+- ``--sort recent`` lists the newest matches first and undated matches
+  last. The default is ``--sort walk``. Use ``--after`` and ``--before``
+  to restrict dates (see `Date filters`_).
+- ``-m`` or ``--max-count N`` limits each file to N matching lines after
+  filtering and sorting. It shows the lines unless you request
+  ``--lineno``.
+- ``--max-bytes N`` stops before the next line or group would exceed N
+  bytes on stdout, including separators and newlines. Truncation prints
+  a notice on stderr. A match still exits 0 even when nothing fits.
+
 ``wiki update``
 ---------------
 
 .. code-block:: text
 
    wiki update [name] [--path <dir>] [--check] [--full | --count]
+   wiki update [--path <dir>] (--rebuild-retrieval | --snapshot)
 
-Rewrites whatever drifted from the generated form — the maintenance sweep that
-keeps the tool-owned surfaces in sync with the filesystem (see
-:doc:`/guide/generation`). An update:
+By default, ``wiki update`` refreshes generated content to keep it in
+sync with the filesystem (see :doc:`/guide/generation`). An update:
 
 - **Syncs index link blocks** — adds links for new entries (with a ``...``
   placeholder description), refreshes labels and ``[category]`` prefixes from
@@ -775,6 +1008,24 @@ not look outside its scope.
    Created 1 new index (fill in its desc)
    Added 1 new link
    Updated 2 files.
+
+Saving a search snapshot
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``wiki update --rebuild-retrieval`` rebuilds the whole passage index.
+``wiki update --snapshot`` also saves a read-only copy and prints its
+64-character hexadecimal ID on stdout. Neither command edits pages.
+Both take ``--path`` but exclude a folder scope, ``--check``, ``--full``
+and ``--count``.
+
+.. code-block:: console
+
+   $ snapshot=$(wiki update --snapshot)
+   $ wiki search 'parser' --snapshot "$snapshot" --json
+
+Leave the file in ``.wiki/cache/snapshots/``. Wiki never overwrites a
+snapshot. If the index is damaged or cannot be written, see
+:doc:`/guide/structure` before clearing the cache.
 
 ``wiki new``
 ------------
@@ -1012,13 +1263,15 @@ pair is itself an issue and suppresses nothing.
    wiki map [name] [--path <dir>] [--depth N] [--desc/--no-desc]
             [--desc-limit N] [--category <list>] [--markdown/--no-markdown]
             [--words/--no-words] [--stat]
+   wiki map [name] [--path <dir>] (--topics | --entities | --entity <name>)
+            [--limit <n>] [--after <date>] [--before <date>] [--json]
 
-Prints an indented tree overview of the wiki, driven by the index link blocks
-rather than a raw directory walk: each folder's ``_index.md`` rows are
-iterated in index order, so a file not yet linked (update pending) does not
-appear. An unindexed folder renders as ``name/ (unindexed)`` with no children;
-a row whose target is gone (pending prune) renders ``(broken)`` and is never
-recursed into. Only the first link to a folder expands its children.
+By default, ``wiki map`` prints an indented tree of the wiki. It reads
+each folder's ``_index.md`` rows in order, so a file not yet linked
+(update pending) does not appear. An unindexed folder renders as
+``name/ (unindexed)`` with no children. A row whose target is gone (pending
+prune) renders ``(broken)`` and is never recursed into. Only the first link
+to a folder expands its children.
 Each line has the shape ``[category] name[/] (count): desc``.
 An empty result prints ``Wiki is empty.``, or ``No entries match.`` when a
 ``name``, ``--category`` or ``--markdown``/``--no-markdown`` narrowed the run;
@@ -1079,6 +1332,29 @@ its link block, with a stderr warning to run ``wiki update``.
    notes (100): Loose notes.
    topics/ (100/1.0k): Topic pages.
      example (100): An example page.
+
+Topics and entities
+~~~~~~~~~~~~~~~~~~~
+
+Use the passage index to explore the text of pages in a folder or the
+whole wiki. Choose one of these modes and omit tree options.
+
+- ``--topics`` ranks terms by frequency and specificity. It lists up to
+  20 terms with scores, occurrence counts and page counts.
+- ``--entities`` lists up to 40 extracted names, such as issue IDs,
+  with mention counts and up to five source locations each.
+  ``--entity NAME`` narrows the list to names containing NAME
+  and shows up to 50 locations per name.
+
+.. code-block:: console
+
+   $ wiki map guides --topics --limit 10
+   $ wiki map --entity PROJ-123 --json
+
+Set ``--limit N`` to change the number of results. ``--after`` and
+``--before`` restrict the mentions counted (see `Date filters`_).
+``--json`` returns a ``topics`` or ``entities`` array and the result
+count under ``summary``. These options require a topic or entity map.
 
 ``wiki completion``
 -------------------

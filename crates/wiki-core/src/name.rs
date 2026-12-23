@@ -659,7 +659,7 @@ pub(crate) fn true_case(
 /// `NFD(casefold(NFD(name)))`, as v1 forms it from the name `os.fsdecode`
 /// reads: a byte that is not UTF-8 is its surrogate, which neither form
 /// changes and no mark combines with.
-fn casefolded(name: &[u8]) -> Vec<u32> {
+pub(crate) fn casefolded(name: &[u8]) -> Vec<u32> {
     let mut folded = Vec::with_capacity(name.len());
     let mut run = String::new();
     for point in wiki_pytext::codec::decode_surrogateescape(name) {
