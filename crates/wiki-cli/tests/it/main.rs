@@ -9,6 +9,7 @@
 mod build_script;
 mod clock;
 mod completion;
+mod evidence;
 mod init;
 mod interrupt;
 mod links;
@@ -20,6 +21,8 @@ mod new;
 #[cfg(feature = "probe")]
 mod probe;
 mod read;
+mod retrieval;
+mod retrieval_cache;
 mod search;
 mod skills;
 mod streams;

@@ -1,0 +1,680 @@
+//! The optional passage index. Whole-page searches do not build it.
+//! Refreshes reconcile file signatures, postings and cross-page links in
+//! one transaction. A reader keeps a snapshot until it finishes ranking.
+
+mod chunks;
+mod store;
+
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+use std::time::Instant;
+
+use rusqlite::Connection;
+use rusqlite::ErrorCode;
+use rusqlite::Transaction;
+use rusqlite::TransactionBehavior;
+use rusqlite::params;
+use wiki_pytext::path::PurePath;
+use wiki_pytext::text;
+
+use self::chunks::Page;
+use crate::cache::Signature;
+use crate::context::Context;
+use crate::notice::Notice;
+use crate::parallel;
+use crate::read::ReadError;
+use crate::relative::RelativePath;
+use crate::search::SearchError;
+use crate::search::lock_index;
+
+/// The live passage index in the cache folder.
+pub const RETRIEVAL_DATABASE: &str = "retrieval.v6.db";
+
+/// The directory of immutable passage indexes in the cache folder.
+pub(crate) const SNAPSHOTS_DIR: &str = "snapshots";
+
+/// Version of the passage tables and the data extracted into them.
+pub const RETRIEVAL_SCHEMA_VERSION: &str = "6";
+
+/// A larger page is extracted alone. Limit the file count too, in case
+/// many files are empty.
+const BATCH_BYTES: u64 = 16 * 1024 * 1024;
+const BATCH_PAGES: usize = 256;
+
+/// Summary of a passage index after a successful rebuild.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetrievalBuildStats {
+    /// Total indexed pages.
+    pub pages: usize,
+    /// Total indexed passages.
+    pub chunks: usize,
+    /// Total distinct entities.
+    pub entities: usize,
+    /// Total links between chunks.
+    pub edges: usize,
+    /// Whether the secondary stemmed index is populated.
+    pub porter_enabled: bool,
+    /// The identifier of the snapshot, if requested.
+    pub snapshot_id: Option<String>,
+}
+
+/// Opens a snapshot without walking the wiki or reading the live cache.
+pub(crate) fn open_snapshot(
+    root: &Path,
+    id: &str,
+    context: Context<'_>,
+) -> Result<Connection, SearchError> {
+    if id.len() != 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(SearchError::InvalidSnapshotId(id.to_owned()));
+    }
+    let folder = store::snapshot_dir(&store::cache_dir(root)?)?;
+    store::snapshot(&folder.join(format!("{id}.v6.db")), id, context)
+}
+
+/// Rebuilds the index from scratch and optionally publishes a snapshot
+/// before a peer can change the database.
+pub(crate) fn rebuild(
+    root: &Path,
+    files: &[&RelativePath],
+    include_porter: bool,
+    write_snapshot: bool,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<RetrievalBuildStats, SearchError> {
+    let mut survey = Survey::read(root, files, context)?;
+    let cache = store::cache_dir(root)?;
+    fs::create_dir_all(&cache).map_err(store::failure(&cache))?;
+    let _lock = lock_index(&cache, context, fs::File::try_lock)?;
+    let folder = write_snapshot
+        .then(|| store::snapshot_dir(&cache))
+        .transpose()?;
+    let connection = store::open(&cache, true, context)?;
+    let transaction = begin_write(&connection, context)?;
+    transaction.execute_batch(
+        "DELETE FROM notes_chunks_fts;
+         DELETE FROM notes_porter_fts;
+         DELETE FROM pages;
+         DELETE FROM entities;",
+    )?;
+    survey.refresh(&transaction, root, include_porter, context)?;
+    transaction.execute(
+        "UPDATE meta SET value = ? WHERE key = 'porter_enabled'",
+        [if include_porter { "1" } else { "0" }],
+    )?;
+    transaction.commit()?;
+    survey.report(notices);
+    let snapshot_id = folder
+        .map(|folder| store::publish(&folder, &connection, context))
+        .transpose()?;
+    let count = |sql| {
+        connection
+            .query_row(sql, (), |row| row.get::<_, i64>(0))
+            .map(|n| usize::try_from(n).expect("a row count fits memory"))
+    };
+    Ok(RetrievalBuildStats {
+        pages: count("SELECT count(*) FROM pages")?,
+        chunks: count("SELECT count(*) FROM chunks")?,
+        entities: count("SELECT count(*) FROM entities")?,
+        edges: count("SELECT count(*) FROM edges")?,
+        porter_enabled: include_porter,
+        snapshot_id,
+    })
+}
+
+/// Hold the cache lock until a read transaction pins the refreshed state.
+/// A second refresh may then proceed while this query reads its snapshot.
+pub(crate) fn open_and_refresh(
+    root: &Path,
+    files: &[&RelativePath],
+    need_porter: bool,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Connection, SearchError> {
+    let mut survey = Survey::read(root, files, context)?;
+    let cache = store::cache_dir(root)?;
+    fs::create_dir_all(&cache).map_err(store::failure(&cache))?;
+    let _lock = lock_index(&cache, context, fs::File::try_lock)?;
+    let connection = store::open(&cache, false, context)?;
+    connection.execute_batch("BEGIN")?;
+    let porter = is_porter_enabled(&connection)?;
+    survey.reconcile(&connection, context)?;
+    if !survey.pending.is_empty() || !survey.removed.is_empty() || need_porter && !porter {
+        connection.execute_batch("ROLLBACK")?;
+        let transaction = begin_write(&connection, context)?;
+        survey.refresh(&transaction, root, porter, context)?;
+        if need_porter && !porter {
+            transaction.execute_batch(
+                "INSERT INTO notes_porter_fts(rowid, title, heading, tags, body)
+                 SELECT rowid, title, heading, tags, body FROM notes_chunks_fts;
+                 UPDATE meta SET value='1' WHERE key='porter_enabled';",
+            )?;
+        }
+        transaction.commit()?;
+        // BEGIN alone defers the snapshot until the first actual read.
+        connection.execute_batch("BEGIN; SELECT 1 FROM meta LIMIT 1;")?;
+    }
+    survey.report(notices);
+    Ok(connection)
+}
+
+/// Checks for an interrupt between short waits for a SQLite writer.
+fn begin_write<'a>(
+    connection: &'a Connection,
+    context: Context<'_>,
+) -> Result<Transaction<'a>, SearchError> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        context.check_interrupt()?;
+        match Transaction::new_unchecked(connection, TransactionBehavior::Immediate) {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline => {}
+            result => return Ok(result?),
+        }
+    }
+}
+
+/// Returns whether the index has a Porter entry for each chunk.
+pub(crate) fn is_porter_enabled(connection: &Connection) -> Result<bool, SearchError> {
+    Ok(connection.query_row(
+        "SELECT value = '1' FROM meta WHERE key = 'porter_enabled'",
+        (),
+        |row| row.get(0),
+    )?)
+}
+
+/// A file on disk, with its previous entry if the signature changed.
+struct Pending<'a> {
+    file: &'a RelativePath,
+    signature: Signature,
+    previous: Option<(i64, [u8; 32])>,
+}
+
+/// The work left to bring an index up to date.
+struct Survey<'a> {
+    pending: HashMap<&'a str, Pending<'a>>,
+    removed: Vec<i64>,
+    skipped: BTreeSet<&'a str>,
+}
+
+impl<'a> Survey<'a> {
+    /// Compare names exactly as spelled on disk. A transient metadata error
+    /// keeps the previous page until it can be read again.
+    fn read(
+        root: &Path,
+        files: &[&'a RelativePath],
+        context: Context<'_>,
+    ) -> Result<Self, SearchError> {
+        let stats = parallel::map(files, context, |file| {
+            Ok::<_, SearchError>(
+                fs::symlink_metadata(root.join(file.as_str())).map(|metadata| {
+                    metadata
+                        .is_file()
+                        .then(|| Signature::from_metadata(&metadata))
+                }),
+            )
+        })?;
+        let mut pending = HashMap::with_capacity(files.len());
+        let mut skipped = BTreeSet::new();
+        for (&file, stat) in files.iter().zip(stats) {
+            let path = file.as_str();
+            match stat {
+                Ok(Some(signature)) => {
+                    pending.insert(
+                        path,
+                        Pending {
+                            file,
+                            signature,
+                            previous: None,
+                        },
+                    );
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => {
+                    skipped.insert(path);
+                }
+            }
+        }
+        Ok(Self {
+            pending,
+            removed: Vec::new(),
+            skipped,
+        })
+    }
+
+    /// Drop unchanged pages from the work list. Store the old digest only
+    /// for files we need to read.
+    fn reconcile(
+        &mut self,
+        connection: &Connection,
+        context: Context<'_>,
+    ) -> Result<(), SearchError> {
+        let mut statement = connection.prepare(
+            "SELECT id, path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
+             dev, ino, size, digest FROM pages",
+        )?;
+        let mut rows = statement.query(())?;
+        while let Some(row) = rows.next()? {
+            context.check_interrupt()?;
+            let path = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            let Some(entry) = self.pending.get_mut(path) else {
+                if !self.skipped.contains(path) {
+                    self.removed.push(row.get(0)?);
+                }
+                continue;
+            };
+            let signature = Signature {
+                mtime: (row.get(2)?, row.get(3)?),
+                ctime: (row.get(4)?, row.get(5)?),
+                dev: row.get::<_, i64>(6)?.cast_unsigned(),
+                ino: row.get::<_, i64>(7)?.cast_unsigned(),
+                size: row.get::<_, i64>(8)?.cast_unsigned(),
+            };
+            if signature == entry.signature {
+                self.pending.remove(path);
+            } else {
+                entry.previous = Some((row.get(0)?, row.get(9)?));
+            }
+        }
+        Ok(())
+    }
+
+    /// Extract a bounded batch at a time, then write in path order. Files
+    /// with only a metadata change keep their chunk and posting rows.
+    fn refresh(
+        &mut self,
+        transaction: &Transaction<'_>,
+        root: &Path,
+        porter: bool,
+        context: Context<'_>,
+    ) -> Result<(), SearchError> {
+        for &id in &self.removed {
+            context.check_interrupt()?;
+            remove_page(transaction, id)?;
+        }
+        let mut changed = !self.removed.is_empty();
+        let mut entries: Vec<_> = self.pending.values().collect();
+        entries.sort_unstable_by_key(|entry| entry.file.as_str());
+        let mut statements = WriteStatements::prepare(transaction, porter)?;
+        let mut remaining = entries.as_slice();
+        while !remaining.is_empty() {
+            let mut bytes = 0_u64;
+            let mut count = 0;
+            for entry in remaining.iter().take(BATCH_PAGES) {
+                bytes = bytes.saturating_add(entry.signature.size);
+                if count > 0 && bytes > BATCH_BYTES {
+                    break;
+                }
+                count += 1;
+            }
+            let (batch, rest) = remaining.split_at(count);
+            remaining = rest;
+            let reads = parallel::map(batch, context, |entry| {
+                Ok::<_, SearchError>(chunks::extract(root, entry.file))
+            })?;
+            for (entry, page) in batch.iter().zip(reads) {
+                context.check_interrupt()?;
+                let path = entry.file.as_str();
+                let page = match page {
+                    Ok(page) => page,
+                    Err(ReadError::Os { path: file, error })
+                        if error.kind() == io::ErrorKind::OutOfMemory =>
+                    {
+                        return Err(SearchError::Read(ReadError::Os { path: file, error }));
+                    }
+                    Err(error) => {
+                        self.skipped.insert(path);
+                        // An IO error can be transient. A new file that is no
+                        // longer text must not keep its previous passages.
+                        if !matches!(error, ReadError::Os { .. })
+                            && let Some((id, _)) = entry.previous
+                        {
+                            remove_page(transaction, id)?;
+                            changed = true;
+                        }
+                        continue;
+                    }
+                };
+                let signature = entry.signature;
+                if let Some((id, digest)) = entry.previous {
+                    if digest == page.digest {
+                        transaction.execute(
+                            "UPDATE pages SET mtime_sec=?, mtime_nsec=?, ctime_sec=?, ctime_nsec=?,
+                             dev=?, ino=?, size=? WHERE id=?",
+                            (
+                                signature.mtime.0,
+                                signature.mtime.1,
+                                signature.ctime.0,
+                                signature.ctime.1,
+                                signature.dev.cast_signed(),
+                                signature.ino.cast_signed(),
+                                signature.size.cast_signed(),
+                                id,
+                            ),
+                        )?;
+                        continue;
+                    }
+                    remove_page(transaction, id)?;
+                }
+                statements.insert_page(path, signature, &page, context)?;
+                changed = true;
+            }
+        }
+        if changed {
+            transaction.execute(
+                "DELETE FROM entities WHERE NOT EXISTS (
+                    SELECT 1 FROM mentions WHERE entity_id = entities.id
+                 )",
+                (),
+            )?;
+            resolve_cross_page_edges(transaction, context)?;
+        }
+        Ok(())
+    }
+
+    fn report(self, notices: &mut Vec<Notice>) {
+        notices.extend(self.skipped.into_iter().map(|path| Notice::ReadSkip {
+            path: path.to_owned(),
+        }));
+    }
+}
+
+/// Delete virtual rows before the foreign key cascades to the chunks.
+fn remove_page(transaction: &Transaction<'_>, id: i64) -> rusqlite::Result<()> {
+    transaction.execute(
+        "DELETE FROM notes_chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE page_id=?)",
+        [id],
+    )?;
+    transaction.execute(
+        "DELETE FROM notes_porter_fts WHERE rowid IN (SELECT id FROM chunks WHERE page_id=?)",
+        [id],
+    )?;
+    transaction.execute("DELETE FROM pages WHERE id=?", [id])?;
+    Ok(())
+}
+
+fn sql_index(index: usize) -> i64 {
+    i64::try_from(index).expect("an index into a page fits in i64")
+}
+
+/// Prepare once per refresh, including for wikis with many batches.
+struct WriteStatements<'tx> {
+    page: rusqlite::Statement<'tx>,
+    revision: rusqlite::Statement<'tx>,
+    chunk: rusqlite::Statement<'tx>,
+    fts: rusqlite::Statement<'tx>,
+    porter: Option<rusqlite::Statement<'tx>>,
+    adjacent: rusqlite::Statement<'tx>,
+    entity: rusqlite::Statement<'tx>,
+    mention: rusqlite::Statement<'tx>,
+    wikilink: rusqlite::Statement<'tx>,
+}
+
+impl<'tx> WriteStatements<'tx> {
+    fn prepare(transaction: &'tx Transaction<'_>, porter: bool) -> rusqlite::Result<Self> {
+        Ok(Self {
+            page: transaction.prepare(
+                "INSERT INTO pages(path, folder, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
+                    dev, ino, size, digest, title, event_us, created_us, updated_us, memory_id, sequence)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )?,
+            revision: transaction.prepare(
+                "INSERT OR IGNORE INTO revisions(newer_id, older_memory_id, effective_us)
+                 VALUES (?, ?, ?)",
+            )?,
+            chunk: transaction.prepare(
+                "INSERT INTO chunks(page_id, ordinal, byte_start, byte_end, line_start, line_end,
+                    heading, heading_line, event_us, sequence, role, text)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )?,
+            fts: transaction.prepare(
+                "INSERT INTO notes_chunks_fts(rowid, title, heading, tags, body)
+                 VALUES (?, ?, ?, ?, ?)",
+            )?,
+            porter: if porter {
+                Some(transaction.prepare(
+                    "INSERT INTO notes_porter_fts(rowid, title, heading, tags, body)
+                     VALUES (?, ?, ?, ?, ?)",
+                )?)
+            } else {
+                None
+            },
+            adjacent: transaction.prepare(
+                "INSERT INTO edges(src, dst, kind, weight)
+                 VALUES (?1, ?2, 'next', 0.6), (?2, ?1, 'previous', 0.6)",
+            )?,
+            entity: transaction.prepare(
+                "INSERT OR IGNORE INTO entities(kind, normalized) VALUES (?, ?)",
+            )?,
+            mention: transaction.prepare(
+                "INSERT OR IGNORE INTO mentions(entity_id, chunk_id, line, display)
+                 SELECT id, ?, ?, ? FROM entities WHERE kind=? AND normalized=?",
+            )?,
+            wikilink: transaction.prepare(
+                "INSERT OR IGNORE INTO wikilinks(src, target) VALUES (?, ?)",
+            )?,
+        })
+    }
+
+    /// Index one page together with its chunks and local graph.
+    fn insert_page(
+        &mut self,
+        path: &str,
+        signature: Signature,
+        page: &Page,
+        context: Context<'_>,
+    ) -> Result<(), SearchError> {
+        let page_id = self.page.insert(params![
+            path,
+            PurePath::parent_of(path),
+            signature.mtime.0,
+            signature.mtime.1,
+            signature.ctime.0,
+            signature.ctime.1,
+            signature.dev.cast_signed(),
+            signature.ino.cast_signed(),
+            signature.size.cast_signed(),
+            &page.digest,
+            &page.title,
+            page.event_us,
+            page.created_us,
+            page.updated_us,
+            page.revision.memory_id,
+            page.revision.sequence
+        ])?;
+
+        // A successor retires the old version at the first instant that
+        // both the page and one of its chunks qualify for an as-of query.
+        let page_date = page.event_us.or(page.created_us);
+        let effective = page
+            .chunks
+            .iter()
+            .filter_map(|chunk| page_date.max(chunk.event_us))
+            .min();
+        for older in &page.revision.supersedes {
+            if page.revision.memory_id.as_ref() != Some(older) {
+                self.revision.execute((page_id, older, effective))?;
+            }
+        }
+
+        let mut ids = Vec::with_capacity(page.chunks.len());
+        for (ordinal, chunk) in page.chunks.iter().enumerate() {
+            context.check_interrupt()?;
+            let id = self.chunk.insert(params![
+                page_id,
+                sql_index(ordinal),
+                chunk.span.byte_start.cast_signed(),
+                chunk.span.byte_end.cast_signed(),
+                sql_index(chunk.span.line_start),
+                sql_index(chunk.span.line_end),
+                chunk.heading,
+                chunk.heading_line.map(sql_index),
+                chunk.event_us,
+                page.revision.sequence,
+                chunk.role,
+                chunk.text
+            ])?;
+            let fields = (id, &page.title, &chunk.heading, &page.tags, &chunk.text);
+            self.fts.execute(fields)?;
+            if let Some(porter) = &mut self.porter {
+                porter.execute(fields)?;
+            }
+            if let Some(&previous) = ids.last() {
+                self.adjacent.execute((previous, id))?;
+            }
+            ids.push(id);
+        }
+
+        // Overlapping chunks share some lines. Keep the first match.
+        let containing = |line| {
+            let index = page
+                .chunks
+                .partition_point(|chunk| chunk.span.line_end < line);
+            ids.get(index).copied()
+        };
+        for anchor in &page.anchors {
+            let Some(id) = containing(anchor.line) else {
+                continue;
+            };
+            let kind = anchor.kind.as_str();
+            self.entity.execute((kind, &anchor.normalized))?;
+            self.mention.execute((
+                id,
+                sql_index(anchor.line),
+                &anchor.display,
+                kind,
+                &anchor.normalized,
+            ))?;
+        }
+        for link in &page.wikilinks {
+            if let Some(id) = containing(link.line) {
+                self.wikilink.execute((id, &link.page_target))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A target may have changed even if the referring page did not. Resolve
+/// every stored link after all changed pages have their new chunk IDs.
+fn resolve_cross_page_edges(
+    transaction: &Transaction<'_>,
+    context: Context<'_>,
+) -> Result<(), SearchError> {
+    let mut paths = HashMap::new();
+    let mut stems = HashMap::new();
+    let mut pages = transaction.prepare(
+        "SELECT p.path, c.id FROM pages p JOIN chunks c ON c.page_id = p.id AND c.ordinal = 0",
+    )?;
+    let mut rows = pages.query(())?;
+    while let Some(row) = rows.next()? {
+        context.check_interrupt()?;
+        let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        let id: i64 = row.get(1)?;
+        let name = path.strip_suffix(".md").unwrap_or(path);
+        paths
+            .entry(text::lower(name))
+            .and_modify(|item| *item = None)
+            .or_insert(Some(id));
+        stems
+            .entry(text::lower(PurePath::stem_of(path)))
+            .and_modify(|item| *item = None)
+            .or_insert(Some(id));
+    }
+    transaction.execute(
+        "DELETE FROM edges WHERE kind IN ('wikilink', 'supersedes')",
+        (),
+    )?;
+    let mut links = transaction.prepare(
+        "SELECT w.src, p.folder, w.target FROM wikilinks w JOIN chunks c ON c.id=w.src
+         JOIN pages p ON p.id=c.page_id",
+    )?;
+    let mut rows = links.query(())?;
+    let mut insert = transaction.prepare(
+        "INSERT OR IGNORE INTO edges(src, dst, kind, weight) VALUES (?, ?, 'wikilink', 1.0)",
+    )?;
+    while let Some(row) = rows.next()? {
+        context.check_interrupt()?;
+        let src: i64 = row.get(0)?;
+        let folder = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        let target = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+        let target = text::lower(target.trim_start_matches('/'));
+        let key = target.strip_suffix(".md").unwrap_or(&target);
+        let dst = paths
+            .get(key)
+            .or_else(|| paths.get(&format!("{}/{key}", text::lower(folder))))
+            .or_else(|| stems.get(key));
+        if let Some(&Some(dst)) = dst
+            && dst != src
+        {
+            insert.execute((src, dst))?;
+        }
+    }
+    transaction.execute(
+        "INSERT OR IGNORE INTO edges(src, dst, kind, weight)
+         SELECT cn.id, co.id, 'supersedes', 1.0
+         FROM revisions r JOIN pages po ON po.memory_id = r.older_memory_id
+         JOIN chunks cn ON cn.page_id = r.newer_id AND cn.ordinal = 0
+         JOIN chunks co ON co.page_id = po.id AND co.ordinal = 0
+         WHERE cn.id != co.id",
+        (),
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    /// A referring page stays unchanged as the linked page appears and
+    /// disappears. Each live reader must see one complete graph throughout.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes temporary pages in a fresh tempdir"
+    )]
+    fn each_reader_keeps_its_graph_during_refresh() -> anyhow::Result<()> {
+        let running = AtomicBool::new(false);
+        let context = Context::new(&running);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("notes?mode=ro#100%");
+        fs::create_dir(&root)?;
+        let source = RelativePath::new("source.md")?;
+        let target = RelativePath::new("target.md")?;
+        fs::write(root.join(source.as_str()), "See [[target]]")?;
+        let mut notices = Vec::new();
+        let mut read =
+            |files: &[&RelativePath]| open_and_refresh(&root, files, false, context, &mut notices);
+        let links = |connection: &Connection| {
+            connection.query_row(
+                "SELECT count(*) FROM edges WHERE kind='wikilink'",
+                (),
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        let original = read(&[&source])?;
+        fs::write(root.join(target.as_str()), "Destination")?;
+        let added = read(&[&source, &target])?;
+        let warm = read(&[&source, &target])?;
+        fs::write(root.join(target.as_str()), [0xff])?;
+        let removed = read(&[&source, &target])?;
+        assert_eq!(links(&original)?, 0);
+        assert_eq!(links(&added)?, 1);
+        assert_eq!(links(&warm)?, 1);
+        assert_eq!(links(&removed)?, 0);
+        assert!(
+            matches!(notices.as_slice(), [Notice::ReadSkip { path }] if path == target.as_str())
+        );
+        Ok(())
+    }
+}

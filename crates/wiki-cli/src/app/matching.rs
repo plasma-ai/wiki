@@ -1,21 +1,31 @@
 //! The `match` command, with the hint lines v1 prints for a risky pattern
 //! (`pattern_hints`).
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 use std::str;
 
 use clap::Args;
+use clap::ValueEnum;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::matching;
 use wiki_core::matching::FileMatch;
 use wiki_core::matching::MatchError;
+use wiki_core::matching::MatchGroup;
 use wiki_core::matching::MatchMode;
+use wiki_core::matching::MatchOptions;
+use wiki_core::matching::MatchSort;
 use wiki_core::notice::Level;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
+use wiki_core::temporal::TimeFilter;
+use wiki_core::temporal::parse_bound;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_pytext::re;
@@ -37,6 +47,15 @@ const NESTED_SET: &str =
 /// character class.
 const SET_OPERATION: &str = "A doubled '--', '&&', '~~' or '||' inside a character class is not a \
     set operation; escape each character to match it as written.";
+
+/// Sort order flag values for `wiki match --sort`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SortArg {
+    /// Preserve walk order (default).
+    Walk,
+    /// Order by event date descending, undated last.
+    Recent,
+}
 
 /// The arguments of `match`.
 #[derive(Debug, Args)]
@@ -67,6 +86,126 @@ pub(crate) struct MatchArgs {
     lines: bool,
     #[arg(long, help = "Show file paths with line numbers (no content)")]
     lineno: bool,
+    #[arg(
+        short = 'C',
+        long,
+        value_name = "INTEGER",
+        help = "Show N lines of leading and trailing context around each match (implies --lines)"
+    )]
+    context: Option<usize>,
+    #[arg(
+        short = 'B',
+        long,
+        value_name = "INTEGER",
+        help = "Show N lines of leading context before each match (implies --lines)"
+    )]
+    before_context: Option<usize>,
+    #[arg(
+        short = 'A',
+        long,
+        value_name = "INTEGER",
+        help = "Show N lines of trailing context after each match (implies --lines)"
+    )]
+    after_context: Option<usize>,
+    #[arg(
+        short = 'm',
+        long,
+        value_name = "INTEGER",
+        help = "Show up to N matching lines per file (implies --lines)"
+    )]
+    max_count: Option<NonZeroUsize>,
+    #[arg(
+        long,
+        help = "Show the nearest enclosing Markdown heading for each match group"
+    )]
+    with_heading: bool,
+    #[arg(long, help = "Show page date and title once per match group")]
+    show_meta: bool,
+    #[arg(
+        long,
+        value_enum,
+        help = "Order match groups by walk order or event recency"
+    )]
+    sort: Option<SortArg>,
+    #[arg(
+        long,
+        value_name = "DATE",
+        help = "Include matches on or after this ISO-8601 date or timestamp"
+    )]
+    after: Option<String>,
+    #[arg(
+        long,
+        value_name = "DATE",
+        help = "Include matches strictly before this ISO-8601 date or timestamp"
+    )]
+    before: Option<String>,
+    #[arg(
+        long,
+        value_name = "INTEGER",
+        help = "Maximum serialized output size in bytes (at least 1)"
+    )]
+    max_bytes: Option<NonZeroUsize>,
+    #[arg(
+        long,
+        help = "Strip redundant standalone (?i) inline flags when -i/--ignore-case is set"
+    )]
+    normalize_flags: bool,
+}
+
+impl MatchArgs {
+    /// Context and metadata imply full lines. A date filter or byte limit
+    /// alone still lists each matching path once.
+    fn show_lines(&self) -> bool {
+        self.lines
+            || self.context.is_some()
+            || self.before_context.is_some()
+            || self.after_context.is_some()
+            || self.max_count.is_some()
+            || self.with_heading
+            || self.show_meta
+    }
+
+    /// Keep the simple scans for ordinary output, even with a byte limit.
+    fn mode(&self) -> Result<MatchMode, CommandError> {
+        if self.lineno {
+            for (option, value) in [
+                ("--context", self.context),
+                ("--before-context", self.before_context),
+                ("--after-context", self.after_context),
+            ] {
+                if value.is_some() {
+                    return Err(CommandError::ExclusiveOptions {
+                        first: "--lineno",
+                        second: option,
+                    });
+                }
+            }
+        }
+        let options = MatchOptions {
+            before: self.before_context.or(self.context).unwrap_or_default(),
+            after: self.after_context.or(self.context).unwrap_or_default(),
+            max_count: self.max_count,
+            with_heading: self.with_heading,
+            show_meta: self.show_meta,
+            sort: match self.sort.unwrap_or(SortArg::Walk) {
+                SortArg::Walk => MatchSort::Walk,
+                SortArg::Recent => MatchSort::Recent,
+            },
+            time: TimeFilter {
+                after: self.after.as_deref().map(parse_bound).transpose()?,
+                before: self.before.as_deref().map(parse_bound).transpose()?,
+            },
+        };
+        Ok(if options != MatchOptions::default() {
+            MatchMode::Context(options)
+        } else if self.show_lines() {
+            MatchMode::Lines
+        } else if self.lineno {
+            MatchMode::LineNumbers
+        } else {
+            MatchMode::Paths
+        })
+    }
 }
 
 /// Runs the `match` command: prints each file that holds a line the
@@ -94,10 +233,16 @@ pub(crate) fn run(
             second: "--lineno",
         });
     }
+    let mode = args.mode()?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
-    let hints = re::hints(&args.pattern).map_err(MatchError::Digits)?;
+    let pattern = if args.normalize_flags && args.ignore_case {
+        Cow::Owned(normalize_inline_ignore_case(&args.pattern))
+    } else {
+        Cow::Borrowed(args.pattern.as_str())
+    };
+    let hints = re::hints(&pattern).map_err(MatchError::Digits)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
-    let compiled = matching::compile(&settings, &args.pattern, args.ignore_case);
+    let compiled = matching::compile(&settings, &pattern, args.ignore_case);
     if !matches!(compiled, Err(MatchError::Unsupported { .. })) {
         for hint in hints {
             output.hint(hint_line(hint))?;
@@ -111,13 +256,6 @@ pub(crate) fn run(
         &config.git,
     );
     let name = args.name.as_deref().unwrap_or_default();
-    let mode = if args.lines {
-        MatchMode::Lines
-    } else if args.lineno {
-        MatchMode::LineNumbers
-    } else {
-        MatchMode::Paths
-    };
     let Run { result, notices } = matching::match_mode(
         &mut listing,
         &search,
@@ -138,27 +276,161 @@ pub(crate) fn run(
         output.notice("No matches found.")?;
         return Ok(CommandOutcome::Negative);
     }
-    for file in &matched {
+    let budget = args.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
+    if !write_matches(output, &matched, args, budget, context)? {
+        output.notice(&format!("Output truncated at {budget} bytes."))?;
+    }
+    Ok(CommandOutcome::Success)
+}
+
+/// Writes complete lines or groups, returning false if the next one would
+/// exceed the byte budget. Each entry includes its final newline.
+fn write_matches(
+    output: &mut Output,
+    files: &[FileMatch],
+    args: &MatchArgs,
+    mut remaining: usize,
+    context: Context<'_>,
+) -> Result<bool, CommandError> {
+    let mut emit = |line: &str| -> Result<bool, CommandError> {
+        context.check_interrupt()?;
+        if line.len() > remaining {
+            return Ok(false);
+        }
+        remaining -= line.len();
+        output.data_text(line)?;
+        Ok(true)
+    };
+    let show_lines = args.show_lines();
+    let rich = args.with_heading || args.show_meta;
+    let mut seen = BTreeSet::new();
+    for (index, file) in files.iter().enumerate() {
         match file {
             FileMatch::Path(path) => {
-                context.check_interrupt()?;
-                output.data(path.as_str())?;
+                if !emit(&format!("{path}\n"))? {
+                    return Ok(false);
+                }
             }
             FileMatch::LineNumbers { path, lines } => {
-                for &line_number in lines {
-                    context.check_interrupt()?;
-                    output.data(&format!("{path}:{line_number}"))?;
+                for number in lines {
+                    if !emit(&format!("{path}:{number}\n"))? {
+                        return Ok(false);
+                    }
                 }
             }
             FileMatch::Lines { path, lines } => {
-                for (line_number, line) in lines {
-                    context.check_interrupt()?;
-                    output.data(&format!("{path}:{line_number}: {line}"))?;
+                for (number, line) in lines {
+                    if !emit(&format!("{path}:{number}: {line}\n"))? {
+                        return Ok(false);
+                    }
+                }
+            }
+            FileMatch::Group(group) if args.lineno => {
+                for line in &group.lines {
+                    if line.matched && !emit(&format!("{}:{}\n", group.path, line.number))? {
+                        return Ok(false);
+                    }
+                }
+            }
+            FileMatch::Group(group) if !show_lines => {
+                let path = group.path.as_str();
+                if seen.insert(path) && !emit(&format!("{path}\n"))? {
+                    return Ok(false);
+                }
+            }
+            FileMatch::Group(group) => {
+                let text = render_group(group, rich, index > 0, context)?;
+                if !emit(&text)? {
+                    return Ok(false);
                 }
             }
         }
     }
-    Ok(CommandOutcome::Success)
+    Ok(true)
+}
+
+/// Renders one group, including its separator.
+fn render_group(
+    group: &MatchGroup,
+    rich: bool,
+    separate: bool,
+    context: Context<'_>,
+) -> Result<String, CommandError> {
+    let mut out = String::new();
+    if rich {
+        if separate {
+            out.push('\n');
+        }
+        let _ = write!(out, "{}", group.path);
+        if let Some(meta) = &group.meta {
+            if let Some(date) = &group.event_date {
+                let _ = write!(out, "  {date}");
+            }
+            if !meta.title.is_empty() {
+                let _ = write!(out, "  {}", meta.title);
+            }
+        }
+        out.push('\n');
+        if let Some((number, heading)) = &group.heading
+            && group
+                .lines
+                .first()
+                .is_none_or(|line| line.number != *number)
+        {
+            let _ = writeln!(out, "{number}  {heading}");
+        }
+    } else if separate {
+        out.push_str("--\n");
+    }
+    for line in &group.lines {
+        context.check_interrupt()?;
+        let separator = if line.matched { ':' } else { '-' };
+        if !rich {
+            let _ = write!(out, "{}{separator}", group.path);
+        }
+        let _ = write!(out, "{}{separator}", line.number);
+        if !rich || !line.text.is_empty() {
+            out.push(' ');
+            out.push_str(&line.text);
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Strips redundant standalone `(?i)` flags outside character classes and
+/// comments. Keep escaped characters, scoped flags and multi-flag blocks.
+fn normalize_inline_ignore_case(pattern: &str) -> String {
+    let mut chars = pattern.chars();
+    let mut out = String::with_capacity(pattern.len());
+    let mut in_class = false;
+    let mut in_comment = false;
+    while let Some(ch) = chars.next() {
+        if ch == '(' && !in_class && !in_comment {
+            if let Some(rest) = chars.as_str().strip_prefix("?i)") {
+                chars = rest.chars();
+                continue;
+            }
+            in_comment = chars.as_str().starts_with("?#");
+        }
+        out.push(ch);
+        match ch {
+            '\\' => out.extend(chars.next()),
+            ')' => in_comment = false,
+            '[' if !in_class && !in_comment => {
+                in_class = true;
+                // The first ] after [ or [^ is a literal.
+                for prefix in ['^', ']'] {
+                    if chars.as_str().starts_with(prefix) {
+                        out.extend(chars.next());
+                    }
+                }
+            }
+            ']' => in_class = false,
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Returns the line `wiki match` prints for `hint`, in v1's words.

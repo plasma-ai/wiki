@@ -10,6 +10,19 @@ releases.
 
 ## [Unreleased]
 
+### Added
+
+- `wiki search` can broaden a query with `--relaxed` or `--any`, return passages
+  with source positions and cap the output with `--max-bytes`. `--unit passage`
+  ranks passages in long pages using a separate local index. It supports date
+  and revision filters, related passages and conversation excerpts.
+- `wiki match` can show surrounding lines, headings and dates. Use
+  `wiki read --range` with line numbers from a match or search result, or
+  `wiki read --batch` to read several entries at once.
+- `wiki map --topics` and `wiki map --entities` summarize indexed pages.
+  `wiki update --snapshot` saves the passage index for later queries with
+  `wiki search --snapshot`.
+
 ### Changed
 
 - Search returns paths as spelled on disk. The first search rebuilds the local

@@ -6,7 +6,9 @@ use std::ffi::c_int;
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::Run;
+use wiki_core::notice::Level;
 use wiki_core::notice::Notice;
+use wiki_core::retrieval;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::tracked::TrackedLinks;
@@ -40,7 +42,9 @@ use crate::interrupt::Interrupt;
         --check, writes nothing and exits 1 when changes are pending, and a command \
         error exits 2 -- so a gate reading --check's 1 as pending drift never reads a \
         failed run as one. A missing .wiki/settings.json that git still holds is not \
-        restored: the command stops and says to restore it from git."
+        restored: the command stops and says to restore it from git.\n\n\
+        Use --rebuild-retrieval or --snapshot to rebuild the index for the \
+        whole wiki without changing wiki files."
 )]
 pub(crate) struct UpdateArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
@@ -62,6 +66,18 @@ pub(crate) struct UpdateArgs {
             (the default)"
     )]
     count: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["name", "check", "full", "count"],
+        help = "Rebuild the retrieval index instead of updating wiki files"
+    )]
+    rebuild_retrieval: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["name", "check", "full", "count"],
+        help = "Rebuild the retrieval index, save an immutable snapshot and print its ID"
+    )]
+    snapshot: bool,
 }
 
 /// Runs the `update` command: writes the files a plan of the wiki changes
@@ -95,7 +111,14 @@ pub(crate) fn run(
     // A write goes through no symlink git tracks; a check writes nothing.
     if !args.check {
         let links = TrackedLinks::new(&config.git, context);
-        resolved.refuse_linked(Writes::Cache, &links)?;
+        let writes = if args.snapshot {
+            Writes::PublishSnapshot
+        } else if args.rebuild_retrieval {
+            Writes::Retrieval
+        } else {
+            Writes::Cache
+        };
+        resolved.refuse_linked(writes, &links)?;
     }
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
@@ -103,6 +126,24 @@ pub(crate) fn run(
         PatternSource::Settings(&settings),
         &config.git,
     );
+    if args.rebuild_retrieval || args.snapshot {
+        let Run { result, notices } =
+            retrieval::rebuild_retrieval(&mut listing, &settings, true, args.snapshot, context);
+        for notice in notices {
+            if notice.level() == Level::Warning {
+                output.event(&notice)?;
+            }
+        }
+        let stats = result?;
+        if let Some(snapshot_id) = &stats.snapshot_id {
+            output.data(snapshot_id)?;
+        }
+        output.status(&format!(
+            "Rebuilt retrieval index: {} pages, {} chunks, {} entities, {} edges.",
+            stats.pages, stats.chunks, stats.entities, stats.edges
+        ))?;
+        return Ok(CommandOutcome::Success);
+    }
     let name = args.name.as_deref().unwrap_or_default();
     let pinned = clock::pinned_now(config)?;
     let Run { result, notices } = if args.check {

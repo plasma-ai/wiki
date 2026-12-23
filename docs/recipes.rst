@@ -554,6 +554,13 @@ An LF file round-trips byte-for-byte. A folder name resolves to its
    $ wiki read topics/sample
    $ wiki read guides
 
+To check the match on line 10 above, read lines 8 through 12 of the file.
+``--range`` counts from 1, includes both endpoints and counts frontmatter.
+
+.. code-block:: console
+
+   $ wiki read --range topics/sample 8:12
+
 For large pages, slice the body by lines (``-l``), words (``-w``), or
 characters (``-c``) — ``n:m``, ``n:``, or ``:m``, 0-indexed and half-open, one
 unit at a time:

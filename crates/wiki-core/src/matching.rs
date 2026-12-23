@@ -9,7 +9,10 @@
 //! the work ran in.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::collections::VecDeque;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use wiki_format::Frontmatter;
@@ -27,6 +30,9 @@ use wiki_pytext::text;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
+use crate::evidence::HeadingRecord;
+use crate::evidence::HeadingTracker;
+use crate::evidence::PageMeta;
 use crate::name;
 use crate::name::ResolveNameError;
 use crate::notice::Notice;
@@ -35,8 +41,10 @@ use crate::read::ReadBuffer;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::run::Run;
+use crate::search::page_meta;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
+use crate::temporal::TimeFilter;
 use crate::timing::Stage;
 use crate::walk::Listing;
 use crate::walk::WalkError;
@@ -62,6 +70,8 @@ pub enum MatchMode {
     LineNumbers,
     /// Matching 1-based line numbers and line text.
     Lines,
+    /// Matching lines grouped with their surrounding context.
+    Context(MatchOptions),
 }
 
 /// The matches found inside one file under [`match_mode`].
@@ -83,6 +93,73 @@ pub enum FileMatch {
         /// Matching `(line_number, line)` pairs in file order.
         lines: Vec<(usize, String)>,
     },
+    /// One group of matching lines and context under [`MatchMode::Context`].
+    Group(Box<MatchGroup>),
+}
+
+/// Ordering applied to contextual match groups.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MatchSort {
+    /// Preserve the wiki walk's deterministic path order (existing default).
+    #[default]
+    Walk,
+    /// Order by event timestamp descending, undated groups last, breaking ties
+    /// by walk order and first line number.
+    Recent,
+}
+
+/// Options for [`MatchMode::Context`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MatchOptions {
+    /// Number of leading context lines before each match (`-B` / `-C`).
+    pub before: usize,
+    /// Number of trailing context lines after each match (`-A` / `-C`).
+    pub after: usize,
+    /// Maximum number of matching lines emitted per file (`-m`).
+    pub max_count: Option<NonZeroUsize>,
+    /// Attach the nearest enclosing Markdown heading to each group.
+    pub with_heading: bool,
+    /// Attach page title and date metadata to each group.
+    pub show_meta: bool,
+    /// Output ordering for match groups.
+    pub sort: MatchSort,
+    /// Optional temporal filter (`--after` / `--before`).
+    pub time: TimeFilter,
+}
+
+impl MatchOptions {
+    /// Ordering and filtering need dates even if they won't be printed.
+    fn needs_metadata(&self) -> bool {
+        self.show_meta || self.sort == MatchSort::Recent || !self.time.is_empty()
+    }
+}
+
+/// One line inside a contextual [`MatchGroup`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextLine {
+    /// 1-based physical line number in the file.
+    pub number: usize,
+    /// Line text without its trailing line terminator.
+    pub text: String,
+    /// `true` when this line matched the pattern, `false` when it is context.
+    pub matched: bool,
+}
+
+/// One contiguous run of matched and context lines within a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchGroup {
+    /// File path below the wiki root.
+    pub path: RelativePath,
+    /// Page metadata when `--show-meta` was requested.
+    pub meta: Option<PageMeta>,
+    /// Line number and text of the enclosing heading when requested.
+    pub heading: Option<(usize, String)>,
+    /// Event date associated with this group (heading date, else page date).
+    pub event_date: Option<String>,
+    /// Event timestamp in UTC microseconds used for sorting and filtering.
+    pub event_at: Option<i64>,
+    /// Ordered matching and context lines (1-based line numbers ascending).
+    pub lines: Vec<ContextLine>,
 }
 
 /// The failure of [`compile`] and [`match_lines`].
@@ -263,7 +340,17 @@ pub fn match_mode(
         notices.extend(walked);
         let files = result?.search_files(all_files);
         let searched = search_all(listing.root(), &files, search, fields, mode, context);
-        matches(files.into_iter().map(Cow::Owned), searched, &mut notices)
+        let mut files = matches(files.into_iter().map(Cow::Owned), searched, &mut notices)?;
+        // A stable sort keeps the walk and line order for equal dates.
+        if let MatchMode::Context(options) = mode
+            && options.sort == MatchSort::Recent
+        {
+            files.sort_by_key(|file| match file {
+                FileMatch::Group(group) => Reverse(group.event_at),
+                _ => unreachable!("a contextual match should return groups"),
+            });
+        }
+        Ok(files)
     })();
     Run { result, notices }
 }
@@ -318,6 +405,8 @@ enum Searched {
     LineNumbers(Vec<usize>),
     /// The lines found, by their number and their text, under [`MatchMode::Lines`].
     Lines(Vec<(usize, String)>),
+    /// Matching lines grouped with their leading and trailing context.
+    Groups(Vec<MatchGroup>),
     /// Nothing: the file is not UTF-8.
     Undecoded,
 }
@@ -342,6 +431,13 @@ fn matches<'a>(
                 path: path.into_owned(),
                 lines,
             }),
+            Searched::Groups(groups) => {
+                matches.extend(
+                    groups
+                        .into_iter()
+                        .map(|group| FileMatch::Group(Box::new(group))),
+                );
+            }
             Searched::Undecoded => {
                 // A page may hold the pattern, so its skip is told, where a
                 // file under `--all` that is not UTF-8 is expected.
@@ -380,7 +476,7 @@ fn search_all(
                     path,
                     search,
                     fields.as_deref(),
-                    mode,
+                    &mode,
                     context,
                     scratch,
                 )
@@ -400,7 +496,7 @@ fn search_file(
     path: &RelativePath,
     search: &LineSearch,
     fields: Option<&[&str]>,
-    mode: MatchMode,
+    mode: &MatchMode,
     context: Context<'_>,
     scratch: &mut ReadBuffer,
 ) -> Result<Searched, MatchError> {
@@ -430,42 +526,67 @@ fn search_file(
         context.check_interrupt()?;
         match matched {
             Some(false) => return Ok(Searched::None),
-            Some(true) if mode == MatchMode::Paths => return Ok(Searched::Matched),
+            Some(true) if matches!(mode, MatchMode::Paths) => return Ok(Searched::Matched),
             Some(true) | None => {}
         }
     }
 
-    // A later line may still fail on the backtracking engine. Only stop at
-    // the first hit when every remaining line runs on the automaton.
-    let stop_at_hit =
-        fields.is_none() && mode == MatchMode::Paths && search.is_infallible_for_text(body);
-    let mut matched = false;
-    let mut line_numbers = Vec::new();
-    let mut hit_lines = Vec::new();
-    let mut visit = |number: usize, line: &str, value: &str| -> Result<bool, MatchError> {
-        context.check_interrupt()?;
-        let found = search
+    let found = |value: &str| {
+        search
             .try_is_match_checking(value, || context.check_interrupt())?
             .map_err(|error| MatchError::Search {
                 pattern: search.pattern().as_str().to_owned(),
                 path: path.clone(),
                 error,
-            })?;
-        if found {
+            })
+    };
+    let start = frontmatter.map_or(0, |(_, line_count)| line_count);
+    let block = frontmatter.map(|(block, _)| block);
+    if fields.is_none()
+        && let MatchMode::Context(options) = mode
+    {
+        return groups(path, block, body, start, options, context, found);
+    }
+
+    // A later line may still fail on the backtracking engine. Only stop at
+    // the first hit when every remaining line runs on the automaton.
+    let stop_at_hit =
+        fields.is_none() && matches!(mode, MatchMode::Paths) && search.is_infallible_for_text(body);
+    let mut matched = false;
+    let mut line_numbers = Vec::new();
+    let mut hit_lines = Vec::new();
+    let mut visit = |number: usize, line: &str, value: &str| -> Result<bool, MatchError> {
+        context.check_interrupt()?;
+        if found(value)? {
             matched = true;
             match mode {
                 MatchMode::Paths => return Ok(stop_at_hit),
                 MatchMode::LineNumbers => line_numbers.push(number),
                 MatchMode::Lines => hit_lines.push((number, line.to_owned())),
+                MatchMode::Context(options) => {
+                    hit_lines.push((number, line.to_owned()));
+                    return Ok(options
+                        .max_count
+                        .is_some_and(|limit| hit_lines.len() >= limit.get()));
+                }
             }
         }
         Ok(false)
     };
+    let mut meta = None;
     if let Some(fields) = fields {
-        let Some((block, _)) = frontmatter else {
+        let Some(block) = block else {
             return Ok(Searched::None);
         };
         let frontmatter = Frontmatter::new(block);
+        if let MatchMode::Context(options) = mode {
+            if options.needs_metadata() {
+                meta = Some(page_meta(path.as_str(), Some(&frontmatter)).0);
+            }
+            if !options.time.matches(group_time(meta.as_ref(), None)) {
+                return Ok(Searched::None);
+            }
+        }
         let lines: Vec<&str> = text::split_lines(block).collect();
         // Where the composed block names its key lines, a line it does not
         // name opens no key, and the line grammar reads any other block.
@@ -477,11 +598,12 @@ fn search_file(
                 None if keys.is_empty() => LineKey::Grammar,
                 None => LineKey::Unkeyed,
             };
-            visit(number, line, &wiki_format::field_value(line, key))?;
+            if visit(number, line, &wiki_format::field_value(line, key))? {
+                break;
+            }
         }
     } else {
         // Both the frontmatter and body count lines by `\n` alone.
-        let start = frontmatter.map_or(0, |(_, line_count)| line_count);
         for (index, line) in text::split_lines(body).enumerate() {
             if visit(start + index + 1, line, line)? {
                 break;
@@ -495,7 +617,144 @@ fn search_file(
         MatchMode::Paths => Searched::Matched,
         MatchMode::LineNumbers => Searched::LineNumbers(line_numbers),
         MatchMode::Lines => Searched::Lines(hit_lines),
+        MatchMode::Context(options) => {
+            // A field search only returns the requested keys. Its surrounding
+            // lines could belong to a different field.
+            let mut group = MatchGroup::new(path, meta.as_ref(), None, options);
+            group.lines = hit_lines
+                .into_iter()
+                .map(|(number, text)| ContextLine {
+                    number,
+                    text,
+                    matched: true,
+                })
+                .collect();
+            Searched::Groups(vec![group])
+        }
     })
+}
+
+/// A dated heading takes precedence over the page's date. For undated
+/// pages, use the creation time as a last resort.
+fn group_time(meta: Option<&PageMeta>, heading: Option<&HeadingRecord>) -> Option<i64> {
+    heading
+        .and_then(|h| h.date.as_ref().map(|(_, at)| *at))
+        .or_else(|| meta.and_then(|m| m.event_at.or(m.created_at)))
+}
+
+impl MatchGroup {
+    fn new(
+        path: &RelativePath,
+        meta: Option<&PageMeta>,
+        heading: Option<&HeadingRecord>,
+        options: &MatchOptions,
+    ) -> Self {
+        let date = heading.and_then(|heading| heading.date.as_ref());
+        Self {
+            path: path.clone(),
+            event_date: date
+                .map(|(date, _)| date.clone())
+                .or_else(|| meta?.event_date.clone()),
+            event_at: group_time(meta, heading),
+            meta: meta.filter(|_| options.show_meta).cloned(),
+            heading: heading
+                .filter(|_| options.with_heading)
+                .map(|h| (h.line_number, h.text.clone())),
+            lines: Vec::new(),
+        }
+    }
+}
+
+/// Collects overlapping windows in one pass. Borrow leading lines until a
+/// match needs them and keep only lines that have not already been emitted.
+fn groups(
+    path: &RelativePath,
+    block: Option<&str>,
+    body: &str,
+    start: usize,
+    options: &MatchOptions,
+    context: Context<'_>,
+    found: impl Fn(&str) -> Result<bool, MatchError>,
+) -> Result<Searched, MatchError> {
+    let page = is_page(path);
+    let meta = (page && options.needs_metadata()).then(|| {
+        let frontmatter = block.map(Frontmatter::new);
+        page_meta(path.as_str(), frontmatter.as_ref()).0
+    });
+    let mut headings =
+        (page && (options.with_heading || meta.is_some())).then(HeadingTracker::default);
+    let mut heading = None;
+    let mut eligible = options.time.matches(group_time(meta.as_ref(), None));
+    let mut groups: Vec<MatchGroup> = Vec::new();
+    let mut before: VecDeque<(usize, &str)> = VecDeque::new();
+    let mut after = 0;
+    let mut remaining = options.max_count.map_or(usize::MAX, NonZeroUsize::get);
+    let mut new_group = true;
+    for (index, line) in text::split_lines(body).enumerate() {
+        context.check_interrupt()?;
+        let number = start + index + 1;
+        if let Some(headings) = &mut headings
+            && let Some(record) = headings.visit(number, line)
+        {
+            // Keep context in its section. A neighboring section might be
+            // excluded by a time bound, even when the windows overlap.
+            before.clear();
+            after = 0;
+            new_group = true;
+            eligible = options
+                .time
+                .matches(group_time(meta.as_ref(), Some(&record)));
+            heading = Some(record);
+        }
+        if remaining == 0 && after == 0 {
+            break;
+        }
+        if !eligible {
+            continue;
+        }
+        let matched = remaining > 0 && found(line)?;
+        if !matched && after == 0 {
+            // Dropping a leading line leaves a gap between this window
+            // and the next, including when no leading context is wanted.
+            if before.len() == options.before {
+                new_group = true;
+                before.pop_front();
+            }
+            if options.before > 0 {
+                before.push_back((number, line));
+            }
+            continue;
+        }
+        if new_group {
+            groups.push(MatchGroup::new(
+                path,
+                meta.as_ref(),
+                heading.as_ref(),
+                options,
+            ));
+            new_group = false;
+        }
+        let group = groups.last_mut().expect("a match should have a group");
+        for (number, text) in before.drain(..) {
+            group.lines.push(ContextLine {
+                number,
+                text: text.to_owned(),
+                matched: false,
+            });
+        }
+        group.lines.push(ContextLine {
+            number,
+            text: line.to_owned(),
+            matched,
+        });
+        if matched {
+            remaining -= 1;
+            after = options.after;
+        } else {
+            after -= 1;
+        }
+    }
+    Ok(Searched::Groups(groups))
 }
 
 /// Returns whether the file `path` is a page, a file whose suffix is `.md`.

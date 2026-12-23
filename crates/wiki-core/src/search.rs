@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::num::NonZeroU64;
+use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -47,6 +48,7 @@ use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::repr;
 use wiki_pytext::text;
+use wiki_pytext::unicode;
 
 use crate::cache::Signature;
 use crate::context::Context;
@@ -54,6 +56,8 @@ use crate::context::Interrupted;
 use crate::context::from_interruptible;
 use crate::counts::CACHE;
 use crate::counts::GITIGNORE;
+use crate::evidence::EvidenceHit;
+use crate::evidence::PageMeta;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::name;
@@ -66,13 +70,24 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
+use crate::temporal::PageDates;
+use crate::temporal::TimeFilter;
+use crate::temporal::extract_page_dates;
 use crate::timing::Stage;
 use crate::walk::Listing;
 use crate::walk::WalkError;
 
+mod passages;
+
 /// The most pages a search returns where no limit is given, v1's
 /// `DEFAULT_SEARCH_LIMIT`.
 pub const DEFAULT_LIMIT: NonZeroU64 = NonZeroU64::new(10).expect("ten should not be zero");
+
+/// The default number of tokens a snippet shows.
+pub const DEFAULT_SNIPPET_TOKENS: u32 = 12;
+
+/// The maximum number of tokens SQLite FTS5's native `snippet()` accepts.
+pub const MAX_SNIPPET_TOKENS: u32 = 64;
 
 /// The file of the index, in the cache folder.
 pub(crate) const DATABASE: &str = "search.v2.db";
@@ -124,8 +139,17 @@ const SNIPPET_END: &str = "<<";
 /// The mark of the text a snippet leaves out.
 const SNIPPET_ELLIPSIS: &str = "...";
 
-/// The tokens of the body a snippet shows.
-const SNIPPET_TOKENS: u32 = 12;
+/// Common English function words omitted from relaxed/disjunctive OR queries
+/// whenever content terms remain. Negations (`not`, `no`, `never`, `without`)
+/// and temporal prepositions (`before`, `after`, `since`, `until`, `between`)
+/// are intentionally preserved.
+const OR_STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "could", "did", "do",
+    "does", "for", "from", "had", "has", "have", "he", "her", "him", "his", "how", "i", "if", "in",
+    "into", "is", "it", "its", "me", "my", "of", "on", "or", "our", "she", "should", "so", "that",
+    "the", "their", "them", "then", "there", "these", "they", "this", "to", "us", "was", "we",
+    "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
+];
 
 /// How long a search waits for another's write lock on the index. A refill
 /// after a change of version can hold the lock long, so a second search
@@ -178,6 +202,80 @@ pub struct Found {
     pub score: f64,
 }
 
+/// How multi-term non-raw search queries are combined.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QueryMode {
+    /// Existing v1/v2 default: every term must match (implicit FTS5 AND).
+    #[default]
+    All,
+    /// Try strict AND first; on zero hits, retry with stopword-filtered OR on
+    /// the same already-refreshed index connection.
+    Relaxed,
+    /// Immediately run stopword-filtered OR across query terms.
+    Any,
+}
+
+impl QueryMode {
+    /// Returns the stable machine-readable mode name used in JSON summaries.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Relaxed => "relaxed",
+            Self::Any => "any",
+        }
+    }
+}
+
+/// Additional retrieval options for [`search_with_options`] and
+/// [`search_evidence`], leaving [`Query`] and [`search`] unchanged.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SearchOptions {
+    /// Query term combination mode.
+    pub mode: QueryMode,
+    /// Tokens requested per FTS5 snippet / target passage window (`1..=64`).
+    pub snippet_tokens: u32,
+    /// Internal BM25 candidate pool size before filtering and final limiting.
+    pub candidates: Option<NonZeroU64>,
+    /// Maximum distinct passages extracted per page in evidence mode.
+    pub passages: Option<NonZeroUsize>,
+    /// When true, extract full enclosing sections instead of fixed-token windows.
+    pub section: bool,
+    /// Minimum normalized relevance score in `[0.0, 1.0]`.
+    pub min_score: Option<f64>,
+    /// Optional temporal filter (`--after` / `--before`).
+    pub time: TimeFilter,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            mode: QueryMode::All,
+            snippet_tokens: DEFAULT_SNIPPET_TOKENS,
+            candidates: None,
+            passages: None,
+            section: false,
+            min_score: None,
+            time: TimeFilter::default(),
+        }
+    }
+}
+
+/// The result of [`search_evidence`], carrying ranked evidence hits and
+/// execution metadata for structured JSON and text rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvidenceReport {
+    /// Ranked pages carrying metadata and extracted evidence passages.
+    pub hits: Vec<EvidenceHit>,
+    /// Number of internal BM25 candidates evaluated before final selection.
+    pub candidates: usize,
+    /// The query mode that actually produced the returned hits (`All` when
+    /// `--relaxed` succeeded strictly, `Any` when `--relaxed` fell back).
+    pub mode_used: QueryMode,
+    /// Apply chronological order after the caller fits the hits to a byte limit.
+    pub order_chronologically: bool,
+}
+
 /// The failure of [`search`].
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
@@ -202,6 +300,12 @@ pub enum SearchError {
         /// Why FTS5 cannot run it.
         message: String,
     },
+    /// A snapshot identifier must name a published retrieval index.
+    #[error("Invalid snapshot ID {}. Expected 64 lowercase hexadecimal digits.", repr::py_repr(.0))]
+    InvalidSnapshotId(String),
+    /// A snapshot scope must be a relative folder path below the wiki root.
+    #[error("Invalid snapshot scope {}. Expected a relative folder path.", repr::py_repr(.0))]
+    InvalidSnapshotScope(String),
     /// A page is larger than memory holds, which v1 fails on as Python's
     /// `MemoryError`; any other page that cannot be read keeps its row.
     #[error(transparent)]
@@ -297,9 +401,139 @@ pub fn search(
     limit: Option<NonZeroU64>,
     context: Context<'_>,
 ) -> Run<Vec<Found>, SearchError> {
-    let mut notices = Vec::new();
-    let result = searched(listing, settings, query, name, limit, context, &mut notices);
-    Run { result, notices }
+    search_with_options(
+        listing,
+        settings,
+        query,
+        name,
+        limit,
+        &SearchOptions::default(),
+        context,
+    )
+}
+
+/// Runs a full-text search as [`search`] does while applying opt-in retrieval
+/// [`SearchOptions`] (`--relaxed`, `--any`, `--snippet-tokens`, `--candidates`,
+/// `--min-score`, `--after`, `--before`).
+///
+/// When `options` equals [`SearchOptions::default()`], this produces identical
+/// results to [`search`].
+///
+/// # Errors
+///
+/// Returns the same errors and notices as [`search`].
+pub fn search_with_options(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &SearchOptions,
+    context: Context<'_>,
+) -> Run<Vec<Found>, SearchError> {
+    let limit = limit.unwrap_or(DEFAULT_LIMIT);
+    with_search(
+        listing,
+        settings,
+        query,
+        name,
+        context,
+        |connection, root, scope| {
+            if !options.time.is_empty() {
+                // A match and an eligible date in unrelated sections do not
+                // establish a dated hit. Use the same windows as evidence mode.
+                let report =
+                    passages::extract(connection, root, scope, query, limit, options, context)?;
+                return Ok(report
+                    .hits
+                    .into_iter()
+                    .filter_map(|hit| {
+                        let passage = hit.passages.first()?;
+                        Some(Found {
+                            path: hit.path,
+                            score: hit.score,
+                            snippet: text::split(&passage.text).collect::<Vec<_>>().join(" "),
+                        })
+                    })
+                    .collect());
+            }
+            let plan = match_expressions(query, options.mode, CREATE_TABLES)?;
+            let tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
+            let (rows, _, _) = plan.execute(|expression| {
+                rank(
+                    connection,
+                    expression,
+                    scope,
+                    options.candidate_limit(limit),
+                    tokens,
+                )
+            })?;
+            let best = rows.first().map_or(0.0, |row| -row.rank);
+            let terms = options.min_score.map(|_| normalized_query_terms(query));
+            let take = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+            let mut found = Vec::with_capacity(take.min(rows.len()));
+            for row in rows {
+                context.check_interrupt()?;
+                let snippet = text::split(&row.snippet).collect::<Vec<_>>().join(" ");
+                if let (Some(floor), Some(terms)) = (options.min_score, &terms) {
+                    let coverage = term_coverage(terms, &snippet, &row.path);
+                    if normalized_score(-row.rank, best, coverage) < floor {
+                        continue;
+                    }
+                }
+                found.push(Found {
+                    path: row.path,
+                    snippet,
+                    score: -row.rank,
+                });
+                if found.len() == take {
+                    break;
+                }
+            }
+            Ok(found)
+        },
+    )
+}
+
+/// Runs a full-text search and extracts rich, dated, multi-passage evidence
+/// with original-file byte and physical-line coordinates.
+///
+/// # Errors
+///
+/// Returns the same errors and notices as [`search`].
+pub fn search_evidence(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    query: &Query<'_>,
+    name: &str,
+    limit: Option<NonZeroU64>,
+    options: &SearchOptions,
+    context: Context<'_>,
+) -> Run<EvidenceReport, SearchError> {
+    with_search(
+        listing,
+        settings,
+        query,
+        name,
+        context,
+        |connection, root, scope| {
+            passages::extract(
+                connection,
+                root,
+                scope,
+                query,
+                limit.unwrap_or(DEFAULT_LIMIT),
+                options,
+                context,
+            )
+        },
+    )
+}
+
+/// Combines the score relative to the best hit with the share of query terms found.
+fn normalized_score(score: f64, best: f64, coverage: f64) -> f64 {
+    let relative = if best > 0.0 { score / best } else { 0.0 };
+    (0.75 * relative + 0.25 * coverage).clamp(0.0, 1.0)
 }
 
 /// Checks that the SQLite built into the binary has FTS5, the full-text
@@ -442,45 +676,59 @@ struct IndexFiles {
     readonly: bool,
 }
 
-// ------ helper functions
-
-/// Runs the search as [`search`] does, and pushes each notice onto
-/// `notices` as it is emitted.
-fn searched(
+/// Runs every page query in the same snapshot as its refresh, including
+/// relaxed retries and queries that need extra highlights.
+fn with_search<T>(
     listing: &mut Listing<'_>,
     settings: &Settings,
     query: &Query<'_>,
     name: &str,
-    limit: Option<NonZeroU64>,
     context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<Vec<Found>, SearchError> {
-    settings.validate().map_err(SearchError::Settings)?;
-    let scope = if name.is_empty() {
-        RelativePath::root()
-    } else {
+    select: impl Fn(&Connection, &Path, &RelativePath) -> Result<T, SearchError>,
+) -> Run<T, SearchError> {
+    let mut notices = Vec::new();
+    let result = (|| {
+        settings.validate().map_err(SearchError::Settings)?;
+        let scope = if name.is_empty() {
+            RelativePath::root()
+        } else {
+            let Run {
+                result,
+                notices: resolved,
+            } = name::resolve_folder(listing, name, context);
+            notices.extend(resolved);
+            result?
+        };
         let Run {
             result,
-            notices: resolved,
-        } = name::resolve_folder(listing, name, context);
-        notices.extend(resolved);
-        result?
-    };
-    let Run {
-        result,
-        notices: walked,
-    } = context.time(
-        || Stage::Walk,
-        || listing.walk(&RelativePath::root(), context),
-    );
-    notices.extend(walked);
-    let tree = result?;
-    let files = tree.markdown_pages();
-    if text::strip(query.text).is_empty() {
-        return Err(SearchError::EmptyQuery);
-    }
-    let limit = limit.unwrap_or(DEFAULT_LIMIT);
-    let root = listing.root();
+            notices: walked,
+        } = context.time(
+            || Stage::Walk,
+            || listing.walk(&RelativePath::root(), context),
+        );
+        notices.extend(walked);
+        let tree = result?;
+        let files = tree.markdown_pages();
+        if text::strip(query.text).is_empty() {
+            return Err(SearchError::EmptyQuery);
+        }
+        let root = listing.root();
+        with_index(root, &files, context, &mut notices, |snapshot| {
+            select(snapshot, root, &scope)
+        })
+    })();
+    Run { result, notices }
+}
+
+/// Holds the shared cache lock through ranking and takes exclusive access
+/// only for initial creation or a single recovery attempt.
+fn with_index<T>(
+    root: &Path,
+    files: &[&RelativePath],
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+    select: impl Fn(&Connection) -> Result<T, SearchError>,
+) -> Result<T, SearchError> {
     let cache = root.join(CACHE);
     fs::create_dir_all(&cache).map_err(|error| SearchError::Cache {
         path: cache.clone(),
@@ -499,16 +747,9 @@ fn searched(
     };
     let mut run = || {
         let mut connection = open(&cache, context)?;
-        refresh(
-            &mut connection,
-            root,
-            &files,
-            context,
-            notices,
-            |snapshot| rank(snapshot, query, &scope, limit),
-        )
+        refresh(&mut connection, root, files, context, notices, &select)
     };
-    let ranked = match run() {
+    match run() {
         // Retry corruption once. A lock or a permissions failure never
         // justifies unlinking a database another search may be using.
         Err(error) if is_curable(&error) => {
@@ -517,18 +758,265 @@ fn searched(
             if let Some(original) = original {
                 discard(&cache, &original)?;
             }
-            run()?
+            run()
         }
-        ranked => ranked?,
-    };
-    Ok(ranked
+        result => result,
+    }
+}
+
+impl SearchOptions {
+    /// Consider more than the requested hits before post-filtering unless
+    /// the caller sets an explicit candidate budget.
+    fn candidate_limit(&self, limit: NonZeroU64) -> NonZeroU64 {
+        if let Some(count) = self.candidates {
+            return count;
+        }
+        if self.min_score.is_none() && self.time.is_empty() {
+            return limit;
+        }
+        NonZeroU64::new(limit.get().saturating_mul(5).max(50)).unwrap_or(limit)
+    }
+}
+
+/// Primary and optional fallback FTS5 query expressions for a [`QueryMode`].
+struct MatchPlan {
+    /// Primary FTS5 expression.
+    primary: String,
+    /// Mode label for `primary`.
+    primary_mode: QueryMode,
+    /// Optional fallback OR expression (populated only for [`QueryMode::Relaxed`]).
+    fallback: Option<String>,
+}
+
+/// Builds the primary expression, its mode, and an optional fallback OR
+/// expression for `query` under `mode` (shared with [`crate::retrieval`]).
+pub(crate) fn build_match_expressions(
+    query: &Query<'_>,
+    mode: QueryMode,
+) -> Result<(String, QueryMode, Option<String>), SearchError> {
+    let plan = match_expressions(query, mode, PASSAGE_PROBE)?;
+    Ok((plan.primary, plan.primary_mode, plan.fallback))
+}
+
+/// Builds the FTS5 expression plan for `query` under `mode`.
+fn match_expressions(
+    query: &Query<'_>,
+    mode: QueryMode,
+    schema: &str,
+) -> Result<MatchPlan, SearchError> {
+    if text::strip(query.text).is_empty() {
+        return Err(SearchError::EmptyQuery);
+    }
+    if query.raw || mode == QueryMode::All {
+        return Ok(MatchPlan {
+            primary: match_expression(query, schema)?,
+            primary_mode: QueryMode::All,
+            fallback: None,
+        });
+    }
+    let disjunctive = match_or_expression(query)?;
+    match mode {
+        QueryMode::All => unreachable!("handled above"),
+        QueryMode::Any => Ok(MatchPlan {
+            primary: disjunctive,
+            primary_mode: QueryMode::Any,
+            fallback: None,
+        }),
+        QueryMode::Relaxed => {
+            let strict = match_expression(query, schema)?;
+            let fallback = (disjunctive != strict).then_some(disjunctive);
+            Ok(MatchPlan {
+                primary: strict,
+                primary_mode: QueryMode::All,
+                fallback,
+            })
+        }
+    }
+}
+
+/// Builds a stopword-filtered disjunctive (`OR`) FTS5 expression for `query`,
+/// keeping deduplicated terms in first-occurrence order, preserving negations,
+/// numbers, identifiers, and starred prefix terms, and applying `--tag` outside
+/// the parenthesized OR group.
+fn match_or_expression(query: &Query<'_>) -> Result<String, SearchError> {
+    let quoted = |term: &str| format!("\"{}\"", term.replace('"', "\"\""));
+    let terms: Vec<&str> = text::split(query.text).collect();
+    if terms.is_empty() {
+        return Err(SearchError::EmptyQuery);
+    }
+    let last_index = terms.len() - 1;
+
+    // Collect deduplicated entries preserving first-occurrence order, marking
+    // whether each term is a stopword (the starred prefix term is always kept).
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut ordered: Vec<(String, bool, bool)> = Vec::with_capacity(terms.len());
+    for (idx, &term) in terms.iter().enumerate() {
+        let is_prefix_term = query.prefix && idx == last_index;
+        let lower = text::lower(term);
+        if !is_prefix_term && !seen.insert(lower.clone()) {
+            continue;
+        }
+        let is_stopword = !is_prefix_term && OR_STOPWORDS.binary_search(&lower.as_str()).is_ok();
+        ordered.push((term.to_owned(), is_prefix_term, is_stopword));
+    }
+
+    let has_content = ordered.iter().any(|(_, _, is_stop)| !is_stop);
+    let formatted: Vec<String> = ordered
         .into_iter()
-        .map(|row| Found {
-            path: row.path,
-            snippet: text::split(&row.snippet).collect::<Vec<_>>().join(" "),
-            score: -row.rank,
+        .filter(|(_, _, is_stop)| !has_content || !is_stop)
+        .map(|(term, is_prefix_term, _)| {
+            if is_prefix_term {
+                quoted(&term) + "*"
+            } else {
+                quoted(&term)
+            }
         })
-        .collect())
+        .collect();
+
+    let mut expression = formatted.join(" OR ");
+    if let Some(tag) = query.tag {
+        expression = format!("({expression}) AND tags:{}", quoted(tag));
+    }
+    Ok(expression)
+}
+
+impl MatchPlan {
+    /// Retry only when the strict expression ran successfully and found no rows.
+    fn execute<T>(
+        &self,
+        select: impl Fn(&str) -> Result<Vec<T>, SearchError>,
+    ) -> Result<(Vec<T>, &str, QueryMode), SearchError> {
+        let rows = select(&self.primary)?;
+        if rows.is_empty()
+            && let Some(fallback) = &self.fallback
+        {
+            return Ok((select(fallback)?, fallback, QueryMode::Any));
+        }
+        Ok((rows, &self.primary, self.primary_mode))
+    }
+}
+
+/// Appends the optional folder-prefix scope predicate to a SQL query.
+pub(crate) fn append_scope_filter(
+    sql: &mut String,
+    parameters: &mut Vec<Value>,
+    scope: &RelativePath,
+) {
+    if !scope.is_root() {
+        let folder = scope.as_str();
+        let prefix = format!("{folder}/");
+        sql.push_str(" AND (folder = ? OR substr(folder, 1, ?) = ?)");
+        let length = i64::try_from(text::len(&prefix))
+            .expect("the length of a folder's path should fit an i64");
+        parameters.extend([
+            Value::Text(folder.to_owned()),
+            Value::Integer(length),
+            Value::Text(prefix),
+        ]);
+    }
+}
+
+/// Passage queries search individual headings and have no description column.
+const PASSAGE_PROBE: &str = "CREATE VIRTUAL TABLE notes_fts USING fts5(title, heading, tags, body)";
+
+/// Check a failed passage query against its own set of searchable columns.
+pub(crate) fn map_passage_query_error<T>(
+    result: rusqlite::Result<T>,
+    expression: &str,
+) -> Result<T, SearchError> {
+    map_fts_query_error(result, expression, PASSAGE_PROBE)
+}
+
+/// SQLite also reports a broken index as SQLITE_ERROR. Blame the
+/// expression only when FTS5 rejects it on a fresh index too.
+fn map_fts_query_error<T>(
+    result: rusqlite::Result<T>,
+    expression: &str,
+    schema: &str,
+) -> Result<T, SearchError> {
+    result.or_else(|error| {
+        if error.sqlite_extended_error_code() == Some(SQLITE_ERROR) {
+            check_expression(expression, schema)?;
+        }
+        Err(SearchError::Index(error))
+    })
+}
+
+/// Extracts lowercase non-stopword query terms for normalized coverage scoring.
+fn normalized_query_terms(query: &Query<'_>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut terms = Vec::new();
+    for raw in text::split(query.text) {
+        let cleaned = text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch)));
+        if cleaned.is_empty() {
+            continue;
+        }
+        if OR_STOPWORDS.binary_search(&cleaned.as_str()).is_ok() {
+            continue;
+        }
+        if seen.insert(cleaned.clone()) {
+            terms.push(cleaned);
+        }
+    }
+    if terms.is_empty() {
+        for raw in text::split(query.text) {
+            let cleaned = text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch)));
+            if !cleaned.is_empty() && seen.insert(cleaned.clone()) {
+                terms.push(cleaned);
+            }
+        }
+    }
+    terms
+}
+
+/// Estimates query-term coverage in `[0.0, 1.0]` from a classic snippet and path.
+fn term_coverage(query_terms: &[String], snippet: &str, path: &str) -> f64 {
+    if query_terms.is_empty() {
+        return 0.0;
+    }
+    let hay = format!("{} {}", text::lower(path), text::lower(snippet));
+    let matched = query_terms
+        .iter()
+        .filter(|term| hay.contains(term.as_str()))
+        .count();
+    let matched_f = f64::from(u32::try_from(matched).unwrap_or(u32::MAX));
+    let total_f = f64::from(u32::try_from(query_terms.len()).unwrap_or(u32::MAX));
+    matched_f / total_f
+}
+
+/// Derives the same page metadata for search passages and match context.
+pub(crate) fn page_meta(
+    path: &str,
+    frontmatter: Option<&wiki_format::Frontmatter>,
+) -> (PageMeta, PageDates) {
+    let title = resolve_display_title(path, frontmatter);
+    let page_dates = extract_page_dates(frontmatter, &title);
+    let meta = PageMeta {
+        title,
+        event_date: page_dates.event_date.clone(),
+        event_at: page_dates.event_at,
+        created_at: page_dates.created_at,
+        updated_at: page_dates.updated_at,
+    };
+
+    (meta, page_dates)
+}
+
+/// Resolves a page's display title from frontmatter `title`/`name` or stem.
+fn resolve_display_title(path: &str, frontmatter: Option<&wiki_format::Frontmatter>) -> String {
+    if let Some(fm) = frontmatter {
+        if let Ok(title) = fm.title()
+            && !title.is_empty()
+        {
+            return title;
+        }
+        if let Ok(Some(name)) = fm.name()
+            && !name.is_empty()
+        {
+            return name;
+        }
+    }
+    PurePath::stem_of(path).to_owned()
 }
 
 /// Returns the FTS5 expression of `query`, as v1's `_build_match_expression`
@@ -540,14 +1028,14 @@ fn searched(
 ///
 /// Returns [`SearchError::InvalidQuery`] for a malformed raw query paired
 /// with a tag, or [`SearchError::Index`] if the check itself fails.
-fn match_expression(query: &Query<'_>) -> Result<String, SearchError> {
+fn match_expression(query: &Query<'_>, schema: &str) -> Result<String, SearchError> {
     let quoted = |term: &str| format!("\"{}\"", term.replace('"', "\"\""));
     let mut expression = if query.raw {
         let expression = text::strip(query.text);
         // Check the raw expression on its own. Wrapping `a) OR (b` would
         // balance its parentheses and leave `a` outside the tag filter.
         if query.tag.is_some() {
-            check_expression(expression)?;
+            check_expression(expression, schema)?;
         }
         expression.to_owned()
     } else {
@@ -589,32 +1077,20 @@ fn is_curable(error: &SearchError) -> bool {
     }
 }
 
-/// Returns the pages `query` matches within `scope` in the snapshot the
-/// refresh checked or filled, best first, at most `limit` of them.
+/// Returns the best matches in scope, breaking ties by path.
 fn rank(
     connection: &Connection,
-    query: &Query<'_>,
+    expression: &str,
     scope: &RelativePath,
     limit: NonZeroU64,
+    snippet_tokens: u32,
 ) -> Result<Vec<Ranked>, SearchError> {
-    let expression = match_expression(query)?;
     // The ranking selects rowids alone: SQLite builds a result column for
     // each row that enters the best set as it scans, so a snippet chosen
     // there would be built for rows that drop out of it.
     let mut ranked = "SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?1".to_owned();
-    let mut parameters = vec![Value::Text(expression.clone())];
-    if !scope.is_root() {
-        let folder = scope.as_str();
-        let prefix = format!("{folder}/");
-        ranked.push_str(" AND (folder = ? OR substr(folder, 1, ?) = ?)");
-        let length = i64::try_from(text::len(&prefix))
-            .expect("the length of a folder's path should fit an i64");
-        parameters.extend([
-            Value::Text(folder.to_owned()),
-            Value::Integer(length),
-            Value::Text(prefix),
-        ]);
-    }
+    let mut parameters = vec![Value::Text(expression.to_owned())];
+    append_scope_filter(&mut ranked, &mut parameters, scope);
     // Pages that score the same are ordered by path, so a limit cuts the
     // same pages whatever order the index stored them in.
     let order = format!(" ORDER BY bm25(notes_fts, {BM25_WEIGHTS}), path");
@@ -626,7 +1102,7 @@ fn rank(
     // match, where a lookup by rowid would run the match once per row.
     let sql = format!(
         "SELECT path, snippet(notes_fts, 4, '{SNIPPET_START}', '{SNIPPET_END}', \
-        '{SNIPPET_ELLIPSIS}', {SNIPPET_TOKENS}), bm25(notes_fts, {BM25_WEIGHTS}) \
+        '{SNIPPET_ELLIPSIS}', {snippet_tokens}), bm25(notes_fts, {BM25_WEIGHTS}) \
         FROM notes_fts WHERE notes_fts MATCH ?1 AND +rowid IN ({ranked}){order}"
     );
     let mut statement = connection.prepare(&sql)?;
@@ -640,21 +1116,14 @@ fn rank(
         })?;
         rows.collect::<Result<Vec<_>, _>>()
     })();
-    rows.or_else(|error| {
-        // SQLite also reports a broken index as SQLITE_ERROR. Blame the
-        // expression only when FTS5 rejects it on a fresh index too.
-        if error.sqlite_extended_error_code() == Some(SQLITE_ERROR) {
-            check_expression(&expression)?;
-        }
-        Err(SearchError::Index(error))
-    })
+    map_fts_query_error(rows, expression, CREATE_TABLES)
 }
 
 /// Checks the syntax against the same columns in an empty index, so FTS5
 /// parses the expression without searching the wiki again.
-fn check_expression(expression: &str) -> Result<(), SearchError> {
+fn check_expression(expression: &str, schema: &str) -> Result<(), SearchError> {
     let probe = Connection::open_in_memory()?;
-    probe.execute_batch(CREATE_TABLES)?;
+    probe.execute_batch(schema)?;
     match probe.query_row(
         "SELECT EXISTS(SELECT 1 FROM notes_fts WHERE notes_fts MATCH ?)",
         (expression,),
@@ -674,7 +1143,7 @@ fn check_expression(expression: &str) -> Result<(), SearchError> {
 
 /// Searches share the directory lock until SQLite closes. Creation and
 /// recovery take it exclusively so a peer cannot open a half-replaced set.
-fn lock_index(
+pub(crate) fn lock_index(
     cache: &Path,
     context: Context<'_>,
     acquire: fn(&fs::File) -> Result<(), fs::TryLockError>,
@@ -1513,7 +1982,13 @@ mod tests {
                     prefix: false,
                     raw: false,
                 };
-                rank(snapshot, &query, &RelativePath::root(), DEFAULT_LIMIT)
+                rank(
+                    snapshot,
+                    &match_expression(&query, CREATE_TABLES)?,
+                    &RelativePath::root(),
+                    DEFAULT_LIMIT,
+                    DEFAULT_SNIPPET_TOKENS,
+                )
             },
         )?;
         assert_eq!(hits.len(), 1);

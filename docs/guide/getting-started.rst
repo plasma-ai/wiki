@@ -101,8 +101,9 @@ The command sets up:
   community plugin downloaded at setup time and the bundled Wiki Root Links
   plugin copied from the package. The Restricted Mode step in the hint above
   is the one manual action Obsidian requires. See :doc:`/guide/obsidian`.
-- ``wiki/.wiki/cache/`` — a derived word-counts cache; it ignores itself via
-  its own ``.gitignore`` and can be deleted at any time.
+- ``wiki/.wiki/cache/`` — a word-count cache with its own ``.gitignore``.
+  Search indexes and optional snapshots also live here. See
+  :doc:`/guide/structure` before clearing the cache.
 - In a git repository, the merge driver for ``_index.md`` files and pages,
   registered in the local git config and named in ``.gitattributes`` — the
   repository root's for indexes, ``wiki/.gitattributes`` for pages. See

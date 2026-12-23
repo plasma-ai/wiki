@@ -4,21 +4,30 @@
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::iter;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 use std::str;
 use std::sync::LazyLock;
 
+use clap::ArgAction;
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::notice::Level;
 use wiki_core::read;
+use wiki_core::read::ReadRequest;
+use wiki_core::read::ReadResult;
 use wiki_core::read::Slice;
+use wiki_core::read::SourceLines;
 use wiki_core::read::Unit;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
+use wiki_pytext::json;
+use wiki_pytext::json::DumpOptions;
+use wiki_pytext::json::Int;
+use wiki_pytext::json::Value;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 
@@ -48,17 +57,23 @@ const PART: usize = 1 << 16;
 /// The arguments of `read`.
 #[derive(Debug, Args)]
 #[command(
-    about = "Return content for a named wiki entry",
-    long_about = "Return content for a named wiki entry\n\n\
-        Prints the content verbatim with no appended newline, so redirected \
-        output round-trips byte-for-byte for LF files (reads normalize CRLF); a \
-        slice keeps the frontmatter and appends a trailing newline."
+    about = "Read wiki entries or excerpts",
+    long_about = "Read wiki entries or excerpts\n\n\
+        A single NAME prints the content verbatim with no appended newline, so \
+        redirected output round-trips byte-for-byte for LF files (reads normalize \
+        CRLF). A body slice keeps the frontmatter and appends a trailing newline.\n\n\
+        Use --batch for several names or --range for physical lines including \
+        frontmatter. Whole entries come first, then ranges in request order. \
+        Each has a header unless you select --json."
 )]
 pub(crate) struct ReadArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it.
-    #[arg(help = "File or directory path to read (relative to wiki root)")]
-    name: String,
+    #[arg(
+        required_unless_present_any = ["batch", "range"],
+        help = "File or directory path to read (relative to wiki root)"
+    )]
+    name: Option<String>,
     #[command(flatten)]
     root: RootArgs,
     #[arg(
@@ -82,6 +97,29 @@ pub(crate) struct ReadArgs {
         help = "Slice the body by character range (0-indexed half-open; e.g. n:m, n:, :m)"
     )]
     chars: Option<OsString>,
+    #[arg(
+        long,
+        num_args = 1..,
+        value_name = "NAME",
+        conflicts_with_all = ["name", "lines", "words", "chars"],
+        help = "Read one or more entries in order, with a header before each"
+    )]
+    batch: Vec<String>,
+    #[arg(
+        long,
+        action = ArgAction::Append,
+        num_args = 2,
+        conflicts_with_all = ["lines", "words", "chars"],
+        value_names = ["PATH", "FIRST:LAST"],
+        help = "Read a 1-based inclusive physical line range from PATH (repeatable)"
+    )]
+    range: Vec<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["lines", "words", "chars"],
+        help = "Emit structured JSON results (for single or batched reads)"
+    )]
+    json: bool,
 }
 
 /// Runs the `read` command: prints the text of the entry a name names, or
@@ -101,6 +139,7 @@ pub(crate) fn run(
 ) -> Result<CommandOutcome, CommandError> {
     let path = args.root.checked_path()?;
     let slice = slice(args)?;
+    let ranges = parse_ranges(&args.range)?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
@@ -108,17 +147,124 @@ pub(crate) fn run(
         PatternSource::Settings(&settings),
         &config.git,
     );
-    let Run { result, notices } = read::read(&mut listing, &args.name, slice, context);
+    if let Some(name) = &args.name
+        && ranges.is_empty()
+        && !args.json
+    {
+        let Run { result, notices } = read::read(&mut listing, name, slice, context);
+        for notice in notices {
+            if notice.level() == Level::Warning {
+                output.event(&notice)?;
+            }
+        }
+        write_text(output, &result?, context)?;
+        return Ok(CommandOutcome::Success);
+    }
+
+    let requests: Vec<_> = args
+        .name
+        .iter()
+        .chain(&args.batch)
+        .map(|name| ReadRequest { name, range: None })
+        .chain(ranges)
+        .collect();
+    let Run { result, notices } = read::read_many(&mut listing, &requests, context);
     for notice in notices {
         if notice.level() == Level::Warning {
             output.event(&notice)?;
         }
     }
-    for part in parts(&result?) {
+    let results = result?;
+    if args.json {
+        let options = DumpOptions {
+            indent: Some(2),
+            ensure_ascii: false,
+            ..DumpOptions::default()
+        };
+        let document = json::dumps(&batch_document(results), options);
+        write_text(output, &document, context)?;
+        output.data("")?;
+    } else {
+        for (index, entry) in results.iter().enumerate() {
+            if index > 0 {
+                output.data("")?;
+            }
+            match &entry.lines {
+                Some(lines) => output.data(&format!(
+                    "==> {}:{}-{} <==",
+                    entry.path,
+                    lines.start(),
+                    lines.end()
+                ))?,
+                None => output.data(&format!("==> {} <==", entry.path))?,
+            }
+            write_text(output, &entry.text, context)?;
+            if !entry.text.ends_with('\n') {
+                output.data("")?;
+            }
+        }
+    }
+    Ok(CommandOutcome::Success)
+}
+
+/// Parses each two-value `--range PATH FIRST:LAST` before the first read.
+fn parse_ranges(raw: &[String]) -> Result<Vec<ReadRequest<'_>>, CommandError> {
+    raw.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[name, spec]| {
+            let invalid = || CommandError::InvalidOptionValue {
+                option: "--range",
+                reason: format!("expects FIRST:LAST with 1 <= FIRST <= LAST, got {spec:?}"),
+            };
+            let (first, last) = spec.split_once(':').ok_or_else(invalid)?;
+            let first = first.parse::<NonZeroUsize>().ok().ok_or_else(invalid)?;
+            let last = last.parse::<NonZeroUsize>().ok().ok_or_else(invalid)?;
+            if last < first {
+                return Err(invalid());
+            }
+            Ok(ReadRequest {
+                name,
+                range: Some(SourceLines { first, last }),
+            })
+        })
+        .collect()
+}
+
+/// Builds the JSON document for `wiki read --json`.
+fn batch_document(results: Vec<ReadResult>) -> Value {
+    let count = results.len();
+    let entries = results
+        .into_iter()
+        .map(|entry| {
+            let mut fields = vec![("path".to_owned(), Value::Str(entry.path))];
+            if let Some(lines) = entry.lines {
+                fields.push((
+                    "line_start".to_owned(),
+                    Value::Int(Int::from(*lines.start())),
+                ));
+                fields.push(("line_end".to_owned(), Value::Int(Int::from(*lines.end()))));
+            }
+            fields.push(("text".to_owned(), Value::Str(entry.text)));
+            Value::Dict(fields)
+        })
+        .collect();
+    Value::Dict(vec![
+        ("results".to_owned(), Value::List(entries)),
+        (
+            "summary".to_owned(),
+            Value::Dict(vec![("results".to_owned(), Value::Int(Int::from(count)))]),
+        ),
+    ])
+}
+
+/// Writes a result in parts so an interrupt stops a large read promptly.
+fn write_text(output: &mut Output, text: &str, context: Context<'_>) -> Result<(), CommandError> {
+    for part in parts(text) {
         context.check_interrupt()?;
         output.data_text(part)?;
     }
-    Ok(CommandOutcome::Success)
+    Ok(())
 }
 
 /// Returns `text` in parts of at most [`PART`] bytes, each cut on a
