@@ -275,7 +275,8 @@ pub struct EvidenceReport {
     /// The query mode that actually produced the returned hits (`All` when
     /// `--relaxed` succeeded strictly, `Any` when `--relaxed` fell back).
     pub mode_used: QueryMode,
-    /// Whether to order the selected hits by date for display.
+    /// Pass this to [`crate::retrieval::order_hits`] after selection. Even
+    /// without date ordering, dialogue turns return to their source order.
     pub order_chronologically: bool,
 }
 

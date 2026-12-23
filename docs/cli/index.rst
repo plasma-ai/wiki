@@ -761,7 +761,7 @@ Conversation excerpts
 ~~~~~~~~~~~~~~~~~~~~~
 
 ``--conversation`` selects dialogue turns around a match. It falls back
-to indexed passages when turns are unavailable, including for snapshots.
+to indexed passages for raw queries, snapshots and pages without dialogue.
 Each of these options also enables conversation mode.
 
 - ``--turn-budget N`` caps dialogue at N characters per page (default 4000).
@@ -853,8 +853,8 @@ may hold is never reported as no match in silence.
      - Case-insensitive matching.
    * - ``--normalize-flags``
      - off
-     - With ``-i``, strip redundant standalone ``(?i)`` flags from the
-       pattern.
+     - With ``-i``, ignore redundant standalone ``(?i)`` flags without
+       joining tokens on either side.
    * - ``-a``, ``--all``
      - off
      - Include non-markdown files, matched whole (``--field`` never matches

@@ -92,7 +92,10 @@ pub(crate) struct SearchArgs {
     tag: Option<String>,
     #[arg(long, help = "Treat the final query term as a prefix")]
     prefix: bool,
-    #[arg(long, help = "Interpret the query as raw FTS5 syntax")]
+    #[arg(
+        long,
+        help = "Use FTS5 syntax and indexed passages in place of dialogue turns"
+    )]
     raw: bool,
     #[arg(
         long,

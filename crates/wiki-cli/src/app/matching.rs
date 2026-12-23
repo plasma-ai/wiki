@@ -111,15 +111,18 @@ pub(crate) struct MatchArgs {
         short = 'm',
         long,
         value_name = "INTEGER",
-        help = "Show up to N matching lines per file (implies --lines)"
+        help = "Show up to N matches per file (implies --lines unless --lineno is set)"
     )]
     max_count: Option<NonZeroUsize>,
     #[arg(
         long,
-        help = "Show the nearest enclosing Markdown heading for each match group"
+        help = "Show the enclosing Markdown heading per group (ignored with --lineno)"
     )]
     with_heading: bool,
-    #[arg(long, help = "Show page date and title once per match group")]
+    #[arg(
+        long,
+        help = "Show the page date and title per group (ignored with --lineno)"
+    )]
     show_meta: bool,
     #[arg(
         long,
@@ -147,7 +150,7 @@ pub(crate) struct MatchArgs {
     max_bytes: Option<NonZeroUsize>,
     #[arg(
         long,
-        help = "Strip redundant standalone (?i) inline flags when -i/--ignore-case is set"
+        help = "Ignore redundant standalone (?i) flags with -i/--ignore-case"
     )]
     normalize_flags: bool,
 }

@@ -235,7 +235,9 @@ impl Width {
     }
 }
 
-/// Removes standalone `(?i)` flags from a pattern run under ignore-case.
+/// Replaces standalone `(?i)` flags with empty comments under ignore-case.
+/// The replacement preserves token boundaries and character offsets so a
+/// diagnostic still points to the right place in the original pattern.
 /// Only the parser knows which occurrences are flags in the current scope.
 #[must_use]
 pub fn normalize_inline_ignore_case(text: &str) -> Cow<'_, str> {
