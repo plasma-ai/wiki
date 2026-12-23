@@ -64,6 +64,7 @@ pub use crate::frontmatter::unquote;
 pub use crate::index::Index;
 pub use crate::index::Link;
 pub use crate::index::escape_desc;
+pub use crate::index::escape_row_conflicts;
 pub use crate::index::format_link;
 pub use crate::index::match_link_row;
 pub use crate::index::parse_index;

@@ -24,31 +24,45 @@ pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
         return Vec::new();
     }
     let mut found = Vec::new();
-    let mut opening = None;
-    for (index, line) in text.split('\n').enumerate() {
+    // A comparison or quotation inside a conflict may look like a marker
+    // of another width. Each width keeps its own opening until it closes.
+    let mut openings = [None; 7];
+    for (number, line) in (1..).zip(text.split('\n')) {
         if patterns::CONFLICT_MARKER.match_start(line).is_some() {
-            found.push(index + 1);
-            opening = None;
-        } else if short {
-            if let Some((run, _)) = line.split_once(' ')
-                && (1..7).contains(&run.len())
-                && run.bytes().all(|b| b == b'<')
-            {
-                opening = Some((index + 1, run.len(), false));
-            } else if let Some((first, width, separated)) = opening {
-                if line.len() == width && line.bytes().all(|b| b == b'=') {
-                    opening = Some((first, width, true));
-                } else if separated
-                    && line.as_bytes().get(width) == Some(&b' ')
-                    && line.as_bytes()[..width].iter().all(|&b| b == b'>')
-                {
-                    found.extend([first, index + 1]);
-                    opening = None;
+            found.push(number);
+        } else if short && let Some((marker, width)) = short_marker(line) {
+            let opening = &mut openings[width];
+            match (marker, *opening) {
+                (b'<', None) => *opening = Some((number, false)),
+                (b'=', Some((first, _))) => *opening = Some((first, true)),
+                (b'>', Some((first, true))) => {
+                    found.extend([first, number]);
+                    *opening = None;
                 }
+                _ => {}
             }
         }
     }
+    // Groups of different widths can overlap.
+    found.sort_unstable();
     found
+}
+
+/// Reads a labelled opening or closing marker, or a bare separator.
+pub(crate) fn short_marker(line: &str) -> Option<(u8, usize)> {
+    let marker = *line.as_bytes().first()?;
+    let run = match marker {
+        b'<' | b'>' => {
+            let (run, label) = line.split_once(' ')?;
+            if text::strip(label).is_empty() {
+                return None;
+            }
+            run
+        }
+        b'=' => line,
+        _ => return None,
+    };
+    (run.len() < 7 && run.bytes().all(|b| b == marker)).then_some((marker, run.len()))
 }
 
 /// The directive a region of no lint opens and closes with.

@@ -13,6 +13,7 @@ use wiki_pytext::text;
 use crate::frontmatter;
 use crate::frontmatter::Frontmatter;
 use crate::patterns;
+use crate::scan;
 
 /// One link row of an index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,8 +353,9 @@ pub fn format_link(target: &str, label: &str, description: &str) -> String {
 /// is never escaped.
 pub fn escape_desc(desc: &str, delimiter: &str) -> String {
     let mut lines = desc.split('\n');
-    let mut escaped: Vec<Cow<'_, str>> = lines.next().map(Cow::Borrowed).into_iter().collect();
-    let markers = crate::conflict_marker_lines(desc);
+    let first = lines.next().unwrap_or_default();
+    let mut escaped = vec![Cow::Borrowed(first)];
+    let markers = crate::conflict_marker_lines(&desc[first.len()..]);
     let mut gap = false;
     for (index, line) in lines.enumerate() {
         let stripped = text::strip(line);
@@ -377,6 +379,83 @@ pub fn escape_desc(desc: &str, delimiter: &str) -> String {
         gap = stripped.is_empty();
     }
     escaped.join("\n")
+}
+
+/// Escapes short conflicts that form only when descriptions stand together
+/// between the frontmatter and the prose. The first line of each description
+/// stands on its link row, so only continuation lines can form a marker.
+///
+/// Escape a separator in the rows. For a separator in the block or the
+/// prose, escape the closing or opening line in the rows instead.
+pub fn escape_row_conflicts(
+    frontmatter: Option<&Frontmatter>,
+    links: &mut [Link],
+    user_content: &str,
+) {
+    if !links.iter().any(|link| link.desc.contains('\n')) {
+        return;
+    }
+    let block = frontmatter.map_or("", Frontmatter::as_str);
+    let (mut opened, from_block) = conflict_side(block.split('\n'), b'<');
+    let (closed, into_prose) = conflict_side(user_content.rsplit('\n'), b'>');
+    // Every separator between an opening and a later closing line can
+    // complete a conflict, even when several underlines have the same width.
+    let mut remaining = closed.map(usize::from);
+    for link in links.iter() {
+        for line in link.desc.split('\n').skip(1) {
+            if let Some((b'>', width)) = scan::short_marker(line) {
+                remaining[width] += 1;
+            }
+        }
+    }
+    for link in links {
+        let mut escapes = Vec::new();
+        for (number, line) in link.desc.split('\n').enumerate().skip(1) {
+            let Some((marker, width)) = scan::short_marker(line) else {
+                continue;
+            };
+            let escape = match marker {
+                b'<' => {
+                    opened[width] = true;
+                    into_prose[width]
+                }
+                b'>' => {
+                    remaining[width] -= 1;
+                    from_block[width]
+                }
+                _ => opened[width] && remaining[width] > 0,
+            };
+            if escape {
+                escapes.push(number);
+            }
+        }
+        if escapes.is_empty() {
+            continue;
+        }
+        let mut escaped = String::with_capacity(link.desc.len() + escapes.len());
+        for (number, line) in link.desc.split_inclusive('\n').enumerate() {
+            if escapes.binary_search(&number).is_ok() {
+                escaped.push('\\');
+            }
+            escaped.push_str(line);
+        }
+        link.desc = escaped;
+    }
+}
+
+/// Returns the marker widths with one end of a conflict, and those with a
+/// separator too. Read from the outer edge of the index toward its rows.
+fn conflict_side<'a>(lines: impl Iterator<Item = &'a str>, end: u8) -> ([bool; 7], [bool; 7]) {
+    let mut found = [false; 7];
+    let mut separated = [false; 7];
+    for (marker, width) in lines.filter_map(scan::short_marker) {
+        if marker == end {
+            found[width] = true;
+        } else if marker == b'=' {
+            separated[width] = found[width];
+        }
+    }
+    (found, separated)
 }
 
 /// Reads `line`, stripped, as a row of [`patterns::LINK_ROW`].

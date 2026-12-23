@@ -22,6 +22,9 @@ fn markers_start_at_column_one_and_end_at_a_space_or_line_break() {
 
 /// Checks that short markers need both labels and a matching separator.
 #[test_case("<<<< HEAD\nA\n====\nB\n>>>> topic", &[1, 5]; "short conflict")]
+#[test_case("< left\n=\n< 20 ms\n> right", &[1, 4]; "comparison after the separator")]
+#[test_case("<<<< left\n< example\n=\n> end\n====\n>>>> right", &[1, 2, 4, 6]; "nested widths")]
+#[test_case("< 20 ms\n=\n> ", &[]; "empty quotation")]
 #[test_case("<<<< HEAD\nA\n===\nB\n>>>> topic", &[]; "different separator")]
 #[test_case("<<<< HEAD\nA\n====\nB\n>>> topic", &[]; "different closing width")]
 #[test_case("<<<< HEAD\nA\n>>>> topic", &[]; "ordinary text")]

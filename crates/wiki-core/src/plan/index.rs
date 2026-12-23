@@ -1088,6 +1088,7 @@ fn propagated(
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Link>, PlanError> {
     let mut propagated = Vec::with_capacity(links.len());
+    let mut overwritten = Vec::new();
     let mut plain = HashMap::new();
     for link in links {
         if link.label == PARENT {
@@ -1138,6 +1139,22 @@ fn propagated(
             continue;
         }
         if !link.desc.is_empty() && (link.desc != PLACEHOLDER_DESC) {
+            overwritten.push((propagated.len(), link.desc, relative));
+        }
+        propagated.push(Link { desc, ..link });
+    }
+    // A short conflict can span several rows. Compare the descriptions
+    // after escaping them together so a repeated check reports no change.
+    if let Body::Planned(drafted) = &draft.body {
+        wiki_format::escape_row_conflicts(
+            Some(&drafted.frontmatter),
+            &mut propagated,
+            &drafted.user_content,
+        );
+    }
+    for (row, desc, relative) in overwritten {
+        let link = &propagated[row];
+        if link.desc != desc {
             notices.push(Notice::DescOverwrite {
                 path: draft.path.as_str().to_owned(),
                 target: link.target.clone(),
@@ -1145,7 +1162,6 @@ fn propagated(
                 page: Some(relative.as_str().to_owned()),
             });
         }
-        propagated.push(Link { desc, ..link });
     }
     Ok(propagated)
 }

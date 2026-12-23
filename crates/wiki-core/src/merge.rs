@@ -244,8 +244,8 @@ pub fn merge(
 /// engine: the H1 rides ours, and each row only theirs holds is appended
 /// below ours'. This rewrites the H1 from the text's own block, the title
 /// or else the name, and moves every row to its place in `update`'s order,
-/// rendered as `update` renders it. An H1 or an order already in form keeps
-/// its bytes, a text with no delimiter comes back as it is, and so does one
+/// rendered as `update` renders it. A heading or row block already in form
+/// keeps its bytes. A text with no delimiter comes back as it is, as does one
 /// with two rows for one target: only `update`, which reads the files, can
 /// choose between them.
 ///
@@ -289,7 +289,11 @@ pub fn canonicalize_index(text: &str) -> Result<Cow<'_, str>, ReadFieldError> {
     }
     // rows that share a target are one entry, which only update can choose
     // a row for
-    let links = wiki_format::parse_index(text, DELIMITER).links;
+    let Index {
+        links,
+        user_content,
+        ..
+    } = wiki_format::parse_index(text, DELIMITER);
     let mut targets: Vec<Cow<'_, str>> = links
         .iter()
         .map(|link| unicode::nfc(&link.target))
@@ -298,9 +302,10 @@ pub fn canonicalize_index(text: &str) -> Result<Cow<'_, str>, ReadFieldError> {
     if targets.windows(2).any(|pair| pair[0] == pair[1]) {
         return Ok(Cow::Borrowed(text));
     }
-    // a changed order renders each row and a blank line after it, as
-    // render_index does
-    let ordered: Vec<Link> = plan::sort_links(links.clone());
+    // Even in sorted order, rows from different branches can together
+    // form a short conflict. Render changed rows as render_index does.
+    let mut ordered: Vec<Link> = plan::sort_links(links.clone());
+    wiki_format::escape_row_conflicts(frontmatter.as_ref(), &mut ordered, &user_content);
     if ordered != links {
         let rows = ordered.iter().flat_map(|link| {
             [

@@ -287,6 +287,45 @@ fn a_parent_row_keeps_the_introduction_before_a_later_break() -> TestResult {
     Ok(())
 }
 
+/// Checks that separate descriptions cannot form a conflict with each other or the prose.
+#[test]
+fn descriptions_cannot_assemble_a_conflict() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    let prose = "Overview.\n\nHeading\n===\n\n>>> example()\n";
+    fs::write(&index, INDEX.replace("Overview.\n", prose))?;
+    for (name, desc) in [
+        ("a", "Latency.\n  < 20 ms."),
+        ("b", "Details.\n  =\n  > See guide."),
+        ("c", "Examples.\n  <<< input."),
+        ("d", "<< Inline.\n  ==\n  >> Quotation."),
+    ] {
+        fs::write(
+            root.join(format!("{name}.md")),
+            format!(
+                "---\nname: {name}\ndesc: |-\n  {desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# {name}\n"
+            ),
+        )?;
+    }
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    let written = fs::read_to_string(&index)?;
+    let rows = "[[a|a]]: Latency.\n< 20 ms.\n\n[[b|b]]: Details.\n\\=\n> See guide.\n\n\
+        [[c|c]]: Examples.\n\\<<< input.\n\n[[d|d]]: << Inline.\n==\n>> Quotation.";
+    assert_eq!(
+        written,
+        INDEX
+            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+            .replace("***\n\nOverview.\n", &format!("{rows}\n\n***\n\n{prose}"))
+    );
+    let check = sandbox.run(&["update", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    assert_eq!(check.stdout, "");
+    assert_eq!(check.stderr, "Nothing to update.\n");
+    Ok(())
+}
+
 /// Checks that repairing a damaged delimiter and propagating marker examples converge together.
 #[test]
 fn a_description_cannot_turn_into_a_conflict_or_a_lint_region() -> TestResult {

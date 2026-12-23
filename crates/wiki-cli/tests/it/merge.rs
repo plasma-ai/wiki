@@ -696,18 +696,36 @@ fn the_index_keeps_what_cannot_be_settled(
     Ok(())
 }
 
+/// Checks that two clean branches cannot leave a conflict in the combined index rows.
+#[test]
+fn combining_rows_cannot_assemble_a_conflict() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = "---\nname: w\n---\n\n# w\n\n***\n";
+    let a = base.replace("***", "[[a|a]]: Latency.\n< 20 ms.\n\n***");
+    let b = base.replace("***", "[[b|b]]: Details.\n=\n> See guide.\n\n***");
+    let expected = a.replace("***", "[[b|b]]: Details.\n\\=\n> See guide.\n\n***");
+    for sides in [[base, &a, &b], [base, &b, &a]] {
+        assert_eq!(merge(&sandbox, "_index.md", sides, 0)?, expected);
+    }
+    Ok(())
+}
+
 /// Checks that a short conflict-marker-size still protects unresolved text.
 #[test]
 fn short_markers_stop_an_update() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
-    for (file, text) in [(".O", "base\n"), ("page.md", "ours\n"), (".B", "theirs\n")] {
+    for (file, text) in [
+        (".O", "base\n"),
+        ("page.md", "Latency.\n\n< 20 ms\n"),
+        (".B", "theirs\n"),
+    ] {
         fs::write(root.join(file), text)?;
     }
     let merged = sandbox.run(&["_merge", ".O", "page.md", ".B", "4", "page.md"])?;
     assert_eq!(merged.status.code(), Some(1), "{merged}");
     let page = root.join("page.md");
-    let conflict = "<<<< ours\nours\n====\ntheirs\n>>>> theirs\n";
+    let conflict = "<<<< ours\nLatency.\n\n< 20 ms\n====\ntheirs\n>>>> theirs\n";
     assert_eq!(fs::read_to_string(&page)?, conflict);
 
     let lint = sandbox.run(&["lint", "--json"])?;
