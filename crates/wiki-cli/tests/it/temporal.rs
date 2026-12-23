@@ -29,7 +29,10 @@ fn historical_cutoffs_apply_across_the_whole_query(cues: &str) -> TestResult {
     assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
     args.push("--auto-as-of");
     assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
-    // With an explicit cutoff, the date phrases still aren't search terms.
+    // An event lower bound leaves the historical cutoff in force.
+    args.extend(["--after", "2024-01-01"]);
+    assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
+    // An explicit version cutoff replaces the inferred one.
     args.extend(["--as-of", "2024-03-15"]);
     assert_eq!(paths(&document(&sandbox, &args)?), ["revision.md"]);
     Ok(())

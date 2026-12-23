@@ -736,9 +736,12 @@ Dates and versions
 - ``--temporal-intent`` interprets dates in a query. “Before 2026-03-01”
   sets a strict cutoff. “On”, “after” and “between” affect ranking.
   Wiki searches for the remaining words. A date alone can find a session,
-  but a date match cannot replace a requested subject. For a subject
-  search, explicit filters override inferred dates. For a calendar lookup,
-  the selected day or range must also satisfy any explicit filters.
+  but a date match cannot replace a requested subject. An explicit
+  ``--as-of`` replaces an inferred cutoff. Other filters apply alongside
+  that cutoff. For example, “ferry before March 1, 2024” with
+  ``--after 2024-01-01`` searches January and February.
+  Explicit filters take precedence over ranking cues. A calendar lookup
+  keeps only sessions that satisfy the filters.
   ``--reference-date`` enables this option and sets the starting date for
   relative expressions.
 - ``--resolve-dates`` uses each passage's timestamp to interpret phrases

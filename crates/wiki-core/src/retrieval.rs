@@ -64,9 +64,10 @@ use crate::temporal::resolve_relative_dates;
 use crate::timing::Stage;
 use crate::walk::Listing;
 
-/// Both full-text and calendar queries rank the best passage from each
-/// page before filling spare slots. Return those rows in their original
-/// order so the reservation affects only which passages make the cut.
+/// Finish the caller's `scored(id, page_id, path, ordinal, score)` query.
+/// Lower scores come first, whether they are BM25 ranks or timestamps.
+/// Reserve one passage per page before filling spare slots, then restore
+/// the original order for ranking.
 const PAGE_CANDIDATES: &str = "), ranked AS (
     SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score, ordinal) AS position
     FROM scored
@@ -147,8 +148,8 @@ impl VersionFilter {
     }
 }
 
-/// Explicit bounds take precedence. A query with no eligible hits keeps
-/// its cutoff, even when retrying a relaxed or stemmed search.
+/// Resolve the historical cutoff once, including for relaxed and stemmed
+/// searches. Only an explicit version cutoff replaces one in the query.
 fn effective_version(
     query: &Query<'_>,
     options: &PassageSearchOptions,
@@ -163,13 +164,12 @@ fn effective_version(
         TemporalMode::AutoAsOf
     };
     let mut temporal = extract_temporal_intent(query.text, mode, options.reference_date);
-    if !version.has_bounds() {
-        version.as_of = temporal.as_of;
-    } else if temporal.terms.is_some() {
-        // An explicit filter replaces the inferred dates, but leaves the
-        // subject intact. A date-only query still needs its calendar window.
+    if version.has_bounds() && temporal.terms.is_some() {
+        // Explicit filters take precedence over ranking cues. A date-only
+        // query still needs its calendar window to find matching sessions.
         temporal.intent = None;
     }
+    version.as_of = version.as_of.or(temporal.as_of);
     (version, temporal)
 }
 
