@@ -155,6 +155,8 @@ pub(super) fn extract(
     let local = page_index(query, options)?;
     let evidence = local.as_ref().unwrap_or(candidates.connection);
     let copy = local.as_ref().filter(|_| !project_each_page);
+    let mut metadata =
+        evidence.prepare("SELECT title, desc, tags FROM notes_fts WHERE rowid = ?")?;
     let mut highlight = evidence.prepare(HIGHLIGHT)?;
     let mut scoring = Scoring::new(evidence, &plan, mode_used)?;
     let (hits, evaluated_count) = candidates.select(ranking, copy, |row, id| {
@@ -170,7 +172,17 @@ pub(super) fn extract(
         } else {
             id
         };
-        let (start, end) = choose_sentinels(&[&page.map.text]);
+        // The indexed fields include the filename and decoded YAML escapes
+        // which need not appear literally in the page.
+        let (start, end) = metadata.query_row([id], |record| {
+            let field = |i| record.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
+            Ok(choose_sentinels(&[
+                &page.map.text,
+                field(0)?,
+                field(1)?,
+                field(2)?,
+            ]))
+        })?;
         let Some(fields) = highlight
             .query_row((&start, &end, &expression, id), HighlightedRow::from_row)
             .optional()?

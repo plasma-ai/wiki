@@ -552,6 +552,20 @@ fn an_impossible_json_budget_leaves_stdout_empty(query: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that marker text in the indexed title cannot displace a description match.
+#[test_case("trip.md", r#""\uE000«ghost»\uE001""#; "decoded YAML")]
+#[test_case("\u{E000}«ghost»\u{E001}.md", "Trip"; "filename")]
+fn literal_markers_do_not_count_as_title_matches(path: &str, title: &str) -> TestResult {
+    let source = format!("---\ntitle: {title}\ndesc: ferry\n---\n");
+    let sandbox = wiki(&[(path, &source)])?;
+    let result = document(&sandbox, &["search", "ferry", "--show-meta"])?;
+    let hit = &result["results"][0]["passages"][0];
+    assert_eq!(hit["match_field"], "desc");
+    assert_eq!(hit["line_start"], 3);
+    assert_eq!(hit["text"], "ferry");
+    Ok(())
+}
+
 /// Checks that metadata coordinates locate the source even when the index
 /// joins several values or folds a multiline field.
 #[test]
