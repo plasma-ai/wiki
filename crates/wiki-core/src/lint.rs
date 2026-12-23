@@ -49,6 +49,8 @@ pub use crate::lint::file::lint_wrap_mangles;
 pub use crate::lint::links::CheckedLinks;
 pub use crate::lint::links::LinkCheck;
 pub use crate::lint::links::WIKILINK;
+pub(crate) use crate::lint::links::link_prose;
+pub(crate) use crate::lint::links::wikilink_parts;
 
 /// One issue of `lint`: the line v1 prints for it, with its kind and the
 /// fields a reader of `lint --json` branches on.

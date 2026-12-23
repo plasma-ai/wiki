@@ -10,10 +10,13 @@ use wiki_pytext::text;
 use wiki_yaml::ScalarStyle;
 
 use crate::frontmatter::Frontmatter;
+use crate::frontmatter::block;
 use crate::frontmatter::block::BlockIssue;
 use crate::frontmatter::block::BlockKind;
 use crate::frontmatter::block::Field;
 use crate::frontmatter::block::FieldValue;
+use crate::frontmatter::compose;
+use crate::frontmatter::compose::Content;
 use crate::frontmatter::grammar;
 use crate::frontmatter::grammar::Comments;
 use crate::frontmatter::grammar::FlowDepth;
@@ -112,6 +115,38 @@ impl Frontmatter {
         self.scalar_fields()
             .and_then(|fields| field_of(fields, key))
             .is_some_and(|value| matches!(value, FieldValue::Collection))
+    }
+
+    /// Returns the distinct scalar values of a sequence in source order.
+    /// A missing key, a mapping or a nested collection gives no sequence.
+    pub fn scalar_sequence(&self, key: &str) -> Option<Vec<String>> {
+        if !self.is_collection_field(key) {
+            return None;
+        }
+        // The block keeps only the source text of collections. Read the
+        // whole document so an alias can refer to an earlier field.
+        let (body, _) = block::body_lines(self.as_str());
+        let graph = compose::compose(&body).ok()??;
+        let Content::Mapping { pairs, .. } = &graph.node(graph.root()).content else {
+            return None;
+        };
+        let &(_, field) = pairs.iter().find(|&&(id, _)| {
+            matches!(&graph.node(id).content, Content::Scalar { value, .. } if value == key)
+        })?;
+        let Content::Sequence(items) = &graph.node(field).content else {
+            return None;
+        };
+        let mut seen = BTreeSet::new();
+        let mut values = Vec::new();
+        for &id in items {
+            let Content::Scalar { value, .. } = &graph.node(id).content else {
+                return None;
+            };
+            if seen.insert(value) {
+                values.push(value.clone());
+            }
+        }
+        Some(values)
     }
 
     /// Returns the control characters a double-quoted value of `key` holds in

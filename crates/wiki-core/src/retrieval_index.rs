@@ -19,7 +19,6 @@ use rusqlite::Transaction;
 use rusqlite::TransactionBehavior;
 use rusqlite::params;
 use wiki_pytext::path::PurePath;
-use wiki_pytext::text;
 
 use self::chunks::Page;
 use crate::cache::Signature;
@@ -576,55 +575,24 @@ fn resolve_cross_page_edges(
     transaction: &Transaction<'_>,
     context: Context<'_>,
 ) -> Result<(), SearchError> {
-    let mut paths = HashMap::new();
-    let mut stems = HashMap::new();
-    let mut pages = transaction.prepare(
-        "SELECT p.path, c.id FROM pages p JOIN chunks c ON c.page_id = p.id AND c.ordinal = 0",
-    )?;
-    let mut rows = pages.query(())?;
-    while let Some(row) = rows.next()? {
-        context.check_interrupt()?;
-        let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-        let id: i64 = row.get(1)?;
-        let name = path.strip_suffix(".md").unwrap_or(path);
-        paths
-            .entry(text::lower(name))
-            .and_modify(|item| *item = None)
-            .or_insert(Some(id));
-        stems
-            .entry(text::lower(PurePath::stem_of(path)))
-            .and_modify(|item| *item = None)
-            .or_insert(Some(id));
-    }
     transaction.execute(
         "DELETE FROM edges WHERE kind IN ('wikilink', 'supersedes')",
         (),
     )?;
-    let mut links = transaction.prepare(
-        "SELECT w.src, p.folder, w.target FROM wikilinks w JOIN chunks c ON c.id=w.src
-         JOIN pages p ON p.id=c.page_id",
+    // Like lint, read a target from the root, trying its page form before
+    // its literal filename. A miss stays unresolved until that path exists.
+    context.check_interrupt()?;
+    transaction.execute(
+        "INSERT OR IGNORE INTO edges(src, dst, kind, weight)
+         SELECT w.src, c.id, 'wikilink', 1.0
+         FROM wikilinks w
+         LEFT JOIN pages page ON page.path = w.target || '.md'
+         LEFT JOIN pages file ON file.path = w.target
+         JOIN chunks c ON c.page_id = coalesce(page.id, file.id) AND c.ordinal = 0
+         WHERE w.src != c.id",
+        (),
     )?;
-    let mut rows = links.query(())?;
-    let mut insert = transaction.prepare(
-        "INSERT OR IGNORE INTO edges(src, dst, kind, weight) VALUES (?, ?, 'wikilink', 1.0)",
-    )?;
-    while let Some(row) = rows.next()? {
-        context.check_interrupt()?;
-        let src: i64 = row.get(0)?;
-        let folder = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
-        let target = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
-        let target = text::lower(target.trim_start_matches('/'));
-        let key = target.strip_suffix(".md").unwrap_or(&target);
-        let dst = paths
-            .get(key)
-            .or_else(|| paths.get(&format!("{}/{key}", text::lower(folder))))
-            .or_else(|| stems.get(key));
-        if let Some(&Some(dst)) = dst
-            && dst != src
-        {
-            insert.execute((src, dst))?;
-        }
-    }
+    context.check_interrupt()?;
     transaction.execute(
         "INSERT OR IGNORE INTO edges(src, dst, kind, weight)
          SELECT cn.id, co.id, 'supersedes', 1.0

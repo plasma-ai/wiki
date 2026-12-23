@@ -16,7 +16,7 @@ fn related_pages_obey_the_same_filters_as_direct_matches() -> TestResult {
     let sandbox = wiki(&[
         (
             "ops/order.md",
-            &format!("{voyage}Purchasing a ferry. INC-123 [[invoice]] [[archive]]\n"),
+            &format!("{voyage}Purchasing a ferry. INC-123 [[ops/invoice]] [[ops/archive]]\n"),
         ),
         ("ops/invoice.md", &format!("{voyage}Paid in full.\n")),
         (
@@ -54,28 +54,92 @@ fn related_pages_obey_the_same_filters_as_direct_matches() -> TestResult {
     Ok(())
 }
 
-/// Checks that a short link stops resolving as soon as the target name becomes ambiguous.
+/// Checks that a stale link cannot lead to an unrelated page with the same name.
 #[test]
-fn a_new_page_can_make_an_existing_link_ambiguous() -> TestResult {
+fn links_stay_relative_to_the_root_after_a_rename() -> TestResult {
     let sandbox = wiki(&[
-        ("trip.md", "Ferry times in [[schedule]].\n"),
+        ("south/trip.md", "Ferry times in [[schedule]].\n"),
         ("south/schedule.md", "Depart at noon.\n"),
+        ("schedule.md", "Depart at dawn.\n"),
     ])?;
-    let search = || document(&sandbox, &["search", "ferry", "--hops", "2"]);
-    assert_eq!(paths(&search()?), ["trip.md", "south/schedule.md"]);
+    let search = || document(&sandbox, &["search", "ferry", "--hops", "1"]);
+    let first = search()?;
+    assert_eq!(paths(&first), ["south/trip.md", "schedule.md"]);
 
-    fs::create_dir(sandbox.work().join("north"))?;
-    fs::write(
-        sandbox.work().join("north/schedule.md"),
-        "Depart at dawn.\n",
-    )?;
-    assert_eq!(paths(&search()?), ["trip.md"]);
+    let root = sandbox.work();
+    fs::rename(root.join("schedule.md"), root.join("timetable.md"))?;
+    let stale = search()?;
+    assert_eq!(paths(&stale), ["south/trip.md"]);
+    let saved = sandbox.run(&["update", "--snapshot"])?;
+    assert!(saved.status.success(), "{saved}");
+    assert_eq!(search()?, stale);
 
-    fs::write(
-        sandbox.work().join("trip.md"),
-        "Ferry times in [[north/schedule]].\n",
+    fs::rename(root.join("timetable.md"), root.join("schedule.md"))?;
+    assert_eq!(search()?, first);
+    let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
+    let snapshot = document(
+        &sandbox,
+        &["search", "ferry", "--hops", "1", "--snapshot", id],
     )?;
-    assert_eq!(paths(&search()?), ["trip.md", "north/schedule.md"]);
+    assert_eq!(snapshot, stale);
+    Ok(())
+}
+
+/// Checks that only complete links in prose contribute graph edges and wikilink mentions.
+#[test]
+fn links_skip_examples_and_keep_table_aliases() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "trip.md",
+            concat!(
+                "Ferry times in `[[inline]]`. <!-- [[hidden]]\n",
+                "[[comment]] -->\n",
+                "\n    [[indented]]\n\n",
+                "~~~text\n[[fenced]]\n~~~\n",
+                "<!-- start: no-lint -->\n[[example]]\n<!-- end: no-lint -->\n",
+                "| [[south/schedule.md\\|Departures]] |\n",
+                "[[broken\n",
+            ),
+        ),
+        ("south/schedule.md", "Depart at dawn.\n"),
+        ("inline.md", "Inline.\n"),
+        ("hidden.md", "Hidden.\n"),
+        ("comment.md", "Comment.\n"),
+        ("indented.md", "Indented.\n"),
+        ("fenced.md", "Fenced.\n"),
+        ("example.md", "Example.\n"),
+        ("broken.md", "Broken.\n"),
+    ])?;
+    let result = document(&sandbox, &["search", "ferry", "--hops", "1"])?;
+    assert_eq!(paths(&result), ["trip.md", "south/schedule.md"]);
+    let map = document(&sandbox, &["map", "--entities"])?;
+    let entities = map["entities"].as_array().expect("entities");
+    assert_eq!(entities.len(), 1, "{map}");
+    assert_eq!(entities[0]["normalized"], "departures");
+    Ok(())
+}
+
+/// Checks that a quoted comma in an ID cannot retire a different page.
+#[test]
+fn current_only_follows_whole_revision_ids() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "archive.md",
+            "---\nmemory_id: Archive\n---\nBudget overview.\n",
+        ),
+        (
+            "old.md",
+            "---\nmemory_id: 'Archive, 2023'\n---\nBudget 100.\n",
+        ),
+        (
+            "new.md",
+            "---\nsupersedes: [\"Archive, 2023\"]\n---\nBudget 150.\n",
+        ),
+    ])?;
+    let results = document(&sandbox, &["search", "budget", "--current-only"])?;
+    let mut current = paths(&results);
+    current.sort_unstable();
+    assert_eq!(current, ["archive.md", "new.md"]);
     Ok(())
 }
 

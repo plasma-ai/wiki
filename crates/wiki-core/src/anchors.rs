@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
+use wiki_format::ScalarStyle;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
@@ -13,6 +15,7 @@ use wiki_pytext::unicode;
 
 use crate::evidence::is_closing_fence;
 use crate::evidence::opening_fence;
+use crate::lint;
 
 /// Structural entity category extracted deterministically from page text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -76,13 +79,6 @@ pub(crate) struct RevisionSpec {
     /// Explicit list of older `memory_id` values superseded by this page.
     pub(crate) supersedes: Vec<String>,
 }
-
-/// Prose wikilink matcher (`[[target]]` or `[[target|alias]]`), matching
-/// `lint/links.rs` without importing lint diagnostics.
-static WIKILINK_RE: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(r"\[\[([^\]|]+)(?:\|([^\]]*))?\]\]", Flags::default())
-        .expect("wikilink regex should compile")
-});
 
 /// Email address matcher.
 static EMAIL_RE: LazyLock<Pattern> = LazyLock::new(|| {
@@ -294,18 +290,29 @@ pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> Revisi
     let Some(fm) = frontmatter else {
         return RevisionSpec::default();
     };
-    let memory_id = fm
-        .read_field("memory_id")
-        .ok()
-        .flatten()
-        .map(|v| strip_scalar(&v))
-        .filter(|v| !v.is_empty());
-    let supersedes = fm
-        .read_field("supersedes")
-        .ok()
-        .flatten()
-        .map(|raw| parse_supersedes_list(&raw))
-        .unwrap_or_default();
+    let memory_id = match fm.block().field("memory_id") {
+        Some(FieldValue::Scalar(value)) => Some(text::strip(&value.text)),
+        _ => None,
+    }
+    .filter(|id| !id.is_empty())
+    .map(str::to_owned);
+    // Only a plain scalar is shorthand for comma-separated IDs. Quoted
+    // scalars and sequence items can contain commas of their own.
+    let ids = match fm.block().field("supersedes") {
+        Some(FieldValue::Scalar(value)) if value.style == ScalarStyle::Plain => {
+            value.text.split(',').map(str::to_owned).collect()
+        }
+        Some(FieldValue::Scalar(value)) => vec![value.text.clone()],
+        Some(FieldValue::Collection) => fm.scalar_sequence("supersedes").unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let mut seen = BTreeSet::new();
+    let supersedes = ids
+        .iter()
+        .map(|id| text::strip(id))
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .map(str::to_owned)
+        .collect();
     RevisionSpec {
         memory_id,
         supersedes,
@@ -326,8 +333,12 @@ pub(crate) fn extract_anchors(
     let mut wikilinks = Vec::new();
     let mut fence: Option<(u8, usize, bool)> = None;
 
-    for (offset, line) in text::split_lines(body).enumerate() {
+    let (masked, suppressed) = lint::link_prose(body);
+    let lines = text::split_lines(body).zip(masked.split('\n'));
+    for (offset, (line, prose)) in lines.enumerate() {
         let line_number = body_first_line + offset;
+        // Transcript containers still yield tickets and names. Only prose
+        // contributes wikilinks, even inside an archived conversation.
         if let Some((fence_char, fence_len, is_transcript)) = fence {
             if is_closing_fence(line, fence_char, fence_len) {
                 fence = None;
@@ -344,6 +355,11 @@ pub(crate) fn extract_anchors(
             continue;
         }
 
+        let line = if fence.is_some() { line } else { prose };
+        if suppressed.contains(&(offset + 1)) {
+            continue;
+        }
+
         // Keep the first spelling of each entity on this line. The map
         // orders mentions by kind and name regardless of encounter order.
         let mut mentions = BTreeMap::new();
@@ -353,18 +369,22 @@ pub(crate) fn extract_anchors(
                 .or_insert_with(|| display.to_owned());
         };
 
-        for matched in WIKILINK_RE.finditer(line) {
-            let target = text::strip(matched.get(1).unwrap_or_default());
-            if target.is_empty() || target.contains('[') {
+        for matched in lint::WIKILINK.finditer(prose) {
+            // Lint diagnoses unfinished links too. Only follow closed ones.
+            if !prose[matched.end()..].starts_with("]]") {
                 continue;
             }
-            let page_target = target.split('#').next().map_or("", text::strip);
+            let written = matched.get(1).expect("a wikilink should have a target");
+            let (_, page_target, anchor) = lint::wikilink_parts(written);
+            if page_target.contains('[') || page_target.is_empty() && anchor.is_empty() {
+                continue;
+            }
             let display = matched
                 .get(2)
                 .map(text::strip)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(if page_target.is_empty() {
-                    target
+                    anchor
                 } else {
                     page_target
                 });
@@ -434,32 +454,6 @@ pub(crate) fn extract_topic_terms(source: &str) -> Vec<String> {
     terms
 }
 
-/// Strips optional surrounding YAML quotes and whitespace from a scalar value.
-fn strip_scalar(raw: &str) -> String {
-    text::strip(text::strip(raw).trim_matches(|ch| matches!(ch, '\'' | '"'))).to_owned()
-}
-
-/// Reads one revision ID, comma-separated IDs, or a flow or block sequence.
-/// The frontmatter reader joins the lines of a block sequence with spaces.
-fn parse_supersedes_list(raw: &str) -> Vec<String> {
-    let raw = text::strip(raw);
-    let (items, separator) = if let Some(items) = raw.strip_prefix("- ") {
-        (items, " - ")
-    } else {
-        let items = raw
-            .strip_prefix('[')
-            .and_then(|v| v.strip_suffix(']'))
-            .unwrap_or(raw);
-        (items, ",")
-    };
-    let mut seen = BTreeSet::new();
-    items
-        .split(separator)
-        .map(strip_scalar)
-        .filter(|id| !id.is_empty() && seen.insert(id.clone()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::extract_anchors;
@@ -518,6 +512,11 @@ Inside transcript container: service-router and INC-902.\n\
     #[test]
     fn reads_revision_metadata() {
         for (value, expected) in [
+            ("'m,1'", vec!["m,1"]),
+            ("[\"m,1\", 'm - 2']", vec!["m,1", "m - 2"]),
+            ("\n  - 'm,1'\n  - \"m\\u00202\"", vec!["m,1", "m 2"]),
+            ("[m1, [m2]]", vec![]),
+            ("{name: m1}", vec![]),
             ("-m1", vec!["-m1"]),
             ("m1, m2", vec!["m1", "m2"]),
             ("['m1', \"m2\", m1]", vec!["m1", "m2"]),

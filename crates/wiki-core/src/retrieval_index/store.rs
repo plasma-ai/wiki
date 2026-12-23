@@ -31,8 +31,8 @@ use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::search::SearchError;
 
-/// Keep the link target even while that page is absent. An incremental
-/// refresh can add a target or make a previously unique stem ambiguous.
+/// Keep the link target even while that page is absent. A refresh can
+/// add the target without rereading the page that links to it.
 const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE pages (
         id INTEGER PRIMARY KEY,

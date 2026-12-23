@@ -4,6 +4,7 @@
 //! [`Block::compose`] ports that reading, `_compose_block`, step for step, over
 //! the graph the `compose` module builds.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -99,28 +100,7 @@ impl Block {
     /// [`Frontmatter::block`](crate::Frontmatter::block), which keeps what
     /// this returns with the text.
     pub fn compose(frontmatter: &str) -> Self {
-        // The body between the fences.
-        let lines: Vec<&str> = frontmatter.split('\n').collect();
-        let mut lines = lines.as_slice();
-        let mut offset = 0;
-        if let Some((first, rest)) = lines.split_first()
-            && text::strip(text::lstrip_chars(first, BYTE_ORDER_MARK)) == FENCE
-        {
-            lines = rest;
-            offset = 1;
-        }
-        if let Some((last, rest)) = lines.split_last()
-            && text::rstrip(last) == FENCE
-        {
-            lines = rest;
-        }
-        // A byte order mark that opens a line is no part of the body the
-        // reader is given.
-        let mut joined = lines.join("\n");
-        joined.push('\n');
-        // libyaml excludes a leading byte order mark from its offsets. Strip
-        // the whole prefix in the parsing copy so keys keep their source lines.
-        let body = patterns::LINE_BOM.sub_with(&joined, |_| "");
+        let (body, offset) = body_lines(frontmatter);
         // Nesting past the bound is refused on the line that passes it.
         if let Some(deep) = nested_too_deep(&body) {
             let reason = format!("collections nested deeper than {MAX_NESTING} levels");
@@ -274,6 +254,34 @@ impl Block {
             aliased: false,
         }
     }
+}
+
+/// Returns the content between the fences and its line offset.
+pub(super) fn body_lines(frontmatter: &str) -> (String, usize) {
+    let lines: Vec<&str> = frontmatter.split('\n').collect();
+    let mut lines = lines.as_slice();
+    let mut offset = 0;
+    if let Some((first, rest)) = lines.split_first()
+        && text::strip(text::lstrip_chars(first, BYTE_ORDER_MARK)) == FENCE
+    {
+        lines = rest;
+        offset = 1;
+    }
+    if let Some((last, rest)) = lines.split_last()
+        && text::rstrip(last) == FENCE
+    {
+        lines = rest;
+    }
+    // A byte order mark that opens a line is no part of the body the
+    // reader is given.
+    let mut joined = lines.join("\n");
+    joined.push('\n');
+    // libyaml excludes a leading byte order mark from its offsets. Strip
+    // the whole prefix in the parsing copy so keys keep their source lines.
+    if let Cow::Owned(unmarked) = patterns::LINE_BOM.sub_with(&joined, |_| "") {
+        joined = unmarked;
+    }
+    (joined, offset)
 }
 
 /// What the body of a frontmatter block is to a strict YAML reader.
