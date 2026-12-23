@@ -54,6 +54,85 @@ fn related_pages_obey_the_same_filters_as_direct_matches() -> TestResult {
     Ok(())
 }
 
+/// A link outweighs adjacency, and links from different seeds reinforce each other.
+#[test]
+fn adjacent_sections_leave_room_for_linked_pages() -> TestResult {
+    let sandbox = wiki(&[("statement.md", "Totals.\n")])?;
+    let root = sandbox.work();
+    for day in 1..=6 {
+        let shared = if day <= 2 { " [[statement]]" } else { "" };
+        fs::write(
+            root.join(format!("log{day}.md")),
+            format!(
+                "## Morning\nOpen.\n## Noon\nFerry [[receipt{day}]]{shared}\n## Night\nClose.\n"
+            ),
+        )?;
+        fs::write(root.join(format!("receipt{day}.md")), "Paid.\n")?;
+    }
+    let result = document(
+        &sandbox,
+        &["search", "ferry", "--hops", "1", "--limit", "24"],
+    )?;
+    let hits = paths(&result);
+    assert_eq!(hits.len(), 13, "{hits:?}");
+    assert_eq!(hits[6], "statement.md");
+    Ok(())
+}
+
+/// A link and a ticket on an overlapping line are reachable from either passage.
+#[test]
+fn overlapping_mentions_expand_both_passages_and_count_once() -> TestResult {
+    let log = format!(
+        "boarding\r\n{}[[receipt]] INC-123\r\nlanding\r\n",
+        "entry\r\n".repeat(253)
+    );
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("receipt.md", "Paid.\n"),
+        ("ticket.md", "INC-123\n"),
+    ])?;
+    for query in ["boarding", "landing"] {
+        let result = document(&sandbox, &["search", query, "--entities"])?;
+        assert_eq!(
+            paths(&result),
+            ["log.md", "receipt.md", "ticket.md"],
+            "{query}"
+        );
+    }
+    let map = document(&sandbox, &["map", "--entity", "INC-123"])?;
+    assert_eq!(map["entities"][0]["mentions_count"], 2);
+    assert_eq!(
+        map["entities"][0]["mentions"],
+        json!([{"path": "log.md", "line": 255}, {"path": "ticket.md", "line": 1}])
+    );
+    Ok(())
+}
+
+/// A split line yields only the links and mentions in the matching part.
+#[test]
+fn graph_expansion_uses_the_original_bytes_of_long_lines() -> TestResult {
+    let log = format!(
+        "## Log\r\nboarding INC-456 `{0}`<!--{0}--> [[receipt]] INC-123 INC-456 landing\r\n",
+        "雪".repeat(6_000)
+    );
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("receipt.md", "Paid.\n"),
+        ("ticket.md", "INC-123\n"),
+        ("shared.md", "INC-456\n"),
+    ])?;
+    let early = document(&sandbox, &["search", "boarding", "--entities"])?;
+    assert_eq!(paths(&early), ["log.md", "shared.md"]);
+    let late = document(&sandbox, &["search", "landing", "--entities"])?;
+    assert_eq!(
+        paths(&late),
+        ["log.md", "receipt.md", "shared.md", "ticket.md"]
+    );
+    let map = document(&sandbox, &["map", "--entity", "INC-456"])?;
+    assert_eq!(map["entities"][0]["mentions_count"], 2);
+    Ok(())
+}
+
 /// Checks that a stale link cannot lead to an unrelated page with the same name.
 #[test]
 fn links_stay_relative_to_the_root_after_a_rename() -> TestResult {
@@ -140,6 +219,31 @@ fn current_only_follows_whole_revision_ids() -> TestResult {
     let mut current = paths(&results);
     current.sort_unstable();
     assert_eq!(current, ["archive.md", "new.md"]);
+    Ok(())
+}
+
+/// Only a string ID can refer to the version whose name is the word null.
+#[test]
+fn current_only_ignores_null_revision_ids() -> TestResult {
+    let sandbox = wiki(&[
+        ("empty.md", "---\nmemory_id: null\n---\nBudget.\n"),
+        ("named.md", "---\nmemory_id: 'null'\n---\nBudget.\n"),
+    ])?;
+    for (value, expected) in [
+        ("null", vec!["empty.md", "named.md", "new.md"]),
+        ("[null]", vec!["empty.md", "named.md", "new.md"]),
+        ("[null, 'null']", vec!["empty.md", "new.md"]),
+        ("!!str null", vec!["empty.md", "new.md"]),
+    ] {
+        fs::write(
+            sandbox.work().join("new.md"),
+            format!("---\nsupersedes: {value}\n---\nBudget.\n"),
+        )?;
+        let results = document(&sandbox, &["search", "budget", "--current-only"])?;
+        let mut current = paths(&results);
+        current.sort_unstable();
+        assert_eq!(current, expected, "{value}");
+    }
     Ok(())
 }
 

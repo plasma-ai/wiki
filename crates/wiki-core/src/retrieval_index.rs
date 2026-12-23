@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
@@ -629,28 +630,32 @@ impl<'tx> WriteStatements<'tx> {
             ids.push(id);
         }
 
-        // Overlapping chunks share some lines. Keep the first match.
-        let containing = |line| {
-            let index =
-                page.chunks[..ids.len()].partition_point(|chunk| chunk.span.line_end < line);
-            ids.get(index).copied()
+        // A line can be shared by overlapping passages or split into
+        // several pieces. Use the original bytes to find all intersections.
+        let chunks = &page.chunks[..ids.len()];
+        let containing = |bytes: &Range<u64>| {
+            let first = chunks.partition_point(|chunk| chunk.span.byte_end <= bytes.start);
+            let end = chunks.partition_point(|chunk| chunk.span.byte_start < bytes.end);
+            &ids[first..end]
         };
         for anchor in &page.anchors {
-            let Some(id) = containing(anchor.line) else {
-                continue;
-            };
             let kind = anchor.kind.as_str();
             self.entity.execute((kind, &anchor.normalized))?;
-            self.mention.execute((
-                id,
-                sql_index(anchor.line),
-                &anchor.display,
-                kind,
-                &anchor.normalized,
-            ))?;
+            // A map counts one mention per line. Only the first chunk
+            // carries its spelling, but every chunk can follow it.
+            let mut display = Some(&anchor.display);
+            for id in anchor.occurrences.iter().flat_map(containing) {
+                self.mention.execute((
+                    id,
+                    sql_index(anchor.line),
+                    display.take(),
+                    kind,
+                    &anchor.normalized,
+                ))?;
+            }
         }
         for link in &page.wikilinks {
-            if let Some(id) = containing(link.line) {
+            for id in containing(&link.bytes) {
                 self.wikilink.execute((id, &link.page_target))?;
             }
         }

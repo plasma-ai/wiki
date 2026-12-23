@@ -134,7 +134,7 @@ fn map_entities_inner(
          JOIN mentions m ON m.entity_id = e.id \
          JOIN chunks c ON c.id = m.chunk_id \
          JOIN pages p ON p.id = c.page_id \
-         WHERE 1 = 1",
+         WHERE m.display IS NOT NULL",
     );
     let mut params: Vec<Value> = Vec::new();
     if let Some(target) = entity_filter {
@@ -176,7 +176,7 @@ fn map_entities_inner(
              FROM mentions m \
              JOIN chunks c ON c.id = m.chunk_id \
              JOIN pages p ON p.id = c.page_id \
-             WHERE m.entity_id = ?",
+             WHERE m.entity_id = ? AND m.display IS NOT NULL",
         );
         let mut m_params = vec![Value::Integer(entity_id)];
         append_eligibility_filters(&mut m_sql, &mut m_params, &scope, version);

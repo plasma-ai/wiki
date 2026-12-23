@@ -74,6 +74,7 @@ pub use crate::markdown::find_heading;
 pub use crate::markdown::mask_code;
 pub use crate::markdown::mask_comments;
 pub use crate::markdown::mask_indented_code;
+pub use crate::markdown::prose_columns;
 pub use crate::page::body_words;
 pub use crate::page::parse_page;
 pub use crate::page::render_page;

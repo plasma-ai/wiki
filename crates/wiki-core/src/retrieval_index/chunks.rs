@@ -85,7 +85,7 @@ pub(super) fn extract(
         relative,
         dates.event_at,
     );
-    let (anchors, wikilinks) = extract_anchors(body, first + 1);
+    let (anchors, wikilinks) = extract_anchors(body, &lines.lines[first..], MAX_BYTES);
 
     Ok(Page {
         title: meta.title,

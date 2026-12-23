@@ -122,7 +122,7 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
         chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
         line INTEGER NOT NULL,
-        display TEXT NOT NULL,
+        display TEXT,
         PRIMARY KEY(entity_id, chunk_id, line)
     );
     CREATE INDEX mentions_chunk ON mentions(chunk_id, entity_id);

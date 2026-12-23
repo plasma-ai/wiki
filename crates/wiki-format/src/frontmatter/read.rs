@@ -10,6 +10,7 @@ use wiki_pytext::text;
 use wiki_yaml::ScalarStyle;
 
 use crate::frontmatter::Frontmatter;
+use crate::frontmatter::ScalarTag;
 use crate::frontmatter::block;
 use crate::frontmatter::block::BlockIssue;
 use crate::frontmatter::block::BlockKind;
@@ -117,7 +118,7 @@ impl Frontmatter {
             .is_some_and(|value| matches!(value, FieldValue::Collection))
     }
 
-    /// Returns the distinct scalar values of a sequence in source order.
+    /// Returns the distinct non-null scalars of a sequence in source order.
     /// A missing key, a mapping or a nested collection gives no sequence.
     pub fn scalar_sequence(&self, key: &str) -> Option<Vec<String>> {
         if !self.is_collection_field(key) {
@@ -139,10 +140,10 @@ impl Frontmatter {
         let mut seen = BTreeSet::new();
         let mut values = Vec::new();
         for &id in items {
-            let Content::Scalar { value, .. } = &graph.node(id).content else {
+            let Content::Scalar { value, tag, .. } = &graph.node(id).content else {
                 return None;
             };
-            if seen.insert(value) {
+            if tag.as_str() != ScalarTag::Null.as_str() && seen.insert(value) {
                 values.push(value.clone());
             }
         }

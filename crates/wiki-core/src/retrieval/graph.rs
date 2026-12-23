@@ -115,9 +115,10 @@ fn fetch_eligible_neighbors(
     let mut acc: HashMap<GraphNode, f64> = HashMap::new();
     let fanout_i64 = i64::try_from(fanout).unwrap_or(i64::MAX);
 
-    // 1. Explicit edges (outgoing & incoming).
+    // 1. Count each neighbor once per seed before limiting the fanout.
+    // Each adjacent pair has both a next edge and a previous edge.
     let mut edge_sql = String::from(
-        "SELECT p.path, c.ordinal, c.id, e.weight \
+        "SELECT p.path, c.ordinal, c.id, MAX(e.weight) AS weight \
          FROM edges e \
          JOIN chunks c ON c.id = CASE WHEN e.src = ? THEN e.dst ELSE e.src END \
          JOIN pages p ON p.id = c.page_id \
@@ -130,7 +131,7 @@ fn fetch_eligible_neighbors(
         Value::Integer(src_chunk),
     ];
     eligibility.append(&mut edge_sql, &mut edge_params);
-    edge_sql.push_str(" ORDER BY e.weight DESC, p.path, c.ordinal LIMIT ?");
+    edge_sql.push_str(" GROUP BY c.id ORDER BY weight DESC, p.path, c.ordinal LIMIT ?");
     edge_params.push(Value::Integer(fanout_i64));
 
     {
@@ -140,7 +141,7 @@ fn fetch_eligible_neighbors(
         })?;
         for item in rows {
             let (dst, weight) = item?;
-            *acc.entry(dst).or_insert(0.0) += weight;
+            acc.insert(dst, weight);
         }
     }
 

@@ -1,18 +1,22 @@
 //! Deterministic entity, wikilink, revision, and topic extraction for
 //! structural retrieval and derived-cache maps.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
 use wiki_format::ScalarStyle;
+use wiki_format::ScalarTag;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
 use wiki_pytext::unicode;
 
+use crate::evidence::LineRecord;
 use crate::evidence::is_closing_fence;
 use crate::evidence::opening_fence;
 use crate::lint;
@@ -60,6 +64,8 @@ pub(crate) struct ExtractedAnchor {
     pub(crate) display: String,
     /// 1-based physical line number inside the source file.
     pub(crate) line: usize,
+    /// Original byte ranges used to locate this name in body chunks.
+    pub(crate) occurrences: Vec<Range<u64>>,
 }
 
 /// One wikilink discovered in page prose.
@@ -67,8 +73,8 @@ pub(crate) struct ExtractedAnchor {
 pub(crate) struct ExtractedWikilink {
     /// Target page path (fragment `#...` stripped).
     pub(crate) page_target: String,
-    /// 1-based physical line number inside the source file.
-    pub(crate) line: usize,
+    /// Original byte range used to locate this link in body chunks.
+    pub(crate) bytes: Range<u64>,
 }
 
 /// Explicit revision-chain metadata read from page frontmatter.
@@ -290,7 +296,12 @@ pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> Revisi
     let Some(fm) = frontmatter else {
         return RevisionSpec::default();
     };
-    let memory_id = match fm.block().field("memory_id") {
+    // A quoted or explicitly string-tagged "null" is still a valid ID.
+    let field = |key| match fm.block().field(key) {
+        Some(FieldValue::Scalar(value)) if value.tag == ScalarTag::Null.as_str() => None,
+        field => field,
+    };
+    let memory_id = match field("memory_id") {
         Some(FieldValue::Scalar(value)) => Some(text::strip(&value.text)),
         _ => None,
     }
@@ -298,7 +309,7 @@ pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> Revisi
     .map(str::to_owned);
     // Only a plain scalar is shorthand for comma-separated IDs. Quoted
     // scalars and sequence items can contain commas of their own.
-    let ids = match fm.block().field("supersedes") {
+    let ids = match field("supersedes") {
         Some(FieldValue::Scalar(value)) if value.style == ScalarStyle::Plain => {
             value.text.split(',').map(str::to_owned).collect()
         }
@@ -320,23 +331,25 @@ pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> Revisi
 }
 
 /// Extracts deterministic entity anchors and wikilinks from a page's body
-/// lines starting at 1-based physical line `body_first_line`.
+/// lines with their original source locations.
 ///
 /// Respects normal Markdown code fences (` ``` `) while keeping `~~~~text` /
 /// `~~~text` transcript containers searchable so archived logs yield anchors.
 #[must_use]
 pub(crate) fn extract_anchors(
     body: &str,
-    body_first_line: usize,
+    records: &[LineRecord],
+    max_bytes: usize,
 ) -> (Vec<ExtractedAnchor>, Vec<ExtractedWikilink>) {
     let mut anchors = Vec::new();
     let mut wikilinks = Vec::new();
     let mut fence: Option<(u8, usize, bool)> = None;
 
     let (masked, suppressed) = lint::link_prose(body);
+    let columns = LazyCell::new(|| wiki_format::prose_columns(body));
     let lines = text::split_lines(body).zip(masked.split('\n'));
     for (offset, (line, prose)) in lines.enumerate() {
-        let line_number = body_first_line + offset;
+        let source = &records[offset];
         // Transcript containers still yield tickets and names. Only prose
         // contributes wikilinks, even inside an archived conversation.
         if let Some((fence_char, fence_len, is_transcript)) = fence {
@@ -355,19 +368,40 @@ pub(crate) fn extract_anchors(
             continue;
         }
 
+        let split = line.len() > max_bytes;
         let line = if fence.is_some() { line } else { prose };
         // Examples in no-lint regions contribute neither mentions nor links.
         if suppressed.contains(&(offset + 1)) {
             continue;
         }
 
+        // Only a hard split can place parts of a line in different chunks.
+        // Inline code and comments shorten the prose we search.
+        let bytes = |range: Range<usize>| {
+            if !split {
+                return source.raw_start..source.raw_end;
+            }
+            let byte = |column| {
+                let column = if line.len() == source.decoded_end - source.decoded_start {
+                    column
+                } else {
+                    columns(offset, column)
+                };
+                source.raw_start + column as u64
+            };
+            byte(range.start)..byte(range.end - 1) + 1
+        };
+
         // Keep the first spelling of each entity on this line. The map
         // orders mentions by kind and name regardless of encounter order.
         let mut mentions = BTreeMap::new();
-        let mut record = |kind, display: &str| {
-            mentions
+        let mut record = |kind, display: &str, range| {
+            let (_, occurrences) = mentions
                 .entry((kind, normalize_entity_name(display)))
-                .or_insert_with(|| display.to_owned());
+                .or_insert_with(|| (display.to_owned(), Vec::with_capacity(1)));
+            if split || occurrences.is_empty() {
+                occurrences.push(range);
+            }
         };
 
         for matched in lint::WIKILINK.finditer(prose) {
@@ -389,13 +423,14 @@ pub(crate) fn extract_anchors(
                 } else {
                     page_target
                 });
+            let range = bytes(matched.start()..matched.end() + 2);
             if !page_target.is_empty() {
                 wikilinks.push(ExtractedWikilink {
                     page_target: page_target.to_owned(),
-                    line: line_number,
+                    bytes: range.clone(),
                 });
             }
-            record(AnchorKind::Wikilink, display);
+            record(AnchorKind::Wikilink, display, range);
         }
 
         // Word boundaries can require backtracking on Unicode input. When
@@ -410,7 +445,8 @@ pub(crate) fn extract_anchors(
             for matched in pattern.try_finditer(line).map_while(Result::ok) {
                 // Only the handle pattern captures a group, to omit the
                 // preceding delimiter from the displayed name.
-                let display = matched.get(1).unwrap_or_else(|| matched.as_str());
+                let range = matched.span(1).unwrap_or_else(|| matched.range());
+                let display = &line[range.clone()];
                 if kind == AnchorKind::Identifier && display.len() < 4 {
                     continue;
                 }
@@ -423,15 +459,16 @@ pub(crate) fn extract_anchors(
                         continue;
                     }
                 }
-                record(kind, display);
+                record(kind, display, bytes(range));
             }
         }
-        for ((kind, normalized), display) in mentions {
+        for ((kind, normalized), (display, occurrences)) in mentions {
             anchors.push(ExtractedAnchor {
                 kind,
                 normalized,
                 display,
-                line: line_number,
+                line: source.number,
+                occurrences,
             });
         }
     }
@@ -460,6 +497,7 @@ mod tests {
     use super::extract_anchors;
     use super::extract_revision_spec;
     use super::extract_topic_terms;
+    use crate::evidence::LineMap;
 
     /// Checks that anchors retain their physical lines and skip fenced code.
     #[test]
@@ -473,10 +511,12 @@ Ticket PROJ-1234 tracks service-router retirement led by Sarah Chen.\n\
 ~~~~text\n\
 Inside transcript container: service-router and INC-902.\n\
 ~~~~\n";
-        let (anchors, links) = extract_anchors(body, 5);
+        let raw = format!("\n\n\n\n{body}");
+        let lines = LineMap::from_raw_bytes(raw.as_bytes()).expect("UTF-8");
+        let (anchors, links) = extract_anchors(body, &lines.lines[4..], usize::MAX);
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].page_target, "teams/platform");
-        assert_eq!(links[0].line, 5);
+        assert_eq!(links[0].bytes.start, lines.lines[4].raw_start);
         let mentions: Vec<_> = anchors
             .iter()
             .map(|a| (a.line, a.kind.as_str(), a.normalized.as_str()))
@@ -498,10 +538,9 @@ Inside transcript container: service-router and INC-902.\n\
     /// Checks that spelling variants share an anchor without losing link targets.
     #[test]
     fn keeps_the_first_alias_on_each_line() {
-        let (anchors, links) = extract_anchors(
-            "[[a|Café]] [[b|CAFE\u{301}]] 2024-03-17 a-b\n[[#local]] [[bad[x]] [[   ]]",
-            1,
-        );
+        let body = "[[a|Café]] [[b|CAFE\u{301}]] 2024-03-17 a-b\n[[#local]] [[bad[x]] [[   ]]";
+        let lines = LineMap::from_raw_bytes(body.as_bytes()).expect("UTF-8");
+        let (anchors, links) = extract_anchors(body, &lines.lines, usize::MAX);
         assert_eq!(links.len(), 2);
         assert_eq!(anchors.len(), 2);
         assert_eq!(anchors[0].display, "Café");
