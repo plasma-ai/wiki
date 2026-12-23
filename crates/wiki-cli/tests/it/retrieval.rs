@@ -576,8 +576,14 @@ fn unreadable_database_header_survives_a_search() -> TestResult {
     fs::create_dir_all(&cache)?;
     let database = cache.join("retrieval.v7.db");
     fs::write(&database, "unrecognized database")?;
-    let result = document(&sandbox, &["search", "purchasing", "--unit", "passage"])?;
-    assert_eq!(paths(&result), ["a.md"]);
+    let output = sandbox.run(&["search", "purchasing", "--unit", "passage", "--json"])?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(
+        output.stderr,
+        "warning: Using a temporary passage index because .wiki/cache/retrieval.v7.db has an \
+         unreadable header. Stop searches and move the database and its journals aside to rebuild it.\n"
+    );
+    assert_eq!(paths(&serde_json::from_str(&output.stdout)?), ["a.md"]);
     assert_eq!(fs::read(database)?, b"unrecognized database");
     Ok(())
 }

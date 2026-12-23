@@ -32,6 +32,9 @@ const OVERLAP: usize = 48;
 /// Split even a single long line at a UTF-8 character boundary.
 const MAX_BYTES: usize = 32 * 1024;
 
+/// Cap overlapping bytes at the same fraction as overlapping words.
+const OVERLAP_BYTES: usize = MAX_BYTES * OVERLAP / MAX_WORDS;
+
 pub(super) struct Chunk {
     pub(super) span: SourceSpan,
     pub(super) heading: String,
@@ -101,37 +104,50 @@ pub(super) fn extract(
 fn split(lines: &LineMap<'_>, first: usize, event: Option<i64>) -> Vec<Chunk> {
     let mut chunks = Vec::new();
     let mut start = first;
+    let mut last = first;
     let mut words = 0;
     for index in first..lines.lines.len() {
         let line = lines.slice_lines(index, index);
         let count = text::split(line).count();
+        // Blank lines separate paragraphs but only belong inside a passage.
+        if count == 0 {
+            continue;
+        }
+        if words == 0 {
+            start = index;
+        }
         let new_heading =
             lines.lines[start].enclosing_heading != lines.lines[index].enclosing_heading;
-        let soft_break = words >= TARGET && (count == 0 || is_turn(line));
+        let soft_break = words >= TARGET && (last + 1 < index || is_turn(line));
         let full = words + count > MAX_WORDS || lines.slice_lines(start, index).len() > MAX_BYTES;
         if start < index && (new_heading || soft_break || full) {
-            append(&mut chunks, lines, start, index - 1, event);
+            append(&mut chunks, lines, start, last, event);
             let previous = start;
             start = index;
             words = 0;
             if !new_heading && !soft_break {
-                while start > previous + 1 {
-                    let next = words + text::split(lines.slice_lines(start - 1, start - 1)).count();
-                    if next > OVERLAP
-                        || next + count > MAX_WORDS
-                        || lines.slice_lines(start - 1, index).len() > MAX_BYTES
-                    {
+                for back in (previous + 1..=last).rev() {
+                    let bytes = lines.lines[index].decoded_start - lines.lines[back].decoded_start;
+                    if bytes > OVERLAP_BYTES || bytes + line.len() > MAX_BYTES {
                         break;
                     }
-                    words = next;
-                    start -= 1;
+                    let extra = text::split(lines.slice_lines(back, back)).count();
+                    if extra == 0 {
+                        continue;
+                    }
+                    if words + extra > OVERLAP || words + extra + count > MAX_WORDS {
+                        break;
+                    }
+                    words += extra;
+                    start = back;
                 }
             }
         }
+        last = index;
         words += count;
     }
-    if start < lines.lines.len() {
-        append(&mut chunks, lines, start, lines.lines.len() - 1, event);
+    if words > 0 {
+        append(&mut chunks, lines, start, last, event);
     }
     chunks
 }
@@ -207,9 +223,6 @@ fn append(
     event: Option<i64>,
 ) {
     let content = lines.slice_lines(first, last);
-    if text::strip(content).is_empty() {
-        return;
-    }
     let span = lines.span_for_lines(first, last);
     let heading = lines.heading_for_line(first);
     let event_us = heading

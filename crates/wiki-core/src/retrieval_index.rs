@@ -30,6 +30,7 @@ use crate::relative::RelativePath;
 use crate::search::SearchError;
 use crate::search::lock_index;
 use crate::settings::TimestampPolicy;
+use crate::settings::WIKI_DIR;
 
 /// The live passage index in the cache folder.
 pub const RETRIEVAL_DATABASE: &str = "retrieval.v7.db";
@@ -80,7 +81,8 @@ pub(crate) fn open_snapshot(
 }
 
 /// Rebuilds the index from scratch and optionally publishes a snapshot
-/// before a peer can change the database.
+/// before a peer can change the database. Retrieval locks the wiki's
+/// settings directory so page search can still lock the cache directory.
 pub(crate) fn rebuild(
     root: &Path,
     files: &[&RelativePath],
@@ -90,14 +92,14 @@ pub(crate) fn rebuild(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<RetrievalBuildStats, SearchError> {
-    let mut survey = Survey::read(root, files, context)?;
     let cache = store::cache_dir(root)?;
     fs::create_dir_all(&cache).map_err(store::failure(&cache))?;
-    let _lock = lock_index(&cache, context, fs::File::try_lock)?;
+    let _lock = lock_index(&root.join(WIKI_DIR), context, fs::File::try_lock)?;
+    let mut survey = Survey::read(root, files, context)?;
     let folder = write_snapshot
         .then(|| store::snapshot_dir(&cache))
         .transpose()?;
-    let connection = store::open(&cache, true, context)?;
+    let connection = store::open(&cache, true, context, notices)?;
     let transaction = begin_write(&connection, context)?;
     reset(&transaction, &store::timestamp_key(policy))?;
     survey.refresh(&transaction, root, policy, include_porter, context)?;
@@ -125,7 +127,7 @@ pub(crate) fn rebuild(
     })
 }
 
-/// Hold the cache lock until a read transaction pins the refreshed state.
+/// Hold the retrieval lock until a read transaction pins the refreshed state.
 /// A second refresh may then proceed while this query reads its snapshot.
 pub(crate) fn open_and_refresh(
     root: &Path,
@@ -135,11 +137,11 @@ pub(crate) fn open_and_refresh(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Connection, SearchError> {
-    let mut survey = Survey::read(root, files, context)?;
     let cache = store::cache_dir(root)?;
     fs::create_dir_all(&cache).map_err(store::failure(&cache))?;
-    let _lock = lock_index(&cache, context, fs::File::try_lock)?;
-    let connection = store::open(&cache, false, context)?;
+    let _lock = lock_index(&root.join(WIKI_DIR), context, fs::File::try_lock)?;
+    let mut survey = Survey::read(root, files, context)?;
+    let connection = store::open(&cache, false, context, notices)?;
     connection.execute_batch("BEGIN")?;
     let porter = is_porter_enabled(&connection)?;
     let key = store::timestamp_key(policy);

@@ -3,7 +3,10 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -29,6 +32,7 @@ use crate::counts::CACHE;
 use crate::counts::GITIGNORE;
 use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
+use crate::notice::Notice;
 use crate::search::SearchError;
 use crate::settings::TimestampPolicy;
 
@@ -150,7 +154,26 @@ pub(super) fn cache_dir(root: &Path) -> Result<PathBuf, SearchError> {
 struct Files {
     populated: bool,
     readonly: bool,
-    journal: bool,
+    wal: bool,
+}
+
+/// SQLite can discard an unrecognized log. Check for a complete 32-byte
+/// header with one of the two WAL magic numbers before SQLite opens it.
+fn has_wal_header(path: &Path) -> io::Result<bool> {
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.nlink() > 1 || metadata.len() < 32 {
+        return Ok(false);
+    }
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic)?;
+    Ok(matches!(
+        u32::from_be_bytes(magic),
+        0x377f_0682 | 0x377f_0683
+    ))
 }
 
 /// Reject links, pipes and orphan journals before SQLite touches any file.
@@ -171,14 +194,26 @@ fn inspect(path: &Path, snapshot: bool) -> Result<Files, SearchError> {
         if !metadata.is_file() {
             return Err(failure(&file)(io::Error::other("not a regular file")));
         }
-        if suffix.is_empty() {
-            files.populated = metadata.len() > 0;
-        } else if snapshot || !files.populated {
-            return Err(failure(&file)(io::Error::other(
-                "unexpected SQLite journal",
-            )));
-        } else {
-            files.journal = true;
+        let unexpected = || failure(&file)(io::Error::other("unexpected SQLite journal"));
+        match suffix {
+            "" => files.populated = metadata.len() > 0,
+            "-wal" if !snapshot && files.populated => {
+                // The log starts empty. The last reader can remove it while
+                // we inspect it, even with the retrieval lock held.
+                if metadata.len() > 0 {
+                    match has_wal_header(&file) {
+                        Ok(true) => {}
+                        Ok(false) => return Err(unexpected()),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(failure(&file)(error)),
+                    }
+                }
+                files.wal = true;
+            }
+            // SQLite maps the shared memory file in 32 KiB regions.
+            // Closing it here would release the process's SQLite locks.
+            "-shm" if files.wal && metadata.len().is_multiple_of(32 * 1024) => {}
+            _ => return Err(unexpected()),
         }
         files.readonly |= matches!(
             access(&file, Access::WRITE_OK),
@@ -229,22 +264,25 @@ fn validate(connection: &Connection, path: &Path) -> Result<(), SearchError> {
 /// Opens an existing database without creating it or changing its journal mode.
 fn read_only(path: &Path, files: &Files) -> Result<Connection, SearchError> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let connection = if files.journal {
-        // A live WAL can contain part of the catalog.
+    // Even a read-only SQLite connection can rewrite the shared memory
+    // file. Check the main file by itself before attaching any journals.
+    let mut uri = String::from("file:");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_') {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").expect("writing to a string cannot fail");
+        }
+    }
+    uri.push_str("?immutable=1");
+    let main = Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)?;
+    let connection = if files.wal && !files.readonly {
+        validate(&main, path)?;
+        drop(main);
+        // The log can contain changes to the catalog. Check those too.
         Connection::open_with_flags(path, flags)?
     } else {
-        // Even a read-only open can create -wal and -shm beside an unrelated
-        // database. Without a journal, read just the file under the cache lock.
-        let mut uri = String::from("file:");
-        for &byte in path.as_os_str().as_encoded_bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_') {
-                uri.push(char::from(byte));
-            } else {
-                write!(uri, "%{byte:02X}").expect("writing to a string cannot fail");
-            }
-        }
-        uri.push_str("?immutable=1");
-        Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)?
+        main
     };
     connection.execute_batch("BEGIN")?;
     validate(&connection, path)?;
@@ -257,17 +295,28 @@ pub(super) fn open(
     cache: &Path,
     rebuild: bool,
     context: Context<'_>,
+    notices: &mut Vec<Notice>,
 ) -> Result<Connection, SearchError> {
     let path = cache.join(RETRIEVAL_DATABASE);
-    let files = inspect(&path, false)?;
-    let mut temporary = files.readonly && !rebuild;
+    let mut files = inspect(&path, false)?;
+    // SQLite needs write access to the directory to create its journals.
+    files.readonly |= matches!(
+        access(cache, Access::WRITE_OK),
+        Err(Errno::ACCESS | Errno::ROFS)
+    );
+    let mut fallback = files
+        .readonly
+        .then_some("is read-only. Restore write access to reuse the index.");
     if files.populated {
         match read_only(&path, &files) {
             Ok(_) => {}
             Err(SearchError::Index(error))
                 if !rebuild && error.sqlite_error_code() == Some(ErrorCode::NotADatabase) =>
             {
-                temporary = true;
+                fallback = Some(
+                    "has an unreadable header. Stop searches and move the database and its \
+                     journals aside to rebuild it.",
+                );
             }
             Err(error) => return Err(error),
         }
@@ -277,7 +326,11 @@ pub(super) fn open(
             "read-only retrieval index",
         )));
     }
-    let connection = if temporary {
+    let connection = if let Some(reason) = fallback {
+        notices.push(Notice::TemporaryRetrievalIndex {
+            path: format!("{CACHE}/{RETRIEVAL_DATABASE}"),
+            reason: reason.to_owned(),
+        });
         Connection::open("")?
     } else {
         let gitignore = cache.join(".gitignore");
@@ -300,13 +353,10 @@ pub(super) fn open(
         Connection::open_with_flags(&path, flags)?
     };
     connection.busy_timeout(Duration::from_millis(50))?;
-    if !temporary {
-        connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
-    }
     connection.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;",
     )?;
-    if temporary || !files.populated {
+    if fallback.is_some() || !files.populated {
         let transaction = connection.unchecked_transaction()?;
         transaction.execute_batch(TABLES)?;
         transaction.execute(
@@ -314,6 +364,11 @@ pub(super) fn open(
             [RETRIEVAL_SCHEMA_VERSION],
         )?;
         transaction.commit()?;
+    }
+    // NOTE: Commit the catalog to the main file before switching to WAL.
+    // Readers must be able to identify this index without opening its log.
+    if fallback.is_none() {
+        connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
     }
     Ok(connection)
 }
@@ -420,6 +475,10 @@ pub(super) fn publish(
         .ok_or_else(|| failure(folder)(io::Error::other("snapshot path is not valid UTF-8")))?;
     connection.execute("VACUUM INTO ?", [name])?;
     snapshot(staged.path(), &id, context)?;
+    staged
+        .as_file()
+        .set_permissions(fs::Permissions::from_mode(0o400))
+        .map_err(failure(staged.path()))?;
     context.check_interrupt()?;
     staged
         .persist_noclobber(&file)
