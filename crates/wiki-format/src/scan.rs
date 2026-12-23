@@ -59,7 +59,7 @@ pub(crate) fn short_marker(line: &str) -> Option<(u8, usize)> {
             }
             run
         }
-        b'=' => line,
+        b'=' => line.strip_suffix('\r').unwrap_or(line),
         _ => return None,
     };
     (run.len() < 7 && run.bytes().all(|b| b == marker)).then_some((marker, run.len()))

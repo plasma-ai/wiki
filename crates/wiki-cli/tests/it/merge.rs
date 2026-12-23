@@ -712,7 +712,7 @@ fn the_index_keeps_what_cannot_be_settled(
     Ok(())
 }
 
-/// Checks that two clean branches cannot leave a conflict in the combined index rows.
+/// Checks that combining clean index rows and prose cannot leave a conflict.
 #[test]
 fn combining_rows_cannot_assemble_a_conflict() -> TestResult {
     let sandbox = Sandbox::wiki()?;
@@ -723,6 +723,14 @@ fn combining_rows_cannot_assemble_a_conflict() -> TestResult {
     for sides in [[base, &a, &b], [base, &b, &a]] {
         assert_eq!(merge(&sandbox, "_index.md", sides, 0)?, expected);
     }
+    let prose = "\r\nHeading\r\n=\r\n> See guide.\r\n";
+    let theirs = format!("{base}{prose}");
+    let merged = merge(&sandbox, "_index.md", [base, &a, &theirs], 0)?;
+    assert_eq!(merged, format!("{}{prose}", a.replace("< 20", "\\< 20")));
+    fs::write(sandbox.work().join("_index.md"), merged)?;
+    fs::write(sandbox.work().join("a.md"), "Latency.\n")?;
+    let update = sandbox.run(&["update"])?;
+    assert!(update.status.success(), "{update}");
     Ok(())
 }
 
