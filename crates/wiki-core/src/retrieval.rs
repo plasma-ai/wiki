@@ -682,6 +682,7 @@ impl PassageQuery<'_> {
     ) -> Result<Highlights, SearchError> {
         let (start, end) = choose_sentinels(&[&row.text, &row.heading]);
         let mut heading_matches = Vec::new();
+        let mut body_only = false;
         // The positions follow the FTS columns used by both tokenizers.
         let column = match row.match_field.as_deref() {
             Some("title") => 0,
@@ -703,23 +704,31 @@ impl PassageQuery<'_> {
                 })
                 .optional()?;
             if let Some((value, heading)) = highlighted {
-                matches.extend(locate_highlighted_spans(&value, &start, &end));
-                heading_matches.extend(locate_highlighted_spans(&heading, &start, &end));
+                let body = locate_highlighted_spans(&value, &start, &end);
+                let heading = locate_highlighted_spans(&heading, &start, &end);
+                body_only |= !body.is_empty() && heading.is_empty();
+                matches.extend(body);
+                heading_matches.extend(heading);
             }
         }
         // The first chunk also includes the heading in its body. Prefer a
         // match outside that line, even if only the stemmed index found it.
         if let Some(span) = row.heading_span
             && !heading_matches.is_empty()
-            && matches
-                .iter()
-                .all(|&(_, end)| row.byte_start + end as u64 <= span.byte_end)
         {
-            heading_matches.sort_unstable();
-            return Ok(Highlights::Heading(
-                span,
-                match_anchor(&row.heading, &heading_matches),
-            ));
+            let in_body = |&(_, end): &(usize, usize)| row.byte_start + end as u64 > span.byte_end;
+            if !matches.iter().any(in_body) {
+                heading_matches.sort_unstable();
+                return Ok(Highlights::Heading(
+                    span,
+                    match_anchor(&row.heading, &heading_matches),
+                ));
+            }
+            // A complete body match needs no extra heading from the other
+            // tokenizer. Keep the heading if the query required both fields.
+            if body_only {
+                matches.retain(in_body);
+            }
         }
         // Keep matches from both indexes in source order. A phrase on one
         // index can overlap a single-word highlight on the other.

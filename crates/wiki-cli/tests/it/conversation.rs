@@ -244,6 +244,23 @@ fn raw_expressions_keep_the_matching_chunk(mode: &str) -> TestResult {
     Ok(())
 }
 
+/// An extra stemmed hit on the heading cannot displace the matching turn.
+#[test]
+fn a_stemmed_heading_keeps_the_exact_reply() -> TestResult {
+    let log = format!(
+        "## Deployed\nuser: {}Deploy today.\nassistant: Done.",
+        "Background. ".repeat(40)
+    );
+    let hits = passages(
+        &log,
+        &["deploy", "--stem", "--focused", "--turn-budget", "30"],
+    )?;
+    let excerpt = hits[0]["text"].as_str().expect("excerpt");
+    assert!(excerpt.contains("Deploy today."), "{hits}");
+    assert_eq!(hits[0]["line_start"], 2);
+    Ok(())
+}
+
 /// Checks that a match in the introduction stays visible when the same
 /// chunk contains a conversation about something else.
 #[test_case("ferry")]
