@@ -8,6 +8,9 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::retrieval::document;
+use crate::support::retrieval::paths;
+use crate::support::retrieval::wiki;
 
 /// Checks that a search with no earlier hits never retries with the cutoff day included.
 #[test]
@@ -70,6 +73,157 @@ fn an_eligible_page_can_still_have_ineligible_sections(options: &[&str]) -> Test
     assert!(text.as_str().expect("text").contains("docked"), "{text}");
     assert!(!earlier.stdout.contains("Iceberg"), "{earlier}");
     assert!(!earlier.stdout.contains("delayed"), "{earlier}");
+    Ok(())
+}
+
+/// Checks that date filtering exhausts strict matches before relaxing the query.
+#[test]
+fn dated_search_keeps_looking_for_an_eligible_page() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "early.md",
+            "## 2024-01-05\nThe ferry leaves the harbor at noon.\n",
+        ),
+        ("partial.md", "## 2024-01-05\nferry\n"),
+    ])?;
+    for i in 0..100 {
+        fs::write(
+            sandbox.work().join(format!("late{i}.md")),
+            "## 2024-04-01\nferry harbor\n",
+        )?;
+    }
+    let args = [
+        "search",
+        "ferry harbor",
+        "--before",
+        "2024-02-01",
+        "--limit",
+        "1",
+    ];
+    let mut capped = sandbox.command(&args);
+    capped.args(["--candidates", "10"]);
+    let output = sandbox.observe(capped)?;
+    assert_eq!(output.status.code(), Some(1), "{output}");
+
+    let plain = document(&sandbox, &args)?;
+    assert_eq!(paths(&plain), ["early.md"]);
+    let relaxed = [&args[..], &["--relaxed", "--show-meta"]].concat();
+    let report = document(&sandbox, &[&relaxed[..], &["--min-score", "1"]].concat())?;
+    assert_eq!(paths(&report), ["early.md"]);
+    assert_eq!(report["summary"]["mode"], "all");
+    assert_eq!(report["results"][0]["score"], plain["results"][0]["score"]);
+
+    fs::remove_file(sandbox.work().join("early.md"))?;
+    let report = document(&sandbox, &relaxed)?;
+    assert_eq!(paths(&report), ["partial.md"]);
+    assert_eq!(report["summary"]["mode"], "any");
+    Ok(())
+}
+
+/// Checks that negation sees only eligible text while tag and folder still restrict the page.
+#[test]
+fn dated_raw_queries_evaluate_the_entire_expression_on_eligible_fields() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "trips/log.md",
+            "---\ntitle: Cancelled\nevent_date: 2024-03-01\ntags: [trip]\n---\n\
+             ## 2024-01-01\nThe ferry departs at noon.\n\
+             ## 2024-03-01\nDelayed.\n",
+        ),
+        ("trips/other.md", "## 2024-01-01\nferry\n"),
+        (
+            "trips/late.md",
+            "---\ntags: [trip]\n---\n## 2024-01-01\nferry delayed\n",
+        ),
+        ("trips.md", "---\ntags: [trip]\n---\n## 2024-01-01\nferry\n"),
+    ])?;
+    let args = [
+        "search",
+        "body:ferry NOT (title:cancelled OR delayed)",
+        "trips",
+        "--raw",
+        "--tag",
+        "trip",
+        "--before",
+        "2024-02-01",
+    ];
+    let plain = document(&sandbox, &args)?;
+    assert_eq!(paths(&plain), ["trips/log.md"]);
+    let report = document(&sandbox, &[&args[..], &["--passages", "1"]].concat())?;
+    assert_eq!(paths(&report), ["trips/log.md"]);
+    let hit = &report["results"][0]["passages"][0];
+    assert!(hit["text"].as_str().expect("text").contains("departs"));
+    assert_eq!(hit["event_date"], "2024-01-01");
+    Ok(())
+}
+
+/// Checks that coverage uses matching fields independently of the rendered excerpt.
+#[test_case(&["ferry"], "---\ntitle: Ferry\n---\nEasy travel.\n"; "title")]
+#[test_case(&["ferry harbor"], "The ferry sails to the harbor.\n"; "short snippet")]
+#[test_case(&["cafe"], "Café on the pier.\n"; "tokenizer folds accents")]
+#[test_case(
+    &["cafe harb", "--any", "--prefix"],
+    "---\ntitle: Café\n---\nVisit the harbor.\n";
+    "any term across title and body"
+)]
+fn rendering_does_not_change_score_eligibility(query: &[&str], source: &str) -> TestResult {
+    let sandbox = wiki(&[("log.md", source)])?;
+    let args = [&["search"][..], query, &["--snippet-tokens", "1"]].concat();
+    let plain = document(&sandbox, &args)?;
+    let args = [&args[..], &["--min-score", "1"]].concat();
+    let filtered = document(&sandbox, &args)?;
+    assert_eq!(filtered, plain);
+    for options in [
+        &["--show-meta"][..],
+        &["--with-heading"],
+        &["--max-bytes", "5000"],
+    ] {
+        let report = document(&sandbox, &[&args[..], options].concat())?;
+        assert_eq!(paths(&report), ["log.md"]);
+        let hit = &report["results"][0];
+        assert_eq!(hit["score"], plain["results"][0]["score"]);
+        assert_eq!(hit["normalized_score"], 1.0);
+    }
+    Ok(())
+}
+
+/// Checks that a folder name contributes no evidence for an any-term match.
+#[test]
+fn a_folder_name_does_not_raise_the_relevance_score() -> TestResult {
+    let sandbox = wiki(&[("harbor/log.md", "The ferry is running.\n")])?;
+    for options in [&[][..], &["--show-meta"]] {
+        let mut command = sandbox.command(&["search", "ferry harbor", "--any", "--min-score", "1"]);
+        command.args(options);
+        let output = sandbox.observe(command)?;
+        assert_eq!(output.status.code(), Some(1), "{output}");
+    }
+    Ok(())
+}
+
+/// Checks that each cited heading carries only its own text, date and range.
+#[test]
+fn raw_heading_hits_keep_distinct_sources() -> TestResult {
+    let source = "## 2024-01-01 Budget $100\r\nOriginal.\r\n## 2024-03-01 Budget $250\r\n";
+    let sandbox = wiki(&[("log.md", source)])?;
+    let report = document(
+        &sandbox,
+        &["search", "--raw", "headings:budget", "--passages", "2"],
+    )?;
+    let passages = report["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    assert_eq!(passages.len(), 2);
+    for (hit, line, date) in [
+        (&passages[0], 1, "2024-01-01"),
+        (&passages[1], 3, "2024-03-01"),
+    ] {
+        assert_eq!(hit["line_start"], line);
+        assert_eq!(hit["line_end"], line);
+        assert_eq!(hit["event_date"], date);
+        let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
+        let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
+        assert_eq!(hit["text"], &source[start..end]);
+    }
     Ok(())
 }
 

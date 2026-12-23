@@ -48,7 +48,6 @@ use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::repr;
 use wiki_pytext::text;
-use wiki_pytext::unicode;
 
 use crate::cache::Signature;
 use crate::context::Context;
@@ -466,38 +465,25 @@ pub fn search_with_options(
                     })
                     .collect());
             }
-            let plan = match_expressions(query, options.mode, CREATE_TABLES)?;
-            let tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
-            let (rows, _, _) = plan.execute(|expression| {
-                rank(
-                    connection,
-                    expression,
-                    scope,
-                    options.candidate_limit(limit),
-                    tokens,
-                )
-            })?;
-            let best = rows.first().map_or(0.0, |row| -row.rank);
-            let terms = options.min_score.map(|_| normalized_query_terms(query));
-            let take = usize::try_from(limit.get()).unwrap_or(usize::MAX);
-            let mut found = Vec::with_capacity(take.min(rows.len()));
+            let rows = if options.min_score.is_some() {
+                passages::filtered_snippets(connection, scope, query, options, limit, context)?
+            } else {
+                let plan = match_expressions(query, options.mode, CREATE_TABLES)?;
+                let tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
+                let candidates = limit.min(options.candidates.unwrap_or(limit));
+                plan.execute(|expression, _| {
+                    rank(connection, expression, scope, candidates, tokens)
+                })?
+            };
+            let mut found = Vec::with_capacity(rows.len());
             for row in rows {
                 context.check_interrupt()?;
                 let snippet = text::split(&row.snippet).collect::<Vec<_>>().join(" ");
-                if let (Some(floor), Some(terms)) = (options.min_score, &terms) {
-                    let coverage = term_coverage(terms, &snippet, &row.path);
-                    if normalized_score(-row.rank, best, coverage) < floor {
-                        continue;
-                    }
-                }
                 found.push(Found {
                     path: row.path,
                     snippet,
                     score: -row.rank,
                 });
-                if found.len() == take {
-                    break;
-                }
             }
             Ok(found)
         },
@@ -774,20 +760,6 @@ fn with_index<T>(
     }
 }
 
-impl SearchOptions {
-    /// Consider more than the requested hits before post-filtering unless
-    /// the caller sets an explicit candidate budget.
-    fn candidate_limit(&self, limit: NonZeroU64) -> NonZeroU64 {
-        if let Some(count) = self.candidates {
-            return count;
-        }
-        if self.min_score.is_none() && self.time.is_empty() {
-            return limit;
-        }
-        NonZeroU64::new(limit.get().saturating_mul(5).max(50)).unwrap_or(limit)
-    }
-}
-
 /// Primary and optional fallback FTS5 query expressions for a [`QueryMode`].
 struct MatchPlan {
     /// Primary FTS5 expression.
@@ -841,7 +813,20 @@ fn match_expressions(
 /// numbers, identifiers, and starred prefix terms, and applying `--tag` outside
 /// the parenthesized OR group.
 fn match_or_expression(query: &Query<'_>) -> String {
-    let quoted = |term: &str| format!("\"{}\"", term.replace('"', "\"\""));
+    let mut expression = any_terms(query).join(" OR ");
+    if let Some(tag) = query.tag {
+        expression = format!("({expression}) AND tags:{}", quoted(tag));
+    }
+    expression
+}
+
+/// Quotes a literal term for FTS5.
+fn quoted(term: &str) -> String {
+    format!("\"{}\"", term.replace('"', "\"\""))
+}
+
+/// Each disjunct is also a term to check for coverage, without the tag filter.
+fn any_terms(query: &Query<'_>) -> Vec<String> {
     let terms: Vec<&str> = text::split(query.text).collect();
     // Collect deduplicated entries preserving first-occurrence order, marking
     // whether each term is a stopword (the starred prefix term is always kept).
@@ -858,7 +843,7 @@ fn match_or_expression(query: &Query<'_>) -> String {
     }
 
     let has_content = ordered.iter().any(|(_, _, is_stop)| !is_stop);
-    let formatted: Vec<String> = ordered
+    ordered
         .into_iter()
         .filter(|(_, _, is_stop)| !has_content || !is_stop)
         .map(|(term, is_prefix_term, _)| {
@@ -868,28 +853,22 @@ fn match_or_expression(query: &Query<'_>) -> String {
                 quoted(&term)
             }
         })
-        .collect();
-
-    let mut expression = formatted.join(" OR ");
-    if let Some(tag) = query.tag {
-        expression = format!("({expression}) AND tags:{}", quoted(tag));
-    }
-    expression
+        .collect()
 }
 
 impl MatchPlan {
     /// Retry only when the strict expression ran successfully and found no rows.
     fn execute<T>(
         &self,
-        select: impl Fn(&str) -> Result<Vec<T>, SearchError>,
-    ) -> Result<(Vec<T>, &str, QueryMode), SearchError> {
-        let rows = select(&self.primary)?;
+        mut select: impl FnMut(&str, QueryMode) -> Result<Vec<T>, SearchError>,
+    ) -> Result<Vec<T>, SearchError> {
+        let rows = select(&self.primary, self.primary_mode)?;
         if rows.is_empty()
             && let Some(fallback) = &self.fallback
         {
-            return Ok((select(fallback)?, fallback, QueryMode::Any));
+            return select(fallback, QueryMode::Any);
         }
-        Ok((rows, &self.primary, self.primary_mode))
+        Ok(rows)
     }
 }
 
@@ -940,35 +919,6 @@ fn map_fts_query_error<T>(
     })
 }
 
-/// Extracts lowercase non-stopword query terms for normalized coverage scoring.
-fn normalized_query_terms(query: &Query<'_>) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut terms: Vec<_> = text::split(query.text)
-        .map(|raw| text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch))))
-        .filter(|term| !term.is_empty() && seen.insert(term.clone()))
-        .collect();
-    let has_content = |term: &String| OR_STOPWORDS.binary_search(&term.as_str()).is_err();
-    if terms.iter().any(has_content) {
-        terms.retain(has_content);
-    }
-    terms
-}
-
-/// Estimates query-term coverage in `[0.0, 1.0]` from a classic snippet and path.
-fn term_coverage(query_terms: &[String], snippet: &str, path: &str) -> f64 {
-    if query_terms.is_empty() {
-        return 0.0;
-    }
-    let hay = format!("{} {}", text::lower(path), text::lower(snippet));
-    let matched = query_terms
-        .iter()
-        .filter(|term| hay.contains(term.as_str()))
-        .count();
-    let matched_f = f64::from(u32::try_from(matched).unwrap_or(u32::MAX));
-    let total_f = f64::from(u32::try_from(query_terms.len()).unwrap_or(u32::MAX));
-    matched_f / total_f
-}
-
 /// Derives the same page metadata for search passages and match context.
 pub(crate) fn page_meta(
     path: &str,
@@ -1015,7 +965,6 @@ fn resolve_display_title(path: &str, frontmatter: Option<&wiki_format::Frontmatt
 /// Returns [`SearchError::InvalidQuery`] for a malformed raw query paired
 /// with a tag, or [`SearchError::Index`] if the check itself fails.
 fn match_expression(query: &Query<'_>, schema: &str) -> Result<String, SearchError> {
-    let quoted = |term: &str| format!("\"{}\"", term.replace('"', "\"\""));
     let mut expression = if query.raw {
         let expression = text::strip(query.text);
         // Check the raw expression on its own. Wrapping `a) OR (b` would

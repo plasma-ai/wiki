@@ -1,7 +1,5 @@
 //! Locate matching text in the original page for opt-in evidence and dated queries.
 
-use std::collections::BTreeSet;
-use std::collections::HashMap;
 use std::fs;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
@@ -9,30 +7,38 @@ use std::path::Path;
 
 use rusqlite::Connection;
 use rusqlite::OptionalExtension as _;
+use rusqlite::Statement;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
-use wiki_pytext::text;
 
 use super::BM25_WEIGHTS;
 use super::CREATE_TABLES;
 use super::EvidenceReport;
 use super::HEADING;
+use super::MAX_SNIPPET_TOKENS;
 use super::Query;
 use super::QueryMode;
+use super::Ranked;
 use super::SELECT_FILES;
+use super::SNIPPET_ELLIPSIS;
+use super::SNIPPET_END;
+use super::SNIPPET_START;
 use super::SearchError;
 use super::SearchOptions;
+use super::any_terms;
 use super::append_scope_filter;
+use super::check_expression;
 use super::file_row;
 use super::map_fts_query_error;
 use super::match_expressions;
-use super::normalized_query_terms;
 use super::normalized_score;
 use super::page_meta;
+use super::quoted;
 use crate::cache::Signature;
 use crate::context::Context;
 use crate::evidence::EvidenceHit;
 use crate::evidence::LineMap;
+use crate::evidence::PageMeta;
 use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
 use crate::evidence::choose_sentinels;
@@ -41,7 +47,52 @@ use crate::evidence::locate_highlighted_spans;
 use crate::read;
 use crate::relative::RelativePath;
 use crate::settings::TimestampPolicy;
+use crate::temporal::PageDates;
 use crate::temporal::TimeFilter;
+
+/// Apply the same floor as evidence output before rendering native snippets.
+pub(super) fn filtered_snippets(
+    connection: &Connection,
+    scope: &RelativePath,
+    query: &Query<'_>,
+    options: &SearchOptions,
+    limit: NonZeroU64,
+    context: Context<'_>,
+) -> Result<Vec<Ranked>, SearchError> {
+    let plan = match_expressions(query, options.mode, CREATE_TABLES)?;
+    let tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
+    let local = page_index(query, options)?;
+    let index = local.as_ref().unwrap_or(connection);
+    let mut snippet = index.prepare(&format!(
+        "SELECT snippet(notes_fts, 4, '{SNIPPET_START}', '{SNIPPET_END}', \
+        '{SNIPPET_ELLIPSIS}', {tokens}) FROM notes_fts WHERE notes_fts MATCH ? AND rowid = ?"
+    ))?;
+    plan.execute(|expression, mode| {
+        let mut scoring = Scoring::new(index, query, mode)?;
+        let candidates = Candidates {
+            connection,
+            scope,
+            limit,
+            options,
+            context,
+        };
+        let (hits, _) = candidates.select(expression, local.as_ref(), |row, id| {
+            let score = scoring.score(id, -row.rank)?;
+            if options.min_score.is_some_and(|floor| score < floor) {
+                return Ok(None);
+            }
+            let snippet = snippet.query_row((expression, id), |record| {
+                record.get::<_, Option<String>>(0)
+            })?;
+            Ok(Some(Ranked {
+                path: row.path,
+                snippet: snippet.unwrap_or_default(),
+                rank: row.rank,
+            }))
+        })?;
+        Ok(hits)
+    })
+}
 
 /// Rank and highlight against one snapshot, then attach physical source spans.
 #[expect(
@@ -59,14 +110,7 @@ pub(super) fn extract(
     context: Context<'_>,
 ) -> Result<EvidenceReport, SearchError> {
     let plan = match_expressions(query, options.mode, CREATE_TABLES)?;
-    let max_passages = options.passages.map_or(1, NonZeroUsize::get);
     let mode_used = plan.primary_mode;
-    let candidates = execute_candidate_rows(
-        connection,
-        &plan.primary,
-        scope,
-        options.candidate_limit(limit),
-    )?;
     // A tag restricts which pages qualify. It is never evidence for the query.
     let expression = if query.tag.is_some() {
         match_expressions(
@@ -79,153 +123,76 @@ pub(super) fn extract(
         )?
         .primary
     } else {
-        plan.primary
+        plan.primary.clone()
     };
     let mut signatures =
         connection.prepare(&format!("{SELECT_FILES} WHERE path = ? AND fts_rowid = ?"))?;
-    let dated = if options.time.is_empty() {
-        None
-    } else {
-        let projection = Connection::open_in_memory()?;
-        projection.execute_batch(CREATE_TABLES)?;
-        Some(projection)
+    let mut candidates = Candidates {
+        connection,
+        scope,
+        limit,
+        options,
+        context,
     };
-    let evaluated_count = candidates.len();
-    let max_positive = candidates.first().map_or(0.0, |row| (-row.rank).max(0.0));
-    let query_terms = normalized_query_terms(query);
-    let take = usize::try_from(limit.get()).unwrap_or(usize::MAX);
-    let mut hits = Vec::with_capacity(take.min(candidates.len()));
-
-    // Bound the number of full highlighted bodies held at once and stay
-    // below SQLite's parameter limit even for a large candidate pool.
-    for batch in candidates.chunks(64) {
-        context.check_interrupt()?;
-        let mut highlights = if dated.is_none() {
-            let ids: Vec<_> = batch.iter().map(|row| row.rowid).collect();
-            fetch_batched_highlights(
-                connection,
-                &expression,
-                &ids,
-                HIGHLIGHT_START,
-                HIGHLIGHT_END,
-            )?
-        } else {
-            HashMap::new()
+    let projected_scope = RelativePath::root();
+    let scope_index;
+    let ranking = if !options.time.is_empty() && query.raw {
+        // Removing a section can make a NOT, anchor or proximity query
+        // match. Only the eligible fields are safe to search for candidates.
+        check_expression(&expression, CREATE_TABLES)?;
+        scope_index = candidates.project_scope(root, policy, query.tag, &mut signatures)?;
+        candidates.connection = &scope_index;
+        candidates.scope = &projected_scope;
+        &expression
+    } else {
+        &plan.primary
+    };
+    let project_each_page = !options.time.is_empty() && !query.raw;
+    let local = page_index(query, options)?;
+    let evidence = local.as_ref().unwrap_or(candidates.connection);
+    let copy = local.as_ref().filter(|_| !project_each_page);
+    let mut highlight = evidence.prepare(HIGHLIGHT)?;
+    let mut scoring = Scoring::new(evidence, query, mode_used)?;
+    let (hits, evaluated_count) = candidates.select(ranking, copy, |row, id| {
+        let Some(raw_bytes) = row.read(root, &mut signatures)? else {
+            return Ok(None);
         };
-        for row in batch {
-            context.check_interrupt()?;
-            let Some(raw_bytes) = row.read(root, &mut signatures)? else {
-                continue;
-            };
-            let Ok(line_map) = LineMap::from_raw_bytes(&raw_bytes) else {
-                continue;
-            };
-            let (frontmatter, body) = wiki_format::parse_page(&line_map.text);
-            let body_offset = line_map.text.len() - body.len();
-
-            let (meta, page_dates) = page_meta(&row.path, frontmatter.as_ref(), policy);
-
-            let (start_sentinel, end_sentinel) = choose_sentinels(&line_map.text);
-            let highlight = if let Some(projection) = &dated {
-                project_page(
-                    connection,
-                    projection,
-                    row.rowid,
-                    &line_map,
-                    body_offset,
-                    options.time,
-                    page_dates.event_at.or(page_dates.created_at),
-                )?;
-                fetch_batched_highlights(
-                    projection,
-                    &expression,
-                    &[1],
-                    &start_sentinel,
-                    &end_sentinel,
-                )?
-                .remove(&1)
-            } else if start_sentinel == HIGHLIGHT_START && end_sentinel == HIGHLIGHT_END {
-                highlights.remove(&row.rowid)
-            } else {
-                fetch_batched_highlights(
-                    connection,
-                    &expression,
-                    &[row.rowid],
-                    &start_sentinel,
-                    &end_sentinel,
-                )?
-                .remove(&row.rowid)
-            };
-            let Some(effective_hl) = highlight else {
-                continue;
-            };
-
-            let positive = (-row.rank).max(0.0);
-            let coverage = highlight_term_coverage(
-                &query_terms,
-                &effective_hl,
-                &start_sentinel,
-                &end_sentinel,
-            );
-            let normalized_score = normalized_score(positive, max_positive, coverage);
-            if let Some(floor) = options.min_score
-                && normalized_score < floor
-            {
-                continue;
-            }
-
-            let mut passages = extract_body_passages(
-                &line_map,
-                body_offset,
-                &effective_hl.body,
-                (&start_sentinel, &end_sentinel),
-                max_passages,
-                options,
-                &page_dates,
-            );
-
-            // When the match occurred exclusively in metadata (title/desc/headings/tags),
-            // identify the matching field explicitly instead of fabricating a body match.
-            if passages.is_empty()
-                && let Some(meta_passage) = build_metadata_passage(
-                    &line_map,
-                    frontmatter.as_ref(),
-                    &effective_hl,
-                    &start_sentinel,
-                    &end_sentinel,
-                    &page_dates,
-                    options.time,
-                )
-            {
-                passages.push(meta_passage);
-            }
-
-            if !options.time.is_empty() {
-                passages.retain(|passage| {
-                    let effective_ts = passage.event_at.or(meta.event_at).or(meta.created_at);
-                    options.time.matches(effective_ts)
-                });
-                if passages.is_empty() {
-                    continue;
-                }
-            }
-
-            hits.push(EvidenceHit {
-                path: row.path.clone(),
-                score: positive,
-                normalized_score,
-                meta,
-                passages,
-            });
-            if hits.len() >= take {
-                break;
-            }
+        let Some(page) = Page::parse(&row.path, &raw_bytes, options.time, policy) else {
+            return Ok(None);
+        };
+        let id = if project_each_page {
+            page.project(connection, evidence, &row, 1, options.time)?;
+            1
+        } else {
+            id
+        };
+        let (start, end) = choose_sentinels(&page.map.text);
+        let Some(fields) = highlight
+            .query_row((&start, &end, &expression, id), HighlightedRow::from_row)
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let score = -row.rank;
+        let normalized_score = scoring.score(id, score)?;
+        if options
+            .min_score
+            .is_some_and(|floor| normalized_score < floor)
+        {
+            return Ok(None);
         }
-
-        if hits.len() == take {
-            break;
+        let passages = page.passages(&fields, (&start, &end), options);
+        if passages.is_empty() && !options.time.is_empty() {
+            return Ok(None);
         }
-    }
+        Ok(Some(EvidenceHit {
+            path: row.path,
+            score,
+            normalized_score,
+            meta: page.meta,
+            passages,
+        }))
+    })?;
     if hits.is_empty() && plan.fallback.is_some() {
         let fallback = SearchOptions {
             mode: QueryMode::Any,
@@ -243,10 +210,208 @@ pub(super) fn extract(
     })
 }
 
-/// Default Private-Use-Area highlight sentinels used for batched `highlight()`.
-const HIGHLIGHT_START: &str = "\u{E000}\u{00AB}";
-/// Closing default PUA highlight sentinel.
-const HIGHLIGHT_END: &str = "\u{00BB}\u{E001}";
+/// One ranked cursor feeds both snippet and evidence selection.
+struct Candidates<'a> {
+    connection: &'a Connection,
+    scope: &'a RelativePath,
+    limit: NonZeroU64,
+    options: &'a SearchOptions,
+    context: Context<'a>,
+}
+
+impl Candidates<'_> {
+    /// Read ranked pages until the result is full or the candidate budget runs out.
+    fn select<T>(
+        &self,
+        expression: &str,
+        local: Option<&Connection>,
+        mut select: impl FnMut(CandidateRow, i64) -> Result<Option<T>, SearchError>,
+    ) -> Result<(Vec<T>, usize), SearchError> {
+        let mut sql = format!(
+            "SELECT rowid, path, bm25(notes_fts, {BM25_WEIGHTS}) AS score \
+             FROM notes_fts WHERE notes_fts MATCH ?"
+        );
+        let mut parameters = vec![Value::Text(expression.to_owned())];
+        append_scope_filter(&mut sql, &mut parameters, self.scope);
+        sql.push_str(" ORDER BY score, path");
+        // Without an explicit budget, only an unfiltered search can stop
+        // ranking after the first N rows.
+        let unfiltered = self.options.min_score.is_none() && self.options.time.is_empty();
+        let cap = self.options.candidates.or(unfiltered.then_some(self.limit));
+        if let Some(cap) = cap {
+            sql.push_str(" LIMIT ?");
+            parameters.push(Value::Integer(i64::try_from(cap.get()).unwrap_or(i64::MAX)));
+        }
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(parameters), |row| {
+            Ok(CandidateRow {
+                rowid: row.get(0)?,
+                path: row.get(1)?,
+                rank: row.get(2)?,
+            })
+        })?;
+        let take = usize::try_from(self.limit.get()).unwrap_or(usize::MAX);
+        let mut hits = Vec::new();
+        let mut evaluated = 0;
+        for row in rows {
+            self.context.check_interrupt()?;
+            let row = map_fts_query_error(row, expression, CREATE_TABLES)?;
+            evaluated += 1;
+            // An explicit candidate count describes the whole ranked pool.
+            // Count any remaining rows without reading or highlighting pages.
+            if hits.len() == take {
+                continue;
+            }
+            let id = if let Some(index) = local {
+                copy_fields(self.connection, index, row.rowid)?;
+                1
+            } else {
+                row.rowid
+            };
+            if let Some(hit) = select(row, id)? {
+                hits.push(hit);
+                if hits.len() == take && self.options.candidates.is_none() {
+                    break;
+                }
+            }
+        }
+        Ok((hits, evaluated))
+    }
+
+    /// Rank raw matches together so the same document frequencies apply to
+    /// every row. A temporary SQLite database can spill to disk on large trees.
+    fn project_scope(
+        &self,
+        root: &Path,
+        policy: &TimestampPolicy,
+        tag: Option<&str>,
+        signatures: &mut Statement<'_>,
+    ) -> Result<Connection, SearchError> {
+        let mut projection = Connection::open("")?;
+        let transaction = projection.transaction()?;
+        transaction.execute_batch(CREATE_TABLES)?;
+        let mut sql = "SELECT rowid, path FROM notes_fts WHERE 1".to_owned();
+        let mut parameters = Vec::new();
+        if let Some(tag) = tag {
+            sql.push_str(" AND notes_fts MATCH ?");
+            parameters.push(Value::Text(format!("tags:{}", quoted(tag))));
+        }
+        append_scope_filter(&mut sql, &mut parameters, self.scope);
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(parameters), |record| {
+            Ok(CandidateRow {
+                rowid: record.get(0)?,
+                path: record.get(1)?,
+                rank: 0.0,
+            })
+        })?;
+        for row in rows {
+            self.context.check_interrupt()?;
+            let row = row?;
+            let Some(raw) = row.read(root, signatures)? else {
+                continue;
+            };
+            if let Some(page) = Page::parse(&row.path, &raw, self.options.time, policy) {
+                page.project(
+                    self.connection,
+                    &transaction,
+                    &row,
+                    row.rowid,
+                    self.options.time,
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(projection)
+    }
+}
+
+/// Ordinary dated searches recheck eligible fields one page at a time.
+/// Use the same small index for prefixes since a prefix lookup by rowid
+/// can rescan the full list of matches for every candidate.
+fn page_index(
+    query: &Query<'_>,
+    options: &SearchOptions,
+) -> Result<Option<Connection>, SearchError> {
+    let prefix = query.prefix || query.raw && query.text.contains('*');
+    if !prefix && (options.time.is_empty() || query.raw) {
+        return Ok(None);
+    }
+    let index = Connection::open_in_memory()?;
+    index.execute_batch(CREATE_TABLES)?;
+    Ok(Some(index))
+}
+
+/// Copy the exact indexed fields, including any text retained after a read error.
+fn copy_fields(source: &Connection, target: &Connection, rowid: i64) -> rusqlite::Result<()> {
+    source.query_row(
+        "SELECT title, desc, headings, tags, body FROM notes_fts WHERE rowid = ?",
+        [rowid],
+        |row| {
+            target.execute(
+                "INSERT OR REPLACE INTO notes_fts(rowid, title, desc, headings, tags, body) \
+                 VALUES (1, ?, ?, ?, ?, ?)",
+                (
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ),
+            )?;
+            Ok(())
+        },
+    )
+}
+
+/// Normalize against the first eligible match, independent of the result limit.
+struct Scoring<'a> {
+    best: Option<f64>,
+    terms: Vec<String>,
+    matches: Statement<'a>,
+}
+
+impl<'a> Scoring<'a> {
+    fn new(
+        connection: &'a Connection,
+        query: &Query<'_>,
+        mode: QueryMode,
+    ) -> Result<Self, SearchError> {
+        let terms = if mode == QueryMode::Any {
+            any_terms(query)
+        } else {
+            Vec::new()
+        };
+        let matches = connection.prepare(
+            "SELECT EXISTS(SELECT 1 FROM notes_fts WHERE notes_fts MATCH ? AND rowid = ?)",
+        )?;
+        Ok(Self {
+            best: None,
+            terms,
+            matches,
+        })
+    }
+
+    /// Strict matches satisfy the entire expression. For disjunctions let
+    /// FTS5 check each term against the same fields and tokenizer as the match.
+    fn score(&mut self, id: i64, score: f64) -> Result<f64, SearchError> {
+        let best = *self.best.get_or_insert(score);
+        if self.terms.len() <= 1 {
+            return Ok(normalized_score(score, best, 1.0));
+        }
+        let mut matched = 0.0;
+        for term in &self.terms {
+            if self
+                .matches
+                .query_row((term, id), |row| row.get::<_, bool>(0))?
+            {
+                matched += 1.0;
+            }
+        }
+        let total = f64::from(u32::try_from(self.terms.len()).unwrap_or(u32::MAX));
+        Ok(normalized_score(score, best, matched / total))
+    }
+}
 
 /// Lightweight ranked rowid entry returned by candidate selection.
 struct CandidateRow {
@@ -264,7 +429,7 @@ impl CandidateRow {
     fn read(
         &self,
         root: &Path,
-        signatures: &mut rusqlite::Statement<'_>,
+        signatures: &mut Statement<'_>,
     ) -> Result<Option<Vec<u8>>, SearchError> {
         let Some(signature) = signatures
             .query_row((&self.path, self.rowid), |record| {
@@ -290,7 +455,7 @@ impl CandidateRow {
     }
 }
 
-/// Highlighted columns returned by a single batched `highlight()` query.
+/// Highlighted columns returned by a single `highlight()` query.
 struct HighlightedRow {
     /// Highlighted `title` column (column 0).
     title: String,
@@ -304,89 +469,23 @@ struct HighlightedRow {
     body: String,
 }
 
-/// Selects the top `limit` `(rowid, path, bm25)` candidates for `expression`.
-fn execute_candidate_rows(
-    connection: &Connection,
-    expression: &str,
-    scope: &RelativePath,
-    limit: NonZeroU64,
-) -> Result<Vec<CandidateRow>, SearchError> {
-    let mut sql = format!(
-        "SELECT rowid, path, bm25(notes_fts, {BM25_WEIGHTS}) FROM notes_fts WHERE notes_fts MATCH ?"
-    );
-    let mut parameters = vec![Value::Text(expression.to_owned())];
-    append_scope_filter(&mut sql, &mut parameters, scope);
-    sql.push_str(&format!(
-        " ORDER BY bm25(notes_fts, {BM25_WEIGHTS}), path LIMIT ?"
-    ));
-    parameters.push(Value::Integer(
-        i64::try_from(limit.get()).unwrap_or(i64::MAX),
-    ));
-    let rows = (|| {
-        let mut statement = connection.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(parameters), |row| {
-            Ok(CandidateRow {
-                rowid: row.get(0)?,
-                path: row.get(1)?,
-                rank: row.get(2)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()
-    })();
-    map_fts_query_error(rows, expression, CREATE_TABLES)
-}
+/// The ranked query has already computed BM25 across all matching pages.
+/// Seek to the selected row for the much larger highlighted fields.
+const HIGHLIGHT: &str = "SELECT highlight(notes_fts, 0, ?1, ?2), \
+    highlight(notes_fts, 1, ?1, ?2), highlight(notes_fts, 2, ?1, ?2), \
+    highlight(notes_fts, 3, ?1, ?2), highlight(notes_fts, 4, ?1, ?2) \
+    FROM notes_fts WHERE notes_fts MATCH ?3 AND rowid = ?4";
 
-/// Fetches highlighted `title`, `desc`, `headings`, `tags`, and `body` columns
-/// for `rowids` in a single FTS5 query.
-fn fetch_batched_highlights(
-    connection: &Connection,
-    expression: &str,
-    rowids: &[i64],
-    start_sentinel: &str,
-    end_sentinel: &str,
-) -> Result<HashMap<i64, HighlightedRow>, SearchError> {
-    let placeholders = (0..rowids.len())
-        .map(|index| format!("?{}", index + 4))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT rowid, \
-         highlight(notes_fts, 0, ?1, ?2), \
-         highlight(notes_fts, 1, ?1, ?2), \
-         highlight(notes_fts, 2, ?1, ?2), \
-         highlight(notes_fts, 3, ?1, ?2), \
-         highlight(notes_fts, 4, ?1, ?2) \
-         FROM notes_fts WHERE notes_fts MATCH ?3 AND +rowid IN ({placeholders})"
-    );
-    let mut parameters: Vec<Value> = Vec::with_capacity(3 + rowids.len());
-    parameters.push(Value::Text(start_sentinel.to_owned()));
-    parameters.push(Value::Text(end_sentinel.to_owned()));
-    parameters.push(Value::Text(expression.to_owned()));
-    for &id in rowids {
-        parameters.push(Value::Integer(id));
+impl HighlightedRow {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            title: row.get(0)?,
+            desc: row.get(1)?,
+            headings: row.get(2)?,
+            tags: row.get(3)?,
+            body: row.get(4)?,
+        })
     }
-    let rows = (|| {
-        let mut statement = connection.prepare(&sql)?;
-        let mapped = statement.query_map(params_from_iter(parameters), |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                HighlightedRow {
-                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    desc: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    headings: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    tags: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                    body: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                },
-            ))
-        })?;
-        let mut out = HashMap::with_capacity(rowids.len());
-        for item in mapped {
-            let (id, hl) = item?;
-            out.insert(id, hl);
-        }
-        Ok(out)
-    })();
-    map_fts_query_error(rows, expression, CREATE_TABLES)
 }
 
 /// An enclosing dated heading takes precedence over the page date.
@@ -396,153 +495,226 @@ fn line_date(map: &LineMap<'_>, index: usize, page_date: Option<i64>) -> Option<
         .or(page_date)
 }
 
-/// Re-evaluate the complete expression on eligible sections together. Dropping
-/// individual highlights after a page match would allow two sides of an AND
-/// to come from opposite sides of a date cutoff. Blank whole lines byte for
-/// byte so FTS5 still points into the original source.
-fn project_page(
-    connection: &Connection,
-    projection: &Connection,
-    rowid: i64,
-    map: &LineMap<'_>,
+/// The same decoded source supplies date eligibility and physical citations.
+struct Page<'a> {
+    map: LineMap<'a>,
+    frontmatter: Option<wiki_format::Frontmatter>,
     body_offset: usize,
-    time: TimeFilter,
-    page_date: Option<i64>,
-) -> Result<(), SearchError> {
-    let mut body = map.text.as_bytes()[body_offset..].to_vec();
-    for (index, line) in map.lines.iter().enumerate() {
-        if line.decoded_start < body_offset {
-            continue;
-        }
-        if !time.matches(line_date(map, index, page_date)) {
-            body[line.decoded_start - body_offset..line.decoded_end - body_offset].fill(b' ');
-        }
-    }
-    let body = std::str::from_utf8(&body).expect("whole lines were replaced with ASCII");
-    let headings = HEADING.findall(body).join(" ");
-    let (title, desc, tags): (String, String, String) = if time.matches(page_date) {
-        connection.query_row(
-            "SELECT title, desc, tags FROM notes_fts WHERE rowid = ?",
-            [rowid],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?
-    } else {
-        (String::new(), String::new(), String::new())
-    };
-    projection.execute(
-        "INSERT OR REPLACE INTO notes_fts(rowid, title, desc, headings, tags, body) VALUES (1, ?, ?, ?, ?, ?)",
-        (title, desc, headings, tags, body),
-    )?;
-    Ok(())
+    meta: PageMeta,
+    dates: PageDates,
 }
 
-/// Computes exact query-term coverage in `[0.0, 1.0]` from highlighted FTS5
-/// fields.
-fn highlight_term_coverage(
-    query_terms: &[String],
-    hl: &HighlightedRow,
-    start_sentinel: &str,
-    end_sentinel: &str,
-) -> f64 {
-    if query_terms.is_empty() {
-        return 0.0;
+impl<'a> Page<'a> {
+    fn parse(
+        path: &str,
+        raw: &'a [u8],
+        time: TimeFilter,
+        policy: &TimestampPolicy,
+    ) -> Option<Self> {
+        let map = LineMap::from_raw_bytes(raw).ok()?;
+        let (frontmatter, body) = wiki_format::parse_page(&map.text);
+        let body_offset = map.text.len() - body.len();
+        let (meta, dates) = page_meta(path, frontmatter.as_ref(), policy);
+        // A wholly ineligible document would add an empty row to the
+        // projected index, changing BM25 statistics for the eligible pages.
+        if !time.matches(dates.event_at.or(dates.created_at))
+            && !map
+                .headings
+                .iter()
+                .any(|heading| time.matches(heading.date.as_ref().map(|(_, date)| *date)))
+        {
+            return None;
+        }
+        Some(Self {
+            map,
+            frontmatter,
+            body_offset,
+            meta,
+            dates,
+        })
     }
-    let mut matched_tokens: BTreeSet<String> = BTreeSet::new();
-    for field in [&hl.title, &hl.desc, &hl.headings, &hl.tags, &hl.body] {
-        let mut cursor = 0_usize;
-        while let Some(rel_start) = field[cursor..].find(start_sentinel) {
-            let content_start = cursor + rel_start + start_sentinel.len();
-            let Some(rel_end) = field[content_start..].find(end_sentinel) else {
+
+    /// Re-evaluate the complete expression on eligible sections together.
+    /// Blank whole lines byte for byte so FTS5 still points into the original.
+    fn project(
+        &self,
+        connection: &Connection,
+        projection: &Connection,
+        row: &CandidateRow,
+        target: i64,
+        time: TimeFilter,
+    ) -> Result<(), SearchError> {
+        let map = &self.map;
+        let body_offset = self.body_offset;
+        let page_date = self.dates.event_at.or(self.dates.created_at);
+        let mut body = map.text.as_bytes()[body_offset..].to_vec();
+        for (index, line) in map.lines.iter().enumerate() {
+            if line.decoded_start < body_offset {
+                continue;
+            }
+            if !time.matches(line_date(map, index, page_date)) {
+                body[line.decoded_start - body_offset..line.decoded_end - body_offset].fill(b' ');
+            }
+        }
+        let body = std::str::from_utf8(&body).expect("whole lines were replaced with ASCII");
+        let headings = HEADING.findall(body).join(" ");
+        let (title, desc, tags): (String, String, String) = if time.matches(page_date) {
+            connection.query_row(
+                "SELECT title, desc, tags FROM notes_fts WHERE rowid = ?",
+                [row.rowid],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?
+        } else {
+            (String::new(), String::new(), String::new())
+        };
+        projection.execute(
+            "INSERT OR REPLACE INTO notes_fts(rowid, path, title, desc, headings, tags, body) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (target, &row.path, title, desc, headings, tags, body),
+        )?;
+        Ok(())
+    }
+
+    /// Prefer matching body windows. Metadata-only hits cite the field
+    /// that matched rather than an unrelated part of the body.
+    fn passages(
+        &self,
+        fields: &HighlightedRow,
+        markers: (&str, &str),
+        options: &SearchOptions,
+    ) -> Vec<Passage> {
+        let limit = options.passages.map_or(1, NonZeroUsize::get);
+        let passages = extract_body_passages(
+            &self.map,
+            self.body_offset,
+            &fields.body,
+            markers,
+            limit,
+            options,
+            &self.dates,
+        );
+        if !passages.is_empty() {
+            return passages;
+        }
+        self.metadata_passages(fields, markers, options.time, limit)
+    }
+
+    /// Metadata matches belong to individual fields or headings, even when
+    /// the index joins several headings into a single column.
+    fn metadata_passages(
+        &self,
+        hl: &HighlightedRow,
+        (start, end): (&str, &str),
+        time: TimeFilter,
+        limit: usize,
+    ) -> Vec<Passage> {
+        let mut passages = Vec::new();
+        let candidates = [
+            ("title", &hl.title),
+            ("desc", &hl.desc),
+            ("headings", &hl.headings),
+            ("tags", &hl.tags),
+        ];
+        for (field, highlighted) in candidates {
+            let matches = locate_highlighted_spans(highlighted, start, end);
+            if matches.is_empty() {
+                continue;
+            }
+            if field == "headings" {
+                self.append_headings(&matches, time, limit, &mut passages);
+            } else {
+                let plain = highlighted.replace(start, "").replace(end, "");
+                let range = self
+                    .frontmatter
+                    .as_ref()
+                    .and_then(|block| field_source(block, field, &plain, &matches));
+                let span = if let Some(range) = range {
+                    let Some(first) = self.map.line_index_for_decoded_offset(range.start) else {
+                        continue;
+                    };
+                    let Some(last) = self.map.line_index_for_decoded_offset(range.end - 1) else {
+                        continue;
+                    };
+                    self.map.span_for_lines(first, last)
+                } else {
+                    // A match in the filename has no bytes in the page.
+                    SourceSpan {
+                        byte_start: 0,
+                        byte_end: 0,
+                        line_start: 1,
+                        line_end: 1,
+                    }
+                };
+                passages.push(Passage {
+                    span,
+                    heading: None,
+                    heading_line: None,
+                    event_date: self.dates.event_date.clone(),
+                    event_at: self.dates.event_at,
+                    text: plain,
+                    match_field: Some(field.to_owned()),
+                    role: None,
+                    resolved_dates: Vec::new(),
+                });
+            }
+            if passages.len() == limit {
+                break;
+            }
+        }
+        passages
+    }
+
+    /// Map the space-separated captures in the headings column back to
+    /// physical lines. Multiple highlights on the same line count only once.
+    fn append_headings(
+        &self,
+        matches: &[(usize, usize)],
+        time: TimeFilter,
+        limit: usize,
+        passages: &mut Vec<Passage>,
+    ) {
+        let map = &self.map;
+        let dates = &self.dates;
+        let mut offset = 0;
+        for heading in HEADING.finditer(&map.text[self.body_offset..]) {
+            let capture = heading
+                .get(1)
+                .expect("the heading pattern captures its text");
+            let start = self.body_offset + heading.range().end - capture.len();
+            let Some(line) = map.line_index_for_decoded_offset(start) else {
                 break;
             };
-            let token = text::lower(&field[content_start..content_start + rel_end]);
-            if !token.is_empty() {
-                matched_tokens.insert(token);
+            if !time.matches(line_date(map, line, dates.event_at.or(dates.created_at))) {
+                continue;
             }
-            cursor = content_start + rel_end + end_sentinel.len();
-        }
-    }
-    let matched = query_terms
-        .iter()
-        .filter(|term| {
-            matched_tokens
-                .iter()
-                .any(|tok| tok == term.as_str() || tok.starts_with(term.as_str()))
-        })
-        .count();
-    let matched_f = f64::from(u32::try_from(matched).unwrap_or(u32::MAX));
-    let total_f = f64::from(u32::try_from(query_terms.len()).unwrap_or(u32::MAX));
-    matched_f / total_f
-}
-
-/// Builds an explicit metadata-only passage when an FTS5 hit matched only
-/// `title`, `desc`, `headings`, or `tags` rather than `body`.
-fn build_metadata_passage(
-    line_map: &LineMap<'_>,
-    frontmatter: Option<&wiki_format::Frontmatter>,
-    hl: &HighlightedRow,
-    start_sentinel: &str,
-    end_sentinel: &str,
-    page_dates: &crate::temporal::PageDates,
-    time: TimeFilter,
-) -> Option<Passage> {
-    let candidates = [
-        ("title", &hl.title),
-        ("desc", &hl.desc),
-        ("headings", &hl.headings),
-        ("tags", &hl.tags),
-    ];
-    for (field_name, field_hl) in candidates {
-        let matches = locate_highlighted_spans(field_hl, start_sentinel, end_sentinel);
-        if let Some(&(start, _)) = matches.first() {
-            let plain = field_hl
-                .replace(start_sentinel, "")
-                .replace(end_sentinel, "");
-            let mut date = None;
-            let range = if field_name == "headings" {
-                let range = heading_source(
-                    line_map,
-                    start,
-                    time,
-                    page_dates.event_at.or(page_dates.created_at),
-                )?;
-                let line = line_map.line_index_for_decoded_offset(range.start)?;
-                date = line_map
-                    .heading_for_line(line)
-                    .and_then(|heading| heading.date.as_ref());
-                Some(range)
-            } else {
-                frontmatter.and_then(|block| field_source(block, field_name, &plain, &matches))
-            };
-            let span = if let Some(range) = range {
-                let first = line_map.line_index_for_decoded_offset(range.start)?;
-                let last = line_map.line_index_for_decoded_offset(range.end - 1)?;
-                line_map.span_for_lines(first, last)
-            } else {
-                // A match in the filename has no bytes in the page.
-                SourceSpan {
-                    byte_start: 0,
-                    byte_end: 0,
-                    line_start: 1,
-                    line_end: 1,
-                }
-            };
-            return Some(Passage {
-                span,
+            let end = offset + capture.len();
+            let first = matches.partition_point(|&(_, end)| end <= offset);
+            offset = end + 1;
+            if first == matches.len() {
+                break;
+            }
+            if matches[first].0 >= end {
+                continue;
+            }
+            let date = map.heading_for_line(line).and_then(|h| h.date.as_ref());
+            passages.push(Passage {
+                span: map.span_for_lines(line, line),
                 heading: None,
                 heading_line: None,
                 event_date: date
                     .map(|(date, _)| date.clone())
-                    .or_else(|| page_dates.event_date.clone()),
-                event_at: date.map(|(_, at)| *at).or(page_dates.event_at),
-                text: plain,
-                match_field: Some(field_name.to_owned()),
+                    .or_else(|| dates.event_date.clone()),
+                event_at: date.map(|(_, at)| *at).or(dates.event_at),
+                text: map.slice_lines(line, line).to_owned(),
+                match_field: Some("headings".to_owned()),
                 role: None,
                 resolved_dates: Vec::new(),
             });
+            if passages.len() == limit {
+                break;
+            }
         }
     }
-    None
 }
 
 /// The title column joins the filename stem, name and title. Only the last
@@ -570,30 +742,4 @@ fn field_source(
         field
     };
     Some(block.field_span(key).unwrap_or(0..block.as_str().len()))
-}
-
-/// Locate the heading in the body using the same space-separated captures
-/// that populate the headings column.
-fn heading_source(
-    map: &LineMap<'_>,
-    start: usize,
-    time: TimeFilter,
-    page_date: Option<i64>,
-) -> Option<std::ops::Range<usize>> {
-    let (_, body) = wiki_format::split_page(&map.text);
-    let base = map.text.len() - body.len();
-    let mut offset = 0;
-    for heading in HEADING.finditer(body) {
-        let range = heading.range();
-        let index = map.line_index_for_decoded_offset(base + range.start)?;
-        if !time.matches(line_date(map, index, page_date)) {
-            continue;
-        }
-        offset += heading.get(1)?.len();
-        if start < offset {
-            return Some(base + range.start..base + range.end);
-        }
-        offset += 1;
-    }
-    None
 }
