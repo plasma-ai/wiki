@@ -206,3 +206,35 @@ impl Command {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::*;
+
+    /// Checks that clap accepts the argument definitions.
+    #[test]
+    fn argument_definitions_are_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    /// Checks that the lookup of the merge command knows every global
+    /// option whose value could be mistaken for the command name.
+    #[test]
+    fn each_valued_global_is_listed() {
+        let mut valued = Vec::new();
+        for arg in Cli::command()
+            .get_arguments()
+            .filter(|arg| arg.is_global_set() && arg.get_action().takes_values())
+        {
+            for long in arg.get_long_and_visible_aliases().unwrap_or_default() {
+                valued.push(format!("--{long}"));
+            }
+            for short in arg.get_short_and_visible_aliases().unwrap_or_default() {
+                valued.push(format!("-{short}"));
+            }
+        }
+        assert_eq!(valued, VALUED_GLOBALS);
+    }
+}

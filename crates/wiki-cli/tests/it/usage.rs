@@ -72,6 +72,50 @@ fn help_describes_the_public_interface() -> TestResult {
     Ok(())
 }
 
+/// Checks that search help distinguishes evidence options from those that
+/// switch to passage ranking.
+#[test]
+fn search_help_groups_options_by_ranking_mode() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let output = before_startup(&sandbox, &["search", "--help"])?;
+    assert!(output.status.success(), "{output}");
+    assert!(output.stderr.is_empty(), "{output}");
+    let page = output.stdout;
+    for text in [
+        "Usage: wiki search [OPTIONS] <QUERY> [NAME]",
+        "--limit counts pages in both modes.",
+        "A match exits 0, no match exits 1, and a command error exits 2.",
+    ] {
+        assert!(page.contains(text), "{text}: {page}");
+    }
+    // Each heading tells the reader when the options under it apply.
+    let options: Vec<_> = page
+        .lines()
+        .skip_while(|line| *line != "Options:")
+        .filter(|line| {
+            line.starts_with("  -")
+                || line.starts_with("      --")
+                || (line.ends_with(':') && !line.starts_with(' '))
+        })
+        .flat_map(str::split_whitespace)
+        .collect();
+    assert_eq!(
+        options.join(" "),
+        "Options: --path <PATH> --limit <INTEGER> --tag <TAG> --prefix --raw \
+        --relaxed --any --snippet-tokens <INTEGER> --candidates <INTEGER> --min-score <FLOAT> \
+        --after <DATE> --before <DATE> --unit <UNIT> --order <ORDER> --json -h, --help \
+        Evidence output: --passages <INTEGER> --section --with-heading --show-meta \
+        --max-bytes <INTEGER> \
+        Passage search (implies --unit passage): --as-of <TIME> --changed-since <TIME> \
+        --current-only --stem --neighbors <INTEGER> --hops <INTEGER> --entities --snapshot <ID> \
+        --blend --facets --conversation --turn-budget <INTEGER> --context-budget <INTEGER> \
+        --resolve-dates --auto-as-of --focused --reference-date <DATE> --temporal-intent \
+        --support-aware --outline \
+        Global Options: --color <WHEN> -q, --quiet"
+    );
+    Ok(())
+}
+
 /// Checks that a version query prints just the version before looking up a command.
 #[test]
 fn version_is_eager_and_script_readable() -> TestResult {
@@ -108,6 +152,10 @@ fn a_bad_argument_precedes_startup_errors() -> TestResult {
         (
             &["search", "x", "--tag", "--json"],
             "value is required for '--tag",
+        ),
+        (
+            &["search", "x", "--limit", "--json"],
+            "value is required for '--limit",
         ),
         (
             &["match", "x", "-f", "-i"],

@@ -65,6 +65,8 @@ enum OrderArg {
 #[command(
     about = "Search wiki pages through ranked full-text retrieval",
     long_about = "Search wiki pages through ranked full-text retrieval\n\n\
+        Wiki ranks whole pages by default. Use --passages N to show up to N excerpts per page. \
+        Use --unit passage to rank individual passages. --limit counts pages in both modes.\n\n\
         Live searches refresh the index before each query. A match exits 0, no match exits 1, \
         and a command error exits 2.\n\n\
         Use --json in scripts. The document contains a results array and summary.results. \
@@ -104,7 +106,7 @@ pub(crate) struct SearchArgs {
         long,
         value_name = "INTEGER",
         value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SNIPPET_TOKENS)),
-        help = "Tokens per page snippet or evidence window (1-64, default 12)"
+        help = "Set the snippet or excerpt length for page search (1-64 tokens, default 12)"
     )]
     snippet_tokens: Option<u32>,
     #[arg(
@@ -153,7 +155,7 @@ pub(crate) struct SearchArgs {
         long,
         help_heading = "Evidence output",
         conflicts_with = "snippet_tokens",
-        help = "Return the enclosing section of each page match"
+        help = "Return the enclosing section (page search only, excludes --snippet-tokens)"
     )]
     section: bool,
     #[arg(
@@ -187,7 +189,7 @@ struct PassageArgs {
     #[arg(
         long,
         value_name = "TIME",
-        help = "Include only versions known by this date or timestamp"
+        help = "Include versions known by the given time (dates include the entire UTC day)"
     )]
     as_of: Option<String>,
     #[arg(
@@ -203,7 +205,7 @@ struct PassageArgs {
     #[arg(
         long,
         value_name = "INTEGER",
-        help = "Include this many adjacent passages on each side of a hit"
+        help = "Include up to this many adjacent passages on each side of a hit"
     )]
     neighbors: Option<usize>,
     #[arg(
@@ -213,7 +215,10 @@ struct PassageArgs {
         help = "Follow links between passages up to this many times (0-2)"
     )]
     hops: Option<u8>,
-    #[arg(long, help = "Also follow mentions of the same entities")]
+    #[arg(
+        long,
+        help = "Also follow mentions of the same entities (enables at least one hop)"
+    )]
     entities: bool,
     #[arg(
         long,
@@ -233,7 +238,10 @@ struct PassageArgs {
         help = "Favor coverage of distinct parts of a compound query"
     )]
     facets: bool,
-    #[arg(long, help = "Return dialogue turns around each match")]
+    #[arg(
+        long,
+        help = "Return dialogue turns around each match, or indexed passages with --raw or --snapshot"
+    )]
     conversation: bool,
     #[arg(
         long,
@@ -273,7 +281,10 @@ struct PassageArgs {
         help = "Apply 'before' and 'as of' cutoffs and use other dates to rank matches"
     )]
     temporal_intent: bool,
-    #[arg(long, help = "Favor passages that support the requested facts")]
+    #[arg(
+        long,
+        help = "Favor passages that support the requested facts (no score adjustment with --raw)"
+    )]
     support_aware: bool,
     #[arg(
         long,
