@@ -1774,25 +1774,19 @@ fn allocate_page_budgets(num_pages: usize, options: &PassageSearchOptions) -> Ve
     if remaining >= cap as u128 * num_pages as u128 {
         return budgets;
     }
-    if num_pages > 10 {
-        let first = cap.min(3_600);
-        for (rank, budget) in budgets.iter_mut().enumerate() {
-            *budget = match rank {
-                0..10 => first,
-                10..15 => (first * 68 / 100).max(1),
-                _ => (first * 45 / 100).max(1),
-            };
-        }
-    }
-    let mut sum: u128 = budgets.iter().map(|&b| b as u128).sum();
-    if remaining < sum {
-        for budget in &mut budgets {
-            let original = *budget as u128;
-            let share = (remaining * original).div_ceil(sum);
-            sum -= original;
-            remaining -= share;
-            *budget = usize::try_from(share).expect("a share fits the requested budget");
-        }
+    // Allocate in descending weight order so every page that reaches
+    // its cap leaves the surplus for all lower ranks.
+    let weights = (0..num_pages).map(|rank| match rank {
+        0..10 => 100_u128,
+        10..15 => 68,
+        _ => 45,
+    });
+    let mut sum = weights.clone().sum::<u128>();
+    for (budget, weight) in budgets.iter_mut().zip(weights) {
+        let share = (remaining * weight).div_ceil(sum).min(cap as u128);
+        sum -= weight;
+        remaining -= share;
+        *budget = usize::try_from(share).expect("a share fits the requested budget");
     }
     budgets
 }

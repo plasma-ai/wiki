@@ -65,9 +65,11 @@ fn an_exact_fit_keeps_the_reply(ending: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that all pages keep their full allowance when the total covers it.
-#[test]
-fn a_generous_context_budget_keeps_long_replies() -> TestResult {
+/// Checks that rank weighting leaves room for every reply when the
+/// shared budget covers the text, even just below the sum of the caps.
+#[test_case(48_000; "full allowance")]
+#[test_case(47_999; "one character short")]
+fn a_generous_context_budget_keeps_long_replies(budget: usize) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let exchange = format!("user: Ferry report?\nassistant: {}", "clear ".repeat(640));
     for page in 1..=12 {
@@ -83,7 +85,7 @@ fn a_generous_context_budget_keeps_long_replies() -> TestResult {
             "--turn-budget",
             "4000",
             "--context-budget",
-            "48000",
+            &budget.to_string(),
         ],
     )?;
     let hits = result["results"].as_array().expect("results");
