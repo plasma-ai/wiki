@@ -761,23 +761,19 @@ fn with_index<T>(
 }
 
 /// Primary and optional fallback FTS5 query expressions for a [`QueryMode`].
-struct MatchPlan {
+pub(crate) struct MatchPlan {
     /// Primary FTS5 expression.
-    primary: String,
+    pub(crate) primary: String,
     /// Mode label for `primary`.
-    primary_mode: QueryMode,
+    pub(crate) primary_mode: QueryMode,
     /// Optional fallback OR expression (populated only for [`QueryMode::Relaxed`]).
-    fallback: Option<String>,
+    pub(crate) fallback: Option<String>,
 }
 
 /// Builds the primary expression, its mode, and an optional fallback OR
 /// expression for `query` under `mode` (shared with [`crate::retrieval`]).
-pub(crate) fn build_match_expressions(
-    query: &Query<'_>,
-    mode: QueryMode,
-) -> Result<(String, QueryMode, Option<String>), SearchError> {
-    let plan = match_expressions(query, mode, PASSAGE_PROBE)?;
-    Ok((plan.primary, plan.primary_mode, plan.fallback))
+pub(crate) fn passage_plan(query: &Query<'_>, mode: QueryMode) -> Result<MatchPlan, SearchError> {
+    match_expressions(query, mode, PASSAGE_PROBE)
 }
 
 /// Builds the FTS5 expression plan for `query` under `mode`.

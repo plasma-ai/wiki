@@ -261,8 +261,9 @@ to a backup folder. The next search builds a fresh index.
 
 Passage search, topic maps and entity maps share a separate index at
 ``.wiki/cache/retrieval.v7.db``. A read-only database or unreadable header
-can cause a query to use a temporary index. An explicit rebuild must be
-able to write the index. Wiki refuses to replace an unrecognized database.
+can cause a query to use a temporary index. Wiki prints a warning when
+this happens. An explicit rebuild needs write access. Wiki refuses to
+replace an unrecognized database.
 For recovery, stop all users of the cache, move the database and its
 journals aside together and run ``wiki update --rebuild-retrieval``.
 

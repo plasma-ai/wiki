@@ -1,6 +1,8 @@
-//! Schema v7 passage retrieval, temporal/supersession filtering, Porter
-//! stemming, bounded two-hop graph traversal, RRF fusion, and derived-cache
-//! entity/topic maps.
+//! Passage search and maps over the optional retrieval index.
+
+mod graph;
+mod maps;
+mod terms;
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -16,10 +18,7 @@ use rusqlite::types::Value;
 use sha2::Digest as _;
 use sha2::Sha256;
 use wiki_pytext::text;
-use wiki_pytext::unicode;
 
-use crate::anchors::extract_topic_terms;
-use crate::anchors::normalize_entity_name;
 use crate::context::Context;
 use crate::evidence::ConversationOptions;
 use crate::evidence::EvidenceHit;
@@ -36,17 +35,23 @@ use crate::name;
 use crate::notice::Notice;
 use crate::read;
 use crate::relative::RelativePath;
+pub use crate::retrieval::maps::EntityMention;
+pub use crate::retrieval::maps::EntitySummary;
+pub use crate::retrieval::maps::TopicSummary;
+pub use crate::retrieval::maps::map_entities;
+pub use crate::retrieval::maps::map_topics;
 use crate::retrieval_index;
 use crate::retrieval_index::RetrievalBuildStats;
 use crate::run::Run;
 use crate::search::DEFAULT_LIMIT;
 use crate::search::EvidenceReport;
+use crate::search::MatchPlan;
 use crate::search::Query;
 use crate::search::QueryMode;
 use crate::search::SearchError;
 use crate::search::append_scope_filter;
-use crate::search::build_match_expressions;
 use crate::search::map_passage_query_error;
+use crate::search::passage_plan;
 use crate::settings::Settings;
 use crate::temporal::TemporalIntent;
 use crate::temporal::TemporalMode;
@@ -225,45 +230,6 @@ pub struct PassageSearchOptions {
     pub defer_sort: bool,
 }
 
-/// One evidence-backed mention of an entity in `wiki map --entities` / `--entity`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntityMention {
-    /// Page path below wiki root.
-    pub path: String,
-    /// 1-based physical line number of the mention.
-    pub line: usize,
-    /// Normalized event date (`YYYY-MM-DD`) when available.
-    pub event_date: Option<String>,
-}
-
-/// One entity summary entry returned by `wiki map --entities` or `--entity`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EntitySummary {
-    /// Entity kind (`wikilink`, `email`, `handle`, `ticket`, `identifier`, `proper`).
-    pub kind: String,
-    /// Normalized lookup key.
-    pub normalized: String,
-    /// Original display spelling.
-    pub display: String,
-    /// Total matching mentions in scope.
-    pub mentions_count: usize,
-    /// Sample evidence-backed mention locations (chronological / path ordered).
-    pub mentions: Vec<EntityMention>,
-}
-
-/// One corpus-weighted topic entry returned by `wiki map --topics`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TopicSummary {
-    /// Topic keyword.
-    pub term: String,
-    /// Total occurrences across matching pages.
-    pub occurrences: usize,
-    /// Distinct pages mentioning `term`.
-    pub pages: usize,
-    /// TF-IDF weight: `ln(1 + occurrences) * ln((1 + total_pages) / (1 + pages))`.
-    pub score: f64,
-}
-
 /// Rebuilds or refreshes `.wiki/cache/retrieval.v7.db` (including Porter
 /// stemming and structural anchors/edges) and optionally publishes an
 /// immutable `--snapshot` ID.
@@ -318,54 +284,6 @@ pub fn search_passages(
         context,
         &mut notices,
     );
-    Run { result, notices }
-}
-
-/// Lists top entities from the derived Schema v7 cache without modifying wiki
-/// markdown files.
-///
-/// # Errors
-///
-/// Returns [`SearchError`] on settings, scope, walk, or SQLite failures.
-pub fn map_entities(
-    listing: &mut Listing<'_>,
-    settings: &Settings,
-    name: &str,
-    entity_filter: Option<&str>,
-    limit: usize,
-    time: TimeFilter,
-    context: Context<'_>,
-) -> Run<Vec<EntitySummary>, SearchError> {
-    let mut notices = Vec::new();
-    let result = map_entities_inner(
-        listing,
-        settings,
-        name,
-        entity_filter,
-        limit,
-        time,
-        context,
-        &mut notices,
-    );
-    Run { result, notices }
-}
-
-/// Lists corpus-weighted topics (`ln(1 + occ) * ln((1 + N) / (1 + df))`) from
-/// the derived Schema v7 cache.
-///
-/// # Errors
-///
-/// Returns [`SearchError`] on settings, scope, walk, or SQLite failures.
-pub fn map_topics(
-    listing: &mut Listing<'_>,
-    settings: &Settings,
-    name: &str,
-    limit: usize,
-    time: TimeFilter,
-    context: Context<'_>,
-) -> Run<Vec<TopicSummary>, SearchError> {
-    let mut notices = Vec::new();
-    let result = map_topics_inner(listing, settings, name, limit, time, context, &mut notices);
     Run { result, notices }
 }
 
@@ -605,13 +523,13 @@ impl PassageQuery<'_> {
     fn collect(
         &self,
         query: &Query<'_>,
-        (primary, primary_mode, fallback): (String, QueryMode, Option<String>),
+        plan: &MatchPlan,
         options: &PassageSearchOptions,
         calendar: Option<&TemporalIntent>,
         context: Context<'_>,
     ) -> Result<Candidates, SearchError> {
         let mut candidates = Candidates {
-            mode_used: primary_mode,
+            mode_used: plan.primary_mode,
             ..Candidates::default()
         };
         // Searching the words of a date with --any would also match
@@ -640,20 +558,20 @@ impl PassageQuery<'_> {
             return Ok(candidates);
         }
         let use_porter = options.stem && retrieval_index::is_porter_enabled(self.connection)?;
-        let mut lexical = self.fts("notes_chunks_fts", &primary, self.limit)?;
+        let mut lexical = self.fts("notes_chunks_fts", &plan.primary, self.limit)?;
         let mut stemmed = if use_porter {
-            self.fts("notes_porter_fts", &primary, self.limit)?
+            self.fts("notes_porter_fts", &plan.primary, self.limit)?
         } else {
             Vec::new()
         };
         // Preserve all-term matches from either index before appending
         // disjunctive hits. Both queries use the same cutoff.
-        if primary_mode == QueryMode::All {
+        if plan.primary_mode == QueryMode::All {
             for &(id, _) in lexical.iter().chain(&stemmed) {
                 candidates.chunks.entry(id).or_default().strict = true;
             }
         }
-        if let Some(fallback) = fallback.as_deref()
+        if let Some(fallback) = plan.fallback.as_deref()
             && (options.blend || candidates.chunks.is_empty())
         {
             candidates.mode_used = QueryMode::Any;
@@ -673,7 +591,7 @@ impl PassageQuery<'_> {
             candidates.add_matches(&stemmed, WEIGHT_STEM);
         }
         if options.facets && !query.raw {
-            let facets = extract_query_facets(query.text);
+            let facets = terms::facets(query.text);
             candidates.add_facets(&facets, self, use_porter)?;
         }
 
@@ -692,8 +610,8 @@ impl PassageQuery<'_> {
                     hits.push(id);
                 }
             }
-            let seeds = select_page_diverse_seeds(self.connection, &hits, seed_count)?;
-            let ranks = expand_graph_neighbors(
+            let seeds = graph::select_seeds(self.connection, &hits, seed_count)?;
+            let ranks = graph::expand(
                 self.connection,
                 &seeds,
                 self.eligibility,
@@ -708,12 +626,12 @@ impl PassageQuery<'_> {
         Ok(candidates)
     }
 
-    /// Ask the matching tokenizer for the matching byte offsets. A prefix,
+    /// Ask the tokenizer which bytes matched. A prefix,
     /// folded accent or Porter match need not appear literally in the text.
     fn highlights(
         &self,
         row: &ChunkRow,
-        plan: &(String, QueryMode, Option<String>),
+        plan: &MatchPlan,
         stem: bool,
     ) -> Result<Vec<(usize, usize)>, SearchError> {
         let (start, end) = choose_sentinels(&row.text);
@@ -724,7 +642,7 @@ impl PassageQuery<'_> {
             Some("desc") => 4,
             _ => 3,
         };
-        for expression in std::iter::once(&plan.0).chain(&plan.2) {
+        for expression in std::iter::once(&plan.primary).chain(&plan.fallback) {
             for table in ["notes_chunks_fts", "notes_porter_fts"] {
                 if !stem && table == "notes_porter_fts" {
                     continue;
@@ -825,6 +743,13 @@ fn date_weight(intent: &TemporalIntent, timestamp: i64, lexical: bool) -> f64 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScoredChunk<'a> {
+    row: &'a ChunkRow,
+    score: f64,
+    normalized: f64,
+}
+
 /// Score chunks and return them in deterministic relevance order.
 fn score_candidates<'a>(
     candidates: &Candidates,
@@ -832,7 +757,7 @@ fn score_candidates<'a>(
     intent: Option<&TemporalIntent>,
     min_score: Option<f64>,
     attributes: &[String],
-) -> Vec<(f64, f64, &'a ChunkRow)> {
+) -> Vec<ScoredChunk<'a>> {
     let mut scores = Vec::with_capacity(rows.len());
     let mut best_strict = 0.0_f64;
     let mut best_other = 0.0_f64;
@@ -877,17 +802,89 @@ fn score_candidates<'a>(
             let normalized = score / max_score;
             min_score
                 .is_none_or(|floor| normalized >= floor)
-                .then_some((normalized, score, row))
+                .then_some(ScoredChunk {
+                    row,
+                    score,
+                    normalized,
+                })
         })
         .collect();
     scored.sort_by(|left, right| {
         right
-            .1
-            .total_cmp(&left.1)
-            .then_with(|| left.2.path.cmp(&right.2.path))
-            .then_with(|| left.2.ordinal.cmp(&right.2.ordinal))
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.row.path.cmp(&right.row.path))
+            .then_with(|| left.row.ordinal.cmp(&right.row.ordinal))
     });
     scored
+}
+
+struct RankedPage<'a> {
+    chunks: Vec<ScoredChunk<'a>>,
+    strict: bool,
+    facets: u32,
+}
+
+impl RankedPage<'_> {
+    // Prefer pages that cover parts of the question missing from earlier hits.
+    fn facet_score(&self, covered: u32) -> f64 {
+        let new = (self.facets & !covered).count_ones();
+        let extra = self.facets.count_ones().saturating_sub(1);
+        self.chunks[0].normalized + f64::from(new) * 0.25 + f64::from(extra) * 0.08
+    }
+}
+
+/// Keep the best passages of each page in rank order. When facets are
+/// active, every page can contribute new evidence until the last pick.
+fn rank_pages<'a>(
+    chunks: Vec<ScoredChunk<'a>>,
+    candidates: &Candidates,
+    limit: usize,
+    per_page: usize,
+) -> Vec<RankedPage<'a>> {
+    let mut pages = Vec::new();
+    let mut positions = HashMap::new();
+    let mut facets = 0;
+    for chunk in chunks {
+        let candidate = &candidates.chunks[&chunk.row.chunk_id];
+        let index = positions.entry(chunk.row.page_id).or_insert_with(|| {
+            pages.push(RankedPage {
+                chunks: Vec::new(),
+                strict: candidate.strict,
+                facets: 0,
+            });
+            pages.len() - 1
+        });
+        let page = &mut pages[*index];
+        if page.chunks.len() < per_page {
+            page.chunks.push(chunk);
+            page.facets |= candidate.facets;
+            facets |= candidate.facets;
+        }
+    }
+    if facets == 0 {
+        pages.truncate(limit);
+        return pages;
+    }
+
+    let mut covered = 0;
+    for start in 0..limit.min(pages.len()) {
+        let best = (start..pages.len())
+            .max_by(|&left, &right| {
+                let a = &pages[left];
+                let b = &pages[right];
+                a.strict
+                    .cmp(&b.strict)
+                    .then_with(|| a.facet_score(covered).total_cmp(&b.facet_score(covered)))
+                    .then_with(|| a.chunks[0].score.total_cmp(&b.chunks[0].score))
+                    .then_with(|| b.chunks[0].row.path.cmp(&a.chunks[0].row.path))
+            })
+            .expect("at least one page remains");
+        pages.swap(start, best);
+        covered |= pages[start].facets;
+    }
+    pages.truncate(limit);
+    pages
 }
 
 /// Internal implementation of [`search_passages`].
@@ -921,7 +918,7 @@ fn search_passages_inner(
         tag: None,
         ..*query
     };
-    let plan = build_match_expressions(query, effective_mode)?;
+    let plan = passage_plan(query, effective_mode)?;
 
     let (connection, scope) = if let Some(snapshot_id) = options.snapshot.as_deref() {
         let conn = retrieval_index::open_snapshot(listing.root(), snapshot_id, context)?;
@@ -960,7 +957,7 @@ fn search_passages_inner(
     let calendar = temporal_intent
         .as_ref()
         .filter(|_| temporal.terms.is_none());
-    let mut candidates = search.collect(query, plan.clone(), options, calendar, context)?;
+    let mut candidates = search.collect(query, &plan, options, calendar, context)?;
     let mode_used = candidates.mode_used;
     let evaluated_candidates = candidates.chunks.len();
     if evaluated_candidates == 0 {
@@ -978,14 +975,14 @@ fn search_passages_inner(
     // Only focused and support-aware queries need corpus term frequencies.
     let conv_query_terms: Vec<String> =
         if !query.raw && (options.conversation || options.focused || options.support_aware) {
-            extract_conversation_query_terms(query.text)
+            terms::content_words(query.text)
         } else {
             Vec::new()
         };
     let terms = if (options.focused || options.support_aware) && !conv_query_terms.is_empty() {
-        compute_term_document_frequencies(&connection, &conv_query_terms)?
+        terms::document_frequencies(&connection, &conv_query_terms)?
     } else {
-        TermIdfSummary::default()
+        terms::Weights::default()
     };
 
     // Temporal recency rank is applied when an explicit/inferred cutoff is active,
@@ -993,7 +990,7 @@ fn search_passages_inner(
     let current_state_recency = options.order == ResultOrder::Adaptive
         && temporal_intent.is_none()
         && !options.version.has_bounds()
-        && is_current_state_query(query.text);
+        && terms::current_state(query.text);
     if effective_version.has_bounds() || current_state_recency {
         candidates.add_recency(&chunk_rows, current_state_recency);
     }
@@ -1021,82 +1018,15 @@ fn search_passages_inner(
     } else {
         max_passages
     };
-    let mut page_order: Vec<i64> = Vec::new();
-    let mut page_buckets: HashMap<i64, Vec<(f64, f64, &ChunkRow)>> = HashMap::new();
-    let mut page_facet_masks: HashMap<i64, u32> = HashMap::new();
-
-    if options.facets && candidates.chunks.values().any(|chunk| chunk.facets != 0) {
-        // Collect all eligible pages before running submodular facet-coverage selection.
-        for entry in scored_chunks {
-            let page_id = entry.2.page_id;
-            let bucket = page_buckets.entry(page_id).or_default();
-            if bucket.len() < bucket_collect_cap {
-                let mask = candidates.chunks[&entry.2.chunk_id].facets;
-                *page_facet_masks.entry(page_id).or_insert(0) |= mask;
-                bucket.push(entry);
-            }
-        }
-        // Greedy submodular selection: reward pages covering previously
-        // uncovered facets so multi-entity / comparison questions keep all sides.
-        let mut remaining_pages: Vec<i64> = page_buckets.keys().copied().collect();
-        remaining_pages.sort_unstable();
-        let mut covered_facets = 0_u32;
-        while page_order.len() < page_limit && !remaining_pages.is_empty() {
-            let mut best_pos = 0_usize;
-            let mut best_strict = false;
-            let mut best_val = f64::NEG_INFINITY;
-            let mut best_raw = f64::NEG_INFINITY;
-            let mut best_path = "";
-            for (pos, &pid) in remaining_pages.iter().enumerate() {
-                let first = page_buckets[&pid][0];
-                let strict = candidates.chunks[&first.2.chunk_id].strict;
-                let mask = page_facet_masks.get(&pid).copied().unwrap_or(0);
-                let new_facets = (mask & !covered_facets).count_ones();
-                let total_facets = mask.count_ones();
-                let val = first.0
-                    + f64::from(new_facets) * 0.25
-                    + f64::from(total_facets.saturating_sub(1)) * 0.08;
-                let better = val > best_val + 1e-12
-                    || ((val - best_val).abs() <= 1e-12
-                        && (first.1 > best_raw + 1e-12
-                            || ((first.1 - best_raw).abs() <= 1e-12
-                                && first.2.path.as_str() < best_path)));
-                if (strict && !best_strict) || (strict == best_strict && better) {
-                    best_strict = strict;
-                    best_pos = pos;
-                    best_val = val;
-                    best_raw = first.1;
-                    best_path = first.2.path.as_str();
-                }
-            }
-            let picked = remaining_pages.swap_remove(best_pos);
-            covered_facets |= page_facet_masks.get(&picked).copied().unwrap_or(0);
-            page_order.push(picked);
-        }
-    } else {
-        for entry in scored_chunks {
-            let page_id = entry.2.page_id;
-            if !page_buckets.contains_key(&page_id) {
-                if page_order.len() >= page_limit {
-                    continue;
-                }
-                page_order.push(page_id);
-            }
-            let bucket = page_buckets.entry(page_id).or_default();
-            if bucket.len() < bucket_collect_cap {
-                bucket.push(entry);
-            }
-        }
-    }
-
-    let num_pages = page_order.len();
+    let pages = rank_pages(scored_chunks, &candidates, page_limit, bucket_collect_cap);
+    let num_pages = pages.len();
     let adaptive_anchor_cap = if options.focused {
         (64 / num_pages.max(1)).clamp(4, 24).max(max_passages)
     } else {
         max_passages.max(4)
     };
     let page_budgets = allocate_page_budgets(num_pages, options);
-    let outline = options.outline && !query.raw && is_outline_query(query.text);
+    let outline = options.outline && !query.raw && terms::outline(query.text);
     // Raw expressions may include negation or field restrictions. Only
     // the indexed passage is known to satisfy those constraints.
     let conversation =
@@ -1111,8 +1041,8 @@ fn search_passages_inner(
                 scored_spans: &[],
                 matches: &[],
                 focused: options.focused,
-                prefer_operands: options.focused && is_operand_query(query.text),
-                prefer_assistant: options.focused && is_assistant_recall_query(query.text),
+                prefer_operands: options.focused && terms::operand(query.text),
+                prefer_assistant: options.focused && terms::assistant_recall(query.text),
                 outline_buckets: if outline {
                     if num_pages <= 6 { 10 } else { 4 }
                 } else {
@@ -1121,15 +1051,13 @@ fn search_passages_inner(
             },
         });
 
-    let mut hits = Vec::with_capacity(page_order.len());
-    for (page_id, budget) in page_order.into_iter().zip(page_budgets) {
+    let mut hits = Vec::with_capacity(num_pages);
+    for (page, budget) in pages.into_iter().zip(page_budgets) {
         if budget == 0 {
             continue;
         }
         context.check_interrupt()?;
-        let Some(mut bucket) = page_buckets.remove(&page_id) else {
-            continue;
-        };
+        let mut bucket = page.chunks;
         if options.conversation && bucket.len() > adaptive_anchor_cap {
             if options.focused {
                 select_diverse_ordinal_anchors(&mut bucket, adaptive_anchor_cap);
@@ -1137,9 +1065,7 @@ fn search_passages_inner(
                 bucket.truncate(adaptive_anchor_cap);
             }
         }
-        let Some(&(best_norm, best_score, first_row)) = bucket.first() else {
-            continue;
-        };
+        let first_row = bucket[0].row;
         let meta = PageMeta {
             title: first_row.title.clone(),
             event_date: first_row.page_event_us.and_then(format_date),
@@ -1189,8 +1115,8 @@ fn search_passages_inner(
 
         hits.push(EvidenceHit {
             path: first_row.path.clone(),
-            score: best_score,
-            normalized_score: best_norm,
+            score: bucket[0].score,
+            normalized_score: bucket[0].normalized,
             meta,
             passages,
         });
@@ -1200,9 +1126,7 @@ fn search_passages_inner(
         || match options.order {
             ResultOrder::Relevance => false,
             ResultOrder::Chronological => true,
-            ResultOrder::Adaptive => {
-                should_order_chronologically(original, temporal_intent.as_ref())
-            }
+            ResultOrder::Adaptive => terms::chronological(original, temporal_intent.as_ref()),
         };
     if !options.defer_sort {
         order_hits(&mut hits, chronological);
@@ -1231,7 +1155,7 @@ impl Conversation<'_> {
     fn passages(
         &self,
         first: &ChunkRow,
-        bucket: &[(f64, f64, &ChunkRow)],
+        bucket: &[ScoredChunk<'_>],
         meta: &PageMeta,
         budget: usize,
         matches: &[(usize, usize)],
@@ -1254,7 +1178,7 @@ impl Conversation<'_> {
 
         let mut scored_spans: Vec<_> = bucket
             .iter()
-            .map(|&(score, _, row)| (row.byte_start, row.byte_end, score))
+            .map(|hit| (hit.row.byte_start, hit.row.byte_end, hit.normalized))
             .collect();
         let mut outline_buckets = self.options.outline_buckets;
         // For large conversations, sample indexed offsets instead of
@@ -1386,170 +1310,6 @@ impl Eligibility<'_> {
     }
 }
 
-/// Break weight ties by source position. Row IDs can change on refresh.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct GraphNode {
-    path: String,
-    ordinal: i64,
-    id: i64,
-}
-
-fn graph_node(row: &rusqlite::Row<'_>) -> rusqlite::Result<GraphNode> {
-    Ok(GraphNode {
-        path: row.get(0)?,
-        ordinal: row.get(1)?,
-        id: row.get(2)?,
-    })
-}
-
-/// Performs bounded multi-hop graph traversal (`wikilink`, `supersedes`,
-/// `previous`, `next`, plus optional on-demand entity co-mentions) strictly
-/// within the active scope and temporal snapshot.
-///
-/// Returns `chunk_id -> 1-based graph rank`.
-fn expand_graph_neighbors(
-    connection: &Connection,
-    seeds: &[i64],
-    eligibility: Eligibility<'_>,
-    options: ExpansionOptions,
-    context: Context<'_>,
-) -> Result<HashMap<i64, usize>, SearchError> {
-    if seeds.is_empty() || (options.hops == 0 && !options.entities) {
-        return Ok(HashMap::new());
-    }
-    let effective_hops = options.hops.max(u8::from(options.entities)).min(2);
-    let total_pages: i64 = connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
-    // Skip ubiquitous entities that appear in >25% of pages (with floor of 12 mentions).
-    let max_entity_df = (total_pages / 4).max(12);
-
-    let mut scores: HashMap<GraphNode, f64> = HashMap::new();
-    let mut visited: BTreeSet<i64> = seeds.iter().copied().collect();
-    let mut frontier: Vec<(i64, f64)> = seeds.iter().map(|&id| (id, 1.0)).collect();
-
-    for hop in 0..effective_hops {
-        let decay = if hop == 0 { 1.0 } else { DEFAULT_GRAPH_DECAY };
-        let mut next_frontier: Vec<(GraphNode, f64)> = Vec::new();
-        for (src, src_weight) in &frontier {
-            context.check_interrupt()?;
-            if visited.len() >= options.max_nodes {
-                break;
-            }
-            let neighbors = fetch_eligible_neighbors(
-                connection,
-                *src,
-                eligibility,
-                options.entities,
-                max_entity_df,
-                options.fanout,
-            )?;
-            for (dst, edge_weight) in neighbors {
-                if visited.len() >= options.max_nodes && !visited.contains(&dst.id) {
-                    continue;
-                }
-                let contribution = src_weight * edge_weight * decay;
-                if visited.insert(dst.id) {
-                    next_frontier.push((dst.clone(), contribution));
-                }
-                *scores.entry(dst).or_default() += contribution;
-            }
-        }
-        next_frontier.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
-        next_frontier.truncate(options.seeds);
-        frontier = next_frontier
-            .into_iter()
-            .map(|(node, weight)| (node.id, weight))
-            .collect();
-        if frontier.is_empty() {
-            break;
-        }
-    }
-
-    // Rank discovered non-seed (and reinforced) chunks deterministically.
-    let mut ranked: Vec<_> = scores.into_iter().collect();
-    ranked.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
-    ranked.truncate(12);
-    Ok(ranked
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (node, _))| (node.id, idx + 1))
-        .collect())
-}
-
-/// Fetches up to `fanout` eligible neighbor chunks of `src_chunk` across
-/// structural `edges` and (optionally) rare shared entity `mentions`.
-fn fetch_eligible_neighbors(
-    connection: &Connection,
-    src_chunk: i64,
-    eligibility: Eligibility<'_>,
-    include_entities: bool,
-    max_entity_df: i64,
-    fanout: usize,
-) -> Result<Vec<(GraphNode, f64)>, SearchError> {
-    let mut acc: HashMap<GraphNode, f64> = HashMap::new();
-    let fanout_i64 = i64::try_from(fanout).unwrap_or(i64::MAX);
-
-    // 1. Explicit edges (outgoing & incoming).
-    let mut edge_sql = String::from(
-        "SELECT p.path, c.ordinal, c.id, e.weight \
-         FROM edges e \
-         JOIN chunks c ON c.id = CASE WHEN e.src = ? THEN e.dst ELSE e.src END \
-         JOIN pages p ON p.id = c.page_id \
-         WHERE (e.src = ? OR e.dst = ?) AND c.id != ?",
-    );
-    let mut edge_params = vec![
-        Value::Integer(src_chunk),
-        Value::Integer(src_chunk),
-        Value::Integer(src_chunk),
-        Value::Integer(src_chunk),
-    ];
-    eligibility.append(&mut edge_sql, &mut edge_params);
-    edge_sql.push_str(" ORDER BY e.weight DESC, p.path, c.ordinal LIMIT ?");
-    edge_params.push(Value::Integer(fanout_i64));
-
-    {
-        let mut stmt = connection.prepare(&edge_sql)?;
-        let rows = stmt.query_map(params_from_iter(edge_params), |row| {
-            Ok((graph_node(row)?, row.get::<_, f64>(3)?))
-        })?;
-        for item in rows {
-            let (dst, weight) = item?;
-            *acc.entry(dst).or_insert(0.0) += weight;
-        }
-    }
-
-    // 2. On-demand entity co-mention neighbors (inverted index; zero quadratic cliques).
-    if include_entities {
-        let mut ent_sql = String::from(
-            "SELECT p.path, c.ordinal, c.id, COUNT(DISTINCT m2.entity_id) AS shared \
-             FROM mentions m1 \
-             JOIN mentions m2 ON m2.entity_id = m1.entity_id AND m2.chunk_id != m1.chunk_id \
-             JOIN chunks c ON c.id = m2.chunk_id \
-             JOIN pages p ON p.id = c.page_id \
-             WHERE m1.chunk_id = ? \
-               AND (SELECT COUNT(DISTINCT c3.page_id) FROM mentions m3 JOIN chunks c3 ON c3.id = m3.chunk_id WHERE m3.entity_id = m1.entity_id) <= ?",
-        );
-        let mut ent_params = vec![Value::Integer(src_chunk), Value::Integer(max_entity_df)];
-        eligibility.append(&mut ent_sql, &mut ent_params);
-        ent_sql.push_str(" GROUP BY c.id ORDER BY shared DESC, p.path, c.ordinal LIMIT ?");
-        ent_params.push(Value::Integer(fanout_i64));
-
-        let mut stmt = connection.prepare(&ent_sql)?;
-        let rows = stmt.query_map(params_from_iter(ent_params), |row| {
-            Ok((graph_node(row)?, row.get::<_, i64>(3)?))
-        })?;
-        for item in rows {
-            let (dst, shared) = item?;
-            let shared_f = f64::from(u32::try_from(shared).unwrap_or(1));
-            *acc.entry(dst).or_insert(0.0) += (0.5 * shared_f).min(1.5);
-        }
-    }
-
-    let mut out: Vec<_> = acc.into_iter().collect();
-    out.sort_by(|l, r| r.1.total_cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
-    out.truncate(fanout);
-    Ok(out)
-}
-
 /// Columns shared by the ranked hits and their neighbors.
 const CHUNK_ROWS: &str = "SELECT c.id, c.page_id, c.ordinal, p.path, p.title, \
     c.byte_start, c.byte_end, c.line_start, c.line_end, \
@@ -1611,7 +1371,7 @@ fn map_chunk_row(row: &rusqlite::Row<'_>) -> Result<ChunkRow, rusqlite::Error> {
 fn indexed_passages(
     connection: &Connection,
     eligibility: Eligibility<'_>,
-    bucket: &[(f64, f64, &ChunkRow)],
+    bucket: &[ScoredChunk<'_>],
     max_passages: usize,
     options: &PassageSearchOptions,
     mut budget: usize,
@@ -1619,7 +1379,8 @@ fn indexed_passages(
 ) -> Result<Vec<Passage>, SearchError> {
     let mut passages = Vec::new();
     if options.neighbors == 0 {
-        for &(_, _, anchor) in bucket.iter().take(max_passages) {
+        for hit in bucket.iter().take(max_passages) {
+            let anchor = hit.row;
             if budget == 0 {
                 break;
             }
@@ -1647,7 +1408,8 @@ fn indexed_passages(
     sql.push_str(" ORDER BY c.ordinal");
     let mut statement = connection.prepare(&sql)?;
     let mut covered = BTreeSet::new();
-    for &(_, _, anchor) in bucket {
+    for hit in bucket {
+        let anchor = hit.row;
         if passages.len() >= max_passages || budget == 0 {
             break;
         }
@@ -1794,456 +1556,6 @@ fn merge_neighbor_chunks(
     }
 }
 
-/// Selects up to `max_seeds` graph-expansion seed chunk IDs prioritizing one
-/// top-ranked chunk per distinct page before taking a second chunk from any
-/// page.
-fn select_page_diverse_seeds(
-    connection: &Connection,
-    candidates: &[i64],
-    max_seeds: usize,
-) -> Result<Vec<i64>, SearchError> {
-    if candidates.is_empty() || max_seeds == 0 {
-        return Ok(Vec::new());
-    }
-    let mut unique: Vec<i64> = Vec::with_capacity(candidates.len());
-    let mut seen = BTreeSet::new();
-    for &cid in candidates {
-        if seen.insert(cid) {
-            unique.push(cid);
-        }
-    }
-    let mut chunk_to_page = HashMap::with_capacity(unique.len());
-    for batch in unique.chunks(500) {
-        let placeholders = vec!["?"; batch.len()].join(", ");
-        let sql = format!("SELECT id, page_id FROM chunks WHERE id IN ({placeholders})");
-        let mut stmt = connection.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(batch), |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-        })?;
-        for row in rows {
-            let (cid, pid) = row?;
-            chunk_to_page.insert(cid, pid);
-        }
-    }
-
-    let mut chosen = Vec::with_capacity(max_seeds.min(unique.len()));
-    let mut seen_pages = BTreeSet::new();
-    // Pass 1: one best chunk per distinct page.
-    for &cid in &unique {
-        if let Some(&pid) = chunk_to_page.get(&cid)
-            && seen_pages.insert(pid)
-        {
-            chosen.push(cid);
-            if chosen.len() >= max_seeds {
-                return Ok(chosen);
-            }
-        }
-    }
-    // Pass 2: fill any remaining seed slots with next-best chunks.
-    let chosen_set: BTreeSet<i64> = chosen.iter().copied().collect();
-    for &cid in &unique {
-        if !chosen_set.contains(&cid) {
-            chosen.push(cid);
-            if chosen.len() >= max_seeds {
-                break;
-            }
-        }
-    }
-    Ok(chosen)
-}
-
-/// Splits compound natural-language queries on structural coordination and
-/// comparison boundaries (`or`, `vs`, `versus`, `and`, `,`, `before`, `after`,
-/// `between`) into `2..=4` independent FTS5 disjunctive facet expressions.
-///
-/// Protects calendar date commas (`September 15, 2035`) from splitting and
-/// skips pure comparison-framing clauses (`"Which happened first"`).
-fn extract_query_facets(query_text: &str) -> Vec<String> {
-    const FRAMING_ONLY: &[&str] = &[
-        "happened",
-        "occurred",
-        "first",
-        "earlier",
-        "later",
-        "came",
-        "event",
-        "events",
-        "between",
-        "compare",
-        "comparison",
-        "difference",
-        "different",
-        "many",
-        "much",
-        "total",
-        "count",
-        "number",
-        "times",
-        "order",
-        "sequence",
-        "timeline",
-        "before",
-        "after",
-    ];
-    let mut clauses: Vec<String> = vec![query_text.to_owned()];
-    for delim in [
-        " versus ",
-        " vs. ",
-        " vs ",
-        " compared to ",
-        " compared with ",
-        " or ",
-        " and ",
-        " before ",
-        " after ",
-        " between ",
-        ", ",
-        "; ",
-    ] {
-        let mut next = Vec::new();
-        for clause in clauses {
-            let low = clause.to_ascii_lowercase();
-            let mut cursor = 0_usize;
-            let mut seg_start = 0_usize;
-            while let Some(pos) = low[cursor..].find(delim) {
-                let split_at = cursor + pos;
-                let after = split_at + delim.len();
-                // Do not split inside calendar dates like `September 15, 2035`.
-                let is_date_comma = delim == ", "
-                    && clause[..split_at]
-                        .bytes()
-                        .last()
-                        .is_some_and(|b| b.is_ascii_digit())
-                    && clause[after..]
-                        .get(..4)
-                        .is_some_and(|y| y.bytes().all(|b| b.is_ascii_digit()));
-                if is_date_comma {
-                    cursor = after;
-                    continue;
-                }
-                let left = text::strip(&clause[seg_start..split_at]);
-                if !left.is_empty() {
-                    next.push(left.to_owned());
-                }
-                seg_start = after;
-                cursor = after;
-            }
-            let tail = text::strip(&clause[seg_start..]);
-            if !tail.is_empty() {
-                next.push(tail.to_owned());
-            }
-        }
-        clauses = next;
-    }
-
-    let mut facets: Vec<String> = Vec::new();
-    let mut seen_facets = BTreeSet::new();
-    for clause in clauses {
-        let terms = extract_conversation_query_terms(&clause);
-        if terms.is_empty() {
-            continue;
-        }
-        // Skip pure comparison-framing clauses like "Which happened first".
-        if terms
-            .iter()
-            .all(|t| FRAMING_ONLY.contains(&t.to_ascii_lowercase().as_str()))
-        {
-            continue;
-        }
-        let key = terms
-            .iter()
-            .map(|t| t.to_ascii_lowercase())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !seen_facets.insert(key) {
-            continue;
-        }
-        let quoted: Vec<String> = terms
-            .iter()
-            .take(6)
-            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
-            .collect();
-        facets.push(quoted.join(" OR "));
-        if facets.len() >= 4 {
-            break;
-        }
-    }
-    facets
-}
-
-/// Extracts clean content terms for conversational turn scoring and facet
-/// building, intentionally preserving negations and temporal operators
-/// (`not`, `before`, `after`, `between`, `never`).
-fn extract_conversation_query_terms(query_text: &str) -> Vec<String> {
-    const STOP: &[&str] = &[
-        "a", "about", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been",
-        "being", "both", "but", "by", "can", "could", "did", "do", "does", "doing", "done", "each",
-        "for", "from", "get", "got", "had", "has", "have", "having", "he", "her", "here", "hers",
-        "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "know", "like",
-        "many", "may", "me", "might", "more", "most", "much", "my", "of", "on", "one", "only",
-        "or", "other", "our", "out", "over", "own", "please", "remember", "said", "say", "she",
-        "should", "so", "some", "such", "tell", "than", "that", "the", "their", "them", "then",
-        "there", "these", "they", "this", "those", "through", "to", "too", "under", "up", "us",
-        "very", "was", "we", "were", "what", "when", "where", "which", "while", "who", "whom",
-        "why", "will", "with", "would", "you", "your", "yours",
-    ];
-    let mut terms = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut cur = String::new();
-    let flush = |cur: &mut String, terms: &mut Vec<String>, seen: &mut BTreeSet<String>| {
-        let trimmed = cur.trim_matches(|c| matches!(c, '\'' | '\u{2019}' | '-' | '_'));
-        // Strip English possessive suffix (`Donald's` -> `Donald`) so DF lookups
-        // and token-boundary matching align with FTS5 unicode61 tokenization.
-        let stripped = trimmed
-            .strip_suffix("'s")
-            .or_else(|| trimmed.strip_suffix("'S"))
-            .or_else(|| trimmed.strip_suffix("\u{2019}s"))
-            .or_else(|| trimmed.strip_suffix("\u{2019}S"))
-            .unwrap_or(trimmed);
-        let tok = stripped
-            .trim_matches(|c| matches!(c, '\'' | '\u{2019}' | '-' | '_'))
-            .to_owned();
-        cur.clear();
-        if tok.len() < 2 {
-            return;
-        }
-        let low = tok.to_ascii_lowercase();
-        if STOP.contains(&low.as_str()) {
-            return;
-        }
-        if seen.insert(low) {
-            terms.push(tok);
-        }
-    };
-    for ch in query_text.chars() {
-        if unicode::ALNUM.contains(ch) || matches!(ch, '\'' | '\u{2019}' | '-' | '_') {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            flush(&mut cur, &mut terms, &mut seen);
-        }
-    }
-    if !cur.is_empty() {
-        flush(&mut cur, &mut terms, &mut seen);
-    }
-    terms
-}
-
-/// Internal implementation of [`map_entities`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper threading entity map filters and notice buffer"
-)]
-fn map_entities_inner(
-    listing: &mut Listing<'_>,
-    settings: &Settings,
-    name: &str,
-    entity_filter: Option<&str>,
-    limit: usize,
-    time: TimeFilter,
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<Vec<EntitySummary>, SearchError> {
-    settings.validate().map_err(SearchError::Settings)?;
-    let (connection, scope) = open_index(listing, settings, name, false, context, notices)?;
-
-    let version = VersionFilter {
-        time,
-        ..VersionFilter::default()
-    };
-    let mut sql = String::from(
-        "SELECT e.id, e.kind, e.normalized, MIN(m.display), COUNT(*) AS cnt \
-         FROM entities e \
-         JOIN mentions m ON m.entity_id = e.id \
-         JOIN chunks c ON c.id = m.chunk_id \
-         JOIN pages p ON p.id = c.page_id \
-         WHERE 1 = 1",
-    );
-    let mut params: Vec<Value> = Vec::new();
-    if let Some(target) = entity_filter {
-        let norm = normalize_entity_name(target);
-        if norm.is_empty() {
-            return Ok(Vec::new());
-        }
-        sql.push_str(" AND instr(e.normalized, ?) > 0");
-        params.push(Value::Text(norm));
-    }
-    append_eligibility_filters(&mut sql, &mut params, &scope, version);
-    sql.push_str(" GROUP BY e.id ORDER BY cnt DESC, e.normalized, e.kind LIMIT ?");
-    params.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
-
-    let mut stmt = connection.prepare(&sql)?;
-    let entities: Vec<(i64, String, String, String, i64)> = stmt
-        .query_map(params_from_iter(params), |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(stmt);
-
-    let max_mentions_per_entity = if entity_filter.is_some() {
-        50_i64
-    } else {
-        5_i64
-    };
-    let mut out = Vec::with_capacity(entities.len());
-    for (entity_id, kind, normalized, display, cnt) in entities {
-        context.check_interrupt()?;
-        let mut m_sql = String::from(
-            "SELECT p.path, m.line, COALESCE(c.event_us, p.event_us, p.created_us) AS ev \
-             FROM mentions m \
-             JOIN chunks c ON c.id = m.chunk_id \
-             JOIN pages p ON p.id = c.page_id \
-             WHERE m.entity_id = ?",
-        );
-        let mut m_params = vec![Value::Integer(entity_id)];
-        append_eligibility_filters(&mut m_sql, &mut m_params, &scope, version);
-        m_sql.push_str(" ORDER BY ev ASC, p.path ASC, m.line ASC LIMIT ?");
-        m_params.push(Value::Integer(max_mentions_per_entity));
-
-        let mut m_stmt = connection.prepare(&m_sql)?;
-        let mentions = m_stmt
-            .query_map(params_from_iter(m_params), |row| {
-                let line: i64 = row.get(1)?;
-                let ev: Option<i64> = row.get(2)?;
-                Ok(EntityMention {
-                    path: row.get(0)?,
-                    line: usize::try_from(line).unwrap_or(1),
-                    event_date: ev.and_then(format_date),
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        out.push(EntitySummary {
-            kind,
-            normalized,
-            display,
-            mentions_count: usize::try_from(cnt).unwrap_or(0),
-            mentions,
-        });
-    }
-    Ok(out)
-}
-
-/// Internal implementation of [`map_topics`].
-fn map_topics_inner(
-    listing: &mut Listing<'_>,
-    settings: &Settings,
-    name: &str,
-    limit: usize,
-    time: TimeFilter,
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<Vec<TopicSummary>, SearchError> {
-    settings.validate().map_err(SearchError::Settings)?;
-    let (connection, scope) = open_index(listing, settings, name, false, context, notices)?;
-
-    let version = VersionFilter {
-        time,
-        ..VersionFilter::default()
-    };
-    let mut sql = String::from(
-        "SELECT c.page_id, c.text, c.line_start, c.line_end, c.byte_start, c.byte_end \
-         FROM chunks c \
-         JOIN pages p ON p.id = c.page_id \
-         WHERE c.match_field IS NULL",
-    );
-    let mut params = Vec::new();
-    append_eligibility_filters(&mut sql, &mut params, &scope, version);
-
-    sql.push_str(" ORDER BY c.page_id, c.ordinal");
-    let mut stmt = connection.prepare(&sql)?;
-    let mut rows = stmt.query(params_from_iter(params))?;
-
-    // Restore hard-split lines before tokenizing, and count each line in
-    // an overlapping pair of chunks only once.
-    #[derive(Default)]
-    struct Frequency {
-        occurrences: usize,
-        pages: usize,
-        last_page: Option<i64>,
-    }
-    let mut total_pages = 0_usize;
-    let mut counts: HashMap<String, Frequency> = HashMap::new();
-    let mut pending = String::new();
-    let mut previous = None;
-    let mut count = |page_id: i64, content: &str| {
-        for term in extract_topic_terms(content) {
-            let frequency = counts.entry(term).or_default();
-            frequency.occurrences += 1;
-            if frequency.last_page != Some(page_id) {
-                frequency.pages += 1;
-                frequency.last_page = Some(page_id);
-            }
-        }
-    };
-
-    while let Some(row) = rows.next()? {
-        context.check_interrupt()?;
-        let page: i64 = row.get(0)?;
-        let content: String = row.get(1)?;
-        let line_start: usize = coordinate(row, 2)?;
-        let line_end: usize = coordinate(row, 3)?;
-        let byte_start: i64 = row.get(4)?;
-        let byte_end: i64 = row.get(5)?;
-        let mut overlap_end = 0;
-
-        if let Some((old_page, old_line, old_byte)) = previous {
-            if old_page != page || old_byte != byte_start {
-                count(old_page, &pending);
-                pending.clear();
-                if old_page == page {
-                    overlap_end = old_line;
-                } else {
-                    total_pages += 1;
-                }
-            }
-        } else {
-            total_pages += 1;
-        }
-        pending.push_str(fresh_lines(&content, line_start, overlap_end));
-        previous = Some((page, line_end, byte_end));
-    }
-    if let Some((page, _, _)) = previous {
-        count(page, &pending);
-    }
-
-    let total_f = f64::from(u32::try_from(total_pages).unwrap_or(u32::MAX));
-
-    let mut topics = Vec::with_capacity(counts.len());
-    for (term, frequency) in counts {
-        let occ = frequency.occurrences;
-        let df = frequency.pages;
-        // Reject ubiquitous terms present in >80% of pages when corpus has >= 5 pages.
-        if total_pages >= 5 && df * 5 > total_pages * 4 {
-            continue;
-        }
-        let occ_f = f64::from(u32::try_from(occ).unwrap_or(u32::MAX));
-        let df_f = f64::from(u32::try_from(df).unwrap_or(u32::MAX));
-        let score = (1.0 + occ_f).ln() * ((1.0 + total_f) / (1.0 + df_f)).ln();
-        topics.push(TopicSummary {
-            term,
-            occurrences: occ,
-            pages: df,
-            score,
-        });
-    }
-
-    topics.sort_by(|left, right| {
-        right
-            .score
-            .total_cmp(&left.score)
-            .then_with(|| right.occurrences.cmp(&left.occurrences))
-            .then_with(|| left.term.cmp(&right.term))
-    });
-    topics.truncate(limit.max(1));
-    Ok(topics)
-}
-
 /// Queries up to `limit` chunk IDs whose event timestamp falls within
 /// `[start_us, end_us]` inside the active scope, optional `--tag`, and version snapshot.
 fn query_chunks_in_date_range(
@@ -2312,168 +1624,16 @@ fn sample_page_outline_spans(
     Ok(spans)
 }
 
-/// Corpus-level term DF summary computed from the existing SQLite FTS5 index.
-#[derive(Default)]
-struct TermIdfSummary {
-    weighted_terms: Vec<(String, f64)>,
-    specific_attrs: Vec<String>,
-}
-
-/// Computes exact corpus-IDF weights for `terms` using the existing SQLite
-/// FTS5 chunk index, and partitions out specific (non-ubiquitous, non-calendar)
-/// attribute/relation terms for `--support-aware`.
-fn compute_term_document_frequencies(
-    connection: &Connection,
-    terms: &[String],
-) -> Result<TermIdfSummary, SearchError> {
-    const NON_ATTRIBUTE_FRAMING: &[&str] = &[
-        "january",
-        "jan",
-        "february",
-        "feb",
-        "march",
-        "mar",
-        "april",
-        "apr",
-        "may",
-        "june",
-        "jun",
-        "july",
-        "jul",
-        "august",
-        "aug",
-        "september",
-        "sep",
-        "sept",
-        "october",
-        "oct",
-        "november",
-        "nov",
-        "december",
-        "dec",
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-        "sunday",
-        "today",
-        "yesterday",
-        "tomorrow",
-        "day",
-        "days",
-        "week",
-        "weeks",
-        "month",
-        "months",
-        "year",
-        "years",
-        "date",
-        "time",
-        "before",
-        "after",
-        "between",
-        "during",
-        "until",
-        "since",
-        "latest",
-        "current",
-        "currently",
-        "recent",
-        "recently",
-        "previous",
-        "previously",
-        "earlier",
-        "first",
-        "last",
-        "next",
-        "new",
-        "based",
-        "provided",
-        "mentioned",
-        "conversation",
-        "conversations",
-        "dialogue",
-        "session",
-        "sessions",
-        "memory",
-        "memories",
-        "history",
-        "change",
-        "changed",
-        "update",
-        "updated",
-        "status",
-        "detail",
-        "details",
-        "information",
-        "specific",
-        "type",
-        "kind",
-        "might",
-        "could",
-        "would",
-        "should",
-        "not",
-        "never",
-        "ever",
-        "any",
-        "other",
-    ];
-    let total_pages: f64 = connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
-    let mut stmt = connection.prepare(
-        "SELECT COUNT(DISTINCT c.page_id) \
-         FROM notes_chunks_fts \
-         JOIN chunks c ON c.id = notes_chunks_fts.rowid \
-         WHERE notes_chunks_fts MATCH ?1",
-    )?;
-
-    let mut weighted = Vec::with_capacity(terms.len());
-    let mut specific_attrs = Vec::new();
-    for term in terms {
-        let low = text::lower(term);
-        let fts_expr = format!("\"{}\"", low.replace('"', "\"\""));
-        let df: f64 = stmt.query_row((&fts_expr,), |r| r.get(0))?;
-        let df_ratio = df / total_pages;
-
-        let mut weight = if df_ratio > 0.55 {
-            // Ubiquitous terms (e.g. a user's own name in a personal wiki) get a
-            // steep downweight so rare attribute/entity terms dominate turn scoring.
-            0.30
-        } else {
-            (((total_pages + 1.0) / (df + 1.0)).ln() + 1.0).clamp(0.5, 4.5)
-        };
-        if term.chars().any(|c| c.is_ascii_digit()) {
-            weight += 0.4;
-        }
-        weighted.push((low.clone(), weight));
-
-        let is_pure_digits = low.bytes().all(|b| b.is_ascii_digit());
-        if !is_pure_digits
-            && low.len() >= 3
-            && !NON_ATTRIBUTE_FRAMING.contains(&low.as_str())
-            && df_ratio <= 0.45
-        {
-            specific_attrs.push(low);
-        }
-    }
-    Ok(TermIdfSummary {
-        weighted_terms: weighted,
-        specific_attrs,
-    })
-}
-
 /// Keeps the top-2 highest-scoring anchors in `bucket` and selects remaining
 /// anchors up to `cap` maximizing minimum ordinal distance from already-picked
 /// anchors so long mega-sessions cover distinct parts of the conversation.
-fn select_diverse_ordinal_anchors(bucket: &mut Vec<(f64, f64, &ChunkRow)>, cap: usize) {
+fn select_diverse_ordinal_anchors(bucket: &mut Vec<ScoredChunk<'_>>, cap: usize) {
     if bucket.len() <= cap || cap <= 2 {
         bucket.truncate(cap);
         return;
     }
-    let mut chosen: Vec<(f64, f64, &ChunkRow)> = Vec::with_capacity(cap);
-    let mut remaining: Vec<(f64, f64, &ChunkRow)> = std::mem::take(bucket);
+    let mut chosen: Vec<ScoredChunk<'_>> = Vec::with_capacity(cap);
+    let mut remaining: Vec<ScoredChunk<'_>> = std::mem::take(bucket);
     chosen.push(remaining.remove(0));
     chosen.push(remaining.remove(0));
 
@@ -2483,12 +1643,12 @@ fn select_diverse_ordinal_anchors(bucket: &mut Vec<(f64, f64, &ChunkRow)>, cap: 
         for (pos, cand) in remaining.iter().enumerate() {
             let min_dist = chosen
                 .iter()
-                .map(|c| c.2.ordinal.abs_diff(cand.2.ordinal))
+                .map(|c| c.row.ordinal.abs_diff(cand.row.ordinal))
                 .min()
                 .unwrap_or(0);
             let dist_bonus =
                 (f64::from(u32::try_from(min_dist.min(20)).unwrap_or(20)) / 20.0) * 0.35;
-            let val = cand.0 + dist_bonus;
+            let val = cand.normalized + dist_bonus;
             if val > best_val + 1e-12 {
                 best_val = val;
                 best_pos = pos;
@@ -2532,177 +1692,4 @@ fn allocate_page_budgets(num_pages: usize, options: &PassageSearchOptions) -> Ve
         }
     }
     budgets
-}
-
-/// Match complete words or phrases, including when punctuation follows.
-fn has_cue(lower: &str, cues: &[&str]) -> bool {
-    let word = |ch| unicode::ALNUM.contains(ch) || ch == '_';
-    cues.iter().any(|&cue| {
-        lower.match_indices(cue).any(|(start, _)| {
-            !lower[..start].ends_with(word) && !lower[start + cue.len()..].starts_with(word)
-        })
-    })
-}
-
-/// Decides whether `--order adaptive` should present hits chronologically
-/// (`earliest -> latest`) or keep relevance-first order.
-fn should_order_chronologically(
-    query_text: &str,
-    temporal_intent: Option<&TemporalIntent>,
-) -> bool {
-    if let Some(intent) = temporal_intent {
-        // Specific calendar-day queries (`on <date>`) must stay in relevance
-        // order so the exact target day stays at Rank #1 instead of being
-        // pushed down behind older sessions.
-        return !matches!(intent, TemporalIntent::OnDate { .. });
-    }
-    let low = query_text.to_ascii_lowercase();
-    // Explicit preference/recommendation or historical assistant lookup queries
-    // perform strictly better in relevance-first order (prevents burial).
-    const RELEVANCE_FIRST_CUES: &[&str] = &[
-        "any suggestions",
-        "any tips",
-        "can you recommend",
-        "what should i",
-        "previous conversation about",
-        "remind me",
-    ];
-    if has_cue(&low, RELEVANCE_FIRST_CUES) {
-        return false;
-    }
-    const CHRONO_CUES: &[&str] = &[
-        "when",
-        "how many days",
-        "how many weeks",
-        "how many months",
-        "how many years",
-        "how long",
-        "ago",
-        "order",
-        "earliest",
-        "latest",
-        "first",
-        "last",
-        "before",
-        "after",
-        "between",
-        "timeline",
-        "sequence",
-        "since",
-        "until",
-        "as of",
-        "currently",
-        "current",
-        "now",
-        "updated",
-        "changed",
-        "change",
-        "moved",
-        "previously",
-        "used to",
-        "originally",
-        "switched",
-        "instead",
-        "ever",
-        "in total",
-        "all the",
-        "summarize",
-        "summary",
-        "overview",
-        "throughout",
-        "across our",
-        "started",
-        "finished",
-        "completed",
-    ];
-    const PREFIXES: &[&str] = &["chronolog", "relocat", "contradict"];
-    has_cue(&low, CHRONO_CUES)
-        || low
-            .split(|ch| !unicode::ALNUM.contains(ch) && ch != '_')
-            .any(|word| PREFIXES.iter().any(|prefix| word.starts_with(prefix)))
-}
-
-/// Returns whether `query_text` asks about a current/latest state update where
-/// a modest recency tie-breaker among lexically-relevant chunks helps surface
-/// newer assertions alongside predecessors.
-fn is_current_state_query(query_text: &str) -> bool {
-    let low = query_text.to_ascii_lowercase();
-    const CUES: &[&str] = &[
-        "currently",
-        "current",
-        "now",
-        "latest",
-        "recent relocation",
-        "recently moved",
-        "updated",
-        "newest",
-    ];
-    has_cue(&low, CUES)
-}
-
-/// Returns whether `query_text` asks for chronological event ordering,
-/// conversation-wide summarization, or progression tracking (`--outline`).
-fn is_outline_query(query_text: &str) -> bool {
-    let low = query_text.to_ascii_lowercase();
-    const CUES: &[&str] = &[
-        "order in which",
-        "walk me through the order",
-        "list the order",
-        "in order",
-        "earliest to latest",
-        "chronological",
-        "timeline",
-        "sequence",
-        "summarize",
-        "summary",
-        "overview",
-        "throughout our conversation",
-        "across our conversation",
-    ];
-    has_cue(&low, CUES)
-}
-
-/// Returns whether `query_text` seeks a numeric/date/monetary answer operand.
-fn is_operand_query(query_text: &str) -> bool {
-    let low = query_text.to_ascii_lowercase();
-    const CUES: &[&str] = &[
-        "how many",
-        "how much",
-        "how long",
-        "what year",
-        "which year",
-        "what date",
-        "when",
-        "total",
-        "income",
-        "salary",
-        "budget",
-        "amount",
-        "cost",
-        "price",
-        "weight",
-        "age",
-        "days",
-        "weeks",
-        "months",
-        "years",
-    ];
-    has_cue(&low, CUES)
-}
-
-/// Returns whether `query_text` explicitly recalls a prior assistant response
-/// or recommendation.
-fn is_assistant_recall_query(query_text: &str) -> bool {
-    let low = query_text.to_ascii_lowercase();
-    const CUES: &[&str] = &[
-        "previous conversation",
-        "remind me",
-        "you suggested",
-        "you recommended",
-        "did you help",
-        "did you mention",
-        "you told me",
-        "earlier conversation",
-    ];
-    has_cue(&low, CUES)
 }

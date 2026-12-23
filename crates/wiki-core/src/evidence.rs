@@ -87,10 +87,11 @@ pub struct Passage {
 pub struct EvidenceHit {
     /// Page path below the wiki root, as spelled on disk.
     pub path: String,
-    /// Positive BM25 score (`-bm25`), comparable within one query.
+    /// Page BM25 or the combined relevance of the best passage, comparable
+    /// within one query.
     pub score: f64,
-    /// Normalized relevance score in `[0.0, 1.0]` combining relative BM25 and
-    /// query-term coverage.
+    /// Relevance in `[0.0, 1.0]`. Pages use relative BM25 and term coverage.
+    /// Passages use the strongest available score before support penalties.
     pub normalized_score: f64,
     /// Page metadata.
     pub meta: PageMeta,

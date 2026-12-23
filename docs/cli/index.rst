@@ -128,8 +128,10 @@ use ``--after 2026-03-01 --before 2026-04-01``.
 
 Wiki looks for a page date in ``event_at``, ``event_date``, ``session_date``
 and ``date`` in frontmatter, in that order, then in the title. It falls
-back to ``created``. Within a page, a dated Markdown heading can give a
-passage its own date. Either bound excludes undated entries.
+back to ``created``. Wiki reads its own ``created`` and ``updated`` stamps
+using the wiki's timestamp format and time zone. A dated Markdown heading
+gives its section a date that subsections inherit unless they have a date
+of their own. Either bound excludes undated entries.
 
 Global options
 ~~~~~~~~~~~~~~
@@ -695,14 +697,17 @@ automatically. They cannot be combined with ``--unit page``,
 ``--snippet-tokens`` or ``--section``.
 
 - ``--stem`` also matches related word forms using Porter stemming.
-  ``--blend`` combines all-term and any-term hits and excludes ``--any``.
+  ``--blend`` returns all-term hits first, then fills the remaining places
+  with partial matches. It excludes ``--any``.
   ``--facets`` favors coverage of distinct parts of a compound query.
   ``--support-aware`` favors matches that also address the facts being
   asked about.
 - ``--neighbors N`` adds up to N adjacent passages on each side.
   ``--hops N`` follows connections such as wikilinks up to N steps
   (0–2, default 0). ``--entities`` also follows shared mentions and
-  enables at least one step. Filters still apply to related passages.
+  enables at least one step. Wikilinks name indexed paths from the wiki
+  root, with exact spelling and an optional ``.md`` extension. Related
+  passages must pass the same filters as the initial hits.
 - ``--order chronological`` presents the top hits in date order.
   ``--order adaptive`` does so for time-sensitive queries.
   The default ``--order relevance`` works with either index.
@@ -711,18 +716,23 @@ Dates and versions
 ~~~~~~~~~~~~~~~~~~
 
 - ``--as-of`` keeps versions known by a timestamp or by the end of the
-  given UTC day. It excludes undated and later passages. ``--auto-as-of``
-  detects cutoffs such as “as of” and “up to” in the query.
+  given UTC day. The passage must have a date by then. A later page date
+  or creation stamp excludes the whole page, even if a heading describes
+  an earlier event. Use ``--before`` to filter by event alone.
+  ``--auto-as-of`` detects cutoffs such as “as of” and “up to” in the query.
 - ``--changed-since`` selects pages changed on or after a date or
   timestamp. It checks ``updated``, falling back to the event date or
   ``created``.
 - ``--current-only`` excludes superseded versions when pages
   identify themselves with ``memory_id`` and link to earlier versions
-  with ``supersedes``. With ``--as-of`` the cutoff also applies to those
-  links.
+  with ``supersedes``. Use a YAML list for multiple IDs. With ``--as-of``,
+  the earlier version stays current until the successor's first body
+  passage is available. A page with no body uses its metadata date.
 - ``--temporal-intent`` interprets dates in a query. “Before 2026-03-01”
   sets a strict cutoff. “On”, “after” and “between” affect ranking.
-  Use explicit date filters to override inferred dates.
+  Wiki searches for the remaining words. A date alone can find a session,
+  but a date match cannot replace a requested subject. Explicit date
+  filters override inferred dates.
   ``--reference-date`` enables this option and sets the starting date for
   relative expressions.
 - ``--resolve-dates`` uses each passage's timestamp to interpret phrases
@@ -872,7 +882,8 @@ Context and limits
   last. The default is ``--sort walk``. Use ``--after`` and ``--before``
   to restrict dates (see `Date filters`_).
 - ``-m`` or ``--max-count N`` limits each file to N matching lines after
-  filtering. It shows the lines unless you request ``--lineno``.
+  filtering and sorting. It shows the lines unless you request
+  ``--lineno``.
 - ``--max-bytes N`` stops before the next line or group would exceed N
   bytes on stdout, including separators and newlines. Truncation prints
   a notice on stderr. A match still exits 0 even when nothing fits.
