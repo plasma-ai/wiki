@@ -164,9 +164,13 @@ fn effective_version(
         TemporalMode::AutoAsOf
     };
     let mut temporal = extract_temporal_intent(query.text, mode, options.reference_date);
-    if version.has_bounds() && temporal.terms.is_some() {
-        // Explicit filters take precedence over ranking cues. A date-only
-        // query still needs its calendar window to find matching sessions.
+    if let Some(intent) = temporal.intent
+        && temporal.terms.is_none()
+    {
+        // A calendar lookup restricts the matching sessions and their neighbors.
+        version.time = intent.restrict(version.time);
+    } else if version.has_bounds() {
+        // Explicit filters take precedence over ranking cues.
         temporal.intent = None;
     }
     version.as_of = version.as_of.or(temporal.as_of);
@@ -542,7 +546,7 @@ impl PassageQuery<'_> {
         query: &Query<'_>,
         plan: &MatchPlan,
         options: &PassageSearchOptions,
-        calendar: Option<&TemporalIntent>,
+        calendar: bool,
         context: Context<'_>,
     ) -> Result<Candidates, SearchError> {
         let mut candidates = Candidates {
@@ -551,24 +555,8 @@ impl PassageQuery<'_> {
         };
         // Searching the words of a date with --any would also match
         // unrelated days in the same month or year.
-        if let Some(
-            TemporalIntent::OnDate {
-                day_start_us: start,
-                day_end_us: end,
-            }
-            | TemporalIntent::Between {
-                start_us: start,
-                end_us: end,
-            },
-        ) = calendar
-        {
-            let ids = query_chunks_in_date_range(
-                self.connection,
-                self.eligibility,
-                *start,
-                *end,
-                self.limit,
-            )?;
+        if calendar {
+            let ids = query_calendar_chunks(self.connection, self.eligibility, self.limit)?;
             for id in ids {
                 candidates.chunks.entry(id).or_default();
             }
@@ -966,9 +954,8 @@ fn search_passages_inner(
         limit: i64::try_from(candidate_limit).unwrap_or(i64::MAX),
     };
     // A date can supply candidates on its own only for a calendar lookup.
-    let calendar = temporal_intent
-        .as_ref()
-        .filter(|_| temporal.terms.is_none());
+    let calendar =
+        temporal.terms.is_none() && (temporal_intent.is_some() || temporal.as_of.is_some());
     let mut candidates = search.collect(query, &plan, options, calendar, context)?;
     let mode_used = candidates.mode_used;
     let evaluated_candidates = candidates.chunks.len();
@@ -985,12 +972,14 @@ fn search_passages_inner(
     let chunk_rows = load_chunks_by_ids(&connection, &ids)?;
 
     // Only focused and support-aware queries need corpus term frequencies.
-    let conv_query_terms: Vec<String> =
-        if !query.raw && (options.conversation || options.focused || options.support_aware) {
-            terms::content_words(query.text)
-        } else {
-            Vec::new()
-        };
+    let conv_query_terms: Vec<String> = if !calendar
+        && !query.raw
+        && (options.conversation || options.focused || options.support_aware)
+    {
+        terms::content_words(query.text)
+    } else {
+        Vec::new()
+    };
     let terms = if (options.focused || options.support_aware) && !conv_query_terms.is_empty() {
         terms::document_frequencies(&connection, &conv_query_terms)?
     } else {
@@ -1229,8 +1218,11 @@ impl Conversation<'_> {
 pub fn order_hits(hits: &mut [EvidenceHit], chronological: bool) {
     for hit in &mut *hits {
         if chronological {
-            hit.passages
-                .sort_by_key(|p| (p.event_at.is_none(), p.event_at, p.span.byte_start));
+            let page_date = hit.meta.event_at.or(hit.meta.created_at);
+            hit.passages.sort_by_key(|p| {
+                let date = p.event_at.or(page_date);
+                (date.is_none(), date, p.span.byte_start)
+            });
         } else if hit.passages.first().is_some_and(|p| p.role.is_some()) {
             hit.passages.sort_by_key(|p| p.span.byte_start);
         }
@@ -1570,13 +1562,10 @@ fn merge_neighbor_chunks(
     }
 }
 
-/// Queries up to `limit` chunk IDs whose event timestamp falls within
-/// `[start_us, end_us]` inside the active scope, optional `--tag`, and version snapshot.
-fn query_chunks_in_date_range(
+/// Queries body passages inside the calendar window and active version snapshot.
+fn query_calendar_chunks(
     connection: &Connection,
     eligibility: Eligibility<'_>,
-    start_us: i64,
-    end_us: i64,
     limit: i64,
 ) -> Result<Vec<i64>, SearchError> {
     let mut sql = String::from(
@@ -1584,9 +1573,9 @@ fn query_chunks_in_date_range(
             SELECT c.id, c.page_id, p.path, c.ordinal,
                    COALESCE(c.event_us, p.event_us, p.created_us) AS score
             FROM chunks c JOIN pages p ON p.id = c.page_id
-            WHERE c.match_field IS NULL AND COALESCE(c.event_us, p.event_us, p.created_us) BETWEEN ? AND ?",
+            WHERE c.match_field IS NULL",
     );
-    let mut params = vec![Value::Integer(start_us), Value::Integer(end_us)];
+    let mut params = Vec::new();
     eligibility.append(&mut sql, &mut params);
     sql.push_str(PAGE_CANDIDATES);
     params.push(Value::Integer(limit));

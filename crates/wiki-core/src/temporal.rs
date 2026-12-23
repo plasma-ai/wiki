@@ -38,7 +38,7 @@ static TIMESTAMP: LazyLock<Pattern> = LazyLock::new(|| {
             r"(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}/[0-9]{2}/[0-9]{2})",
             r"(?:[ Tt](?P<time>[0-9]{2}:[0-9]{2})",
             r"(?::(?P<seconds>[0-9]{2})(?:\.(?P<fraction>[0-9]+))?)?",
-            r"(?P<offset>[Zz]|[+-][0-9]{2}:?[0-9]{2})?)?"
+            r"(?:[ \t]*(?P<offset>[Zz]\b|[+-][0-9]{2}:?[0-9]{2}))?)?"
         ),
         Flags::default(),
     )
@@ -216,11 +216,16 @@ fn timestamp_prefix(matched: &Match<'_, '_>, rest: &str) -> Option<DateRange> {
         let extra_digits = rest
             .strip_prefix(['.', ':'])
             .is_some_and(|s| s.starts_with(|ch: char| ch.is_ascii_digit()));
-        if rest.starts_with(['+', '-']) || extra_digits {
+        if rest.starts_with(['+', '-']) || starts_offset(text::lstrip(rest)) || extra_digits {
             return None;
         }
     }
     timestamp(matched)
+}
+
+/// A sign before digits starts an offset, even when the offset is malformed.
+fn starts_offset(word: &str) -> bool {
+    matches!(word.as_bytes(), [b'+' | b'-', b'0'..=b'9', ..])
 }
 
 /// Extracts the event date from the first recognized field or the page title.
@@ -396,6 +401,28 @@ pub(crate) enum TemporalIntent {
     RelativeWindow { start_us: i64, end_us: i64 },
 }
 
+impl TemporalIntent {
+    /// Intersects a calendar lookup's inclusive window with the explicit
+    /// half-open event bounds, including when the two ranges do not overlap.
+    pub(crate) fn restrict(self, mut time: TimeFilter) -> TimeFilter {
+        let (start, end) = match self {
+            Self::OnDate {
+                day_start_us,
+                day_end_us,
+            } => (day_start_us, Some(day_end_us)),
+            Self::After { start_us } => (start_us, None),
+            Self::Between { start_us, end_us } | Self::RelativeWindow { start_us, end_us } => {
+                (start_us, Some(end_us))
+            }
+        };
+        time.after = time.after.max(Some(start));
+        if let Some(end) = end {
+            time.before = Some(time.before.map_or(end + 1, |before| before.min(end + 1)));
+        }
+        time
+    }
+}
+
 /// A query can name both a historical cutoff and a preferred date range.
 #[derive(Debug, Default)]
 pub(crate) struct TemporalQuery {
@@ -434,12 +461,24 @@ pub(crate) fn extract_temporal_intent(
     let deadline = is_deadline(&words);
     while index < words.len() {
         let rest = &words[index..];
-        let length = if let Some((length, cutoff)) = cutoff(rest, mode, reference, deadline) {
+        let length = if let Some((length, cutoff)) = cutoff(rest, mode, reference) {
+            // Leave a deadline intact without reinterpreting its date on its own.
+            if deadline && rest[0] == "by" {
+                index += length;
+                continue;
+            }
             parsed.as_of = Some(parsed.as_of.map_or(cutoff, |old| old.min(cutoff)));
             length
         } else if mode == TemporalMode::Intent
             && let Some((length, intent)) = ranking_window(rest, reference)
         {
+            // Neither end of a reversed range is a standalone date.
+            if let TemporalIntent::Between { start_us, end_us } = intent
+                && start_us > end_us
+            {
+                index += length;
+                continue;
+            }
             // "Before the move on ..." admits statements made on the event
             // day. An unrelated "on" in another sentence only affects rank.
             if let TemporalIntent::OnDate { day_end_us, .. } = intent
@@ -491,12 +530,7 @@ fn date_word(word: &str) -> &str {
 
 /// A bare "before" excludes the entire named day or month. An inclusive
 /// cutoff includes its last microsecond.
-fn cutoff(
-    words: &[&str],
-    mode: TemporalMode,
-    reference: Option<i64>,
-    deadline: bool,
-) -> Option<(usize, i64)> {
+fn cutoff(words: &[&str], mode: TemporalMode, reference: Option<i64>) -> Option<(usize, i64)> {
     let rest = match words {
         ["as", "of", rest @ ..] | ["up", "to", rest @ ..] => rest,
         _ if mode == TemporalMode::AutoAsOf => return None,
@@ -504,7 +538,7 @@ fn cutoff(
             let (count, date) = leading_date(rest, reference)?;
             return Some((words.len() - rest.len() + count, date.start - 1));
         }
-        ["by", rest @ ..] if !deadline => rest,
+        ["by", rest @ ..] => rest,
         _ => return None,
     };
     let (count, date) = leading_date(rest, reference)?;
@@ -542,16 +576,6 @@ fn ranking_window(words: &[&str], reference: Option<i64>) -> Option<(usize, Temp
     match words {
         ["between", rest @ ..] => between(rest, "and", reference),
         ["from", rest @ ..] => between(rest, "to", reference),
-        ["on", rest @ ..] => {
-            let (count, date) = leading_date(rest, reference)?;
-            Some((
-                1 + count,
-                TemporalIntent::OnDate {
-                    day_start_us: date.start,
-                    day_end_us: date.end,
-                },
-            ))
-        }
         ["after" | "since", rest @ ..] => {
             let (count, date) = leading_date(rest, reference)?;
             Some((
@@ -561,7 +585,20 @@ fn ranking_window(words: &[&str], reference: Option<i64>) -> Option<(usize, Temp
                 },
             ))
         }
-        _ => extract_relative_window(words, reference?),
+        _ => {
+            if let Some(window) = reference.and_then(|date| extract_relative_window(words, date)) {
+                return Some(window);
+            }
+            let rest = words.strip_prefix(&["on"]).unwrap_or(words);
+            let (count, date) = leading_date(rest, reference)?;
+            Some((
+                words.len() - rest.len() + count,
+                TemporalIntent::OnDate {
+                    day_start_us: date.start,
+                    day_end_us: date.end,
+                },
+            ))
+        }
     }
 }
 
@@ -585,7 +622,7 @@ fn between(
         Some(start) => start,
         None => DateRange::month(utc_day(end.start)?.year(), parse_month_name(words[0])?)?.start,
     };
-    (start <= end.end).then_some((
+    Some((
         2 + count + last,
         TemporalIntent::Between {
             start_us: start,
@@ -623,13 +660,20 @@ impl DateRange {
 fn leading_date(words: &[&str], reference: Option<i64>) -> Option<(usize, DateRange)> {
     let first = *words.first()?;
     if first.len() >= 10 && first.as_bytes()[0].is_ascii_digit() {
-        if first.len() == 10
-            && let Some(&time) = words.get(1)
-            && matches!(time.as_bytes(), [b'0'..=b'9', b'0'..=b'9', b':', ..])
-        {
-            return Some((2, parse_range(&format!("{first} {time}")).ok()?));
+        let separate_time = first.len() == 10
+            && words.get(1).is_some_and(|time| {
+                matches!(time.as_bytes(), [b'0'..=b'9', b'0'..=b'9', b':', ..])
+            });
+        if first.len() == 10 && !separate_time {
+            return Some((1, parse_range(first).ok()?));
         }
-        return Some((1, parse_range(first).ok()?));
+        let mut count = 1 + usize::from(separate_time);
+        if let Some(&zone) = words.get(count)
+            && (zone == "z" || starts_offset(zone))
+        {
+            count += 1;
+        }
+        return Some((count, parse_range(&words[..count].join(" ")).ok()?));
     }
     let skip = usize::from(first == "the");
     let rest = &words[skip..];
@@ -879,7 +923,13 @@ mod tests {
             extract_temporal_intent(&format!("as of {stamp}?"), TemporalMode::AutoAsOf, None).as_of,
             Some(-1)
         );
-        for malformed in ["1970-01-01T00:00+1中", "1970-01-01T00:60", "1970-01-01T00"] {
+        for malformed in [
+            "1970-01-01T00:00+1中",
+            "1970-01-01T00:60",
+            "1970-01-01T00",
+            "1970-01-01 00:00 -05",
+            "1970-01-01T00:00 +01:60",
+        ] {
             assert_eq!(extract_inline_date(malformed), None);
             assert_eq!(
                 extract_temporal_intent(

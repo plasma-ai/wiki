@@ -38,6 +38,130 @@ fn historical_cutoffs_apply_across_the_whole_query(cues: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that a spaced offset moves both an event and its revision to the next UTC day.
+#[test]
+fn match_and_search_use_the_same_revision_instant() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "old.md",
+            "---\nmemory_id: original\nevent_date: 2024-03-01\n---\nBudget proposed.\n",
+        ),
+        (
+            "new.md",
+            "---\nsupersedes: original\nevent_at: 2024-03-10 23:30:00 -05:00\n---\nBudget approved.\n",
+        ),
+    ])?;
+    let current = |cutoff: &str| {
+        document(
+            &sandbox,
+            &["search", "budget", "--as-of", cutoff, "--current-only"],
+        )
+    };
+    assert_eq!(paths(&current("2024-03-10")?), ["old.md"]);
+    assert_eq!(paths(&current("2024-03-11T04:30:00Z")?), ["new.md"]);
+    let later = sandbox.run(&["match", "Budget", "--after", "2024-03-11"])?;
+    assert!(later.status.success(), "{later}");
+    assert_eq!(later.stdout, "new.md\n");
+    for (cue, expected) in [("before", "old.md"), ("as of", "new.md")] {
+        let query = format!("{cue} 2024-03-10 23:30:00 -05:00");
+        let result = document(
+            &sandbox,
+            &["search", &query, "--temporal-intent", "--current-only"],
+        )?;
+        assert_eq!(paths(&result), [expected]);
+    }
+    Ok(())
+}
+
+/// Checks that a calendar lookup needs no date words in the page text.
+#[test_case("2024-02-29", &["leap.md"]; "bare date")]
+#[test_case("February 2024", &["leap.md"]; "calendar month")]
+#[test_case("yesterday", &["leap.md"]; "relative day")]
+#[test_case("in the past week", &["leap.md", "march.md"]; "relative window")]
+#[test_case("since 2024-03-01", &["march.md", "april.md"]; "open range")]
+#[test_case("before 2024-03-01", &["jan.md", "leap.md"]; "strict cutoff")]
+#[test_case("as of yesterday", &["jan.md", "leap.md"]; "inclusive cutoff")]
+fn calendar_lookups_use_metadata(query: &str, expected: &[&str]) -> TestResult {
+    let sandbox = wiki(&[
+        ("jan.md", "---\ndate: 2024-01-01\n---\nBudget.\n"),
+        ("leap.md", "---\ndate: 2024-02-29\n---\nBudget.\n"),
+        ("march.md", "---\ncreated: 2024-03-01\n---\nBudget.\n"),
+        ("april.md", "---\ndate: 2024-04-01\n---\nBudget.\n"),
+    ])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            query,
+            "--reference-date",
+            "2024-03-01",
+            "--order",
+            "chronological",
+        ],
+    )?;
+    assert_eq!(paths(&result), expected);
+    Ok(())
+}
+
+/// Checks that a page's opening passage inherits its creation date in both sorts.
+#[test]
+fn chronological_order_uses_the_first_passage_date() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "log.md",
+            "---\ncreated: 2024-01-01\n---\nFerry docked.\n## 2024-03-01\nFerry departed.\n",
+        ),
+        (
+            "repair.md",
+            "---\ncreated: 2024-02-01\n---\nFerry repaired.\n",
+        ),
+    ])?;
+    let result = document(&sandbox, &["search", "ferry", "--order", "chronological"])?;
+    assert_eq!(paths(&result), ["log.md", "repair.md"]);
+    let passages = &result["results"][0]["passages"];
+    assert_eq!(passages[0]["text"], "Ferry docked.");
+    assert_eq!(passages[1]["event_date"], "2024-03-01");
+    Ok(())
+}
+
+/// Checks that a calendar window and explicit bounds also restrict neighboring sections.
+#[test]
+fn calendar_lookups_intersect_the_active_filters() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "trip/log.md",
+            "---\ntags: [boat]\n---\n## 2024-02-28\nDocked.\n\
+             ## 2024-02-29\nSailed.\n## 2024-03-01\nArrived.\n",
+        ),
+        ("trip/train.md", "## 2024-02-29\nDeparted.\n"),
+        (
+            "other.md",
+            "---\ntags: [boat]\n---\n## 2024-02-29\nDeparted.\n",
+        ),
+    ])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "since 2024-02-29",
+            "trip",
+            "--temporal-intent",
+            "--before",
+            "2024-03-01",
+            "--tag",
+            "boat",
+            "--neighbors",
+            "1",
+        ],
+    )?;
+    assert_eq!(paths(&result), ["trip/log.md"]);
+    assert_eq!(
+        result["results"][0]["passages"][0]["text"],
+        "## 2024-02-29\nSailed."
+    );
+    Ok(())
+}
+
 /// A long session cannot take another page's place in a calendar lookup.
 #[test]
 fn calendar_results_include_distinct_pages_before_more_sections() -> TestResult {
@@ -93,17 +217,20 @@ fn relative_cutoffs_use_the_reference_day(cue: &str, expected: &[&str]) -> TestR
 
 /// Checks that a shared date cannot satisfy the subject of an OR query.
 #[test_case("avalanche on 2024-02-29"; "exact date")]
+#[test_case("avalanche 2024-02-29"; "bare date")]
+#[test_case("February 29, 2024 avalanche"; "spelled-out date")]
+#[test_case("avalanche yesterday"; "relative day")]
 #[test_case("between February 1, 2024 and February 29, 2024 avalanche"; "range")]
 #[test_case("avalanche as of February 29,2024"; "cutoff")]
 fn dates_in_headings_do_not_count_as_content_matches(query: &str) -> TestResult {
     let sandbox = wiki(&[
-        ("start.md", "## 2024-02-29\nBudget proposed.\n"),
+        ("start.md", "## 2024-02-29\nBudget proposed yesterday.\n"),
         (
             "end.md",
             "## Session (February 29, 2024)\nBudget approved.\n",
         ),
     ])?;
-    let result = sandbox.run(&["search", query, "--temporal-intent", "--any"])?;
+    let result = sandbox.run(&["search", query, "--reference-date", "2024-03-01", "--any"])?;
     assert_eq!(result.status.code(), Some(1), "{result}");
     assert_eq!(result.stdout, "");
     assert_eq!(result.stderr, "No matches found.\n");
