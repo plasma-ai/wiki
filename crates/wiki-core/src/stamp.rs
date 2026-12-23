@@ -120,7 +120,7 @@ pub fn stamp_instant(stamp: &str, policy: &TimestampPolicy) -> Option<StampMomen
 /// common ancestor `base` holds no `created` stamp, the earlier of the two
 /// `created` stamps. A tie keeps our value. A key either side lacks, or whose
 /// stamp either side writes in a form the policy does not read, leaves
-/// both sides as they are.
+/// both sides as they are. A rewrite must leave both blocks valid.
 ///
 /// # Errors
 ///
@@ -176,8 +176,14 @@ pub fn settle_stamps(
         } else {
             ours_stamp
         };
-        ours_settled = ours_settled.restamp(key, &stamp)?;
-        theirs_settled = theirs_settled.restamp(key, &stamp)?;
+        let ours = ours_settled.restamp(key, &stamp)?;
+        let theirs = theirs_settled.restamp(key, &stamp)?;
+        // Leave both sides to Git if rewriting either field would break
+        // its block, for example by leaving an alias without its anchor.
+        if ours.issues().is_empty() && theirs.issues().is_empty() {
+            ours_settled = ours;
+            theirs_settled = theirs;
+        }
     }
     Ok((
         settled(ours, &ours_block, &ours_settled),

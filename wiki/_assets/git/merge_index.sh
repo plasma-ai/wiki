@@ -365,9 +365,21 @@ if [[ -s "$WORK/ours_separator" ]]; then
             while (s ~ /\r?\n[[:blank:]]*\r?\n$/) sub(/[[:blank:]]*\r?\n$/, "", s)
             return s
         }
-        # two row blocks that say the same, escapes on a row line aside
-        function same(a, b) {
-            return body(repair(a)) == body(repair(b))
+        # Only a formatter-escaped row can gain escapes in the description
+        # without counting as an edit. Match every byte of base, including
+        # authored backslashes, and leave the text to be printed alone.
+        function same(side, base,   repaired, i, j, c) {
+            side = body(side)
+            base = body(repair(base))
+            repaired = repair(side)
+            if (repaired == base) return 1
+            if (repaired == side) return 0
+            for (i = j = 1; i <= length(base); i++) {
+                c = substr(base, i, 1)
+                if (index("[]_", c) && substr(repaired, j, 1) == "\\") j++
+                if (substr(repaired, j++, 1) != c) return 0
+            }
+            return j > length(repaired)
         }
         function flush() {
             if (row == "") return

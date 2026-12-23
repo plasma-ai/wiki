@@ -436,6 +436,36 @@ fn a_merged_stamp_keeps_its_anchor(prefix: &str, comment: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that aliases can still refer to both the stamp's key and its value.
+#[test_case("notes.md", "&field updated"; "page")]
+#[test_case("_index.md", "!<tag:yaml.org,2002:str> &field 'updated'"; "tagged index key")]
+fn a_merged_stamp_keeps_its_key_anchor(path: &str, key: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base =
+        format!("---\n{key}: &day {BASE}\ncolumn: *field\nwhen: *day\n---\n\n# Guide\n\n***\n");
+    let ours = base.replace(BASE, OURS);
+    let theirs = base.replace(BASE, THEIRS);
+    assert_eq!(merge(&sandbox, path, [&base, &ours, &theirs], 0)?, theirs);
+    Ok(())
+}
+
+/// Checks that a rewrite that would orphan an alias leaves the original
+/// stamp lines for Git, even when the index driver normalizes other fields.
+#[test]
+fn an_unsafe_index_restamp_leaves_both_values_for_resolution() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let prefix = "\u{feff}  &day ";
+    let base = format!("---\nupdated:\n{prefix}{BASE}\nwhen: *day\n---\n\n# Guide\n\n***\n");
+    let ours = base.replace(BASE, OURS);
+    let theirs = base.replace(BASE, THEIRS);
+    let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 1)?;
+    let conflict = format!(
+        "<<<<<<<<<<< ours\n{prefix}{OURS}\n===========\n{prefix}{THEIRS}\n>>>>>>>>>>> theirs"
+    );
+    assert_eq!(result, base.replace(&format!("{prefix}{BASE}"), &conflict));
+    Ok(())
+}
+
 /// Checks that a timestamp read from a flow or indented mapping cannot
 /// cause a second, column-zero timestamp to be written beside it.
 #[test_case("notes.md", "{updated: 'DATE'}"; "page flow mapping")]
@@ -508,14 +538,20 @@ fn an_excluded_index_still_merges_whole_rows() -> TestResult {
 
 /// Checks that escaping a row leaves the author's backslashes alone and
 /// cannot hide an asset description edit on the other branch.
-#[test]
-fn an_escaped_asset_row_keeps_the_edited_description() -> TestResult {
+#[test_case("Use a\\_b.", "Use a\\_b."; "authored escape")]
+#[test_case("Use c_d.", "Use c\\_d."; "backslash added on an unformatted row")]
+#[test_case("See [[legend]].", "See \\[\\[legend\\]\\]."; "nested link")]
+#[test_case("See a\\_b\nand [[map_key]].", "See a\\_b\nand \\[\\[map\\_key\\]\\]."; "continuation")]
+fn an_escaped_asset_row_keeps_the_edited_description(desc: &str, formatted: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
-    let base = "# w\n\n[[map.png|map]]: Use a\\_b.\n\n***\n";
-    let escaped = base.replace("[[map.png|map]]", "\\[\\[map.png|map\\]\\]");
-    let edited = base.replace("a\\_b", "c\\_d");
-    for sides in [[base, &escaped, &edited], [base, &edited, &escaped]] {
-        assert_eq!(merge(&sandbox, "_index.md", sides, 0)?, edited);
+    let base = format!("# w\n\n[[map.png|map]]: {desc}\n\n***\n");
+    let escaped = format!("# w\n\n\\[\\[map.png|map\\]\\]: {formatted}\n\n***\n");
+    let edited = base.replace(desc, "Use c\\_d.");
+    for [ours, theirs] in [[&escaped, &edited], [&edited, &escaped]] {
+        assert_eq!(
+            merge(&sandbox, "_index.md", [&base, ours, theirs], 0)?,
+            edited
+        );
     }
     Ok(())
 }

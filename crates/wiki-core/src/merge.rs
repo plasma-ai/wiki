@@ -400,6 +400,15 @@ fn generated_keys(sides: &[Vec<u8>; 3]) -> Option<Vec<&'static str>> {
     // continuation of an authored value such as a multiline description.
     keys.retain(|&key| {
         blocks.iter().flatten().all(|block| {
+            // Copying a field between blocks can strand an alias on
+            // either side. Keep each side's anchors and aliases together.
+            if block.block().aliased
+                && block
+                    .field_text(key)
+                    .is_some_and(|field| field.contains(['&', '*']))
+            {
+                return false;
+            }
             let lines = block
                 .as_str()
                 .split('\n')

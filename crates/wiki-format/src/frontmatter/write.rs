@@ -396,10 +396,10 @@ impl Frontmatter {
     ///
     /// The whole field ([`Self::field_span`]) is replaced, so a stamp
     /// continued on the lines below its key line leaves none of them under
-    /// the new one. The comment at the end of the key line follows the
-    /// stamp, the node properties before the value stay on it, so an alias
-    /// of its anchor still resolves, and the comment lines of the field stay
-    /// below it. A key line that ends with a carriage return keeps it. A
+    /// the new one. The key keeps its spelling. Both the key and the value
+    /// keep their tags and anchors, so aliases still resolve. The comment
+    /// at the end of the key line follows the stamp, and the comment lines
+    /// stay below it. A key line that ends with a carriage return keeps it. A
     /// block with no field of `key` gains one, as [`Self::fill_stamp`] adds
     /// a missing key.
     ///
@@ -428,20 +428,27 @@ impl Frontmatter {
         let (indicator, eol) = indicator
             .strip_suffix('\r')
             .map_or((indicator, "\n"), |indicator| (indicator, "\r\n"));
-        if !indicator.contains(':') {
+        // A key can have its own anchor and tag. A colon in a tag is
+        // not the one that separates the key from its value.
+        let Some(prefix) = patterns::KEYED_LINE.match_start(indicator) else {
             return Err(RepairError::NoKeyLine(key.to_owned()));
-        }
+        };
+        let spelling = text::rstrip_chars(prefix.as_str(), " \t");
+        let colon = spelling.len() - 1;
+        let indicator = &indicator[colon..];
         let (tail, comments) = self.field_comments(key, indicator, body);
         // A tag or anchor may follow the key on a later line, even past a
         // comment. Read the properties before discarding the continuation.
         let properties = if body.is_empty() {
             grammar::properties(indicator)
         } else {
-            let lines = text::split_lines(field).map(|line| grammar::uncommented(line, None));
+            let lines =
+                text::split_lines(&field[colon..]).map(|line| grammar::uncommented(line, None));
             grammar::properties(&lines.collect::<Vec<_>>().join(" "))
         };
         let now = scalar::quote(now);
-        let stamp = format!("{key}: {properties}{now}{tail}{eol}{comments}");
+        let spelling = text::lstrip_chars(spelling, "\u{feff}");
+        let stamp = format!("{spelling} {properties}{now}{tail}{eol}{comments}");
         Ok(self.splice(span, &stamp))
     }
 
