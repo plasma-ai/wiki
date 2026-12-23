@@ -10,8 +10,11 @@
 //! cannot draw is noticed where v1 first asks it.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
 use wiki_format::Link;
@@ -241,13 +244,34 @@ impl<'a> Checks<'a> {
         }
         // A folder hides the page of its name, which a read of the name
         // finds second. Only pages in the sorted listing are checked.
+        // When the volume finds a page under another spelling, compare the
+        // folders the stems reach. An excluded page can share an inode with
+        // a listed one through a hard link.
+        let aliases = LazyCell::new(|| {
+            let mut pages = HashMap::new();
+            for file in view.files {
+                if let Some(stem) = file.as_str().strip_suffix(".md")
+                    && let Some(folder) = folder_id(&self.root.join(stem))
+                {
+                    pages.insert(folder, file.as_str());
+                }
+            }
+            pages
+        });
         for child in &view.folder.folders {
             let page = format!("{child}.md");
-            if view
+            let page = if view
                 .files
                 .binary_search_by(|file| file.as_str().cmp(&page))
                 .is_ok()
             {
+                Some(page.as_str())
+            } else if !view.files.is_empty() && is_file(&self.root.join(&page)) {
+                folder_id(&self.root.join(child.as_str())).and_then(|id| aliases.get(&id).copied())
+            } else {
+                None
+            };
+            if let Some(page) = page {
                 let spelling = PurePath::new(child.as_str());
                 let name = spelling.name();
                 let line = format!("{page}: Shadowed by folder {name}/");
@@ -570,6 +594,12 @@ fn listed_folder<'v>(view: &IndexView<'v>) -> Cow<'v, Folder> {
         folders: view.folder.folders.clone(),
         files: view.files.iter().map(|&file| file.clone()).collect(),
     })
+}
+
+/// Returns the identity of the folder at `path`, without following a symlink.
+fn folder_id(path: &Path) -> Option<(u64, u64)> {
+    let entry = fs::symlink_metadata(path).ok()?;
+    entry.is_dir().then(|| (entry.dev(), entry.ino()))
 }
 
 /// Returns whether `path` is a regular file, a link to one followed, as

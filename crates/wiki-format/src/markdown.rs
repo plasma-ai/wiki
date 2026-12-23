@@ -37,7 +37,7 @@ pub fn mask_code(text: &str) -> Cow<'_, str> {
     if !text.contains('`') && !text.contains("~~~") {
         return Cow::Borrowed(text);
     }
-    // Blank the fenced blocks. find_heading walks the fences the same way.
+    // Blank the fenced blocks. Only find_heading skips fences inside comments.
     let mut lines = Vec::new();
     let mut fence: Option<&str> = None;
     for line in text.split('\n') {
@@ -143,10 +143,9 @@ pub fn find_heading(text: &str) -> Option<Heading<'_>> {
             continue;
         }
         let start = text::lstrip_chars(line, " ");
-        if line.len() - start.len() <= 3
-            && let Some(rest) = start.strip_prefix("<!--")
-        {
-            comment = !rest.contains("-->");
+        if line.len() - start.len() <= 3 && start.starts_with("<!--") {
+            // In <!--> and <!---> the opener and closer share dashes.
+            comment = !start.contains("-->");
             continue;
         }
         if let Some(span) = patterns::FENCE_OPEN.match_start(line) {

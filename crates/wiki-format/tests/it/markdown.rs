@@ -30,6 +30,8 @@ fn only_the_first_unfenced_h1_is_replaced() {
 /// Checks that adoption and repair agree on the heading outside comments and code.
 #[test_case("  <!--\n# Private\n~~~\n-->\n"; "fence in a comment")]
 #[test_case("```\n<!--\n```\n"; "comment in a fence")]
+#[test_case("<!-->\n"; "empty comment")]
+#[test_case("   <!--->\n"; "empty comment with a dash")]
 #[test_case("Example: `<!--`\n<!-- note -->\n"; "inline code and a complete comment")]
 fn comments_and_code_cannot_hide_the_first_heading(before: &str) {
     let page = format!("{before}# `Tea`\n# Next");

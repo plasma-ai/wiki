@@ -275,6 +275,33 @@ fn the_long_description_note_starts_at_501_code_points() -> TestResult {
     Ok(())
 }
 
+/// Checks that the volume decides whether a page's stem reaches a folder,
+/// even when an excluded sibling shares the page's inode.
+#[test]
+fn shadowed_pages_follow_the_volumes_case_rules() -> TestResult {
+    let wiki = Wiki::new(
+        r#"{"exclude":{"patterns":["notes.md"]}}"#,
+        &[
+            ("Guides/_index.md", ""),
+            ("guides.md", ""),
+            ("notes/_index.md", ""),
+        ],
+    )?;
+    fs::hard_link(wiki.root.join("guides.md"), wiki.root.join("notes.md"))?;
+    let issues = wiki.lint("").result?;
+    let shadowed: Vec<_> = issues
+        .iter()
+        .filter(|issue| issue.kind() == IssueKind::ShadowedPage)
+        .map(Issue::text)
+        .collect();
+    if wiki.root.join("guides").is_dir() {
+        assert_eq!(shadowed, ["guides.md: Shadowed by folder Guides/"]);
+    } else {
+        assert!(shadowed.is_empty(), "{shadowed:?}");
+    }
+    Ok(())
+}
+
 /// Checks that a folder can only shadow a page admitted by the walk.
 #[test]
 fn unlisted_pages_are_not_shadowed() -> TestResult {
