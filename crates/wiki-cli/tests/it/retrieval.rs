@@ -215,19 +215,38 @@ fn a_repeated_description_keeps_the_rest_of_the_passage() -> TestResult {
     Ok(())
 }
 
-/// A truncated word matters only when it supplies a match.
-#[test]
-fn a_longer_number_cannot_replace_the_requested_number() -> TestResult {
-    let body = "Paid\0invoice 150 on Friday.";
-    let source = format!("---\ndesc: invoice 15\n---\n{body}\n");
+/// Each highlighted word must survive at the same position in a copy.
+/// The passage can have extra matches or contain more than one copy.
+#[test_case("invoice 15", "Paid\0invoice 150 on Friday.", "invoice")]
+#[test_case("invoice 15", "Paid\0invoice 150 on Friday.", "invoice 150")]
+#[test_case("15 15", "215 15 15", "15")]
+fn a_matching_copy_uses_one_passage(desc: &str, body: &str, query: &str) -> TestResult {
+    let source = format!("---\ndesc: {desc}\n---\n{body}\n");
     let sandbox = wiki(&[("bill.md", &source)])?;
-    for (query, expected) in [("invoice 15", "invoice 15"), ("invoice", body)] {
-        let result = document(
-            &sandbox,
-            &["search", query, "--any", "--stem", "--candidates", "1"],
-        )?;
-        assert_eq!(result["results"][0]["passages"][0]["text"], expected);
-    }
+    let result = document(&sandbox, &["search", query, "--any", "--stem"])?;
+    let hits = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0]["text"], body);
+    Ok(())
+}
+
+/// A longer number in the body cannot replace the requested number.
+#[test]
+fn a_truncated_number_can_match_the_description_alone() -> TestResult {
+    let source = "---\ndesc: invoice 15\n---\nPaid\0invoice 150 on Friday.\n";
+    let sandbox = wiki(&[("bill.md", source)])?;
+    let args = [
+        "search",
+        "invoice 15",
+        "--any",
+        "--stem",
+        "--candidates",
+        "1",
+    ];
+    let result = document(&sandbox, &args)?;
+    assert_eq!(result["results"][0]["passages"][0]["text"], "invoice 15");
     Ok(())
 }
 

@@ -83,7 +83,8 @@ const RANKED_CHUNKS: &str = " SELECT id, score FROM selected ORDER BY score, pat
 /// match that contains it under the same query and filters. Only look up
 /// descriptions that made the candidate cut.
 const RANKED_EXCERPTS: &str = "
-    SELECT s.id, s.score, excerpt.id, excerpt.text
+    SELECT s.id, s.score, excerpt.id, excerpt.text,
+           CASE WHEN excerpt.id IS NOT NULL THEN c.text END
     FROM selected s JOIN chunks c ON c.id = s.id
     LEFT JOIN chunks excerpt ON excerpt.id = (
         SELECT body.id FROM scored hit JOIN chunks body ON body.id = hit.id
@@ -800,16 +801,18 @@ impl PassageQuery<'_> {
                 if !self.raw
                     && let Some(body) = row.get::<_, Option<i64>>(2)?
                 {
-                    // A description can end mid-word. Only replace it if
-                    // the tokenizer found the same matches in the copy.
                     let text = row.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
+                    let desc = row.get_ref(4)?.as_str().map_err(rusqlite::Error::from)?;
                     let (start, end) = choose_sentinels(&[text]);
-                    let mut marked = |chunk, column| {
+                    let mut matches = |chunk, column| {
                         highlight.query_row((column, &start, &end, chunk, expression), |r| {
-                            r.get::<_, String>(0)
+                            let value = r.get::<_, String>(0)?;
+                            Ok(locate_highlighted_spans(&value, &start, &end))
                         })
                     };
-                    if marked(body, 3)?.contains(&marked(id, 4)?) {
+                    let body_matches = matches(body, 3)?;
+                    let desc_matches = matches(id, 4)?;
+                    if quotes_description(text, &body_matches, desc, &desc_matches) {
                         id = body;
                     }
                 }
@@ -824,6 +827,32 @@ impl PassageQuery<'_> {
 
         map_passage_query_error(rows, expression)
     }
+}
+
+/// A description can end mid-word. Every match must survive in the
+/// copy, which may also match more terms. Align the first highlight
+/// with each possible match so overlapping copies count too.
+fn quotes_description(
+    body: &str,
+    body_matches: &[(usize, usize)],
+    desc: &str,
+    desc_matches: &[(usize, usize)],
+) -> bool {
+    let Some(&(first, _)) = desc_matches.first() else {
+        return false;
+    };
+    body_matches.iter().any(|&(at, _)| {
+        let Some(offset) = at.checked_sub(first) else {
+            return false;
+        };
+        body.get(offset..)
+            .is_some_and(|text| text.starts_with(desc))
+            && desc_matches.iter().all(|&(start, end)| {
+                body_matches
+                    .binary_search(&(offset + start, offset + end))
+                    .is_ok()
+            })
+    })
 }
 
 /// A calendar window changes rank. Strict historical cutoffs have
