@@ -10,12 +10,14 @@ use rusqlite::OptionalExtension as _;
 use rusqlite::Statement;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
+use wiki_pytext::path::PurePath;
 
 use super::BM25_WEIGHTS;
 use super::CREATE_TABLES;
 use super::EvidenceReport;
 use super::HEADING;
 use super::MAX_SNIPPET_TOKENS;
+use super::MatchPlan;
 use super::Query;
 use super::QueryMode;
 use super::Ranked;
@@ -25,10 +27,10 @@ use super::SNIPPET_END;
 use super::SNIPPET_START;
 use super::SearchError;
 use super::SearchOptions;
-use super::any_terms;
 use super::append_scope_filter;
 use super::check_expression;
 use super::file_row;
+use super::indexed_title;
 use super::map_fts_query_error;
 use super::match_expressions;
 use super::normalized_score;
@@ -69,7 +71,7 @@ pub(super) fn filtered_snippets(
         '{SNIPPET_ELLIPSIS}', {tokens}) FROM notes_fts WHERE notes_fts MATCH ? AND rowid = ?"
     ))?;
     plan.execute(|expression, mode| {
-        let mut scoring = Scoring::new(index, query, mode)?;
+        let mut scoring = Scoring::new(index, &plan, mode)?;
         let candidates = Candidates {
             connection,
             scope,
@@ -153,7 +155,7 @@ pub(super) fn extract(
     let evidence = local.as_ref().unwrap_or(candidates.connection);
     let copy = local.as_ref().filter(|_| !project_each_page);
     let mut highlight = evidence.prepare(HIGHLIGHT)?;
-    let mut scoring = Scoring::new(evidence, query, mode_used)?;
+    let mut scoring = Scoring::new(evidence, &plan, mode_used)?;
     let (hits, evaluated_count) = candidates.select(ranking, copy, |row, id| {
         let Some(raw_bytes) = row.read(root, &mut signatures)? else {
             return Ok(None);
@@ -187,10 +189,10 @@ pub(super) fn extract(
             return Ok(None);
         }
         Ok(Some(EvidenceHit {
+            meta: page.meta,
             path: row.path,
             score,
             normalized_score,
-            meta: page.meta,
             passages,
         }))
     })?;
@@ -211,7 +213,7 @@ pub(super) fn extract(
     })
 }
 
-/// One ranked cursor feeds both snippet and evidence selection.
+/// The same ranked rows feed snippet and evidence selection.
 struct Candidates<'a> {
     connection: &'a Connection,
     scope: &'a RelativePath,
@@ -235,45 +237,55 @@ impl Candidates<'_> {
         let mut parameters = vec![Value::Text(expression.to_owned())];
         append_scope_filter(&mut sql, &mut parameters, self.scope);
         sql.push_str(" ORDER BY score, path");
-        // Without an explicit budget, only an unfiltered search can stop
-        // ranking after the first N rows.
+        // Keep the ordinary top-N sort bounded. If a stale page leaves a gap,
+        // reuse the limit as an offset in the same snapshot. An explicit cap
+        // always ends the search.
         let unfiltered = self.options.min_score.is_none() && self.options.time.is_empty();
         let cap = self.options.candidates.or(unfiltered.then_some(self.limit));
-        if let Some(cap) = cap {
-            sql.push_str(" LIMIT ?");
+        let first = if let Some(cap) = cap {
             parameters.push(Value::Integer(i64::try_from(cap.get()).unwrap_or(i64::MAX)));
-        }
-        let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(parameters), |row| {
-            Ok(CandidateRow {
-                rowid: row.get(0)?,
-                path: row.get(1)?,
-                rank: row.get(2)?,
-            })
-        })?;
+            " LIMIT ?"
+        } else {
+            ""
+        };
+        let rest =
+            (unfiltered && self.options.candidates.is_none()).then_some(" LIMIT -1 OFFSET ?");
         let take = usize::try_from(self.limit.get()).unwrap_or(usize::MAX);
         let mut hits = Vec::new();
         let mut evaluated = 0;
-        for row in rows {
-            self.context.check_interrupt()?;
-            let row = map_fts_query_error(row, expression, CREATE_TABLES)?;
-            evaluated += 1;
-            // An explicit candidate count describes the whole ranked pool.
-            // Count any remaining rows without reading or highlighting pages.
-            if hits.len() == take {
-                continue;
-            }
-            let id = if let Some(index) = local {
-                copy_fields(self.connection, index, row.rowid)?;
-                1
-            } else {
-                row.rowid
-            };
-            if let Some(hit) = select(row, id)? {
-                hits.push(hit);
-                if hits.len() == take && self.options.candidates.is_none() {
-                    break;
+        for bounds in std::iter::once(first).chain(rest) {
+            let mut statement = self.connection.prepare(&format!("{sql}{bounds}"))?;
+            let rows = statement.query_map(params_from_iter(&parameters), |row| {
+                Ok(CandidateRow {
+                    rowid: row.get(0)?,
+                    path: row.get(1)?,
+                    rank: row.get(2)?,
+                })
+            })?;
+            for row in rows {
+                self.context.check_interrupt()?;
+                let row = map_fts_query_error(row, expression, CREATE_TABLES)?;
+                evaluated += 1;
+                // An explicit candidate count describes the whole ranked pool.
+                // Count any remaining rows without reading or highlighting pages.
+                if hits.len() == take {
+                    continue;
                 }
+                let id = if let Some(index) = local {
+                    copy_fields(self.connection, index, row.rowid)?;
+                    1
+                } else {
+                    row.rowid
+                };
+                if let Some(hit) = select(row, id)? {
+                    hits.push(hit);
+                    if hits.len() == take && self.options.candidates.is_none() {
+                        return Ok((hits, evaluated));
+                    }
+                }
+            }
+            if evaluated < take {
+                break;
             }
         }
         Ok((hits, evaluated))
@@ -368,20 +380,20 @@ fn copy_fields(source: &Connection, target: &Connection, rowid: i64) -> rusqlite
 /// Normalize against the first eligible match, independent of the result limit.
 struct Scoring<'a> {
     best: Option<f64>,
-    terms: Vec<String>,
+    terms: &'a [String],
     matches: Statement<'a>,
 }
 
 impl<'a> Scoring<'a> {
     fn new(
         connection: &'a Connection,
-        query: &Query<'_>,
+        plan: &'a MatchPlan,
         mode: QueryMode,
     ) -> Result<Self, SearchError> {
         let terms = if mode == QueryMode::Any {
-            any_terms(query)
+            plan.any_terms.as_slice()
         } else {
-            Vec::new()
+            &[]
         };
         let matches = connection.prepare(
             "SELECT EXISTS(SELECT 1 FROM notes_fts WHERE notes_fts MATCH ? AND rowid = ?)",
@@ -401,7 +413,7 @@ impl<'a> Scoring<'a> {
             return Ok(normalized_score(score, best, 1.0));
         }
         let mut matched = 0.0;
-        for term in &self.terms {
+        for term in self.terms {
             if self
                 .matches
                 .query_row((term, id), |row| row.get::<_, bool>(0))?
@@ -498,6 +510,7 @@ fn line_date(map: &LineMap<'_>, index: usize, page_date: Option<i64>) -> Option<
 
 /// The same decoded source supplies date eligibility and physical citations.
 struct Page<'a> {
+    stem: &'a str,
     map: LineMap<'a>,
     frontmatter: Option<wiki_format::Frontmatter>,
     body_offset: usize,
@@ -507,7 +520,7 @@ struct Page<'a> {
 
 impl<'a> Page<'a> {
     fn parse(
-        path: &str,
+        path: &'a str,
         raw: &'a [u8],
         time: TimeFilter,
         policy: &TimestampPolicy,
@@ -527,6 +540,7 @@ impl<'a> Page<'a> {
             return None;
         }
         Some(Self {
+            stem: PurePath::stem_of(path),
             map,
             frontmatter,
             body_offset,
@@ -628,7 +642,7 @@ impl<'a> Page<'a> {
                 let range = self
                     .frontmatter
                     .as_ref()
-                    .and_then(|block| field_source(block, field, &plain, &matches));
+                    .and_then(|block| field_source(block, field, self.stem, &matches));
                 let span = if let Some(range) = range {
                     let Some(first) = self.map.line_index_for_decoded_offset(range.start) else {
                         continue;
@@ -730,20 +744,17 @@ impl<'a> Page<'a> {
 fn field_source(
     block: &wiki_format::Frontmatter,
     field: &str,
-    value: &str,
+    stem: &str,
     matches: &[(usize, usize)],
 ) -> Option<std::ops::Range<usize>> {
     let key = if field == "title" {
-        let title = block.title().ok()?;
-        let name = block.name().ok()?.unwrap_or_default();
-        let (key, _) = [("title", title), ("name", name)]
+        let title = indexed_title(stem, block).ok()?;
+        let (key, _) = [("title", title.title), ("name", title.name)]
             .into_iter()
             .find(|(_, part)| {
-                value.rfind(part).is_some_and(|offset| {
-                    matches
-                        .iter()
-                        .any(|&(start, end)| offset <= start && end <= offset + part.len())
-                })
+                matches
+                    .iter()
+                    .any(|&(start, end)| start < part.end && part.start < end)
             })?;
         key
     } else {

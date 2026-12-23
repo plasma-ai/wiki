@@ -76,6 +76,32 @@ fn an_eligible_page_can_still_have_ineligible_sections(options: &[&str]) -> Test
     Ok(())
 }
 
+/// Checks that a stale page counts against the candidate cap but cannot fill a result slot.
+#[test]
+fn page_evidence_skips_stale_hits_before_applying_the_limit() -> TestResult {
+    let sandbox = wiki(&[("first.md", "apricot\n"), ("second.md", "apricot\n")])?;
+    let args = ["search", "apricot", "--passages", "1", "--limit", "1"];
+    assert_eq!(paths(&document(&sandbox, &args)?), ["first.md"]);
+    fs::write(sandbox.work().join("first.md"), [0xff])?;
+
+    let mut command = sandbox.command(&args);
+    command.arg("--json");
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    let report: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(paths(&report), ["second.md"]);
+    assert_eq!(report["summary"]["candidates"], 2);
+
+    let mut command = sandbox.command(&args);
+    command.args(["--json", "--candidates", "1"]);
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    let report: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(report["results"], json!([]));
+    assert_eq!(report["summary"]["candidates"], 1);
+    Ok(())
+}
+
 /// Checks that date filtering exhausts strict matches before relaxing the query.
 #[test]
 fn dated_search_keeps_looking_for_an_eligible_page() -> TestResult {
@@ -161,6 +187,8 @@ fn dated_raw_queries_evaluate_the_entire_expression_on_eligible_fields() -> Test
 #[test_case(&["ferry"], "---\ntitle: Ferry\n---\nEasy travel.\n"; "title")]
 #[test_case(&["ferry harbor"], "The ferry sails to the harbor.\n"; "short snippet")]
 #[test_case(&["cafe"], "Café on the pier.\n"; "tokenizer folds accents")]
+#[test_case(&["ferry & harbor", "--any"], "Ferry at the harbor.\n"; "punctuation has no tokens")]
+#[test_case(&["the —", "--any"], "The ferry.\n"; "only a stopword has tokens")]
 #[test_case(
     &["cafe harb", "--any", "--prefix"],
     "---\ntitle: Café\n---\nVisit the harbor.\n";
@@ -184,6 +212,28 @@ fn rendering_does_not_change_score_eligibility(query: &[&str], source: &str) -> 
         assert_eq!(hit["score"], plain["results"][0]["score"]);
         assert_eq!(hit["normalized_score"], 1.0);
     }
+    Ok(())
+}
+
+/// Checks that a tag cannot supply missing query tokens or inflate the score.
+#[test_case("& —"; "no query tokens")]
+#[test_case("ferry \u{e000}"; "unicode61 indexes private use characters")]
+fn a_tag_cannot_make_an_incomplete_match_score_one(query: &str) -> TestResult {
+    let sandbox = wiki(&[("log.md", "---\ntags: [trip]\n---\nFerry & harbor.\n")])?;
+    let output = sandbox.run(&[
+        "search",
+        query,
+        "--any",
+        "--min-score",
+        "1",
+        "--tag",
+        "trip",
+        "--show-meta",
+        "--json",
+    ])?;
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    let report: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(report["results"], json!([]));
     Ok(())
 }
 
@@ -437,11 +487,11 @@ fn an_impossible_json_budget_leaves_stdout_empty(query: &str) -> TestResult {
 #[test]
 fn metadata_spans_refer_to_source_lines() -> TestResult {
     let sandbox = Sandbox::wiki()?;
-    let source = "---\r\nname: Café\r\ntitle: Glacier\r\ndesc: |\r\n  Winter\r\n  forecast\r\n---\r\n# Notes\r\n## Ferry";
+    let source = "---\r\nname: Café\r\ntitle: Cafés Glacier\r\ndesc: |\r\n  Winter\r\n  forecast\r\n---\r\n# Notes\r\n## Ferry";
     fs::write(sandbox.work().join("harbor.md"), source)?;
     for (query, first, last, excerpt) in [
         ("title:cafe", 2, 2, "name: Café"),
-        ("title:glacier", 3, 3, "title: Glacier"),
+        ("title:glacier", 3, 3, "title: Cafés Glacier"),
         ("desc:forecast", 4, 6, "desc: |\r\n  Winter\r\n  forecast"),
         ("headings:ferry", 9, 9, "## Ferry"),
         ("title:harbor", 1, 1, ""),

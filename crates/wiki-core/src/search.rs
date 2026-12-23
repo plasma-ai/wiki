@@ -20,6 +20,7 @@ use std::fs;
 use std::io;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -778,6 +779,8 @@ pub(crate) struct MatchPlan {
     pub(crate) primary_mode: QueryMode,
     /// Optional fallback OR expression (populated only for [`QueryMode::Relaxed`]).
     pub(crate) fallback: Option<String>,
+    /// Disjuncts used to score coverage, without the tag filter.
+    any_terms: Vec<String>,
 }
 
 /// Builds the primary expression, its mode, and an optional fallback OR
@@ -796,12 +799,17 @@ fn match_expressions(
         return Err(SearchError::EmptyQuery);
     }
     let mode = if query.raw { QueryMode::All } else { mode };
+    let any_terms = if mode == QueryMode::All {
+        Vec::new()
+    } else {
+        any_terms(query)?
+    };
     let primary = match mode {
-        QueryMode::Any => match_or_expression(query),
+        QueryMode::Any => match_or_expression(query, &any_terms),
         QueryMode::All | QueryMode::Relaxed => match_expression(query, schema)?,
     };
     let fallback = (mode == QueryMode::Relaxed)
-        .then(|| match_or_expression(query))
+        .then(|| match_or_expression(query, &any_terms))
         .filter(|expression| expression != &primary);
     Ok(MatchPlan {
         primary,
@@ -811,6 +819,7 @@ fn match_expressions(
             QueryMode::All
         },
         fallback,
+        any_terms,
     })
 }
 
@@ -818,8 +827,13 @@ fn match_expressions(
 /// keeping deduplicated terms in first-occurrence order, preserving negations,
 /// numbers, identifiers, and starred prefix terms, and applying `--tag` outside
 /// the parenthesized OR group.
-fn match_or_expression(query: &Query<'_>) -> String {
-    let mut expression = any_terms(query).join(" OR ");
+fn match_or_expression(query: &Query<'_>, terms: &[String]) -> String {
+    // An empty phrase matches nothing. An empty expression is a syntax error.
+    let mut expression = if terms.is_empty() {
+        quoted("")
+    } else {
+        terms.join(" OR ")
+    };
     if let Some(tag) = query.tag {
         expression = format!("({expression}) AND tags:{}", quoted(tag));
     }
@@ -832,8 +846,19 @@ fn quoted(term: &str) -> String {
 }
 
 /// Each disjunct is also a term to check for coverage, without the tag filter.
-fn any_terms(query: &Query<'_>) -> Vec<String> {
+fn any_terms(query: &Query<'_>) -> rusqlite::Result<Vec<String>> {
     let terms: Vec<&str> = text::split(query.text).collect();
+    // An ASCII letter or digit always makes a token. For other terms let
+    // unicode61 decide by matching the term against the query itself.
+    let probe;
+    let mut tokenized = if query.text.is_ascii() {
+        None
+    } else {
+        probe = Connection::open_in_memory()?;
+        probe.execute_batch(CREATE_TABLES)?;
+        probe.execute("INSERT INTO notes_fts(body) VALUES (?)", [query.text])?;
+        Some(probe.prepare("SELECT EXISTS(SELECT 1 FROM notes_fts WHERE notes_fts MATCH ?)")?)
+    };
     // Collect deduplicated entries preserving first-occurrence order, marking
     // whether each term is a stopword (the starred prefix term is always kept).
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -844,12 +869,19 @@ fn any_terms(query: &Query<'_>) -> Vec<String> {
         if !is_prefix_term && !seen.insert(lower.clone()) {
             continue;
         }
+        let has_tokens = match &mut tokenized {
+            Some(statement) => statement.query_row([quoted(term)], |row| row.get(0))?,
+            None => term.bytes().any(|b| b.is_ascii_alphanumeric()),
+        };
+        if !has_tokens {
+            continue;
+        }
         let is_stopword = !is_prefix_term && OR_STOPWORDS.binary_search(&lower.as_str()).is_ok();
         ordered.push((term.to_owned(), is_prefix_term, is_stopword));
     }
 
     let has_content = ordered.iter().any(|(_, _, is_stop)| !is_stop);
-    ordered
+    Ok(ordered
         .into_iter()
         .filter(|(_, _, is_stop)| !has_content || !is_stop)
         .map(|(term, is_prefix_term, _)| {
@@ -859,7 +891,7 @@ fn any_terms(query: &Query<'_>) -> Vec<String> {
                 quoted(&term)
             }
         })
-        .collect()
+        .collect())
 }
 
 impl MatchPlan {
@@ -1852,6 +1884,44 @@ fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), SearchError> {
     Ok(())
 }
 
+/// Byte ranges in the joined title point to the indexed components even
+/// when a name also occurs inside a longer title.
+struct IndexedTitle {
+    text: String,
+    name: Range<usize>,
+    title: Range<usize>,
+}
+
+/// Joins the stem, name and title once each. Equal fields share a range.
+fn indexed_title(
+    stem: &str,
+    block: &wiki_format::Frontmatter,
+) -> Result<IndexedTitle, ReadFieldError> {
+    let name = block.name()?.unwrap_or_default();
+    let title = block.title()?;
+    let mut text = stem.to_owned();
+    let mut append = |part: &str| {
+        if part.is_empty() || part == stem {
+            return 0..part.len();
+        }
+        text.push(' ');
+        let start = text.len();
+        text.push_str(part);
+        start..text.len()
+    };
+    let name_range = append(&name);
+    let title_range = if title == name {
+        name_range.clone()
+    } else {
+        append(&title)
+    };
+    Ok(IndexedTitle {
+        text,
+        name: name_range,
+        title: title_range,
+    })
+}
+
 /// Returns the fields of the page `path` whose text is `text`, as v1's
 /// `_read_fields` reads them: the title is the page's stem, then its name
 /// and its title where each is set and differs from those before it.
@@ -1859,28 +1929,22 @@ fn fields(path: &RelativePath, text: String) -> Result<Fields, ReadFieldError> {
     let (frontmatter, body) = wiki_format::parse_page(&text);
     let body_start = text.len() - body.len();
     debug_assert_eq!(&text[body_start..], body);
-    let mut titles = vec![PurePath::stem_of(path.as_str()).to_owned()];
-    let (desc, tags) = match frontmatter {
+    let stem = PurePath::stem_of(path.as_str());
+    let (title, desc, tags) = match frontmatter {
         Some(frontmatter) => {
-            let name = frontmatter.name()?;
-            let title = frontmatter.title()?;
-            for value in name.into_iter().chain([title]) {
-                if !value.is_empty() && !titles.contains(&value) {
-                    titles.push(value);
-                }
-            }
+            let title = indexed_title(stem, &frontmatter)?.text;
             let desc = frontmatter.desc()?.unwrap_or_default().into_owned();
             let tags = frontmatter
                 .read_field("tags")?
                 .unwrap_or_default()
                 .into_owned();
-            (desc, tags)
+            (title, desc, tags)
         }
-        None => (String::new(), String::new()),
+        None => (stem.to_owned(), String::new(), String::new()),
     };
     let headings = HEADING.findall(body).join(" ");
     Ok(Fields {
-        title: titles.join(" "),
+        title,
         desc,
         headings,
         tags,
