@@ -12,17 +12,31 @@ use crate::support::retrieval::wiki;
 /// search. Blending can include partial matches, ranked below it.
 #[test]
 fn strict_stemmed_matches_precede_partial_matches() -> TestResult {
-    let sandbox = wiki(&[
-        ("orders.md", "Purchasing supplies.\n"),
-        ("list.md", "Supplies.\n"),
-    ])?;
+    let orders = format!("Purchasing supplies. {}\n", "information ".repeat(230));
+    let sandbox = wiki(&[("orders.md", &orders)])?;
+    for index in 0..12 {
+        fs::write(
+            sandbox.work().join(format!("list{index}.md")),
+            "Supplies.\n",
+        )?;
+        fs::write(
+            sandbox.work().join(format!("plan{index}.md")),
+            "Purchasing.\n",
+        )?;
+    }
     let search = |mode: &str| document(&sandbox, &["search", "purchased supplies", "--stem", mode]);
     let strict = search("--relaxed")?;
     assert_eq!(strict["summary"]["mode"], "all");
     assert_eq!(paths(&strict), ["orders.md"]);
 
     let blended = search("--blend")?;
-    assert_eq!(paths(&blended), ["orders.md", "list.md"]);
+    assert_eq!(paths(&blended)[0], "orders.md");
+    assert!(paths(&blended).len() > 1);
+    let direct = document(
+        &sandbox,
+        &["search", "purchasing supplies", "--blend", "--limit", "1"],
+    )?;
+    assert_eq!(paths(&direct), ["orders.md"]);
     // The same page ranks first in both methods when the spelling is exact.
     let filtered = document(
         &sandbox,
@@ -36,6 +50,64 @@ fn strict_stemmed_matches_precede_partial_matches() -> TestResult {
         ],
     )?;
     assert_eq!(paths(&filtered), ["orders.md"]);
+    Ok(())
+}
+
+/// Checks that a long log cannot hide another match's link and that
+/// linked evidence ranks below direct hits in both score fields.
+#[test]
+fn a_long_log_cannot_hide_a_link_from_another_match() -> TestResult {
+    let log = "## Entry\nFerry ferry ferry.\n".repeat(31);
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("booking.md", "Buy ferry tickets at [[harbor]].\n"),
+        ("harbor.md", "The office closes at noon.\n"),
+    ])?;
+    let result = document(
+        &sandbox,
+        &["search", "ferry", "--hops", "1", "--candidates", "1000"],
+    )?;
+    assert_eq!(paths(&result), ["log.md", "booking.md", "harbor.md"]);
+    let hits = result["results"].as_array().expect("results");
+    for key in ["score", "normalized_score"] {
+        let scores: Vec<_> = hits
+            .iter()
+            .map(|hit| hit[key].as_f64().expect("score"))
+            .collect();
+        assert!(scores.windows(2).all(|pair| pair[0] > pair[1]), "{result}");
+    }
+    Ok(())
+}
+
+/// Checks that adaptive ordering recognizes words and prefixes only at word boundaries.
+#[test]
+fn adaptive_order_ignores_time_cues_inside_words() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "recent.md",
+            "---\nevent_date: 2024-04-01\n---\nConcurrent access.\n",
+        ),
+        ("early.md", "---\nevent_date: 2024-03-01\n---\nAccess.\n"),
+    ])?;
+    for query in [
+        "concurrent access",
+        "concurrent access disorder",
+        "whenever concurrent access",
+    ] {
+        let result = document(&sandbox, &["search", query, "--any", "--order", "adaptive"])?;
+        assert_eq!(paths(&result), ["recent.md", "early.md"], "{query}");
+    }
+    let timeline = document(
+        &sandbox,
+        &[
+            "search",
+            "Concurrent access, chronologically.",
+            "--any",
+            "--order",
+            "adaptive",
+        ],
+    )?;
+    assert_eq!(paths(&timeline), ["early.md", "recent.md"]);
     Ok(())
 }
 
@@ -82,6 +154,21 @@ fn comparison_covers_distinct_topics_within_the_selected_tag() -> TestResult {
         hits.contains(&"permits.md") || hits.contains(&"duplicate.md"),
         "{result}"
     );
+    Ok(())
+}
+
+/// Checks that a calendar lookup does not broaden to other days in the same year.
+#[test]
+fn a_calendar_lookup_matches_the_full_date() -> TestResult {
+    let sandbox = wiki(&[
+        ("log.md", "## 2024-03-10\nRepairs completed.\n"),
+        ("next.md", "## 2024-03-11\nService resumed.\n"),
+    ])?;
+    let result = document(
+        &sandbox,
+        &["search", "on March 10, 2024", "--any", "--temporal-intent"],
+    )?;
+    assert_eq!(paths(&result), ["log.md"]);
     Ok(())
 }
 
@@ -149,8 +236,7 @@ fn date_windows_rank_matches_and_cutoffs_exclude_later_events() -> TestResult {
 }
 
 /// Many sessions mention the same person. Favor the one containing
-/// the requested fact and avoid flooding the caller with name-only hits
-/// when the fact is missing.
+/// the requested fact within the caller's budget.
 #[test]
 fn a_specific_fact_survives_repeated_names_and_a_shared_budget() -> TestResult {
     let sandbox = Sandbox::wiki()?;
@@ -165,25 +251,22 @@ fn a_specific_fact_survives_repeated_names_and_a_shared_budget() -> TestResult {
     }
     log.push_str("## Found\nuser: Morgan leased locker 42.\nassistant: The combination is stored in the office.\n");
     fs::write(sandbox.work().join("log16.md"), log)?;
-    let search = |query: &str| {
-        document(
-            &sandbox,
-            &[
-                "search",
-                query,
-                "--any",
-                "--support-aware",
-                "--focused",
-                "--context-budget",
-                "2000",
-                "--limit",
-                "16",
-                "--candidates",
-                "240",
-            ],
-        )
-    };
-    let result = search("Morgan locker 42")?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "Morgan locker 42",
+            "--any",
+            "--support-aware",
+            "--focused",
+            "--context-budget",
+            "2000",
+            "--limit",
+            "16",
+            "--candidates",
+            "240",
+        ],
+    )?;
     let hits = result["results"].as_array().expect("results");
     assert_eq!(hits.len(), 16);
     assert_eq!(hits[0]["path"], "log16.md");
@@ -204,8 +287,36 @@ fn a_specific_fact_survives_repeated_names_and_a_shared_budget() -> TestResult {
         .map(|passage| passage["text"].as_str().expect("text").chars().count())
         .sum::<usize>();
     assert!(total <= 2_000, "{total}");
+    Ok(())
+}
 
-    let missing = search("Morgan passport")?;
-    assert!(paths(&missing).len() < hits.len(), "{missing}");
+/// Checks that adding an unrelated page cannot impose a smaller limit
+/// when only the person's name matches.
+#[test]
+fn support_aware_ranking_keeps_the_requested_number_of_hits() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    for index in 0..12 {
+        fs::write(
+            sandbox.work().join(format!("log{index}.md")),
+            "Morgan delivered cargo.\n",
+        )?;
+    }
+    let search = || {
+        document(
+            &sandbox,
+            &[
+                "search",
+                "Morgan passport",
+                "--any",
+                "--support-aware",
+                "--limit",
+                "12",
+            ],
+        )
+    };
+    let before = search()?;
+    assert_eq!(paths(&before).len(), 12);
+    fs::write(sandbox.work().join("other.md"), "Landscape painting.\n")?;
+    assert_eq!(paths(&search()?), paths(&before));
     Ok(())
 }

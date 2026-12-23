@@ -502,16 +502,15 @@ struct ChunkRow {
 #[derive(Default)]
 struct Candidate {
     rank_score: f64,
-    bm25: f64,
     relative_bm25: f64,
     facets: u32,
     lexical: bool,
+    strict: bool,
 }
 
 #[derive(Default)]
 struct Candidates {
     chunks: HashMap<i64, Candidate>,
-    max_score: f64,
     mode_used: QueryMode,
 }
 
@@ -522,12 +521,10 @@ fn rank_score(weight: f64, rank: usize) -> f64 {
 impl Candidates {
     fn add_matches(&mut self, hits: &[(i64, f64)], weight: f64) {
         let max = hits.iter().map(|&(_, bm25)| -bm25).fold(0.0, f64::max);
-        self.max_score += rank_score(weight, 1);
         for (index, &(id, bm25)) in hits.iter().enumerate() {
             let chunk = self.chunks.entry(id).or_default();
             chunk.lexical = true;
             chunk.rank_score += rank_score(weight, index + 1);
-            chunk.bm25 = chunk.bm25.max(-bm25);
             if max > 0.0 {
                 chunk.relative_bm25 = chunk.relative_bm25.max(-bm25 / max);
             }
@@ -550,7 +547,6 @@ impl Candidates {
                 let porter = search.fts("notes_porter_fts", expression, limit)?;
                 append_distinct(&mut hits, porter);
             }
-            self.max_score += rank_score(0.35, 1);
             for (rank, (id, _)) in hits.into_iter().enumerate() {
                 let chunk = self.chunks.entry(id).or_default();
                 chunk.facets |= 1 << index;
@@ -573,7 +569,6 @@ impl Candidates {
         }
         dated.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
         let weight = if lexical_only { 0.15 } else { WEIGHT_TEMPORAL };
-        self.max_score += rank_score(weight, 1);
         // Tied timestamps receive the same rank, including multiple
         // matching chunks of one page.
         let mut rank = 1;
@@ -607,13 +602,38 @@ impl PassageQuery<'_> {
         query: &Query<'_>,
         (primary, primary_mode, fallback): (String, QueryMode, Option<String>),
         options: &PassageSearchOptions,
-        intent: Option<&TemporalIntent>,
+        calendar: Option<&TemporalIntent>,
         context: Context<'_>,
     ) -> Result<Candidates, SearchError> {
         let mut candidates = Candidates {
             mode_used: primary_mode,
             ..Candidates::default()
         };
+        // Searching the words of a date with --any would also match
+        // unrelated days in the same month or year.
+        if let Some(
+            TemporalIntent::OnDate {
+                day_start_us: start,
+                day_end_us: end,
+            }
+            | TemporalIntent::Between {
+                start_us: start,
+                end_us: end,
+            },
+        ) = calendar
+        {
+            let ids = query_chunks_in_date_range(
+                self.connection,
+                self.eligibility,
+                *start,
+                *end,
+                self.limit,
+            )?;
+            for id in ids {
+                candidates.chunks.entry(id).or_default();
+            }
+            return Ok(candidates);
+        }
         let use_porter = options.stem && retrieval_index::is_porter_enabled(self.connection)?;
         let mut lexical = self.fts("notes_chunks_fts", &primary, self.limit)?;
         let mut stemmed = if use_porter {
@@ -621,19 +641,16 @@ impl PassageQuery<'_> {
         } else {
             Vec::new()
         };
-        let has_strict = !lexical.is_empty() || !stemmed.is_empty();
-        if let Some(fallback) = fallback.as_deref()
-            && (options.blend || !has_strict)
-        {
-            // A blended search keeps strict hits first, then fills gaps
-            // with disjunctive results. Both queries use the same cutoff.
-            if has_strict {
-                let bonus = rank_score(0.35, 1);
-                candidates.max_score += bonus;
-                for &(id, _) in lexical.iter().chain(&stemmed) {
-                    candidates.chunks.entry(id).or_default().rank_score = bonus;
-                }
+        // Preserve all-term matches from either index before appending
+        // disjunctive hits. Both queries use the same cutoff.
+        if primary_mode == QueryMode::All {
+            for &(id, _) in lexical.iter().chain(&stemmed) {
+                candidates.chunks.entry(id).or_default().strict = true;
             }
+        }
+        if let Some(fallback) = fallback.as_deref()
+            && (options.blend || candidates.chunks.is_empty())
+        {
             candidates.mode_used = QueryMode::Any;
             append_distinct(
                 &mut lexical,
@@ -658,10 +675,11 @@ impl PassageQuery<'_> {
         let expansion = options.expansion;
         if expansion.hops > 0 || expansion.entities {
             // Alternate channels to give both a chance to supply seeds.
+            // A single long log can fill the start of either list, so
+            // choose distinct pages before limiting the seeds.
             let seed_count = expansion.seeds.min(expansion.max_nodes);
-            let cap = seed_count.saturating_mul(3).max(16);
             let mut hits = Vec::new();
-            for i in 0..cap.min(lexical.len().max(stemmed.len())) {
+            for i in 0..lexical.len().max(stemmed.len()) {
                 if let Some(&(id, _)) = lexical.get(i) {
                     hits.push(id);
                 }
@@ -677,33 +695,9 @@ impl PassageQuery<'_> {
                 expansion,
                 context,
             )?;
-            candidates.max_score += rank_score(WEIGHT_GRAPH, 1);
             for (id, rank) in ranks {
                 candidates.chunks.entry(id).or_default().rank_score +=
                     rank_score(WEIGHT_GRAPH, rank);
-            }
-        }
-        // A spelled-out date in the query may not match an ISO heading.
-        if let Some(
-            TemporalIntent::OnDate {
-                day_start_us: start,
-                day_end_us: end,
-            }
-            | TemporalIntent::Between {
-                start_us: start,
-                end_us: end,
-            },
-        ) = intent
-        {
-            let ids = query_chunks_in_date_range(
-                self.connection,
-                self.eligibility,
-                *start,
-                *end,
-                self.limit.min(32),
-            )?;
-            for id in ids {
-                candidates.chunks.entry(id).or_default();
             }
         }
         Ok(candidates)
@@ -796,21 +790,10 @@ fn score_candidates<'a>(
     intent: Option<&TemporalIntent>,
     min_score: Option<f64>,
     attributes: &[String],
-) -> (Vec<(f64, f64, &'a ChunkRow)>, bool) {
-    let max_date_weight = match intent {
-        Some(TemporalIntent::OnDate { .. }) => 0.90,
-        Some(TemporalIntent::Between { .. }) => 0.55,
-        Some(TemporalIntent::After { .. }) => 0.35,
-        Some(TemporalIntent::RelativeWindow { .. }) => 0.40,
-        _ => 0.0,
-    };
-    // Add the weights in the same order as each chunk so a perfect
-    // match scores exactly one, including at the strictest score floor.
-    let max_score =
-        candidates.max_score + rank_score(WEIGHT_BM25_REL, 1) + rank_score(max_date_weight, 1);
-
-    let mut scored = Vec::with_capacity(rows.len());
-    let mut has_support = false;
+) -> Vec<(f64, f64, &'a ChunkRow)> {
+    let mut scores = Vec::with_capacity(rows.len());
+    let mut best_strict = 0.0_f64;
+    let mut best_other = 0.0_f64;
     for row in rows {
         let chunk = &candidates.chunks[&row.chunk_id];
         let mut score = chunk.rank_score + rank_score(WEIGHT_BM25_REL * chunk.relative_bm25, 1);
@@ -821,40 +804,48 @@ fn score_candidates<'a>(
             score += rank_score(date_weight(intent, timestamp, chunk.lexical), 1);
         }
 
+        if chunk.strict {
+            best_strict = best_strict.max(score);
+        } else {
+            best_other = best_other.max(score);
+        }
+
         // Downweight identity-only or graph-only chunks that don't
         // mention a requested attribute.
-        if !attributes.is_empty() {
+        if !attributes.is_empty() && !matches!(intent, Some(TemporalIntent::OnDate { .. })) {
             let body = text::lower(&row.text);
             let title = text::lower(&row.title);
-            if attributes.iter().any(|term| {
+            if !attributes.iter().any(|term| {
                 contains_term_boundary(&body, term) || contains_term_boundary(&title, term)
             }) {
-                has_support = true;
-            } else if !matches!(intent, Some(TemporalIntent::OnDate { .. })) {
                 score *= 0.62;
             }
         }
-        let normalized = (score / max_score).clamp(0.0, 1.0);
-        if min_score.is_some_and(|floor| normalized < floor) {
-            continue;
-        }
-        let raw = if chunk.bm25 > 0.0 {
-            chunk.bm25
-        } else {
-            score * 100.0
-        };
-        scored.push((normalized, raw, row));
+        scores.push((score, chunk.strict, row));
     }
 
+    // Start strict scores above the strongest partial or linked result.
+    // Normalize against the best available evidence before support penalties,
+    // so enabling an extra channel cannot by itself lower a perfect score.
+    let max_score = best_strict + best_other;
+    let mut scored: Vec<_> = scores
+        .into_iter()
+        .filter_map(|(score, strict, row)| {
+            let score = if strict { best_other + score } else { score };
+            let normalized = score / max_score;
+            min_score
+                .is_none_or(|floor| normalized >= floor)
+                .then_some((normalized, score, row))
+        })
+        .collect();
     scored.sort_by(|left, right| {
         right
-            .0
-            .total_cmp(&left.0)
-            .then_with(|| right.1.total_cmp(&left.1))
+            .1
+            .total_cmp(&left.1)
             .then_with(|| left.2.path.cmp(&right.2.path))
             .then_with(|| left.2.ordinal.cmp(&right.2.ordinal))
     });
-    (scored, has_support)
+    scored
 }
 
 /// Internal implementation of [`search_passages`].
@@ -949,17 +940,11 @@ fn search_passages_inner(
         } else {
             Vec::new()
         };
-    let (weighted_conv_terms, specific_attr_terms, total_corpus_pages) =
-        if (options.focused || options.support_aware) && !conv_query_terms.is_empty() {
-            let summary = compute_term_document_frequencies(&connection, &conv_query_terms)?;
-            (
-                summary.weighted_terms,
-                summary.specific_attrs,
-                summary.total_pages,
-            )
-        } else {
-            (Vec::new(), Vec::new(), 0_usize)
-        };
+    let terms = if (options.focused || options.support_aware) && !conv_query_terms.is_empty() {
+        compute_term_document_frequencies(&connection, &conv_query_terms)?
+    } else {
+        TermIdfSummary::default()
+    };
 
     // Temporal recency rank is applied when an explicit/inferred cutoff is active,
     // or gently as a lexical-only tie-breaker for current-state adaptive queries.
@@ -971,11 +956,11 @@ fn search_passages_inner(
         candidates.add_recency(&chunk_rows, current_state_recency);
     }
     let attributes = if options.support_aware {
-        specific_attr_terms.as_slice()
+        terms.specific_attrs.as_slice()
     } else {
         &[]
     };
-    let (scored_chunks, has_specific_support) = score_candidates(
+    let scored_chunks = score_candidates(
         &candidates,
         &chunk_rows,
         temporal_intent.as_ref(),
@@ -1016,11 +1001,13 @@ fn search_passages_inner(
         let mut covered_facets = 0_u32;
         while page_order.len() < page_limit && !remaining_pages.is_empty() {
             let mut best_pos = 0_usize;
+            let mut best_strict = false;
             let mut best_val = f64::NEG_INFINITY;
             let mut best_raw = f64::NEG_INFINITY;
             let mut best_path = "";
             for (pos, &pid) in remaining_pages.iter().enumerate() {
                 let first = page_buckets[&pid][0];
+                let strict = candidates.chunks[&first.2.chunk_id].strict;
                 let mask = page_facet_masks.get(&pid).copied().unwrap_or(0);
                 let new_facets = (mask & !covered_facets).count_ones();
                 let total_facets = mask.count_ones();
@@ -1032,7 +1019,8 @@ fn search_passages_inner(
                         && (first.1 > best_raw + 1e-12
                             || ((first.1 - best_raw).abs() <= 1e-12
                                 && first.2.path.as_str() < best_path)));
-                if better {
+                if (strict && !best_strict) || (strict == best_strict && better) {
+                    best_strict = strict;
                     best_pos = pos;
                     best_val = val;
                     best_raw = first.1;
@@ -1059,24 +1047,13 @@ fn search_passages_inner(
         }
     }
 
-    // On a large wiki, a query that matches only a name should not
-    // return a long list of sessions lacking the requested attribute.
-    let zero_attribute_support = options.support_aware
-        && total_corpus_pages >= 8
-        && !specific_attr_terms.is_empty()
-        && !has_specific_support
-        && !matches!(temporal_intent, Some(TemporalIntent::OnDate { .. }));
-    if zero_attribute_support && page_order.len() > 5 {
-        page_order.truncate(5);
-    }
-
     let num_pages = page_order.len();
     let adaptive_anchor_cap = if options.focused {
         (64 / num_pages.max(1)).clamp(4, 24).max(max_passages)
     } else {
         max_passages.max(4)
     };
-    let page_budgets = allocate_page_budgets(num_pages, options, zero_attribute_support);
+    let page_budgets = allocate_page_budgets(num_pages, options);
     let conversation = (options.conversation && options.snapshot.is_none()).then(|| Conversation {
         root: listing.root(),
         connection: &connection,
@@ -1084,7 +1061,7 @@ fn search_passages_inner(
         query_terms: &conv_query_terms,
         options: ConversationOptions {
             max_passages: options.passages,
-            weighted_terms: &weighted_conv_terms,
+            weighted_terms: &terms.weighted_terms,
             scored_spans: &[],
             focused: options.focused,
             prefer_operands: options.focused && is_operand_query(query.text),
@@ -2247,10 +2224,10 @@ fn sample_page_outline_spans(
 }
 
 /// Corpus-level term DF summary computed from the existing SQLite FTS5 index.
+#[derive(Default)]
 struct TermIdfSummary {
     weighted_terms: Vec<(String, f64)>,
     specific_attrs: Vec<String>,
-    total_pages: usize,
 }
 
 /// Computes exact corpus-IDF weights for `terms` using the existing SQLite
@@ -2355,48 +2332,7 @@ fn compute_term_document_frequencies(
         "any",
         "other",
     ];
-    let total_pages_i64: i64 =
-        connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
-    let total_pages = usize::try_from(total_pages_i64.max(1)).unwrap_or(1);
-    let total_chunks_i64: i64 =
-        connection.query_row("SELECT COUNT(*) FROM chunks", (), |r| r.get(0))?;
-    let total_chunks = usize::try_from(total_chunks_i64.max(0)).unwrap_or(0);
-
-    // With few pages, document frequency tells us little. With many
-    // chunks, counting all the matches of a common word dominates ranking.
-    if total_pages <= 12 || total_chunks > 4_000 {
-        let mut weighted = Vec::with_capacity(terms.len());
-        let mut specific_attrs = Vec::new();
-        for term in terms {
-            let low = term.to_ascii_lowercase();
-            if low.len() < 2 {
-                continue;
-            }
-            let mut w = 1.0_f64;
-            if term.len() >= 6 {
-                w += 0.5;
-            }
-            if term
-                .chars()
-                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-            {
-                w += 0.5;
-            }
-            weighted.push((low.clone(), w));
-            let is_pure_digits = low.bytes().all(|b| b.is_ascii_digit());
-            if !is_pure_digits && low.len() >= 3 && !NON_ATTRIBUTE_FRAMING.contains(&low.as_str()) {
-                specific_attrs.push(low);
-            }
-        }
-        return Ok(TermIdfSummary {
-            weighted_terms: weighted,
-            specific_attrs,
-            total_pages,
-        });
-    }
-
-    let total_f = f64::from(u32::try_from(total_pages).unwrap_or(u32::MAX));
-
+    let total_pages: f64 = connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
     let mut stmt = connection.prepare(
         "SELECT COUNT(DISTINCT c.page_id) \
          FROM notes_chunks_fts \
@@ -2407,22 +2343,17 @@ fn compute_term_document_frequencies(
     let mut weighted = Vec::with_capacity(terms.len());
     let mut specific_attrs = Vec::new();
     for term in terms {
-        let low = term.to_ascii_lowercase();
-        if low.len() < 2 {
-            continue;
-        }
+        let low = text::lower(term);
         let fts_expr = format!("\"{}\"", low.replace('"', "\"\""));
-        let df_i64: i64 = stmt.query_row((&fts_expr,), |r| r.get(0))?;
-        let df = usize::try_from(df_i64.max(0)).unwrap_or(0);
-        let df_ratio = f64::from(u32::try_from(df).unwrap_or(u32::MAX)) / total_f;
+        let df: f64 = stmt.query_row((&fts_expr,), |r| r.get(0))?;
+        let df_ratio = df / total_pages;
 
         let mut weight = if df_ratio > 0.55 {
             // Ubiquitous terms (e.g. a user's own name in a personal wiki) get a
             // steep downweight so rare attribute/entity terms dominate turn scoring.
             0.30
         } else {
-            let df_f = f64::from(u32::try_from(df).unwrap_or(u32::MAX));
-            (((total_f + 1.0) / (df_f + 1.0)).ln() + 1.0).clamp(0.5, 4.5)
+            (((total_pages + 1.0) / (df + 1.0)).ln() + 1.0).clamp(0.5, 4.5)
         };
         if term.chars().any(|c| c.is_ascii_digit()) {
             weight += 0.4;
@@ -2441,7 +2372,6 @@ fn compute_term_document_frequencies(
     Ok(TermIdfSummary {
         weighted_terms: weighted,
         specific_attrs,
-        total_pages,
     })
 }
 
@@ -2483,15 +2413,8 @@ fn select_diverse_ordinal_anchors(bucket: &mut Vec<(f64, f64, &ChunkRow)>, cap: 
 /// Split the conversation budget in relevance order. Give short result
 /// lists equal shares, then favor the highest ranks on longer lists.
 /// Rounded shares come from the remaining budget so they never exceed it.
-fn allocate_page_budgets(
-    num_pages: usize,
-    options: &PassageSearchOptions,
-    zero_attribute_support: bool,
-) -> Vec<usize> {
-    let mut cap = options.turn_budget.map_or(4_000, NonZeroUsize::get);
-    if zero_attribute_support {
-        cap = cap.min(900);
-    }
+fn allocate_page_budgets(num_pages: usize, options: &PassageSearchOptions) -> Vec<usize> {
+    let cap = options.turn_budget.map_or(4_000, NonZeroUsize::get);
     let mut budgets = vec![cap; num_pages];
     let Some(total) = options.context_budget else {
         return budgets;
@@ -2522,6 +2445,16 @@ fn allocate_page_budgets(
     budgets
 }
 
+/// Match complete words or phrases, including when punctuation follows.
+fn has_cue(lower: &str, cues: &[&str]) -> bool {
+    let word = |ch| unicode::ALNUM.contains(ch) || ch == '_';
+    cues.iter().any(|&cue| {
+        lower.match_indices(cue).any(|(start, _)| {
+            !lower[..start].ends_with(word) && !lower[start + cue.len()..].starts_with(word)
+        })
+    })
+}
+
 /// Decides whether `--order adaptive` should present hits chronologically
 /// (`earliest -> latest`) or keep relevance-first order.
 fn should_order_chronologically(
@@ -2545,47 +2478,43 @@ fn should_order_chronologically(
         "previous conversation about",
         "remind me",
     ];
-    if RELEVANCE_FIRST_CUES.iter().any(|c| low.contains(c)) {
+    if has_cue(&low, RELEVANCE_FIRST_CUES) {
         return false;
     }
     const CHRONO_CUES: &[&str] = &[
-        "when ",
+        "when",
         "how many days",
         "how many weeks",
         "how many months",
         "how many years",
         "how long",
-        " ago",
-        "order ",
-        "in order",
+        "ago",
+        "order",
         "earliest",
         "latest",
-        "first ",
-        "last ",
-        "before ",
-        "after ",
-        "between ",
+        "first",
+        "last",
+        "before",
+        "after",
+        "between",
         "timeline",
         "sequence",
-        "chronolog",
-        "since ",
-        "until ",
-        "as of ",
+        "since",
+        "until",
+        "as of",
         "currently",
-        "current ",
-        " now",
+        "current",
+        "now",
         "updated",
         "changed",
-        "change ",
+        "change",
         "moved",
-        "relocat",
         "previously",
         "used to",
         "originally",
         "switched",
         "instead",
-        "contradict",
-        "ever ",
+        "ever",
         "in total",
         "all the",
         "summarize",
@@ -2597,7 +2526,11 @@ fn should_order_chronologically(
         "finished",
         "completed",
     ];
-    CHRONO_CUES.iter().any(|c| low.contains(c))
+    const PREFIXES: &[&str] = &["chronolog", "relocat", "contradict"];
+    has_cue(&low, CHRONO_CUES)
+        || low
+            .split(|ch| !unicode::ALNUM.contains(ch) && ch != '_')
+            .any(|word| PREFIXES.iter().any(|prefix| word.starts_with(prefix)))
 }
 
 /// Returns whether `query_text` asks about a current/latest state update where
@@ -2607,16 +2540,15 @@ fn is_current_state_query(query_text: &str) -> bool {
     let low = query_text.to_ascii_lowercase();
     const CUES: &[&str] = &[
         "currently",
-        "current ",
-        " right now",
-        " now?",
+        "current",
+        "now",
         "latest",
         "recent relocation",
         "recently moved",
-        "updated ",
+        "updated",
         "newest",
     ];
-    CUES.iter().any(|c| low.contains(c))
+    has_cue(&low, CUES)
 }
 
 /// Returns whether `query_text` asks for chronological event ordering,
@@ -2638,7 +2570,7 @@ fn is_outline_query(query_text: &str) -> bool {
         "throughout our conversation",
         "across our conversation",
     ];
-    CUES.iter().any(|c| low.contains(c))
+    has_cue(&low, CUES)
 }
 
 /// Returns whether `query_text` seeks a numeric/date/monetary answer operand.
@@ -2651,8 +2583,8 @@ fn is_operand_query(query_text: &str) -> bool {
         "what year",
         "which year",
         "what date",
-        "when ",
-        "total ",
+        "when",
+        "total",
         "income",
         "salary",
         "budget",
@@ -2666,7 +2598,7 @@ fn is_operand_query(query_text: &str) -> bool {
         "months",
         "years",
     ];
-    CUES.iter().any(|c| low.contains(c))
+    has_cue(&low, CUES)
 }
 
 /// Returns whether `query_text` explicitly recalls a prior assistant response
@@ -2683,5 +2615,5 @@ fn is_assistant_recall_query(query_text: &str) -> bool {
         "you told me",
         "earlier conversation",
     ];
-    CUES.iter().any(|c| low.contains(c))
+    has_cue(&low, CUES)
 }
