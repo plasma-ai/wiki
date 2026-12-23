@@ -139,10 +139,8 @@ impl HeadingTracker {
             return None;
         }
         let start = text::lstrip_chars(line, " ");
-        if line.len() - start.len() <= 3
-            && let Some(rest) = start.strip_prefix("<!--")
-        {
-            self.comment = !rest.contains("-->");
+        if line.len() - start.len() <= 3 && start.starts_with("<!--") {
+            self.comment = !start.contains("-->");
             return None;
         }
         if let Some(opened) = opening_fence(line) {

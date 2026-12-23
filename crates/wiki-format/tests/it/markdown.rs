@@ -63,6 +63,15 @@ fn code_spans_match_run_lengths_but_never_cross_a_blank_line() {
     );
 }
 
+/// The dashes in an empty comment also close it. A later comment must
+/// not hide the prose in between.
+#[test_case("<!-->")]
+#[test_case("<!--->")]
+fn empty_comments_leave_the_next_link_visible(empty: &str) {
+    let text = format!("{empty}\nSee [[tea]].\n<!-- note -->");
+    assert_eq!(mask_comments(&text), "\nSee [[tea]].\n");
+}
+
 /// Checks that a four-column indentation after a blank line starts code only outside a list.
 #[test]
 fn indented_list_and_paragraph_continuations_remain_visible() {

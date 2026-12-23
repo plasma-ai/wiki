@@ -257,7 +257,7 @@ fn event_cutoffs_stop_at_sentence_boundaries() -> TestResult {
 fn only_visible_headings_change_the_enclosing_date() -> TestResult {
     let sandbox = wiki(&[(
         "log.md",
-        "## Session (1 April, 2024)\n  <!--\n## 2024-01-01\n~~~\n-->\n\
+        "<!-->\n## Session (1 April, 2024)\n  <!--\n## 2024-01-01\n~~~\n-->\n\
          ### Decision\nBudget doubled yesterday.\n\
          ```md\n<!--\n## 2024-01-02\n```\n\
          ### Approval\nBudget approved.\n",
@@ -288,7 +288,7 @@ fn only_visible_headings_change_the_enclosing_date() -> TestResult {
         .iter()
         .find(|p| p["heading"] == "### Decision")
         .expect("decision");
-    assert_eq!(decision["heading_line"], 6);
+    assert_eq!(decision["heading_line"], 7);
     assert_eq!(
         decision["resolved_dates"],
         json!([{"phrase": "yesterday", "date": "2024-03-31"}])
@@ -297,7 +297,7 @@ fn only_visible_headings_change_the_enclosing_date() -> TestResult {
     assert!(matches.status.success(), "{matches}");
     assert_eq!(
         matches.stdout,
-        "log.md:7: Budget doubled yesterday.\n--\nlog.md:13: Budget approved.\n"
+        "log.md:8: Budget doubled yesterday.\n--\nlog.md:14: Budget approved.\n"
     );
     Ok(())
 }

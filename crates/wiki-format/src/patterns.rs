@@ -439,7 +439,7 @@ pub static HEADING: LazyLock<Pattern> =
 /// An HTML comment, across lines.
 pub static HTML_COMMENT: LazyLock<Pattern> = LazyLock::new(|| {
     compiled(
-        r"<!--.*?-->",
+        r"<!--(?:-?>|.*?-->)",
         Flags {
             dot_all: true,
             ..Flags::default()
