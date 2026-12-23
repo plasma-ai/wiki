@@ -357,11 +357,12 @@ struct Ranked {
     rank: f64,
 }
 
-/// What the file system can tell us about a page after the walk.
+/// A page's signature on disk or in the search index.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Stat {
     /// The signature to compare against the index.
     Present(Signature),
-    /// The page has gone since the walk.
+    /// The page has gone since the walk or has no entry in the index.
     Gone,
     /// The page may still be present. Keep its row and try again next time.
     Failed,
@@ -974,36 +975,36 @@ fn file_row<'a>(row: &'a rusqlite::Row<'_>) -> rusqlite::Result<(&'a str, Signat
     Ok((path, signature, row.get(8)?))
 }
 
-/// Checks the paths and signatures without taking a write lock, keeping
-/// any previous entry for a page whose metadata could not be read.
-fn is_current(
+/// Loads the cached signatures in walk order. A broken index or a path
+/// outside the walk needs a refresh regardless of the signatures.
+fn cached_signatures(
     connection: &Transaction<'_>,
-    present: &HashMap<&str, Present<'_>>,
-    skipped: &BTreeSet<&str>,
+    files: &[&RelativePath],
     context: Context<'_>,
-) -> Result<bool, SearchError> {
+) -> Result<Option<Vec<Stat>>, SearchError> {
     context.check_interrupt()?;
     if schema(connection)? != Schema::Current {
-        return Ok(false);
+        return Ok(None);
     }
+    let positions: HashMap<_, _> = files
+        .iter()
+        .enumerate()
+        .map(|(i, file)| (file.as_str(), i))
+        .collect();
+    let mut cached = vec![Stat::Gone; files.len()];
     let mut statement = connection.prepare(SELECT_FILES)?;
     let mut rows = statement.query(())?;
-    let mut count = 0;
     let mut documents = 0;
     while let Some(row) = rows.next()? {
         context.check_interrupt()?;
         let (path, signature, rowid) = file_row(row)?;
+        let Some(&i) = positions.get(path) else {
+            return Ok(None);
+        };
+        cached[i] = Stat::Present(signature);
         documents += i64::from(rowid.is_some());
-        // The writer would leave an uninspectable page alone too.
-        if skipped.contains(path) {
-            continue;
-        }
-        if present.get(path).map(|entry| entry.signature) != Some(signature) {
-            return Ok(false);
-        }
-        count += 1;
     }
-    Ok(count == present.len() && documents == document_count(connection)?)
+    Ok((documents == document_count(connection)?).then_some(cached))
 }
 
 /// FTS5 keeps one document size per searchable page. A lost signature
@@ -1035,45 +1036,63 @@ fn refresh<T>(
     notices: &mut Vec<Notice>,
     query: impl FnOnce(&Connection) -> Result<T, SearchError>,
 ) -> Result<T, SearchError> {
-    // Keep the walk's spelling. Two paths of one name in NFC may name
-    // distinct pages or even belong to distinct scopes.
-    let stats = parallel::map(files, context, |path| {
-        let metadata = match fs::symlink_metadata(root.join(path.as_str())) {
-            Ok(metadata) if metadata.is_file() => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Stat::Gone),
-            Ok(_) | Err(_) => return Ok(Stat::Failed),
-        };
-        Ok::<_, Interrupted>(Stat::Present(Signature::from_metadata(&metadata)))
-    })?;
-    let mut skipped = BTreeSet::new();
-    let mut present = HashMap::with_capacity(stats.len());
-    for (&file, stat) in files.iter().zip(stats) {
-        let signature = match stat {
-            Stat::Present(signature) => signature,
-            Stat::Gone => continue,
-            Stat::Failed => {
-                skipped.insert(file.as_str());
-                continue;
+    let inspect = |path: &mut PathBuf, file: &&RelativePath| {
+        path.clear();
+        path.push(root);
+        path.push(file.as_str());
+        let stat = match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_file() => {
+                Stat::Present(Signature::from_metadata(&metadata))
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Stat::Gone,
+            Ok(_) | Err(_) => Stat::Failed,
         };
-        present.insert(
-            file.as_str(),
-            Present {
-                file,
-                signature,
-                unchanged: false,
-                fts_rowid: None,
-            },
-        );
-    }
-
-    // Read the schema and the signatures from one snapshot. If a writer
-    // is needed, check both again under its lock.
+        Ok::<_, Interrupted>(stat)
+    };
+    // Read the signatures from one snapshot while the workers stat the
+    // same paths. Only the calling thread touches the SQLite connection.
     let snapshot = connection.transaction()?;
-    let transaction = if is_current(&snapshot, &present, &skipped, context)? {
+    let mut stats = Vec::new();
+    let cached = rayon::in_place_scope(|scope| {
+        scope.spawn(|_| {
+            stats = parallel::map_with_scratch(files, context, PathBuf::new, inspect);
+        });
+        cached_signatures(&snapshot, files, context)
+    });
+    let stats = stats.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut skipped = BTreeSet::new();
+    for (file, stat) in files.iter().zip(&stats) {
+        if *stat == Stat::Failed {
+            skipped.insert(file.as_str());
+        }
+    }
+    // The writer would also keep the previous entry after a failed stat.
+    let current = cached?.is_some_and(|cached| {
+        cached
+            .into_iter()
+            .zip(&stats)
+            .all(|(old, &new)| new == Stat::Failed || old == new)
+    });
+    let transaction = if current {
         snapshot
     } else {
         drop(snapshot);
+        // Keep the walk's spelling. Two paths of one name in NFC may name
+        // distinct pages or even belong to distinct scopes.
+        let mut present = HashMap::with_capacity(stats.len());
+        for (&file, stat) in files.iter().zip(stats) {
+            if let Stat::Present(signature) = stat {
+                present.insert(
+                    file.as_str(),
+                    Present {
+                        file,
+                        signature,
+                        unchanged: false,
+                        fts_rowid: None,
+                    },
+                );
+            }
+        }
         // A writer may hold the lock for an entire rebuild. Give SQLite short
         // waits so an interrupt can stop the refresh before the full timeout.
         let deadline = Instant::now() + BUSY_TIMEOUT;

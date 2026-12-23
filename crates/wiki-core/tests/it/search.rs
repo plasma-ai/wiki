@@ -459,6 +459,21 @@ fn a_non_file_substituted_after_listing_is_skipped(link: bool) -> TestResult {
     Ok(())
 }
 
+/// Checks that a warm search stays read-only when a later addition sorts first.
+#[test]
+fn a_warm_search_matches_signatures_by_path() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    fs::write(wiki.root.join("bay.md"), "beluga whale\n")?;
+    assert_eq!(wiki.paths("beluga")?, ["bay.md"]);
+
+    let writer = Connection::open(&wiki.database)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    assert_eq!(wiki.paths("beluga")?, ["bay.md"]);
+    Ok(())
+}
+
 /// Checks that a failed stat preserves the last readable text until the page is known to be gone.
 #[test]
 fn a_page_that_cannot_be_statted_keeps_its_hit() -> TestResult {
