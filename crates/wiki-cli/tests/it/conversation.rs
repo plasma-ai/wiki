@@ -305,6 +305,8 @@ fn dated_turns_follow_the_timeline(args: &[&str]) -> TestResult {
     let hits = passages(log, args)?;
     assert_eq!(hits[0]["event_date"], "2025-01-01");
     assert_eq!(hits[1]["event_date"], "2025-03-01");
+    let bounded = [args, &["--max-bytes", "4096"]].concat();
+    assert_eq!(passages(log, &bounded)?, hits);
     Ok(())
 }
 

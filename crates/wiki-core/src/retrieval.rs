@@ -246,10 +246,8 @@ pub struct PassageSearchOptions {
     /// Optional rank-decayed total character budget across all delivered hits
     /// in `--conversation` mode.
     pub context_budget: Option<NonZeroUsize>,
-    /// Defer final chronological/adaptive presentation sorting until after
-    /// external `--max-bytes` trimming while preserving `order` semantics during
-    /// retrieval scoring (e.g. current-state recency tie-breaking).
-    pub defer_sort: bool,
+    /// Locate the first hit's matching text so a byte limit can clip around it.
+    pub anchor_first: bool,
 }
 
 /// Rebuilds or refreshes the live passage index (including Porter
@@ -280,7 +278,8 @@ pub fn rebuild_retrieval(
 
 /// Executes passage retrieval with optional Porter
 /// stemming, temporal/revision filtering, bounded two-hop graph expansion,
-/// neighbor merging, and RRF fusion.
+/// neighbor merging, and RRF fusion. Hits are in relevance order. Apply
+/// [`order_hits`] after fitting the result to any output budget.
 ///
 /// # Errors
 ///
@@ -1099,7 +1098,7 @@ fn search_passages_inner(
             updated_at: first_row.updated_us,
         };
         let highlights = |row: &ChunkRow| {
-            let clipping = options.conversation || (options.defer_sort && hits.is_empty());
+            let clipping = options.conversation || (options.anchor_first && hits.is_empty());
             if !calendar && (clipping || row.heading_span.is_some()) {
                 search.highlights(row, &plan, options.stem)
             } else {
@@ -1147,15 +1146,12 @@ fn search_passages_inner(
             ResultOrder::Chronological => true,
             ResultOrder::Adaptive => terms::chronological(original, temporal_intent.as_ref()),
         };
-    if !options.defer_sort {
-        order_hits(&mut hits, chronological);
-    }
 
     Ok(EvidenceReport {
         hits,
         candidates: evaluated_candidates,
         mode_used,
-        order_chronologically: chronological && options.defer_sort,
+        order_chronologically: chronological,
     })
 }
 

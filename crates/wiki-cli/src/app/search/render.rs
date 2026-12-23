@@ -70,9 +70,7 @@ pub(super) fn evidence(
             reason: "is too small for the JSON report".to_owned(),
         })?,
     };
-    if args.max_bytes.is_some() {
-        retrieval::order_hits(&mut hits, report.order_chronologically);
-    }
+    retrieval::order_hits(&mut hits, report.order_chronologically);
     output.data_text(&render(&hits, truncated))?;
     if truncated
         && !args.json

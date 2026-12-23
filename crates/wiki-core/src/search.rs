@@ -275,7 +275,7 @@ pub struct EvidenceReport {
     /// The query mode that actually produced the returned hits (`All` when
     /// `--relaxed` succeeded strictly, `Any` when `--relaxed` fell back).
     pub mode_used: QueryMode,
-    /// Apply chronological order after the caller fits the hits to a byte limit.
+    /// Whether to order the selected hits by date for display.
     pub order_chronologically: bool,
 }
 

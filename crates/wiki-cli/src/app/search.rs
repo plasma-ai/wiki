@@ -396,8 +396,7 @@ impl SearchArgs {
             support_aware: args.support_aware,
             outline: args.outline,
             context_budget: args.context_budget,
-            // Keep the most relevant hits within the budget before ordering by date.
-            defer_sort: self.max_bytes.is_some(),
+            anchor_first: self.max_bytes.is_some(),
         }))
     }
 }
