@@ -121,10 +121,12 @@ impl Frontmatter {
                 continue;
             }
             flow = FlowDepth::default();
-            if text::strip(line).is_empty() {
+            let content = line.strip_suffix('\r').unwrap_or(line);
+            let indent = grammar::indentation(content);
+            if indent == content.len() {
                 if block
                     .and_then(|block| block.indent)
-                    .is_some_and(|indent| text::len(line) > indent)
+                    .is_some_and(|width| indent > width)
                 {
                     result.append(&mut pending);
                     result.push(line);
@@ -136,7 +138,6 @@ impl Frontmatter {
             // An indented line goes on with a value, so the blank lines before
             // it break a paragraph, and a block scalar that keeps its last
             // newlines keeps them before the field that ends it.
-            let indent = text::len(line) - text::len(text::lstrip(line));
             if indent > 0 || block.is_some_and(|block| block.keep_breaks) {
                 result.append(&mut pending);
             }
@@ -224,7 +225,7 @@ impl Frontmatter {
         // stale value is left behind it.
         let (span, fresh) = if let Some(span) = block.field_span("name") {
             let (indicator, body) = key_line(&block.as_str()[span.clone()], "name")?;
-            let (tail, lines) = grammar::field_comments(indicator, body);
+            let (tail, lines) = block.field_comments("name", indicator, body);
             (
                 span,
                 format!("name: {}{tail}\n{lines}", scalar::quote(name)),
@@ -240,7 +241,7 @@ impl Frontmatter {
         if let Some(span) = block.field_span("desc") {
             let (indicator, body) = key_line(&block.as_str()[span.clone()], "desc")?;
             if grammar::is_valueless(indicator, body, Nulls::Blank) {
-                let (tail, comments) = grammar::field_comments(indicator, body);
+                let (tail, comments) = block.field_comments("desc", indicator, body);
                 let properties = grammar::properties(indicator);
                 let placeholder = format!("desc: {properties}...{tail}\n{comments}");
                 block = block.splice(span, &placeholder);
@@ -260,7 +261,7 @@ impl Frontmatter {
                 if !grammar::is_valueless(indicator, body, Nulls::Null) {
                     break;
                 }
-                let (tail, comments) = grammar::field_comments(indicator, body);
+                let (tail, comments) = block.field_comments(key, indicator, body);
                 let tail = (!tail.is_empty()).then(|| text::strip(&tail));
                 let lines = comments.split('\n').filter(|line| !line.is_empty());
                 let kept: String = tail
@@ -430,7 +431,7 @@ impl Frontmatter {
         if !indicator.contains(':') {
             return Err(RepairError::NoKeyLine(key.to_owned()));
         }
-        let (tail, comments) = grammar::field_comments(indicator, body);
+        let (tail, comments) = self.field_comments(key, indicator, body);
         // A tag or anchor may follow the key on a later line, even past a
         // comment. Read the properties before discarding the continuation.
         let properties = if body.is_empty() {
@@ -476,7 +477,7 @@ impl Frontmatter {
             if !grammar::is_valueless(indicator, body, Nulls::Blank) {
                 return Ok(self.clone());
             }
-            let (tail, comments) = grammar::field_comments(indicator, body);
+            let (tail, comments) = self.field_comments(key, indicator, body);
             let properties = grammar::properties(indicator);
             let now = scalar::quote(now);
             let stamp = format!("{key}: {properties}{now}{tail}\n{comments}");
@@ -487,6 +488,16 @@ impl Frontmatter {
             .map_or_else(|| self.block_end(), |span| span.start);
         let now = scalar::quote(now);
         Ok(self.splice(at..at, &format!("{key}: {now}\n")))
+    }
+
+    /// Reads comments using the scalar style the composer found, where it has one.
+    fn field_comments(&self, key: &str, indicator: &str, body: &str) -> (String, String) {
+        match self.block().field(key) {
+            Some(FieldValue::Scalar(scalar)) if scalar.style == ScalarStyle::Plain => {
+                grammar::plain_comments(indicator, body)
+            }
+            _ => grammar::field_comments(indicator, body),
+        }
     }
 
     /// Returns the block with the field `title: value` on the line after the

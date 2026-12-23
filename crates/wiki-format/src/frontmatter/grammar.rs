@@ -96,6 +96,11 @@ impl BlockScalar {
     }
 }
 
+/// Counts the leading ASCII spaces. Other white space is scalar content.
+pub(super) fn indentation(line: &str) -> usize {
+    line.len() - text::lstrip_chars(line, " ").len()
+}
+
 /// The spellings in which a field's value reads as no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nulls {
@@ -363,6 +368,29 @@ pub fn comment_lines(body: &str, comments: Comments) -> String {
     lines.map(|line| format!("{line}\n")).collect()
 }
 
+/// Returns the comments of a plain scalar. Quotes anywhere in it are text,
+/// even after a dash or at the start of a continuation line.
+pub(super) fn plain_comments(indicator: &str, body: &str) -> (String, String) {
+    let comment = |line: &str| {
+        line.match_indices('#')
+            .find_map(|(at, _)| (at == 0 || line[..at].ends_with([' ', '\t'])).then_some(at))
+    };
+    let value = after_colon(indicator);
+    let tail = comment(value).map_or_else(String::new, |at| format!(" {}", &value[at..]));
+    let mut comments = String::new();
+    for line in body.split('\n') {
+        let content = text::lstrip_chars(line, "\u{feff}");
+        if let Some(at) = comment(content) {
+            // An inline comment becomes a standalone one at the same indent.
+            let indent = line.len() - text::lstrip_chars(content, " \t").len();
+            comments.push_str(&line[..indent]);
+            comments.push_str(&content[at..]);
+            comments.push('\n');
+        }
+    }
+    (tail, comments)
+}
+
 /// Returns the comment at the end of the key line `indicator` and the
 /// comments of its `body`, including those after a continued value.
 ///
@@ -399,11 +427,12 @@ pub fn field_comments(indicator: &str, body: &str) -> (String, String) {
     let mut block = BlockScalar::open(&stripped, 0);
     let mut bare = text::strip(&stripped[..end]).is_empty();
     for line in body.split('\n') {
-        if text::strip(line).is_empty() {
+        let content = line.strip_suffix('\r').unwrap_or(line);
+        let indent = indentation(content);
+        if indent == content.len() {
             continue;
         }
         // An indented hash belongs to a block scalar only at body depth.
-        let indent = line.len() - text::lstrip(line).len();
         if block.as_mut().is_some_and(|block| block.continues(indent)) {
             continue;
         }
@@ -417,7 +446,6 @@ pub fn field_comments(indicator: &str, body: &str) -> (String, String) {
             block = BlockScalar::open(line, 0);
             bare = false;
         }
-        let content = line.strip_suffix('\r').unwrap_or(line);
         let (next, end) = scan_flow(content, flow);
         if end < content.len() {
             // An inline comment becomes a standalone one at the same indent.
