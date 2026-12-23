@@ -26,6 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
+use wiki_format::IndexDelimiter;
 use wiki_format::Link;
 use wiki_pytext::json::Int;
 use wiki_pytext::path::PurePath;
@@ -412,9 +413,8 @@ enum Order {
 /// An index as the rows of the tree read it.
 #[derive(Debug)]
 struct Parsed {
-    /// Whether it lacks its delimiter where its folder holds an entry a row
-    /// would link, as [`marker::index_missing_marker`] judges it.
-    markerless: bool,
+    /// The missing or ambiguous delimiter to report when the rows are read.
+    warning: Option<IndexDelimiter>,
     /// Its rows, less its parent's, each with what the file system answers
     /// for it.
     rows: Vec<Row>,
@@ -983,14 +983,16 @@ impl Pass<'_, '_> {
             return Err(error.into());
         }
         let index = mem::replace(&mut indexed.index, Ok(None))?;
-        let missing = index.as_ref().is_some_and(|parsed| parsed.markerless);
+        let warning = index.as_ref().and_then(|parsed| parsed.warning);
         indexed.index = Ok(index);
-        if missing {
-            self.notices.push(Notice::IndexMarkerless {
-                path: index_of(folder),
+        if let Some(delimiter) = warning {
+            let path = index_of(folder);
+            self.notices.push(match delimiter {
+                IndexDelimiter::Ambiguous(_) => Notice::IndexAmbiguous { path },
+                _ => Notice::IndexMarkerless { path },
             });
         }
-        Ok(missing)
+        Ok(warning.is_some())
     }
 
     /// Returns the rows of the index of the folder `folder`, as v1's two
@@ -1062,9 +1064,25 @@ fn read_index(root: &Path, folder: &str) -> Result<Option<String>, MapError> {
 /// Reads `text`, the index of the folder `folder` below `root`, listed as
 /// `entries`, and asks the file system about each of its rows.
 fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -> Parsed {
-    let markerless = entries.is_some_and(|entries| marker::index_missing_marker(text, entries));
-    let parsed = wiki_format::parse_index(text, marker::DELIMITER);
     let mut expected = expected_targets(root, folder, entries);
+    let (parsed, delimiter) = wiki_format::parse_index_with(text, marker::DELIMITER, |target| {
+        // Only a listed page can corroborate a disputed break. If the
+        // page cannot be read, keep reporting the index as ambiguous.
+        let path = expected
+            .files
+            .get(target)
+            .map(ToString::to_string)
+            .or_else(|| expected.child(target).map(index_of))?;
+        if PurePath::suffix_of(&path) != ".md" {
+            return Some(String::new());
+        }
+        let page = read::read_text(root, &RelativePath::walked(path)).ok()?;
+        let block = wiki_format::parse_page(&page).0?;
+        Some(block.desc().ok()?.unwrap_or_default().into_owned())
+    });
+    let warning = entries
+        .is_some_and(|entries| marker::index_missing_marker(delimiter, entries))
+        .then_some(delimiter);
     expected.resolve_aliases(&parsed.links);
     let rows = parsed
         .links
@@ -1072,7 +1090,7 @@ fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -
         .filter(|link| link.label != PARENT)
         .map(|link| row(root, link, &mut expected))
         .collect();
-    Parsed { markerless, rows }
+    Parsed { warning, rows }
 }
 
 /// The targets of one index. Only listed child folders can be descended into.

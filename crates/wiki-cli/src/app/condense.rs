@@ -195,6 +195,7 @@ fn note_row(note: &Notice) -> Option<Row> {
         | Notice::ReadSkip { .. }
         | Notice::FrontmatterMalformed { .. }
         | Notice::IndexTruncated { .. }
+        | Notice::IndexAmbiguous { .. }
         | Notice::IndexMarkerless { .. }
         | Notice::SettingsRestore { .. }
         | Notice::SettingsWarning { .. }
@@ -332,6 +333,7 @@ fn row(notice: &Notice) -> Option<Row> {
         | Notice::MergeDriverUnconfigured
         | Notice::PageMergeUnmapped
         | Notice::ReadSkip { .. }
+        | Notice::IndexAmbiguous { .. }
         | Notice::IndexMarkerless { .. }
         | Notice::SettingsRestore { .. }
         | Notice::SettingsWarning { .. }

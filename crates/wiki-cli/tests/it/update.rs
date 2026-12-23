@@ -378,15 +378,20 @@ fn a_description_cannot_turn_into_a_conflict_or_a_lint_region() -> TestResult {
     Ok(())
 }
 
-/// Checks that escaping an existing description keeps the next row above the delimiter.
-#[test]
-fn a_thematic_break_between_rows_stays_with_its_page() -> TestResult {
+/// Checks that a break in a page description stays in that row, even in the last row.
+#[test_case(""; "last row")]
+#[test_case("[[b|b]]: B.\n\n"; "between rows")]
+fn a_thematic_break_stays_with_its_page(following: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
     let index = root.join("_index.md");
-    let rows = "[[a|a]]: First.\n\n---\n\nSecond.\n\n[[b|b]]: B.\n\n***";
-    fs::write(&index, INDEX.replace("***", rows))?;
-    for (name, desc) in [("a", "|-\n  First.\n\n  ---\n\n  Second."), ("b", "B.")] {
+    let rows = format!("[[a|a]]: First.\n\n---\n\nSecond.\n\n{following}***");
+    fs::write(&index, INDEX.replace("***", &rows))?;
+    let mut pages = vec![("a", "|-\n  First.\n\n  ---\n\n  Second.")];
+    if !following.is_empty() {
+        pages.push(("b", "B."));
+    }
+    for (name, desc) in pages {
         fs::write(
             root.join(format!("{name}.md")),
             format!(
@@ -394,6 +399,16 @@ fn a_thematic_break_between_rows_stays_with_its_page() -> TestResult {
             ),
         )?;
     }
+    let map = sandbox.run(&["map", "--no-words"])?;
+    assert!(map.status.success(), "{map}");
+    assert_eq!(map.stderr, "");
+    assert!(map.stdout.starts_with("a: First. --- Second.\n"), "{map}");
+    let lint = sandbox.run(&["lint", "--json"])?;
+    assert_eq!(lint.status.code(), Some(1), "{lint}");
+    let report: Value = serde_json::from_str(&lint.stdout)?;
+    let issues = report["issues"].as_array().expect("issues");
+    assert_eq!(issues.len(), 1, "{lint}");
+    assert_eq!(issues[0]["kind"], "requires_update", "{lint}");
     let write = frozen(&sandbox, &["update"], NOW)?;
     assert!(write.status.success(), "{write}");
     assert_eq!(
@@ -405,6 +420,101 @@ fn a_thematic_break_between_rows_stays_with_its_page() -> TestResult {
     let check = sandbox.run(&["update", "--check"])?;
     assert!(check.status.success(), "{check}");
     assert_eq!(check.stdout, "");
+    Ok(())
+}
+
+/// Checks that an example row below a reformatted delimiter stays in the introduction.
+#[test_case("First.", "[[a|a]]: First.", "First.", "***\n\n"; "ordinary row")]
+#[test_case("|-\n  First.\n\n  ---\n\n  Second.", "\\[\\[a|a\\]\\]: First.\n\n---\n\nSecond.", "First. --- Second.", "***\n\n"; "escaped row with a break")]
+#[test_case("|-\n  First.\n\n  ---\n\n  Second.", "[[a|a]]: First.\n\n---\n\nSecond.", "First. --- Second.", ""; "no literal delimiter")]
+fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
+    desc: &str,
+    row: &str,
+    shown: &str,
+    later: &str,
+) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    let prose = format!("Important.  \n\n[[sample|sample]]: Example.\n\n{later}Overview.");
+    fs::write(
+        root.join("a.md"),
+        format!("---\nname: a\ndesc: {desc}\n---\n\n# a\n"),
+    )?;
+    fs::write(
+        &index,
+        INDEX.replace("***\n\nOverview.", &format!("{row}\n\n---\n\n{prose}")),
+    )?;
+
+    let map = sandbox.run(&["map", "--no-words"])?;
+    assert!(map.status.success(), "{map}");
+    assert_eq!(map.stdout, format!("a: {shown}\n"));
+    assert!(map.stderr.contains("missing its *** delimiter"), "{map}");
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    let repaired = row.replace('\\', "").replace("---", "\\---");
+    assert_eq!(
+        fs::read_to_string(&index)?,
+        INDEX
+            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+            .replace("***\n\nOverview.", &format!("{repaired}\n\n***\n\n{prose}"))
+    );
+    let check = sandbox.run(&["update", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    Ok(())
+}
+
+/// Checks that removing the last row cannot move an asset description into the prose.
+#[test]
+fn an_asset_description_stays_together_when_the_following_row_goes() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    let row = "[[a.png|a.png]]: First.\n\n---\n\nSecond.";
+    fs::write(root.join("a.png"), "")?;
+    fs::write(root.join("b.md"), "---\nname: b\ndesc: B.\n---\n\n# b\n")?;
+    fs::write(
+        &index,
+        INDEX.replace("***", &format!("{row}\n\n[[b|b]]: B.\n\n***")),
+    )?;
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    fs::remove_file(root.join("b.md"))?;
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    let check = sandbox.run(&["update", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    assert_eq!(
+        fs::read_to_string(&index)?,
+        INDEX
+            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+            .replace("***", "[[a.png|a.png]]: First.\n\n\\---\n\nSecond.\n\n***")
+    );
+    Ok(())
+}
+
+/// Checks that update leaves an ambiguous index alone when no page confirms either reading.
+#[test]
+fn an_ambiguous_delimiter_keeps_the_original_index() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    fs::write(root.join("a.md"), "---\nname: a\ndesc: ...\n---\n\n# a\n")?;
+    let original = INDEX
+        .replace("***", "[[a|a]]: First.\n\n---\n\nSecond.\n\n***")
+        .replace('\n', "\r\n");
+    fs::write(&index, &original)?;
+    let lint = sandbox.run(&["lint", "--json"])?;
+    assert_eq!(lint.status.code(), Some(1), "{lint}");
+    let report: Value = serde_json::from_str(&lint.stdout)?;
+    assert_eq!(report["issues"][0]["kind"], "missing_delimiter", "{lint}");
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert!(
+        write.stderr.contains("Ambiguous index delimiter"),
+        "{write}"
+    );
+    assert_eq!(fs::read_to_string(index)?, original);
     Ok(())
 }
 

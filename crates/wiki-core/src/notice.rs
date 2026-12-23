@@ -157,6 +157,11 @@ pub enum Notice {
         /// The index.
         path: String,
     },
+    /// A thematic break could be a damaged delimiter or part of a row.
+    IndexAmbiguous {
+        /// The index.
+        path: String,
+    },
     /// `map` read an index that has no `***` delimiter.
     IndexMarkerless {
         /// The index.
@@ -297,6 +302,7 @@ impl Notice {
             Self::ReadSkip { .. } => "read_skip",
             Self::FrontmatterMalformed { .. } => "frontmatter_malformed",
             Self::IndexTruncated { .. } => "index_truncated",
+            Self::IndexAmbiguous { .. } => "index_ambiguous",
             Self::IndexMarkerless { .. } => "index_markerless",
             Self::SettingsRestore { .. } => "settings_restore",
             Self::SettingsWarning { .. } => "settings_warning",
@@ -342,6 +348,7 @@ impl Notice {
             | Self::ReadSkip { .. }
             | Self::FrontmatterMalformed { .. }
             | Self::IndexTruncated { .. }
+            | Self::IndexAmbiguous { .. }
             | Self::IndexMarkerless { .. }
             | Self::SettingsWarning { .. }
             | Self::TemporaryRetrievalIndex { .. }
@@ -481,6 +488,10 @@ impl Notice {
                 "Empty or truncated index (no frontmatter) in {}; restore it from git or delete it to rebuild",
                 show(path)
             ),
+            Self::IndexAmbiguous { path } => format!(
+                "Ambiguous index delimiter in {}. Restore the *** line or escape the break in the description with a backslash",
+                show(path)
+            ),
             Self::IndexMarkerless { path } => {
                 format!("{} is missing its *** delimiter; run `wiki update`", show(path))
             }
@@ -570,6 +581,7 @@ impl Notice {
             | Self::WriteSkip { path }
             | Self::ReadSkip { path }
             | Self::IndexTruncated { path }
+            | Self::IndexAmbiguous { path }
             | Self::IndexMarkerless { path }
             | Self::SettingsRestore { path }
             | Self::CacheRestore { path }

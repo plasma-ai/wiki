@@ -8,6 +8,7 @@
 
 use std::sync::LazyLock;
 
+use wiki_format::IndexDelimiter;
 use wiki_format::patterns;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
@@ -35,13 +36,12 @@ pub static LINK_ROW_SHAPE: LazyLock<Pattern> = LazyLock::new(|| {
 ///
 /// A folder that holds nothing to link is no index that lost its rows, so
 /// an empty wiki is not taken for a damaged one.
-pub(crate) fn index_missing_marker(text: &str, folder: &Folder) -> bool {
-    if folder.folders.is_empty() && folder.files.is_empty() {
-        return false;
+pub(crate) fn index_missing_marker(delimiter: IndexDelimiter, folder: &Folder) -> bool {
+    match delimiter {
+        IndexDelimiter::Literal(_) => false,
+        IndexDelimiter::Ambiguous(_) => true,
+        _ => !folder.folders.is_empty() || !folder.files.is_empty(),
     }
-    let (_, body) = wiki_format::split_page(text);
-    let lines: Vec<_> = body.split('\n').collect();
-    wiki_format::Index::delimiter_line(&lines, DELIMITER).is_none()
 }
 
 /// Returns whether a thematic break stands where the delimiter of the index

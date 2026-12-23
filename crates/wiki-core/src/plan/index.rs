@@ -30,6 +30,8 @@ use std::path::PathBuf;
 use rayon::iter::IndexedParallelIterator as _;
 use rayon::iter::IntoParallelRefIterator as _;
 use wiki_format::Frontmatter;
+use wiki_format::Index;
+use wiki_format::IndexDelimiter;
 use wiki_format::Link;
 use wiki_format::ReadFieldError;
 use wiki_format::RepairError;
@@ -134,10 +136,6 @@ enum Body {
 struct Drafted {
     /// The planned block.
     frontmatter: Frontmatter,
-    /// The rows the index holds, in its order.
-    links: Vec<Link>,
-    /// The content below the delimiter.
-    user_content: String,
     /// The heading, the block's title as a write leaves the block or else
     /// the index's name, or the error v1 raises as it reads the title.
     heading: Result<String, PlanPageError>,
@@ -156,6 +154,10 @@ pub struct IndexView<'a> {
     pub stems: &'a [bool],
     /// The index as the plan read it, or `None` where it is not there.
     pub index: Option<CheckedFile<'a>>,
+    /// The rows and prose, read against the descriptions of the children.
+    pub parsed: &'a Index,
+    /// Where those rows end in the source.
+    pub delimiter: IndexDelimiter,
     /// What stage A read of each file of the plan.
     pub children: &'a Children<'a>,
 }
@@ -488,8 +490,9 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
                 .iter()
                 .map(|file| name::links_by_stem(root, file))
                 .collect();
+            let (parsed, delimiter) = read_rows(draft, folder, &files, &stems, &children);
             let Built { head, pruned, rest } = index_rows(
-                root, folder, draft, &files, &stems, &children, now, settings,
+                root, folder, draft, &parsed, delimiter, &files, &stems, &children, now, settings,
             )?;
             let checked = rest.as_ref().ok().map(|(planned, _)| {
                 let index = draft.source.text.as_deref().map(|text| CheckedFile {
@@ -506,9 +509,16 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
                     files: &files,
                     stems: &stems,
                     index,
+                    parsed: &parsed,
+                    delimiter,
                     children: &children,
                 })
             });
+            let retain = if matches!(delimiter, IndexDelimiter::Ambiguous(_)) {
+                Retain::Nothing
+            } else {
+                retain
+            };
             let rest = rest.map(|(planned, tail)| {
                 let replacement = match retain {
                     Retain::ForUpdate(_) => draft.source.replacement(planned),
@@ -516,7 +526,7 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
                 };
                 (replacement, tail)
             });
-            Ok::<_, PlanError>((Built { head, pruned, rest }, checked))
+            Ok::<_, PlanError>((Built { head, pruned, rest }, checked, retain))
         }))
     })?;
     Ok(drafts
@@ -527,7 +537,7 @@ pub(crate) fn stage_checked_index_rows<T: Send>(
             let outcome = draft.and_then(|draft| {
                 let built =
                     built.expect("stage B should build the rows of every index stage A drafted");
-                let (Built { head, pruned, rest }, found) = built?;
+                let (Built { head, pruned, rest }, found, retain) = built?;
                 checked = found;
                 let rest = rest.map(|(replacement, tail)| {
                     let kept = match (retain, draft.body) {
@@ -669,15 +679,14 @@ fn draft_index(
         },
         None => read::read_source(root, &path)?,
     };
-    let parsed = source
+    let block = source
         .text
         .as_deref()
-        .map(|text| wiki_format::parse_index(text, DELIMITER));
+        .and_then(|text| wiki_format::parse_page(text).0);
     // NOTE: The root's name is read from the block of its index as read,
     // where v1 reads the index again: a run reads each file once.
     let name = if folder.is_root() {
-        let block = parsed.as_ref().and_then(|index| index.frontmatter.as_ref());
-        name::root_name_from(root, block).map_err(|error| match error {
+        name::root_name_from(root, block.as_ref()).map_err(|error| match error {
             name::ReadRootNameError::Field(ReadFieldError::NoKeyLine(key)) => {
                 PlanError::Index(PlanPageError::NoKeyLine { key })
             }
@@ -694,14 +703,13 @@ fn draft_index(
             path: path.as_str().to_owned(),
             reason: "cannot render the folder path in an index".to_owned(),
         };
-        let block = parsed.and_then(|index| index.frontmatter);
         return Ok(kept(position, path, source, conflicted, block, now, notice));
     }
     // Keep a block no writer can edit as it is written, repair any other,
     // and build one where the index is absent.
-    let (read, frontmatter, restamped, links, user_content) = match parsed {
-        Some(index) => {
-            let Some(read) = index.frontmatter else {
+    let (read, frontmatter, restamped) = match source.text {
+        Some(_) => {
+            let Some(read) = block else {
                 let notice = Notice::IndexTruncated {
                     path: path.as_str().to_owned(),
                 };
@@ -747,17 +755,11 @@ fn draft_index(
                     notice,
                 ));
             }
-            (
-                Some(read),
-                repaired,
-                Some(restamped),
-                index.links,
-                index.user_content,
-            )
+            (Some(read), repaired, Some(restamped))
         }
         None => {
             let fresh = wiki_format::build_frontmatter(&name, now, now, PLACEHOLDER_DESC);
-            (None, fresh, None, Vec::new(), String::new())
+            (None, fresh, None)
         }
     };
     // Seed the title, and read the heading and the fields the parent's index
@@ -788,8 +790,6 @@ fn draft_index(
         block: read,
         body: Body::Planned(Box::new(Drafted {
             frontmatter,
-            links,
-            user_content,
             heading,
         })),
     })
@@ -871,6 +871,39 @@ fn index_error(error: RepairError) -> PlanError {
     PlanError::Index(PlanPageError::from(error))
 }
 
+/// Reads the rows against the child descriptions stage A found. Only
+/// an index with an unescaped break among its rows needs the lookup.
+fn read_rows(
+    draft: &IndexDraft,
+    folder: &Folder,
+    files: &[&RelativePath],
+    stems: &[bool],
+    children: &Children<'_>,
+) -> (Index, IndexDelimiter) {
+    let text = draft.source.text.as_deref().unwrap_or_default();
+    let mut listed = None;
+    wiki_format::parse_index_with(text, DELIMITER, |target| {
+        let rows = listed.get_or_insert_with(|| {
+            let desc = |path: &RelativePath| {
+                children
+                    .seen_from(draft.position, path)
+                    .and_then(|fields| fields.desc.as_ref().ok()?.as_deref())
+                    .unwrap_or_default()
+            };
+            let folders = folder
+                .folders
+                .iter()
+                .map(|child| (folder_target(child), desc(&index_of(child))));
+            let files = files
+                .iter()
+                .zip(stems)
+                .map(|(path, &stem)| (file_target(path, stem), desc(path)));
+            folders.chain(files).collect::<HashMap<_, _>>()
+        });
+        rows.get(target).map(|&desc| desc.to_owned())
+    })
+}
+
 /// What stage B makes of one index, as [`Rows`] holds it, with `T` in the
 /// place of the texts a later step reads: the planned text, as it is built,
 /// and then what is kept of it.
@@ -901,24 +934,29 @@ fn index_rows(
     root: &Path,
     folder: &Folder,
     draft: &IndexDraft,
+    parsed: &Index,
+    delimiter: IndexDelimiter,
     files: &[&RelativePath],
     stems: &[bool],
     children: &Children<'_>,
     now: &str,
     settings: &Settings,
 ) -> Result<Built<String>, PlanError> {
+    let index = draft.path.as_str();
+    let skipped = |notice| Built {
+        head: vec![notice],
+        pruned: Vec::new(),
+        rest: Ok((draft.source.text.clone().unwrap_or_default(), Vec::new())),
+    };
     let drafted = match &draft.body {
-        Body::Kept(notice) => {
-            let text = draft.source.text.clone().unwrap_or_default();
-            return Ok(Built {
-                head: vec![notice.clone()],
-                pruned: Vec::new(),
-                rest: Ok((text, Vec::new())),
-            });
-        }
+        Body::Kept(notice) => return Ok(skipped(notice.clone())),
         Body::Planned(drafted) => drafted,
     };
-    let index = draft.path.as_str();
+    if matches!(delimiter, IndexDelimiter::Ambiguous(_)) {
+        return Ok(skipped(Notice::IndexAmbiguous {
+            path: index.to_owned(),
+        }));
+    }
     let expected = expected_links(&folder.path, &folder.folders, files, stems);
     let mut head = Vec::new();
     if draft.source.text.is_none() {
@@ -965,8 +1003,8 @@ fn index_rows(
         aliases,
         pruned,
         added,
-    } = merge_links(&drafted.links, &expected, &labels);
-    let links = sort_links(rows);
+    } = merge_links(&parsed.links, &expected, &labels);
+    let mut links = sort_links(rows);
     let rest = (|| {
         let mut tail: Vec<Notice> = added
             .into_iter()
@@ -976,13 +1014,31 @@ fn index_rows(
                 label,
             })
             .collect();
-        let links = propagated(root, draft, links, &aliases, children, now, &mut tail)?;
+        let overwritten = propagate(root, draft, &mut links, &aliases, children, now)?;
+        // A short conflict can span several rows. Compare the descriptions
+        // after escaping them together so a repeated check reports no change.
+        wiki_format::escape_row_conflicts(
+            Some(&drafted.frontmatter),
+            &mut links,
+            &parsed.user_content,
+        );
+        for (row, desc, relative) in overwritten {
+            let link = &links[row];
+            if link.desc != desc {
+                tail.push(Notice::DescOverwrite {
+                    path: index.to_owned(),
+                    target: link.target.clone(),
+                    label: link.label.clone(),
+                    page: Some(relative.as_str().to_owned()),
+                });
+            }
+        }
         let heading = drafted.heading.clone().map_err(PlanError::Index)?;
         let planned = wiki_format::render_index(
             &heading,
             &drafted.frontmatter,
             &links,
-            &drafted.user_content,
+            &parsed.user_content,
             DELIMITER,
         );
         Ok((planned, tail))
@@ -1069,30 +1125,28 @@ fn child_labels(
     Ok(labels)
 }
 
-/// Returns the rows `links`, in their order, each with the desc of the page
-/// it names where that is authored and differs from the row's but for its
-/// white space, as v1's desc propagation does. A notice is pushed onto
-/// `notices` for each authored desc of a row that is overwritten.
+/// Copies authored page descriptions into the rows that name them, keeping
+/// the row's wrapping when only whitespace differs. Returns the position,
+/// original description and page of each row that may need a notice.
+///
+/// Placeholder descriptions need no notice.
 ///
 /// # Errors
 ///
 /// Returns the failure of a file's read from the disk, and v1's
 /// `IndexError` where a desc cannot be read.
-fn propagated(
+fn propagate(
     root: &Path,
     draft: &IndexDraft,
-    links: Vec<Link>,
+    links: &mut [Link],
     aliases: &HashMap<&str, &str>,
     children: &Children<'_>,
     now: &str,
-    notices: &mut Vec<Notice>,
-) -> Result<Vec<Link>, PlanError> {
-    let mut propagated = Vec::with_capacity(links.len());
+) -> Result<Vec<(usize, String, RelativePath)>, PlanError> {
     let mut overwritten = Vec::new();
     let mut plain = HashMap::new();
-    for link in links {
+    for (row, link) in links.iter_mut().enumerate() {
         if link.label == PARENT {
-            propagated.push(link);
             continue;
         }
         // A row with no page behind it, or whose page resolves outside the
@@ -1104,16 +1158,13 @@ fn propagated(
             .copied()
             .unwrap_or(&link.target);
         let Some(child) = name::target_page(root, target) else {
-            propagated.push(link);
             continue;
         };
         if !resolves_inside(root, &child, &mut plain) {
-            propagated.push(link);
             continue;
         }
         let relative = row_page(target, &child);
         let Some(fields) = child_read(root, &relative, children, draft.position, now)? else {
-            propagated.push(link);
             continue;
         };
         let desc = fields
@@ -1124,7 +1175,6 @@ fn propagated(
             .as_deref()
             .filter(|desc| !desc.is_empty() && (*desc != PLACEHOLDER_DESC))
         else {
-            propagated.push(link);
             continue;
         };
         // A reader keeps no white space at a line's end, so the desc is
@@ -1135,35 +1185,14 @@ fn propagated(
         // NOTE: Line breaks belong to a formatter: a row whose desc differs
         // only in its white space has converged, and keeps its own breaks.
         if text::split(&link.desc).eq(text::split(&desc)) {
-            propagated.push(link);
             continue;
         }
-        if !link.desc.is_empty() && (link.desc != PLACEHOLDER_DESC) {
-            overwritten.push((propagated.len(), link.desc, relative));
-        }
-        propagated.push(Link { desc, ..link });
-    }
-    // A short conflict can span several rows. Compare the descriptions
-    // after escaping them together so a repeated check reports no change.
-    if let Body::Planned(drafted) = &draft.body {
-        wiki_format::escape_row_conflicts(
-            Some(&drafted.frontmatter),
-            &mut propagated,
-            &drafted.user_content,
-        );
-    }
-    for (row, desc, relative) in overwritten {
-        let link = &propagated[row];
-        if link.desc != desc {
-            notices.push(Notice::DescOverwrite {
-                path: draft.path.as_str().to_owned(),
-                target: link.target.clone(),
-                label: link.label.clone(),
-                page: Some(relative.as_str().to_owned()),
-            });
+        let previous = std::mem::replace(&mut link.desc, desc);
+        if !previous.is_empty() && previous != PLACEHOLDER_DESC {
+            overwritten.push((row, previous, relative));
         }
     }
-    Ok(propagated)
+    Ok(overwritten)
 }
 
 /// Returns the category of the block of `path` below `root` as the index at

@@ -7,6 +7,7 @@
 //! damaged index back as the index it was.
 
 use std::borrow::Cow;
+use std::iter;
 
 use wiki_pytext::text;
 
@@ -39,12 +40,29 @@ pub struct Index {
     pub user_content: String,
 }
 
+/// Where the generated rows end, in zero-based lines after the frontmatter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexDelimiter {
+    /// The delimiter as written.
+    Literal(usize),
+    /// A formatter's replacement for the delimiter.
+    Rewritten(usize),
+    /// A break could belong to either a description or the prose. A
+    /// reader stops at the break, but a writer must leave the file alone.
+    Ambiguous(usize),
+    /// There is no delimiter to split on.
+    Missing,
+}
+
 impl Index {
     /// Returns the zero-based line of the delimiter in the body after the
     /// frontmatter. A formatter's thematic break between paragraphs can
     /// end the rows before a literal delimiter in the author's prose.
     pub fn delimiter_line(body: &[&str], delimiter: &str) -> Option<usize> {
-        boundary(body, delimiter).filter(|&i| text::rstrip(body[i]) == delimiter)
+        match index_boundary(body, delimiter, |_| Some(String::new())) {
+            IndexDelimiter::Literal(line) => Some(line),
+            _ => None,
+        }
     }
 }
 
@@ -89,21 +107,43 @@ pub fn match_link_row(line: &str) -> Option<Link> {
 /// and the rest is the user content. Either way the user content has no line
 /// break at either end.
 pub fn parse_index(text: &str, delimiter: &str) -> Index {
+    parse_index_with(text, delimiter, |_| Some(String::new())).0
+}
+
+/// Reads an index as [`parse_index`] does, using child descriptions to
+/// distinguish a break inside a row from a damaged delimiter. A lookup
+/// returns the description, empty for a listed asset or a page with none,
+/// or `None` for a target outside the listing. Only disputed rows need it.
+pub fn parse_index_with(
+    text: &str,
+    delimiter: &str,
+    child: impl FnMut(&str) -> Option<String>,
+) -> (Index, IndexDelimiter) {
     let lines: Vec<&str> = text.split('\n').collect();
     let (frontmatter, line_number) = match frontmatter::extract_frontmatter(&lines) {
         Some((frontmatter, line_number)) => (Some(frontmatter), line_number),
         None => (None, 0),
     };
     let body = &lines[line_number..];
-    let Some(marker) = boundary(body, delimiter) else {
-        // No delimiter: the run of rows that opens the body is the link
-        // block, and the rest is the user content.
-        let (links, body) = reclaim_link_run(opening_rows(body));
-        return Index {
-            frontmatter,
-            links,
-            user_content: text::strip_chars(&body.join("\n"), "\n").to_owned(),
-        };
+    let boundary = index_boundary(body, delimiter, child);
+    let marker = match boundary {
+        IndexDelimiter::Literal(i)
+        | IndexDelimiter::Rewritten(i)
+        | IndexDelimiter::Ambiguous(i) => i,
+        IndexDelimiter::Missing => {
+            // No delimiter: the run of rows that opens the body is the link
+            // block, and the rest is the user content.
+            let (links, body) = reclaim_link_run(opening_rows(body));
+            let user_content = text::strip_chars(&body.join("\n"), "\n").to_owned();
+            return (
+                Index {
+                    frontmatter,
+                    links,
+                    user_content,
+                },
+                boundary,
+            );
+        }
     };
     let mut user_content = text::strip_chars(&body[marker + 1..].join("\n"), "\n").to_owned();
     // Read the rows, each with the lines that continue its description, and
@@ -159,30 +199,36 @@ pub fn parse_index(text: &str, delimiter: &str) -> Index {
             format!("{kept}\n\n{user_content}")
         };
     }
-    Index {
-        frontmatter,
-        links,
-        user_content,
-    }
+    (
+        Index {
+            frontmatter,
+            links,
+            user_content,
+        },
+        boundary,
+    )
 }
 
 /// Finds the boundary between rows and prose. If a formatter rewrote the
 /// delimiter at the end of the rows, a later delimiter in prose cannot
 /// extend the last row's description. A break just below the heading can
-/// end an empty listing. Between ordinary rows a break belongs to the
-/// description. The following row must have a colon, since a bare wikilink
-/// can be a paragraph in the prose. An escaped opening row points to
-/// formatter damage even where the break is attached or the prose holds
-/// an example row.
-fn boundary(body: &[&str], delimiter: &str) -> Option<usize> {
-    let marker = body
-        .iter()
-        .position(|line| text::rstrip(line) == delimiter)?;
+/// end an empty listing. An escaped opening row points to formatter damage
+/// even where the break is attached or the prose holds an example row.
+/// The child lookup has the same contract as [`parse_index_with`].
+pub fn index_boundary(
+    body: &[&str],
+    delimiter: &str,
+    mut child: impl FnMut(&str) -> Option<String>,
+) -> IndexDelimiter {
+    let (marker, fallback) = match body.iter().position(|line| text::rstrip(line) == delimiter) {
+        Some(line) => (line, IndexDelimiter::Literal(line)),
+        None => (body.len(), IndexDelimiter::Missing),
+    };
     let before = skip_blank(&body[..marker]);
     let rows = opening_rows(before);
     let start = marker - rows.len();
     let Some((&first, rest)) = rows.split_first() else {
-        return Some(marker);
+        return fallback;
     };
     // A parent has no description. Prose before the next row means the
     // delimiter is missing and the later break belongs to the author.
@@ -190,7 +236,7 @@ fn boundary(body: &[&str], delimiter: &str) -> Option<usize> {
         && match_link_row(next).is_none()
         && match_link_row(first).is_some_and(|link| link.label == "..")
     {
-        return None;
+        return IndexDelimiter::Missing;
     }
     let escaped = text::lstrip(first).starts_with("\\[");
     let mut gap = rows.len() < before.len();
@@ -202,24 +248,92 @@ fn boundary(body: &[&str], delimiter: &str) -> Option<usize> {
             && line.starts_with(['-', '_', '*'])
             && patterns::THEMATIC_BREAK.fullmatch(line).is_some()
         {
-            if i == 0 {
-                return Some(start);
+            if i == 0 && fallback != IndexDelimiter::Missing {
+                return IndexDelimiter::Rewritten(start);
+            }
+            if match_link_row(first).is_none() {
+                return fallback;
             }
             earlier = Some(start + i);
-        } else if earlier.is_some()
-            && !escaped
+        } else if let Some(at) = earlier
             && gap
-            && let Some(row) = patterns::LINK_ROW.match_start(line)
-            && row.get(3).is_some()
+            && let Some(row) = match_link_row(line)
+            && (!row.desc.is_empty() || line.ends_with(':'))
         {
+            if let Some(end) = disputed(
+                &body[..start + i],
+                at,
+                fallback,
+                escaped,
+                Some(&row.target),
+                &mut child,
+            ) {
+                return end;
+            }
             earlier = None;
         }
         gap = line.is_empty();
     }
-    if earlier.is_some() && match_link_row(first).is_some() {
-        return earlier;
+    if let Some(at) = earlier
+        && let Some(end) = disputed(&body[..marker], at, fallback, escaped, None, &mut child)
+    {
+        return end;
     }
-    Some(marker)
+    fallback
+}
+
+/// Checks both readings of a row against the child's description. A row
+/// following the break can also confirm the listing, but a bare wikilink
+/// or an example of a row in the prose cannot.
+fn disputed(
+    body: &[&str],
+    at: usize,
+    fallback: IndexDelimiter,
+    escaped: bool,
+    next: Option<&str>,
+    child: &mut impl FnMut(&str) -> Option<String>,
+) -> Option<IndexDelimiter> {
+    let (start, link) = body[..at]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, line)| Some((i, match_link_row(line)?)))?;
+    let lines = iter::once(link.desc.as_str()).chain(body[start + 1..].iter().copied());
+    let desc = child(&link.target);
+    if let Some(desc) = desc
+        .as_deref()
+        .filter(|desc| !desc.is_empty() && *desc != "...")
+    {
+        // Ignore a formatter's wrapping. If the child itself contains
+        // breaks, the one immediately after its last word ends the rows.
+        let mut words = (start..)
+            .zip(lines.clone())
+            .flat_map(|(i, line)| text::split(line).map(move |word| (i, word)));
+        if text::split(desc).all(|word| words.next().is_some_and(|(_, found)| found == word)) {
+            let (end, _) = words.next()?;
+            if end >= at
+                && patterns::THEMATIC_BREAK
+                    .fullmatch(text::rstrip(body[end]))
+                    .is_some()
+            {
+                return Some(IndexDelimiter::Rewritten(end));
+            }
+        }
+    }
+    // Without a literal delimiter, keep reclaiming only the opening
+    // run unless the child itself identifies the replacement break.
+    if fallback == IndexDelimiter::Missing {
+        return Some(fallback);
+    }
+    if escaped || lines.take(at - start).flat_map(text::split).eq(["..."]) {
+        return Some(IndexDelimiter::Rewritten(at));
+    }
+    if matches!(desc.as_deref(), Some("" | "..."))
+        && next.is_some_and(|target| child(target).is_some())
+    {
+        return None;
+    }
+    Some(IndexDelimiter::Ambiguous(at))
 }
 
 /// Returns the body past the leading blank lines and an optional heading.
@@ -322,7 +436,8 @@ pub fn render_index(
 /// other row has one, which is `...` when `description` is empty. A
 /// description that opens with a line break keeps the break: a formatter wraps
 /// a row too long to hold its description after `]]:`, and the row is then
-/// written back as it was read.
+/// written back as it was read. Escape a thematic break between paragraphs
+/// even in a retained row: pruning or sorting can make it the last row.
 pub fn format_link(target: &str, label: &str, description: &str) -> String {
     if label == ".." {
         return format!("[[{target}|{label}]]");
@@ -332,11 +447,24 @@ pub fn format_link(target: &str, label: &str, description: &str) -> String {
     } else {
         description
     };
-    if description.starts_with('\n') {
-        format!("[[{target}|{label}]]:{description}")
+    let space = if description.starts_with('\n') {
+        ""
     } else {
-        format!("[[{target}|{label}]]: {description}")
+        " "
+    };
+    let mut lines = description.split_inclusive('\n');
+    let first = lines.next().unwrap_or_default();
+    let mut row = format!("[[{target}|{label}]]:{space}{first}");
+    let mut gap = false;
+    for line in lines {
+        let stripped = text::rstrip(line);
+        if gap && patterns::THEMATIC_BREAK.fullmatch(stripped).is_some() {
+            row.push('\\');
+        }
+        row.push_str(line);
+        gap = stripped.is_empty();
     }
+    row
 }
 
 /// Escapes each line of a description that a reader would take for the

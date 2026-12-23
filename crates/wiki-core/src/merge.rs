@@ -16,6 +16,7 @@
 //! step that would run the wiki's class is left out.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
@@ -25,6 +26,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use wiki_format::Index;
+use wiki_format::IndexDelimiter;
 use wiki_format::Link;
 use wiki_format::ReadFieldError;
 use wiki_format::patterns::H1_LINE;
@@ -180,12 +182,29 @@ pub fn merge(
         args.push(files.marker_size.to_owned());
         // The script copies raw bytes. Even in undecodable prose the line
         // numbers agree with those of the text used to locate the fences.
+        let mut base = None;
         for side in &sides {
             let text = String::from_utf8_lossy(side);
             let (block, body) = wiki_format::split_page(&text);
             let start = block.map_or(0, |(_, count)| count);
             let lines: Vec<&str> = body.split('\n').collect();
-            let end = Index::delimiter_line(&lines, DELIMITER).map_or(0, |i| start + i + 1);
+            // The checkout cannot supply the children of all three sides.
+            // For a disputed break, compare the row with the common base.
+            let delimiter = wiki_format::index_boundary(&lines, DELIMITER, |target| {
+                let rows = base.get_or_insert_with(|| {
+                    let text = String::from_utf8_lossy(&sides[1]);
+                    wiki_format::parse_index(&text, DELIMITER)
+                        .links
+                        .into_iter()
+                        .map(|link| (link.target, link.desc))
+                        .collect::<HashMap<_, _>>()
+                });
+                rows.get(target).cloned()
+            });
+            let end = match delimiter {
+                IndexDelimiter::Literal(i) => start + i + 1,
+                _ => 0,
+            };
             args.push(start.to_string().into());
             args.push(end.to_string().into());
         }

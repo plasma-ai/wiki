@@ -854,6 +854,7 @@ fn an_empty_index_requires_resolution(ours_empty: bool) -> TestResult {
 #[test_case("[[a|a]]: A.\n\n", ""; "existing row")]
 #[test_case("", ""; "no rows")]
 #[test_case("[[a|a]]: A.\n\n", "[[a|Read A]]\n\n"; "link in the introduction")]
+#[test_case("[[a|a]]: A.\n\n", "[[sample|sample]]: Example.\n\n"; "example in the introduction")]
 fn a_prose_break_cannot_replace_a_damaged_delimiter(rows: &str, link: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let prose = format!("***\n\nIntroduction.\n\n{link}***\n\nNotes.\n");

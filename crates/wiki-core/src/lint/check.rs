@@ -17,6 +17,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
+use wiki_format::IndexDelimiter;
 use wiki_format::Link;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::repr;
@@ -324,7 +325,16 @@ impl<'a> Checks<'a> {
                 .push(Issue::new(IssueKind::MergeHint, path, line));
         }
         found.issues.extend(file::diff(file));
-        if marker::index_missing_marker(file.text, &listed_folder(view)) {
+        if matches!(view.delimiter, IndexDelimiter::Ambiguous(_)) {
+            let notice = Notice::IndexAmbiguous {
+                path: path.to_owned(),
+            };
+            found.issues.push(Issue::new(
+                IssueKind::MissingDelimiter,
+                path,
+                notice.description(),
+            ));
+        } else if marker::index_missing_marker(view.delimiter, &listed_folder(view)) {
             let line = if marker::index_mangled_marker(file.text) {
                 format!(
                     "{path}: Index missing {DELIMITER} delimiter with a thematic break in its \
@@ -342,7 +352,7 @@ impl<'a> Checks<'a> {
         }
         // An index with no closed block is emptied or truncated, which
         // `update` keeps as it is.
-        let parsed = wiki_format::parse_index(file.text, DELIMITER);
+        let parsed = view.parsed;
         match file.block {
             None => {
                 let line = format!(
