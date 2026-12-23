@@ -190,8 +190,31 @@ fn an_alias_prevents_reordering() -> TestResult {
     Ok(())
 }
 
+/// Checks that refreshing a name and filling blank fields preserve the keys and their aliases.
+#[test]
+fn repair_keeps_anchors_on_generated_keys() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\n&n name: old # path\n&d desc: &text ''\n",
+        "!<tag:yaml.org,2002:str> &c 'created': # first\n&u updated:\n",
+        "columns: [*n, *d, *c, *u]\ncopy: *text\n---"
+    ));
+    let repaired = page.repair("p", "now", REPAIR)?;
+    assert_eq!(
+        repaired.as_str(),
+        concat!(
+            "---\n&n name: p # path\n&d desc: &text ...\n",
+            "!<tag:yaml.org,2002:str> &c 'created': now # first\n&u updated: now\n",
+            "columns: [*n, *d, *c, *u]\ncopy: *text\n---"
+        )
+    );
+    assert!(!repair_breaks_frontmatter(&page, &repaired)?);
+    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
+    Ok(())
+}
+
 /// Checks that the safety check protects structure folded into owned fields, including tags and items.
 #[test_case("name: !t \"p\nk: v\"", true; "key in a tagged name")]
+#[test_case("!<tag:yaml.org,2002:str> &k name: 'p\nk: v'\ncopy: *k", true; "tagged name key")]
 #[test_case("created: 'p\n- item'", true; "item in a stamp")]
 #[test_case("name: &x n\ntitle: *x", true; "rewrite would orphan an alias")]
 #[test_case("name: &x n\ntitle: *x\nkey: a\nkey: b", true; "duplicate and orphaned alias")]
