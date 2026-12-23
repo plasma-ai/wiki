@@ -75,6 +75,8 @@ fn match_and_search_use_the_same_revision_instant() -> TestResult {
 
 /// Checks that a calendar lookup needs no date words in the page text.
 #[test_case("2024-02-29", &["leap.md"]; "bare date")]
+#[test_case("29-Feb-2024", &["leap.md"]; "hyphenated day first")]
+#[test_case("on February-29-2024", &["leap.md"]; "hyphenated month first")]
 #[test_case("February 2024", &["leap.md"]; "calendar month")]
 #[test_case("yesterday", &["leap.md"]; "relative day")]
 #[test_case("in the past week", &["leap.md", "march.md"]; "relative window")]

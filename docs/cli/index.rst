@@ -131,7 +131,9 @@ and ``date`` in frontmatter, in that order, then in the title. It falls
 back to ``created``. Wiki reads its own ``created`` and ``updated`` stamps
 using the wiki's timestamp format and time zone. A dated Markdown heading
 gives its section a date that subsections inherit unless they have a date
-of their own. Either bound excludes undated entries.
+of their own. Headings and titles can also spell out the month, as in
+``March 15, 2026``, ``March-15-2026`` or ``15-Mar-2026``. Either bound
+excludes undated entries.
 
 Global options
 ~~~~~~~~~~~~~~

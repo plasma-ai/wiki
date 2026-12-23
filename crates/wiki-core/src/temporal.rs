@@ -684,7 +684,7 @@ impl DateRange {
 /// Reads a date at the start of the phrase and counts the words it used.
 fn leading_date(words: &[&str], reference: Option<i64>) -> Option<(usize, DateRange)> {
     let first = *words.first()?;
-    if first.len() >= 10 && first.as_bytes()[0].is_ascii_digit() {
+    if first.len() >= 10 && first.as_bytes()[..4].iter().all(u8::is_ascii_digit) {
         let separate_time = first.len() == 10
             && words.get(1).is_some_and(|time| {
                 matches!(time.as_bytes(), [b'0'..=b'9', b'0'..=b'9', b':', ..])
@@ -718,14 +718,18 @@ fn leading_date(words: &[&str], reference: Option<i64>) -> Option<(usize, DateRa
 
 /// Reads English calendar days with the month or the day first.
 fn english_day(words: &[&str]) -> Option<(usize, DateRange)> {
-    let [first, second, ..] = *words else {
-        return None;
-    };
-    let index = if second == "of" { 2 } else { 1 };
-    let next = *words.get(index)?;
-    let (next, year, count) = match next.split_once(',') {
-        Some((next, year)) => (next, year, index + 1),
-        None => (next, *words.get(index + 1)?, index + 2),
+    let first = *words.first()?;
+    let (first, next, year, count) = if let Some((first, rest)) = first.split_once('-') {
+        // A named month makes either order unambiguous in a single word.
+        let (next, year) = rest.split_once('-')?;
+        (first, next, year, 1)
+    } else {
+        let index = if words.get(1) == Some(&"of") { 2 } else { 1 };
+        let next = *words.get(index)?;
+        match next.split_once(',') {
+            Some((next, year)) => (first, next, year, index + 1),
+            None => (first, next, *words.get(index + 1)?, index + 2),
+        }
     };
     let (month, day) = if let Some(month) = parse_month_name(first) {
         (month, parse_day_number(next)?)
@@ -997,6 +1001,11 @@ mod tests {
             extract_inline_date("Session 276 (2023/03/17 (Fri) 14:30)").expect("slash date");
         assert_eq!(slash_date, "2023-03-17");
 
+        for heading in ["## March-17-2023", "Log (17-Mar-2023)"] {
+            let (date, _) = extract_inline_date(heading).expect("hyphenated English date");
+            assert_eq!(date, "2023-03-17");
+        }
+        assert_eq!(extract_inline_date("03-04-2023"), None);
         assert_eq!(extract_inline_date("tiny"), None);
         assert_eq!(extract_inline_date("No date here 20230317"), None);
         assert_eq!(extract_inline_date("Invalid 2023-02-31 date"), None);
