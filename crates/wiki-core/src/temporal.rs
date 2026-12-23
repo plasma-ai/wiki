@@ -351,6 +351,14 @@ impl RelativeDate {
     }
 }
 
+/// Shifts a calendar month across year boundaries.
+fn shift_month(anchor: DateTime, count: i64) -> Option<(i16, u32)> {
+    let months = i64::from(anchor.year()) * 12 + i64::from(anchor.month()) - 1 + count;
+    let year = i16::try_from(months.div_euclid(12)).ok()?;
+    let month = u32::try_from(months.rem_euclid(12) + 1).ok()?;
+    (1..=9999).contains(&year).then_some((year, month))
+}
+
 /// Reads one relative phrase and returns its word count and calendar value.
 fn relative_date(
     words: &[&str],
@@ -364,12 +372,8 @@ fn relative_date(
         "day" | "days" => Some(day(count)),
         "week" | "weeks" => Some(day(count * 7)),
         "month" | "months" => {
-            let months = year * 12 + i64::from(anchor.month()) - 1 + count;
-            let year = i16::try_from(months.div_euclid(12)).ok()?;
-            let month = u32::try_from(months.rem_euclid(12) + 1).ok()?;
-            (1..=9999)
-                .contains(&year)
-                .then_some(RelativeDate::Month(year, month))
+            let (year, month) = shift_month(anchor, count)?;
+            Some(RelativeDate::Month(year, month))
         }
         "year" | "years" => {
             let year = i16::try_from(year + count).ok()?;
@@ -413,8 +417,12 @@ pub(crate) enum TemporalIntent {
     After { start_us: i64 },
     /// A closed calendar interval ("between" or "from ... to").
     Between { start_us: i64, end_us: i64 },
-    /// A padded lookback window ending on the reference date.
-    RelativeWindow { start_us: i64, end_us: i64 },
+    /// A calendar lookback with a wider start for ranking subject matches.
+    RelativeWindow {
+        start_us: i64,
+        end_us: i64,
+        rank_start_us: i64,
+    },
 }
 
 impl TemporalIntent {
@@ -427,9 +435,10 @@ impl TemporalIntent {
                 day_end_us,
             } => (day_start_us, Some(day_end_us)),
             Self::After { start_us } => (start_us, None),
-            Self::Between { start_us, end_us } | Self::RelativeWindow { start_us, end_us } => {
-                (start_us, Some(end_us))
-            }
+            Self::Between { start_us, end_us }
+            | Self::RelativeWindow {
+                start_us, end_us, ..
+            } => (start_us, Some(end_us)),
         };
         time.after = time.after.max(Some(start));
         if let Some(end) = end {
@@ -745,19 +754,33 @@ fn extract_relative_window(words: &[&str], reference: i64) -> Option<(usize, Tem
         Some(n) => (n, 1),
         None => (1, 0),
     };
-    let days = match *rest.get(unit)? {
-        "day" | "days" => count,
-        "week" | "weeks" => count * 7,
-        "month" | "months" => count * 31,
-        "year" | "years" => count * 366,
+    let (days, months) = match *rest.get(unit)? {
+        "day" | "days" => (count, 0),
+        "week" | "weeks" => (count * 7, 0),
+        "month" | "months" => (count * 31, count),
+        "year" | "years" => (count * 366, count * 12),
         _ => return None,
     };
     let ref_days = reference.div_euclid(DAY);
-    let start_us = (ref_days - days - 3).checked_mul(DAY)?;
+    let rank_start_us = (ref_days - days - 3).checked_mul(DAY)?;
+    let start_us = if months == 0 {
+        (ref_days - days).checked_mul(DAY)?
+    } else {
+        // March 31 looks back to the last day of February.
+        let anchor = utc_day(reference)?;
+        let (year, month) = shift_month(anchor, -months)?;
+        let range = DateRange::month(year, month)?;
+        let same_day = range.start + (i64::from(anchor.day()) - 1) * DAY;
+        same_day.min(range.end + 1 - DAY)
+    };
     let end_us = (ref_days + 1).checked_mul(DAY)?.checked_sub(1)?;
     Some((
         words.len() - rest.len() + unit + 1,
-        TemporalIntent::RelativeWindow { start_us, end_us },
+        TemporalIntent::RelativeWindow {
+            start_us,
+            end_us,
+            rank_start_us,
+        },
     ))
 }
 
@@ -1238,17 +1261,18 @@ mod tests {
         }
 
         // A partial reference day still names the entire day.
-        for (query, first) in [
-            ("in the past day", "2024-03-11"),
-            ("over the last two weeks", "2024-02-27"),
-            ("in the last two months", "2024-01-10"),
-            ("during the past year", "2023-03-12"),
+        for (query, first, rank_first) in [
+            ("in the past day", "2024-03-14", "2024-03-11"),
+            ("over the last two weeks", "2024-03-01", "2024-02-27"),
+            ("in the last two months", "2024-01-15", "2024-01-10"),
+            ("during the past year", "2023-03-15", "2023-03-12"),
         ] {
             assert_eq!(
                 extract_temporal_intent(query, TemporalMode::Intent, Some(start + DAY / 2)).intent,
                 Some(TemporalIntent::RelativeWindow {
                     start_us: parse_bound(first).expect("first day of window"),
                     end_us: end,
+                    rank_start_us: parse_bound(rank_first).expect("first day of ranking boost"),
                 }),
                 "{query}"
             );

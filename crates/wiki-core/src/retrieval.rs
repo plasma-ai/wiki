@@ -67,7 +67,7 @@ use crate::timing::Stage;
 use crate::walk::Listing;
 
 /// Finish the caller's `scored(id, page_id, path, ordinal, score)` query.
-/// Lower scores come first, whether they are BM25 ranks or timestamps.
+/// Lower scores come first, whether they are BM25 ranks or negated timestamps.
 /// Reserve one passage per page before filling spare slots, then restore
 /// the original order for ranking.
 const PAGE_CANDIDATES: &str = "), ranked AS (
@@ -804,11 +804,11 @@ fn date_weight(intent: &TemporalIntent, timestamp: i64, lexical: bool) -> f64 {
                 0.35
             }
         }
-        TemporalIntent::RelativeWindow { start_us, end_us }
-            if lexical && (start_us..=end_us).contains(&timestamp) =>
-        {
-            0.40
-        }
+        TemporalIntent::RelativeWindow {
+            rank_start_us,
+            end_us,
+            ..
+        } if lexical && (rank_start_us..=end_us).contains(&timestamp) => 0.40,
         _ => 0.0,
     }
 }
@@ -1656,6 +1656,7 @@ fn merge_neighbor_chunks(
 }
 
 /// Queries body passages inside the calendar window and active version snapshot.
+/// Select the newest first so the candidate limit preserves recency rank.
 fn query_calendar_chunks(
     connection: &Connection,
     eligibility: Eligibility<'_>,
@@ -1664,7 +1665,7 @@ fn query_calendar_chunks(
     let mut sql = String::from(
         "WITH scored AS (
             SELECT c.id, c.page_id, p.path, c.ordinal,
-                   COALESCE(c.event_us, p.event_us, p.created_us) AS score
+                   -COALESCE(c.event_us, p.event_us, p.created_us) AS score
             FROM chunks c JOIN pages p ON p.id = c.page_id
             WHERE c.match_field IS NULL",
     );

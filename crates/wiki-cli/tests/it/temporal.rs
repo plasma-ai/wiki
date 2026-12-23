@@ -78,12 +78,13 @@ fn match_and_search_use_the_same_revision_instant() -> TestResult {
 #[test_case("February 2024", &["leap.md"]; "calendar month")]
 #[test_case("yesterday", &["leap.md"]; "relative day")]
 #[test_case("in the past week", &["leap.md", "march.md"]; "relative window")]
+#[test_case("in the past month", &["leap.md", "march.md"]; "February lookback")]
 #[test_case("since 2024-03-01", &["march.md", "april.md"]; "open range")]
 #[test_case("before 2024-03-01", &["jan.md", "leap.md"]; "strict cutoff")]
 #[test_case("as of yesterday", &["jan.md", "leap.md"]; "inclusive cutoff")]
 fn calendar_lookups_use_metadata(query: &str, expected: &[&str]) -> TestResult {
     let sandbox = wiki(&[
-        ("jan.md", "---\ndate: 2024-01-01\n---\nBudget.\n"),
+        ("jan.md", "---\ndate: 2024-01-31\n---\nBudget.\n"),
         ("leap.md", "---\ndate: 2024-02-29\n---\nBudget.\n"),
         ("march.md", "---\ncreated: 2024-03-01\n---\nBudget.\n"),
         ("april.md", "---\ndate: 2024-04-01\n---\nBudget.\n"),
@@ -158,6 +159,58 @@ fn calendar_lookups_intersect_the_active_filters() -> TestResult {
     assert_eq!(
         result["results"][0]["passages"][0]["text"],
         "## 2024-02-29\nSailed."
+    );
+    Ok(())
+}
+
+/// Checks that capping calendar candidates preserves the newest hits and breaks ties by path.
+#[test]
+fn calendar_candidate_limits_keep_the_top_results() -> TestResult {
+    let sandbox = wiki(&[
+        ("alpha.md", "## 2024-01-01\nEarly.\n## 2024-12-31\nLate.\n"),
+        ("beta.md", "## 2024-12-31\nLate.\n"),
+        ("gamma.md", "## 2024-12-31\nLate.\n"),
+        ("old.md", "## 2024-06-01\nEarlier.\n"),
+    ])?;
+    let mut args = vec![
+        "search",
+        "before 2025-01-01",
+        "--temporal-intent",
+        "--limit",
+        "2",
+        "--passages",
+        "1",
+    ];
+    let full = document(&sandbox, &args)?;
+    assert_eq!(paths(&full), ["alpha.md", "beta.md"]);
+    args.extend(["--candidates", "2"]);
+    assert_eq!(document(&sandbox, &args)?["results"], full["results"]);
+    Ok(())
+}
+
+/// Checks that the lookback ranking margin never extends a calendar lookup.
+#[test]
+fn only_subject_queries_use_the_lookback_margin() -> TestResult {
+    let sandbox = wiki(&[
+        ("early.md", "## 2024-03-10\nFerry.\n"),
+        ("near.md", "## 2024-03-11\nFerry.\n"),
+        ("yesterday.md", "## 2024-03-14\nDocked.\n"),
+        ("today.md", "## 2024-03-15\nRepaired.\n"),
+        ("tomorrow.md", "## 2024-03-16\nDeparted.\n"),
+    ])?;
+    let search = |query: &str| {
+        document(
+            &sandbox,
+            &["search", query, "--reference-date", "2024-03-15"],
+        )
+    };
+    assert_eq!(
+        paths(&search("in the past day")?),
+        ["today.md", "yesterday.md"]
+    );
+    assert_eq!(
+        paths(&search("ferry in the past day")?),
+        ["near.md", "early.md"]
     );
     Ok(())
 }
