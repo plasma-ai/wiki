@@ -1019,7 +1019,7 @@ fn focused_search_keeps_the_answer_after_repeated_delays() -> TestResult {
 #[test_case("--focused")]
 fn large_outlines_sample_only_eligible_sessions(mode: &str) -> TestResult {
     let mut log = "## [2024-01-15]\nuser: The voyage began in Lisbon.\n".to_owned();
-    let reply = "The weather was mild. ".repeat(32 * 1024);
+    let reply = "The weather was mild. ".repeat(48 * 1024);
     for (month, port) in [(2, "Madeira"), (3, "Tenerife"), (4, "Dakar")] {
         let entry =
             format!("## [2024-{month:02}-01]\nuser: We explored {port}.\nassistant: {reply}\n");

@@ -304,30 +304,17 @@ fn score_turns(
     scores
 }
 
-/// Prefer whole replies when the relevant exchanges fit or the query asks
-/// for a recommendation. Otherwise leave room for user statements.
-fn reply_budget(
-    turns: &[ConversationTurn<'_>],
-    scores: &[Score],
-    budget: usize,
-    opts: &ConversationOptions<'_>,
-) -> usize {
-    if !opts.focused || opts.prefer_assistant {
-        return usize::MAX;
-    }
-    // Charge one separator per turn except the first.
+/// Charge one separator per turn except the first.
+fn turns_fit<'a>(turns: impl Iterator<Item = &'a ConversationTurn<'a>>, budget: usize) -> bool {
     let mut remaining = budget + 1;
-    for (turn, score) in turns.iter().zip(scores) {
-        if opts.outline_buckets == 0 && !score.direct && score.total <= 0.0 {
-            continue;
-        }
+    for turn in turns {
         let cost = turn.text.chars().count() + 1;
         if cost > remaining {
-            return (budget.saturating_mul(30) / 100).max(CONTEXT_CHARS);
+            return false;
         }
         remaining -= cost;
     }
-    usize::MAX
+    true
 }
 
 /// Reserve the strongest match, then prefer whole user turns and their
@@ -357,8 +344,30 @@ fn select_turns(
     else {
         return BTreeMap::new();
     };
+    // An outline needs samples only when the eligible conversation is too long.
+    if opts.outline_buckets > 0 && turns_fit(turns.iter(), budget) {
+        return turns
+            .iter()
+            .enumerate()
+            .map(|(i, turn)| (i, turn.whole()))
+            .collect();
+    }
+
+    // Prefer whole replies when the relevant exchanges fit or the query asks
+    // for a recommendation. Otherwise leave room for user statements and events.
+    let relevant = turns
+        .iter()
+        .zip(scores)
+        .filter_map(|(turn, score)| (score.direct || score.total > 0.0).then_some(turn));
+    let reply_budget = if !opts.focused
+        || opts.prefer_assistant
+        || (opts.outline_buckets == 0 && turns_fit(relevant, budget))
+    {
+        usize::MAX
+    } else {
+        (budget.saturating_mul(30) / 100).max(CONTEXT_CHARS)
+    };
     let turn = &turns[first];
-    let reply_budget = reply_budget(turns, scores, budget, opts);
     let len = turn.text.chars().count();
     let cap = if turn.role == "assistant" && len > reply_budget {
         turn.reply_limit(budget, reply_budget)

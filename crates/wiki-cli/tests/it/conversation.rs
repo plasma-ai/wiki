@@ -63,7 +63,7 @@ fn an_exact_fit_keeps_the_reply(ending: &str) -> TestResult {
     Ok(())
 }
 
-/// Even a question made up of common words has a reply.
+/// Checks that a question made up of common words still gets a reply.
 #[test]
 fn a_focused_question_keeps_its_answer_without_content_words() -> TestResult {
     let exchange = "user: Who are you?\nassistant: I am the librarian.";
@@ -72,7 +72,7 @@ fn a_focused_question_keeps_its_answer_without_content_words() -> TestResult {
     Ok(())
 }
 
-/// A separate topic should not cut a date out of an exchange that fits.
+/// Checks that a separate topic does not cut a date out of an exchange that fits.
 #[test_case("submitted"; "matched question")]
 #[test_case("thesis"; "matched reply")]
 fn unrelated_dialogue_leaves_room_for_a_complete_exchange(query: &str) -> TestResult {
@@ -89,7 +89,7 @@ fn unrelated_dialogue_leaves_room_for_a_complete_exchange(query: &str) -> TestRe
     Ok(())
 }
 
-/// Matching a common word in another question does not make its reply relevant.
+/// Checks that a shared question prefix does not displace the first answer.
 #[test]
 fn a_shared_question_prefix_leaves_room_for_the_answer() -> TestResult {
     let exchange = format!(
@@ -449,6 +449,20 @@ fn comments_do_not_supply_related_turns() -> TestResult {
     let hits = passages(page, &["ferry refunds", "--focused"])?;
     assert_eq!(hits.as_array().expect("passages").len(), 1, "{hits}");
     assert_eq!(hits[0]["text"], "## Terms\nFerry refunds close Friday.");
+    Ok(())
+}
+
+/// Checks that an outline preserves the full trip when it fits.
+#[test_case("--conversation")]
+#[test_case("--focused")]
+fn an_outline_keeps_short_conversations_whole(mode: &str) -> TestResult {
+    let log = format!(
+        "user: Our voyage began in Lisbon.\nassistant: Noted.\n\
+         user: {}Our voyage ended in Madeira.\nassistant: Great.",
+        "We sailed west. ".repeat(44)
+    );
+    let hits = passages(&log, &["Summarize our voyage", "--any", "--outline", mode])?;
+    assert_eq!(hits[0]["text"], log);
     Ok(())
 }
 
