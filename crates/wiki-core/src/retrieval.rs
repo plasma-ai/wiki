@@ -1395,19 +1395,10 @@ impl Conversation<'_> {
             return indexed();
         }
 
-        let mut scored_spans: Vec<_> = bucket
+        let scored_spans: Vec<_> = bucket
             .iter()
             .map(|hit| (hit.row.byte_start, hit.row.byte_end, hit.normalized))
             .collect();
-        let mut outline_buckets = self.options.outline_buckets;
-        // For large conversations, sample indexed offsets instead of
-        // comparing every turn when choosing the outline.
-        if outline_buckets > 0 && raw.len() > 2_000_000 {
-            let sampled =
-                sample_page_outline_spans(self.connection, first.page_id, self.eligibility)?;
-            scored_spans.extend(sampled.into_iter().map(|(start, end)| (start, end, 0.35)));
-            outline_buckets = 0;
-        }
         let evidence = ConversationEvidence {
             query_terms: self.query_terms,
             chunk_start: first.byte_start,
@@ -1422,7 +1413,6 @@ impl Conversation<'_> {
             .conversation_terms(self.connection, first.page_id, &map)?;
         let options = ConversationOptions {
             weighted_terms: &terms,
-            outline_buckets,
             ..self.options
         };
         build_conversation_passages(
@@ -1838,51 +1828,6 @@ fn query_calendar_chunks(
     let rows = stmt.query_map(params_from_iter(params), |r| r.get::<_, i64>(0))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(SearchError::from)
-}
-
-/// Samples evenly spaced anchors without scanning large conversations
-/// twice. An anchor outside the active date range is skipped.
-fn sample_page_outline_spans(
-    connection: &Connection,
-    page_id: i64,
-    eligibility: Eligibility<'_>,
-) -> Result<Vec<(u64, u64)>, SearchError> {
-    const BUCKETS: i64 = 8;
-    let total: i64 = connection.query_row(
-        "SELECT COUNT(*) FROM chunks WHERE page_id = ? AND match_field IS NULL",
-        (page_id,),
-        |row| row.get(0),
-    )?;
-    let step = (total / BUCKETS).max(1);
-    let mut sql = String::from(
-        "SELECT c.byte_start, c.byte_end FROM chunks c JOIN pages p ON p.id = c.page_id \
-         WHERE c.page_id = ? AND c.ordinal = ? AND c.match_field IS NULL",
-    );
-    let mut filters = Vec::new();
-    append_eligibility_filters(
-        &mut sql,
-        &mut filters,
-        eligibility.scope,
-        eligibility.version,
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let mut spans = Vec::new();
-    for bucket in 0..BUCKETS {
-        let ordinal = bucket * step;
-        if ordinal >= total {
-            break;
-        }
-        let key = [Value::Integer(page_id), Value::Integer(ordinal)];
-        let span = statement
-            .query_row(params_from_iter(key.iter().chain(&filters)), |row| {
-                Ok((coordinate(row, 0)?, coordinate(row, 1)?))
-            })
-            .optional()?;
-        if let Some(span) = span {
-            spans.push(span);
-        }
-    }
-    Ok(spans)
 }
 
 /// Keep the two strongest anchors, then favor hits farther from those

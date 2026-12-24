@@ -81,7 +81,7 @@ pub(crate) struct ConversationEvidence<'a> {
     pub(crate) query_terms: &'a [String],
     pub(crate) chunk_start: u64,
     pub(crate) matches: &'a [(usize, usize)],
-    /// Ranked chunks and outline samples, as (start, end, relevance).
+    /// Ranked chunks, as (start, end, relevance).
     pub(crate) scored_spans: &'a [(u64, u64, f64)],
 }
 
@@ -268,7 +268,9 @@ fn score_turns(
             }
         }
         let direct = if opts.focused {
-            lexical > 0.0
+            // The index can match a question even when every word was
+            // filtered out of the terms used to rank individual turns.
+            lexical > 0.0 || (terms.is_empty() && !turn.anchor.is_empty())
         } else {
             overlap > 0.0
         };
@@ -302,10 +304,11 @@ fn score_turns(
     scores
 }
 
-/// Prefer whole replies when everything fits or the query asks for a
-/// recommendation. Otherwise reserve most of the page for user statements.
+/// Prefer whole replies when the relevant exchanges fit or the query asks
+/// for a recommendation. Otherwise leave room for user statements.
 fn reply_budget(
     turns: &[ConversationTurn<'_>],
+    scores: &[Score],
     budget: usize,
     opts: &ConversationOptions<'_>,
 ) -> usize {
@@ -314,7 +317,10 @@ fn reply_budget(
     }
     // Charge one separator per turn except the first.
     let mut remaining = budget + 1;
-    for turn in turns {
+    for (turn, score) in turns.iter().zip(scores) {
+        if opts.outline_buckets == 0 && !score.direct && score.total <= 0.0 {
+            continue;
+        }
         let cost = turn.text.chars().count() + 1;
         if cost > remaining {
             return (budget.saturating_mul(30) / 100).max(CONTEXT_CHARS);
@@ -352,7 +358,7 @@ fn select_turns(
         return BTreeMap::new();
     };
     let turn = &turns[first];
-    let reply_budget = reply_budget(turns, budget, opts);
+    let reply_budget = reply_budget(turns, scores, budget, opts);
     let len = turn.text.chars().count();
     let cap = if turn.role == "assistant" && len > reply_budget {
         turn.reply_limit(budget, reply_budget)
@@ -484,13 +490,15 @@ fn outline(
     const MIN_SHARE: usize = 64;
 
     let mut selected = BTreeMap::new();
-    if opts.outline_buckets < 3 || turns.len() < 8 {
+    if opts.outline_buckets == 0 {
         return selected;
     }
+    // On large transcripts reuse the turn scores instead of scanning
+    // the full text a second time for novelty and milestone cues.
+    let detailed = turns.iter().map(|turn| turn.text.len()).sum::<usize>() <= 2_000_000;
     let buckets = opts
         .outline_buckets
-        .min(turns.len() / 2)
-        .min(12)
+        .min(turns.len().div_ceil(2))
         .min(allowance / MIN_SHARE);
     let mut samples = Vec::with_capacity(buckets);
     let mut seen = BTreeSet::new();
@@ -499,14 +507,15 @@ fn outline(
         let end = (bucket + 1) * turns.len() / buckets;
         let mut best = None;
         for i in start..end {
-            let mut score = scores[i].lexical * 2.0
-                + scores[i].total * 0.5
-                + lexical_novelty(&turns[i].lower, &seen);
+            let mut score = scores[i].lexical * 2.0 + scores[i].total * 0.5;
             if turns[i].role == "user" {
                 score += 1.5;
             }
-            if has_milestone_cue(&turns[i].lower) {
-                score += 0.5;
+            if detailed {
+                score += lexical_novelty(&turns[i].lower, &seen);
+                if has_milestone_cue(&turns[i].lower) {
+                    score += 0.5;
+                }
             }
             let matched_user = opts.focused
                 && !opts.prefer_assistant
@@ -516,11 +525,13 @@ fn outline(
                 best = Some((i, (matched_user, score)));
             }
         }
-        let (i, _) = best.expect("each bucket spans at least two turns");
+        let (i, _) = best.expect("each bucket spans at least one turn");
         if i == first {
             continue;
         }
-        seen.extend(novelty_tokens(&turns[i].lower));
+        if detailed {
+            seen.extend(novelty_tokens(&turns[i].lower));
+        }
         let cost = turns[i].text.chars().take(CONTEXT_CHARS).count() + 1;
         samples.push((cost, i));
     }

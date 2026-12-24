@@ -63,6 +63,48 @@ fn an_exact_fit_keeps_the_reply(ending: &str) -> TestResult {
     Ok(())
 }
 
+/// Even a question made up of common words has a reply.
+#[test]
+fn a_focused_question_keeps_its_answer_without_content_words() -> TestResult {
+    let exchange = "user: Who are you?\nassistant: I am the librarian.";
+    let hits = passages(exchange, &["who are you", "--focused"])?;
+    assert_eq!(hits[0]["text"], exchange);
+    Ok(())
+}
+
+/// A separate topic should not cut a date out of an exchange that fits.
+#[test_case("submitted"; "matched question")]
+#[test_case("thesis"; "matched reply")]
+fn unrelated_dialogue_leaves_room_for_a_complete_exchange(query: &str) -> TestResult {
+    let exchange = format!(
+        "user: I submitted it today.\nassistant: Your defense is June 9. {}Your thesis was approved.",
+        "Read the instructions. ".repeat(64)
+    );
+    let log = format!(
+        "{exchange}\n## Transport\nuser: Is the train on time?\nassistant: {}",
+        "Ticket sales are open. ".repeat(140)
+    );
+    let hits = passages(&log, &[query, "--focused"])?;
+    assert_eq!(hits[0]["text"], exchange);
+    Ok(())
+}
+
+/// Matching a common word in another question does not make its reply relevant.
+#[test]
+fn a_shared_question_prefix_leaves_room_for_the_answer() -> TestResult {
+    let exchange = format!(
+        "user: Tell me about the ferry.\nassistant: {}Board at Pier 12.",
+        "Identification required. ".repeat(53)
+    );
+    let log = format!(
+        "{exchange}\nuser: Tell me about the trains.\nassistant: {}",
+        "See the timetable. ".repeat(180)
+    );
+    let hits = passages(&log, &["Tell me about the ferry", "--any", "--focused"])?;
+    assert!(hits[0]["text"].as_str().expect("text").contains(&exchange));
+    Ok(())
+}
+
 /// Checks that rank weighting leaves room for every reply when the
 /// shared budget covers the text, even just below the sum of the caps.
 #[test_case(48_000; "full allowance")]

@@ -782,8 +782,9 @@ Each of these options also enables conversation mode.
 - ``--turn-budget N`` caps dialogue at N characters per page (default 4000).
   ``--context-budget N`` shares a character budget across pages by rank.
   Use ``--max-bytes`` for a strict limit on the whole response.
-- ``--focused`` selects relevant excerpts from long turns. When space is
-  tight, Wiki can shorten a reply to keep the question that prompted it.
+- ``--focused`` selects relevant excerpts from long turns. When relevant
+  exchanges compete for space, Wiki can shorten a reply to keep the
+  question that prompted it.
   If a match falls outside the dialogue, Wiki keeps the indexed passages
   and uses the remaining space for related turns. A heading starts a new
   section, so the text beneath it stays separate from the preceding speaker.
