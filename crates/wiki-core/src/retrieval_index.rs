@@ -5,6 +5,7 @@
 mod chunks;
 mod store;
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fs;
@@ -214,6 +215,7 @@ pub(crate) fn open_and_refresh(
     if !same_policy
         || !survey.pending.is_empty()
         || !survey.removed.is_empty()
+        || survey.invalid_utf8_changed
         || need_porter && !porter
     {
         connection.execute_batch("ROLLBACK")?;
@@ -243,7 +245,8 @@ fn reset(transaction: &Transaction<'_>, key: &str) -> rusqlite::Result<()> {
         "DELETE FROM notes_chunks_fts;
          DELETE FROM notes_porter_fts;
          DELETE FROM pages;
-         DELETE FROM entities;",
+         DELETE FROM entities;
+         DELETE FROM meta WHERE key='invalid_utf8';",
     )?;
     transaction.execute(
         "INSERT OR REPLACE INTO meta(key, value) VALUES('timestamp', ?)",
@@ -290,6 +293,8 @@ struct Survey<'a> {
     pending: HashMap<&'a str, Pending<'a>>,
     removed: Vec<i64>,
     skipped: BTreeSet<&'a str>,
+    invalid_utf8: BTreeMap<String, Signature>,
+    invalid_utf8_changed: bool,
 }
 
 impl<'a> Survey<'a> {
@@ -334,6 +339,8 @@ impl<'a> Survey<'a> {
             pending,
             removed: Vec::new(),
             skipped,
+            invalid_utf8: BTreeMap::new(),
+            invalid_utf8_changed: false,
         })
     }
 
@@ -370,6 +377,29 @@ impl<'a> Survey<'a> {
             } else {
                 entry.previous = Some((row.get(0)?, row.get(9)?));
             }
+        }
+
+        // Keep decode failures out of page counts and snapshot IDs. Retry
+        // the files on disk if the saved list of signatures is damaged.
+        let mut statement =
+            connection.prepare("SELECT value FROM meta WHERE key='invalid_utf8'")?;
+        let mut rows = statement.query(())?;
+        if let Some(row) = rows.next()? {
+            let bytes = row.get_ref(0)?.as_bytes().map_err(rusqlite::Error::from)?;
+            self.invalid_utf8 = serde_json::from_slice(bytes).unwrap_or_default();
+            let count = self.invalid_utf8.len();
+            self.invalid_utf8.retain(|path, signature| {
+                let path = path.as_str();
+                if let Some(entry) = self.pending.get(path)
+                    && entry.previous.is_none()
+                    && entry.signature == *signature
+                {
+                    self.skipped.insert(entry.file.as_str());
+                    self.pending.remove(path);
+                }
+                self.skipped.contains(path)
+            });
+            self.invalid_utf8_changed = count == 0 || self.invalid_utf8.len() != count;
         }
         Ok(())
     }
@@ -420,6 +450,10 @@ impl<'a> Survey<'a> {
                     }
                     Err(error) => {
                         self.skipped.insert(path);
+                        if matches!(error, ReadError::Decode { .. }) {
+                            self.invalid_utf8.insert(path.to_owned(), entry.signature);
+                            self.invalid_utf8_changed = true;
+                        }
                         // An IO error can be transient. A new file that is no
                         // longer text must not keep its previous passages.
                         if !matches!(error, ReadError::Os { .. })
@@ -454,6 +488,18 @@ impl<'a> Survey<'a> {
                 }
                 statements.insert_page(path, signature, &page, context)?;
                 changed = true;
+            }
+        }
+        if self.invalid_utf8_changed {
+            if self.invalid_utf8.is_empty() {
+                transaction.execute("DELETE FROM meta WHERE key='invalid_utf8'", ())?;
+            } else {
+                let saved = serde_json::to_string(&self.invalid_utf8)
+                    .expect("string keys and integer fields should serialize to JSON");
+                transaction.execute(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES('invalid_utf8', ?)",
+                    [saved],
+                )?;
             }
         }
         if changed {
@@ -746,13 +792,25 @@ mod tests {
         let warm = read(&[&source, &target])?;
         fs::write(root.join(target.as_str()), [0xff])?;
         let removed = read(&[&source, &target])?;
+
+        // An unchanged decode failure still warns but needs no write lock.
+        let writer = Connection::open(store::cache_dir(&root)?.join(database_name(None)))?;
+        writer.execute_batch("BEGIN IMMEDIATE")?;
+        let skipped = read(&[&source, &target])?;
+        writer.execute_batch("ROLLBACK")?;
+        fs::write(root.join(target.as_str()), "Repaired")?;
+        let repaired = read(&[&source, &target])?;
+
         assert_eq!(links(&original)?, 0);
         assert_eq!(links(&added)?, 1);
         assert_eq!(links(&warm)?, 1);
         assert_eq!(links(&removed)?, 0);
-        assert!(
-            matches!(notices.as_slice(), [Notice::ReadSkip { path }] if path == target.as_str())
-        );
+        assert_eq!(links(&skipped)?, 0);
+        assert_eq!(links(&repaired)?, 1);
+        let warning = Notice::ReadSkip {
+            path: target.as_str().to_owned(),
+        };
+        assert_eq!(notices, [warning.clone(), warning]);
         Ok(())
     }
 }

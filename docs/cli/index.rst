@@ -561,11 +561,14 @@ The exit code follows the grep convention: matches exit 0; no match prints
 unresolved wiki, or an index that cannot be used exits 2. The last prints
 ``cannot use the search index`` with SQLite's reason, such as a database
 another process holds locked for more than 30 seconds. A page too large
-to fit in memory also causes search to exit 2. If search cannot inspect, read
-or decode a page for another reason, it warns and
-keeps any previous entry, so results can include a stale match. The binary
-carries its own SQLite, built with FTS5. With ``--json``, no match still
-prints an object on stdout with an empty ``results`` list.
+to fit in memory also causes search to exit 2. With ``--json``, no match
+still prints an object on stdout with an empty ``results`` list.
+
+The binary carries its own SQLite, built with FTS5. If Wiki cannot inspect
+or read a page, it warns and may return a match from the previous index.
+If the file contains invalid UTF-8, ordinary page search can still show
+the old snippet. Passage search and topic and entity maps drop the page
+and warn on each run until the file is repaired or removed.
 
 .. list-table::
    :header-rows: 1

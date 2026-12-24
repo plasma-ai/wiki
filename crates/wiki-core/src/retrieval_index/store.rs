@@ -253,7 +253,8 @@ fn validate(connection: &Connection, path: &Path) -> Result<(), SearchError> {
         "SELECT application_id = 0 AND user_version = 0
          AND EXISTS(SELECT 1 FROM meta WHERE key = 'schema_version' AND value = ?)
          AND NOT EXISTS(SELECT 1 FROM meta WHERE key IS NULL
-                        OR key NOT IN ('schema_version', 'porter_enabled', 'timestamp'))
+                        OR key NOT IN ('schema_version', 'porter_enabled', 'timestamp',
+                                       'invalid_utf8'))
          FROM pragma_application_id, pragma_user_version",
         [RETRIEVAL_SCHEMA_VERSION],
         |row| row.get(0),
