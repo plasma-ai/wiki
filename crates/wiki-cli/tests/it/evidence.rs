@@ -102,6 +102,47 @@ fn page_evidence_skips_stale_hits_before_applying_the_limit() -> TestResult {
     Ok(())
 }
 
+/// Checks that a stale leader cannot set the score floor and ties at the floor survive.
+#[test]
+fn the_score_floor_uses_the_best_readable_page() -> TestResult {
+    let sandbox = wiki(&[
+        ("first.md", "---\ntitle: Apricot\n---\napricot\n"),
+        ("second.md", "apricot\n"),
+        ("third.md", "apricot\n"),
+        ("fourth.md", "The orchard has one apricot tree.\n"),
+    ])?;
+    let args = ["search", "apricot", "--passages", "1", "--min-score", "1"];
+    assert_eq!(paths(&document(&sandbox, &args)?), ["first.md"]);
+    fs::write(sandbox.work().join("first.md"), [0xff])?;
+
+    let mut command = sandbox.command(&args);
+    command.arg("--json");
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    let report: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(paths(&report), ["second.md", "third.md"]);
+    assert_eq!(report["summary"]["candidates"], 4);
+    Ok(())
+}
+
+/// Checks that covering more terms can lift a later page above the score floor.
+#[test_case("--any"; "any term")]
+#[test_case("--relaxed"; "relaxed fallback")]
+fn a_partial_match_below_the_floor_does_not_end_the_search(mode: &str) -> TestResult {
+    let sandbox = wiki(&[
+        ("partial.md", "---\ntitle: Ferry\n---\nFerry.\n"),
+        ("both.md", "Ferry harbor opens.\n"),
+        ("other.md", "Harbor ticket sales.\n"),
+    ])?;
+    let args = ["search", "the ferry harbor", mode, "--passages", "1"];
+    let report = document(&sandbox, &args)?;
+    assert_eq!(paths(&report), ["partial.md", "both.md", "other.md"]);
+    let filtered = document(&sandbox, &[&args[..], &["--min-score", "0.9"]].concat())?;
+    assert_eq!(filtered["results"], json!([report["results"][1]]));
+    assert_eq!(filtered["summary"]["candidates"], 3);
+    Ok(())
+}
+
 /// Checks that date filtering exhausts strict matches before relaxing the query.
 #[test]
 fn dated_search_keeps_looking_for_an_eligible_page() -> TestResult {
@@ -372,6 +413,36 @@ fn dated_heading_coordinates_are_relative_to_the_original_page() -> TestResult {
     assert_eq!(hit["line_start"], 3);
     assert_eq!(hit["event_date"], "2024-03-10");
     assert!(!output.stdout.contains("Return"));
+    Ok(())
+}
+
+/// Checks that an empty heading cannot absorb a later match across an excluded section.
+#[test]
+fn the_best_dated_heading_keeps_its_source_and_score() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "log.md",
+            "---\nevent_date: 2024-01-01\n---\n#\n## 2024-04-01 Later\n## 2024-01-02 Q\n",
+        ),
+        ("other.md", "## 2024-01-02 Q and A about the next ferry\n"),
+    ])?;
+    let args = [
+        "search",
+        "--raw",
+        "headings:Q",
+        "--before",
+        "2024-02-01",
+        "--passages",
+        "1",
+        "--min-score",
+        "1",
+    ];
+    let report = document(&sandbox, &args)?;
+    assert_eq!(paths(&report), ["log.md"]);
+    assert_eq!(report["summary"]["candidates"], 2);
+    let passage = &report["results"][0]["passages"][0];
+    assert_eq!(passage["line_start"], 6);
+    assert_eq!(passage["text"], "## 2024-01-02 Q");
     Ok(())
 }
 

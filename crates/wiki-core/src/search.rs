@@ -272,8 +272,8 @@ pub struct EvidenceReport {
     pub hits: Vec<EvidenceHit>,
     /// Number of internal BM25 candidates evaluated before final selection.
     pub candidates: usize,
-    /// The query mode that actually produced the returned hits (`All` when
-    /// `--relaxed` succeeded strictly, `Any` when `--relaxed` fell back).
+    /// The widest query mode used to collect candidates. A blended search
+    /// reports `Any` when it ran both queries, even if all hits were strict.
     pub mode_used: QueryMode,
     /// Pass this to [`crate::retrieval::order_hits`] after selection. Even
     /// without date ordering, dialogue turns return to their source order.

@@ -66,13 +66,14 @@ pub(super) fn filtered_snippets(
     let plan = match_expressions(query, options.mode, CREATE_TABLES)?;
     let tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
     let local = page_index(query, options)?;
-    let index = local.as_ref().unwrap_or(connection);
+    let local = local.as_ref();
+    let index = local.unwrap_or(connection);
     let mut snippet = index.prepare(&format!(
         "SELECT snippet(notes_fts, 4, '{SNIPPET_START}', '{SNIPPET_END}', \
         '{SNIPPET_ELLIPSIS}', {tokens}) FROM notes_fts WHERE notes_fts MATCH ? AND rowid = ?"
     ))?;
     plan.execute(|expression, mode| {
-        let mut scoring = Scoring::new(index, &plan, mode)?;
+        let scoring = Scoring::new(index, &plan, mode)?;
         let candidates = Candidates {
             connection,
             scope,
@@ -80,7 +81,7 @@ pub(super) fn filtered_snippets(
             options,
             context,
         };
-        let (hits, _) = candidates.select(expression, local.as_ref(), |row, id| {
+        let (hits, _) = candidates.select(expression, local, scoring, |row, id, scoring| {
             let score = scoring.score(id, -row.rank)?;
             if options.min_score.is_some_and(|floor| score < floor) {
                 return Ok(None);
@@ -158,8 +159,8 @@ pub(super) fn extract(
     let mut metadata =
         evidence.prepare("SELECT title, desc, tags FROM notes_fts WHERE rowid = ?")?;
     let mut highlight = evidence.prepare(HIGHLIGHT)?;
-    let mut scoring = Scoring::new(evidence, &plan, mode_used)?;
-    let (hits, evaluated_count) = candidates.select(ranking, copy, |row, id| {
+    let scoring = Scoring::new(evidence, &plan, mode_used)?;
+    let (hits, candidates) = candidates.select(ranking, copy, scoring, |row, id, scoring| {
         let Some(raw_bytes) = row.read(root, &mut signatures)? else {
             return Ok(None);
         };
@@ -189,16 +190,16 @@ pub(super) fn extract(
         else {
             return Ok(None);
         };
+        let passages = page.passages(&fields, (&start, &end), options);
+        if passages.is_empty() && !options.time.is_empty() {
+            return Ok(None);
+        }
         let score = -row.rank;
         let normalized_score = scoring.score(id, score)?;
         if options
             .min_score
             .is_some_and(|floor| normalized_score < floor)
         {
-            return Ok(None);
-        }
-        let passages = page.passages(&fields, (&start, &end), options);
-        if passages.is_empty() && !options.time.is_empty() {
             return Ok(None);
         }
         Ok(Some(EvidenceHit {
@@ -221,7 +222,7 @@ pub(super) fn extract(
     Ok(EvidenceReport {
         order_chronologically: false,
         hits,
-        candidates: evaluated_count,
+        candidates,
         mode_used,
     })
 }
@@ -241,7 +242,8 @@ impl Candidates<'_> {
         &self,
         expression: &str,
         local: Option<&Connection>,
-        mut select: impl FnMut(CandidateRow, i64) -> Result<Option<T>, SearchError>,
+        mut scoring: Scoring<'_>,
+        mut select: impl FnMut(CandidateRow, i64, &mut Scoring<'_>) -> Result<Option<T>, SearchError>,
     ) -> Result<(Vec<T>, usize), SearchError> {
         let mut sql = format!(
             "SELECT rowid, path, bm25(notes_fts, {BM25_WEIGHTS}) AS score \
@@ -284,13 +286,20 @@ impl Candidates<'_> {
                 if hits.len() == take {
                     continue;
                 }
+                // Only an eligible page establishes the best score. Count weaker
+                // rows but skip their text if even full term coverage falls short.
+                if let (Some(floor), Some(best)) = (self.options.min_score, scoring.best)
+                    && normalized_score(-row.rank, best, 1.0) < floor
+                {
+                    continue;
+                }
                 let id = if let Some(index) = local {
                     copy_fields(self.connection, index, row.rowid)?;
                     1
                 } else {
                     row.rowid
                 };
-                if let Some(hit) = select(row, id)? {
+                if let Some(hit) = select(row, id, &mut scoring)? {
                     hits.push(hit);
                     if hits.len() == take && self.options.candidates.is_none() {
                         return Ok((hits, evaluated));
@@ -585,7 +594,11 @@ impl<'a> Page<'a> {
             }
         }
         let body = std::str::from_utf8(&body).expect("whole lines were replaced with ASCII");
-        let headings = HEADING.findall(body).join(" ");
+        let headings = self
+            .heading_spans(time)
+            .map(|(_, span)| &map.text[span])
+            .collect::<Vec<_>>()
+            .join(" ");
         let (title, desc, tags): (String, String, String) = if time.matches(page_date) {
             connection.query_row(
                 "SELECT title, desc, tags FROM notes_fts WHERE rowid = ?",
@@ -701,6 +714,27 @@ impl<'a> Page<'a> {
         passages
     }
 
+    /// The heading pattern can cross blank lines. Filter the original captures
+    /// so blanking a section cannot change the text or offsets of later headings.
+    fn heading_spans(
+        &self,
+        time: TimeFilter,
+    ) -> impl Iterator<Item = (usize, std::ops::Range<usize>)> {
+        let map = &self.map;
+        let page_date = self.dates.event_at.or(self.dates.created_at);
+        HEADING
+            .finditer(&map.text[self.body_offset..])
+            .filter_map(move |heading| {
+                let capture = heading
+                    .span(1)
+                    .expect("the heading pattern captures its text");
+                let span = self.body_offset + capture.start..self.body_offset + capture.end;
+                let line = map.line_index_for_decoded_offset(span.start)?;
+                time.matches(line_date(map, line, page_date))
+                    .then_some((line, span))
+            })
+    }
+
     /// Map the space-separated captures in the headings column back to
     /// physical lines. Multiple highlights on the same line count only once.
     fn append_headings(
@@ -713,17 +747,7 @@ impl<'a> Page<'a> {
         let map = &self.map;
         let dates = &self.dates;
         let mut offset = 0;
-        for heading in HEADING.finditer(&map.text[self.body_offset..]) {
-            let capture = heading
-                .get(1)
-                .expect("the heading pattern captures its text");
-            let start = self.body_offset + heading.range().end - capture.len();
-            let Some(line) = map.line_index_for_decoded_offset(start) else {
-                break;
-            };
-            if !time.matches(line_date(map, line, dates.event_at.or(dates.created_at))) {
-                continue;
-            }
+        for (line, capture) in self.heading_spans(time) {
             let base = offset;
             let end = offset + capture.len();
             let first = matches.partition_point(|&(_, end)| end <= offset);
@@ -736,7 +760,7 @@ impl<'a> Page<'a> {
             }
             let date = map.heading_for_line(line).and_then(|h| h.date.as_ref());
             // A phrase can span two captures in the headings column.
-            let prefix = start - map.lines[line].decoded_start;
+            let prefix = capture.start - map.lines[line].decoded_start;
             let (left, right) = matches[first];
             let anchor = prefix + left.saturating_sub(base)..prefix + right.min(end) - base;
             let source = map.slice_lines(line, line);

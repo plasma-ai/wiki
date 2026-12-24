@@ -676,6 +676,10 @@ includes the filename. A filename-only hit has an empty byte range
 from 0 to 0 at line 1.
 
 The summary includes ``candidates``, the query ``mode`` and ``truncated``.
+``summary.mode`` reports ``any`` when Wiki runs the wider query, including
+when ``--blend`` runs both queries and every result matches all terms.
+It reports ``all`` when ``--relaxed`` succeeds on the first query.
+
 ``--max-bytes N`` caps all of stdout, including JSON formatting and the
 last newline. If results are trimmed to fit, ``summary.truncated`` is
 true or, for text output, stderr reports the truncation. A hit still
