@@ -62,6 +62,7 @@ pub use crate::frontmatter::short_escape;
 pub use crate::frontmatter::uncommented;
 pub use crate::frontmatter::unquote;
 pub use crate::index::Index;
+pub use crate::index::IndexChild;
 pub use crate::index::IndexDelimiter;
 pub use crate::index::Link;
 pub use crate::index::escape_desc;

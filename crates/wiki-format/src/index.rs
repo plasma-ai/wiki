@@ -19,7 +19,18 @@ use crate::patterns;
 use crate::scan;
 
 /// An index reader without a listing can only check the shape of a row.
-type Lookup<'a> = dyn FnMut(&str) -> Option<String> + 'a;
+type Lookup<'a> = dyn FnMut(&str) -> IndexChild + 'a;
+
+/// What the folder listing says about a disputed row's target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexChild {
+    /// The child's description, empty for an asset or a page with none.
+    Listed(String),
+    /// Several listed children match the target.
+    Ambiguous,
+    /// The target is outside the listing.
+    Unlisted,
+}
 
 /// One link row of an index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,13 +127,12 @@ pub fn parse_index(text: &str, delimiter: &str) -> Index {
 }
 
 /// Reads an index as [`parse_index`] does, using child descriptions to
-/// distinguish a break inside a row from a damaged delimiter. A lookup
-/// returns the description, empty for a listed asset or a page with none,
-/// or `None` for a target outside the listing. Only disputed rows need it.
+/// distinguish a break inside a row from a damaged delimiter. Only
+/// disputed rows need the lookup.
 pub fn parse_index_with(
     text: &str,
     delimiter: &str,
-    mut child: impl FnMut(&str) -> Option<String>,
+    mut child: impl FnMut(&str) -> IndexChild,
 ) -> (Index, IndexDelimiter) {
     read_index(text, delimiter, Some(&mut child))
 }
@@ -229,13 +239,14 @@ fn read_index(
 /// extend the last row's description. A break just below the heading can
 /// end an empty listing. An escaped opening row points to formatter damage
 /// even where the break is attached or the prose holds an example row.
-/// The child lookup has the same contract as [`parse_index_with`].
+/// An exact match in the merge base supplies the row's description.
 pub fn index_boundary(
     body: &[&str],
     delimiter: &str,
     mut child: impl FnMut(&str) -> Option<String>,
 ) -> IndexDelimiter {
-    boundary(body, delimiter, Some(&mut child), false)
+    let mut lookup = |target: &str| child(target).map_or(IndexChild::Unlisted, IndexChild::Listed);
+    boundary(body, delimiter, Some(&mut lookup), false)
 }
 
 /// Finds the boundary with or without access to the listing. Only a
@@ -264,7 +275,11 @@ fn boundary(
             && rest
                 .iter()
                 .filter_map(|line| described_row(line))
-                .any(|row| matches!(lookup(&row.target).as_deref(), Some("" | "...")))
+                .any(|row| match lookup(&row.target) {
+                    IndexChild::Listed(desc) => desc.is_empty() || desc == "...",
+                    IndexChild::Ambiguous => true,
+                    IndexChild::Unlisted => false,
+                })
         {
             return IndexDelimiter::Ambiguous(start);
         }
@@ -329,9 +344,8 @@ fn boundary(
         // Without a listing the reader has only the row's shape. When
         // one is available, require the following child's own words.
         if let Some(lookup) = child.as_mut()
-            && !lookup(&row.target).is_some_and(|desc| {
-                !desc.is_empty() && desc != "..." && text::split(&desc).eq(text::split(&row.desc))
-            })
+            && !matches!(lookup(&row.target), IndexChild::Listed(desc)
+                if !desc.is_empty() && desc != "..." && text::split(&desc).eq(text::split(&row.desc)))
         {
             return IndexDelimiter::Ambiguous(at);
         }
@@ -379,7 +393,11 @@ fn disputed(
         .find_map(|(i, line)| Some((i, match_link_row(line)?)))
         .expect("a disputed break follows at least the opening row");
     let lines = iter::once(link.desc.as_str()).chain(body[start + 1..].iter().copied());
-    let desc = child.as_mut().and_then(|lookup| lookup(&link.target));
+    let desc = match child.as_mut().map(|lookup| lookup(&link.target)) {
+        Some(IndexChild::Ambiguous) => return Break::Boundary(IndexDelimiter::Ambiguous(at)),
+        Some(IndexChild::Listed(desc)) => Some(desc),
+        Some(IndexChild::Unlisted) | None => None,
+    };
     if let Some(desc) = desc
         .as_deref()
         .filter(|desc| !desc.is_empty() && *desc != "...")

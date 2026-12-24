@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use wiki_format::Index;
+use wiki_format::IndexChild;
 use wiki_format::IndexDelimiter;
 use wiki_format::patterns;
 use wiki_pytext::re::Flags;
@@ -55,10 +56,13 @@ pub(crate) fn parse_index<T>(
     });
     wiki_format::parse_index_with(text, DELIMITER, |target| {
         if let Some(child) = rows.get(target) {
-            return Some(desc(child));
+            return IndexChild::Listed(desc(child));
         }
-        let child = aliases.get(unicode::nfc(target).as_ref())?;
-        Some(child.map_or_else(String::new, &desc))
+        match aliases.get(unicode::nfc(target).as_ref()) {
+            Some(Some(child)) => IndexChild::Listed(desc(child)),
+            Some(None) => IndexChild::Ambiguous,
+            None => IndexChild::Unlisted,
+        }
     })
 }
 

@@ -363,6 +363,33 @@ fn distinct_spellings_keep_distinct_descriptions(adding: bool) -> TestResult {
     Ok(())
 }
 
+/// Checks that a disputed row with two possible destinations cannot be pruned.
+#[test_case("---\n\n[[Å.png|Å.png]]: Keep." ; "leading rule")]
+#[test_case("[[Å.png|Å.png]]: Keep.\n\n---\n\nImportant." ; "following page confirms its row")]
+#[test_case("\\[\\[Å.png|Å.png\\]\\]: Keep.\n\n---\n\nImportant." ; "escaped row")]
+fn an_ambiguous_alias_keeps_the_original_index(rows: &str) -> TestResult {
+    let header = "---\nname: book\ndesc: Book.\ncreated: c\nupdated: u\n---\n\n# book\n\n";
+    let index = format!("{header}{rows}\n\n[[b|b]]: B.\n\n***\n");
+    let page = "---\nname: b\ndesc: B.\ncreated: c\nupdated: u\n---\n";
+    let wiki = Wiki::new(&[
+        ("_index.md", &index),
+        ("b.md", page),
+        ("Å.png", ""),
+        ("A\u{30a}.png", ""),
+    ])?;
+    // Supply both spellings even on a volume that folds one onto the other.
+    let mut tree = wiki.walk()?;
+    tree.folders[0].files = vec![
+        RelativePath::new("A\u{30a}.png")?,
+        RelativePath::new("b.md")?,
+        RelativePath::new("Å.png")?,
+    ];
+    let plan = wiki.plan(tree)?;
+    assert!(changes(&plan).is_empty(), "{:?}", changes(&plan));
+    assert!(matches!(plan.notices(), [Notice::IndexAmbiguous { .. }]));
+    Ok(())
+}
+
 /// Checks that a unique match keeps the row spelling but reads the listed page.
 #[test]
 fn a_normalized_match_reads_the_listed_child() -> TestResult {
