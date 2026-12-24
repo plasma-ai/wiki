@@ -157,7 +157,7 @@ pub enum Notice {
         /// The index.
         path: String,
     },
-    /// A thematic break could be a damaged delimiter or part of a row.
+    /// A thematic break makes the end of the listing unclear.
     IndexAmbiguous {
         /// The index.
         path: String,
@@ -489,7 +489,7 @@ impl Notice {
                 show(path)
             ),
             Self::IndexAmbiguous { path } => format!(
-                "Ambiguous index delimiter in {}. Restore the *** line or escape the break in the description with a backslash",
+                "Ambiguous index delimiter in {}. Put *** after the listing. Remove stray rules or escape breaks in descriptions with a backslash",
                 show(path)
             ),
             Self::IndexMarkerless { path } => {

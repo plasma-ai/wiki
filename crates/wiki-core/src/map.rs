@@ -1065,22 +1065,27 @@ fn read_index(root: &Path, folder: &str) -> Result<Option<String>, MapError> {
 /// `entries`, and asks the file system about each of its rows.
 fn parse_text(root: &Path, folder: &str, text: &str, entries: Option<&Folder>) -> Parsed {
     let mut expected = expected_targets(root, folder, entries);
-    let (parsed, delimiter) = wiki_format::parse_index_with(text, marker::DELIMITER, |target| {
-        // Only a listed page can corroborate a disputed break. If the
-        // page cannot be read, keep reporting the index as ambiguous.
-        let path = expected
-            .files
-            .get(target)
-            .map(ToString::to_string)
-            .or_else(|| expected.child(target).map(index_of))?;
-        if PurePath::suffix_of(&path) != ".md" {
-            return Some(String::new());
+    let files = expected
+        .files
+        .iter()
+        .map(|(target, path)| (target.to_string(), path.to_string()));
+    let folders = expected
+        .children
+        .values()
+        .map(|path| (link_of(path), index_of(path)));
+    let (parsed, delimiter) = marker::parse_index(text, folders.chain(files), |path| {
+        // Only a listed page can corroborate a disputed break. A child
+        // we cannot read supplies no description.
+        if PurePath::suffix_of(path) != ".md" {
+            return String::new();
         }
-        let page = read::read_text(root, &RelativePath::walked(path)).ok()?;
-        let Some(block) = wiki_format::parse_page(&page).0 else {
-            return Some(String::new());
+        let Ok(page) = read::read_text(root, &RelativePath::walked(path.clone())) else {
+            return String::new();
         };
-        Some(block.desc().ok()?.unwrap_or_default().into_owned())
+        let Some(block) = wiki_format::parse_page(&page).0 else {
+            return String::new();
+        };
+        block.desc().ok().flatten().unwrap_or_default().into_owned()
     });
     let warning = entries
         .is_some_and(|entries| marker::index_missing_marker(delimiter, entries))

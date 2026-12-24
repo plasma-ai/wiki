@@ -49,6 +49,7 @@ use crate::link::SkipCause;
 use crate::lint::CheckedFile;
 use crate::lint::FileKind;
 use crate::map;
+use crate::marker;
 use crate::marker::DELIMITER;
 use crate::name;
 use crate::notice::Notice;
@@ -881,27 +882,21 @@ fn read_rows(
     children: &Children<'_>,
 ) -> (Index, IndexDelimiter) {
     let text = draft.source.text.as_deref().unwrap_or_default();
-    let mut listed = None;
-    wiki_format::parse_index_with(text, DELIMITER, |target| {
-        let rows = listed.get_or_insert_with(|| {
-            let desc = |path: &RelativePath| {
-                children
-                    .seen_from(draft.position, path)
-                    .and_then(|fields| fields.desc.as_ref().ok()?.as_deref())
-                    .unwrap_or_default()
-            };
-            let folders = folder
-                .folders
-                .iter()
-                .map(|child| (folder_target(child), desc(&index_of(child))));
-            let files = files
-                .iter()
-                .zip(stems)
-                .map(|(path, &stem)| (file_target(path, stem), desc(path)));
-            folders.chain(files).collect::<HashMap<_, _>>()
-        });
-        rows.get(target).map(|&desc| desc.to_owned())
-    })
+    let desc = |path: &RelativePath| {
+        children
+            .seen_from(draft.position, path)
+            .and_then(|fields| fields.desc.as_ref().ok()?.as_deref())
+            .unwrap_or_default()
+    };
+    let folders = folder
+        .folders
+        .iter()
+        .map(|child| (folder_target(child), desc(&index_of(child))));
+    let files = files
+        .iter()
+        .zip(stems)
+        .map(|(path, &stem)| (file_target(path, stem), desc(path)));
+    marker::parse_index(text, folders.chain(files), |&desc| desc.to_owned())
 }
 
 /// What stage B makes of one index, as [`Rows`] holds it, with `T` in the

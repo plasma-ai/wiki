@@ -948,9 +948,9 @@ sync with the filesystem (see :doc:`/guide/generation`). An update:
 - **Normalizes CRLF endings** to LF without re-stamping ``updated:``.
   A file skipped because a repair is unsafe keeps its original line endings.
 - **Repairs formatter-mangled indexes** (an escaped link block or a rewritten
-  ``***`` delimiter) in place. If a break could belong to the last
-  description or mark the start of authored prose, Wiki warns and leaves
-  the index for manual repair. See :doc:`/guide/generation`.
+  ``***`` delimiter) in place. If Wiki cannot tell where the listing ends
+  and authored prose begins, it warns and leaves the index for manual
+  repair. See :doc:`/guide/generation`.
 - **Restores a missing** ``.wiki/settings.json`` as ``{}``, when git holds no
   copy of it, and recreates a deleted ``.wiki/cache/``.
 

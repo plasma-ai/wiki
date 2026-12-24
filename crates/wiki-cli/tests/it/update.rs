@@ -468,9 +468,91 @@ fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
     Ok(())
 }
 
+/// Checks that a rule below the heading cannot move a listed asset's description into the prose.
+#[test_case("wiki", ""; "root")]
+#[test_case("notes", "notes/"; "subfolder")]
+fn a_leading_break_keeps_the_original_asset_row(name: &str, prefix: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let folder = root.join(prefix);
+    fs::create_dir_all(&folder)?;
+    fs::write(folder.join("map.png"), "")?;
+    let index = folder.join("_index.md");
+    let original = INDEX.replace("wiki", name).replace(
+        "***",
+        &format!("---\n\n[[{prefix}map.png|map.png]]: Street map.\n\n***"),
+    );
+    fs::write(&index, &original)?;
+
+    for _ in 0..2 {
+        let write = frozen(&sandbox, &["update"], NOW)?;
+        assert!(write.status.success(), "{write}");
+        assert_eq!(fs::read_to_string(&index)?, original);
+        assert!(
+            write
+                .stderr
+                .contains(&format!("Ambiguous index delimiter in {prefix}_index.md")),
+            "{write}"
+        );
+    }
+    Ok(())
+}
+
+/// Checks that readers agree on a listed child whose only description may be in the row.
+#[test_case("[[café.png|café.png]]"; "composed alias")]
+#[test_case("[[notes/_index|notes/]]"; "missing child index")]
+fn a_leading_break_warns_before_replacing_a_child_description(row: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    fs::write(root.join("cafe\u{301}.png"), "")?;
+    fs::create_dir(root.join("notes"))?;
+    let index = root.join("_index.md");
+    let original = INDEX.replace("***", &format!("---\n\n{row}:\nKeep this.\n\n***"));
+    fs::write(&index, &original)?;
+
+    let map = sandbox.run(&["map", "--no-words"])?;
+    assert!(map.status.success(), "{map}");
+    let warning = "Ambiguous index delimiter in _index.md. Put *** after the listing. \
+        Remove stray rules or escape breaks in descriptions with a backslash";
+    assert_eq!(map.stderr, format!("warning: {warning}\n"));
+    let lint = sandbox.run(&["lint", "--json"])?;
+    assert_eq!(lint.status.code(), Some(1), "{lint}");
+    let report: Value = serde_json::from_str(&lint.stdout)?;
+    let issue = &report["issues"][0];
+    assert_eq!(issue["kind"], "missing_delimiter", "{lint}");
+    assert_eq!(issue["path"], "_index.md", "{lint}");
+    assert_eq!(issue["text"], warning, "{lint}");
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert_eq!(fs::read_to_string(index)?, original);
+    Ok(())
+}
+
+/// Checks that a damaged empty listing leaves an example row and a later rule in the prose.
+#[test]
+fn a_leading_break_keeps_an_example_in_the_prose() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    let prose = "Intro.\n\n[[map.png|map.png]]: Example.\n\n***\n\nOverview.";
+    fs::write(
+        &index,
+        INDEX.replace("***\n\nOverview.", &format!("---\n\n{prose}")),
+    )?;
+
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    let expected = INDEX
+        .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+        .replace("Overview.", prose);
+    assert_eq!(fs::read_to_string(index)?, expected);
+    Ok(())
+}
+
 /// Checks that an example in the prose cannot replace an asset's only description.
 #[test_case("\\[\\[map.png|map.png\\]\\]: Example."; "escaped duplicate")]
 #[test_case("[[map.png|map.png]]: Example."; "duplicate")]
+#[test_case("[[cafe\u{301}|café]]: Key.\n\n[[café|café]]: Key."; "duplicate Unicode spelling")]
 #[test_case("\\[\\[legend|legend\\]\\]: Key."; "escaped example of a listed page")]
 #[test_case("[[legend|legend]]: Example."; "listed page with a different description")]
 #[test_case("[[legend|legend]]: Key.\n\nImportant."; "example with further prose")]
@@ -479,6 +561,10 @@ fn an_example_cannot_confirm_the_end_of_an_asset_description(example: &str) -> T
     let root = wiki(&sandbox)?;
     let index = root.join("_index.md");
     fs::write(root.join("map.png"), "")?;
+    fs::write(
+        root.join("café.md"),
+        "---\nname: café\ndesc: Key.\n---\n\n# café\n",
+    )?;
     fs::write(
         root.join("legend.md"),
         "---\nname: legend\ndesc: Key.\n---\n\n# legend\n",

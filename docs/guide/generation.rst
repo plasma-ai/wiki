@@ -83,12 +83,19 @@ rewrites only the files that differ. It owns:
    index structure only; escaped wikilinks in page prose are a human fix that
    ``wiki lint`` flags.
 
-   If Wiki cannot tell where the last description ends and your prose
-   begins, it leaves the index alone. Check the row against the child page
+   If Wiki cannot tell where the listing ends and your prose begins, it
+   warns and leaves the index alone. Check the rows against the child pages
    or the last committed index. Restore ``***`` on a line of its own before
-   the overview. If a line such as ``---`` belongs inside the description,
-   escape it as ``\---`` in the index row. Run ``wiki update`` and check
-   the overview in the diff.
+   the overview. If a line such as ``---`` belongs inside a description,
+   escape it as ``\---`` in the index row.
+
+   A rule just below the heading can mark an empty listing. A row between
+   that rule and a later ``***`` could be an example or the only description
+   of a file or folder. Wiki checks the names on disk, including equivalent
+   Unicode spellings. It warns even for a placeholder row if the child
+   has no description of its own. If the row belongs in the listing, remove
+   the first rule. If it is an example, replace the first rule with ``***``.
+   Run ``wiki update`` and check the listing and overview in the diff.
 
 **Tool housekeeping.**
    A missing ``.wiki/settings.json`` (the declared-root marker) is restored as
@@ -474,9 +481,10 @@ its meaning:
    Update repairs the index when it can identify the boundary.
 
 ``Ambiguous index delimiter``
-   A thematic break could be part of the description or the start of the
-   overview. Check the last generated row. Restore the ``***`` delimiter or
-   escape the break in the description before running ``wiki update``.
+   A thematic break makes the end of the listing unclear. Check the rows
+   on either side of the break. Restore the ``***`` delimiter and remove
+   any stray rule or escape a break inside a description before running
+   ``wiki update``.
 
 ``Hyphen dangle (line N)`` / ``Wrapped list marker (line N)``
    Hand-wrapping artifacts: a line break inside a hyphenated word, or a

@@ -6,13 +6,17 @@
 //! reclaims the run of rows that opens its body, so `map` and `lint` say
 //! where one is missing rather than read it as if nothing were wrong.
 
+use std::cell::LazyCell;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use wiki_format::Index;
 use wiki_format::IndexDelimiter;
 use wiki_format::patterns;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
+use wiki_pytext::unicode;
 
 use crate::walk::Folder;
 
@@ -29,6 +33,34 @@ pub static LINK_ROW_SHAPE: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"^\[\[.+?\|.+?\]\](?::\s*.*)?$", Flags::default())
         .expect("the gateway should compile the shape of a link row")
 });
+
+/// Reads disputed rows against the listed children. An exact target wins.
+/// If several names compose to the same spelling, no one child's words
+/// can confirm where the listing ends.
+pub(crate) fn parse_index<T>(
+    text: &str,
+    listed: impl Iterator<Item = (String, T)>,
+    desc: impl Fn(&T) -> String,
+) -> (Index, IndexDelimiter) {
+    let rows = LazyCell::new(|| listed.collect::<HashMap<_, _>>());
+    let aliases = LazyCell::new(|| {
+        let mut names = HashMap::new();
+        for (target, child) in rows.iter() {
+            names
+                .entry(unicode::nfc(target))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(child));
+        }
+        names
+    });
+    wiki_format::parse_index_with(text, DELIMITER, |target| {
+        if let Some(child) = rows.get(target) {
+            return Some(desc(child));
+        }
+        let child = aliases.get(unicode::nfc(target).as_ref())?;
+        Some(child.map_or_else(String::new, &desc))
+    })
+}
 
 /// Returns whether the folder holds entries to link but the index's
 /// generated rows lack their delimiter. A delimiter in prose below a
