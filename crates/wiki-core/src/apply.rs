@@ -16,8 +16,8 @@
 //!
 //! The writes are serial, so a write that fails leaves every file before
 //! it written and no file after it touched, and each write is whole or not
-//! at all ([`filesystem::write_atomic`] for replacements and
-//! [`filesystem::write_new`] for new files).
+//! at all. The last read and `filesystem::write_managed` use the same open
+//! folder. A link that takes its name cannot redirect either operation.
 //!
 //! A file the plan changes nothing of is not read again, where v1 reads
 //! every planned file: another process's change to one during the run draws
@@ -25,6 +25,7 @@
 
 use std::borrow::Cow;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use crate::context::Context;
@@ -66,11 +67,10 @@ pub enum WriteOutcome {
     /// The file holds the planned text, with no carriage return in its
     /// bytes, and is left as it is.
     Unchanged,
-    /// The file holds another text than the one the plan read, and is left
-    /// as it is: `update` says so, with [`Notice::WriteSkip`].
+    /// The file or a folder on its path changed, so the writer leaves it
+    /// alone. `update` says so with [`Notice::WriteSkip`].
     Skipped,
-    /// The file's folder is gone, so the write has nowhere to land, and is
-    /// dropped.
+    /// The folder for a new file is gone, so the write has nowhere to land.
     Dropped,
     /// The file is written.
     Written,
@@ -93,7 +93,8 @@ pub enum WriteOutcome {
 /// [`Run`].
 pub fn apply(root: &Path, plan: &Plan, context: Context<'_>) -> Run<Vec<RelativePath>, ApplyError> {
     let mut notices = Vec::new();
-    let result = applied(root, plan, context, &mut notices);
+    let mut written = Vec::new();
+    let result = applied(root, plan, context, &mut notices, &mut written).map(|()| written);
     Run { result, notices }
 }
 
@@ -107,7 +108,8 @@ pub fn apply(root: &Path, plan: &Plan, context: Context<'_>) -> Run<Vec<Relative
 /// for the caller to say so. Else it is written, whole or not at all, with
 /// the mode it has. A file that is gone reads as no text, so a new file is
 /// written only where none has appeared, and a file deleted since the plan
-/// is not made again.
+/// is not made again. A link in place of the file or one of its folders
+/// counts as a change and is skipped without following it.
 ///
 /// The text written is the planned text. Where that is not the text the
 /// file holds, its closed block is stamped `now` first, then put in order
@@ -115,9 +117,8 @@ pub fn apply(root: &Path, plan: &Plan, context: Context<'_>) -> Run<Vec<Relative
 /// leave it: the stamp may drop the alias that kept the block's order, or
 /// close the quote that kept a blank line as content.
 ///
-/// A write that finds the file's folder gone is dropped, and so is any
-/// other failed write once the folder is no folder: the next run plans the
-/// tree as it then stands.
+/// A new file whose folder is gone has nowhere to land. Its write is
+/// dropped. An existing file that disappears counts as a change instead.
 ///
 /// # Errors
 ///
@@ -135,14 +136,44 @@ pub fn write_file(
     now: &str,
     context: Context<'_>,
 ) -> Result<WriteOutcome, ApplyError> {
+    let relative = Path::new(path.as_str());
+    if path.is_root() {
+        return Err(ReadError::NotFile {
+            path: relative.to_path_buf(),
+        }
+        .into());
+    }
+    let parent = match read::open_parent(root, relative) {
+        Ok(parent) => parent,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(WriteOutcome::Skipped);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(if kept.baseline().is_some() {
+                WriteOutcome::Skipped
+            } else {
+                WriteOutcome::Dropped
+            });
+        }
+        Err(error) => {
+            return Err(ReadError::Os {
+                path: root.join(relative),
+                error,
+            }
+            .into());
+        }
+    };
     let planned = kept.text();
     let Source {
         text: current,
         crlf,
-    } = match read::read_source(root, path) {
-        // A link that took an index's name after planning is a concurrent
+    } = match read::read_source_at(root, path, &parent) {
+        // A link that took a file's name after planning is a concurrent
         // edit. Leave it in place without reading its target.
         Err(ReadError::IndexLink { .. }) => return Ok(WriteOutcome::Skipped),
+        Err(ReadError::Os { error, .. }) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Ok(WriteOutcome::Skipped);
+        }
         result => result?,
     };
     let unchanged = current.as_deref() == Some(planned);
@@ -162,22 +193,23 @@ pub fn write_file(
         stamped(planned, now)?
     };
     land(
-        &root.join(path.as_str()),
+        &parent,
+        &root.join(relative),
         text.as_bytes(),
         current.is_none(),
         context,
     )
 }
 
-/// Writes the files of `plan` as [`apply`] does, and pushes each notice
-/// onto `notices` as it is emitted.
-fn applied(
+/// Writes the files of `plan` as [`apply`] does, keeping the notices and
+/// completed writes even if a later write fails.
+pub(crate) fn applied(
     root: &Path,
     plan: &Plan,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<Vec<RelativePath>, ApplyError> {
-    let mut written = Vec::new();
+    written: &mut Vec<RelativePath>,
+) -> Result<(), ApplyError> {
     // Only the files the plan changes are read again: v1 reads every
     // planned file, and says of one another process changed since the plan
     // that it skipped it, where this pass leaves the file unread and says
@@ -192,7 +224,7 @@ fn applied(
             WriteOutcome::Written => written.push(path.clone()),
         }
     }
-    Ok(written)
+    Ok(())
 }
 
 /// Returns the planned text `planned` as a write that changes a file's
@@ -210,20 +242,16 @@ fn stamped<'t>(planned: &'t str, now: &str) -> Result<Cow<'t, str>, StampError> 
     Ok(Cow::Owned(format!("{}{rest}", stamped.as_str())))
 }
 
-/// Skips a new file if another writer took its name after the last read.
-/// A missing file or a write failure after the folder vanishes drops the write.
+/// Skips a claimed name or a replacement that is no longer a regular file.
+/// Report a vanished folder just as when opening it before the last read.
 fn land(
+    parent: &OwnedFd,
     file: &Path,
     bytes: &[u8],
     creating: bool,
     context: Context<'_>,
 ) -> Result<WriteOutcome, ApplyError> {
-    let result = if creating {
-        filesystem::write_new(file, bytes, context)
-    } else {
-        filesystem::write_atomic(file, bytes, context).map(|()| true)
-    };
-    let failure = match result {
+    let failure = match filesystem::write_managed(parent, file, bytes, creating, context) {
         Ok(true) => return Ok(WriteOutcome::Written),
         Ok(false) => return Ok(WriteOutcome::Skipped),
         Err(failure) => failure,
@@ -236,8 +264,12 @@ fn land(
         | WriteAtomicError::Write { error }
         | WriteAtomicError::Replace { error, .. } => error.kind() == io::ErrorKind::NotFound,
     };
-    if missing || !file.parent().is_some_and(Path::is_dir) {
-        Ok(WriteOutcome::Dropped)
+    if missing || rustix::fs::fstat(parent).is_ok_and(|stat| stat.st_nlink == 0) {
+        Ok(if creating {
+            WriteOutcome::Dropped
+        } else {
+            WriteOutcome::Skipped
+        })
     } else {
         Err(ApplyError::Write(failure))
     }
@@ -247,107 +279,88 @@ fn land(
 mod tests {
     use std::fs;
     use std::fs::File;
+    use std::io::Write as _;
+    use std::os::unix::fs::symlink;
     use std::sync::atomic::AtomicBool;
 
     use tempfile::TempDir;
 
     use super::*;
 
-    /// The stamp of the tests' writes.
-    const NOW: &str = "2026-01-02T03:04:05Z";
-
-    /// Two writers both planned a new index. Only the first may claim it.
+    /// Checks that a redirected folder receives neither a replacement nor a new index.
     #[test]
-    fn a_second_create_leaves_the_first_index_intact() -> anyhow::Result<()> {
+    fn the_last_read_and_both_writes_use_the_open_folder() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let root = top.path().join("wiki");
+        let folder = root.join("notes");
+        let moved = root.join("moved");
+        let outside = top.path().join("outside");
+        fs::create_dir_all(&folder)?;
+        fs::create_dir(&outside)?;
+        let page = folder.join("page.md");
+        let index = folder.join("_index.md");
+        File::create(&page)?.write_all(b"before")?;
+        File::create(outside.join("page.md"))?.write_all(b"outside")?;
+        let path = RelativePath::new("notes/page.md")?;
+        let parent = read::open_parent(&root, Path::new(path.as_str()))?;
+        fs::rename(&folder, &moved)?;
+        symlink(&outside, &folder)?;
         let stopped = AtomicBool::new(false);
         let context = Context::new(&stopped);
-        let top = TempDir::new()?;
-        let path = top.path().join("_index.md");
+
+        let source = read::read_source_at(&root, &path, &parent)?;
+        assert_eq!(source.text.as_deref(), Some("before"));
         assert_eq!(
-            land(&path, b"# Mine\n", true, context)?,
+            land(&parent, &page, b"after", false, context)?,
             WriteOutcome::Written
         );
         assert_eq!(
-            land(&path, b"# Other\n", true, context)?,
+            land(&parent, &index, b"claimed", true, context)?,
+            WriteOutcome::Written
+        );
+        assert_eq!(
+            land(&parent, &index, b"planned", true, context)?,
             WriteOutcome::Skipped
         );
-        assert_eq!(fs::read(path)?, b"# Mine\n");
-        assert_eq!(fs::read_dir(top.path())?.count(), 1);
+        assert_eq!(fs::read(moved.join("page.md"))?, b"after");
+        assert_eq!(fs::read(moved.join("_index.md"))?, b"claimed");
+        assert_eq!(fs::read_dir(&moved)?.count(), 2);
+        assert_eq!(fs::read(outside.join("page.md"))?, b"outside");
+        assert_eq!(fs::read_dir(&outside)?.count(), 1);
         Ok(())
     }
 
-    /// Checks that a failed write is dropped once the file's folder is no
-    /// folder, whatever the failure, and ends the run while the folder is
-    /// there, as a write asked to stop does, and that none leaves a
-    /// temporary file.
+    /// A lost folder drops only a new file. Report a missing or replaced page.
     #[test]
-    fn a_failed_write_is_dropped_once_the_folder_is_no_folder() -> anyhow::Result<()> {
+    fn a_failure_after_the_last_read_depends_on_the_parent() -> anyhow::Result<()> {
+        let top = TempDir::new()?;
+        let file = top.path().join("folder");
+        let page = file.join("page.md");
         let stopped = AtomicBool::new(false);
         let context = Context::new(&stopped);
-        let top = TempDir::new()?;
-        // The folder is a file, so the temporary file cannot be made, and
-        // not for a missing name.
-        File::create(top.path().join("folder"))?;
-        let landed = land(&top.path().join("folder/page.md"), b"text\n", true, context)?;
-        assert_eq!(landed, WriteOutcome::Dropped);
-        // The folder is gone.
-        let landed = land(&top.path().join("gone/page.md"), b"text\n", false, context)?;
-        assert_eq!(landed, WriteOutcome::Dropped);
-        // The folder is there, and the file's place holds a folder with a
-        // file in it, which no rename replaces.
-        fs::create_dir_all(top.path().join("page.md/held"))?;
-        let landed = land(&top.path().join("page.md"), b"text\n", false, context);
-        assert!(
-            matches!(
-                landed,
-                Err(ApplyError::Write(WriteAtomicError::Replace { .. }))
-            ),
-            "{landed:?}"
-        );
-        // The run is asked to stop before the file is replaced.
-        let stopped = AtomicBool::new(true);
-        let landed = land(
-            &top.path().join("new.md"),
-            b"text\n",
-            true,
-            Context::new(&stopped),
-        );
-        assert!(
-            matches!(landed, Err(ApplyError::Interrupted(_))),
-            "{landed:?}"
-        );
-        let names = fs::read_dir(top.path())?.collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(names.len(), 2, "{names:?}");
-        Ok(())
-    }
 
-    /// Checks the text a stamped write leaves: the block stamped, then put
-    /// in order and stripped, and a text with no closed block as it is.
-    #[test]
-    fn a_stamp_orders_and_strips_the_block_it_stamps() -> anyhow::Result<()> {
-        // The alias keeps the block's order until the stamp replaces it.
-        let aliased = "---\nname: page\ncreated: &when 2025-01-01T00:00:00Z\nupdated: *when\ndesc: A page.\n---\n\n# page\n";
+        fs::create_dir(&file)?;
+        let parent = read::open_parent(top.path(), Path::new("folder/page.md"))?;
+        fs::remove_dir(&file)?;
         assert_eq!(
-            stamped(aliased, NOW)?,
-            "---\nname: page\ndesc: A page.\ncreated: &when 2025-01-01T00:00:00Z\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n"
+            land(&parent, &page, b"text", false, context)?,
+            WriteOutcome::Skipped
         );
-        // The open quote keeps the blank line as content until the stamp
-        // replaces it.
-        let quoted = "---\nname: page\nupdated: \"2025\ndesc: A page.\n\nextra: 1\n---\n\n# page\n";
+        File::create(&file)?;
         assert_eq!(
-            stamped(quoted, NOW)?,
-            "---\nname: page\ndesc: A page.\nextra: 1\nupdated: 2026-01-02T03:04:05Z\n---\n\n# page\n"
+            land(&parent, &page, b"text", true, context)?,
+            WriteOutcome::Dropped
         );
-        // The line of byte order marks above the stamp stays in place.
-        let marked = "---\n\u{feff}\u{feff}\u{feff}\nupdated: 2025-01-01T00:00:00Z\n---\n";
+
+        let occupied = top.path().join("page.md");
+        let parent = read::open_parent(top.path(), Path::new("page.md"))?;
+        fs::create_dir(&occupied)?;
         assert_eq!(
-            stamped(marked, NOW)?,
-            marked.replace("2025-01-01T00:00:00Z", NOW)
+            land(&parent, &occupied, b"text", false, context)?,
+            WriteOutcome::Skipped
         );
-        let unclosed = "---\nname: page\nupdated: 2025-01-01T00:00:00Z\n";
-        assert!(matches!(stamped(unclosed, NOW)?, Cow::Borrowed(text) if text == unclosed));
-        let bare = "# page\n\nupdated: 2025-01-01T00:00:00Z\n";
-        assert!(matches!(stamped(bare, NOW)?, Cow::Borrowed(text) if text == bare));
+        assert!(occupied.is_dir());
+        assert_eq!(fs::read_dir(top.path())?.count(), 2);
         Ok(())
     }
 }

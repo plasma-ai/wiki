@@ -16,18 +16,12 @@ use crate::re::translate::Dollar;
 use crate::repr;
 use crate::unicode;
 
-/// The size, in bytes, past which a compiled native pattern is refused, or a
-/// form fitted to a text is passed over for the exact one, and the size the
-/// cache of its lazy automaton may grow to.
-const SIZE_LIMIT: usize = 100 * (1 << 20);
+/// The byte limit for each of the translated text and the compiled pattern.
+/// A form fitted to a text that runs over the limit falls back to the exact one.
+pub(super) const SIZE_LIMIT: usize = 100 * (1 << 20);
 
-/// The deepest nesting of groups the gateway compiles. One level translates
-/// to as many as three native ones (a group that may be left out, of an
-/// alternation, is a choice that holds the group that holds it), an
-/// alternation of the whole pattern to one, and a spelled `\b` or `$` to two
-/// more; the backtracking engine reads at most 63. So every pattern nested
-/// this deep compiles, and one level more does not always.
-const NESTING_LIMIT: usize = 20;
+/// Each worker may fill a lazy automaton cache for each compiled form.
+const DFA_LIMIT: usize = 8 * (1 << 20);
 
 /// Why an operation that returns no [`SearchError`] may expect none: its
 /// caller passes text no repeat runs over for long enough (see [`Pattern`],
@@ -87,23 +81,21 @@ impl Pattern {
     /// its `re` error, [`CompileError::Digits`] for one it rejects with the
     /// `ValueError` of `int`, [`CompileError::Unsupported`] for one that
     /// holds a construct outside the supported set or names a character, and
-    /// [`CompileError::Native`] for one the native engine refuses.
+    /// [`CompileError::Native`] if its translation exceeds 100 MiB or the
+    /// native engine refuses it.
     pub fn new(text: &str, flags: Flags) -> Result<Self, CompileError> {
         let tree = parse::parse(text, flags).tree?;
-        if tree.depth > NESTING_LIMIT {
-            return Err(CompileError::Unsupported {
-                construct: Construct::Nesting,
-            });
-        }
+        let native = translate::translate(&tree, Form::EXACT.boundary, Form::EXACT.dollar)
+            .map_err(|error| CompileError::Native(Box::new(error)))?;
         let pattern = Self {
             text: String::from(text),
             flags,
-            advancing: advancing(&tree)?,
+            advancing: advancing(&tree, &native)?,
             tree,
             forms: [const { OnceLock::new() }; Form::SLOTS],
         };
         let engine = pattern
-            .compile(Form::EXACT, SIZE_LIMIT)
+            .compile(Form::EXACT, native, SIZE_LIMIT)
             .map_err(|error| CompileError::Native(Box::new(error)))?;
         // NOTE: Every other form is compiled when it is first asked for. The
         // exact form under another anchor differs from this one only at its
@@ -442,7 +434,11 @@ impl Pattern {
                     SIZE_LIMIT
                 };
                 self.forms[form.slot(&self.tree)]
-                    .get_or_init(|| self.compile(form, size_limit).ok())
+                    .get_or_init(|| {
+                        let native =
+                            translate::translate(&self.tree, form.boundary, form.dollar).ok()?;
+                        self.compile(form, native, size_limit).ok()
+                    })
                     .as_ref()
             })
             .expect("every form of a pattern should compile once its largest form has")
@@ -456,7 +452,7 @@ impl Pattern {
             return Form::EXACT;
         }
         let mut form = Form::EXACT;
-        if uses.boundary {
+        if uses.boundaries > 0 {
             let ascii_words = text.is_ascii()
                 || text
                     .chars()
@@ -485,11 +481,11 @@ impl Pattern {
     /// compile the filter.
     pub(super) fn line_filter(&self) -> Option<Engine> {
         let uses = self.tree.uses;
-        if uses.backreference || !(uses.boundary || uses.backtracking) {
+        if uses.backreference || (uses.boundaries == 0 && !uses.backtracking) {
             return None;
         }
         compile(
-            &translate::filter(&self.tree),
+            &translate::filter(&self.tree).ok()?,
             Native::Automaton,
             SIZE_LIMIT,
         )
@@ -504,20 +500,24 @@ impl Pattern {
         if uses.backreference || self.tree.width.lo == 0 {
             return None;
         }
+        // If the line filter did not compile, a miss on a line that needs
+        // backtracking could still report a search error.
+        if line_filter.is_none() && (uses.boundaries > 0 || !self.is_automaton_for_lines("")) {
+            return None;
+        }
+        if let Some(filter) = LiteralFilter::new(&self.tree) {
+            return Some(TextFilter::Literals(filter));
+        }
         if translate::within_line(&self.tree.root) {
             return Some(TextFilter::Exact);
         }
-        // If the line filter did not compile, a miss on a line that needs
-        // backtracking could still report a search error.
-        if line_filter.is_none() && (uses.boundary || !self.is_automaton_for_lines("")) {
-            return None;
+        let native = translate::text_filter(&self.tree).ok()?;
+        if let Some(Engine::Automaton(filter)) = line_filter
+            && filter.as_str() == native
+        {
+            return Some(TextFilter::Line);
         }
-        let engine = compile(
-            &translate::text_filter(&self.tree),
-            Native::Automaton,
-            SIZE_LIMIT,
-        )
-        .ok()?;
+        let engine = compile(&native, Native::Automaton, SIZE_LIMIT).ok()?;
         Some(TextFilter::Candidates(engine))
     }
 
@@ -527,7 +527,7 @@ impl Pattern {
     pub(super) fn is_automaton_for_lines(&self, text: &str) -> bool {
         let uses = self.tree.uses;
         !uses.backtracking
-            && (!uses.boundary || text.is_ascii())
+            && (uses.boundaries == 0 || text.is_ascii())
             && matches!(self.search_engine(""), Engine::Automaton(_))
     }
 
@@ -543,7 +543,8 @@ impl Pattern {
     /// Compiles the form a search of any text runs, on the backtracking
     /// engine, which gives up a search past `backtrack_limit` backtracks.
     pub(super) fn bounded(&self, backtrack_limit: usize) -> Engine {
-        let native = translate::translate(&self.tree, Form::EXACT.boundary, Form::EXACT.dollar);
+        let native = translate::translate(&self.tree, Form::EXACT.boundary, Form::EXACT.dollar)
+            .expect("the exact form should fit as it did when the pattern compiled");
         compile(
             &native,
             Native::Backtracking {
@@ -555,8 +556,12 @@ impl Pattern {
         .expect("the form for any text should compile again as it compiled for the pattern")
     }
 
-    fn compile(&self, form: Form, size_limit: usize) -> Result<Engine, NativeError> {
-        let native = translate::translate(&self.tree, form.boundary, form.dollar);
+    fn compile(
+        &self,
+        form: Form,
+        native: String,
+        size_limit: usize,
+    ) -> Result<Engine, NativeError> {
         if form.backtracks(&self.tree) {
             let native = match form.anchor {
                 Anchor::Search | Anchor::Start => native,
@@ -662,9 +667,8 @@ pub enum CompileError {
         /// The first such construct of the pattern.
         construct: Construct,
     },
-    /// The pattern is inside the supported set, and the native engine does
-    /// not compile what it translates to, such as a pattern past the size
-    /// limit.
+    /// The pattern is inside the supported set, but its translation is too
+    /// large or the native engine cannot compile it.
     #[error("the native engine does not compile the pattern")]
     Native(#[source] Box<dyn Error + Send + Sync>),
 }
@@ -772,7 +776,7 @@ impl Form {
     /// Returns whether the form of `tree` needs the backtracking engine.
     fn backtracks(self, tree: &Tree) -> bool {
         tree.uses.backtracking
-            || (tree.uses.boundary && self.boundary == Boundary::Spelled)
+            || (tree.uses.boundaries > 0 && self.boundary == Boundary::Spelled)
             || (tree.uses.dollar && self.dollar == Dollar::Spelled)
     }
 
@@ -818,8 +822,50 @@ enum Native {
 pub(super) enum TextFilter {
     /// The pattern itself decides whether a line matches.
     Exact,
+    /// A miss rules out both a page and a line before the full line filter.
+    Literals(LiteralFilter),
+    /// The line filter also works across newlines.
+    Line,
     /// Only a miss of the filter rules out every line.
     Candidates(Engine),
+}
+
+/// Before running a pattern with wide gaps, check that at least one arm
+/// has all of its required literals, in any order.
+#[derive(Debug)]
+pub(super) struct LiteralFilter {
+    words: regex::RegexSet,
+    arms: Vec<Range<usize>>,
+}
+
+impl LiteralFilter {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the filter compiles only translated literal runs"
+    )]
+    fn new(tree: &Tree) -> Option<Self> {
+        let groups = translate::literal_groups(&tree.root)?;
+        let words = regex::RegexSetBuilder::new(groups.iter().flatten())
+            .size_limit(SIZE_LIMIT)
+            .dfa_size_limit(DFA_LIMIT)
+            .build()
+            .ok()?;
+        let mut arms = Vec::with_capacity(groups.len());
+        let mut start = 0;
+        for group in groups {
+            let end = start + group.len();
+            arms.push(start..end);
+            start = end;
+        }
+        Some(Self { words, arms })
+    }
+
+    pub(super) fn is_match(&self, text: &str) -> bool {
+        let found = self.words.matches(text);
+        self.arms
+            .iter()
+            .any(|arm| arm.clone().all(|i| found.matched(i)))
+    }
 }
 
 /// A compiled native pattern.
@@ -899,13 +945,12 @@ impl Engine {
 
 /// Compiles the form of `tree` that matches no empty text, where the
 /// pattern can match both the empty text and more.
-fn advancing(tree: &Tree) -> Result<Option<Engine>, CompileError> {
+fn advancing(tree: &Tree, native: &str) -> Result<Option<Engine>, CompileError> {
     if tree.width.lo > 0 || tree.width.hi == 0 {
         return Ok(None);
     }
-    let native = translate::translate(tree, Boundary::Spelled, Dollar::Spelled);
     match compile(
-        &native,
+        native,
         Native::Backtracking {
             not_empty: true,
             backtrack_limit: usize::MAX,
@@ -949,7 +994,7 @@ fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, Na
         Native::Automaton => Ok(Engine::Automaton(
             regex::RegexBuilder::new(native)
                 .size_limit(size_limit)
-                .dfa_size_limit(SIZE_LIMIT)
+                .dfa_size_limit(DFA_LIMIT)
                 .build()?,
         )),
         Native::Backtracking {
@@ -959,7 +1004,7 @@ fn compile(native: &str, engine: Native, size_limit: usize) -> Result<Engine, Na
             fancy_regex::RegexBuilder::new(native)
                 .backtrack_limit(backtrack_limit)
                 .delegate_size_limit(size_limit)
-                .delegate_dfa_size_limit(SIZE_LIMIT)
+                .delegate_dfa_size_limit(DFA_LIMIT)
                 .find_not_empty(not_empty)
                 .optimize(false)
                 .build()?,
@@ -1154,154 +1199,5 @@ fn located(message: &str, position: Option<usize>, line_column: Option<LineColum
         }
         (Some(position), None) => format!("{message} at position {position}"),
         (None, _) => String::from(message),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use proptest::prelude::*;
-    use test_case::test_case;
-
-    use super::*;
-
-    /// The pieces of a drawn pattern: `\b` and `$` among constructs of
-    /// every other kind, and those that put a pattern on the backtracking
-    /// engine whatever its text.
-    const PIECES: &[&str] = &[
-        "a", "é", "\\w", "\\W+", "\\b", "\\B", "$", "^", "(a|é)", "\\s*", ".", "[^a]", "(?m:$)",
-        "(?=a)", "(\\w)\\1",
-    ];
-
-    /// The pieces of a text: ASCII and other word characters, and the ends of
-    /// lines.
-    const TEXT: &[&str] = &["a", "é", "²", "_", " ", "-", "\n", "\n\n"];
-
-    /// Checks the engine each form of a pattern runs on: the automaton
-    /// wherever the pattern holds neither a lookaround nor a backreference,
-    /// and its plain spellings of `\b` and `$` fit the text.
-    #[test_case("a+", "a ab", false; "no spelled construct")]
-    #[test_case(r"\ba", "a ab", false; "ascii word characters")]
-    #[test_case(r"\ba", "é ab", true; "a word character past ascii")]
-    #[test_case(r"\ba", "² a", true; "a digit past ascii")]
-    #[test_case(r"\ba", "— a", false; "a character past ascii that is no word character")]
-    #[test_case("a$", "ab", false; "no newline")]
-    #[test_case("a$", "ab\n", false; "one final newline")]
-    #[test_case("a$", "a\nb", false; "a newline inside")]
-    #[test_case("a$", "a\nb\n", true; "a newline inside and a final one")]
-    #[test_case("(?m)a$", "a\nb\n", false; "dollar under multiline")]
-    #[test_case("(?=a)a", "a", true; "lookahead")]
-    #[test_case(r"(a)\1", "aa", true; "backreference")]
-    fn a_form_runs_on_the_engine_it_needs(
-        pattern: &str,
-        text: &str,
-        backtracks: bool,
-    ) -> anyhow::Result<()> {
-        let pattern = Pattern::new(pattern, Flags::default())?;
-        let engine = pattern.engine(Anchor::Search, text);
-        assert_eq!(matches!(engine, Engine::Backtracking(_)), backtracks);
-        Ok(())
-    }
-
-    /// Checks that a form fitted to the text that is past the size limit is
-    /// passed over for the exact one: the automaton unrolls a counted repeat
-    /// of a word boundary or an end, which the backtracking engine keeps as a
-    /// loop, so the exact form compiles under the limit and the fitted one
-    /// would not.
-    #[test_case(r"(?:\w{1,255}\b){1,50}"; "word boundary")]
-    #[test_case(r"(?:\w{1,255}$){1,50}"; "end")]
-    fn a_fitted_form_past_the_size_limit_falls_back_to_the_exact_one(
-        pattern: &str,
-    ) -> anyhow::Result<()> {
-        let pattern = Pattern::new(pattern, Flags::default())?;
-        let engine = pattern.engine(Anchor::Search, "abc");
-        assert!(matches!(engine, Engine::Backtracking(_)));
-        assert!(pattern.is_match("abc"));
-        Ok(())
-    }
-
-    /// Checks both sides of the nesting the gateway compiles, on the pattern
-    /// whose translation nests deepest for its nesting: at the limit it
-    /// compiles, and runs in every form a text may ask for; one level more
-    /// is refused, and its translation is one the backtracking engine does
-    /// not compile, so no deeper limit would hold.
-    #[test_case(r"\b"; "word boundary")]
-    #[test_case("$"; "end")]
-    fn the_nesting_limit_is_the_deepest_that_compiles(leaf: &str) -> anyhow::Result<()> {
-        let pattern = Pattern::new(&deepest(NESTING_LIMIT, leaf), Flags::default())?;
-        for text in ["y", "y\n", "é y\ny\n"] {
-            for anchor in [Anchor::Search, Anchor::Start, Anchor::Whole] {
-                let engine = pattern.engine(anchor, text);
-                assert!(engine.search(text, 0, pattern.groups(), anchor).is_ok());
-            }
-        }
-        let past = deepest(NESTING_LIMIT + 1, leaf);
-        assert!(matches!(
-            Pattern::new(&past, Flags::default()),
-            Err(CompileError::Unsupported {
-                construct: Construct::Nesting
-            })
-        ));
-        let tree = parse::parse(&past, Flags::default()).tree?;
-        let native = translate::translate(&tree, Boundary::Spelled, Dollar::Spelled);
-        assert!(
-            compile(
-                &native,
-                Native::Backtracking {
-                    not_empty: false,
-                    backtrack_limit: usize::MAX,
-                },
-                SIZE_LIMIT
-            )
-            .is_err()
-        );
-        Ok(())
-    }
-
-    /// Returns the pattern whose translation nests deepest for `depth`:
-    /// `depth` levels of a group of an alternation that may be left out,
-    /// around `leaf`, in an alternation of the whole pattern.
-    fn deepest(depth: usize, leaf: &str) -> String {
-        let mut text = String::from(leaf);
-        for _ in 0..depth {
-            text = format!("({text}|y)?");
-        }
-        text + "|z"
-    }
-
-    proptest! {
-        /// Checks that the form a text fits finds what the form for any
-        /// text finds: the same match, groups and all, from every place a
-        /// search may start, and at the start and over the whole text.
-        #[test]
-        fn a_fitted_form_finds_what_the_exact_one_finds(
-            pieces in prop::collection::vec(prop::sample::select(PIECES), 1..5),
-            text in prop::collection::vec(prop::sample::select(TEXT), 0..8),
-        ) {
-            let text = text.concat();
-            let Ok(pattern) = Pattern::new(&pieces.concat(), Flags::default()) else {
-                return Ok(());
-            };
-            let fitted = pattern.fit(&text);
-            for anchor in [Anchor::Search, Anchor::Start, Anchor::Whole] {
-                let compiled = |form: Form| {
-                    pattern
-                        .compile(Form { anchor, ..form }, usize::MAX)
-                        .map_err(|error| TestCaseError::fail(error.to_string()))
-                };
-                let (fitted, exact) = (compiled(fitted)?, compiled(Form::EXACT)?);
-                let starts = match anchor {
-                    Anchor::Search => text.char_indices().map(|(at, _)| at).chain([text.len()]).collect(),
-                    Anchor::Start | Anchor::Whole => vec![0],
-                };
-                for at in starts {
-                    let search = |engine: &Engine| {
-                        engine
-                            .search(&text, at, pattern.groups(), anchor)
-                            .map_err(|error| TestCaseError::fail(error.to_string()))
-                    };
-                    prop_assert_eq!(search(&fitted)?, search(&exact)?, "from {}", at);
-                }
-            }
-        }
     }
 }

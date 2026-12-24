@@ -1,74 +1,51 @@
-//! Tests for how a value is quoted and read: what the function differential
-//! cannot show.
-//!
-//! The differential holds what `quote`, `unquote` and `is_plain_safe` return
-//! to the Python tool on drawn values. These tests pin the two sides of the
-//! places past which a sexagesimal float is quoted, and that `unquote` reads
-//! back every value `quote` writes.
+//! Quoting a scalar for a page and reading it back.
 
 use proptest::prelude::*;
+use wiki_format::Block;
+use wiki_format::FieldValue;
+use wiki_format::quote;
+use wiki_format::unquote;
 
-/// Checks both sides of the places past which a strict reader builds no
-/// float from a sexagesimal one: 173 colons are written plain, and 174 are
-/// written between single quotes, as any value the reader cannot build.
+/// Checks the boundary between plain scalars, quoting for YAML structure and escaping controls.
 #[test]
-fn sexagesimal_float_past_the_range_of_a_double_is_quoted() {
-    let below = format!("1{}.5", ":00".repeat(173));
-    let past = format!("1{}.5", ":00".repeat(174));
-    assert!(wiki_format::is_plain_safe(&below));
-    assert_eq!(wiki_format::quote(&below), below.as_str());
-    assert!(!wiki_format::is_plain_safe(&past));
-    assert_eq!(wiki_format::quote(&past), format!("'{past}'"));
+fn quoting_protects_text_a_reader_could_misinterpret() {
+    for (text, written) in [
+        ("rock 'n roll", "rock 'n roll"),
+        ("https://example.com/a#b", "https://example.com/a#b"),
+        ("2000-02-29", "2000-02-29"),
+        ("1900-02-29", "'1900-02-29'"),
+        ("a: b", "'a: b'"),
+        ("ends:", "'ends:'"),
+        ("Bob's #1", "'Bob''s #1'"),
+        ("- list", "'- list'"),
+        ("[tea]", "'[tea]'"),
+        ("*alias", "'*alias'"),
+        (" space ", "' space '"),
+        ("a\tb", "'a\tb'"),
+        ("a\n\"b\\c\"\u{1f}", "\"a\\n\\\"b\\\\c\\\"\\u001f\""),
+    ] {
+        assert_eq!(quote(text), written, "{text:?}");
+    }
 }
 
-/// The pieces a drawn value is made of: the characters that make a value
-/// quoted, escaped or read as structure, and any other.
-fn value() -> impl Strategy<Value = String> {
-    let marks = vec![
-        "'",
-        "\"",
-        "''",
-        "\\",
-        "\\n",
-        "\\x41",
-        "\\u00e9",
-        ":",
-        ": ",
-        " #",
-        "-",
-        "? ",
-        "[",
-        "&",
-        "*",
-        "!",
-        "%",
-        "@",
-        "`",
-        " ",
-        "\t",
-        "\n",
-        "\r",
-        "\u{0}",
-        "\u{85}",
-        "\u{2028}",
-        "\u{fffe}",
-        "yes",
-        "1",
-        "2001-02-30",
-        "<<",
-    ];
-    let piece = prop_oneof![
-        6 => prop::sample::select(marks).prop_map(str::to_owned),
-        1 => any::<char>().prop_map(String::from),
-    ];
-    prop::collection::vec(piece, 0..10).prop_map(|pieces| pieces.concat())
+/// Checks that a fallback read decodes valid escapes without losing unrecognized source text.
+#[test]
+fn fallback_keeps_invalid_escapes_literal() {
+    let text = r#""\x41\u00e9\U0001f331\q\uD800\U00110000""#;
+    assert_eq!(unquote(text), r"Aé🌱\q\uD800\U00110000");
 }
 
 proptest! {
-    /// Checks that `unquote` reads back every value `quote` writes.
+    /// Checks that both the strict YAML reader and the fallback recover arbitrary scalar text.
     #[test]
-    fn unquote_reads_back_what_quote_writes(value in value()) {
-        let quoted = wiki_format::quote(&value);
-        prop_assert_eq!(wiki_format::unquote(&quoted), value.as_str());
+    fn both_readers_recover_a_written_scalar(value in prop::collection::vec(any::<char>(), 0..48)) {
+        let text: String = value.into_iter().collect();
+        let quoted = quote(&text);
+        prop_assert_eq!(unquote(&quoted), text.as_str());
+        let block = Block::compose(&format!("value: {quoted}"));
+        let Some(FieldValue::Scalar(scalar)) = block.field("value") else {
+            return Err(TestCaseError::fail(format!("{quoted:?}: {:?}", block.issues)));
+        };
+        prop_assert_eq!(&scalar.text, &text);
     }
 }

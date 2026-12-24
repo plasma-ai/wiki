@@ -1,11 +1,7 @@
 //! The `config` command: the Obsidian config of a wiki installed or brought
 //! up to date, and git's merge driver wired again.
 
-use std::path::PathBuf;
-
 use clap::Args;
-use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::merge_driver;
@@ -19,6 +15,7 @@ use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 
 /// The arguments of `config`.
@@ -39,15 +36,8 @@ use crate::config::Config;
         command stops and says to restore it from git."
 )]
 pub(crate) struct ConfigArgs {
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
 }
 
 /// Runs the `config` command: installs the wiki's Obsidian config and wires
@@ -65,14 +55,8 @@ pub(crate) fn run(
     config: &Config,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Resolve,
-        context,
-    )?;
+    let path = args.root.checked_path()?;
+    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     // An attributes file the wiring would read and wait on, or cannot read,
     // or an ignore file its read of an attributes file's changes would, is
     // refused before anything is written.
@@ -84,13 +68,7 @@ pub(crate) fn run(
     // links, so a vault they would refuse is left as it was.
     let offline = init::offline_mode(config);
     let links = TrackedLinks::new(&config.git, context);
-    root::refuse_linked(
-        config,
-        args.path.as_deref(),
-        &resolved.root,
-        Writes::Settings,
-        &links,
-    )?;
+    resolved.refuse_linked(Writes::Settings, &links)?;
     obsidian::check_vault(&resolved.root, offline, &links)?;
     let Run { result, notices } =
         obsidian::update_config(&config.git, &resolved.root, offline, &config.env, context);

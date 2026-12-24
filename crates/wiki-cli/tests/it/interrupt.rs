@@ -1,192 +1,189 @@
-//! Tests for SIGINT, SIGTERM, SIGHUP and SIGQUIT, sent to a probe that
-//! waits for its next request.
+//! Signals delivered to wiki while it waits on a child or input.
 
-use std::io::BufRead as _;
-use std::io::BufReader;
+use std::fs;
 use std::io::Read as _;
-use std::io::Write as _;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt as _;
-use std::process::Child;
-use std::process::ChildStdin;
-use std::process::ChildStdout;
-use std::process::Command;
-use std::process::ExitStatus;
 use std::process::Stdio;
 use std::thread;
-use std::time::Duration;
 use std::time::Instant;
-
-use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::git;
 use crate::support::signal;
+use crate::support::spawned::Spawned;
 
-/// One request of the probe.
-const REQUEST: &str = "{\"name\": \"py_repr\", \"args\": {\"text\": \"x\"}}\n";
-
-/// The answer to [`REQUEST`].
-const ANSWER: &str = "{\"returned\":\"'x'\"}\n";
-
-/// How long a signal is given to arrive, and a run to end.
-const PATIENCE: Duration = Duration::from_millis(300);
-
-/// Checks that SIGINT lets the run go on to its next check of the signal,
-/// where it stops: the request read after the signal is not answered, and
-/// the run, once it has unwound, ends by the signal with nothing printed, so
-/// a shell reports 130 and stops a loop over it.
+/// Checks that Git's ignore rules still apply when the shell ignores SIGCHLD.
 #[test]
-fn sigint_stops_the_run_at_its_next_check_and_ends_it_by_the_signal() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let mut probe = Probe::start(&sandbox)?;
-    signal::send(&probe.child, "INT")?;
-    probe.assert_running()?;
-    probe.stdin.write_all(REQUEST.as_bytes())?;
-    let (status, stdout, stderr) = probe.finish()?;
-    assert_eq!(status.signal(), Some(signal::SIGINT), "{stderr}");
-    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+fn an_ignored_sigchld_preserves_git_status() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    sandbox.git(&root, &["init", "-q"])?;
+    fs::write(root.join(".gitignore"), "draft.md\n")?;
+    fs::write(root.join("draft.md"), "needle\n")?;
+    fs::write(root.join("page.md"), "needle\n")?;
+    let output = sandbox.observe(sandbox.shell("trap '' CHLD; exec \"$0\" match needle"))?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "page.md\n");
+    assert_eq!(output.stderr, "");
     Ok(())
 }
 
-/// Checks that SIGTERM, SIGHUP or SIGQUIT lets the run unwind, and that the
-/// run then ends by the signal, with nothing printed.
-#[test_case("TERM", signal::SIGTERM ; "sigterm")]
-#[test_case("HUP", signal::SIGHUP ; "sighup")]
-#[test_case("QUIT", signal::SIGQUIT ; "sigquit")]
-fn a_stopping_signal_unwinds_and_ends_the_run_by_the_signal(name: &str, killed: i32) -> TestResult {
+/// Checks that a signal during the final diagnostic still ends the process by signal.
+#[test]
+fn sigterm_while_reporting_an_error() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let mut probe = Probe::start(&sandbox)?;
-    signal::send(&probe.child, name)?;
-    probe.assert_running()?;
-    let (status, stdout, stderr) = probe.finish()?;
-    assert_eq!(status.signal(), Some(killed), "{stderr}");
-    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+    let (mut stderr, writer) = UnixStream::pair()?;
+    stderr.set_read_timeout(Some(signal::DEADLINE))?;
+    let mut command = sandbox.command(&["map"]);
+    // Quoting the control bytes makes the diagnostic fill the socket.
+    command
+        .env("WIKI_THREADS", "\x01".repeat(65_536))
+        .stderr(OwnedFd::from(writer));
+    let mut run = Spawned::new(command)?;
+    let mut prefix = [0; 6];
+    stderr.read_exact(&mut prefix)?;
+    assert_eq!(&prefix, b"error:");
+    signal::send(run.child(), "TERM")?;
+    let output = run.finish()?;
+    assert_eq!(output.status.signal(), Some(signal::SIGTERM), "{output:?}");
     Ok(())
 }
 
-/// Checks that SIGINT ends the run by the signal though stderr is closed:
-/// a failed write to stderr changes no ending.
+/// Checks that terminating wiki alone also stops and reaps an unfinished download.
 #[test]
-fn sigint_ends_the_run_by_the_signal_when_stderr_is_closed() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let mut probe = Probe::start(&sandbox)?;
-    drop(probe.child.stderr.take());
-    signal::send(&probe.child, "INT")?;
-    probe.assert_running()?;
-    probe.stdin.write_all(REQUEST.as_bytes())?;
-    let (status, stdout, _) = probe.finish()?;
-    assert_eq!(status.signal(), Some(signal::SIGINT));
-    assert_eq!(stdout, "");
-    Ok(())
-}
+fn sigterm_during_config_reaps_curl_without_reporting_success() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let bin = sandbox.home();
+    symlink(git::real_git()?, bin.join("git"))?;
+    let curl = bin.join("curl");
+    // exec keeps the reported PID and starts no descendant.
+    fs::write(
+        &curl,
+        "#!/bin/sh\necho $$ > \"$HOME/curl.pid\"\nexec /bin/sleep 60\n",
+    )?;
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755))?;
 
-/// Checks that a second signal ends the run at once, though it has not
-/// reached a check of the first.
-#[test]
-fn a_second_signal_ends_the_run_at_once() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let mut probe = Probe::start(&sandbox)?;
-    signal::send(&probe.child, "INT")?;
-    probe.assert_running()?;
-    signal::send(&probe.child, "INT")?;
+    let mut command = sandbox.command(&["config"]);
+    command
+        .env("PATH", &bin)
+        .env("OFFLINE_MODE", "false")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut run = Spawned::new(command)?;
     let deadline = Instant::now() + signal::DEADLINE;
-    let status = loop {
-        if let Some(status) = probe.child.try_wait()? {
-            break status;
+    let pid = loop {
+        if let Ok(pid) = fs::read_to_string(bin.join("curl.pid"))
+            && pid.ends_with('\n')
+        {
+            break pid;
         }
-        anyhow::ensure!(Instant::now() < deadline, "the run did not end");
+        anyhow::ensure!(
+            run.child().try_wait()?.is_none(),
+            "config ended before starting curl"
+        );
+        anyhow::ensure!(Instant::now() < deadline, "curl did not start");
         thread::sleep(signal::POLL);
     };
-    assert_eq!(status.signal(), Some(signal::SIGINT));
+    assert!(signal::alive(pid.trim())?);
+    signal::send(run.child(), "TERM")?;
+    let output = run.finish()?;
+    assert_eq!(output.status.signal(), Some(signal::SIGTERM), "{output:?}");
+    assert!(!signal::alive(pid.trim())?, "curl {pid} survived config");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
     Ok(())
 }
 
-/// Checks that SIGINT, SIGTERM, SIGHUP or SIGQUIT the run inherited as
-/// ignored stays ignored, as v1 leaves it and `nohup` sets SIGHUP: the run
-/// answers its next request and ends as it would have.
-#[test]
-fn a_signal_inherited_as_ignored_is_ignored() -> TestResult {
-    for name in ["INT", "TERM", "HUP", "QUIT"] {
-        let sandbox = Sandbox::new()?;
-        // A shell starts a background job with SIGINT ignored the same way.
-        let ignoring = sandbox.shell(&format!("trap '' {name}; exec \"$0\" _probe"));
-        let mut probe = Probe::spawn(ignoring)?;
-        signal::send(&probe.child, name)?;
-        probe.assert_running()?;
-        probe.stdin.write_all(REQUEST.as_bytes())?;
-        let mut line = String::new();
-        probe.stdout.read_line(&mut line)?;
-        assert_eq!(line, ANSWER, "{name}");
-        let (status, stdout, stderr) = probe.finish()?;
-        assert_eq!(status.code(), Some(0), "{name}: {stderr}");
-        assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""), "{name}");
-    }
-    Ok(())
-}
+#[cfg(feature = "probe")]
+mod probe {
+    use std::io::Write as _;
+    use std::process::Command;
 
-/// A probe that has answered one request and waits for the next, so it
-/// watches for signals.
-struct Probe {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
+    use test_case::test_case;
 
-impl Probe {
-    /// Starts the probe and has it answer one request.
-    fn start(sandbox: &Sandbox) -> TestResult<Self> {
-        Self::spawn(sandbox.command(&["_probe"]))
-    }
+    use super::*;
 
-    /// Starts the probe `command` runs and has it answer one request.
-    fn spawn(mut command: Command) -> TestResult<Self> {
+    const REQUEST: &[u8] = b"{\"name\":\"py_repr\",\"args\":{\"text\":\"x\"}}\n";
+    const REPLY: &[u8] = b"{\"returned\":\"'x'\"}\n";
+
+    /// Starts a probe with its signal handlers installed and its input still open.
+    fn ready(mut command: Command) -> TestResult<(Spawned, UnixStream)> {
+        let (mut reader, writer) = UnixStream::pair()?;
+        reader.set_read_timeout(Some(signal::DEADLINE))?;
         command
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(OwnedFd::from(writer))
             .stderr(Stdio::piped());
-        let mut child = command.spawn()?;
-        let mut stdin = child
+        let mut run = Spawned::new(command)?;
+        run.child()
             .stdin
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("no stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-        let mut stdout = BufReader::new(stdout);
-        stdin.write_all(REQUEST.as_bytes())?;
-        let mut line = String::new();
-        stdout.read_line(&mut line)?;
-        anyhow::ensure!(line == ANSWER, "the probe answered {line:?}");
-        Ok(Self {
-            child,
-            stdin,
-            stdout,
-        })
+            .as_mut()
+            .expect("piped input")
+            .write_all(REQUEST)?;
+        let mut reply = vec![0; REPLY.len()];
+        reader.read_exact(&mut reply)?;
+        assert_eq!(reply, REPLY);
+        Ok((run, reader))
     }
 
-    /// Checks that the probe still runs once a signal has had time to arrive.
-    fn assert_running(&mut self) -> TestResult {
-        thread::sleep(PATIENCE);
-        anyhow::ensure!(self.child.try_wait()?.is_none(), "the run ended");
+    /// Checks that a pending signal stops the next request without answering it.
+    #[test_case("INT", signal::SIGINT ; "interrupt")]
+    #[test_case("TERM", signal::SIGTERM ; "termination")]
+    #[test_case("HUP", signal::SIGHUP ; "hangup")]
+    #[test_case("QUIT", signal::SIGQUIT ; "quit")]
+    fn a_signal_cancels_the_next_request(name: &str, number: i32) -> TestResult {
+        let sandbox = Sandbox::new()?;
+        let (mut run, mut reader) = ready(sandbox.command(&["_probe"]))?;
+        signal::send(run.child(), name)?;
+        let mut input = run.child().stdin.take().expect("piped input");
+        input.write_all(REQUEST)?;
+        drop(input);
+        let output = run.finish()?;
+        assert_eq!(output.status.signal(), Some(number), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert_eq!(reader.read(&mut [0])?, 0);
         Ok(())
     }
 
-    /// Closes stdin and waits for the probe to end; returns its status and
-    /// what it printed after its first answer.
-    fn finish(mut self) -> TestResult<(ExitStatus, String, String)> {
-        drop(self.stdin);
-        let mut stdout = Vec::new();
-        self.stdout.read_to_end(&mut stdout)?;
-        let mut stderr = Vec::new();
-        if let Some(mut pipe) = self.child.stderr.take() {
-            pipe.read_to_end(&mut stderr)?;
+    /// Checks that the second signal ends the probe even while stdin remains open.
+    #[test]
+    fn a_second_signal_stops_the_blocked_reader() -> TestResult {
+        let sandbox = Sandbox::new()?;
+        let (mut run, _reader) = ready(sandbox.command(&["_probe"]))?;
+        let _input = run.child().stdin.take().expect("piped input");
+        drop(run.child().stderr.take());
+        signal::send(run.child(), "INT")?;
+        signal::send(run.child(), "TERM")?;
+        let output = run.finish()?;
+        assert_eq!(output.status.signal(), Some(signal::SIGTERM), "{output:?}");
+        Ok(())
+    }
+
+    /// Checks that a shell's ignored signals leave subsequent requests intact.
+    #[test]
+    fn inherited_ignored_signals_stay_ignored() -> TestResult {
+        let sandbox = Sandbox::new()?;
+        let (mut run, mut reader) =
+            ready(sandbox.shell("trap '' INT HUP TERM QUIT; exec \"$0\" _probe"))?;
+        for name in ["INT", "HUP", "TERM", "QUIT"] {
+            signal::send(run.child(), name)?;
         }
-        let status = self.child.wait()?;
-        Ok((
-            status,
-            String::from_utf8(stdout)?,
-            String::from_utf8(stderr)?,
-        ))
+        run.child()
+            .stdin
+            .take()
+            .expect("piped input")
+            .write_all(REQUEST)?;
+        let output = run.finish()?;
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let mut reply = Vec::new();
+        reader.read_to_end(&mut reply)?;
+        assert_eq!(reply, REPLY);
+        Ok(())
     }
 }

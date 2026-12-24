@@ -12,12 +12,11 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 impl Sandbox {
-    /// Runs git with `args` in `dir` and returns what it prints, without the
-    /// final line break.
+    /// Builds a Git command with a private home and fixed identity.
     ///
     /// The command sees no configuration but git's defaults, and commits
     /// under a fixed name and date.
-    pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> TestResult<String> {
+    pub(crate) fn git_command(&self, dir: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command
             .args(args)
@@ -32,10 +31,17 @@ impl Sandbox {
             .env("GIT_COMMITTER_NAME", "Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z");
-        if let Some(path) = env::var_os("PATH") {
-            command.env("PATH", path);
+        for name in ["PATH", "LLVM_PROFILE_FILE"] {
+            if let Some(value) = env::var_os(name) {
+                command.env(name, value);
+            }
         }
-        let output = command.output()?;
+        command
+    }
+
+    /// Runs Git and returns stdout without the final line break.
+    pub(crate) fn git(&self, dir: &Path, args: &[&str]) -> TestResult<String> {
+        let output = self.git_command(dir, args).output()?;
         anyhow::ensure!(
             output.status.success(),
             "git {args:?} should succeed: {}",

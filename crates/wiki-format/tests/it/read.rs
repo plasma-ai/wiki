@@ -1,214 +1,195 @@
-//! Tests for the readers of a block's fields: what the function differential
-//! cannot show.
-//!
-//! The differential holds each reader to v1 on drawn blocks and on every
-//! block of the corpora, through the composed block and through the line
-//! grammar. These tests pin that no block, key or line makes a reader panic,
-//! including the lines v1 reads past the end of, but for the one input
-//! `is_unset_field` states it panics on, each branch of the line grammar's
-//! reader and the answers the draws seldom reach, with v1's answers, and the
-//! longest key a block composes.
+//! The fields a page exposes to the index, search and lint.
 
-use proptest::prelude::*;
+use test_case::test_case;
+use wiki_format::BlockKind;
 use wiki_format::Frontmatter;
+use wiki_format::IssueCause;
 use wiki_format::LineKey;
 use wiki_format::ReadFieldError;
 
-use crate::support;
+use crate::support::TestResult;
 
-/// The keys every reader is asked for: those v1 reads, and others a drawn
-/// block holds, one of them across two lines.
-const KEYS: [&str; 8] = ["name", "title", "desc", "category", "tags", "k", "", "a\nk"];
+/// Checks that a mapping without editable key lines still supplies its description.
+#[test_case("{desc: Read me., tags: [tea]}", None; "flow root")]
+#[test_case("  desc: Read me.\n  tags: [tea]", None; "indented root")]
+#[test_case("<<: {name: old}\ndesc: Read me.\ntags: [tea]", Some("[tea]"); "merge key")]
+fn reading_a_mapping_does_not_require_editable_keys(body: &str, tags: Option<&str>) -> TestResult {
+    let page = Frontmatter::new(format!("---\n{body}\n---"));
+    assert!(page.is_unaddressable());
+    assert_eq!(page.desc()?.as_deref(), Some("Read me."));
+    assert!(page.is_collection_field("tags"));
+    assert_eq!(page.read_field("tags")?.as_deref(), tags);
+    Ok(())
+}
 
-/// Returns the pieces a drawn block is made of: fences, keys and their
-/// colons, a key across two lines, quotes left open and closed with escapes
-/// inside, the headers of block scalars, flow brackets, items, comments,
-/// node properties, byte order marks, indentation, characters of every width
-/// in UTF-8, and whatever else a text holds.
-fn block() -> impl Strategy<Value = String> {
-    let marks = vec![
+/// Checks that a key inside a list cannot masquerade as a page field.
+#[test_case("# reserved", BlockKind::Empty; "comments only")]
+#[test_case("just a sentence", BlockKind::NonMapping; "sentence")]
+#[test_case("- name: sample\n  desc: Item.", BlockKind::NonMapping; "list of records")]
+fn an_empty_or_nonmapping_body_has_no_fields(body: &str, kind: BlockKind) -> TestResult {
+    let page = Frontmatter::new(format!("---\n{body}\n---"));
+    assert_eq!(page.block().kind, kind);
+    assert_eq!(page.is_nonmapping(), kind == BlockKind::NonMapping);
+    assert_eq!(page.name()?, None);
+    assert_eq!(page.desc()?, None);
+    Ok(())
+}
+
+/// Checks that headings and labels occupy one line while descriptions keep their paragraphs.
+#[test]
+fn scalar_fields_keep_their_intended_breaks() -> TestResult {
+    let page = Frontmatter::new(concat!(
         "---\n",
-        "\n---",
-        "...\n",
-        "\n",
-        "\n",
-        "\n  ",
-        "\n ",
-        "name: ",
-        "title:",
-        "desc: ",
-        "category: ",
-        "tags:",
-        "k:",
-        "a\nk:",
-        ": ",
-        "- ",
-        "# c",
-        " # c",
-        "\"",
-        "'",
-        "\\t",
-        "\\x01",
-        "\\",
-        "|",
-        ">-",
-        "|2",
-        "null",
-        "!!str ",
-        "&a ",
-        "!t ",
-        "[",
-        "]",
-        "{",
-        "}",
-        ",",
-        "\u{feff}",
-        "\r",
-        "\0",
-    ];
-    let others = vec!["a", "\u{e9}", "\u{4e2d}", "\u{1f600}", "\t", "\u{3000}"];
-    let piece = prop_oneof![
-        5 => prop::sample::select(marks).prop_map(str::to_owned),
-        2 => prop::sample::select(others).prop_map(str::to_owned),
-        1 => any::<char>().prop_map(String::from),
-    ];
-    prop::collection::vec(piece, 0..32).prop_map(|pieces| pieces.concat())
+        "name: |\n  café\n  menu\n",
+        "title: \"Tea\\r\\n  for two\"\n",
+        "category:\n  Hot\n  drinks\n",
+        "desc: >+\n  A cup\n  of tea.\n\n  No sugar.\n\n",
+        "---",
+    ));
+    assert_eq!(page.name()?.as_deref(), Some("café menu"));
+    assert_eq!(page.title()?, "Tea for two");
+    assert_eq!(page.category()?, "Hot drinks");
+    assert_eq!(page.desc()?.as_deref(), Some("A cup of tea.\nNo sugar."));
+    Ok(())
 }
 
-proptest! {
-    /// Checks that every reader takes any block and key, that a search of a
-    /// line takes any line and any key, and that the lines of the fields of
-    /// a file are lines of the lines it is given, which may end above the
-    /// end of its block.
-    #[test]
-    fn no_block_key_or_line_panics(text in block(), cut in 0..40_usize) {
-        let block = Frontmatter::new(text.as_str());
-        support::ran((block.name(), block.title(), block.desc(), block.category()));
-        support::ran((block.comment_cuts_desc(), block.scalar_fields(), block.line_keys()));
-        for key in KEYS {
-            support::ran((block.read_field(key), block.read_field_lines(key)));
-            support::ran((block.is_collection_field(key), block.quoted_controls(key)));
-            // A key with a line break is the input it states it panics on.
-            if !key.contains('\n') {
-                support::ran(block.is_unset_field(key));
-            }
-        }
-        let lines: Vec<&str> = text.split('\n').collect();
-        for line in &lines {
-            for key in [LineKey::Grammar, LineKey::Unkeyed, LineKey::Composed("name")] {
-                support::ran(wiki_format::field_value(line, key));
-            }
-            support::ran(wiki_format::join_lines(line));
-        }
-        let given = &lines[..cut.min(lines.len())];
-        let ranges = block.field_line_ranges(given, &KEYS);
-        prop_assert!(
-            ranges.iter().all(|&line| line >= 2 && line <= given.len()),
-            "{ranges:?} of {} lines", given.len()
-        );
-    }
-}
-
-/// A block the strict reader rejects, a key, and the value v1's line grammar
-/// reads for the key.
-struct Read {
-    name: &'static str,
-    text: &'static str,
-    key: &'static str,
-    value: Option<&'static str>,
-}
-
-/// Checks each branch by which the line grammar reads a field of a block the
-/// strict reader rejects, against v1's answers. An open flow collection on
-/// the last line makes each block one the reader rejects.
+/// Checks that a damaged neighbor does not hide folded text, quoted hashes or the following key.
 #[test]
-fn each_branch_of_the_line_grammar_reads_as_v1_reads() {
-    let rows = [
-        Read {
-            name: "a quoted value closed on its key line, a comment after it",
-            text: "---\ndesc: \"a\" # c\nx: [\n---",
-            key: "desc",
-            value: Some("a"),
-        },
-        Read {
-            name: "a quoted value a key line ends before its close",
-            text: "---\ndesc: \"a\n  b\nname: c\nx: [\n---",
-            key: "desc",
-            value: Some("\"a b"),
-        },
-        Read {
-            name: "a quoted value whose quote closes no line",
-            text: "---\ndesc: \"a\n  b\n  c\" d\nx: [\n---",
-            key: "desc",
-            value: Some("\"a b c\" d"),
-        },
-        Read {
-            name: "a flow collection a key line ends before its close",
-            text: "---\ntags: [a,\nname: b\nx: [\n---",
-            key: "tags",
-            value: Some("[a,"),
-        },
-        Read {
-            name: "a bare key over a quoted value closed on its line",
-            text: "---\ndesc:\n  \"a\" # c\nx: [\n---",
-            key: "desc",
-            value: Some("a"),
-        },
-        Read {
-            name: "a literal block with an indentation indicator",
-            text: "---\ndesc: |2\n   x\n  y\nx: [\n---",
-            key: "desc",
-            value: Some("x\ny"),
-        },
-        Read {
-            name: "a folded block",
-            text: "---\ndesc: >\n  a\n  b\nx: [\n---",
-            key: "desc",
-            value: Some("a b"),
-        },
-    ];
-    let mut wrong = Vec::new();
-    for row in &rows {
-        let block = Frontmatter::new(row.text);
-        let read = (block.read_field_lines(row.key), block.read_field(row.key));
-        let value = row.value.map(str::to_owned);
-        if read != (value.clone(), Ok(value.map(Into::into))) {
-            wrong.push(row.name);
-        }
-    }
-    assert_eq!(wrong, Vec::<&str>::new());
-}
-
-/// Checks how a collection reads in a flow mapping and in an open block,
-/// and that a comment marker inside a quoted description is text.
-#[test]
-fn collections_and_a_quoted_desc_read_as_written() {
-    assert!(!Frontmatter::new("---\ntags: [x]\n---").is_unset_field("tags"));
+fn malformed_yaml_falls_back_to_the_authored_lines() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\n",
+        "note: apple: pear\n",
+        "\u{feff}\u{feff}title: 'Bob''s #1' # ignore\n",
+        "\u{feff}\u{feff}desc: >-\n  First\n  paragraph.\n\n  Second.\n",
+        "category: rock 'n roll # ignore\n",
+        "tags: [\"black\n  # tea\", # outside\n  green]\n",
+        "name: next\n",
+        "---",
+    ));
+    let findings: Vec<_> = page
+        .issues()
+        .iter()
+        .map(|issue| (issue.cause, issue.line))
+        .collect();
+    assert_eq!(findings, [(IssueCause::Parse, 2)]);
+    assert_eq!(page.read_field("note")?.as_deref(), Some("apple: pear"));
+    assert_eq!(page.title()?, "Bob's #1");
+    assert_eq!(page.desc()?.as_deref(), Some("First paragraph.\nSecond."));
+    assert_eq!(page.category()?, "rock 'n roll");
     assert_eq!(
-        Frontmatter::new("---\n{tags: [x]}\n---").read_field("tags"),
-        Ok(None)
+        page.read_field("tags")?.as_deref(),
+        Some("[\"black # tea\", green]")
     );
-    assert!(!Frontmatter::new("---\ndesc: 'a # b'\n---").comment_cuts_desc());
-    let open = |key: &str| Frontmatter::new(format!("---\n{key}: [x]"));
-    let no_key_line = |key: &str| ReadFieldError::NoKeyLine(key.to_owned());
-    assert_eq!(open("tags").read_field("tags"), Err(no_key_line("tags")));
-    assert_eq!(open("name").name(), Err(no_key_line("name")));
-    assert_eq!(open("title").title(), Err(no_key_line("title")));
-    assert_eq!(open("desc").desc(), Err(no_key_line("desc")));
-    assert_eq!(open("category").category(), Err(no_key_line("category")));
+    assert_eq!(page.name()?.as_deref(), Some("next"));
+    Ok(())
 }
 
-/// Checks that the longest key a block composes, a simple key of 1,024
-/// characters, each of four bytes, reads its value through the line grammar
-/// and through a line the composed block names as its key line.
+/// Checks that the fallback reader stops at the next field even without a closing quote or bracket.
+#[test_case("\"a\n  b", "\"a b"; "unclosed quote")]
+#[test_case("\"a\n  b\" tail", "\"a b\" tail"; "quote inside the text")]
+#[test_case("[a,", "[a,"; "open collection")]
+#[test_case("\n  \"a # b\" # c", "a # b"; "quote below a bare key")]
+#[test_case("|2\n   x\n  y\n z", "x\ny"; "literal with explicit indentation")]
+#[test_case("> inline.", "inline."; "text on the indicator line")]
+#[test_case("'Bob's #1' # c", "Bob's #1"; "apostrophe inside quotes")]
+fn an_incomplete_description_keeps_its_own_text(value: &str, expected: &str) -> TestResult {
+    let page = Frontmatter::new(format!("---\ndesc: {value}\nname: next\nbroken: [\n---"));
+    assert_eq!(page.desc()?.as_deref(), Some(expected));
+    assert_eq!(page.name()?.as_deref(), Some("next"));
+    Ok(())
+}
+
+/// Checks that only a comment after plain text cuts a description short.
+#[test_case("Kiwi\n  fruit # cut.", "Kiwi fruit", true; "comment in a continuation")]
+#[test_case("'Kiwi # fruit'", "Kiwi # fruit", false; "quoted hash")]
+#[test_case("Kiwi\n\u{feff}\u{feff}  # cut.", "Kiwi", false; "marked comment line")]
+#[test_case("Kiwi#1.", "Kiwi#1.", false; "hash within a word")]
+fn a_comment_can_end_a_plain_description(value: &str, text: &str, cut: bool) -> TestResult {
+    let page = Frontmatter::new(format!("---\ndesc: {value}\n---"));
+    assert_eq!(page.desc()?.as_deref(), Some(text));
+    assert_eq!(page.comment_cuts_desc(), cut);
+    Ok(())
+}
+
+/// Checks that double quotes decode escapes and lint sees each control once before text cleanup.
 #[test]
-fn the_longest_key_a_block_composes_reads_its_value() {
-    let key = "\u{1F600}".repeat(1024);
+fn decoded_controls_keep_their_order() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\n",
+        "desc: \"\\frac\\0b\\f\\r\\nend.\"\n",
+        "title: '\\frac'\n",
+        "---",
+    ));
+    assert_eq!(page.quoted_controls("desc"), ['\x0c', '\0', '\r', '\n']);
+    assert_eq!(page.desc()?.as_deref(), Some("\x0cracb\x0c\nend."));
+    assert!(page.quoted_controls("title").is_empty());
+    assert_eq!(page.title()?, "\\frac");
+    Ok(())
+}
+
+/// Checks that collections contribute their items to search, with no anchors or comments.
+#[test]
+fn collection_fields_keep_quoted_comments_and_drop_other_comments() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\n",
+        "tags: &list [tea, 'ice\n  # cold', # skip\n  chai]\n",
+        "\u{feff}\u{feff}# private\n",
+        "desc:\n  topic: tea\n",
+        "---",
+    ));
+    assert!(page.is_collection_field("desc"));
+    assert_eq!(page.desc()?.as_deref(), Some("topic: tea"));
+    assert_eq!(
+        page.read_field("tags")?.as_deref(),
+        Some("[tea, 'ice # cold', chai]")
+    );
+    Ok(())
+}
+
+/// Checks that an incomplete collection fails explicitly when its key has no closing line break.
+#[test]
+fn an_unterminated_last_collection_reports_its_key() {
+    let page = Frontmatter::new("---\ntags: [tea]");
+    assert_eq!(
+        page.read_field("tags"),
+        Err(ReadFieldError::NoKeyLine("tags".to_owned()))
+    );
+}
+
+/// Checks that search can strip a composed key while keeping a key-shaped continuation intact.
+#[test]
+fn search_reads_each_line_with_its_own_key() {
+    let page = Frontmatter::new("---\n'Bob''s key': &t 'Tea #1' # skip\ndesc: \"a\nname: b\"\n---");
+    let lines = page.line_keys();
+    assert_eq!(
+        lines.into_iter().collect::<Vec<_>>(),
+        [(2, "Bob's key"), (3, "desc")]
+    );
+    assert_eq!(
+        wiki_format::field_value(
+            "'Bob''s key': &t 'Tea #1' # skip",
+            LineKey::Composed("Bob's key")
+        ),
+        "Tea #1"
+    );
+    assert_eq!(
+        wiki_format::field_value("name: b\"", LineKey::Unkeyed),
+        "name: b\""
+    );
+}
+
+/// Checks that a maximum-length Unicode key works both as YAML and in the fallback grammar.
+#[test]
+fn a_simple_key_can_have_1024_four_byte_characters() -> TestResult {
+    let key = "😀".repeat(1024);
     let line = format!("{key}: v");
-    let block = Frontmatter::new(format!("---\n{line}\n---\n"));
-    assert_eq!(block.read_field_lines(&key), Some("v".to_owned()));
+    let page = Frontmatter::new(format!("---\n{line}\n---"));
+    assert!(page.issues().is_empty(), "{:?}", page.issues());
+    assert_eq!(page.read_field(&key)?.as_deref(), Some("v"));
+    assert_eq!(page.read_field_lines(&key).as_deref(), Some("v"));
     assert_eq!(
         wiki_format::field_value(&line, LineKey::Composed(&key)),
         "v"
     );
+    Ok(())
 }

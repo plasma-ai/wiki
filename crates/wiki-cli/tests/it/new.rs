@@ -1,21 +1,17 @@
-//! Tests for `new` that v1's tests do not hold: the order of the checks of
-//! its arguments; the form of the notices of its sweep before the index it
-//! made or its refusal, and the line that closes them; a run that SIGINT or
-//! SIGTERM stops once the index is written; and a name that is not UTF-8
-//! outside the parent, refused before the write. Every test of v1's also
-//! runs against the binary in the v1 comparison.
+//! Tests for turning pages and raw folders into indexed sections.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt as _;
-use std::path::Path;
-use std::path::PathBuf;
+use std::process::Command;
 use std::process::Stdio;
 use std::thread;
 use std::time::Instant;
 
-use insta::assert_snapshot;
+use serde_json::Value;
+use serde_json::json;
 use test_case::test_case;
 
 use crate::support::Sandbox;
@@ -23,370 +19,594 @@ use crate::support::TestResult;
 use crate::support::git;
 use crate::support::signal;
 use crate::support::spawned::Spawned;
+use crate::support::tree::tree;
 
-/// The count of folders of the wiki whose sweep a signal stops.
-const FOLDERS: usize = 2;
+/// The stamps of the starting wiki.
+const STAMPS: &str = "created: 2025-01-01T00:00:00Z\nupdated: 2025-01-02T00:00:00Z";
 
-/// The count of bare pages in each of its folders.
-const PAGES: usize = 3;
+/// The instant the section is created.
+const NOW: &str = "2026-03-04T05:06:07Z";
 
-/// The text of each of its pages.
-const BARE: &str = "Text.\n";
-
-/// Checks that the arguments are checked in v1's order before the wiki is
-/// found: an empty `--path`, then the name, `--desc` and `--content`, each
-/// refused in v1's words where it is not UTF-8; and that a `--path` inside
-/// the wiki is then refused, since the name is read from the root.
+/// Checks that a moved page keeps its authored content and only its prose links need repair.
 #[test]
-fn the_arguments_are_checked_in_v1s_order() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let run = |args: &[&[u8]]| {
-        let mut command = sandbox.command(&["new"]);
-        command.args(args.iter().map(|arg| OsStr::from_bytes(arg)));
-        sandbox.observe(command)
-    };
-    assert_snapshot!(run(&[b"\xff", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b""])?, @"
-    ------- stderr -------
-    error: Invalid value: --path must not be empty.
-    [exit status: 2]
-    ");
-    assert_snapshot!(run(&[b"\xff", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
-    ------- stderr -------
-    error: Invalid value: NAME is not valid UTF-8.
-    [exit status: 2]
-    ");
-    assert_snapshot!(run(&[b"fresh", b"--desc", b"\xff", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
-    ------- stderr -------
-    error: Invalid value: --desc is not valid UTF-8.
-    [exit status: 2]
-    ");
-    assert_snapshot!(run(&[b"fresh", b"--desc", b"D.", b"--content", b"\xff", b"--path", b"nowhere"])?, @"
-    ------- stderr -------
-    error: Invalid value: --content is not valid UTF-8.
-    [exit status: 2]
-    ");
-    let inside = root.join("notes");
-    assert_snapshot!(run(&[b"fresh", b"--desc", b"D.", b"--content", b"C.", b"--path", inside.as_os_str().as_bytes()])?, @"
-    ------- stderr -------
-    error: Path is inside the wiki at: [ROOT]/work/w; pass --path [ROOT]/work/w and the root-relative name.
-    [exit status: 2]
-    ");
-    assert!(!root.join("notes/fresh").exists());
-    Ok(())
-}
+fn a_page_becomes_a_section() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    let home = root.join("_index.md");
+    let overview = format!(
+        "---\nname: wiki\ndesc: A wiki.\n{STAMPS}\n---\n\n# wiki\n\n\
+         [[topics/_index|topics/]]: Topics.\n\n***\n\nSee [[topics/tools|the tools]].\n"
+    );
+    fs::write(&home, &overview)?;
+    let parent = root.join("topics/_index.md");
+    fs::write(
+        &parent,
+        format!(
+            "---\nname: topics\ndesc: Topics.\n{STAMPS}\n---\n\n# topics\n\n[[_index|..]]\n\n\
+             [[topics/tools|tools]]: How to build.\n\n***\n\nOur projects.\n"
+        ),
+    )?;
+    let fields = "title: Build tools\ndesc: How to build.\nowner: Ada # primary contact";
+    let body = "# Build tools\n\nRun `make`.  \nThen run `make check`.";
+    let original = root.join("topics/tools.md");
+    fs::write(
+        &original,
+        format!("---\nname: topics/tools\n{fields}\n{STAMPS}\n---\n\n{body}"),
+    )?;
 
-/// Checks that `--desc` and `--content` each take text that opens with a
-/// dash from the next argument, as a description or content may.
-#[test]
-fn the_text_options_take_a_value_that_opens_with_a_dash() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let path = root.display().to_string();
-    let output = sandbox.run(&[
-        "new",
-        "fresh",
-        "--desc",
-        "-d",
-        "--content",
-        "--c",
-        "--path",
-        &path,
-    ])?;
+    let folder = root.join("topics/tools");
+    fs::create_dir(&folder)?;
+    let moved = folder.join("build.md");
+    fs::rename(&original, &moved)?;
+    let mut command = request(
+        &sandbox,
+        "topics/tools",
+        "Tools for work.\nBuild and test.",
+        "Pick a tool.\n\nSee [[topics/tools/build]].",
+    );
+    command.env("WIKI_FREEZE_TIME", NOW);
+    let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
-    let index = String::from_utf8(fs::read(root.join("fresh/_index.md"))?)?;
-    assert!(index.contains("\ndesc: -d\n"), "{index}");
-    assert!(index.ends_with("\n***\n\n--c\n"), "{index}");
-    Ok(())
-}
+    assert_eq!(output.stdout, "");
+    assert!(
+        output
+            .stderr
+            .starts_with("warning: WIKI_FREEZE_TIME is set:"),
+        "{output}"
+    );
+    assert!(output.stderr.contains("Added 2 new links\n"), "{output}");
+    assert!(output.stderr.contains("Pruned 1 broken link\n"), "{output}");
+    assert!(
+        output.stderr.ends_with("Created topics/tools/_index.md.\n"),
+        "{output}"
+    );
 
-/// Checks that a run prints its sweep's notices condensed as a write's on
-/// stderr, then the index it made on stdout; and that a refusal prints the
-/// notices said before it, the settings warnings, then the error.
-#[test]
-fn the_sweeps_notices_print_before_the_index_or_the_refusal() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let path = root.display().to_string();
-    let new = |name: &str| {
-        sandbox.run(&[
-            "new",
-            name,
-            "--desc",
-            "The raw files.",
-            "--content",
-            "Its content.",
-            "--path",
-            &path,
-        ])
+    let changed = format!("created: 2025-01-01T00:00:00Z\nupdated: {NOW}");
+    assert!(!original.exists());
+    assert_eq!(
+        fs::read_to_string(moved)?,
+        format!("---\nname: topics/tools/build\n{fields}\n{changed}\n---\n\n{body}")
+    );
+    assert_eq!(
+        fs::read_to_string(folder.join("_index.md"))?,
+        format!(
+            "---\nname: topics/tools\ndesc: |\n  Tools for work.\n  Build and test.\ntags: []\nsources: []\n\
+             created: {NOW}\nupdated: {NOW}\n---\n\n# topics/tools\n\n[[topics/_index|..]]\n\n\
+             [[topics/tools/build|build]]: How to build.\n\n***\n\nPick a tool.\n\nSee [[topics/tools/build]].\n"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(parent)?,
+        format!(
+            "---\nname: topics\ndesc: Topics.\n{changed}\n---\n\n# topics\n\n[[_index|..]]\n\n\
+             [[topics/tools/_index|tools/]]: Tools for work.\nBuild and test.\n\n***\n\nOur projects.\n"
+        )
+    );
+    assert_eq!(fs::read_to_string(&home)?, overview);
+
+    let lint = |code| -> TestResult<Value> {
+        let output = sandbox.run(&["lint", "--json", "--path", "wiki"])?;
+        assert_eq!(output.status.code(), Some(code), "{output}");
+        assert_eq!(output.stderr, "");
+        Ok(serde_json::from_str(&output.stdout)?)
     };
-    assert_snapshot!(new("notes/raw")?, @"
-    ------- stderr -------
-    Adopted 2 bare pages (frontmatter added)
-    Added 4 new links
-    Pruned 1 broken link
-    Recreated .wiki/cache/ (derived counts cache)
-    Created notes/raw/_index.md.
-    ");
-    fs::write(root.join(".wiki/settings.json"), r#"{"bogus": 1}"#)?;
-    assert_snapshot!(new("notes/raw")?, @"
-    ------- stderr -------
-    warning: .wiki/settings.json: unknown key 'bogus' (ignored)
-    error: Index already exists: notes/raw/_index.md (edit it; the generator never overwrites).
-    [exit status: 2]
-    ");
+    assert_eq!(
+        lint(1)?,
+        json!({
+            "issues": [{
+                "severity": "issue",
+                "kind": "directory_link",
+                "path": "_index.md",
+                "target": "topics/tools",
+                "canonical": "topics/tools/_index",
+                "text": "_index.md: Link [[topics/tools|the tools]] targets a folder, not a page (use [[topics/tools/_index|the tools]])"
+            }],
+            "notes": [],
+            "summary": {"issues": 1, "notes": 0}
+        })
+    );
+    fs::write(
+        home,
+        overview.replace("topics/tools|", "topics/tools/_index|"),
+    )?;
+    assert_eq!(
+        lint(0)?,
+        json!({"issues": [], "notes": [], "summary": {"issues": 0, "notes": 0}})
+    );
     Ok(())
 }
 
-/// Checks that a kind of notice that changes no file, counted, closes the
-/// notices with the line that names the check that lists each, as v1's
-/// `new` words it: `new` takes no `--full`. `--quiet` drops that hint and
-/// the `Created` line, and keeps the notices.
+/// Checks that creation wires raw files and adopts siblings only inside the parent.
 #[test]
-fn a_counted_note_closes_with_the_check_that_lists_it() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    for page in ["a|b.md", "c|d.md"] {
-        fs::write(root.join("notes").join(page), "Text.\n")?;
-    }
-    let path = root.display().to_string();
-    let args = [
-        "new",
-        "notes/fresh",
-        "--desc",
-        "A fresh folder.",
-        "--content",
-        "Its content.",
-        "--path",
-        &path,
-    ];
-    assert_snapshot!(sandbox.run(&args)?, @"
-    ------- stderr -------
-    Adopted 4 bare pages (frontmatter added)
-    Created 1 new index (fill in its desc)
-    Added 5 new links
-    warning: Skipped 2 invalid names
-    Pruned 1 broken link
-    Recreated .wiki/cache/ (derived counts cache)
-    hint: Run `wiki update --check --full` to list each line.
-    Created notes/fresh/_index.md.
-    ");
-    let args = [
-        "--quiet",
-        "new",
-        "notes/other",
-        "--desc",
-        "Another folder.",
-        "--content",
-        "Its content.",
-        "--path",
-        &path,
-    ];
-    assert_snapshot!(sandbox.run(&args)?, @"
-    ------- stderr -------
-    warning: Skipped 2 invalid names
-    Added 1 new link
-    ");
+fn creation_sweeps_the_parent_once() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    let folder = root.join("topics/raw data");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("input.csv"), "a,b\n1,2")?;
+    fs::write(root.join("topics/notes.md"), "# Field notes\n\nData.\n")?;
+    fs::write(root.join("draft.md"), "Wait.")?;
+    let home = fs::read(root.join("_index.md"))?;
+    fs::write(root.join(".wiki/settings.json"), r#"{"extra":true}"#)?;
+    let output = sandbox.observe(request(&sandbox, "topics/raw data", "-d", "--c"))?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "");
+    let warning = "warning: .wiki/settings.json: unknown key 'extra' (ignored)\n";
+    assert!(output.stderr.starts_with(warning), "{output}");
+    assert_eq!(output.stderr.matches(warning).count(), 1, "{output}");
+    assert!(
+        output
+            .stderr
+            .contains("Adopted 1 bare page (frontmatter added)\n"),
+        "{output}"
+    );
+    let index = fs::read_to_string(folder.join("_index.md"))?;
+    assert!(index.contains("\ndesc: -d\n"), "{index}");
+    assert!(
+        index.ends_with("[[topics/raw data/input.csv|input.csv]]: ...\n\n***\n\n--c\n"),
+        "{index}"
+    );
+    assert_eq!(fs::read_to_string(folder.join("input.csv"))?, "a,b\n1,2");
+    let parent = fs::read_to_string(root.join("topics/_index.md"))?;
+    assert!(
+        parent.ends_with(
+            "[[topics/notes|notes]]: ...\n\n[[topics/raw data/_index|raw data/]]: -d\n\n***\n"
+        ),
+        "{parent}"
+    );
+    let notes = fs::read_to_string(root.join("topics/notes.md"))?;
+    assert!(
+        notes.starts_with("---\nname: topics/notes\ntitle: Field notes\n"),
+        "{notes}"
+    );
+    assert_eq!(fs::read(root.join("_index.md"))?, home);
+    assert_eq!(fs::read_to_string(root.join("draft.md"))?, "Wait.");
+
+    let before = tree(&root)?;
+    let repeat = sandbox.observe(request(
+        &sandbox,
+        "topics/raw data",
+        "Changed.",
+        "<<<<<<< HEAD",
+    ))?;
+    assert_eq!(repeat.status.code(), Some(2), "{repeat}");
+    assert_eq!(repeat.stdout, "");
+    assert_eq!(
+        repeat.stderr,
+        format!(
+            "{warning}error: Index already exists: topics/raw data/_index.md (edit it; the generator never overwrites).\n"
+        )
+    );
+    assert_eq!(tree(&root)?, before);
     Ok(())
 }
 
-/// Checks that a signal once the index is written stops the sweep, the
-/// index left whole and no temporary file left, and ends the run by the
-/// signal with no `Created` line: either signal prints the notices the run
-/// holds. Nothing reaches stdout. The signal is sent while the sweep's
-/// `git status` runs, which starts only once the index is written.
-#[test_case("INT", signal::SIGINT ; "sigint")]
-#[test_case("TERM", signal::SIGTERM ; "sigterm")]
-fn a_signal_in_the_sweep_leaves_the_index_written(name: &str, killed: i32) -> TestResult {
-    let real = git::real_git()?;
+/// Checks that quiet creation retains warnings and omits both the hint and completion.
+#[test_case(false ; "normal output")]
+#[test_case(true ; "quiet output")]
+fn repeated_skips_point_to_the_preview_unless_quiet(quiet: bool) -> TestResult {
+    let sandbox = wiki()?;
+    for name in ["a|b.md", "c|d.md"] {
+        fs::write(sandbox.work().join("wiki/topics").join(name), "Bare.")?;
+    }
+    let mut command = section(&sandbox, "topics/tools");
+    if quiet {
+        command.arg("--quiet");
+    }
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "");
+    assert!(
+        output.stderr.contains("warning: Skipped 2 invalid names\n"),
+        "{output}"
+    );
+    assert_eq!(
+        output
+            .stderr
+            .contains("hint: Run `wiki update --check --full` to list each line.\n"),
+        !quiet,
+        "{output}"
+    );
+    assert_eq!(
+        output.stderr.contains("Created topics/tools/_index.md."),
+        !quiet,
+        "{output}"
+    );
+    Ok(())
+}
+
+/// Checks that bad arguments take precedence over finding the wiki.
+#[test_case("", b"\xff", b"\xff", b"\xff", "--path must not be empty" ; "empty path")]
+#[test_case("missing", b"\xff", b"\xff", b"\xff", "NAME is not valid UTF-8" ; "name")]
+#[test_case("missing", b"tools", b"\xff", b"\xff", "--desc is not valid UTF-8" ; "description")]
+#[test_case("missing", b"tools", b"Tools.", b"\xff", "--content is not valid UTF-8" ; "content")]
+fn invalid_arguments_are_reported_in_order(
+    path: &str,
+    name: &[u8],
+    desc: &[u8],
+    content: &[u8],
+    cause: &str,
+) -> TestResult {
     let sandbox = Sandbox::new()?;
-    let root = many_pages(&sandbox)?;
-    fs::write(root.join(".wiki/settings.json"), "{\"bogus\": 1}\n")?;
-    sandbox.git(&root, &["init", "-q"])?;
-    let bin = sandbox.work().join("bin");
-    let started = sandbox.work().join("started");
-    git::stand_in(&bin, &real, &started, "status")?;
-    let index = root.join("fresh/_index.md");
-    let mut command = sandbox.command(&[
+    let mut command = sandbox.command(&["new", "--path", path]);
+    command
+        .arg(OsStr::from_bytes(name))
+        .arg("--desc")
+        .arg(OsStr::from_bytes(desc))
+        .arg("--content")
+        .arg(OsStr::from_bytes(content));
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(output.stdout, "");
+    assert_eq!(output.stderr, format!("error: Invalid value: {cause}.\n"));
+    Ok(())
+}
+
+/// Checks that both authored fields are required before resolving the target.
+#[test_case(" \t", "...", "A desc is required" ; "blank description before content")]
+#[test_case(" ... ", "Overview.", "A desc is required" ; "placeholder description")]
+#[test_case("Tools.", "\n ", "Content is required" ; "blank content")]
+#[test_case("Tools.", " ...\n", "Content is required" ; "placeholder content")]
+fn an_unfinished_request_cannot_create_a_stub(
+    desc: &str,
+    content: &str,
+    cause: &str,
+) -> TestResult {
+    let sandbox = wiki()?;
+    let command = request(&sandbox, "../outside", desc, content);
+    refused(&sandbox, command, cause)
+}
+
+/// Checks that a marker cannot enter either the new index or the propagated parent row.
+#[test_case("Tools.", "Overview.\n<<<<<<< HEAD" ; "section content")]
+#[test_case("Tools.\n<<<<<<< HEAD", "Overview." ; "description continuation")]
+fn authored_conflicts_are_refused_before_the_sweep(desc: &str, content: &str) -> TestResult {
+    let sandbox = wiki()?;
+    let command = request(&sandbox, "topics/tools", desc, content);
+    refused(
+        &sandbox,
+        command,
+        "Merge conflict markers in the authored input",
+    )
+}
+
+/// Checks that target errors precede conflicts in a sibling and both leave the tree untouched.
+#[test_case(".", "The root index belongs to `wiki init`" ; "root")]
+#[test_case("../outside", "Path is outside wiki root: '../outside'" ; "outside")]
+#[test_case("missing/tools", "Parent folder does not exist: 'missing'" ; "absent parent")]
+#[test_case("topics/raw/tools", "Parent folder is not indexed: 'topics/raw'" ; "raw parent")]
+#[test_case("topics/pending.md", "A file already stands at: 'topics/pending.md'" ; "file at target")]
+#[test_case("topics", "Index already exists: topics/_index.md" ; "existing index")]
+#[test_case("topics/\t", "Invalid folder name '\\t': a blank name" ; "blank before nonprintable")]
+#[test_case("topics/tool ", "Invalid folder name 'tool ': opens or ends with white space" ; "trailing space")]
+#[test_case(" topics/bad#", "Invalid folder name ' topics': opens or ends with white space" ; "leading space in parent")]
+#[test_case("bad#/tool ", "Invalid folder name 'bad#': contains a denied character" ; "invalid parent before padding")]
+#[test_case("topics/fresh", "Merge conflict markers in: topics/z.md" ; "late conflict")]
+fn an_invalid_target_or_sweep_never_changes_the_tree(name: &str, cause: &str) -> TestResult {
+    let sandbox = wiki()?;
+    let topics = sandbox.work().join("wiki/topics");
+    fs::create_dir(topics.join("raw"))?;
+    fs::write(topics.join("pending.md"), "Pending.")?;
+    fs::write(topics.join("z.md"), "<<<<<<< HEAD\n")?;
+    refused(&sandbox, section(&sandbox, name), cause)
+}
+
+/// Checks that a parent path cannot be used as an alternate root.
+#[test]
+fn an_interior_path_requires_a_root_relative_name() -> TestResult {
+    let sandbox = wiki()?;
+    let command = sandbox.command(&[
         "new",
-        "fresh",
-        "--desc",
-        "A fresh folder.",
-        "--content",
-        "Its content.",
+        "tools",
         "--path",
-        &root.display().to_string(),
+        "wiki/topics",
+        "--desc",
+        "D.",
+        "--content",
+        "C.",
     ]);
+    refused(
+        &sandbox,
+        command,
+        "Path is inside the wiki at: [ROOT]/work/wiki; pass --path [ROOT]/work/wiki",
+    )
+}
+
+/// Checks that an enclosing wiki, the layout and a nested root are found before planning conflicts.
+#[test]
+fn nested_wikis_stop_the_sweep_before_conflict_checks() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    fs::create_dir_all(root.join("topics/inner/.wiki"))?;
+    fs::write(root.join("topics/inner/.wiki/settings.json"), "{}")?;
+    fs::write(root.join("topics/z.md"), "<<<<<<< HEAD\n")?;
+    refused(
+        &sandbox,
+        section(&sandbox, "topics/inner/bad#"),
+        "Path is inside the wiki at: [ROOT]/work/wiki/topics/inner",
+    )?;
+    refused(
+        &sandbox,
+        section(&sandbox, "topics/tools"),
+        "Path encloses the wiki at: [ROOT]/work/wiki/topics/inner",
+    )?;
+    fs::create_dir(root.join("_config"))?;
+    fs::write(root.join("_config/settings.json"), "{}")?;
+    refused(
+        &sandbox,
+        section(&sandbox, "topics/tools"),
+        "Legacy wiki layout",
+    )
+}
+
+/// Checks that a symlink is identified even if the same path is also excluded.
+#[test]
+fn a_link_or_an_excluded_ancestor_blocks_creation() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    fs::write(
+        root.join(".wiki/settings.json"),
+        r#"{"exclude":{"patterns":["topics/hidden"]}}"#,
+    )?;
+    let hidden = root.join("topics/hidden");
+    symlink("../../outside", &hidden)?;
+    refused(
+        &sandbox,
+        section(&sandbox, "topics/hidden/sub"),
+        "Path crosses a symlink at: 'topics/hidden'",
+    )?;
+    fs::remove_file(&hidden)?;
+    fs::create_dir(&hidden)?;
+    refused(
+        &sandbox,
+        section(&sandbox, "topics/hidden/sub"),
+        "Folder is excluded from indexing (exclude.patterns 'topics/hidden')",
+    )
+}
+
+/// Checks that a broken index is never treated as an available name.
+#[test_case("_index.md", "lost", "topics/tools" ; "root")]
+#[test_case("topics/_index.md", "lost", "topics/raw/tools" ; "above the parent")]
+#[test_case("topics/raw/_index.md", "lost", "topics/raw" ; "target")]
+#[test_case("topics/raw/_index.md", "_index.md", "topics/raw" ; "cycle")]
+fn a_broken_index_blocks_creation(path: &str, target: &str, name: &str) -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    fs::create_dir(root.join("topics/raw"))?;
+    fs::write(root.join("topics/raw/_index.md"), "Raw.")?;
+    fs::remove_file(root.join(path))?;
+    symlink(target, root.join(path))?;
+    refused(
+        &sandbox,
+        section(&sandbox, name),
+        &format!("Cannot read {path} (a broken link)"),
+    )
+}
+
+/// Checks that Git judges a missing folder by its prospective index.
+#[test]
+fn git_can_admit_a_future_directory_but_ignore_its_index() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    sandbox.git(&root, &["init", "-q"])?;
+    let rules = root.join(".gitignore");
+    fs::write(&rules, "*\n!*/\n!*.md\ntopics/tools/_index.md\n")?;
+    refused(
+        &sandbox,
+        section(&sandbox, "topics/tools"),
+        "Folder is gitignored, or its _index.md is",
+    )?;
+    fs::write(&rules, "*\n!*/\n!*.md\n")?;
+    let output = sandbox.observe(section(&sandbox, "topics/tools"))?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "");
+    assert!(root.join("topics/tools/_index.md").is_file());
+    let parent = fs::read_to_string(root.join("topics/_index.md"))?;
+    assert!(
+        parent.contains("[[topics/tools/_index|tools/]]: Tools."),
+        "{parent}"
+    );
+    Ok(())
+}
+
+/// Checks that the count refresh cannot encounter an undecodable name after creation.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_invalid_name_outside_the_scope_is_refused_first() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    fs::create_dir(root.join("other"))?;
+    fs::write(root.join(OsStr::from_bytes(b"other/\xff.md")), "Text.")?;
+    refused(
+        &sandbox,
+        section(&sandbox, "topics/tools"),
+        r"'other/\udcff.md': name is not valid UTF-8 at byte 6",
+    )
+}
+
+/// Checks that a FIFO on any read path stops creation without hanging or leaving a draft.
+#[test_case("wiki/_index.md", "_index.md" ; "the root index")]
+#[test_case("wiki/topics/_index.md", "topics/_index.md" ; "an index above the parent")]
+#[test_case("wiki/other/deep/_index.md", "other/deep/_index.md" ; "word counts outside the scope")]
+#[test_case(".gitattributes", "../.gitattributes" ; "repository root attributes")]
+#[test_case("wiki/.gitattributes", ".gitattributes" ; "wiki attributes")]
+#[test_case("wiki/topics/raw/.gitattributes", "topics/raw/.gitattributes" ; "parent attributes")]
+#[test_case("wiki/topics/raw/.cache/kept/.gitattributes", "topics/raw/.cache/kept/.gitattributes" ; "a hidden ancestor of a tracked file")]
+#[test_case(".git/info/attributes", "../.git/info/attributes" ; "repository attributes")]
+#[test_case("wiki/topics/.gitignore", "topics/.gitignore" ; "ancestor ignore rules")]
+#[test_case(".git/info/exclude", "../.git/info/exclude" ; "repository exclusions")]
+#[test_case("global/attributes", "global/attributes" ; "global attributes")]
+#[test_case("global/ignore", "global/ignore" ; "global exclusions")]
+fn preflight_rejects_blocking_inputs(path: &str, shown: &str) -> TestResult {
+    let sandbox = wiki()?;
+    let top = sandbox.work();
+    let parent = top.join("wiki/topics/raw");
+    fs::create_dir_all(parent.join(".cache/kept/sub"))?;
+    fs::write(parent.join(".cache/kept/sub/tracked.md"), "Tracked.")?;
+    fs::write(
+        parent.join("_index.md"),
+        "---\nname: topics/raw\n---\n\n# topics/raw\n\n***\n",
+    )?;
+    fs::write(parent.join("pending.md"), "Pending.")?;
+    fs::create_dir_all(top.join("wiki/other/deep"))?;
+    fs::create_dir(top.join("global"))?;
+    sandbox.git(&top, &["init", "-q"])?;
+    sandbox.git(&top, &["add", "-A"])?;
+    sandbox.git(&top, &["commit", "-q", "-m", "Seed wiki"])?;
+    if path.starts_with("global/") {
+        let key = if path.ends_with("ignore") {
+            "core.excludesFile"
+        } else {
+            "core.attributesFile"
+        };
+        sandbox.git(&top, &["config", key, path])?;
+    }
+    let fifo = top.join(path);
+    if fifo.exists() {
+        fs::remove_file(&fifo)?;
+    }
+    let made = Command::new("mkfifo").arg(&fifo).status()?;
+    anyhow::ensure!(made.success(), "mkfifo failed for {path}");
+    let before = tree(&top)?;
+    let mut command = section(&sandbox, "topics/raw/tools");
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let output = Spawned::new(command)?.finish()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        stderr.contains(&format!("{shown} (not a regular file)")),
+        "{stderr}"
+    );
+    assert_eq!(tree(&top)?, before);
+    Ok(())
+}
+
+/// Checks that cancellation before and after publication leaves only complete files.
+#[test_case("check-ignore", "INT", signal::SIGINT ; "interrupted preflight")]
+#[test_case("status", "INT", signal::SIGINT ; "interrupted sweep")]
+#[test_case("status", "TERM", signal::SIGTERM ; "terminated sweep")]
+fn a_signal_leaves_only_the_published_index(stage: &str, name: &str, signal: i32) -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    fs::write(root.join(".wiki/settings.json"), r#"{"extra":true}"#)?;
+    fs::write(root.join("topics/pending.md"), "Pending.")?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    let before = tree(&root)?;
+    let bin = sandbox.home().join("bin");
+    let started = sandbox.home().join("started");
+    git::stand_in(&bin, &git::real_git()?, &started, stage)?;
     let mut search = bin.into_os_string();
     search.push(":/usr/bin:/bin");
+    let mut command = section(&sandbox, "topics/tools");
     command
         .env("PATH", search)
-        .env("WIKI_FREEZE_TIME", "2026-03-04T05:06:07Z")
+        .env("WIKI_FREEZE_TIME", NOW)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let begun = Instant::now();
     let mut run = Spawned::new(command)?;
+    let begun = Instant::now();
     while !started.exists() {
         anyhow::ensure!(
             begun.elapsed() < signal::DEADLINE,
-            "git status should start"
+            "git {stage} did not start"
         );
         thread::sleep(signal::POLL);
     }
     signal::send(run.child(), name)?;
     let output = run.finish()?;
-    assert_eq!(output.status.signal(), Some(killed));
-    assert_eq!(String::from_utf8(output.stdout)?, "");
+    assert_eq!(output.status.signal(), Some(signal));
+    assert!(output.stdout.is_empty());
     let stderr = String::from_utf8(output.stderr)?;
-    assert!(!stderr.contains("Created "), "{stderr}");
     assert!(
-        stderr.ends_with("warning: .wiki/settings.json: unknown key 'bogus' (ignored)\n"),
+        stderr.ends_with("warning: .wiki/settings.json: unknown key 'extra' (ignored)\n"),
         "{stderr}"
     );
-    assert!(fs::read(&index)?.ends_with(b"***\n\nIts content.\n"));
-    let temporary: Vec<_> = fs::read_dir(root.join("fresh"))?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"."))
-        .collect();
-    assert!(temporary.is_empty(), "{temporary:?}");
+    assert!(
+        !stderr.contains("Created ") && !stderr.contains("Adopted "),
+        "{stderr}"
+    );
+    let mut after = tree(&root)?;
+    if stage == "status" {
+        let index = root.join("topics/tools/_index.md");
+        assert_eq!(
+            fs::read_to_string(index)?,
+            format!(
+                "---\nname: topics/tools\ndesc: Tools.\ntags: []\nsources: []\ncreated: {NOW}\nupdated: {NOW}\n\
+                 ---\n\n# topics/tools\n\n***\n\nStart here.\n"
+            )
+        );
+        assert_eq!(after.len(), before.len() + 2);
+        after.retain(|(path, _)| !path.starts_with("topics/tools"));
+    }
+    assert_eq!(after, before);
     Ok(())
 }
 
-/// Checks that a folder below another refuses a name that is not UTF-8
-/// outside its parent, with exit 2 and a message that names it, before the
-/// index is written, though the walk of the parent does not reach the name.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_name_that_is_not_utf8_outside_the_parent_is_refused_before_the_write() -> TestResult {
+/// Makes an indexed parent beside a protected folder outside the wiki.
+fn wiki() -> TestResult<Sandbox> {
     let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    fs::create_dir(root.join("other"))?;
-    fs::write(root.join(OsStr::from_bytes(b"other/\xff.md")), "Text.\n")?;
-    let parent = fs::read_to_string(root.join("notes/_index.md"))?;
-    let path = root.display().to_string();
-    let args = [
-        "new",
-        "notes/fresh",
-        "--desc",
-        "A fresh folder.",
-        "--content",
-        "Its content.",
-        "--path",
-        &path,
-    ];
-    assert_snapshot!(sandbox.run(&args)?, @r"
-    ------- stderr -------
-    error: 'other/\udcff.md': name is not valid UTF-8 at byte 6; rename it in UTF-8, or have git ignore it
-    [exit status: 2]
-    ");
-    assert!(!root.join("notes/fresh").exists());
-    assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, parent);
-    Ok(())
+    let root = sandbox.work().join("wiki");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::create_dir(root.join("topics"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(
+        root.join("_index.md"),
+        format!(
+            "---\nname: wiki\ndesc: A wiki.\n{STAMPS}\n---\n\n# wiki\n\n[[topics/_index|topics/]]: Topics.\n\n***\n"
+        ),
+    )?;
+    fs::write(
+        root.join("topics/_index.md"),
+        format!(
+            "---\nname: topics\ndesc: Topics.\n{STAMPS}\n---\n\n# topics\n\n[[_index|..]]\n\n***\n"
+        ),
+    )?;
+    fs::create_dir(sandbox.work().join("outside"))?;
+    fs::write(sandbox.work().join("outside/keep.md"), "Outside.")?;
+    Ok(sandbox)
 }
 
-/// Checks that a folder name on the path that is blank, or that opens or
-/// ends with white space, is refused before the naming policy, from the
-/// root down, so the first name that breaks either is the one named, and
-/// nothing is written; white space inside a name is the policy's to judge.
-#[test_case(" ", Some("Invalid folder name ' ': a blank name") ; "blank")]
-#[test_case("notes/  ", Some("Invalid folder name '  ': a blank name") ; "blank below a folder")]
-#[test_case("\t", Some("Invalid folder name '\\t': a blank name") ; "blank and non-printable")]
-#[test_case("notes/backup ", Some("Invalid folder name 'backup ': opens or ends with white space") ; "trailing")]
-#[test_case(" notes/backup", Some("Invalid folder name ' notes': opens or ends with white space") ; "leading in a parent")]
-#[test_case("notes /backup", Some("Invalid folder name 'notes ': opens or ends with white space") ; "trailing in a parent")]
-#[test_case("notes /bad#name", Some("Invalid folder name 'notes ': opens or ends with white space") ; "white space before a later denied character")]
-#[test_case("bad#name/backup ", Some("Invalid folder name 'bad#name': contains a denied character") ; "denied character before a later white space")]
-#[test_case("notes/a b", None ; "inner space taken")]
-fn a_folder_name_with_white_space_at_an_end_is_refused(
-    name: &str,
-    refused: Option<&str>,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let path = root.display().to_string();
-    let args = [
+/// Builds an ordinary section request rooted at the wiki.
+fn section(sandbox: &Sandbox, name: &str) -> Command {
+    request(sandbox, name, "Tools.", "Start here.")
+}
+
+/// Supplies both authored arguments as separate values, including leading dashes.
+fn request(sandbox: &Sandbox, name: &str, desc: &str, content: &str) -> Command {
+    sandbox.command(&[
         "new",
         name,
-        "--desc",
-        "D.",
-        "--content",
-        "C.",
         "--path",
-        &path,
-    ];
-    let before = tree(&root)?;
-    let output = sandbox.command(&args).output()?;
-    let Some(refused) = refused else {
-        assert_eq!(output.status.code(), Some(0));
-        return Ok(());
-    };
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8(output.stderr)?,
-        format!("error: {refused}\n")
-    );
-    assert_eq!(String::from_utf8(output.stdout)?, "");
-    assert_eq!(tree(&root)?, before);
-    Ok(())
+        "wiki",
+        "--desc",
+        desc,
+        "--content",
+        content,
+    ])
 }
 
-/// Returns each path below `root`, sorted.
-fn tree(root: &Path) -> TestResult<Vec<PathBuf>> {
-    let mut found = Vec::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                folders.push(entry.path());
-            }
-            found.push(entry.path());
-        }
-    }
-    found.sort();
-    Ok(found)
-}
-
-/// Makes a declared wiki at `w` in the sandbox's working folder, whose
-/// folder `notes` holds a row to a page that is gone and none to its bare
-/// page, and whose folder `notes/raw` holds a bare page and a file and no
-/// index, and returns its root.
-fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
-    let root = sandbox.work().join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::create_dir_all(root.join("notes/raw"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
-    fs::write(
-        root.join("_index.md"),
-        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n[[notes/_index|notes/]]: The notes.\n\n***\n",
-    )?;
-    fs::write(
-        root.join("notes/_index.md"),
-        "---\nname: notes\ndesc: The notes.\n---\n\n# notes\n\n[[_index|..]]\n\n[[notes/gone|gone]]: Gone.\n\n***\n",
-    )?;
-    fs::write(root.join("notes/alpha.md"), "# Alpha\n\nText.\n")?;
-    fs::write(root.join("notes/raw/main.py"), "print(0)\n")?;
-    fs::write(root.join("notes/raw/bare.md"), "Bare.\n")?;
-    Ok(root)
-}
-
-/// Makes a declared wiki at `w` in the sandbox's working folder, whose
-/// [`FOLDERS`] folders each hold [`PAGES`] bare pages and no index, and
-/// returns its root.
-fn many_pages(sandbox: &Sandbox) -> TestResult<PathBuf> {
-    let root = sandbox.work().join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
-    fs::write(
-        root.join("_index.md"),
-        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
-    )?;
-    for folder in 0..FOLDERS {
-        let folder = root.join(format!("f{folder:02}"));
-        fs::create_dir(&folder)?;
-        for page in 0..PAGES {
-            fs::write(folder.join(format!("p{page:03}.md")), BARE)?;
-        }
-    }
-    Ok(root)
+/// Checks that the command reports the cause without touching any files.
+fn refused(sandbox: &Sandbox, command: Command, cause: &str) -> TestResult {
+    sandbox.assert_refused(command, &[&format!("error: {cause}")])
 }

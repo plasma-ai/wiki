@@ -2,14 +2,13 @@
 //! listed under `--check`.
 
 use std::ffi::c_int;
-use std::path::PathBuf;
 
 use clap::Args;
-use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
+use wiki_core::notice::Level;
 use wiki_core::notice::Notice;
+use wiki_core::retrieval;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
 use wiki_core::tracked::TrackedLinks;
@@ -26,6 +25,7 @@ use crate::app::outcome::CommandOutcome;
 use crate::app::output::Line;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 use crate::interrupt::Interrupt;
 
@@ -42,22 +42,17 @@ use crate::interrupt::Interrupt;
         --check, writes nothing and exits 1 when changes are pending, and a command \
         error exits 2 -- so a gate reading --check's 1 as pending drift never reads a \
         failed run as one. A missing .wiki/settings.json that git still holds is not \
-        restored: the command stops and says to restore it from git."
+        restored: the command stops and says to restore it from git.\n\n\
+        Use --rebuild-retrieval or --snapshot to rebuild the index for the \
+        whole wiki without changing wiki files."
 )]
 pub(crate) struct UpdateArgs {
     // The name is taken as UTF-8, as the resolution reads it, so a name
     // that is not is a usage error where v1 resolves it.
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
     #[arg(long, help = "Report files that would change without writing them")]
     check: bool,
     #[arg(
@@ -71,6 +66,18 @@ pub(crate) struct UpdateArgs {
             (the default)"
     )]
     count: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["name", "check", "full", "count"],
+        help = "Rebuild the retrieval index instead of updating wiki files"
+    )]
+    rebuild_retrieval: bool,
+    #[arg(
+        long,
+        conflicts_with_all = ["name", "check", "full", "count"],
+        help = "Rebuild the retrieval index, save an immutable snapshot and print its ID"
+    )]
+    snapshot: bool,
 }
 
 /// Runs the `update` command: writes the files a plan of the wiki changes
@@ -93,30 +100,25 @@ pub(crate) fn run(
     interrupt: &Interrupt,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
+    let path = args.root.checked_path()?;
     if args.full && args.count {
         return Err(CommandError::ExclusiveOptions {
             first: "--full",
             second: "--count",
         });
     }
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Resolve,
-        context,
-    )?;
+    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     // A write goes through no symlink git tracks; a check writes nothing.
     if !args.check {
         let links = TrackedLinks::new(&config.git, context);
-        root::refuse_linked(
-            config,
-            args.path.as_deref(),
-            &resolved.root,
-            Writes::Cache,
-            &links,
-        )?;
+        let writes = if args.snapshot {
+            Writes::PublishSnapshot
+        } else if args.rebuild_retrieval {
+            Writes::Retrieval
+        } else {
+            Writes::Cache
+        };
+        resolved.refuse_linked(writes, &links)?;
     }
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
@@ -124,6 +126,24 @@ pub(crate) fn run(
         PatternSource::Settings(&settings),
         &config.git,
     );
+    if args.rebuild_retrieval || args.snapshot {
+        let Run { result, notices } =
+            retrieval::rebuild_retrieval(&mut listing, &settings, true, args.snapshot, context);
+        for notice in notices {
+            if notice.level() == Level::Warning {
+                output.event(&notice)?;
+            }
+        }
+        let stats = result?;
+        if let Some(snapshot_id) = &stats.snapshot_id {
+            output.data(snapshot_id)?;
+        }
+        output.status(&format!(
+            "Rebuilt retrieval index: {} pages, {} chunks, {} entities, {} edges.",
+            stats.pages, stats.chunks, stats.entities, stats.edges
+        ))?;
+        return Ok(CommandOutcome::Success);
+    }
     let name = args.name.as_deref().unwrap_or_default();
     let pinned = clock::pinned_now(config)?;
     let Run { result, notices } = if args.check {
@@ -137,16 +157,16 @@ pub(crate) fn run(
     let files = result?;
     let count = files.len();
     let plural = if count == 1 { "" } else { "s" };
-    if !args.check {
-        if files.is_empty() {
-            output.status("Nothing to update.")?;
-        } else {
-            output.status(&format!("Updated {count} file{plural}."))?;
-        }
+    if files.is_empty()
+        && !notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::WriteSkip { .. }))
+    {
+        output.status("Nothing to update.")?;
         return Ok(CommandOutcome::Success);
     }
-    if files.is_empty() {
-        output.status("Nothing to update.")?;
+    if !args.check {
+        output.status(&format!("Updated {count} file{plural}."))?;
         return Ok(CommandOutcome::Success);
     }
     for path in &files {
@@ -166,9 +186,8 @@ pub(crate) fn run(
 /// Under `--full` each notice prints as its description says it, worded as
 /// pending in a check, and otherwise they are condensed, as v1 condenses
 /// them. A command ends once a signal has arrived ([`Interrupt::ends`]).
-/// A write a signal stopped may have written any part of its plan, so no
-/// notice of a change is said: each would claim a file the run may not have
-/// written.
+/// A write a signal stopped reports only its diagnostics, even if some
+/// files were written before the signal.
 fn said(notices: &[Notice], full: bool, check: bool, stopped: bool, signal: Option<c_int>) -> Said {
     let kept: Vec<Notice>;
     let notices = if stopped {

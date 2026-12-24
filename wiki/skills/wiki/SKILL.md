@@ -39,6 +39,16 @@ wiki read first --lines :20
   the first 20 body lines. Match numbers lines from 1 across the whole file, so
   its line numbers are not slice offsets.
 
+For longer pages, check `wiki search --help` for passage support. Try
+`wiki search 'project plans' --relaxed --passages 2 --with-heading --json`. Use
+`--unit passage` to rank passages independently. If you cap output with
+`--max-bytes`, check `summary.truncated` before treating the results as
+complete.
+
+Use `wiki read --range first 10:15` to verify physical lines 10 through 15 from
+a match or a passage. Repeat `--range` to check several excerpts in one call.
+For whole files use `wiki read --batch first second --json`.
+
 For both `search` and `match`, exit 0 means a hit, 1 means none, and 2 means the
 command failed. Inspect warnings about skipped pages before concluding that
 something is absent.

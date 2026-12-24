@@ -1,17 +1,8 @@
-//! Tests for the floor of a run: the walk, and the reads of the files a
-//! search reads.
-//!
-//! What the floor finds is held to v1's by the probe's `floor`, so these
-//! tests pin what the differential cannot show: that the answer does not
-//! turn on the size of the pool, which stages a timed run records, and the
-//! interrupt.
+//! The walk and page reads measured by the floor of a run.
 
 use std::fs;
-use std::path::Path;
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use tempfile::TempDir;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
@@ -25,118 +16,81 @@ use wiki_core::timing::Timings;
 use crate::support;
 use crate::support::TestResult;
 
-/// How many folders the test's tree holds below its root, each with an
-/// index and [`PAGES`] pages.
-const FOLDERS: usize = 40;
-
-/// How many pages each folder of the test's tree holds.
-const PAGES: usize = 12;
-
-/// Writes a wiki in a repository of its own, and returns the folder that
-/// holds both and the wiki's root, resolved.
-///
-/// Every folder holds an index and pages, every third page has no block,
-/// every fifth is not UTF-8, and a log file beside them is no page; the
-/// repository ignores one folder.
-fn tree() -> TestResult<(TempDir, PathBuf)> {
-    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-    let root = guard.path().canonicalize()?.join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}")?;
-    fs::write(guard.path().join(".gitignore"), "ignored/\n")?;
-    for folder in 0..FOLDERS {
-        let folder = root.join(format!("f{folder}"));
-        fs::create_dir_all(&folder)?;
-        fs::write(folder.join("_index.md"), "---\nname: f\n---\n")?;
-        fs::write(folder.join("notes.log"), "no page\n")?;
-        for page in 0..PAGES {
-            let data: &[u8] = match page {
-                page if page % 5 == 4 => b"\xff\xfe",
-                page if page % 3 == 2 => b"# Bare\n",
-                _ => b"---\nname: p\n---\n\n# P\n",
-            };
-            fs::write(folder.join(format!("p{page}.md")), data)?;
-        }
-    }
-    fs::create_dir_all(root.join("ignored"))?;
-    fs::write(root.join("ignored/page.md"), "")?;
-    let finished = support::git()
-        .run(guard.path(), &["init", "-q"], None, support::running())?
-        .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
-    anyhow::ensure!(finished.status.success(), "git init should succeed");
-    Ok((guard, root))
-}
-
-/// Runs the floor of the wiki at `root` inside a pool of `threads` threads
-/// of its own.
-fn floor_on(
-    threads: usize,
-    root: &Path,
-    context: Context<'_>,
-) -> TestResult<Run<Floor, FloorError>> {
-    let exclusions = Exclusions::new(Vec::new());
-    let git = support::git();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()?;
-    Ok(pool.install(|| floor::floor(root, &RelativePath::root(), &exclusions, &git, context)))
-}
-
-/// Checks that one thread and four find the same: every folder, the index
-/// and the pages of each, which hold a block, and which cannot be read.
+/// Checks that the measured walk counts only the scope's searchable files on any pool.
 #[test]
-fn the_floor_does_not_turn_on_the_size_of_the_pool() -> TestResult {
-    let (_guard, root) = tree()?;
+fn scoped_totals_include_unreadable_pages_and_indexes() -> TestResult {
+    let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+    let root = temp.path().canonicalize()?;
+    support::files(
+        &root,
+        &[
+            ("_index.md", "Outside the scope.\n"),
+            ("docs/_index.md", "---\nname: docs\n---\n"),
+            ("docs/intro.md", "# Bare\n"),
+            ("docs/chapter/page.md", "---\nname: page\n---\n"),
+            ("docs/chapter/notes.txt", "Not a page.\n"),
+            ("docs/drafts/page.md", "Excluded.\n"),
+            ("docs/build/log.md", "Ignored.\n"),
+            (".gitignore", "build/\n"),
+        ],
+    )?;
+    fs::write(root.join("docs/chapter/bad.md"), b"\xff")?;
+    let git = support::git();
+    let init = git
+        .run(&root, &["init", "-q"], None, support::running())?
+        .expect("git should be installed");
+    assert!(init.status.success(), "{init:?}");
+
+    let scope = RelativePath::new("docs")?;
+    let exclusions = Exclusions::new(vec!["docs/drafts".to_owned()]);
     let expected = Floor {
-        folders: FOLDERS + 1,
-        files: FOLDERS * (PAGES + 1),
-        blocks: FOLDERS * (1 + 6),
-        unread: FOLDERS * 2,
+        folders: 2,
+        files: 4,
+        blocks: 2,
+        unread: 1,
     };
     for threads in [1, 4] {
-        let Run { result, notices } = floor_on(threads, &root, support::running())?;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()?;
+        let timings = Timings::default();
+        let context = support::running().with_timings(&timings);
+        let Run { result, notices } =
+            pool.install(|| floor::floor(&root, &scope, &exclusions, &git, context));
         assert_eq!(result?, expected, "on {threads} threads");
         assert!(notices.is_empty(), "{notices:?}");
+
+        let stages: Vec<_> = timings
+            .into_timings()
+            .into_iter()
+            .map(|timing| timing.stage)
+            .collect();
+        assert!(
+            matches!(
+                stages.as_slice(),
+                [Stage::Git { .. }, .., Stage::Walk, Stage::Read]
+            ),
+            "{stages:?}"
+        );
     }
     Ok(())
 }
 
-/// Checks that a timed run records the git children of the fence, the read
-/// of where git keeps the files it reads and the probe, then the walk that
-/// waits for them, then the reads.
+/// Checks that an interrupted walk returns no partial totals.
 #[test]
-fn a_timed_floor_records_each_stage() -> TestResult {
-    let (_guard, root) = tree()?;
-    let timings = Timings::default();
-    let Run { result, .. } = floor_on(4, &root, support::running().with_timings(&timings))?;
-    result?;
-    let stages: Vec<Stage> = timings
-        .into_timings()
-        .into_iter()
-        .map(|timing| timing.stage)
-        .collect();
-    assert!(
-        matches!(
-            &stages[..],
-            [Stage::Git { args: resolved }, Stage::Git { args }, Stage::Walk, Stage::Read]
-                if resolved.contains(&"rev-parse".to_owned())
-                    && args.contains(&"check-ignore".to_owned())
-        ),
-        "{stages:?}"
-    );
-    Ok(())
-}
-
-/// Checks that a run asked to stop ends the floor with the interrupt, which
-/// the walk meets first.
-#[test]
-fn a_run_asked_to_stop_ends_the_floor() -> TestResult {
+fn interrupted_walk_stops_the_floor() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);
-    let (_guard, root) = tree()?;
-    let Run { result, .. } = floor_on(4, &root, Context::new(&STOPPED))?;
+    let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+    let run = floor::floor(
+        temp.path(),
+        &RelativePath::root(),
+        &Exclusions::new(Vec::new()),
+        &support::git(),
+        Context::new(&STOPPED),
+    );
     assert!(
-        matches!(result, Err(FloorError::Interrupted(_))),
-        "{result:?}"
+        matches!(run.result, Err(FloorError::Interrupted(_))),
+        "{run:?}"
     );
     Ok(())
 }

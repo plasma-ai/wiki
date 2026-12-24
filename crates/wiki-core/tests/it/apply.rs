@@ -1,33 +1,32 @@
-//! Tests for the writer of a plan: what it writes and stamps, in what
-//! order, and what it leaves as it is.
-//!
-//! What a write leaves of a tree is held to v1's by the v1 comparison. These
-//! tests pin what a command cannot show: a tree changed between the plan
-//! and the write, at the seam between the two, and v1's own test of that
-//! under its name less `test_`; a write that fails or is asked to stop; and
-//! the file the writer never reads again.
+//! Changes to a real wiki between planning and writing.
 
 use std::fs;
 use std::fs::File;
-use std::os::unix;
+use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
-use wiki_core::Run;
 use wiki_core::apply;
 use wiki_core::apply::ApplyError;
+use wiki_core::apply::WriteOutcome;
 use wiki_core::filesystem::WriteAtomicError;
-use wiki_core::git::Git;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
+use wiki_core::plan::Kept;
 use wiki_core::plan::Listed;
 use wiki_core::plan::Plan;
+use wiki_core::plan::Source;
 use wiki_core::read::ReadError;
 use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
@@ -36,607 +35,508 @@ use wiki_core::walk::PatternSource;
 use crate::support;
 use crate::support::TestResult;
 
-/// The flag of a run asked to stop before it begins.
-static STOPPED: AtomicBool = AtomicBool::new(true);
-
-/// The stamp every file of a test's wiki is written with.
-const BUILT: &str = "2026-01-02T03:04:05Z";
-
-/// The stamp of a test's plan, and so of each write that changes a text.
+const OLD: &str = "2026-01-02T03:04:05Z";
 const NOW: &str = "2026-02-03T04:05:06Z";
+const INDEX: &str = "---\nname: root\ndesc: Library.\n---\n\n# root\n\n***\n\nOverview.\n";
 
-/// A temporary folder that holds a test's wiki, and the home directory its
-/// git reads.
-struct Sandbox {
-    _guard: TempDir,
-    /// The wiki's root, `wiki` below the folder.
-    root: PathBuf,
-    /// How a run runs git.
-    git: Git,
+/// Makes a wiki whose root index needs a stamp.
+fn wiki(top: &TempDir) -> TestResult<PathBuf> {
+    let root = top.path().canonicalize()?.join("wiki");
+    fs::create_dir_all(root.join(".wiki"))?;
+    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+    fs::write(root.join("_index.md"), INDEX)?;
+    Ok(root)
 }
 
-impl Sandbox {
-    /// Makes a sandbox whose wiki holds a folder for each of `folders`, with
-    /// its pages, each file with a desc and stamped [`BUILT`], and plans and
-    /// writes it until a plan changes nothing.
-    fn new(folders: &[(&str, &[&str])]) -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let top = guard.path().canonicalize()?;
-        let root = top.join("wiki");
-        fs::create_dir_all(top.join("home"))?;
-        fs::create_dir_all(root.join(".wiki"))?;
-        fs::write(root.join(".wiki/settings.json"), "{}\n")?;
-        fs::write(
-            root.join("_index.md"),
-            format!(
-                "---\nname: root\ndesc: The root wiki.\nupdated: {BUILT}\n---\n\n# root\n\n***\n\nRoot overview.\n"
-            ),
-        )?;
-        for (folder, pages) in folders {
-            fs::create_dir_all(root.join(folder))?;
-            fs::write(
-                root.join(folder).join("_index.md"),
-                format!(
-                    "---\nname: {folder}\ndesc: The {folder} section.\nupdated: {BUILT}\n---\n\n# {folder}\n\n***\n\nOverview of {folder}.\n"
-                ),
-            )?;
-            for page in *pages {
-                fs::write(
-                    root.join(folder).join(format!("{page}.md")),
-                    page_text(page),
-                )?;
-            }
-        }
-        let git = Git::new(support::vars(&top.join("home"), support::path()));
-        let sandbox = Self {
-            _guard: guard,
-            root,
-            git,
-        };
-        for _ in 0..2 {
-            sandbox.write(&sandbox.plan(BUILT)?).result?;
-        }
-        anyhow::ensure!(
-            changed(&sandbox.plan(BUILT)?).is_empty(),
-            "the wiki should converge in two writes"
-        );
-        Ok(sandbox)
-    }
-
-    /// Returns the path of `relative` below the root.
-    fn path(&self, relative: &str) -> PathBuf {
-        self.root.join(relative)
-    }
-
-    /// Returns the path of the file `name` beside the root, outside the
-    /// wiki.
-    fn outside(&self, name: &str) -> PathBuf {
-        self.root.with_file_name(name)
-    }
-
-    /// Walks the wiki from its root and plans it under the stamp `now`.
-    fn plan(&self, now: &str) -> TestResult<Plan> {
-        let settings = Settings::new(self.root.clone(), Vec::new());
-        let mut listing = Listing::new(
-            self.root.clone(),
-            PatternSource::Settings(&settings),
-            &self.git,
-        );
-        let tree = listing
-            .walk(&RelativePath::root(), support::running())
-            .result?;
-        let planned = plan::plan(
-            &mut listing,
-            &settings,
-            tree,
-            now.to_owned(),
-            false,
-            &Listed::default(),
-            support::running(),
-        );
-        Ok(planned.result?)
-    }
-
-    /// Writes `plan`, under a run that is never asked to stop.
-    fn write(&self, plan: &Plan) -> Run<Vec<RelativePath>, ApplyError> {
-        apply::apply(&self.root, plan, support::running())
-    }
-
-    /// Returns the text of the file `relative` holds.
-    fn text(&self, relative: &str) -> TestResult<String> {
-        Ok(fs::read_to_string(self.path(relative))?)
-    }
-
-    /// Gives the page `relative` a name that is not its own and the desc
-    /// `desc`, so a plan changes the page and the row of its folder's
-    /// index.
-    fn unsettle(&self, relative: &str, desc: &str) -> TestResult {
-        let text = self.text(relative)?;
-        let name = text
-            .split('\n')
-            .find(|line| line.starts_with("name: "))
-            .ok_or_else(|| anyhow::anyhow!("{relative} should hold a name"))?;
-        let text = text.replacen(name, "name: misnamed", 1).replacen(
-            "desc: The ",
-            &format!("desc: {desc} "),
-            1,
-        );
-        fs::write(self.path(relative), text)?;
-        Ok(())
-    }
-
-    /// Returns each name below the root that opens with a dot, but for the
-    /// wiki's own folder: a temporary file a write left behind.
-    fn leftovers(&self) -> TestResult<Vec<PathBuf>> {
-        let mut found = Vec::new();
-        let mut folders = vec![self.root.clone()];
-        while let Some(folder) = folders.pop() {
-            for entry in fs::read_dir(&folder)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                if name == ".wiki" {
-                    continue;
-                }
-                if name.as_encoded_bytes().starts_with(b".") {
-                    found.push(entry.path());
-                }
-                if entry.file_type()?.is_dir() {
-                    folders.push(entry.path());
-                }
-            }
-        }
-        Ok(found)
-    }
-}
-
-/// Returns the text of the page `page`, with a desc and stamped [`BUILT`].
-fn page_text(page: &str) -> String {
+/// Returns a page whose name and heading agree.
+fn page(name: &str, updated: &str) -> String {
     format!(
-        "---\nname: {page}\ndesc: The {page} page.\nupdated: {BUILT}\n---\n\n# {page}\n\nContent for {page}.\n"
+        "---\nname: {name}\ndesc: A page.\ncreated: {OLD}\nupdated: {updated}\n---\n\n# {name}\n\nBody.\n"
     )
 }
 
-/// Returns the paths of `paths`, as text.
-fn texts(paths: &[RelativePath]) -> Vec<&str> {
-    paths.iter().map(RelativePath::as_str).collect()
+/// Walks the tree afresh, with no git on the search path.
+fn plan(root: &Path) -> TestResult<Plan> {
+    let git = support::git_on(root.join(".wiki").as_os_str());
+    let settings = Settings::new(root.to_path_buf(), Vec::new());
+    let mut listing = Listing::new(root.to_path_buf(), PatternSource::Settings(&settings), &git);
+    let context = support::running();
+    let tree = listing.walk(&RelativePath::root(), context).result?;
+    Ok(plan::plan(
+        &mut listing,
+        &settings,
+        tree,
+        NOW.to_owned(),
+        false,
+        &Listed::default(),
+        context,
+    )
+    .result?)
 }
 
-/// Returns the files `plan` would change.
-fn changed(plan: &Plan) -> Vec<&str> {
-    plan.changes().map(|(path, _)| path.as_str()).collect()
-}
-
-/// Returns the lines of `notices`.
-fn lines(notices: &[Notice]) -> Vec<String> {
-    notices.iter().map(Notice::description).collect()
-}
-
-/// Sets the permission bits of `path` to `mode`.
-fn set_mode(path: &Path, mode: u32) -> TestResult {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+/// Writes the plan and checks both ordered reports.
+#[track_caller]
+fn write(root: &Path, plan: &Plan, written: &[&str], skipped: &[&str]) -> TestResult {
+    let run = apply::apply(root, plan, support::running());
+    let paths = run.result?;
+    let names: Vec<_> = paths.iter().map(RelativePath::as_str).collect();
+    assert_eq!(names, written);
+    let expected: Vec<_> = skipped
+        .iter()
+        .map(|path| Notice::WriteSkip {
+            path: (*path).to_owned(),
+        })
+        .collect();
+    assert_eq!(run.notices, expected);
     Ok(())
 }
 
-/// Checks that a write lands every change of the plan in v1's order, the
-/// pages and then the indexes, stamps each file it changes with the plan's
-/// stamp and no other file, and leaves nothing for a second plan.
+/// Checks that a caller cannot write the root index to the root directory itself.
 #[test]
-fn a_write_lands_the_plan_in_v1_order_and_stamps_what_it_changes() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha", "beta"]), ("tasks", &["gamma"])])?;
-    sandbox.unsettle("tasks/gamma.md", "A changed")?;
-    sandbox.unsettle("notes/beta.md", "Another changed")?;
-    let plan = sandbox.plan(NOW)?;
+fn the_wiki_root_is_never_a_file_destination() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let pending = plan(&root)?;
+    let (_, index) = pending.changes().next().expect("the root index");
 
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(
-        texts(&result?),
-        [
-            "notes/beta.md",
-            "tasks/gamma.md",
-            "tasks/_index.md",
-            "notes/_index.md"
-        ]
-    );
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    assert_eq!(
-        sandbox.text("notes/beta.md")?,
-        format!(
-            "---\nname: notes/beta\ndesc: Another changed beta page.\ncreated: {BUILT}\nupdated: {NOW}\n---\n\n# notes/beta\n\nContent for beta.\n"
-        )
-    );
-    for written in ["tasks/gamma.md", "tasks/_index.md", "notes/_index.md"] {
-        let text = sandbox.text(written)?;
-        assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
-    }
-    for kept in ["notes/alpha.md", "_index.md"] {
-        let text = sandbox.text(kept)?;
-        assert!(text.contains(&format!("\nupdated: {BUILT}\n")), "{text}");
-    }
-    assert!(changed(&sandbox.plan(NOW)?).is_empty());
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// Checks that a file edited between the plan and the write is left as the
-/// edit left it and named by the notice, while the rest of the plan is
-/// written, and that the next run plans from the edit and keeps it.
-#[test]
-fn update_preserves_concurrent_edit() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["readme", "other"])])?;
-    sandbox.unsettle("notes/readme.md", "A changed")?;
-    sandbox.unsettle("notes/other.md", "Another changed")?;
-    let plan = sandbox.plan(NOW)?;
-    let edited = sandbox.text("notes/readme.md")? + "\nConcurrent paragraph.\n";
-    fs::write(sandbox.path("notes/readme.md"), &edited)?;
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/other.md", "notes/_index.md"]);
-    assert_eq!(
-        lines(&notices),
-        ["Skipping notes/readme.md: changed during update; re-run `wiki update`"]
-    );
-    assert_eq!(sandbox.text("notes/readme.md")?, edited);
-
-    sandbox.write(&sandbox.plan(NOW)?).result?;
-    let text = sandbox.text("notes/readme.md")?;
-    assert!(text.contains("\nname: notes/readme\n"), "{text}");
-    assert!(text.ends_with("\nConcurrent paragraph.\n"), "{text}");
-    assert!(changed(&sandbox.plan(NOW)?).is_empty());
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// Checks that a file another process gives the planned text between the
-/// plan and the write is left as it is with no notice, though it is not
-/// the text the plan read: the writer asks whether the file holds the
-/// planned text before it asks whether the file changed.
-#[test]
-fn an_edit_that_lands_on_the_planned_text_draws_no_notice() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    let (_, kept) = plan
-        .changes()
-        .find(|(path, _)| path.as_str() == "notes/alpha.md")
-        .ok_or_else(|| anyhow::anyhow!("the plan should change the page"))?;
-    let planned = kept.text().to_owned();
-    fs::write(sandbox.path("notes/alpha.md"), &planned)?;
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/_index.md"]);
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    // The text holds the stamp the plan read, since nothing wrote it.
-    assert_eq!(sandbox.text("notes/alpha.md")?, planned);
+    let result = apply::write_file(&root, &RelativePath::root(), index, NOW, support::running());
     assert!(
-        planned.contains(&format!("\nupdated: {BUILT}\n")),
-        "{planned}"
+        matches!(
+            result,
+            Err(ApplyError::Read(ReadError::NotFile { ref path })) if path == Path::new("")
+        ),
+        "{result:?}"
     );
+    assert_eq!(fs::read_to_string(root.join("_index.md"))?, INDEX);
+    assert_eq!(fs::read_dir(root)?.count(), 2);
     Ok(())
 }
 
-/// Checks that a file the plan changes nothing of is not read again: bytes
-/// that are not UTF-8, which fail the read of any file the writer reads,
-/// land in one between the plan and the write, and the write succeeds, says
-/// nothing of the file and leaves the bytes.
+/// Checks that an edit, a deletion and a competing index survive until the next plan.
 #[test]
-fn a_file_with_nothing_pending_is_not_read_again() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha", "settled"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    assert_eq!(changed(&plan), ["notes/alpha.md", "notes/_index.md"]);
-    let edit = b"\xff\xfe not UTF-8\n";
-    fs::write(sandbox.path("notes/settled.md"), edit)?;
+fn a_retry_keeps_concurrent_edits_and_prunes_deletions() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    for name in ["notes", "tasks", "tools"] {
+        fs::create_dir(root.join(name))?;
+    }
+    for name in ["edit.md", "gone.md", "other.md", "tasks/new.md"] {
+        fs::write(root.join(name), page("old", OLD))?;
+    }
+    let pending = plan(&root)?;
+    let edited = page("old", OLD) + "\nFrom the editor.\n";
+    let claimed =
+        "---\nname: notes\ndesc: Their notes.\n---\n\n# notes\n\n***\n\nTheir overview.\n";
+    fs::write(root.join("edit.md"), &edited)?;
+    fs::remove_file(root.join("gone.md"))?;
+    fs::write(root.join("notes/_index.md"), claimed)?;
 
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/alpha.md", "notes/_index.md"]);
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    assert_eq!(fs::read(sandbox.path("notes/settled.md"))?, edit);
-    Ok(())
-}
-
-/// Checks that a folder deleted between the plan and the write drops the
-/// write of its fresh index, which neither makes the folder again nor
-/// counts as written nor draws a notice, and that the next run prunes the
-/// folder's row and leaves nothing to change.
-#[test]
-fn update_survives_folder_deleted_mid_write() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    fs::create_dir(sandbox.path("doomed"))?;
-    let plan = sandbox.plan(NOW)?;
-    assert_eq!(changed(&plan), ["doomed/_index.md", "_index.md"]);
-    fs::remove_dir_all(sandbox.path("doomed"))?;
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["_index.md"]);
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    assert!(!sandbox.path("doomed").exists());
-
-    assert_eq!(
-        texts(&sandbox.write(&sandbox.plan(NOW)?).result?),
-        ["_index.md"]
-    );
-    assert!(changed(&sandbox.plan(NOW)?).is_empty());
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// Checks that a write of line ends alone is not stamped: a file whose
-/// bytes hold carriage returns is written with none, under the stamp it
-/// held.
-#[test]
-fn a_write_of_line_ends_alone_is_not_stamped() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    let settled = sandbox.text("notes/alpha.md")?;
-    fs::write(
-        sandbox.path("notes/alpha.md"),
-        settled.replace('\n', "\r\n"),
+    write(
+        &root,
+        &pending,
+        &[
+            "other.md",
+            "tasks/new.md",
+            "tools/_index.md",
+            "tasks/_index.md",
+            "_index.md",
+        ],
+        &["edit.md", "gone.md", "notes/_index.md"],
     )?;
-    let plan = sandbox.plan(NOW)?;
+    assert_eq!(
+        fs::read_to_string(root.join("other.md"))?,
+        page("other", NOW)
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("tasks/new.md"))?,
+        page("tasks/new", NOW)
+    );
+    assert_eq!(fs::read_to_string(root.join("edit.md"))?, edited);
+    assert_eq!(fs::read_to_string(root.join("notes/_index.md"))?, claimed);
+    assert!(
+        fs::symlink_metadata(root.join("gone.md"))
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    );
 
-    assert_eq!(texts(&sandbox.write(&plan).result?), ["notes/alpha.md"]);
-    assert_eq!(sandbox.text("notes/alpha.md")?, settled);
+    write(
+        &root,
+        &plan(&root)?,
+        &["edit.md", "notes/_index.md", "_index.md"],
+        &[],
+    )?;
+    assert_eq!(
+        fs::read_to_string(root.join("edit.md"))?,
+        page("edit", NOW) + "\nFrom the editor.\n"
+    );
+    let child = fs::read_to_string(root.join("notes/_index.md"))?;
+    assert!(child.ends_with("***\n\nTheir overview.\n"), "{child}");
+    let index = fs::read_to_string(root.join("_index.md"))?;
+    assert!(
+        index.contains("[[notes/_index|notes/]]: Their notes.\n"),
+        "{index}"
+    );
+    assert!(!index.contains("gone"), "{index}");
+    assert!(plan(&root)?.changes().next().is_none());
     Ok(())
 }
 
-/// Checks that a write that fails while its folder is there ends the run
-/// with every file before it written, no file after it written, and no
-/// temporary file left.
+/// Checks that matching text needs no write or notice and only CRLF needs normalization.
 #[test]
-fn a_write_that_fails_keeps_the_writes_before_it_and_makes_none_after() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"]), ("tasks", &["gamma"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    sandbox.unsettle("tasks/gamma.md", "Another changed")?;
-    let plan = sandbox.plan(NOW)?;
-    assert_eq!(
-        changed(&plan),
-        [
-            "notes/alpha.md",
-            "tasks/gamma.md",
-            "tasks/_index.md",
-            "notes/_index.md"
-        ]
-    );
-    let unwritten: Vec<String> = ["tasks/gamma.md", "tasks/_index.md", "notes/_index.md"]
-        .into_iter()
-        .map(|file| sandbox.text(file))
-        .collect::<TestResult<_>>()?;
-    set_mode(&sandbox.path("tasks"), 0o555)?;
+fn matching_and_unchanged_pages_keep_their_contents_and_stamps() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let clean = root.join("clean.md");
+    let matched = root.join("matched.md");
+    let crlf = root.join("crlf.md");
+    fs::write(&clean, page("clean", OLD))?;
+    fs::write(&matched, page("old", OLD))?;
+    fs::write(&crlf, page("crlf", OLD).replace('\n', "\r\n"))?;
+    let pending = plan(&root)?;
+    // A second read of the clean page would now fail.
+    fs::write(&clean, b"\xff")?;
+    fs::write(&matched, page("matched", OLD))?;
+    let original = File::open(&matched)?;
 
-    let Run { result, notices } = sandbox.write(&plan);
-    set_mode(&sandbox.path("tasks"), 0o755)?;
+    write(&root, &pending, &["crlf.md", "_index.md"], &[])?;
+    assert_eq!(fs::read(&clean)?, b"\xff");
+    assert_eq!(fs::metadata(&matched)?.ino(), original.metadata()?.ino());
+    assert_eq!(fs::read_to_string(&matched)?, page("matched", OLD));
+    assert_eq!(fs::read_to_string(&crlf)?, page("crlf", OLD));
+    Ok(())
+}
+
+/// Checks that the loss of a whole folder silently drops its index and a retry prunes its row.
+#[test]
+fn a_missing_folder_is_never_recreated() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    fs::create_dir(root.join("gone"))?;
+    let pending = plan(&root)?;
+    fs::remove_dir(root.join("gone"))?;
+
+    write(&root, &pending, &["_index.md"], &[])?;
+    assert!(!root.join("gone").try_exists()?);
+    assert!(fs::read_to_string(root.join("_index.md"))?.contains("[[gone/_index|gone/]]"));
+    write(&root, &plan(&root)?, &["_index.md"], &[])?;
+    assert!(!fs::read_to_string(root.join("_index.md"))?.contains("gone"));
+    assert!(plan(&root)?.changes().next().is_none());
+    Ok(())
+}
+
+/// Checks that an index link is skipped even if its target cannot be decoded.
+#[test_case(true; "a live link replaces an existing index")]
+#[test_case(false; "a dangling link claims a missing index")]
+fn a_link_claims_the_index_without_exposing_its_target(live: bool) -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let outside = root.with_file_name("outside");
+    let index = root.join("notes/_index.md");
+    fs::create_dir(root.join("notes"))?;
+    if live {
+        fs::write(&index, INDEX)?;
+        fs::write(&outside, b"\xffprivate")?;
+    }
+    let pending = plan(&root)?;
+    if live {
+        fs::remove_file(&index)?;
+    }
+    symlink(&outside, &index)?;
+
+    write(&root, &pending, &["_index.md"], &["notes/_index.md"])?;
+    assert_eq!(fs::read_link(&index)?, outside);
+    if live {
+        assert_eq!(fs::read(&outside)?, b"\xffprivate");
+    } else {
+        assert!(!outside.try_exists()?);
+    }
+    Ok(())
+}
+
+/// Checks that an earlier path check cannot authorize writes through a replacement folder.
+#[test_case(true; "a matching page and a missing index")]
+#[test_case(false; "a missing index alone")]
+fn a_redirected_folder_receives_no_writes(page_present: bool) -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let notes = root.join("notes");
+    let outside = root.with_file_name("outside");
+    fs::create_dir_all(notes.join("nested"))?;
+    if page_present {
+        fs::write(notes.join("nested/item.md"), page("before", OLD))?;
+    }
+    let pending = plan(&root)?;
+    fs::rename(&notes, &outside)?;
+    symlink(&outside, &notes)?;
+
+    let mut skipped = vec!["notes/nested/_index.md", "notes/_index.md"];
+    if page_present {
+        skipped.insert(0, "notes/nested/item.md");
+    }
+    write(&root, &pending, &["_index.md"], &skipped)?;
+    assert!(!outside.join("_index.md").try_exists()?);
+    assert!(!outside.join("nested/_index.md").try_exists()?);
+    if page_present {
+        assert_eq!(
+            fs::read_to_string(outside.join("nested/item.md"))?,
+            page("before", OLD)
+        );
+    }
+    Ok(())
+}
+
+/// Checks that a page link survives even when its target holds the original text.
+#[test]
+fn a_link_claims_a_page_without_exposing_its_target() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let outside = root.with_file_name("outside");
+    let linked = root.join("live.md");
+    let broken = root.join("broken.md");
+    fs::write(&linked, page("old", OLD))?;
+    fs::write(&broken, page("old", OLD))?;
+    let pending = plan(&root)?;
+    fs::rename(&linked, &outside)?;
+    symlink(&outside, &linked)?;
+    fs::remove_file(&broken)?;
+    symlink("absent", &broken)?;
+
+    write(&root, &pending, &["_index.md"], &["broken.md", "live.md"])?;
+    assert_eq!(fs::read_link(&linked)?, outside);
+    assert_eq!(fs::read_to_string(&outside)?, page("old", OLD));
+    assert_eq!(fs::read_link(&broken)?, Path::new("absent"));
+    assert!(!root.join("absent").try_exists()?);
+    Ok(())
+}
+
+/// Checks that a vanished parent skips a planned edit without recreating its tree.
+#[test]
+fn a_deleted_page_and_its_folder_stay_deleted() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let folder = root.join("notes");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("item.md"), page("old", OLD))?;
+    let pending = plan(&root)?;
+    fs::remove_dir_all(&folder)?;
+
+    write(&root, &pending, &["_index.md"], &["notes/item.md"])?;
+    assert!(!folder.try_exists()?);
+    Ok(())
+}
+
+/// Checks that the writer preserves a page's access bits and creates an index under the umask.
+#[test]
+fn managed_writes_respect_permissions() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let note = root.join("note.md");
+    fs::write(&note, page("old", OLD))?;
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o4600))?;
+    fs::create_dir(root.join("notes"))?;
+    let reference = File::create(top.path().join("plain"))?;
+    write(
+        &root,
+        &plan(&root)?,
+        &["note.md", "notes/_index.md", "_index.md"],
+        &[],
+    )?;
+    assert_eq!(fs::metadata(&note)?.mode() & 0o7777, 0o600);
+    assert_eq!(
+        fs::metadata(root.join("notes/_index.md"))?.mode() & 0o777,
+        reference.metadata()?.mode() & 0o777
+    );
+    Ok(())
+}
+
+/// Checks that a late failure keeps earlier writes and skips, then a retry finishes the indexes.
+#[test_case(false; "a directory blocks the reread")]
+#[test_case(true; "a read-only folder blocks the write")]
+fn a_failed_child_index_stops_before_the_parent(read_only: bool) -> TestResult {
+    if read_only && rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let folder = root.join("notes");
+    let child = folder.join("_index.md");
+    fs::create_dir(&folder)?;
+    fs::write(root.join("gone.md"), page("old", OLD))?;
+    fs::write(root.join("kept.md"), page("old", OLD))?;
+    let pending = plan(&root)?;
+    fs::remove_file(root.join("gone.md"))?;
+    let permissions = fs::metadata(&folder)?.permissions();
+    if read_only {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555))?;
+    } else {
+        fs::create_dir(&child)?;
+    }
+
+    let run = apply::apply(&root, &pending, support::running());
+    if read_only {
+        fs::set_permissions(&folder, permissions)?;
+        assert!(
+            matches!(
+                run.result,
+                Err(ApplyError::Write(WriteAtomicError::Os { ref path, ref error }))
+                    if path.parent() == Some(folder.as_path()) && error.kind() == io::ErrorKind::PermissionDenied
+            ),
+            "{:?}",
+            run.result
+        );
+    } else {
+        assert!(
+            matches!(
+                run.result,
+                Err(ApplyError::Read(ReadError::NotFile { ref path })) if path == Path::new("notes/_index.md")
+            ),
+            "{:?}",
+            run.result
+        );
+        fs::remove_dir(&child)?;
+    }
+    assert_eq!(
+        run.notices,
+        [Notice::WriteSkip {
+            path: "gone.md".to_owned()
+        }]
+    );
+    assert_eq!(fs::read_to_string(root.join("kept.md"))?, page("kept", NOW));
+    assert_eq!(fs::read_to_string(root.join("_index.md"))?, INDEX);
+    assert_eq!(fs::read_dir(&folder)?.count(), 0);
+
+    write(&root, &plan(&root)?, &["notes/_index.md", "_index.md"], &[])?;
+    let index = fs::read_to_string(root.join("_index.md"))?;
+    assert!(index.contains("[[notes/_index|notes/]]: ...\n"), "{index}");
+    assert!(index.contains("[[kept|kept]]: A page.\n"), "{index}");
+    assert!(index.ends_with("***\n\nOverview.\n"), "{index}");
+    assert!(plan(&root)?.changes().next().is_none());
+    Ok(())
+}
+
+/// Checks that cancellation takes precedence over rereading a corrupt page.
+#[test]
+fn an_interrupted_writer_stops_before_the_first_read() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let path = root.join("first.md");
+    fs::write(&path, page("old", OLD))?;
+    let pending = plan(&root)?;
+    let stopped = AtomicBool::new(true);
+    let (relative, kept) = pending.changes().next().expect("a changed page");
+    let result = apply::write_file(&root, relative, kept, NOW, Context::new(&stopped));
+    assert!(matches!(result, Err(ApplyError::Interrupted(_))));
+    assert_eq!(fs::read_to_string(&path)?, page("old", OLD));
+
+    fs::write(&path, b"page \xff")?;
+    let run = apply::apply(&root, &pending, Context::new(&stopped));
+    assert!(matches!(run.result, Err(ApplyError::Interrupted(_))));
+    let run = apply::apply(&root, &pending, support::running());
     assert!(
-        matches!(result, Err(ApplyError::Write(WriteAtomicError::Os { .. }))),
+        matches!(
+            run.result,
+            Err(ApplyError::Read(ReadError::Decode { ref path, start: 5 })) if path.as_str() == "first.md"
+        ),
+        "{:?}",
+        run.result
+    );
+    assert_eq!(fs::read(&path)?, b"page \xff");
+    assert_eq!(fs::read_to_string(root.join("_index.md"))?, INDEX);
+    Ok(())
+}
+
+/// Checks that the writer refuses a FIFO without waiting for another process to open it.
+#[test]
+fn a_fifo_in_place_of_a_page_cannot_block_the_writer() -> TestResult {
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let path = root.join("page.md");
+    fs::write(&path, page("old", OLD))?;
+    let pending = plan(&root)?;
+    fs::remove_file(&path)?;
+    support::fifo(&path)?;
+
+    let (send, receive) = mpsc::channel();
+    let folder = root.clone();
+    thread::spawn(move || {
+        let _ = send.send(apply::apply(&folder, &pending, support::running()).result);
+    });
+    let result = receive.recv_timeout(Duration::from_secs(5))?;
+    assert!(
+        matches!(
+            result,
+            Err(ApplyError::Read(ReadError::NotFile { ref path })) if path == Path::new("page.md")
+        ),
         "{result:?}"
     );
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    let text = sandbox.text("notes/alpha.md")?;
-    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
-    for (file, before) in ["tasks/gamma.md", "tasks/_index.md", "notes/_index.md"]
-        .into_iter()
-        .zip(unwritten)
-    {
-        assert_eq!(sandbox.text(file)?, before, "{file}");
-    }
-    assert!(sandbox.leftovers()?.is_empty());
+    assert_eq!(fs::read_to_string(root.join("_index.md"))?, INDEX);
     Ok(())
 }
 
-/// Checks that bytes that are not UTF-8, in a file the writer reads again,
-/// end the run with the file named, as v1 names it.
-#[test]
-fn bytes_that_are_not_utf8_at_the_write_end_the_run_and_name_the_file() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    fs::write(sandbox.path("notes/alpha.md"), b"page \xff\n")?;
+/// Checks that an inaccessible file aborts the write even when its folder has become a file.
+#[test_case(true, io::ErrorKind::NotADirectory; "the parent is a file")]
+#[test_case(false, io::ErrorKind::PermissionDenied; "the page cannot be read")]
+fn a_read_failure_is_never_dropped(parent: bool, kind: io::ErrorKind) -> TestResult {
+    if !parent && rustix::process::geteuid().is_root() {
+        return Ok(());
+    }
+    let top = TempDir::new()?;
+    let root = wiki(&top)?;
+    let folder = root.join("notes");
+    let path = folder.join("page.md");
+    fs::create_dir(&folder)?;
+    fs::write(&path, page("old", OLD))?;
+    let pending = plan(&root)?;
+    if parent {
+        fs::rename(&folder, root.with_file_name("moved"))?;
+        fs::write(&folder, "occupied")?;
+    } else {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000))?;
+    }
 
-    let result = sandbox.write(&plan).result;
+    let result = apply::apply(&root, &pending, support::running()).result;
     assert!(
-        matches!(result, Err(ApplyError::Read(ReadError::Decode { .. }))),
+        matches!(
+            result,
+            Err(ApplyError::Read(ReadError::Os { path: ref file, ref error })) if *file == path && error.kind() == kind
+        ),
         "{result:?}"
     );
-    assert_eq!(
-        result.expect_err("the write should fail").to_string(),
-        "notes/alpha.md: not valid UTF-8 at byte 5; re-save the file as UTF-8"
-    );
+    assert_eq!(fs::read_to_string(root.join("_index.md"))?, INDEX);
     Ok(())
 }
 
-/// Checks that a run asked to stop writes no file and leaves no temporary
-/// file.
-#[test]
-fn a_run_asked_to_stop_writes_nothing() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let before = sandbox.text("notes/alpha.md")?;
-    let plan = sandbox.plan(NOW)?;
+/// Checks that the writer reorders fields after stamping and preserves all text outside the block.
+#[test_case(
+    "---\nname: page\ncreated: &when 2025-01-01T00:00:00Z\nupdated: *when\ndesc: A page.\n---",
+    "---\nname: page\ndesc: A page.\ncreated: &when 2025-01-01T00:00:00Z\nupdated: 2026-02-03T04:05:06Z\n---";
+    "the update removes an alias"
+)]
+#[test_case(
+    "---\nname: page\nupdated: \"2025\ndesc: A page.\n\nextra: 1\n---",
+    "---\nname: page\ndesc: A page.\nextra: 1\nupdated: 2026-02-03T04:05:06Z\n---";
+    "the update removes an open quote"
+)]
+#[test_case(
+    "---\n\u{feff}\u{feff}\u{feff}\nupdated: 2025-01-01T00:00:00Z\n---",
+    "---\n\u{feff}\u{feff}\u{feff}\nupdated: 2026-02-03T04:05:06Z\n---";
+    "repeated byte order marks stay in place"
+)]
+#[test_case("---\nname: page", "---\nname: page"; "unclosed block")]
+#[test_case("", ""; "bare text")]
+fn only_a_closed_block_gets_a_stamp(planned: &str, expected: &str) -> TestResult {
+    let top = TempDir::new()?;
+    let path = RelativePath::new("page.md")?;
+    let file = top.path().join(path.as_str());
+    let body = "\n\n# page\n\nupdated: leave this alone";
+    fs::write(&file, "before")?;
+    let source = Source {
+        text: Some("before".to_owned()),
+        crlf: false,
+    };
+    let kept = Kept::admit(source, format!("{planned}{body}"), false).expect("a changed page");
 
-    let result = apply::apply(&sandbox.root, &plan, Context::new(&STOPPED)).result;
-    assert!(
-        matches!(result, Err(ApplyError::Interrupted(_))),
-        "{result:?}"
-    );
-    assert_eq!(sandbox.text("notes/alpha.md")?, before);
-    assert!(sandbox.leftovers()?.is_empty());
+    let written = apply::write_file(top.path(), &path, &kept, NOW, support::running())?;
+    assert_eq!(written, WriteOutcome::Written);
+    assert_eq!(fs::read_to_string(file)?, format!("{expected}{body}"));
     Ok(())
-}
-
-/// Checks that a file deleted between the plan and the write is not made
-/// again and is named by the notice, while the rest of the plan is written.
-#[test]
-fn a_file_deleted_after_the_plan_is_not_made_again() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    fs::remove_file(sandbox.path("notes/alpha.md"))?;
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/_index.md"]);
-    assert_eq!(
-        lines(&notices),
-        ["Skipping notes/alpha.md: changed during update; re-run `wiki update`"]
-    );
-    assert!(fs::symlink_metadata(sandbox.path("notes/alpha.md")).is_err());
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// Checks that a file the writer cannot read again ends the run before any
-/// write, with v1's words for the read and the file named: one swapped for
-/// a FIFO, whose read would wait for a writer, or for a folder, neither a
-/// regular file; one no user may read; and one whose folder is swapped for
-/// a file, which v1 meets at the read and never drops as a write whose
-/// folder is gone.
-#[test_case(Swap::Fifo, "Cannot read notes/alpha.md (not a regular file)."; "a file swapped for a FIFO")]
-#[test_case(Swap::Folder, "Cannot read notes/alpha.md (not a regular file)."; "a file swapped for a folder")]
-#[test_case(Swap::Unreadable, "[Errno 13] Permission denied: '{page}'"; "a file no user may read")]
-#[test_case(Swap::FolderFile, "[Errno 20] Not a directory: '{page}'"; "a folder swapped for a file")]
-fn a_file_the_writer_cannot_read_ends_the_run(swap: Swap, error: &str) -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    let page = sandbox.path("notes/alpha.md");
-    let index = sandbox.text("notes/_index.md")?;
-    match swap {
-        Swap::Fifo => {
-            fs::remove_file(&page)?;
-            support::fifo(&page)?;
-        }
-        Swap::Folder => {
-            fs::remove_file(&page)?;
-            fs::create_dir(&page)?;
-        }
-        Swap::Unreadable => set_mode(&page, 0o000)?,
-        Swap::FolderFile => {
-            fs::remove_dir_all(sandbox.path("notes"))?;
-            File::create(sandbox.path("notes"))?;
-        }
-    }
-
-    let Run { result, notices } = sandbox.write(&plan);
-    if let Swap::Unreadable = swap {
-        set_mode(&page, 0o644)?;
-    }
-    assert!(matches!(result, Err(ApplyError::Read(_))), "{result:?}");
-    assert_eq!(
-        result.expect_err("the read should fail").to_string(),
-        error.replace("{page}", &page.display().to_string())
-    );
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    // The plan writes the folder's index after the page, so it is as it
-    // was, where the folder is still there to hold it.
-    if !matches!(swap, Swap::FolderFile) {
-        assert_eq!(sandbox.text("notes/_index.md")?, index);
-    }
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// Checks that a file swapped for a link to the text the plan read is
-/// written through: the link is replaced by a plain file with the mode of
-/// the file it led to, and that file is left as it was.
-#[test]
-fn a_file_swapped_for_a_link_is_written_as_a_plain_file() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    let read = sandbox.text("notes/alpha.md")?;
-    let led = sandbox.outside("led.md");
-    fs::rename(sandbox.path("notes/alpha.md"), &led)?;
-    set_mode(&led, 0o640)?;
-    unix::fs::symlink(&led, sandbox.path("notes/alpha.md"))?;
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/alpha.md", "notes/_index.md"]);
-    assert!(notices.is_empty(), "{:?}", lines(&notices));
-    let metadata = fs::symlink_metadata(sandbox.path("notes/alpha.md"))?;
-    assert!(metadata.is_file(), "{metadata:?}");
-    assert_eq!(metadata.permissions().mode() & 0o777, 0o640);
-    let text = sandbox.text("notes/alpha.md")?;
-    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
-    assert_eq!(fs::read(&led)?, read.as_bytes());
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// Checks that a file swapped for a link that leads nowhere reads as gone:
-/// it is named by the notice and the link is left as it is.
-#[test]
-fn a_file_swapped_for_a_dangling_link_is_left_as_it_is() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    let plan = sandbox.plan(NOW)?;
-    fs::remove_file(sandbox.path("notes/alpha.md"))?;
-    unix::fs::symlink("nowhere.md", sandbox.path("notes/alpha.md"))?;
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/_index.md"]);
-    assert_eq!(
-        lines(&notices),
-        ["Skipping notes/alpha.md: changed during update; re-run `wiki update`"]
-    );
-    assert_eq!(
-        fs::read_link(sandbox.path("notes/alpha.md"))?,
-        Path::new("nowhere.md")
-    );
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// A dangling link takes the new index's name even though its target is missing.
-#[test]
-fn a_new_index_preserves_a_link_made_after_the_plan() -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    fs::create_dir(sandbox.path("fresh"))?;
-    let plan = sandbox.plan(NOW)?;
-    assert_eq!(changed(&plan), ["fresh/_index.md", "_index.md"]);
-    unix::fs::symlink("nowhere.md", sandbox.path("fresh/_index.md"))?;
-
-    let Run { result, notices } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["_index.md"]);
-    assert_eq!(
-        lines(&notices),
-        ["Skipping fresh/_index.md: changed during update; re-run `wiki update`"]
-    );
-    assert_eq!(
-        fs::read_link(sandbox.path("fresh/_index.md"))?,
-        Path::new("nowhere.md")
-    );
-    assert!(!sandbox.path("fresh/nowhere.md").exists());
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// Checks that a write keeps the mode of the file it replaces, one only
-/// its owner may read and one no user may write among them.
-#[test_case(0o600; "owner only")]
-#[test_case(0o644; "readable by all")]
-#[test_case(0o444; "read-only")]
-fn a_write_keeps_the_mode_of_the_file(mode: u32) -> TestResult {
-    let sandbox = Sandbox::new(&[("notes", &["alpha"])])?;
-    sandbox.unsettle("notes/alpha.md", "A changed")?;
-    set_mode(&sandbox.path("notes/alpha.md"), mode)?;
-    let plan = sandbox.plan(NOW)?;
-
-    let Run { result, .. } = sandbox.write(&plan);
-    assert_eq!(texts(&result?), ["notes/alpha.md", "notes/_index.md"]);
-    let metadata = fs::metadata(sandbox.path("notes/alpha.md"))?;
-    assert_eq!(metadata.permissions().mode() & 0o777, mode);
-    let text = sandbox.text("notes/alpha.md")?;
-    assert!(text.contains(&format!("\nupdated: {NOW}\n")), "{text}");
-    assert!(sandbox.leftovers()?.is_empty());
-    Ok(())
-}
-
-/// How a test swaps a planned file for something the writer cannot read.
-#[derive(Debug, Clone, Copy)]
-enum Swap {
-    /// The file is a FIFO.
-    Fifo,
-    /// The file is a folder.
-    Folder,
-    /// The file is there, and no user may read it.
-    Unreadable,
-    /// The file's folder is a file.
-    FolderFile,
 }

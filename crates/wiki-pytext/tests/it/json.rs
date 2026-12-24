@@ -1,35 +1,277 @@
-//! Tests for Python's `json`: what the function differential cannot show.
-//!
-//! The differential holds the strict reader, the plain reader with the
-//! `repr` of what it reads, and the writer to Python's on drawn texts, but
-//! it takes any syntax error's text where Python raises one, so these tests
-//! pin the rest: the text of each syntax error, both sides of each limit of
-//! nesting, that a value nested to the plain reader's limit is read, written
-//! and dropped on a thread's stack, and that no text panics.
+//! Tests for strict settings, plain JSON files and Python's JSON writer.
 
 use std::thread;
 
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::json;
+use wiki_pytext::json::Constant;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
-use wiki_pytext::json::LOADS_DEPTH_LIMIT;
 use wiki_pytext::json::LoadError;
-use wiki_pytext::json::NESTING_LIMIT;
 use wiki_pytext::json::StrictLoadError;
+use wiki_pytext::json::Value;
 
-use crate::support;
 use crate::support::TestResult;
 
-/// The stack of a thread the engine starts, which is smaller than the main
-/// thread's.
-const THREAD_STACK: usize = 2 * 1024 * 1024;
+/// Checks that duplicate detection uses decoded keys and the plain reader keeps their first place.
+#[test]
+fn escaped_duplicate_keys_replace_only_the_value() -> TestResult {
+    let input = r#"{"outer":{"é":1,"a":true,"\u00e9":[2]}}"#;
+    assert_eq!(
+        json::strict_loads(input),
+        Err(StrictLoadError::DuplicateKey("'é'".into()))
+    );
+    let value = json::loads(input)?;
+    assert_eq!(value.py_repr(), "{'outer': {'é': [2], 'a': True}}");
+    assert_eq!(
+        json::dumps(&value, DumpOptions::default()),
+        r#"{"outer": {"\u00e9": [2], "a": true}}"#
+    );
+    Ok(())
+}
 
-/// The pieces a drawn JSON text is built from: every token, strings with
-/// escapes and a lone surrogate, numbers past a double's range, the
-/// constants, and characters out of place.
-const PIECES: &[&str] = &[
+/// Checks that strict parsing rejects constants and overflow while plain parsing keeps the value.
+#[test_case("NaN", StrictLoadError::Constant(Constant::NaN), "NaN"; "nan")]
+#[test_case("Infinity", StrictLoadError::Constant(Constant::Infinity), "Infinity"; "infinity")]
+#[test_case("-Infinity", StrictLoadError::Constant(Constant::NegativeInfinity), "-Infinity"; "negative infinity")]
+#[test_case("1e400", StrictLoadError::TooLarge, "Infinity"; "exponent overflow")]
+#[test_case(&"9".repeat(309), StrictLoadError::TooLarge, &"9".repeat(309); "integer outside double range")]
+fn settings_require_finite_numbers(
+    input: &str,
+    refusal: StrictLoadError,
+    plain: &str,
+) -> TestResult {
+    assert_eq!(json::strict_loads(input), Err(refusal));
+    assert_eq!(
+        json::dumps(&json::loads(input)?, DumpOptions::default()),
+        plain
+    );
+    Ok(())
+}
+
+/// Checks that the strict reader reports a duplicate at object close and a surrogate at document end.
+#[test_case(r#"{"k":1,"k":2,"x":NaN}"#, StrictLoadError::Constant(Constant::NaN); "constant inside the same object")]
+#[test_case(r#"[{"k":1,"k":2}, NaN]"#, StrictLoadError::DuplicateKey("'k'".into()); "constant after object close")]
+#[test_case(r#"["\ud800",{"k":1,"k":2}]"#, StrictLoadError::DuplicateKey("'k'".into()); "surrogate before duplicate")]
+#[test_case(r#"{"\ud800":1,"\uD800":2}"#, StrictLoadError::DuplicateKey(r"'\ud800'".into()); "surrogate in duplicate key")]
+#[test_case(r#"{"\ud800":1,"�":2}"#, StrictLoadError::LoneSurrogate(0xd800); "surrogate and replacement character are distinct")]
+fn strict_errors_follow_document_order(input: &str, expected: StrictLoadError) {
+    assert_eq!(json::strict_loads(input), Err(expected));
+}
+
+/// Checks that both readers report Python's first syntax error in code points.
+#[test_case("", "Expecting value: line 1 column 1 (char 0)"; "empty input")]
+#[test_case("{\n\"é\": [-", "Expecting value: line 2 column 7 (char 8)"; "bare minus after multibyte key")]
+#[test_case("[1,\r\n x]", "Expecting value: line 2 column 2 (char 6)"; "carriage return before newline")]
+#[test_case("{1: 2}", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"; "unquoted key")]
+#[test_case(r#"{"a" 1}"#, "Expecting ':' delimiter: line 1 column 6 (char 5)"; "missing colon")]
+#[test_case("[1.5E-]", "Expecting ',' delimiter: line 1 column 5 (char 4)"; "unfinished exponent")]
+#[test_case("[\n\"é\", \"🙂\" 2]", "Expecting ',' delimiter: line 2 column 10 (char 11)"; "multibyte characters")]
+#[test_case(r#"{"a":1,"\u0061":2,}"#, "Illegal trailing comma before end of object: line 1 column 18 (char 17)"; "syntax before duplicate check")]
+#[test_case(r#"["\ud800",]"#, "Illegal trailing comma before end of array: line 1 column 10 (char 9)"; "syntax before surrogate check")]
+#[test_case(r#""abc\"#, "Unterminated string starting at: line 1 column 1 (char 0)"; "dangling backslash")]
+#[test_case("{\"a\":\n  \"é\n\"}", "Invalid control character at: line 2 column 5 (char 10)"; "raw newline in string")]
+#[test_case(r#""é\q""#, r"Invalid \escape: line 1 column 3 (char 2)"; "unknown escape")]
+#[test_case(r#"["é","🙂\u00"]"#, r"Invalid \uXXXX escape: line 1 column 9 (char 8)"; "short unicode escape")]
+#[test_case(r#""\ud800\u12g4""#, r"Invalid \uXXXX escape: line 1 column 9 (char 8)"; "malformed second surrogate")]
+#[test_case(r#""\ud800" x"#, "Extra data: line 1 column 10 (char 9)"; "trailing data before surrogate check")]
+#[test_case("\u{feff}[]", "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)"; "byte order mark")]
+fn syntax_errors_locate_the_first_fault(input: &str, expected: &str) {
+    let strict = json::strict_loads(input).expect_err("invalid settings JSON");
+    let plain = json::loads(input).expect_err("invalid JSON");
+    assert_eq!(strict.to_string(), expected);
+    assert_eq!(plain.to_string(), expected);
+    assert!(matches!(strict, StrictLoadError::Syntax(_)));
+    assert!(matches!(plain, LoadError::Syntax(_)));
+}
+
+/// Checks that escaped code units pair only with a real adjacent low surrogate.
+#[test_case(r#""\ud800""#, 0xd800; "unpaired high")]
+#[test_case(r#""\udc00""#, 0xdc00; "unpaired low")]
+#[test_case(r#""\ud800\ud83d\ude00""#, 0xd800; "high before a valid pair")]
+#[test_case(r#""\\ud83d\ude00""#, 0xde00; "escaped backslash")]
+#[test_case(r#"{"a":["\udfff"],"\ud800":true}"#, 0xdfff; "first surrogate in nested value")]
+fn both_readers_name_the_first_lone_surrogate(input: &str, first: u16) {
+    assert_eq!(
+        json::strict_loads(input),
+        Err(StrictLoadError::LoneSurrogate(first))
+    );
+    assert_eq!(json::loads(input), Err(LoadError::UnheldSurrogate(first)));
+}
+
+/// Checks that both readers preserve escape values and distinguish JSON and Python quoting.
+#[test]
+fn escaped_strings_decode_before_rendering() -> TestResult {
+    let input = r#"[null,true,false,[],{},"\"\\\/\b\f\n\r\t\u0001\u00e9\uD83D\ude00"]"#;
+    for value in [json::strict_loads(input)?, json::loads(input)?] {
+        assert_eq!(
+            value.py_repr(),
+            r#"[None, True, False, [], {}, '"\\/\x08\x0c\n\r\t\x01é😀']"#
+        );
+        assert_eq!(
+            json::dumps(&value, DumpOptions::default()),
+            r#"[null, true, false, [], {}, "\"\\/\b\f\n\r\t\u0001\u00e9\ud83d\ude00"]"#
+        );
+    }
+    Ok(())
+}
+
+/// Checks that file output keeps key order, large integers and the exponent thresholds.
+#[test]
+fn settings_and_obsidian_files_use_indented_ascii() -> TestResult {
+    let value = json::strict_loads(
+        r#"{"z":{"é":"😀","a":18446744073709551617},"a":[-0.0,1e-5,1e-4,1e15,1e16]}"#,
+    )?;
+    let file = DumpOptions {
+        indent: Some(2),
+        ..DumpOptions::default()
+    };
+    assert_eq!(
+        json::dumps(&value, file),
+        r#"{
+  "z": {
+    "\u00e9": "\ud83d\ude00",
+    "a": 18446744073709551617
+  },
+  "a": [
+    -0.0,
+    1e-05,
+    0.0001,
+    1000000000000000.0,
+    1e+16
+  ]
+}"#
+    );
+
+    let sorted = DumpOptions {
+        sort_keys: true,
+        ..DumpOptions::default()
+    };
+    assert_eq!(
+        json::dumps(&value, sorted),
+        r#"{"a": [-0.0, 1e-05, 0.0001, 1000000000000000.0, 1e+16], "z": {"a": 18446744073709551617, "\u00e9": "\ud83d\ude00"}}"#
+    );
+    let output = DumpOptions {
+        ensure_ascii: false,
+        ..file
+    };
+    let page = Value::Dict(vec![("é".into(), Value::Str("😀\n".into()))]);
+    assert_eq!(json::dumps(&page, output), "{\n  \"é\": \"😀\\n\"\n}");
+    Ok(())
+}
+
+/// Checks that strict depth is counted before parsing, skipping brackets in strings.
+#[test]
+fn settings_allow_127_open_containers() -> TestResult {
+    let leaf = r#"{"x":"\"[{"}"#;
+    let deepest = format!("{}{leaf}{}", "[".repeat(126), "]".repeat(126));
+    json::strict_loads(&deepest)?;
+    assert_eq!(
+        json::strict_loads(&format!("[{deepest}]")),
+        Err(StrictLoadError::Nesting)
+    );
+    let opens = "[".repeat(128);
+    assert_eq!(
+        json::strict_loads(&format!("!{opens}")),
+        Err(StrictLoadError::Nesting)
+    );
+    // A leading close takes the count below zero.
+    assert!(matches!(
+        json::strict_loads(&format!("]{opens}")),
+        Err(StrictLoadError::Syntax(_))
+    ));
+    assert_eq!(
+        json::strict_loads(&format!("][{opens}")),
+        Err(StrictLoadError::Nesting)
+    );
+    let unfinished = json::strict_loads(&format!("\"{opens}")).unwrap_err();
+    assert_eq!(
+        unfinished.to_string(),
+        "Unterminated string starting at: line 1 column 1 (char 0)"
+    );
+    Ok(())
+}
+
+/// Checks that a worker can read, render and drop 512 nested arrays and objects on a 2 MiB stack.
+#[test]
+fn plain_files_allow_512_open_containers() -> TestResult {
+    thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| -> TestResult {
+            let deepest = format!("{}1{}", r#"{"a": ["#.repeat(256), "]}".repeat(256));
+            let value = json::loads(&deepest)?;
+            assert_eq!(json::dumps(&value, DumpOptions::default()), deepest);
+            assert_eq!(value.py_repr(), deepest.replace('"', "'"));
+            assert_eq!(
+                json::loads(&format!("[{deepest}]")),
+                Err(LoadError::TooDeep)
+            );
+            Ok(())
+        })?
+        .join()
+        .map_err(|_panic| anyhow::anyhow!("nested JSON worker panicked"))?
+}
+
+/// Checks that plain files count digits without the sign and fail on the first limit reached.
+#[test]
+fn integer_and_depth_errors_follow_input_order() -> TestResult {
+    let digits = "9".repeat(4_300);
+    let at_limit = format!("-{digits}");
+    assert_eq!(json::loads(&at_limit)?.py_repr(), at_limit);
+    let large = format!("{at_limit}9");
+    assert_eq!(json::loads(&large), Err(LoadError::Digits(4_301)));
+    assert_eq!(json::strict_loads(&large), Err(StrictLoadError::TooLarge));
+    let opens = "[".repeat(513);
+    assert_eq!(
+        json::loads(&format!("{opens}{large}")),
+        Err(LoadError::TooDeep)
+    );
+    assert_eq!(
+        json::loads(&format!("[{large},{opens}")),
+        Err(LoadError::Digits(4_301))
+    );
+    assert_eq!(
+        json::loads(&format!(r#"["\ud800",{large}]"#)),
+        Err(LoadError::Digits(4_301))
+    );
+    assert!(matches!(
+        json::loads(&format!("[1 2,{opens}")),
+        Err(LoadError::Syntax(_))
+    ));
+    Ok(())
+}
+
+/// Checks that integers compare by signed magnitude beyond the machine word size.
+#[test]
+fn integers_order_by_value() -> TestResult {
+    let mut previous = None;
+    for text in [
+        "-18446744073709551617",
+        "-99",
+        "-10",
+        "-1",
+        "-0",
+        "9",
+        "10",
+        "18446744073709551617",
+    ] {
+        let Value::Int(value) = json::loads(text)? else {
+            anyhow::bail!("{text} did not parse as an integer");
+        };
+        if text == "-0" {
+            assert_eq!(value, Int::from(0_i64));
+        }
+        if let Some(smaller) = previous {
+            assert!(smaller < value, "{smaller} < {value}");
+        }
+        previous = Some(value);
+    }
+    Ok(())
+}
+
+/// Tokens for malformed input and valid fragments that can survive a round trip.
+const TOKENS: &[&str] = &[
     "[",
     "]",
     "{",
@@ -41,10 +283,10 @@ const PIECES: &[&str] = &[
     "\"",
     "\\",
     "\"a\"",
-    "\"\\u00e9\"",
-    "\"\\ud800\"",
-    "\"\\ud83d\\ude00\"",
-    "\\u12",
+    r#""\u00e9""#,
+    r#""\ud800""#,
+    r#""\ud83d\ude00""#,
+    r"\u12",
     "0",
     "-",
     "1.5e3",
@@ -55,395 +297,36 @@ const PIECES: &[&str] = &[
     "null",
     "true",
     "fals",
-    "\u{FEFF}",
+    "\u{feff}",
     "\u{1}",
-    "\u{E9}",
-    "\u{1F600}",
+    "é",
+    "😀",
 ];
-
-/// A JSON text Python's scanner rejects, with the message CPython 3.14
-/// gives: the problem, then the line, column and code point where it is.
-struct Unparsed {
-    text: &'static str,
-    message: &'static str,
-}
-
-/// Texts Python's scanner rejects: one or more for each problem it names,
-/// an exponent given back where no digit follows it, then places past a
-/// character of two and of four bytes, on a later line and after a carriage
-/// return.
-const UNPARSED: &[Unparsed] = &[
-    Unparsed {
-        text: "",
-        message: "Expecting value: line 1 column 1 (char 0)",
-    },
-    Unparsed {
-        text: "[-]",
-        message: "Expecting value: line 1 column 2 (char 1)",
-    },
-    Unparsed {
-        text: "{1: 2}",
-        message: "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
-    },
-    Unparsed {
-        text: r#"{"a" 1}"#,
-        message: "Expecting ':' delimiter: line 1 column 6 (char 5)",
-    },
-    Unparsed {
-        text: "[1 2]",
-        message: "Expecting ',' delimiter: line 1 column 4 (char 3)",
-    },
-    Unparsed {
-        text: r#"{"a": 1 "b": 2}"#,
-        message: "Expecting ',' delimiter: line 1 column 9 (char 8)",
-    },
-    Unparsed {
-        text: r#"{"a": 1, }"#,
-        message: "Illegal trailing comma before end of object: line 1 column 8 (char 7)",
-    },
-    Unparsed {
-        text: "-",
-        message: "Expecting value: line 1 column 1 (char 0)",
-    },
-    Unparsed {
-        text: "[1e]",
-        message: "Expecting ',' delimiter: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: "[1.5E-]",
-        message: "Expecting ',' delimiter: line 1 column 5 (char 4)",
-    },
-    Unparsed {
-        text: "[1, ]",
-        message: "Illegal trailing comma before end of array: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: r#""abc"#,
-        message: "Unterminated string starting at: line 1 column 1 (char 0)",
-    },
-    Unparsed {
-        text: r#""abc\"#,
-        message: "Unterminated string starting at: line 1 column 1 (char 0)",
-    },
-    Unparsed {
-        text: "\"a\tb\"",
-        message: "Invalid control character at: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: r#""\x""#,
-        message: r"Invalid \escape: line 1 column 2 (char 1)",
-    },
-    Unparsed {
-        text: r#""\u12""#,
-        message: r"Invalid \uXXXX escape: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: r#""\u1234"#,
-        message: r"Invalid \uXXXX escape: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: r#""\u12g4""#,
-        message: r"Invalid \uXXXX escape: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: r#""\ud800\u12g4""#,
-        message: r"Invalid \uXXXX escape: line 1 column 9 (char 8)",
-    },
-    Unparsed {
-        text: "1 2",
-        message: "Extra data: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: "\u{FEFF}[]",
-        message: "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)",
-    },
-    Unparsed {
-        text: r#""é" x"#,
-        message: "Extra data: line 1 column 5 (char 4)",
-    },
-    Unparsed {
-        text: r#"["😀" 1]"#,
-        message: "Expecting ',' delimiter: line 1 column 6 (char 5)",
-    },
-    Unparsed {
-        text: r#""é\q""#,
-        message: r"Invalid \escape: line 1 column 3 (char 2)",
-    },
-    Unparsed {
-        text: r#"["é", "😀\u00"]"#,
-        message: r"Invalid \uXXXX escape: line 1 column 10 (char 9)",
-    },
-    Unparsed {
-        text: "[\n1\n2]",
-        message: "Expecting ',' delimiter: line 3 column 1 (char 4)",
-    },
-    Unparsed {
-        text: "[1,\r\n x]",
-        message: "Expecting value: line 2 column 2 (char 6)",
-    },
-    Unparsed {
-        text: "{\"a\":\n  \"é\n\"}",
-        message: "Invalid control character at: line 2 column 5 (char 10)",
-    },
-    Unparsed {
-        text: "{\"a\": [1, 2,\n  ",
-        message: "Expecting value: line 2 column 3 (char 15)",
-    },
-];
-
-/// A JSON text Python reads, with the `repr` CPython 3.14 writes for the
-/// value and the text `json.dumps` writes for it under its defaults.
-struct Read {
-    text: &'static str,
-    repr: &'static str,
-    dumped: &'static str,
-}
-
-/// Texts that hold every escape, constant and kind of value, and a key named
-/// again, which no draw is sure to reach together.
-const READ: &[Read] = &[
-    Read {
-        text: r#"[null, true, false, [], {}, "\"\\\/\b\f\n\r\t\u0001\u00e9"]"#,
-        repr: r#"[None, True, False, [], {}, '"\\/\x08\x0c\n\r\t\x01é']"#,
-        dumped: r#"[null, true, false, [], {}, "\"\\/\b\f\n\r\t\u0001\u00e9"]"#,
-    },
-    Read {
-        text: "[NaN, Infinity, -Infinity, 1E+2, 1e-2, -0, 12]",
-        repr: "[nan, inf, -inf, 100.0, 0.01, 0, 12]",
-        dumped: "[NaN, Infinity, -Infinity, 100.0, 0.01, 0, 12]",
-    },
-    Read {
-        text: r#"{"b": 1, "a": [1, {"c": 2}], "b": [2]}"#,
-        repr: "{'b': [2], 'a': [1, {'c': 2}]}",
-        dumped: r#"{"b": [2], "a": [1, {"c": 2}]}"#,
-    },
-];
-
-/// Returns `levels` arrays and objects nested in turn, around a number.
-fn nested(levels: usize) -> String {
-    let opens: String = (0..levels)
-        .map(|level| if level % 2 == 0 { "[" } else { "{\"a\": " })
-        .collect();
-    let closes: String = (0..levels)
-        .rev()
-        .map(|level| if level % 2 == 0 { "]" } else { "}" })
-        .collect();
-    format!("{opens}1{closes}")
-}
-
-/// Checks that both readers reject each text with Python's message, which
-/// the differential does not compare.
-#[test]
-fn a_text_python_rejects_is_a_syntax_error_where_python_says() {
-    let wrong: Vec<String> = UNPARSED
-        .iter()
-        .filter_map(|unparsed| {
-            let strict = json::strict_loads(unparsed.text);
-            let plain = json::loads(unparsed.text);
-            let said = matches!(&strict, Err(StrictLoadError::Syntax(error)) if error.to_string() == unparsed.message)
-                && matches!(&plain, Err(LoadError::Syntax(error)) if error.to_string() == unparsed.message);
-            (!said).then(|| format!("{:?}: {strict:?}, {plain:?}", unparsed.text))
-        })
-        .collect();
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// Checks that the plain reader reads each text into the value Python reads,
-/// by its `repr`, and that the writer writes it as `json.dumps` does.
-#[test]
-fn a_text_python_reads_is_read_and_written_as_python_does() {
-    let wrong: Vec<String> = READ
-        .iter()
-        .filter_map(|read| {
-            let value = json::loads(read.text);
-            let said = value.as_ref().is_ok_and(|value| {
-                value.py_repr() == read.repr
-                    && json::dumps(value, DumpOptions::default()) == read.dumped
-            });
-            (!said).then(|| format!("{:?}: {value:?}", read.text))
-        })
-        .collect();
-    assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// Checks that the strict reader reads 127 levels of nesting and refuses
-/// 128, counted on the text: no bracket inside a string counts, and a close
-/// before its open counts below zero, as v1's count does, so the opens after
-/// it reach the limit one later and the scanner's own error is given.
-#[test_case(&nested(usize::from(NESTING_LIMIT) - 1), None; "the deepest it reads")]
-#[test_case(
-    &nested(usize::from(NESTING_LIMIT)),
-    Some("nested more than 127 levels deep");
-    "one level more"
-)]
-#[test_case(&format!("[\"{}\"]", "[".repeat(200)), None; "brackets in a string")]
-#[test_case(
-    &format!("[\"\\\"{}\"]", "[".repeat(200)),
-    None;
-    "brackets after an escaped quote"
-)]
-#[test_case(
-    &format!("]{}", "[".repeat(usize::from(NESTING_LIMIT))),
-    Some("Expecting value: line 1 column 1 (char 0)");
-    "a close before its open counts below zero"
-)]
-#[test_case(
-    &format!("]{}", "[".repeat(usize::from(NESTING_LIMIT) + 1)),
-    Some("nested more than 127 levels deep");
-    "the open past the room a close gives"
-)]
-fn the_strict_reader_counts_its_nesting_on_the_text(text: &str, error: Option<&str>) {
-    let read = json::strict_loads(text);
-    assert_eq!(
-        read.map(|_| ()).map_err(|error| error.to_string()),
-        error.map_or(Ok(()), |error| Err(error.to_owned()))
-    );
-}
-
-/// Checks that an unterminated string's brackets open no nesting, so the
-/// syntax error of the scanner is what the strict reader gives.
-#[test]
-fn an_unterminated_string_is_a_syntax_error_whatever_brackets_it_holds() {
-    let text = format!("{{\"x\": \"{}", "[".repeat(200));
-    let read = json::strict_loads(&text);
-    assert!(
-        matches!(&read, Err(StrictLoadError::Syntax(error)) if error.to_string().starts_with("Unterminated string")),
-        "{read:?}"
-    );
-}
-
-/// Checks that the plain reader reads nesting to its limit and refuses one
-/// level more, and that the deepest value it reads is written, its `repr`
-/// written and dropped on a thread with the stack of one the engine starts.
-#[test]
-fn the_plain_reader_reads_to_its_limit_on_a_threads_stack() -> TestResult {
-    let deepest = thread::Builder::new()
-        .stack_size(THREAD_STACK)
-        .spawn(|| {
-            let text = nested(LOADS_DEPTH_LIMIT);
-            let value = json::loads(&text)?;
-            let written = json::dumps(&value, DumpOptions::default());
-            let repr = value.py_repr();
-            drop(value);
-            let past = json::loads(&nested(LOADS_DEPTH_LIMIT + 1));
-            Ok::<_, LoadError>((written.len(), repr.len(), past))
-        })?
-        .join()
-        .map_err(|_panic| anyhow::anyhow!("the read panicked"))??;
-    assert!(deepest.0 > 0 && deepest.1 > 0);
-    assert_eq!(deepest.2, Err(LoadError::TooDeep));
-    Ok(())
-}
-
-/// Checks that a text past a limit of the plain reader fails on the fault
-/// v1's reader meets first: nesting past the limit at its bracket, in text
-/// order with a syntax error or an integer of more digits than Python reads,
-/// and a lone surrogate only once the whole text has been read. A caller
-/// tells them apart, as the word counts' cache fails a run on the digits
-/// alone.
-#[test_case(&format!("{}{}", past_the_limit(), many_digits()), "nested more than 512"; "nesting before digits")]
-#[test_case(&format!("[{}, {}", many_digits(), past_the_limit()), "Exceeds the limit"; "digits before nesting")]
-#[test_case(&format!("[1 2, {}", past_the_limit()), "Expecting ','"; "syntax before nesting")]
-#[test_case(
-    &format!("{}\"\\ud800\"{}", past_the_limit(), "]".repeat(LOADS_DEPTH_LIMIT + 1)),
-    "nested more than 512";
-    "nesting before a surrogate"
-)]
-#[test_case(&format!("[\"\\ud800\", {}]", many_digits()), "Exceeds the limit"; "digits after a surrogate")]
-fn the_plain_reader_fails_on_the_fault_it_meets_first(text: &str, error: &str) {
-    let read = json::loads(text).map_err(|error| error.to_string());
-    assert!(
-        read.as_ref().is_err_and(|shown| shown.starts_with(error)),
-        "{read:?}"
-    );
-}
-
-/// Checks that the plain reader refuses a string for a surrogate escape that
-/// no escape beside it pairs, and reads a pair in either case: a backslash
-/// an escape holds opens no escape of its own, so the text after it pairs
-/// nothing.
-#[test_case(r#""\ud83d\ude00""#, true; "a pair")]
-#[test_case(r#""\uD83D\uDE00""#, true; "a pair in capitals")]
-#[test_case(r#""\ud800""#, false; "a high surrogate alone")]
-#[test_case(r#""\udc00""#, false; "a low surrogate alone")]
-#[test_case(r#""\ud800\ud800\udc00""#, false; "a high surrogate before a pair")]
-#[test_case(r#""\\ud83d\ude00""#, false; "a low surrogate after an escaped backslash")]
-fn the_plain_reader_refuses_a_surrogate_no_escape_pairs(string: &str, paired: bool) {
-    let read = json::loads(&format!("{{\"x\": {string}}}"))
-        .map(|value| value.py_repr())
-        .map_err(|error| error.to_string());
-    if paired {
-        assert_eq!(read, Ok("{'x': '\u{1F600}'}".to_owned()));
-    } else {
-        assert!(
-            read.as_ref()
-                .is_err_and(|shown| shown.starts_with("lone surrogate")),
-            "{read:?}"
-        );
-    }
-}
-
-/// Returns the opens of arrays nested one level past the plain reader's
-/// limit.
-fn past_the_limit() -> String {
-    "[".repeat(LOADS_DEPTH_LIMIT + 1)
-}
-
-/// Returns an integer of one digit more than Python's `int` reads from a
-/// text.
-fn many_digits() -> String {
-    "1".repeat(json::INT_MAX_STR_DIGITS + 1)
-}
-
-/// Checks that integers of any size compare by their values, as Python's do,
-/// across signs and past 64 bits.
-#[test]
-fn integers_compare_by_their_values() -> TestResult {
-    let read = |text: &str| -> TestResult<Int> {
-        match json::loads(text)? {
-            json::Value::Int(int) => Ok(int),
-            other => Err(anyhow::anyhow!("{text} reads as {other:?}")),
-        }
-    };
-    let ascending = [
-        read(&format!("-1{}", "0".repeat(40)))?,
-        read("-99")?,
-        read("-10")?,
-        Int::from(-1_i64),
-        read("-0")?,
-        Int::from(1_usize),
-        read("9")?,
-        read("10")?,
-        read(&format!("1{}", "0".repeat(40)))?,
-    ];
-    for (place, int) in ascending.iter().enumerate() {
-        for (other_place, other) in ascending.iter().enumerate() {
-            assert_eq!(int.cmp(other), place.cmp(&other_place), "{int} and {other}");
-        }
-    }
-    Ok(())
-}
 
 proptest! {
-    /// Checks that integers of 64 bits compare as Rust compares them.
+    /// Checks that the strict subset has the same value and that writing preserves plain values.
     #[test]
-    fn integers_of_64_bits_compare_as_their_values(left: i64, right: i64) {
-        prop_assert_eq!(Int::from(left).cmp(&Int::from(right)), left.cmp(&right));
+    fn readers_agree_on_shared_values(
+        tokens in prop::collection::vec(prop::sample::select(TOKENS), 0..24),
+        indent in prop::option::of(0..4_usize),
+        ensure_ascii: bool,
+    ) {
+        let input = tokens.concat();
+        let plain = json::loads(&input);
+        if let Ok(strict) = json::strict_loads(&input) {
+            prop_assert_eq!(plain.as_ref(), Ok(&strict));
+        }
+        if let Ok(value) = plain {
+            let options = DumpOptions { indent, ensure_ascii, ..DumpOptions::default() };
+            let output = json::dumps(&value, options);
+            let read = json::loads(&output);
+            prop_assert_eq!(read.map(|item| item.py_repr()), Ok(value.py_repr()));
+        }
     }
 
-    /// Checks that no text panics either reader, and that a value the plain
-    /// reader reads is written as a text it reads back to the same `repr`.
+    /// Checks that JSON integer ordering agrees with native signed ordering.
     #[test]
-    fn no_text_panics_and_a_written_value_reads_back(
-        pieces in prop::collection::vec(prop::sample::select(PIECES), 0..24),
-        indent in prop::option::of(0..4_usize),
-    ) {
-        let text = pieces.concat();
-        support::ran(json::strict_loads(&text));
-        if let Ok(value) = json::loads(&text) {
-            let options = DumpOptions { indent, ..DumpOptions::default() };
-            let read_back = json::loads(&json::dumps(&value, options));
-            prop_assert_eq!(read_back.map(|value| value.py_repr()), Ok(value.py_repr()));
-        }
+    fn signed_integer_order(left: i64, right: i64) {
+        prop_assert_eq!(Int::from(left).cmp(&Int::from(right)), left.cmp(&right));
     }
 }

@@ -31,8 +31,7 @@ use crate::app::probe::PatternEntry;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
-use crate::app::probe::format::patterns;
-use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::pytext::path as tree;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
@@ -53,34 +52,16 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 
 /// The patterns, with the operations v1 calls on each.
 pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[
-    PatternEntry {
-        name: "TIMESTAMP_DIRECTIVE",
-        home: "wiki_core::settings::TIMESTAMP_DIRECTIVE",
-        text: Some(|| settings::TIMESTAMP_DIRECTIVE.as_str()),
-        flags: || settings::TIMESTAMP_DIRECTIVE.flags(),
-        operations: &[Operation::Finditer],
-        answer: |arguments| {
-            patterns::operated(
-                &settings::TIMESTAMP_DIRECTIVE,
-                &[Operation::Finditer],
-                arguments,
-            )
-        },
-    },
-    PatternEntry {
-        name: "TIMESTAMP_TOKEN",
-        home: "wiki_core::settings::TIMESTAMP_TOKEN",
-        text: Some(|| settings::TIMESTAMP_TOKEN.as_str()),
-        flags: || settings::TIMESTAMP_TOKEN.flags(),
-        operations: &[Operation::Finditer],
-        answer: |arguments| {
-            patterns::operated(
-                &settings::TIMESTAMP_TOKEN,
-                &[Operation::Finditer],
-                arguments,
-            )
-        },
-    },
+    gateway!(
+        TIMESTAMP_DIRECTIVE,
+        wiki_core::settings::TIMESTAMP_DIRECTIVE,
+        [Finditer]
+    ),
+    gateway!(
+        TIMESTAMP_TOKEN,
+        wiki_core::settings::TIMESTAMP_TOKEN,
+        [Finditer]
+    ),
 ];
 
 /// Answers what the check makes of the settings file of the bytes `data`,
@@ -168,7 +149,8 @@ pub(in crate::app::probe) fn failed(error: &CheckSettingsError) -> ProbeOutcome 
         | CheckSettingsError::UnknownZone { missing: true, .. } => {
             ProbeOutcome::Refused(probe::chain(error))
         }
-        CheckSettingsError::Unreadable(_)
+        CheckSettingsError::Changed
+        | CheckSettingsError::Unreadable(_)
         | CheckSettingsError::Malformed(_)
         | CheckSettingsError::NotAnObject
         | CheckSettingsError::Block(_)

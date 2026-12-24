@@ -155,38 +155,23 @@ impl Hooks for Plain {
     }
 }
 
-/// Why the scanner stopped.
-enum Stop<E> {
-    /// It found no value at the byte offset, as the C scanner raises
-    /// `StopIteration` there; the caller words it as a syntax error.
-    NoValue(usize),
-    /// It raised.
-    Raised(E),
-}
-
 /// Reads `text` under the hooks `H`, as `json.loads` decodes a text: the
 /// value after any white space, and then nothing but white space.
 fn read<H: Hooks>(text: &str) -> Result<Value, H::Error> {
-    if text.starts_with('\u{FEFF}') {
-        return Err(syntax(SyntaxProblem::ByteOrderMark, text, 0).into());
-    }
     let mut reader = Reader::<H> {
         text,
         bytes: text.as_bytes(),
         depth: 0,
         hooks: PhantomData,
     };
+    if text.starts_with('\u{FEFF}') {
+        return Err(reader.error(SyntaxProblem::ByteOrderMark, 0));
+    }
     let start = reader.skip_whitespace(0);
-    let scanned = match reader.scan_once(start) {
-        Ok(scanned) => scanned,
-        Err(Stop::NoValue(at)) => {
-            return Err(syntax(SyntaxProblem::ExpectingValue, text, at).into());
-        }
-        Err(Stop::Raised(error)) => return Err(error),
-    };
+    let scanned = reader.scan_once(start)?;
     let end = reader.skip_whitespace(scanned.end);
     if end != text.len() {
-        return Err(syntax(SyntaxProblem::ExtraData, text, end).into());
+        return Err(reader.error(SyntaxProblem::ExtraData, end));
     }
     match scanned.lone {
         Some(surrogate) => Err(H::lone_surrogate(surrogate)),
@@ -227,9 +212,12 @@ struct Reader<'t, H> {
 
 impl<H: Hooks> Reader<'_, H> {
     /// Reads one value at the byte offset `at`: `scan_once_unicode`.
-    fn scan_once(&mut self, at: usize) -> Result<Scanned, Stop<H::Error>> {
+    ///
+    /// Where the C scanner raises `StopIteration`, the reader reports
+    /// `ExpectingValue` at the start of the missing value.
+    fn scan_once(&mut self, at: usize) -> Result<Scanned, H::Error> {
         let Some(&first) = self.bytes.get(at) else {
-            return Err(Stop::NoValue(at));
+            return Err(self.error(SyntaxProblem::ExpectingValue, at));
         };
         match first {
             b'"' => {
@@ -267,15 +255,15 @@ impl<H: Hooks> Reader<'_, H> {
 
     /// Opens an array or an object, which `json.loads` does as deep as the
     /// interpreter's stack allows.
-    fn enter(&mut self) -> Result<(), Stop<H::Error>> {
-        H::enter(self.depth).map_err(Stop::Raised)?;
+    fn enter(&mut self) -> Result<(), H::Error> {
+        H::enter(self.depth)?;
         self.depth += 1;
         Ok(())
     }
 
     /// Reads the members of an object from the byte offset `at`, just past
     /// its `{`: `_parse_object_unicode`, with v1's hook at its close.
-    fn parse_object(&mut self, at: usize) -> Result<Scanned, Stop<H::Error>> {
+    fn parse_object(&mut self, at: usize) -> Result<Scanned, H::Error> {
         let mut pairs: Vec<(PyText, Scanned)> = Vec::new();
         let mut at = self.skip_whitespace(at);
         if self.bytes.get(at) != Some(&b'}') {
@@ -310,12 +298,8 @@ impl<H: Hooks> Reader<'_, H> {
 
     /// Builds an object from its pairs under the hook, ending before the
     /// byte offset `end`.
-    fn build_object(
-        &self,
-        pairs: Vec<(PyText, Scanned)>,
-        end: usize,
-    ) -> Result<Scanned, Stop<H::Error>> {
-        let kept = H::object(pairs).map_err(Stop::Raised)?;
+    fn build_object(&self, pairs: Vec<(PyText, Scanned)>, end: usize) -> Result<Scanned, H::Error> {
+        let kept = H::object(pairs)?;
         let lone = kept
             .iter()
             .find_map(|(key, value)| key.first_surrogate().or(value.lone));
@@ -332,7 +316,7 @@ impl<H: Hooks> Reader<'_, H> {
 
     /// Reads the items of an array from the byte offset `at`, just past its
     /// `[`: `_parse_array_unicode`.
-    fn parse_array(&mut self, at: usize) -> Result<Scanned, Stop<H::Error>> {
+    fn parse_array(&mut self, at: usize) -> Result<Scanned, H::Error> {
         let mut items = Vec::new();
         let mut lone = None;
         let mut at = self.skip_whitespace(at);
@@ -364,14 +348,14 @@ impl<H: Hooks> Reader<'_, H> {
 
     /// Reads a constant at the byte offset `at`: `_parse_constant`, with
     /// the hook.
-    fn parse_constant(&self, constant: Constant, at: usize) -> Result<Scanned, Stop<H::Error>> {
-        let value = H::constant(constant).map_err(Stop::Raised)?;
+    fn parse_constant(&self, constant: Constant, at: usize) -> Result<Scanned, H::Error> {
+        let value = H::constant(constant)?;
         Ok(Scanned::bare(value, at + constant.as_str().len()))
     }
 
     /// Reads a number at the byte offset `start`: `_match_number_unicode`,
     /// with the hooks.
-    fn match_number(&self, start: usize) -> Result<Scanned, Stop<H::Error>> {
+    fn match_number(&self, start: usize) -> Result<Scanned, H::Error> {
         let bytes = self.bytes;
         let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
         let mut at = start;
@@ -379,7 +363,7 @@ impl<H: Hooks> Reader<'_, H> {
         if bytes[at] == b'-' {
             at += 1;
             if at >= bytes.len() {
-                return Err(Stop::NoValue(start));
+                return Err(self.error(SyntaxProblem::ExpectingValue, start));
             }
         }
         // The integer digits: one 0, or digits that do not start with one.
@@ -391,7 +375,7 @@ impl<H: Hooks> Reader<'_, H> {
                 }
             }
             b'0' => at += 1,
-            _ => return Err(Stop::NoValue(start)),
+            _ => return Err(self.error(SyntaxProblem::ExpectingValue, start)),
         }
         let mut is_float = false;
         // A fraction: a point and a digit.
@@ -419,14 +403,14 @@ impl<H: Hooks> Reader<'_, H> {
             }
         }
         let literal = &self.text[start..at];
-        let value = H::number(literal, is_float).map_err(Stop::Raised)?;
+        let value = H::number(literal, is_float)?;
         Ok(Scanned::bare(value, at))
     }
 
     /// Reads a string from the byte offset `end`, just past its opening
     /// quote, and returns it with the byte offset past its closing quote:
     /// `scanstring_unicode`, which is strict about control characters.
-    fn scan_string(&self, mut end: usize) -> Result<(PyText, usize), Stop<H::Error>> {
+    fn scan_string(&self, mut end: usize) -> Result<(PyText, usize), H::Error> {
         let bytes = self.bytes;
         let begin = end - 1;
         let mut string = PyText::default();
@@ -521,14 +505,9 @@ impl<H: Hooks> Reader<'_, H> {
     }
 
     /// Returns the syntax error of `problem` at the byte offset `at`.
-    fn error(&self, problem: SyntaxProblem, at: usize) -> Stop<H::Error> {
-        Stop::Raised(syntax(problem, self.text, at).into())
+    fn error(&self, problem: SyntaxProblem, at: usize) -> H::Error {
+        JSONDecodeError::new(problem, self.text, at).into()
     }
-}
-
-/// Returns the syntax error of `problem` at the byte offset `at` of `text`.
-fn syntax(problem: SyntaxProblem, text: &str, at: usize) -> JSONDecodeError {
-    JSONDecodeError::new(problem, text, at)
 }
 
 /// Returns the double a number literal of the JSON grammar reads as, an

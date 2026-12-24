@@ -51,10 +51,23 @@ jobs:
         run: |
           template=$(jq -er .template .cruft.json)
           commit=$(jq -er .commit .cruft.json)
-          directory=$(jq -er .directory .cruft.json)
-          git clone --quiet --filter=blob:none --no-checkout "$template" "$RUNNER_TEMP/template"
-          pinned=$(git -C "$RUNNER_TEMP/template" rev-parse --verify "$commit:$directory")
-          latest=$(git -C "$RUNNER_TEMP/template" rev-parse --verify "HEAD:$directory")
+          directory=$(jq -er '.directory | strings | select(test("\\S"))' .cruft.json)
+          repo="$RUNNER_TEMP/template"
+          git clone --quiet --filter=blob:none --no-checkout -- "$template" "$repo"
+          resolved=$(git -C "$repo" rev-parse --verify --end-of-options "$commit^{commit}")
+          if [[ "$resolved" != "$commit" ]]; then
+            echo "::error file=.cruft.json::Pin the template to a full commit ID."
+            exit 1
+          fi
+          pinned=$(git -C "$repo" rev-parse --verify "$commit:$directory")
+          latest=$(git -C "$repo" rev-parse --verify "HEAD:$directory")
+          for tree in "$pinned" "$latest"; do
+            # A regular file has mode 100xxx. Check the tree without fetching the blob.
+            if [[ "$(git -C "$repo" ls-tree "$tree" cookiecutter.json)" != 100* ]]; then
+              echo "::error file=.cruft.json::Both the pin and HEAD must contain $directory/cookiecutter.json."
+              exit 1
+            fi
+          done
           if [[ "$pinned" != "$latest" ]]; then
             echo "::warning file=.cruft.json::Updates are available for the $directory template. Run uv run --no-sync cruft update."
           fi

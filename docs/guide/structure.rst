@@ -70,16 +70,14 @@ the missing index (with a ``desc: ...`` placeholder to fill in), and until
 then ``wiki map`` renders the folder as ``name/ (unindexed)`` with no
 children, and ``wiki lint`` reports the missing index.
 
-An ``_index.md`` must be a file of its own. One that is not a regular file,
-such as a FIFO, one that is a broken link (a symlink that reaches no file),
-one that is the same file as another file of the walk, where it is a symlink or
-its folder holds a page whose name differs from ``_index.md`` only in case, and
-one that is a symlink to any other file, such as one outside the wiki, stop
-every command that walks the wiki with an error that names it:
-``Cannot read notes/_index.md (not a regular file).``,
-``Cannot read notes/_index.md (a broken link).``,
-``Cannot read notes/_index.md (the same file as notes/page.md).`` or
-``Cannot read notes/_index.md (a symlink).``
+An ``_index.md`` must be a regular file of its own. A command that needs
+the index reports a broken link, a link to a file, a non-regular file such
+as a FIFO, or an index that shares a file with another page or index in
+the walk, even through a hard link. For example,
+``Cannot read notes/_index.md (a symlink).`` names the offending index.
+``wiki map`` treats a directory at the index path, including a link to a
+directory, as an unindexed folder. It checks for file links even when
+reusing cached word counts.
 
 Navigation is index-driven, not filesystem-driven: ``wiki map`` walks the link
 blocks, so a file added to disk does not appear until ``wiki update`` links it
@@ -207,8 +205,8 @@ never author content there. Contents:
    from git (see :doc:`/configuration`).
 
 ``cache/``
-   Derived state: the word-counts cache and the ``wiki search`` index (see
-   below). Safe to delete at any time.
+   Word counts, search indexes and any saved snapshots. Keep snapshots
+   you need when clearing the cache (see below).
 
 ``obsidian/``
    The staged Obsidian configuration template, copied into ``.obsidian/`` by
@@ -229,31 +227,60 @@ The cache
 ---------
 
 ``wiki map`` shows word counts — ``(N)`` per page, ``(page/tree)`` per folder.
-The counts are derived state, cached in ``.wiki/cache/word_counts.v2.json`` as
-one entry per markdown file keyed by root-relative path, each carrying the
-file's mtime, size, and word count. Counts cover the body only — everything
-below the frontmatter, including the H1 and an index's link block — matching
-the region the ``wiki read`` slice options select and ``wiki match`` scans
-(an unsliced read also returns the frontmatter).
+Counts cover the body only, including the H1 and an index's link block. This
+is the region the ``wiki read`` slice options select and ``wiki match`` scans.
+An unsliced read also returns the frontmatter.
 
-The cache maintains itself: entries whose mtime or size no longer match are
-recomputed lazily, and so is an entry whose count its file cannot hold (below
-zero, or more words than the file has bytes). A corrupt cache is discarded
-and rebuilt, one nested more than 512 levels deep, holding a lone surrogate
-escape or holding an integer of more than 4,300 digits included, and a failed
-cache write never fails a command. The cache directory carries its own
-``.gitignore`` (containing ``*``) so it never needs host-repo ignore
-configuration, and it can be deleted at any time — the worst case is a full
-recompute on the next run.
+Map and search check each file's path, size, modification time, change time,
+device and inode. This catches replacements and edits that restore a file's
+modification time. A filesystem with coarse timestamps can hide a same-size
+edit made within one clock tick if all these values stay the same.
 
-``wiki search`` keeps a second derived store beside the counts,
-``.wiki/cache/search.v2.db``, on the same contract: each search refreshes the
-index for added, changed, and removed pages (by mtime and size) before
-ranking, a corrupt or read-only database, or one whose journal file the
-process cannot write, is deleted and rebuilt, and a schema change drops
-and rebuilds the tables. Deleting the cache directory therefore also costs a
-full reindex on the next search. ``wiki map`` and ``wiki search`` recreate
-the directory silently; only ``wiki update`` announces the recreation.
+The word counts live in ``.wiki/cache/word_counts.v2.json``, keyed by
+root-relative path. Wiki recalculates stale counts and rejects counts below
+zero or greater than the number of bytes in the file. It rebuilds a damaged
+or incompatible cache on demand. A failed cache write leaves the command's
+result intact. The cache directory carries its own ``.gitignore``. You can
+delete the word-count cache while Wiki is idle.
+
+Page search refreshes ``.wiki/cache/search.v2.db`` before each query and
+ranks pages using the same snapshot it checked. A permission change can make
+Wiki reread a page. If the searchable fields are unchanged, Wiki updates
+the file signature and keeps the existing full-text entry.
+
+Reserve that path for the index. Wiki rebuilds damaged tables it
+recognizes and treats an unreadable SQLite header at the local cache
+path as corruption. If the index or its write-ahead log is read-only,
+Wiki builds a temporary index for the query. Restore write access to
+reuse the index between searches.
+
+If Wiki cannot identify the database or finds a journal without its
+database, it leaves the files in place. Stop all searches and move
+``search.v2.db`` and its ``-wal``, ``-shm`` and ``-journal`` files together
+to a backup folder. The next search builds a fresh index.
+
+Passage search, topic maps and entity maps share a separate index at
+``.wiki/cache/retrieval.v8.db``. A read-only database or unreadable header
+can cause a query to use a temporary index. Wiki prints a warning when
+this happens. An explicit rebuild needs write access. Wiki refuses to
+replace an unrecognized database.
+For recovery, stop all users of the cache, move the database and its
+journals aside together and run ``wiki update --rebuild-retrieval``.
+
+``wiki update --snapshot`` saves a read-only copy of the passage index
+under ``.wiki/cache/snapshots/<id>.v8.db``. The ID identifies the indexed source
+paths, their contents and the indexing settings. A snapshot belongs to
+the version of the index format that created it. To query a snapshot from
+a different format, use the matching Wiki build. To save the current
+pages in the new format, run ``wiki update --snapshot`` again.
+A snapshot can retain text you have since edited or deleted. Protect it
+like the original pages. Deleting it can make saved queries impossible
+to repeat. The snapshots folder must be a real directory.
+
+To move this cache, move the entire cache folder while Wiki is idle and
+point an untracked directory link at the new location. Keep a separate
+cache for each wiki. SQLite expects its database and journal files together.
+Search refuses individual symbolic links and hard links at those names.
 
 Symbolic links git tracks
 -------------------------
@@ -262,11 +289,10 @@ A command that writes in the wiki — ``init``, ``config``, ``update``,
 ``new``, ``search`` and ``map`` — refuses a symbolic link git tracks where it
 would write through one, before its first write: each link on the path it
 names the wiki by, ``.wiki``, ``.wiki/cache`` for each of them but
-``config``, which writes no cache, and the files of the search index there
-for ``search``, its rollback journal among them, which SQLite writes through
-a link. A clone's committed link there, such as a wiki folder committed as
-``wiki -> ../elsewhere``, would otherwise have the command write pages,
-indexes, settings or caches wherever the link leads, outside the repository.
+``config``, which writes no cache, and the files of each index it writes,
+including SQLite's journals. A committed link such as
+``wiki -> ../elsewhere`` could otherwise direct writes to pages, indexes,
+settings or caches outside the repository.
 The refusal is ``Cannot write to the wiki: <path> is a symlink git
 tracks.``, with exit 2 and a ``hint:`` line. For a link on the path that
 names the wiki, the hint says where the link leads and, if the user made the
@@ -282,11 +308,11 @@ does not track. git is asked as the Obsidian install asks it (see
 :doc:`/guide/obsidian`), so a link below a ``.git`` where git cannot tell
 whether it tracks the link is refused too, with ``Cannot write to the wiki:
 <path> is a symlink, and git could not tell whether it is tracked (<the line
-git failed with>).`` A link git does not track is the user's own, such as a
-wiki folder kept elsewhere and linked into a checkout, and is followed, as is
-every link outside a repository. A file a command writes whole, such as
-``.wiki/settings.json`` or the word-counts cache, replaces a link where one
-stands, and is not checked.
+git failed with>).`` Wiki checks each link it encounters, including links
+inside the target of a local link. A local directory link can point to
+a wiki or cache stored elsewhere. All directories traversed before
+``..`` must exist. The search index and journals have the additional
+file checks above.
 
 The path a command names the wiki by is its ``--path``, read from the current
 directory where it is relative, or, with no ``--path``, the current directory
@@ -299,4 +325,5 @@ program may start it, has no path to that folder but the folder's own, so a
 link it was reached through is not checked.
 
 ``update --check``, ``map --no-words``, ``lint``, ``read`` and ``match`` write
-nothing, and read through every link.
+nothing. They can reach a wiki through a linked folder. Index checks still
+apply during a walk. A named read cannot follow a link out of the wiki.

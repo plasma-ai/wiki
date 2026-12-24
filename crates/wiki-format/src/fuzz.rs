@@ -240,7 +240,10 @@ fn markdown(text: &str, content: &str) {
         markdown::mask_comments(text),
         markdown::mask_indented_code(text),
     ));
-    ran((scan::parse_regions(&masked), scan::no_lint_lines(&masked)));
+    ran((
+        scan::parse_regions(&masked, text),
+        scan::no_lint_lines(&masked, text),
+    ));
     ran((
         scan::escaped_wikilink_lines(&indented),
         scan::hyphen_dangle_lines(&indented),

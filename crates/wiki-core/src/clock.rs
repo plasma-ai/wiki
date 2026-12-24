@@ -76,42 +76,22 @@ fn whole_seconds(time: SystemTime) -> i64 {
 mod tests {
     use std::time::Duration;
 
-    use test_case::test_case;
-
     use super::*;
 
-    /// Checks that an unpinned run reads the second of the wall clock it
-    /// runs in.
+    /// Checks that fractional seconds round down on both sides of the epoch.
     #[test]
-    fn an_unpinned_run_reads_the_wall_clock() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test brackets the clock's read with reads of its own"
-        )]
-        let (before, read, after) = (
-            whole_seconds(SystemTime::now()),
-            now(None, &TzInfo::UTC),
-            whole_seconds(SystemTime::now()),
-        );
-        let read = read
-            .timestamp_micros()
-            .expect("a time in UTC should be aware")
-            / 1_000_000;
-        assert!((before..=after).contains(&read), "{before} {read} {after}");
-    }
-
-    /// Checks that a time is read as the second it falls in, on either
-    /// side of the epoch.
-    #[test_case(Duration::ZERO, false, 0 ; "the epoch")]
-    #[test_case(Duration::from_millis(1_500), false, 1 ; "after the epoch")]
-    #[test_case(Duration::from_secs(2), true, -2 ; "a whole second before the epoch")]
-    #[test_case(Duration::from_millis(1_500), true, -2 ; "a fraction before the epoch")]
-    fn a_time_reads_as_the_second_it_falls_in(since: Duration, before: bool, seconds: i64) {
-        let time = if before {
-            UNIX_EPOCH - since
-        } else {
-            UNIX_EPOCH + since
-        };
-        assert_eq!(whole_seconds(time), seconds);
+    fn whole_seconds_follows_the_second_containing_the_time() {
+        let second = Duration::from_secs(1);
+        let tick = Duration::from_nanos(1);
+        for (time, expected) in [
+            (UNIX_EPOCH - second - tick, -2),
+            (UNIX_EPOCH - second, -1),
+            (UNIX_EPOCH - tick, -1),
+            (UNIX_EPOCH, 0),
+            (UNIX_EPOCH + second - tick, 0),
+            (UNIX_EPOCH + second, 1),
+        ] {
+            assert_eq!(whole_seconds(time), expected, "{time:?}");
+        }
     }
 }

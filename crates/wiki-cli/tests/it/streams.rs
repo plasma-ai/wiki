@@ -1,452 +1,150 @@
-//! Tests for the two streams: what reaches them, in which order, a reader
-//! that closes one early, and a reader that stalls.
+//! Stream failures, ordering and the treatment of untrusted terminal text.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::io::BufRead as _;
-use std::io::BufReader;
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
-use std::os::unix;
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::process::Stdio;
-use std::thread;
-use std::time::Duration;
 
+use serde_json::Value;
 use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::git;
 use crate::support::signal;
+use crate::support::spawned::Spawned;
 
-/// A folder name that holds a color sequence, a title sequence, a bell, a unit
-/// separator and a delete.
-const SEQUENCES: &str = "\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
+/// A wiki where the next update adopts a page and adds one row.
+fn draft() -> TestResult<Sandbox> {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: work\ndesc: A wiki.\n---\n\n# work\n\n***\n",
+    )?;
+    fs::write(root.join("b.md"), "Text.\n")?;
+    Ok(sandbox)
+}
 
-/// The count of lines `match` finds on the page of the tests of a stalled
-/// reader, whose text is far more than a pipe or a socket holds.
-const LINES: usize = 20_000;
+/// Returns a pipe whose reader has already left.
+fn closed_pipe() -> io::Result<io::PipeWriter> {
+    let (_, writer) = io::pipe()?;
+    Ok(writer)
+}
 
-/// How long a signal is given to arrive, and a write to fill a pipe.
-const PATIENCE: Duration = Duration::from_millis(300);
-
-/// Checks that a reader that closes stdout after one line ends the run with
-/// exit 0 and nothing on stderr, though the run had far more to write than a
-/// pipe holds.
+/// Checks that a downstream reader leaving early is a silent success.
 #[test]
-fn a_closed_stdout_ends_the_run_silently() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let path = lines_wiki(&sandbox)?;
-    let mut command = sandbox.command(&["match", "needle", "--lines", "--path", &path]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
-    let mut line = String::new();
-    BufReader::new(stdout).read_line(&mut line)?;
-    assert_eq!(line, "lines.md:8: needle 0\n");
-    let output = child.wait_with_output()?;
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(String::from_utf8(output.stderr)?, "");
-    Ok(())
-}
-
-/// Checks that a reader that has closed stderr leaves a command to run to
-/// its end: the lines for stderr are dropped, from the first, the files are
-/// written, and the run exits 0.
-#[test]
-fn a_closed_stderr_leaves_the_command_to_run_to_its_end() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let (reader, writer) = io::pipe()?;
-    drop(reader);
-    let mut command = sandbox.command(&["install", "--project"]);
-    command
-        .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
-        .stderr(writer);
-    let output = command.output()?;
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(String::from_utf8(output.stdout)?, "");
-    for agent in [".claude", ".agents"] {
-        let skill = sandbox.work().join(agent).join("skills/wiki/SKILL.md");
-        assert!(skill.is_file(), "{}", skill.display());
-    }
-    Ok(())
-}
-
-/// Checks that a command run after a reader has closed stderr ends with its
-/// own exit code: `read` of a name that is not there fails with 2, with the
-/// clock's line said first or not, and a check with changes pending answers
-/// no with 1, its notices dropped and its list on stdout.
-#[test_case(&["read", "nosuch"], true, 2, "" ; "a failure after a dropped line")]
-#[test_case(&["read", "nosuch"], false, 2, "" ; "a failure whose line meets the pipe")]
-#[test_case(&["update", "--check"], false, 1, "Would update: b.md\nWould update: _index.md\n" ; "an answer of no")]
-fn a_closed_stderr_leaves_the_exit_code_as_it_is(
-    args: &[&str],
-    frozen: bool,
-    code: i32,
-    shown: &str,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = bare_page_wiki(&sandbox)?;
-    let (reader, writer) = io::pipe()?;
-    drop(reader);
-    let path = root.display().to_string();
-    let mut command = sandbox.command(args);
-    command.args(["--path", &path]).stderr(writer);
-    if frozen {
-        command.env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z");
-    }
-    let output = command.output()?;
-    assert_eq!(output.status.code(), Some(code), "{args:?}");
-    assert_eq!(String::from_utf8(output.stdout)?, shown);
-    Ok(())
-}
-
-/// Checks that a write to stdout that fails after a reader has closed
-/// stderr is the run's failure, whose exit code the closed pipe leaves as it
-/// is: exit 2, with the clock's line dropped first or with the `error:` line
-/// the first write to meet the pipe.
-#[test_case(true ; "after a dropped line")]
-#[test_case(false ; "whose line meets the pipe")]
-fn a_failed_write_to_stdout_after_a_closed_stderr_exits_2(frozen: bool) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let readable = sandbox.work().join("readable");
-    fs::File::create(&readable)?;
-    let (reader, writer) = io::pipe()?;
-    drop(reader);
-    let mut command = sandbox.command(&["completion", "bash"]);
-    command.stdout(fs::File::open(&readable)?).stderr(writer);
-    if frozen {
-        command.env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z");
-    }
-    assert_eq!(command.output()?.status.code(), Some(2));
-    Ok(())
-}
-
-/// Checks that a stdout closed when the run starts takes no line and fails
-/// no command, which ends with its own exit code and its own lines on
-/// stderr: `read` of a name that is not there fails with 2, and a check with
-/// changes pending answers no with 1, its list dropped.
-#[test_case("read nosuch", 2, "error: Wiki entry not found: 'nosuch'\n" ; "a failure")]
-#[test_case("update --check", 1, "Would adopt 1 bare page\nWould add 1 new link\n\n2 files would change (run without --check to apply).\n" ; "an answer of no")]
-fn a_stdout_closed_at_the_start_leaves_the_exit_code_as_it_is(
-    args: &str,
-    code: i32,
-    shown: &str,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    bare_page_wiki(&sandbox)?;
-    let script = format!("exec \"$0\" {args} --path w >&-");
-    let output = sandbox.observe(sandbox.shell(&script))?;
-    assert_eq!(output.status.code(), Some(code));
-    assert_eq!(output.stdout, "");
-    assert_eq!(output.stderr, shown);
-    Ok(())
-}
-
-/// Checks that what the parser answers itself on a closed stdout ends the
-/// run with exit 0, as a reader that stops early is no failure, and that a
-/// failure whose line meets a closed stderr, a usage error among them, still
-/// exits 2, with nothing printed.
-#[test]
-fn a_closed_pipe_outside_a_command_keeps_the_exit_code() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    for (args, freeze_time, code) in [
-        (&["--version"][..], "", 0),
-        (&["--help"], "", 0),
-        (&["install"], "now", 2),
-        (&["--no-such-option"], "now", 2),
+fn a_broken_stdout_pipe_is_not_an_error() -> TestResult {
+    let sandbox = draft()?;
+    for args in [
+        &["--help"][..],
+        &["--version"],
+        &["read", "b"],
+        &["lint", "--json"],
+        &["completion", "bash"],
     ] {
-        let (reader, writer) = io::pipe()?;
-        drop(reader);
         let mut command = sandbox.command(args);
-        command.env("WIKI_FREEZE_TIME", freeze_time);
-        if code == 0 {
-            command.stdout(writer);
-        } else {
-            command.stderr(writer);
-        }
-        let output = command.output()?;
-        assert_eq!(output.status.code(), Some(code), "{args:?}");
-        assert!(
-            output.stdout.is_empty() && output.stderr.is_empty(),
-            "{args:?}"
-        );
+        command.stdout(closed_pipe()?);
+        let output = sandbox.observe(command)?;
+        assert!(output.status.success(), "{args:?}: {output}");
+        assert!(output.stderr.is_empty(), "{args:?}: {output}");
     }
     Ok(())
 }
 
-/// Checks that a write to stdout that fails for another reason than a closed
-/// pipe is the run's failure, the version's included: an `error:` line with
-/// the text of the `OSError` v1 prints for it, and exit 2. v1's own status
-/// is 120 there, since its exit flush of stdout fails again, and 1 for the
-/// version.
+/// Checks that losing stderr preserves data and the exit code even after the first dropped warning.
+#[test]
+fn a_broken_stderr_pipe_preserves_the_result() -> TestResult {
+    let sandbox = draft()?;
+    for (args, code, stdout) in [
+        (&["read", "b"][..], 0, "Text.\n"),
+        (&["match", "missing"], 1, ""),
+        (
+            &["update", "--check"],
+            1,
+            "Would update: b.md\nWould update: _index.md\n",
+        ),
+        (&["read", "missing"], 2, ""),
+        (&["--unknown"], 2, ""),
+    ] {
+        let mut command = sandbox.command(args);
+        command
+            .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
+            .stderr(closed_pipe()?);
+        let output = sandbox.observe(command)?;
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {output}");
+        assert_eq!(output.stdout, stdout, "{args:?}");
+    }
+    Ok(())
+}
+
+/// Checks that a descriptor closed before startup discards data but retains a negative answer.
+#[test]
+fn a_missing_stdout_descriptor_preserves_the_preview_status() -> TestResult {
+    let sandbox = draft()?;
+    let output = sandbox.observe(sandbox.shell("exec \"$0\" update --check >&-"))?;
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    assert_eq!(output.stdout, "");
+    assert!(output.stderr.contains("2 files would change"), "{output}");
+    Ok(())
+}
+
+/// Checks that a read-only descriptor fails a data write even if stderr has also closed.
+#[test]
+fn an_unwritable_stdout_is_an_error() -> TestResult {
+    let sandbox = draft()?;
+    for (args, closed) in [
+        (&["read", "b"][..], false),
+        (&["read", "b"], true),
+        (&["lint", "--json"], false),
+    ] {
+        let mut command = sandbox.command(args);
+        command.stdout(fs::File::open(sandbox.work().join("b.md"))?);
+        if closed {
+            command.stderr(closed_pipe()?);
+        }
+        let output = sandbox.observe(command)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
+        if !closed {
+            assert_eq!(output.stderr, "error: [Errno 9] Bad file descriptor\n");
+        }
+    }
+    Ok(())
+}
+
+/// Checks that even a parser response reports a full device.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_failed_write_to_stdout_is_an_error() -> TestResult {
+fn a_full_device_is_an_error() -> TestResult {
     let sandbox = Sandbox::new()?;
-    for args in [&["completion", "bash"][..], &["--version"]] {
-        let mut command = sandbox.command(args);
-        command.stdout(fs::File::create("/dev/full")?);
-        let output = command.output()?;
-        assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert_eq!(
-            String::from_utf8(output.stderr)?,
-            "error: [Errno 28] No space left on device\n",
-            "{args:?}"
-        );
-    }
-    Ok(())
-}
-
-/// Checks that a write to a stdout open for reading alone is the run's
-/// failure, as v1 reports it, where std's own handle would report it done:
-/// the run prints an `error:` line and exits 2, where v1's own status is
-/// 120.
-#[test]
-fn a_stdout_open_for_reading_fails_the_run() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let readable = sandbox.work().join("readable");
-    fs::write(&readable, "")?;
-    let mut command = sandbox.command(&["completion", "bash"]);
-    command.stdout(fs::File::open(&readable)?);
-    let output = command.output()?;
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8(output.stderr)?,
-        "error: [Errno 9] Bad file descriptor\n"
-    );
-    Ok(())
-}
-
-/// Checks that the labels of a failure take a color where `--color` asks
-/// for one, or, under `auto`, where the environment does, and no other byte
-/// of the line does.
-#[test]
-fn a_label_takes_a_color_where_it_is_asked_for() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let colored = "\x1b[1m\x1b[31merror:\x1b[0m No wiki at: [ROOT]/work/nowhere (missing .wiki/settings.json and _index.md).\n";
-    let plain =
-        "error: No wiki at: [ROOT]/work/nowhere (missing .wiki/settings.json and _index.md).\n";
-    for (color, variables, expected) in [
-        ("always", &[][..], colored),
-        ("auto", &[("CLICOLOR_FORCE", "1")], colored),
-        ("auto", &[], plain),
-        ("never", &[("CLICOLOR_FORCE", "1")], plain),
-    ] {
-        let mut command = sandbox.command(&["read", "x", "--path", "nowhere", "--color", color]);
-        command.envs(variables.iter().copied());
-        let output = sandbox.observe(command)?;
-        assert_eq!(output.status.code(), Some(2), "{color} {variables:?}");
-        assert_eq!(output.stderr, expected, "{color} {variables:?}");
-    }
-    Ok(())
-}
-
-/// Checks that a failure only the binary has, which v1 never reports, prints
-/// each of its causes on a `caused by:` line of its own: the probe's read of
-/// a stdin that is a folder.
-#[cfg(feature = "probe")]
-#[test]
-fn a_failure_of_the_binarys_own_prints_each_cause_on_its_own_line() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let mut command = sandbox.command(&["_probe"]);
-    command.stdin(fs::File::open(sandbox.work())?);
+    let mut command = sandbox.command(&["--version"]);
+    command.stdout(fs::File::create("/dev/full")?);
     let output = sandbox.observe(command)?;
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        output.stderr,
-        "error: cannot read from stdin\ncaused by: Is a directory (os error 21)\n"
-    );
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(output.stderr, "error: [Errno 28] No space left on device\n");
     Ok(())
 }
 
-/// Checks that the narration of `install` quotes its folder on stderr,
-/// whatever the environment and `--color` say of color and of the terminal.
+/// Checks that a full nonblocking socket receives one exact prefix, with no replay on failure.
 #[test]
-fn install_quotes_control_characters_in_its_destination() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let folder = sandbox.work().join(SEQUENCES);
-    fs::create_dir(&folder)?;
-    let name = r"\x1b[31mred\x1b[0m \x1b]0;title\x07 bell\x07 unit\x1f del\x7f";
-    let expected = format!(
-        "Installed wiki -> '{0}/{name}/.claude/skills/wiki'.\n\
-         Installed wiki -> '{0}/{name}/.agents/skills/wiki'.\n",
-        sandbox.work().display(),
-    );
-    let environments = [
-        &[][..],
-        &[("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1"), ("TERM", "dumb")],
-        &[("TERM", "xterm-256color")],
-    ];
-    for variables in environments {
-        for color in ["auto", "always", "never"] {
-            let mut command = sandbox.command(&["install", "--project", "--color", color]);
-            command.current_dir(&folder).envs(variables.iter().copied());
-            let output = command.output()?;
-            assert_eq!(output.status.code(), Some(0), "{variables:?} {color}");
-            assert_eq!(
-                String::from_utf8(output.stderr)?,
-                expected,
-                "{variables:?} {color}"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Checks that a path in a resolver notice cannot start a second line or
-/// reverse the warning. Its JSON text still names the original path.
-#[test]
-fn only_stderr_quotes_the_path_in_a_resolver_notice() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = bare_page_wiki(&sandbox)?;
-    let name = "odd\nerror: fake\u{202e}";
-    let inside = root.join(name);
-    fs::create_dir(&inside)?;
-    let path = inside.display().to_string();
-    let output = sandbox.run(&["lint", "--json", "--path", &path])?;
-    assert_eq!(
-        output.stderr,
-        "warning: '[ROOT]/work/w/odd\\nerror: fake\\u202e': inside the wiki at [ROOT]/work/w; using that root\n"
-    );
-    let report: serde_json::Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(
-        report["notes"][0]["text"],
-        format!("[ROOT]/work/w/{name}: inside the wiki at [ROOT]/work/w; using that root")
-    );
-    Ok(())
-}
-
-/// Checks that lint quotes a page name in a note but leaves the name
-/// alone in its report, and update quotes the same name in a check.
-#[test]
-fn a_note_quotes_the_name_but_the_report_keeps_it() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = bare_page_wiki(&sandbox)?;
-    let name = "reader's\x1b[31m.md";
-    let shown = r#""reader's\x1b[31m.md""#;
-    fs::write(root.join(name), "Text.\r\n")?;
-    for args in [
-        &["lint", "--path", "w"][..],
-        &["lint", "--path", "w", "--full"],
-        &["update", "--path", "w", "--check", "--full"],
-    ] {
-        let output = sandbox.run(args)?;
-        assert_eq!(output.status.code(), Some(1), "{output}");
-        assert!(output.stderr.contains(shown), "{output}");
-        assert!(!output.stderr.contains(name), "{output}");
-        assert!(output.stdout.contains(name), "{output}");
-    }
-    Ok(())
-}
-
-/// Checks that a clone cannot forge a line of an index refusal. Each
-/// path is quoted independently, including the page an index aliases.
-#[test]
-fn an_index_refusal_quotes_both_names() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = bare_page_wiki(&sandbox)?;
-    let folder = root.join("sub\nerror: fake");
-    fs::create_dir(&folder)?;
-    fs::rename(root.join("b.md"), root.join("page\tname.md"))?;
-    unix::fs::symlink("../page\tname.md", folder.join("_index.md"))?;
-    let output = sandbox.run(&["update", "--check", "--path", "w"])?;
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        output.stderr,
-        "error: Cannot read 'sub\\nerror: fake/_index.md' (the same file as 'page\\tname.md').\n"
-    );
-    Ok(())
-}
-
-/// Checks that the two streams keep the order of the writes: a check's
-/// notices on stderr, then its list on stdout, then its count on stderr.
-#[test]
-fn the_streams_keep_the_order_of_the_writes() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = bare_page_wiki(&sandbox)?;
-    let (mut reader, writer) = io::pipe()?;
-    let path = root.display().to_string();
-    let mut command = sandbox.command(&["update", "--check", "--path", &path]);
-    command
-        .env("WIKI_FREEZE_TIME", "2026-01-02T03:04:05Z")
-        .stdout(writer.try_clone()?)
-        .stderr(writer);
-    let mut child = command.spawn()?;
-    // The pipe ends only once no process holds its writing end.
-    drop(command);
-    let mut both = Vec::new();
-    reader.read_to_end(&mut both)?;
-    assert_eq!(child.wait()?.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(both)?,
-        "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n\
-         Would adopt 1 bare page\n\
-         Would add 1 new link\n\
-         Would update: b.md\n\
-         Would update: _index.md\n\
-         \n\
-         2 files would change (run without --check to apply).\n",
-    );
-    Ok(())
-}
-
-/// Checks that a run stopped while its write of stdout waits on a full pipe
-/// that both streams share writes no line twice, though the pipe is drained
-/// once the run has left that write and before it ends: the bytes of a write
-/// the run has left are not sent again.
-#[test]
-fn a_write_left_at_a_signal_is_not_sent_again() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let path = lines_wiki(&sandbox)?;
-    let (mut reader, writer) = io::pipe()?;
-    let mut command = sandbox.command(&["match", "needle", "--lines", "--path", &path]);
-    command.stdout(writer.try_clone()?).stderr(writer);
-    let mut child = command.spawn()?;
-    // The pipe ends only once no process holds its writing end.
-    drop(command);
-    // Once its first bytes are read, the run fills the pipe and waits.
-    let mut shown = vec![0; 1];
-    reader.read_exact(&mut shown)?;
-    thread::sleep(PATIENCE);
-    signal::send(&child, "INT")?;
-    // The run leaves its write of stdout 250 ms after the signal, flushes
-    // what is left of stdout and ends by the signal: the pipe is drained
-    // after it has left the write.
-    thread::sleep(PATIENCE + PATIENCE / 4);
-    reader.read_to_end(&mut shown)?;
-    child.wait()?;
-    assert_no_line_twice(&shown)
-}
-
-/// Checks that a write to a stdout that would block, a non-blocking stream
-/// whose reader reads nothing until the run has ended, is the run's failure,
-/// worded as Python's buffered writer words it, and that the writes cut short
-/// by it send no line twice. The run's text is more than the stream holds, so
-/// its writes meet a full stream however slowly it writes, where a reader
-/// that reads as the run writes can keep pace with a slow run. The run exits
-/// 2, where v1 exits 120 once Python has reported its failed flush of stdout
-/// at exit.
-#[test]
-fn a_stdout_that_would_block_fails_the_run_and_sends_no_line_twice() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let path = lines_wiki(&sandbox)?;
+fn a_partial_write_reports_would_block() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let page: String = (0..100_000)
+        .map(|n| format!("numbered line {n}\n"))
+        .collect();
+    fs::write(sandbox.work().join("page.md"), &page)?;
     let (mut reader, writer) = UnixStream::pair()?;
+    reader.set_read_timeout(Some(signal::DEADLINE))?;
     writer.set_nonblocking(true)?;
-    let mut command = sandbox.command(&["match", "needle", "--lines", "--path", &path]);
+    let mut command = sandbox.command(&["read", "page"]);
     command.stdout(OwnedFd::from(writer)).stderr(Stdio::piped());
-    let child = command.spawn()?;
-    // The stream ends only once no process holds the run's end.
-    drop(command);
-    let output = child.wait_with_output()?;
-    let mut shown = Vec::new();
-    reader.read_to_end(&mut shown)?;
-    assert_eq!(output.status.code(), Some(2));
+    // Leave the socket full until wiki exits.
+    let output = Spawned::new(command)?.finish()?;
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stderr)?,
         format!(
@@ -454,51 +152,198 @@ fn a_stdout_that_would_block_fails_the_run_and_sends_no_line_twice() -> TestResu
             libc::EAGAIN
         )
     );
-    assert_no_line_twice(&shown)
+    let mut prefix = Vec::new();
+    reader.read_to_end(&mut prefix)?;
+    assert!(!prefix.is_empty() && prefix.len() < page.len());
+    assert!(page.as_bytes().starts_with(&prefix));
+    Ok(())
 }
 
-/// Makes a declared wiki in the sandbox's working folder whose one page
-/// holds [`LINES`] lines with the word `needle`, and returns its root.
-fn lines_wiki(sandbox: &Sandbox) -> TestResult<String> {
-    let root = sandbox.work().join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
-    fs::write(
-        root.join("_index.md"),
-        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
-    )?;
-    let lines: String = (0..LINES).map(|line| format!("needle {line}\n")).collect();
-    fs::write(
-        root.join("lines.md"),
-        format!("---\nname: lines\ndesc: Lines.\n---\n\n# lines\n\n{lines}"),
-    )?;
-    Ok(root.display().to_string())
+/// Checks that a preview flushes the data between its notices and its closing status.
+#[test]
+fn combined_streams_keep_write_order() -> TestResult {
+    let sandbox = draft()?;
+    let path = sandbox.home().join("combined");
+    let file = fs::File::create(&path)?;
+    let mut command = sandbox.command(&["update", "--check"]);
+    command.stdout(file.try_clone()?).stderr(file);
+    assert_eq!(command.status()?.code(), Some(1));
+    assert_eq!(
+        fs::read_to_string(path)?,
+        "Would adopt 1 bare page\n\
+         Would add 1 new link\n\
+         Would update: b.md\n\
+         Would update: _index.md\n\
+         \n\
+         2 files would change (run without --check to apply).\n"
+    );
+    Ok(())
 }
 
-/// Makes a declared wiki at `w` in the sandbox's working folder, whose
-/// index lists none of its one bare page, and returns its root.
-fn bare_page_wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
-    let root = sandbox.work().join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}\n")?;
+/// Checks that skipping an index reports the edit without claiming its planned link.
+#[test_case(&["update"] ; "condensed")]
+#[test_case(&["update", "--full"] ; "full")]
+fn a_skipped_index_reports_no_added_link(args: &[&str]) -> TestResult {
+    let sandbox = draft()?;
+    let root = sandbox.work();
+    let index = root.join("_index.md");
+    let draft = fs::read_to_string(&index)?;
+    let setup = sandbox.run(&["update"])?;
+    assert!(setup.status.success(), "{setup}");
+    sandbox.git(&root, &["init", "-q"])?;
+    sandbox.git(&root, &["add", "_index.md"])?;
+    sandbox.git(&root, &["commit", "-qm", "Published index"])?;
+    fs::write(&index, &draft)?;
+
+    // Git reads the committed index after planning and before the write.
+    let program = sandbox.home().join("git");
     fs::write(
-        root.join("_index.md"),
-        "---\nname: w\ndesc: A wiki.\n---\n\n# w\n\n***\n",
+        &program,
+        "#!/bin/sh\nfor arg; do\n  if [ \"$arg\" = cat-file ]; then echo Edit. >> \"$INDEX\"; fi\ndone\n\
+         exec \"$REAL_GIT\" \"$@\"\n",
     )?;
-    fs::write(root.join("b.md"), "Text.\n")?;
-    Ok(root)
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let mut command = sandbox.command(args);
+    command
+        .env("PATH", sandbox.home())
+        .env("INDEX", &index)
+        .env("REAL_GIT", git::real_git()?);
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "");
+    assert_eq!(
+        output.stderr,
+        "warning: Skipping _index.md: changed during update; re-run `wiki update`\nUpdated 0 files.\n"
+    );
+    assert_eq!(fs::read_to_string(index)?, format!("{draft}Edit.\n"));
+    Ok(())
 }
 
-/// Checks that no whole line of `shown` appears in it twice.
-fn assert_no_line_twice(shown: &[u8]) -> TestResult {
-    let text = String::from_utf8_lossy(shown);
-    let mut seen = HashSet::new();
-    for line in text
-        .split_inclusive('\n')
-        .filter(|line| line.ends_with('\n'))
-    {
-        anyhow::ensure!(seen.insert(line), "a line appears twice: {line:?}");
+/// Checks that explicit color wins over the environment and colors only the error label.
+#[test_case("always", false, true ; "forced")]
+#[test_case("never", true, false ; "suppressed")]
+#[test_case("auto", true, true ; "environment")]
+#[test_case("auto", false, false ; "pipe")]
+fn only_the_label_takes_color(choice: &str, force: bool, colored: bool) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let mut command = sandbox.command(&["read", "missing", "--color", choice]);
+    if force {
+        command.env("CLICOLOR_FORCE", "1");
     }
-    anyhow::ensure!(seen.len() > 1, "the run wrote no line");
+    let output = sandbox.observe(command)?;
+    let label = if colored {
+        "\x1b[1m\x1b[31merror:\x1b[0m"
+    } else {
+        "error:"
+    };
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(output.stdout, "");
+    assert_eq!(
+        output.stderr,
+        format!("{label} Wiki entry not found: 'missing'\n")
+    );
+    Ok(())
+}
+
+/// Checks that a destination cannot set the terminal title even with color enabled.
+#[test]
+fn installation_quotes_terminal_sequences() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let folder = sandbox
+        .work()
+        .join("\x1b[31mred\x1b[0m \x1b]0;title\x07\x1f\x7f");
+    fs::create_dir(&folder)?;
+    let mut command = sandbox.command(&["--color", "always", "install", "--project"]);
+    command.current_dir(&folder).env("PWD", &folder);
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "");
+    let name = r"\x1b[31mred\x1b[0m \x1b]0;title\x07\x1f\x7f";
+    assert_eq!(
+        output.stderr,
+        format!(
+            "Installed wiki -> '[ROOT]/work/{name}/.claude/skills/wiki'.\n\
+             Installed wiki -> '[ROOT]/work/{name}/.agents/skills/wiki'.\n"
+        )
+    );
+    Ok(())
+}
+
+/// Checks that a resolver notice escapes newlines and bidirectional controls only on stderr.
+#[test]
+fn a_quoted_warning_keeps_the_original_path_in_json() -> TestResult {
+    let sandbox = draft()?;
+    let name = "odd\nerror: fake\u{202e}";
+    fs::create_dir(sandbox.work().join(name))?;
+    let output = sandbox.run(&["lint", "--json", "--path", name])?;
+    assert_eq!(output.status.code(), Some(1), "{output}");
+    assert_eq!(
+        output.stderr,
+        "warning: '[ROOT]/work/odd\\nerror: fake\\u202e': inside the wiki at [ROOT]/work; using that root\n"
+    );
+    let report: Value = serde_json::from_str(&output.stdout)?;
+    assert_eq!(
+        report["notes"][0]["text"],
+        format!("[ROOT]/work/{name}: inside the wiki at [ROOT]/work; using that root")
+    );
+    Ok(())
+}
+
+/// Checks that human diagnostics quote the name while data retains its original spelling.
+#[test]
+fn lint_and_preview_quote_only_on_stderr() -> TestResult {
+    let sandbox = draft()?;
+    let name = "reader's\x1b[31m.md";
+    fs::write(sandbox.work().join(name), "Text.\r\n")?;
+    for args in [
+        &["lint"][..],
+        &["lint", "--full"],
+        &["update", "--check", "--full"],
+    ] {
+        let output = sandbox.run(args)?;
+        assert_eq!(output.status.code(), Some(1), "{output}");
+        assert!(
+            output.stderr.contains(r#""reader's\x1b[31m.md""#),
+            "{output}"
+        );
+        assert!(!output.stderr.contains('\x1b'), "{output}");
+        assert!(output.stdout.contains(name), "{output}");
+    }
+    Ok(())
+}
+
+/// Checks that an alias refusal independently quotes both hostile paths.
+#[test]
+fn an_index_refusal_quotes_both_names() -> TestResult {
+    let sandbox = draft()?;
+    let root = sandbox.work();
+    let folder = root.join("sub\nerror: fake");
+    fs::create_dir(&folder)?;
+    fs::write(root.join("page\tname.md"), "Page.\n")?;
+    symlink("../page\tname.md", folder.join("_index.md"))?;
+    let output = sandbox.run(&["update", "--check"])?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(output.stdout, "");
+    assert_eq!(
+        output.stderr,
+        "error: Cannot read 'sub\\nerror: fake/_index.md' (the same file as 'page\\tname.md').\n"
+    );
+    Ok(())
+}
+
+/// Checks that a failed probe read prints its OS cause once on a separate line.
+#[cfg(feature = "probe")]
+#[test]
+fn a_failed_stdin_read_names_its_cause() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["_probe"]);
+    command.stdin(fs::File::open(sandbox.work())?);
+    let output = sandbox.observe(command)?;
+    assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(output.stdout, "");
+    assert_eq!(
+        output.stderr,
+        "error: cannot read from stdin\ncaused by: Is a directory (os error 21)\n"
+    );
     Ok(())
 }

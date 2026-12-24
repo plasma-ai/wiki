@@ -1,10 +1,13 @@
 //! A frontmatter block as one value.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use wiki_pytext::text;
+
+use crate::patterns;
 
 mod block;
 mod compose;
@@ -102,6 +105,18 @@ impl Frontmatter {
         &self.shared.text
     }
 
+    /// Returns the text the composer sees at each line start, for the
+    /// line grammar and the repair. Spans for edits still use the original.
+    fn unmarked(&self) -> Cow<'_, Self> {
+        let text = self.as_str();
+        if text.contains('\u{feff}')
+            && let Cow::Owned(unmarked) = patterns::LINE_BOM.sub_with(text, |_| "")
+        {
+            return Cow::Owned(Self::new(unmarked));
+        }
+        Cow::Borrowed(self)
+    }
+
     /// Returns the cached byte offsets of every `\n`-separated line in this
     /// block.
     fn line_starts(&self) -> &[usize] {
@@ -191,49 +206,4 @@ pub(crate) fn block_size<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Checks that a chain of clones, and of edits that change no byte,
-    /// composes its text once, that an edit that changes one composes the
-    /// text it makes once more, and that a restamp composes the block it
-    /// writes once, and a restamp to the stamp the block holds nothing. The
-    /// count is the process's own, so this is the one test of its binary
-    /// that composes a block.
-    #[test]
-    fn chain_of_clones_and_unchanged_edits_composes_each_text_once() -> anyhow::Result<()> {
-        let before = Block::compose_count();
-        let read = Frontmatter::new("---\nname: page\n---");
-        let kept = read.clone();
-        let rewritten = read.splice(4..8, "name");
-        let untouched = rewritten.splice(0..0, "").clone();
-        for block in [&read, &kept, &rewritten, &untouched] {
-            assert!(block.issues().is_empty());
-            assert!(!block.is_nonmapping());
-        }
-        assert_eq!(Block::compose_count() - before, 1);
-
-        let edited = untouched.splice(10..14, "note");
-        let edited_again = edited.splice(10..14, "note");
-        assert_eq!(edited.as_str(), "---\nname: note\n---");
-        for block in [&edited, &edited_again, &edited.clone(), &read] {
-            assert!(!block.is_unaddressable());
-        }
-        assert_eq!(Block::compose_count() - before, 2);
-
-        let restamped = edited.restamp_updated("2026-01-02")?;
-        let restamped_again = restamped.restamp_updated("2026-01-02")?;
-        assert_eq!(
-            restamped_again.as_str(),
-            "---\nname: note\nupdated: 2026-01-02\n---"
-        );
-        for block in [&restamped, &restamped_again, &restamped.clone(), &edited] {
-            assert!(block.issues().is_empty());
-        }
-        assert_eq!(Block::compose_count() - before, 3);
-        Ok(())
-    }
 }

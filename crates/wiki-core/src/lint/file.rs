@@ -119,9 +119,14 @@ pub fn diff(file: &CheckedFile<'_>) -> Option<Issue> {
 /// regions hold, each from 1, with the `region_marker` issue of each
 /// directive out of its place, as v1's `_lint_regions` does.
 ///
-/// A region a nested start spoils holds no line.
-pub fn lint_regions(path: &RelativePath, masked: &str) -> (BTreeSet<usize>, Vec<Issue>) {
-    let Regions { regions, errors } = wiki_format::parse_regions(masked);
+/// A region a nested start spoils holds no line. Each directive must
+/// stand alone in the original `text`.
+pub fn lint_regions(
+    path: &RelativePath,
+    masked: &str,
+    text: &str,
+) -> (BTreeSet<usize>, Vec<Issue>) {
+    let Regions { regions, errors } = wiki_format::parse_regions(masked, text);
     let suppressed = regions
         .into_iter()
         .filter(|region| region.directive == NO_LINT)
@@ -144,9 +149,12 @@ pub fn lint_regions(path: &RelativePath, masked: &str) -> (BTreeSet<usize>, Vec<
 /// the block. A block that is no mapping is the strict reader's finding,
 /// which [`lint_block`] reports.
 pub fn lint_unrepairable(file: &CheckedFile<'_>) -> Option<Issue> {
-    let reason = file
-        .refusal
-        .filter(|&reason| (reason == plan::UNADDRESSABLE) || (reason == plan::UNREPAIRABLE))?;
+    let reason = file.refusal.filter(|&reason| {
+        matches!(
+            reason,
+            plan::UNADDRESSABLE | plan::UNREPAIRABLE | plan::STAMP_ALIAS
+        )
+    })?;
     let path = file.path.as_str();
     let line = format!("{path}: Malformed frontmatter ({reason})");
     Some(Issue::new(IssueKind::MalformedFrontmatter, path, line))

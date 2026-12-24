@@ -29,10 +29,12 @@ depth below it:
    # Wiki page merge driver
    *.md merge=wiki
 
-Markdown outside the wiki is never mapped, so it keeps git's own merge and
-any rule the repository sets for it (a ``merge=union`` changelog, say). A
-wiki at the repository root has one file for both, the index block first.
-And the repository's *local* git config defines the driver:
+The index rule applies throughout the repository. For an ``_index.md``
+outside the wiki, the driver uses Git's ordinary text merge. Put any
+more specific rule for that file after the index rule or in a nearer
+``.gitattributes``. Other Markdown files outside the wiki keep their own
+rules. A wiki at the repository root has one file for both mappings, the
+index block first. The repository's *local* Git config defines the driver:
 
 .. code-block:: ini
 
@@ -52,9 +54,11 @@ mapping line it lacks:
 
    warning: Skipping /repo/.gitattributes: it has uncommitted changes, so wiki did not add '**/_index.md merge=wiki'; commit the file, then run `wiki config`
 
-The command also skips an ignored file or one whose status git cannot
-report. It still exits 0 and registers the driver config. Until the line
-is added, the files it would map merge as plain text. A symlink at
+The command also skips an existing file if Git cannot confirm that it
+tracks the file and checks it for changes. This includes ignored files
+and files marked ``assume-unchanged`` or ``skip-worktree``. The command
+still registers the driver and exits 0. Until the line is added, the files
+it would map merge as plain text. A symlink at
 ``.gitattributes``, even a broken one, stops setup before the first write.
 
 **The driver is per-clone.** The committed ``.gitattributes`` only names the
@@ -71,8 +75,7 @@ still shows both sides. That text merge refuses a binary file with an exit git
 reads as a failed driver, so there a file that holds a NUL byte stops the whole
 merge. The index merge is a bash script the binary carries, so a clone also
 needs ``bash`` and the usual POSIX tools (``awk``, ``sed``,
-``grep``) on ``PATH``; without ``bash`` an index merge exits 2, which git
-records as a conflict. An external driver never sees ``git merge -X``
+``grep``) on ``PATH``. An external driver never sees ``git merge -X``
 options, so ``-X ours`` and ``-X theirs`` do not apply to the files it
 merges.
 
@@ -92,14 +95,21 @@ Frontmatter
    normalized keys: both sides seeded the stamp from their own ``wiki update``
    runs, so it is churn, not authorship. Before normalizing, the driver gives
    the current branch the later of the two sides' ``updated:`` stamps and,
-   for a normalized ``created:``, the earlier, both compared as instants
-   under the wiki's timestamp policy (``timestamp.timezone``/
-   ``timestamp.format`` in ``settings.json``). A stamp either side spells in a form the policy does
-   not parse, or a wiki that holds a ``.wiki/wiki.py`` hook or whose settings
-   cannot load, leaves the current branch's. The remaining, authored keys —
+   for a normalized ``created:``, the earlier. The driver reads both using
+   the wiki's ``timestamp.format`` and ``timestamp.timezone``. Stamps with
+   offsets compare as instants. Stamps without offsets compare by local
+   date and time. Include ``%:z`` in the format to distinguish the two
+   occurrences of a repeated hour when the clocks go back.
+
+   If either side has an unreadable stamp, the driver keeps the current
+   branch's value for that key. A ``.wiki/wiki.py`` hook or settings that
+   cannot load leave both stamps at the current branch's values.
+   The remaining, authored keys —
    ``title:``, ``desc:``, ``category:``, ``tags:``, ``sources:``,
    ``created:`` (ordinarily), and any custom keys — get a normal three-way
-   merge that can conflict.
+   merge that can conflict. The driver reads one timestamp policy for the
+   merge. When it cannot safely edit keys in place, as with a flow mapping
+   on one line, it leaves them for the ordinary text merge.
 
    A side whose frontmatter block cannot be detected at all — a formatter
    mangled or left unclosed the ``---`` delimiters of a block the base had —
@@ -152,17 +162,19 @@ Below ``***``
 Every other page the wiki manages gets a normal three-way text merge, after
 the driver settles its stamps on both sides: ``updated:`` takes the later of
 the two sides' stamps, and over a base with no ``created:`` (an add/add
-merge) ``created:`` the earlier, compared as instants under the same policy,
-so both sides carry the same stamp lines. A page whose sides differ only in
-their stamps — each branch edited its own part and ran ``wiki update`` —
-merges clean; one with a genuine conflict keeps it, with the stamps already
-settled. A stamp either side spells in a form the policy does not parse
-leaves both sides' stamps as they are. A Markdown file inside the wiki that
-the wiki does not manage — one ``exclude.patterns`` or the repository's
-gitignore keeps out of the index, or one under a dot folder — gets a plain
-text merge, its stamps untouched, as does every page of a wiki that holds a
-hook or whose settings cannot load. Markdown outside the wiki never reaches
-the driver.
+merge) ``created:`` the earlier. The same comparison rules apply to pages
+and indexes. A page whose sides differ only in their stamps merges cleanly
+when both stamps can be settled. A real text conflict remains, with the
+stamps already settled. If either side has an unreadable stamp, that key
+goes through the text merge unchanged on each side. The driver still
+settles the other key when it can.
+
+An unmanaged Markdown file inside the wiki — one ``exclude.patterns`` or
+the repository's gitignore keeps out of the index, or one under a dot
+folder — gets a plain text merge, its stamps untouched. The same applies
+to every page of a wiki that holds a hook or whose settings cannot load.
+The repository-wide index rule also sends indexes outside a wiki to the
+driver for a plain text merge.
 
 A merge of two branches that each added or deleted pages, ran
 ``wiki update``, and edited different prose therefore resolves cleanly and
@@ -203,6 +215,8 @@ Resolve it as usual: pick or combine the sides and delete the markers. Note
 that ``wiki update`` refuses to run while any in-scope file still carries
 conflict markers, and ``wiki lint`` reports each marked file as an issue
 (suppressing its drift diff), so resolution comes first either way.
+For a ``conflict-marker-size`` below seven, wiki requires a complete
+group with matching widths to distinguish a conflict from a quotation.
 
 Some cases get an HTML-comment hint planted above the first conflict marker;
 each hint says to delete its own line when resolving. A forgotten one is
@@ -223,9 +237,10 @@ Lost delimiter
    edits are indistinguishable. The driver refuses to guess and emits a
    whole-file conflict, with a hint to restore the ``***`` line
    (``wiki update`` repairs it), redo the merge, and delete the hint when
-   resolving. A side whose authored prose holds its own ``***`` thematic
-   break cannot be told apart this way: the driver takes the first ``***``
-   as the delimiter, so restore the delimiter line before merging.
+   resolving. This also protects an empty side. The driver checks for a
+   formatter's replacement break even if the prose contains another
+   ``***``. A paragraph that looks exactly like a generated link row can
+   still make the boundary ambiguous. Restore the delimiter before merging.
 
 After the merge
 ---------------
@@ -268,17 +283,18 @@ it is hidden from ``--help`` and there is never a reason to run it by hand. It
 takes no help option of its own, so a pathname such as ``-h.md`` is merged
 like any other. Git hands it the base, ours, and theirs versions, the
 conflict-marker size, and the repo-relative pathname of the merging file. The
-command dispatches on
-the pathname: an ``_index.md`` below a declared wiki root (an ancestor
-holding ``.wiki/settings.json``) gets the region-aware index merge described
-above, a page the wiki manages gets its stamps settled and a three-way text
-merge, and every other file — including an ``_index.md`` outside any wiki,
-such as a static-site generator's content page — gets a plain three-way text
-merge, its conflicts labeled ``ours``/``theirs``. The exit code passes
-through to git: nonzero means conflicts were left in the file. A binary file,
-one that holds a NUL byte, is a conflict too: the command exits 1 and leaves
-the current branch's copy in place, as git's own merge does, for a file git's
-text merge refuses and for an ``_index.md`` any side of which holds the byte.
+command dispatches on the pathname. An ``_index.md`` below a declared wiki
+root (an ancestor holding ``.wiki/settings.json``) gets the region-aware
+index merge described above. For a page the wiki manages, the driver
+settles timestamps and runs a three-way text merge. Other files, including
+an ``_index.md`` outside a wiki, get a plain three-way text merge with
+conflicts labeled ``ours`` and ``theirs``.
+
+The driver checks all three inputs before changing timestamps. A NUL byte
+anywhere in any input causes a conflict (exit 1) and leaves the current copy
+unchanged. An I/O failure or failure to start ``git`` or ``bash`` stops the
+merge (exit 255).
+
 After a clean index merge the command sets the H1 and the row order as
 ``wiki update`` writes them — except that a wiki that holds a hook, or an
 index not in the form update writes, skips that step rather than failing the

@@ -34,6 +34,7 @@ use crate::plan::Listed;
 use crate::plan::PlanError;
 use crate::plan::Position;
 use crate::plan::ReadChildError;
+use crate::plan::Retain;
 use crate::plan::Source;
 use crate::plan::Staged;
 use crate::read;
@@ -52,6 +53,9 @@ pub(crate) const UNADDRESSABLE: &str = "keys are not column-0 key: value lines";
 /// The reason a planner keeps a block whose repair would break it as it is
 /// written, v1's `_UNREPAIRABLE`.
 pub(crate) const UNREPAIRABLE: &str = "its repair would break the YAML";
+
+/// The reason a stamp cannot safely supply a heading or index row.
+pub(crate) const STAMP_ALIAS: &str = "a display field aliases updated";
 
 /// The suffix of a page, the one file a plan reads of those the walk keeps.
 const PAGE_SUFFIX: &str = ".md";
@@ -105,9 +109,10 @@ pub struct PageStage {
 /// Plans the page `path`, whose name is `name`, from `text`, the text read
 /// of it, under the stamp `now`, as v1's `_plan_page` does.
 ///
-/// A page whose block never closes is kept as it is written, and so is one
-/// whose block is no mapping, a mapping whose keys no writer can reach, or
-/// a block its repair would break: each is reported with a
+/// A page whose name would split its heading over several lines is kept
+/// as it is written, with a name warning. A page whose block never closes
+/// is kept too, as is one whose block is no mapping, a mapping whose keys
+/// no writer can reach, or a block its repair would break. Each draws a
 /// `frontmatter_malformed` notice that gives v1's reason. A page with a
 /// block has its block repaired: the name is written from the path, a
 /// missing or blank `desc`, `created` and `updated` are filled with the
@@ -137,6 +142,19 @@ pub fn plan_page(
     titles_required: bool,
 ) -> Result<PagePlan, PlanPageError> {
     let (read, content) = wiki_format::parse_page(text);
+    // Only the first line of a heading can be replaced. A second line
+    // would become part of the authored body on the next read.
+    if name.contains(['\r', '\n']) {
+        return Ok(PagePlan {
+            text: text.to_owned(),
+            notices: vec![Notice::NameSkip {
+                path: path.as_str().to_owned(),
+                reason: "would split the heading across lines".to_owned(),
+            }],
+            fields: child_fields(text, read.as_ref(), read.as_ref(), now),
+            block: read,
+        });
+    }
     // A block that never closes parses as none: the page is kept, and the
     // fields the author wrote are not demoted to its body.
     let first_line = text.split('\n').next().unwrap_or_default();
@@ -161,8 +179,8 @@ pub fn plan_page(
     };
     let repaired = read.repair(name, now, options)?;
     let restamped = repaired.restamp_updated(now)?;
-    if wiki_format::repair_breaks_frontmatter(&read, &restamped)? {
-        return kept(path, text, Some(read), now, UNREPAIRABLE);
+    if let Some(reason) = refuse_repair(&read, &repaired, &restamped)? {
+        return kept(path, text, Some(read), now, reason);
     }
     let planned = finished(
         name,
@@ -177,6 +195,27 @@ pub fn plan_page(
         block: Some(read),
         ..planned
     })
+}
+
+/// Refuses a repair that breaks the block or makes the proposed stamp
+/// change its own heading or parent row on every run. Aliases in custom
+/// fields can still follow the stamp.
+pub(super) fn refuse_repair(
+    read: &Frontmatter,
+    repaired: &Frontmatter,
+    restamped: &Frontmatter,
+) -> Result<Option<&'static str>, RepairError> {
+    if wiki_format::repair_breaks_frontmatter(read, restamped)? {
+        return Ok(Some(UNREPAIRABLE));
+    }
+    if read.block().aliased
+        && ["title", "desc", "category"]
+            .iter()
+            .any(|key| repaired.block().field(key) != restamped.block().field(key))
+    {
+        return Ok(Some(STAMP_ALIAS));
+    }
+    Ok(None)
 }
 
 /// Runs stage A for pages: reads and plans every page of `tree`, the walk of
@@ -213,7 +252,15 @@ pub fn stage_pages(
     listed: &Listed,
     context: Context<'_>,
 ) -> Result<Vec<Option<PageStage>>, PlanError> {
-    let staged = stage_checked_pages(root, tree, now, titles_required, listed, &|_| (), context)?;
+    let staged = stage_checked_pages(
+        root,
+        tree,
+        now,
+        titles_required,
+        Retain::ForUpdate(listed),
+        &|_| (),
+        context,
+    )?;
     Ok(staged
         .into_iter()
         .map(|stage| stage.map(|(stage, ())| stage))
@@ -237,7 +284,7 @@ pub(crate) fn stage_checked_pages<T: Send>(
     tree: &Tree,
     now: &str,
     titles_required: bool,
-    listed: &Listed,
+    retain: Retain<'_>,
     check: &(impl Fn(&CheckedFile<'_>) -> T + Sync),
     context: Context<'_>,
 ) -> Result<Vec<Option<(PageStage, T)>>, PlanError> {
@@ -249,7 +296,7 @@ pub(crate) fn stage_checked_pages<T: Send>(
             Position::Page(number),
             now,
             titles_required,
-            listed,
+            retain,
             check,
         )
     })
@@ -274,7 +321,7 @@ fn stage_page<T>(
     position: Position,
     now: &str,
     titles_required: bool,
-    listed: &Listed,
+    retain: Retain<'_>,
     check: &impl Fn(&CheckedFile<'_>) -> T,
 ) -> Result<Option<(PageStage, T)>, PlanError> {
     let Some((text, crlf)) = read_page(root, path)? else {
@@ -288,12 +335,11 @@ fn stage_page<T>(
         fields,
         block,
     } = plan_page(path, &name, &text, now, titles_required)?;
-    let refusal = notices.iter().find_map(|notice| {
-        if let Notice::FrontmatterMalformed { reason, .. } = notice {
+    let refusal = notices.iter().find_map(|notice| match notice {
+        Notice::FrontmatterMalformed { reason, .. } | Notice::NameSkip { reason, .. } => {
             Some(reason.as_str())
-        } else {
-            None
         }
+        _ => None,
     });
     let checked = check(&CheckedFile {
         kind: FileKind::Page,
@@ -308,7 +354,13 @@ fn stage_page<T>(
         text: Some(text),
         crlf,
     };
-    let kept = Kept::admit(source, planned, listed.holds(path));
+    let kept = if let Retain::ForUpdate(listed) = retain
+        && refusal.is_none()
+    {
+        Kept::admit(source, planned, listed.holds(path))
+    } else {
+        None
+    };
     let stage = PageStage {
         staged: Staged {
             position,
@@ -353,7 +405,8 @@ fn kept(
     now: &str,
     reason: &str,
 ) -> Result<PagePlan, PlanPageError> {
-    let fields = child_fields(text, block.as_ref(), None, now);
+    // The writer skips this page, so aliases of `updated` keep the stored stamp.
+    let fields = child_fields(text, block.as_ref(), block.as_ref(), now);
     Ok(PagePlan {
         text: text.to_owned(),
         notices: vec![Notice::FrontmatterMalformed {

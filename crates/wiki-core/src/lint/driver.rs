@@ -31,6 +31,7 @@ use crate::child::RunChildError;
 use crate::clock;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::git;
 use crate::link;
 use crate::link::FenceOwner;
@@ -52,9 +53,9 @@ use crate::notice::Notice;
 use crate::plan;
 use crate::plan::IndexDraft;
 use crate::plan::IndexStage;
-use crate::plan::Listed;
 use crate::plan::PageStage;
 use crate::plan::PlanError;
+use crate::plan::Retain;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::root::Places;
@@ -130,82 +131,13 @@ pub enum LintError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveNameError> for LintError {
-    fn from(error: ResolveNameError) -> Self {
-        match error {
-            ResolveNameError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Scope(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for LintError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Sweep(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for LintError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<MergeDriverError> for LintError {
-    fn from(error: MergeDriverError) -> Self {
-        match error {
-            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Attributes(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for LintError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<PlanError> for LintError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Plan(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<LinkWikiError> for LintError {
-    fn from(error: LinkWikiError) -> Self {
-        match error {
-            LinkWikiError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Links(error),
-        }
-    }
-}
+from_interruptible!(LintError, ResolveNameError, Scope);
+from_interruptible!(LintError, SweepError, Sweep);
+from_interruptible!(LintError, RunChildError, Git);
+from_interruptible!(LintError, MergeDriverError, Attributes);
+from_interruptible!(LintError, WalkError, Walk);
+from_interruptible!(LintError, PlanError, Plan);
+from_interruptible!(LintError, LinkWikiError, Links);
 
 /// Returns the issues of the scope `name` of the wiki `listing` lists, in
 /// v1's order, as v1's `lint` does: nothing is written. An empty name is the
@@ -238,25 +170,31 @@ pub fn lint(
     context: Context<'_>,
 ) -> Run<Vec<Issue>, LintError> {
     let mut notices = Vec::new();
-    let result = linted(
-        listing,
-        settings,
-        name,
-        places,
-        tzpath,
-        pinned,
-        context,
-        &mut notices,
-    )
-    .and_then(|found| {
-        // NOTE: A run that finishes reports each unknown key as an issue, in
-        // place of the warning that opens its notices; one that fails keeps
-        // the warning, so the key still prints ahead of the error.
-        let (mut issues, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
-        notices.splice(..issues.len() + warnings.len(), warnings);
-        issues.extend(found);
+    let result = (|| {
+        settings.validate().map_err(LintError::Settings)?;
+        // NOTE: A failed run keeps every settings warning ahead of the
+        // error. A successful run promotes unknown keys to issues.
+        let mut issues = match linted(
+            listing,
+            settings,
+            name,
+            places,
+            tzpath,
+            pinned,
+            context,
+            &mut notices,
+        ) {
+            Ok(issues) => issues,
+            Err(error) => {
+                notices.splice(..0, settings.warnings().map_err(LintError::Settings)?);
+                return Err(error);
+            }
+        };
+        let (unknown, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
+        notices.splice(..0, warnings);
+        issues.splice(..0, unknown);
         Ok(issues)
-    });
+    })();
     Run { result, notices }
 }
 
@@ -276,10 +214,7 @@ fn linted(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Issue>, LintError> {
-    // Check every block, say what the file holds to no effect, then check
-    // the one rule of links.external that follows a path on disk.
-    settings.validate().map_err(LintError::Settings)?;
-    notices.extend(settings.warnings().map_err(LintError::Settings)?);
+    // Check the one rule of links.external that follows a path on disk.
     let root = listing.root().to_path_buf();
     let folders = settings.links().map_err(LintError::Settings)?;
     link::refuse_aliased_link_folders(&root, folders).map_err(LintError::Settings)?;
@@ -437,13 +372,13 @@ pub fn check_pages(
     checks: &Checks<'_>,
     context: Context<'_>,
 ) -> Result<CheckedPages, LintError> {
-    // NOTE: `lint` reads no text git lists, so no text is kept for it.
+    // NOTE: The index needs each page's fields, but no later step needs its text.
     let staged = plan::stage_checked_pages(
         root,
         tree,
         now,
         titles_required,
-        &Listed::default(),
+        Retain::Nothing,
         &|file| checks.page(file),
         context,
     )?;
@@ -482,7 +417,7 @@ pub fn check_folders(
     checks: &Checks<'_>,
     context: Context<'_>,
 ) -> Result<CheckedFolders, LintError> {
-    // NOTE: `lint` reads no text git lists, so no text is kept for it.
+    // NOTE: The final pass checks the pruned rows without the index texts.
     let staged = plan::stage_checked_index_rows(
         root,
         tree,
@@ -490,7 +425,7 @@ pub fn check_folders(
         drafts,
         now,
         settings,
-        &Listed::default(),
+        Retain::Nothing,
         &|view| checks.folder(view),
         context,
     )?;

@@ -35,8 +35,8 @@ pub fn parse_page(text: &str) -> (Option<Frontmatter>, &str) {
 }
 
 /// Writes `# <name>` in place of the line of the heading
-/// [`markdown::find_heading`] finds in `content`, a heading outside the fenced
-/// code blocks; content with no heading is returned as it is.
+/// [`markdown::find_heading`] finds in `content`, outside fenced code and
+/// HTML comment blocks. Content with no heading is returned as it is.
 pub fn replace_heading<'c>(content: &'c str, name: &str) -> Cow<'c, str> {
     let Some(heading) = markdown::find_heading(content) else {
         return Cow::Borrowed(content);

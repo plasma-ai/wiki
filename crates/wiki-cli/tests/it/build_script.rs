@@ -1,5 +1,6 @@
 //! Tests for the build script, which reads the build id from git's files.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -7,8 +8,8 @@ use crate::support::Sandbox;
 use crate::support::TestResult;
 
 /// Checks that a build in a linked worktree takes the commit of the worktree's
-/// own branch: its `HEAD` is in the worktree's git folder, and its branch in
-/// the folder every worktree shares.
+/// own branch and watches both pointers that lead to it. Redirecting either
+/// leaves the old `HEAD` and branch unchanged.
 #[test]
 fn a_linked_worktree_takes_the_commit_of_its_own_branch() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -22,10 +23,12 @@ fn a_linked_worktree_takes_the_commit_of_its_own_branch() -> TestResult {
     assert_eq!(script.build_id, commit);
     assert_eq!(
         script.watched,
-        [
+        BTreeSet::from([
+            linked.join(".git"),
             main.join(".git/worktrees/linked/HEAD"),
+            main.join(".git/worktrees/linked/commondir"),
             main.join(".git/refs/heads/session"),
-        ]
+        ])
     );
     Ok(())
 }
@@ -41,29 +44,7 @@ fn a_detached_head_gives_the_commit_it_holds() -> TestResult {
 
     let script = sandbox.run_build_script(&root)?;
     assert_eq!(script.build_id, commit);
-    assert_eq!(script.watched, [root.join(".git/HEAD")]);
-    Ok(())
-}
-
-/// Checks that a packed ref gives its commit, and that the ref's own file
-/// wins once a later commit writes it, since the packed file then still holds
-/// the earlier commit.
-#[test]
-fn a_packed_ref_gives_its_commit_until_the_ref_has_a_file() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = sandbox.work();
-    let packed = init(&sandbox, &root, "main")?;
-    sandbox.git(&root, &["pack-refs", "--all"])?;
-    assert_eq!(sandbox.run_build_script(&root)?.build_id, packed);
-
-    let later = commit(&sandbox, &root)?;
-    assert_ne!(later, packed);
-    let script = sandbox.run_build_script(&root)?;
-    assert_eq!(script.build_id, later);
-    assert_eq!(
-        script.watched,
-        [root.join(".git/HEAD"), root.join(".git/refs/heads/main")]
-    );
+    assert_eq!(script.watched, BTreeSet::from([root.join(".git/HEAD")]));
     Ok(())
 }
 
@@ -71,21 +52,34 @@ fn a_packed_ref_gives_its_commit_until_the_ref_has_a_file() -> TestResult {
 /// nearest folder that exists above the ref's missing file, where the next
 /// commit writes it.
 #[test]
-fn a_packed_ref_is_watched_through_the_folder_its_file_will_appear_in() -> TestResult {
+fn a_new_commit_shadows_the_packed_branch() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = sandbox.work();
-    init(&sandbox, &root, "topic/deep")?;
+    let packed = init(&sandbox, &root, "topic/deep")?;
     sandbox.git(&root, &["pack-refs", "--all"])?;
     assert!(!root.join(".git/refs/heads/topic").exists());
 
     let script = sandbox.run_build_script(&root)?;
+    assert_eq!(script.build_id, packed);
     assert_eq!(
         script.watched,
-        [
+        BTreeSet::from([
             root.join(".git/HEAD"),
             root.join(".git/packed-refs"),
             root.join(".git/refs/heads"),
-        ]
+        ])
+    );
+
+    let later = commit(&sandbox, &root)?;
+    assert_ne!(later, packed);
+    let script = sandbox.run_build_script(&root)?;
+    assert_eq!(script.build_id, later);
+    assert_eq!(
+        script.watched,
+        BTreeSet::from([
+            root.join(".git/HEAD"),
+            root.join(".git/refs/heads/topic/deep"),
+        ])
     );
     Ok(())
 }
@@ -103,7 +97,7 @@ fn a_reftable_repository_has_no_build_id() -> TestResult {
     assert_eq!(script.build_id, "");
     assert_eq!(
         script.watched,
-        [root.join(".git/HEAD"), root.join(".git/refs")]
+        BTreeSet::from([root.join(".git/HEAD"), root.join(".git/refs")])
     );
     Ok(())
 }

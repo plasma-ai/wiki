@@ -13,12 +13,12 @@ use serde_json::json;
 use wiki_pytext::re;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
-use wiki_pytext::re::Hint;
 use wiki_pytext::re::InvalidReplacementError;
 use wiki_pytext::re::LineSearch;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::re::Replacement;
 
+use crate::app::matching;
 use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
@@ -173,7 +173,7 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
     let flags = flags(arguments)?;
     let texts = arguments.texts("texts")?;
     let hints: Vec<&str> = match re::hints(source) {
-        Ok(hints) => hints.into_iter().map(line).collect(),
+        Ok(hints) => hints.into_iter().map(matching::hint_line).collect(),
         Err(error) => return Ok(uncompiled(&error)),
     };
     let pattern = match Pattern::new(source, flags) {
@@ -201,19 +201,6 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
         }
     }
     Ok(ProbeOutcome::Returned(json!([hints, verdicts])))
-}
-
-/// Returns the line `wiki match` prints for `hint`, in v1's words.
-fn line(hint: Hint) -> &'static str {
-    match hint {
-        Hint::NestedSet => {
-            r"An unescaped '[[' opens a character class; match a wikilink with '\[\['."
-        }
-        Hint::SetOperation => {
-            "A doubled '--', '&&', '~~' or '||' inside a character class is not a set \
-             operation; escape each character to match it as written."
-        }
-    }
 }
 
 /// Answers with what `operate` makes of the pattern of a request, compiled

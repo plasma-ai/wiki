@@ -36,30 +36,33 @@ where
     U: Send,
     E: From<Interrupted> + Send,
 {
+    // NOTE: Collecting directly into a Result would report whichever
+    // error a thread reached first. Keep input order until the final pass.
     map_with_scratch(items, context, || (), |(), item| work(item))
+        .into_iter()
+        .collect()
 }
 
-/// Applies [`map`] with scratch space local to each worker.
+/// Applies `work` as [`map`] does, with scratch space local to each worker.
+/// Keeps each result in input order, including an interruption for each
+/// item passed by, so the caller can collect notices before the first error.
 pub(crate) fn map_with_scratch<I, S, U, E>(
     items: I,
     context: Context<'_>,
     init: impl Fn() -> S + Sync + Send,
     work: impl Fn(&mut S, I::Item) -> Result<U, E> + Sync,
-) -> Result<Vec<U>, E>
+) -> Vec<Result<U, E>>
 where
     I: IntoParallelIterator,
     I::Iter: IndexedParallelIterator,
     U: Send,
     E: From<Interrupted> + Send,
 {
-    // NOTE: Collecting directly into a Result would report whichever
-    // error a thread reached first. Keep input order until the final pass.
-    let answers: Vec<Result<U, E>> = items
+    items
         .into_par_iter()
         .map_init(init, |scratch, item| {
             context.check_interrupt()?;
             work(scratch, item)
         })
-        .collect();
-    answers.into_iter().collect()
+        .collect()
 }

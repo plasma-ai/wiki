@@ -38,11 +38,11 @@ const ISSUES_URL: &str = "https://github.com/plasma-ai/wiki/issues";
 /// Runs the command line and returns the status the process exits with.
 ///
 /// A positive outcome exits 0 and a negative one 1. A failure prints
-/// `error: <message>` and exits 2, as a usage error does; a reader that
-/// closed stdout early is not a failure and exits 0, or, for the merge
-/// driver, with the merge's code. A write to stderr that fails changes no
-/// exit code. A run that received SIGINT, SIGTERM, SIGHUP or SIGQUIT ends by
-/// that signal. A panic exits 101.
+/// `error: <message>` and exits 2, as a usage error does, or 255 when the
+/// merge program cannot run. If a reader closes stdout early, the command
+/// exits 0 or, for the merge driver, with the merge's code. A failed write
+/// to stderr changes no exit code. A run that received SIGINT, SIGTERM,
+/// SIGHUP or SIGQUIT ends by that signal. A panic exits 101.
 pub fn main() -> ExitCode {
     install_panic_hook();
     catch_file_size_signal();
@@ -99,7 +99,17 @@ pub fn main() -> ExitCode {
         Err(CommandError::Write(error)) if error.is_closed_pipe() => ExitCode::SUCCESS,
         Err(error) => {
             output.error(&error);
-            ExitCode::from(2)
+            // A signal can end a diagnostic blocked on a stalled reader.
+            if let Some(signal) = interrupt.signal() {
+                return interrupt::terminate(signal);
+            }
+            // Git reads a driver exit of 2 as a conflict, even when the
+            // merge program could not start.
+            if matches!(error, CommandError::Merge(_)) {
+                ExitCode::from(255)
+            } else {
+                ExitCode::from(2)
+            }
         }
     }
 }
@@ -134,30 +144,22 @@ fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
-
     use super::*;
 
-    /// Checks that the panic hook lets a panic unwind past it: the panic
-    /// reaches the code that catches it, and the destructors on its way run.
+    /// Checks that reporting a panic still lets a temporary file clean itself up.
     #[test]
-    fn the_panic_hook_lets_the_unwind_continue() {
-        static DROPPED: AtomicBool = AtomicBool::new(false);
-        struct Guard;
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                DROPPED.store(true, Ordering::Relaxed);
-            }
-        }
+    fn a_panic_unwinds_through_the_reporter() -> anyhow::Result<()> {
+        let file = tempfile::NamedTempFile::new()?;
+        let path = file.path().to_path_buf();
+        let previous = panic::take_hook();
         install_panic_hook();
-        let caught = panic::catch_unwind(|| {
-            let _guard = Guard;
-            panic!("a panic the test raises");
+        let result = panic::catch_unwind(move || {
+            let _draft = file;
+            panic!("interrupted write");
         });
-        // The default hook comes back, for whatever runs next in the process.
-        let _ = panic::take_hook();
-        assert!(caught.is_err());
-        assert!(DROPPED.load(Ordering::Relaxed));
+        panic::set_hook(previous);
+        assert!(result.is_err());
+        assert!(!path.try_exists()?);
+        Ok(())
     }
 }

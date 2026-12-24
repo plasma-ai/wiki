@@ -65,28 +65,32 @@ mod tests {
 
     use super::*;
 
-    /// Checks that a key another thread keeps while this one builds its
-    /// pattern is returned to both, and leaves a store one short of full as
-    /// it is: the thread that builds second finds the key kept and empties
-    /// nothing.
+    /// Checks that a second builder cannot replace a published pattern or evict unrelated keys.
     #[test]
-    fn a_key_kept_while_another_builds_it_is_returned_to_both() {
-        let built = || Pattern::new("a", Flags::default()).expect("the pattern should compile");
+    fn the_first_completed_build_wins_the_last_slot() {
         let store = Store::new();
-        let kept: Vec<Arc<Pattern>> = (1..CAPACITY)
-            .map(|number| store.get(&format!("k{number}"), built))
-            .collect();
-        let mut first = None;
-        let second = store.get("k0", || {
-            first = Some(store.get("k0", built));
-            built()
-        });
-        assert!(first.is_some_and(|first| Arc::ptr_eq(&first, &second)));
-        for (number, pattern) in (1..CAPACITY).zip(&kept) {
-            assert!(Arc::ptr_eq(
-                pattern,
-                &store.get(&format!("k{number}"), built)
-            ));
+        let compile = |text| Pattern::new(text, Flags::default()).expect("literal pattern");
+        for number in 1..CAPACITY {
+            store.get(&format!("key{number}"), || compile("existing"));
         }
+        // Complete a competing build while the first caller is still compiling.
+        let result = store.get("last", || {
+            store.get("last", || compile("winner"));
+            compile("late")
+        });
+        assert!(result.fullmatch("winner").is_some());
+        assert!(
+            store
+                .get("key1", || compile("rebuilt"))
+                .fullmatch("existing")
+                .is_some()
+        );
+        store.get("extra", || compile("overflow"));
+        assert!(
+            store
+                .get("key1", || compile("rebuilt"))
+                .fullmatch("rebuilt")
+                .is_some()
+        );
     }
 }

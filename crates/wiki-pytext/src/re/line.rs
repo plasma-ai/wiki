@@ -1,6 +1,7 @@
 //! The search of a pattern in each line of a text, with a line filter.
 
 use std::convert::Infallible;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use crate::re::pattern::Engine;
@@ -8,10 +9,8 @@ use crate::re::pattern::Pattern;
 use crate::re::pattern::SearchError;
 use crate::re::pattern::TextFilter;
 
-/// The power of two that is the count of backtracks the first round of a
-/// search may take, some milliseconds of work; each later round may take
-/// twice the last's.
-const FIRST_ROUND: u32 = 20;
+/// The exponents of the backtrack limits for the bounded rounds of a search.
+const ROUND_POWERS: Range<u32> = 20..usize::BITS - 1;
 
 /// A pattern searched for in one line at a time, as `wiki match` searches
 /// each line of a page.
@@ -27,6 +26,9 @@ const FIRST_ROUND: u32 = 20;
 /// lookarounds, or whose filter the automaton does not compile, is searched
 /// without one.
 ///
+/// For alternatives with gaps, a cheaper filter can reject a page or line
+/// when every alternative lacks at least one of its required literal runs.
+///
 /// A search on the backtracking engine runs in rounds, so a caller can stop
 /// it between them (see [`Self::try_is_match_checking`]).
 #[derive(Debug)]
@@ -34,9 +36,8 @@ pub struct LineSearch {
     pattern: Pattern,
     filter: Option<Engine>,
     text_filter: Option<TextFilter>,
-    /// The pattern's form for any text on the backtracking engine, by
-    /// round: round `k` gives up past `2^(FIRST_ROUND + k)` backtracks. A
-    /// round is compiled when a search first reaches it.
+    /// One backtracking engine per limit, compiled when a search first
+    /// reaches that round.
     rounds: Box<[OnceLock<Engine>]>,
 }
 
@@ -50,9 +51,7 @@ impl LineSearch {
             pattern,
             filter,
             text_filter,
-            rounds: (FIRST_ROUND..usize::BITS - 1)
-                .map(|_| OnceLock::new())
-                .collect(),
+            rounds: ROUND_POWERS.map(|_| OnceLock::new()).collect(),
         }
     }
 
@@ -65,12 +64,15 @@ impl LineSearch {
     /// must check the lines individually. Only `\n` ends a line, as in
     /// [`crate::text::split_lines`].
     pub fn text_match(&self, text: &str) -> Option<bool> {
-        match self.text_filter.as_ref()? {
-            TextFilter::Exact => Some(self.pattern.is_match(text)),
-            TextFilter::Candidates(filter) => match filter.is_match(text) {
-                Ok(false) => Some(false),
-                Ok(true) | Err(_) => None,
-            },
+        let filter = match self.text_filter.as_ref()? {
+            TextFilter::Exact => return Some(self.pattern.is_match(text)),
+            TextFilter::Line => self.filter.as_ref()?,
+            TextFilter::Literals(filter) => return (!filter.is_match(text)).then_some(false),
+            TextFilter::Candidates(filter) => filter,
+        };
+        match filter.is_match(text) {
+            Ok(false) => Some(false),
+            Ok(true) | Err(_) => None,
         }
     }
 
@@ -97,10 +99,10 @@ impl LineSearch {
     /// [`Self::try_is_match`] does, calling `check` between the rounds of a
     /// search on the backtracking engine, which a single call cannot stop.
     ///
-    /// Each round gives up past twice the backtracks of the last, and the
-    /// next starts over, so a search costs less than twice the round that
-    /// answers, and answers as one search does. The last round gives up
-    /// past none.
+    /// Each retry starts the search over. The backtrack limit doubles
+    /// each round until the final search, which has no backtrack limit.
+    /// The time between checks can grow with each retry and depends on
+    /// how much work the engine does between backtracks.
     ///
     /// # Errors
     ///
@@ -112,6 +114,12 @@ impl LineSearch {
         line: &str,
         mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<Result<bool, SearchError>, E> {
+        if let Some(TextFilter::Literals(literals)) = &self.text_filter
+            && !line.ends_with('\n')
+            && !literals.is_match(line)
+        {
+            return Ok(Ok(false));
+        }
         if let Some(filter) = &self.filter
             && !line.ends_with('\n')
         {
@@ -124,7 +132,7 @@ impl LineSearch {
         if let Engine::Automaton(_) = engine {
             return Ok(engine.is_match(line));
         }
-        for (power, round) in (FIRST_ROUND..).zip(&self.rounds) {
+        for (power, round) in ROUND_POWERS.zip(&self.rounds) {
             let bounded = round.get_or_init(|| self.pattern.bounded(1 << power));
             match bounded.is_match(line) {
                 Err(error) if error.gave_up() => check()?,

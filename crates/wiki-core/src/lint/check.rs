@@ -10,16 +10,18 @@
 //! cannot draw is noticed where v1 first asks it.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 
+use wiki_format::IndexDelimiter;
 use wiki_format::Link;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::repr;
 use wiki_pytext::text;
-use wiki_pytext::unicode;
 
 use crate::conflict;
 use crate::context::Context;
@@ -174,7 +176,7 @@ impl<'a> Checks<'a> {
                 path: path.to_owned(),
             });
         }
-        let (suppressed, regions) = file::lint_regions(file.path, &masked);
+        let (suppressed, regions) = file::lint_regions(file.path, &masked, file.text);
         found.issues.extend(regions);
         if any_unsuppressed(&conflict::conflict_marker_lines(file.text), &suppressed) {
             found.issues.push(conflict_markers(path));
@@ -242,10 +244,35 @@ impl<'a> Checks<'a> {
             }
         }
         // A folder hides the page of its name, which a read of the name
-        // finds second.
+        // finds second. Only pages in the sorted listing are checked.
+        // When the volume finds a page under another spelling, compare the
+        // folders the stems reach. An excluded page can share an inode with
+        // a listed one through a hard link.
+        let aliases = LazyCell::new(|| {
+            let mut pages = HashMap::new();
+            for file in view.files {
+                if let Some(stem) = file.as_str().strip_suffix(".md")
+                    && let Some(folder) = folder_id(&self.root.join(stem))
+                {
+                    pages.insert(folder, file.as_str());
+                }
+            }
+            pages
+        });
         for child in &view.folder.folders {
             let page = format!("{child}.md");
-            if is_file(&self.root.join(&page)) {
+            let page = if view
+                .files
+                .binary_search_by(|file| file.as_str().cmp(&page))
+                .is_ok()
+            {
+                Some(page.as_str())
+            } else if !view.files.is_empty() && is_file(&self.root.join(&page)) {
+                folder_id(&self.root.join(child.as_str())).and_then(|id| aliases.get(&id).copied())
+            } else {
+                None
+            };
+            if let Some(page) = page {
                 let spelling = PurePath::new(child.as_str());
                 let name = spelling.name();
                 let line = format!("{page}: Shadowed by folder {name}/");
@@ -283,7 +310,7 @@ impl<'a> Checks<'a> {
                 path: path.to_owned(),
             });
         }
-        let (suppressed, regions) = file::lint_regions(file.path, &masked);
+        let (suppressed, regions) = file::lint_regions(file.path, &masked, file.text);
         found.issues.extend(regions);
         if any_unsuppressed(&conflict::conflict_marker_lines(file.text), &suppressed) {
             found.issues.push(conflict_markers(path));
@@ -298,7 +325,16 @@ impl<'a> Checks<'a> {
                 .push(Issue::new(IssueKind::MergeHint, path, line));
         }
         found.issues.extend(file::diff(file));
-        if marker::index_missing_marker(file.text, &listed_folder(view)) {
+        if matches!(view.delimiter, IndexDelimiter::Ambiguous(_)) {
+            let notice = Notice::IndexAmbiguous {
+                path: path.to_owned(),
+            };
+            found.issues.push(Issue::new(
+                IssueKind::MissingDelimiter,
+                path,
+                notice.description(),
+            ));
+        } else if marker::index_missing_marker(view.delimiter, &listed_folder(view)) {
             let line = if marker::index_mangled_marker(file.text) {
                 format!(
                     "{path}: Index missing {DELIMITER} delimiter with a thematic break in its \
@@ -316,7 +352,7 @@ impl<'a> Checks<'a> {
         }
         // An index with no closed block is emptied or truncated, which
         // `update` keeps as it is.
-        let parsed = wiki_format::parse_index(file.text, DELIMITER);
+        let parsed = view.parsed;
         match file.block {
             None => {
                 let line = format!(
@@ -396,11 +432,8 @@ impl<'a> Checks<'a> {
     ) -> Result<(), LintError> {
         let path = file.path.as_str();
         let folder = view.folder;
-        let expected: HashSet<String> =
-            plan::expected_links(&folder.path, &folder.folders, view.files, view.stems)
-                .into_iter()
-                .map(|(target, _)| unicode::nfc(&target).into_owned())
-                .collect();
+        let expected = plan::expected_links(&folder.path, &folder.folders, view.files, view.stems);
+        let rows = plan::match_links(links, &expected);
         for Link {
             target,
             label,
@@ -412,7 +445,7 @@ impl<'a> Checks<'a> {
             }
             // A target the folder does not list is gone, or still on disk
             // and taken out of the walk, which the issue names.
-            if !expected.contains(unicode::nfc(target).as_ref()) {
+            if rows.held.contains_key(target.as_str()) {
                 let row = format!("[[{target}|{label}]]");
                 let cause = self
                     .links
@@ -456,7 +489,8 @@ impl<'a> Checks<'a> {
             // The period is judged only of an authored desc: where the page
             // holds a real one, `update` writes it into the row, and the diff
             // shows any drift.
-            let child_desc = self.child_desc(view, target)?;
+            let listed = rows.aliases.get(target.as_str()).copied().unwrap_or(target);
+            let child_desc = self.child_desc(view, listed)?;
             if !child_desc.is_some_and(|desc| !desc.is_empty() && (desc != PLACEHOLDER_DESC)) {
                 found
                     .issues
@@ -570,6 +604,12 @@ fn listed_folder<'v>(view: &IndexView<'v>) -> Cow<'v, Folder> {
         folders: view.folder.folders.clone(),
         files: view.files.iter().map(|&file| file.clone()).collect(),
     })
+}
+
+/// Returns the identity of the folder at `path`, without following a symlink.
+fn folder_id(path: &Path) -> Option<(u64, u64)> {
+    let entry = fs::symlink_metadata(path).ok()?;
+    entry.is_dir().then(|| (entry.dev(), entry.ino()))
 }
 
 /// Returns whether `path` is a regular file, a link to one followed, as

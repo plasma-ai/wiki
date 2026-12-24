@@ -72,8 +72,9 @@ rewrites only the files that differ. It owns:
    path-derived heading in its body instead. Each adoption is announced.
 
 **Line endings.**
-   A file with CRLF line endings is rewritten to LF, even when nothing else
-   drifted.
+   Update converts CRLF line endings to LF, even when nothing else
+   drifted. Files skipped because a repair would be unsafe keep their
+   original line endings.
 
 **Formatter-damage repair on indexes.**
    An index mangled by a generic markdown formatter — the ``***`` delimiter
@@ -82,12 +83,27 @@ rewrites only the files that differ. It owns:
    index structure only; escaped wikilinks in page prose are a human fix that
    ``wiki lint`` flags.
 
+   If Wiki cannot tell where the listing ends and your prose begins, it
+   warns and leaves the index alone. Check the rows against the child pages
+   or the last committed index. Restore ``***`` on a line of its own before
+   the overview. If a line such as ``---`` belongs inside a description,
+   escape it as ``\---`` in the index row.
+
+   A rule just below the heading can mark an empty listing. A row between
+   that rule and a later ``***`` could be an example or the only description
+   of a file or folder. Wiki checks the names on disk, including equivalent
+   Unicode spellings. It warns even for a placeholder row if the child
+   has no description of its own. If the row belongs in the listing, remove
+   the first rule. If it is an example, replace the first rule with ``***``.
+   Run ``wiki update`` and check the listing and overview in the diff.
+
 **Tool housekeeping.**
    A missing ``.wiki/settings.json`` (the declared-root marker) is restored as
    ``{}`` — all defaults; custom settings are never reinvented — and a deleted
    ``.wiki/cache/`` directory is recreated, each with a notice. A missing
    settings file that git still holds is not restored: update refuses to run
-   (below).
+   (below). If settings disappear during the run, restore the file before
+   retrying. Update never replaces a policy it just read with defaults.
 
 ``wiki init`` runs the same sweep over any existing tree when it scaffolds a
 wiki, and running ``wiki update`` after a git merge regenerates the merged
@@ -106,7 +122,9 @@ Running update
 The summary line (``Updated N file(s).`` or ``Nothing to update.``) closes the
 narration on stderr, and a writing run prints nothing on stdout. Update exits
 0 after a successful run — warnings such as skipped names or files do not
-change the exit code.
+change the exit code. Reports describe changes that reached disk. If a
+write fails, earlier files stay written. Correct the error and rerun
+``wiki update`` to finish the sweep.
 
 .. list-table::
    :header-rows: 1
@@ -211,6 +229,11 @@ would destroy authored content or race a concurrent editor:
   the next update regenerates it from scratch.
 - **Entries whose names violate the naming policy** are not linked into their
   parent index (see :doc:`/configuration` for the ``naming`` settings).
+  A name containing a line break cannot supply a heading. If a folder path
+  would break the link syntax, update skips its index.
+- **A title, description or category that aliases** ``updated`` can make
+  the proposed timestamp change the heading or a parent row on every run.
+  Update leaves the file alone and warns. Give the field its own value.
 - **Symlinked files and directories** are excluded from the walk entirely; an
   index row targeting one is named as a symlink skip rather than a broken
   link when its prune is announced.
@@ -221,7 +244,9 @@ would destroy authored content or race a concurrent editor:
   row. A wiki whose root and root ``_index.md`` both read as gitignored is
   exempt — the fence never empties a deliberately unindexed wiki.
 - **Concurrent edits** are checked by reading each file again before writing
-  it. If the contents changed, update skips the file. Changes to an existing
+  it. If the contents changed or a symlink took the place of a page, index
+  or enclosing folder inside the wiki, update skips the file. It publishes
+  through the folder it opened for the last read. Changes to an existing
   file after this last read can still be overwritten. For a new index, update
   uses an exclusive rename or a hard link to claim the name. On filesystems
   that support neither, it checks the name again before an ordinary rename.
@@ -284,9 +309,8 @@ reports two kinds of problem — without writing anything:
 
    2 issues, 1 note.
 
-With ``--full``, notes stream to stderr as the walk encounters them; by
-default, the condensed note lines print once the walk completes. Issues print
-to stdout once the walk completes.
+After the walk, lint prints notes to stderr and issues to stdout.
+By default it condenses repeated notes. Use ``--full`` to see each note.
 
 Every issue line begins with the root-relative path. The output is prose for
 humans; a script must branch on the exit code (0 clean, 1 issues found,
@@ -328,14 +352,13 @@ lint condenses only its notes: every issue prints unless you pass
 Out-of-date files
 ~~~~~~~~~~~~~~~~~
 
-Any file update would rewrite is reported as ``<path>: Requires update``
-followed by an indented unified diff of exactly the change update would make —
-the comparison is byte-exact against update's plan, so lint and update agree
-about what is pending, with one exception: lint does not judge hand edits, so
-a file update restamps only because it was edited since its last commit
-(below) is listed by ``update --check`` and not by lint. The diff breaks lines
-on newlines alone, as the file does. A change only to the file's final
-newline reports as ``Requires update (final newline differs)``. A bare page
+Lint reports each pending repair as ``<path>: Requires update`` followed by
+an indented unified diff. It compares the file byte for byte with the plan
+before update applies the final write-time stamp. A file that needs only a
+new stamp because of a hand edit since its last commit (below) appears in
+``update --check`` alone. The diff breaks lines on newlines alone, as the
+file does. A change only to the file's final newline reports as
+``Requires update (final newline differs)``. A bare page
 (no frontmatter) is additionally named — ``Bare page (no frontmatter); update
 will adopt it`` — so the pending adoption is legible without reading its diff.
 
@@ -455,7 +478,13 @@ its meaning:
 ``Index missing *** delimiter``
    The generated/authored boundary is gone; when a ``---``-style thematic
    break stands in its place, the message names likely formatter damage.
-   Update repairs the index.
+   Update repairs the index when it can identify the boundary.
+
+``Ambiguous index delimiter``
+   A thematic break makes the end of the listing unclear. Check the rows
+   on either side of the break. Restore the ``***`` delimiter and remove
+   any stray rule or escape a break inside a description before running
+   ``wiki update``.
 
 ``Hyphen dangle (line N)`` / ``Wrapped list marker (line N)``
    Hand-wrapping artifacts: a line break inside a hyphenated word, or a
@@ -888,10 +917,10 @@ Both commands are safe to run at any time, as often as you like:
   is the place to edit.
 - **Lint writes nothing**, and ``update --check`` writes nothing — not even
   the settings-marker restore.
-- **The cache is disposable.** ``.wiki/cache/`` holds derived data only — the
-  word-count cache (``word_counts.v2.json``) and the ``wiki search`` index
-  (``search.v2.db``). Delete it freely: update recreates the directory and its
-  counts (with a notice), and the next ``wiki search`` rebuilds the index.
+- **Keep snapshots you need.** Update can recreate word counts and search
+  can rebuild its indexes from the current files. Neither can restore a
+  deleted snapshot of older content. See :doc:`/guide/structure` before
+  clearing ``.wiki/cache/``.
 - **A restored** ``.wiki/settings.json`` **is empty.** Update restores the
   missing marker as ``{}`` — all defaults — only when git holds no copy of
   the file. While git still holds it, update refuses to run until the file

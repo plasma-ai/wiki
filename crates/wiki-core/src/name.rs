@@ -29,6 +29,7 @@ use wiki_pytext::unicode;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::notice::Notice;
 use crate::read;
 use crate::read::ReadError;
@@ -116,16 +117,7 @@ pub enum ResolveNameError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for ResolveNameError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
+from_interruptible!(ResolveNameError, WalkError, Walk);
 
 /// The refusal of a scope that another wiki holds or that holds another
 /// wiki, in v1's words. v1 raises each as a `ValueError`.
@@ -413,30 +405,32 @@ fn resolved_path(
         });
     }
     let root = listing.root().to_path_buf();
-    let path = resolved(&root, name)?;
+    let (literal, path) = resolved(&root, name)?;
     if !inside_root(&root, &path) {
         return Err(ResolveNameError::OutsideRoot {
             name: name.to_owned(),
         });
     }
-    if is_dir(&path) {
-        // The directory is inside the wiki, but its index can be a link.
+    if is_dir(&literal) && is_file(&path.join(INDEX)) {
         let index = path::realpath(&path.join(INDEX), &root)?;
         if !inside_root(&root, &index) {
             return Err(ResolveNameError::OutsideRoot {
                 name: name.to_owned(),
             });
         }
-        if is_file(&index) {
-            return Ok(index);
-        }
+        return Ok(index);
     }
-    if is_file(&path) {
+    if is_file(&literal) {
         return Ok(path);
     }
     let requested = text::rstrip_chars(name, "/");
-    let result = resolved(&root, &format!("{requested}.md"))?;
-    if inside_root(&root, &result) && is_file(&result) {
+    let (page, result) = resolved(&root, &format!("{requested}.md"))?;
+    if !inside_root(&root, &result) {
+        return Err(ResolveNameError::OutsideRoot {
+            name: name.to_owned(),
+        });
+    }
+    if is_file(&page) {
         return Ok(result);
     }
     let suggestion = suggest_leaf_match(listing, name, context, notices)?;
@@ -472,10 +466,16 @@ fn suggest_leaf_match(
             let path = page.as_str();
             (PurePath::suffix_of(path) == ".md") && (PurePath::stem_of(path) == leaf)
         });
-    match (matches.next(), matches.next()) {
-        (Some(page), None) => Ok(Some(entry_name(listing.root(), page))),
-        _ => Ok(None),
+    let (Some(page), None) = (matches.next(), matches.next()) else {
+        return Ok(None);
+    };
+    // A hint must read this page. Keep its on-disk spelling and include
+    // the suffix where the bare stem could resolve to another entry.
+    let stem = link_target(page).expect("a page should be below the root");
+    if fs::symlink_metadata(listing.root().join(&stem)).is_ok() {
+        return Ok(Some(page.as_str().to_owned()));
     }
+    Ok(Some(stem))
 }
 
 /// Resolves `name` as [`resolve_folder`] does, and pushes the notices of
@@ -487,8 +487,8 @@ fn resolved_folder(
     notices: &mut Vec<Notice>,
 ) -> Result<RelativePath, ResolveNameError> {
     let root = listing.root().to_path_buf();
-    let resolved = resolved(&root, name)?;
-    if !is_dir(&resolved) {
+    let (literal, resolved) = resolved(&root, name)?;
+    if !is_dir(&literal) {
         let hint = suggest_scope(listing, name, context, notices)?;
         return Err(ResolveNameError::FolderNotFound {
             name: name.to_owned(),
@@ -557,9 +557,9 @@ fn suggest_scope(
     } else {
         format!("{requested}.md")
     };
-    let page = resolved(&root, &page)?;
+    let (page, target) = resolved(&root, &page)?;
     let names: Vec<&str> = requested.parts().collect();
-    if inside_root(&root, &page) && is_file(&page) {
+    if inside_root(&root, &target) && is_file(&page) {
         if names.len() == 1 {
             return Ok(Some(
                 "a scope is a folder and this is a page in the wiki root".to_owned(),
@@ -600,7 +600,7 @@ fn is_scope(
     let root = listing.root().to_path_buf();
     // NOTE: a miss is answered here, since resolving it would look for a
     // hint of its own, one level deeper for each leading root name.
-    if !is_dir(&resolved(&root, name)?) {
+    if !is_dir(&joined(&root, name)) {
         return Ok(false);
     }
     match resolved_folder(listing, name, context, notices) {
@@ -659,7 +659,7 @@ pub(crate) fn true_case(
 /// `NFD(casefold(NFD(name)))`, as v1 forms it from the name `os.fsdecode`
 /// reads: a byte that is not UTF-8 is its surrogate, which neither form
 /// changes and no mark combines with.
-fn casefolded(name: &[u8]) -> Vec<u32> {
+pub(crate) fn casefolded(name: &[u8]) -> Vec<u32> {
     let mut folded = Vec::with_capacity(name.len());
     let mut run = String::new();
     for point in wiki_pytext::codec::decode_surrogateescape(name) {
@@ -697,16 +697,19 @@ pub fn entry_name(root: &Path, path: &RelativePath) -> String {
     unicode::nfc(spelled.as_str()).into_owned()
 }
 
-/// Returns `name` joined onto `root` as `pathlib` joins it, and resolved as
-/// `Path.resolve` resolves it.
+/// Returns both the literal path and its resolved target. Check containment
+/// on the target, but test the literal path for a file or folder: `realpath`
+/// can collapse a missing directory before `..`, even inside a link.
 ///
 /// # Errors
 ///
 /// Returns [`RealpathError::EmbeddedNull`] for a name that holds a NUL.
-fn resolved(root: &Path, name: &str) -> Result<PathBuf, RealpathError> {
+fn resolved(root: &Path, name: &str) -> Result<(PathBuf, PathBuf), RealpathError> {
     // NOTE: the path is absolute, so `realpath` never reads the working
     // folder it is given.
-    path::realpath(&joined(root, name), root)
+    let literal = joined(root, name);
+    let target = path::realpath(&literal, root)?;
+    Ok((literal, target))
 }
 
 /// Returns `name` joined onto `root`, a resolved path, as `pathlib`'s `/`
@@ -768,71 +771,54 @@ mod tests {
     use crate::git::Git;
     use crate::walk::PatternSource;
 
-    /// Returns what [`true_case`] makes of `typed` below a root that holds
-    /// the folders `folders`.
-    fn true_cased(folders: &[&str], typed: &str) -> anyhow::Result<String> {
+    /// Checks that a scope recovers each unique on-disk spelling even on a
+    /// volume where the typed path itself cannot be opened.
+    #[test]
+    fn scope_spelling_folds_case_and_composition() -> anyhow::Result<()> {
         static RUNNING: AtomicBool = AtomicBool::new(false);
         let temp = tempfile::tempdir()?;
-        for folder in folders {
-            fs::create_dir_all(temp.path().join(folder))?;
-        }
+        let stored = "team/Cafe\u{301}/Straße";
+        fs::create_dir_all(temp.path().join(stored))?;
         let exclusions = Exclusions::new(Vec::new());
-        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
+        let git = Git::new([]);
         let mut listing = Listing::new(
             temp.path().to_path_buf(),
             PatternSource::Patterns(&exclusions),
             &git,
         );
-        let cased = true_case(&mut listing, typed.as_bytes(), Context::new(&RUNNING))?;
-        Ok(String::from_utf8(cased)?)
-    }
-
-    /// Checks that a name the folder above it holds as spelled is kept, that
-    /// one it holds in another case alone takes the folder's spelling, and
-    /// that one it holds in no case is kept as typed, as v1's `_true_case`
-    /// does, whether or not the file system folds case: the lookup reads the
-    /// listing, not the volume.
-    #[test]
-    fn a_name_takes_the_one_spelling_its_folder_folds_it_to() -> anyhow::Result<()> {
-        let folders = ["team/eng", "Caf\u{e9}"];
-        assert_eq!(true_cased(&folders, "team/eng")?, "team/eng");
-        assert_eq!(true_cased(&folders, "TEAM/Eng")?, "team/eng");
-        assert_eq!(true_cased(&folders, "CAF\u{c9}")?, "Caf\u{e9}");
-        assert_eq!(true_cased(&folders, "missing/Eng")?, "missing/Eng");
-        assert_eq!(true_cased(&folders, "")?, "");
+        for (typed, expected) in [
+            ("", ""),
+            (stored, stored),
+            ("TEAM/CAFÉ/STRASSE", stored),
+            ("TEAM/Missing/Next", "team/Missing/Next"),
+        ] {
+            let found = true_case(&mut listing, typed.as_bytes(), Context::new(&RUNNING))?;
+            assert_eq!(found, expected.as_bytes(), "{typed}");
+        }
         Ok(())
     }
 
-    /// Checks that a name two names of its folder fold to is kept as typed,
-    /// as v1 keeps it, on a file system that holds both.
+    /// Checks that matching ignores case around invalid bytes but preserves
+    /// each byte and never guesses between two matching entries.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_name_two_spellings_fold_to_is_kept_as_typed() -> anyhow::Result<()> {
-        assert_eq!(true_cased(&["Twin", "twin"], "TWIN")?, "TWIN");
-        Ok(())
-    }
-
-    /// Checks that a name is folded as `str.casefold` folds the name
-    /// `os.fsdecode` reads: a byte that is not UTF-8 is its surrogate, which
-    /// no folding changes, and a letter may fold to two.
-    #[test]
-    fn a_name_folds_as_python_folds_its_decoded_text() {
-        let strasse: Vec<u32> = "strasse".chars().map(u32::from).collect();
-        assert_eq!(casefolded("Stra\u{df}e".as_bytes()), strasse);
-        assert_eq!(casefolded(b"STRASSE"), strasse);
-        assert_eq!(casefolded(b"A\xff"), [u32::from('a'), 0xdcff]);
-        assert_eq!(
-            casefolded("CAF\u{c9}".as_bytes()),
-            casefolded("cafe\u{301}".as_bytes())
+    fn ambiguous_or_undecodable_names_keep_their_bytes() -> anyhow::Result<()> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let temp = tempfile::tempdir()?;
+        for name in [b"Twin".as_slice(), b"twin", b"A\xff"] {
+            fs::create_dir(temp.path().join(OsStr::from_bytes(name)))?;
+        }
+        let exclusions = Exclusions::new(Vec::new());
+        let git = Git::new([]);
+        let mut listing = Listing::new(
+            temp.path().to_path_buf(),
+            PatternSource::Patterns(&exclusions),
+            &git,
         );
-    }
-
-    /// Checks that a name the disk stores with a decomposed accent is found
-    /// from one typed composed in another case, as a file system that folds
-    /// case and composition (APFS) finds it.
-    #[test]
-    fn a_name_takes_its_spelling_whatever_the_composition() -> anyhow::Result<()> {
-        assert_eq!(true_cased(&["Cafe\u{301}"], "CAF\u{c9}")?, "Cafe\u{301}");
+        let mut lookup = |name: &[u8]| true_case(&mut listing, name, Context::new(&RUNNING));
+        assert_eq!(lookup(b"TWIN")?, b"TWIN");
+        assert_eq!(lookup(b"a\xff")?, b"A\xff");
+        assert_eq!(lookup(b"a\xfe")?, b"a\xfe");
         Ok(())
     }
 }

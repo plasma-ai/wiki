@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -20,6 +21,7 @@ use wiki_core::root::Places;
 use wiki_core::root::ResolveRootError;
 use wiki_core::settings::SETTINGS;
 use wiki_core::settings::Settings;
+use wiki_core::tracked;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::INDEX;
@@ -88,10 +90,10 @@ pub(crate) struct InitArgs {
 /// The arguments are checked in v1's order: an empty `--path`; the root,
 /// from `--path` or the working folder; the name, from the argument or the
 /// root's folder, refused where it is not UTF-8; and `--settings`, held to
-/// what a settings file is held to. A root inside a wiki, or at the home
-/// directory, is refused. A root that holds an index already is left as it
-/// is: the run says so, and says on stderr where `--settings` is not what
-/// the wiki holds, and exits 0. Otherwise each notice of the run prints,
+/// what a settings file is held to. A root inside a wiki, sharing the user's
+/// global config or holding a hook is refused. A root with its own index is
+/// left as it is. The run says so, warns on stderr if `--settings` differs
+/// from the wiki's settings and exits 0. Otherwise each notice prints,
 /// then the root, the attributes files left as they stood, and the warnings
 /// of a setup left unfinished, or, on a terminal, the one manual step, all
 /// on stderr.
@@ -128,23 +130,25 @@ pub(crate) fn run(
         .to_str()
         .ok_or(CommandError::NotUtf8 { option: "NAME" })?;
     let seed = parse_settings(args.settings.as_deref())?;
-    root::refuse_nested_init(&path, &places)?;
+    // A default wiki folder can link into another wiki or repository.
+    let resolved = root::resolve_wiki_root(Some(&path), &[], &places, context)?;
+    root::refuse_nested_init(&resolved, &places)?;
+    root::refuse_hook(&resolved)?;
     // An existing wiki is never swept again by init.
-    if path.join(INDEX).is_file() {
+    if fs::symlink_metadata(resolved.join(INDEX)).is_ok_and(|metadata| metadata.is_file()) {
         output.status(&format!(
             "Wiki already initialized at: {}",
             path::diagnostic(&path)
         ))?;
-        unapplied_settings(output, &path, seed.as_ref(), config)?;
+        unapplied_settings(output, &resolved, seed.as_ref(), config)?;
         return Ok(CommandOutcome::Success);
     }
     // An attributes file the wiring would read and wait on, or cannot read,
     // or an ignore file its read of an attributes file's changes would, is
     // refused before anything is written.
-    merge_driver::refuse_irregular_attributes(&config.git, &path, context)?;
-    merge_driver::refuse_irregular_ignores(&config.git, &path, context)?;
-    let wiring = merge_driver::read_wiring(&config.git, &path, context)?;
-    let resolved = root::resolve_wiki_root(Some(&path), &[], &places, context)?;
+    merge_driver::refuse_irregular_attributes(&config.git, &resolved, context)?;
+    merge_driver::refuse_irregular_ignores(&config.git, &resolved, context)?;
+    let wiring = merge_driver::read_wiring(&config.git, &resolved, context)?;
     let offline = offline_mode(config);
     let pinned = clock::pinned_now(config)?;
     // The symlinks the run writes through and what the install of the staged
@@ -152,13 +156,8 @@ pub(crate) fn run(
     // of each repository's links, so a run they would refuse leaves the tree
     // as it was.
     let links = TrackedLinks::new(&config.git, context);
-    app_root::refuse_linked(
-        config,
-        args.path.as_deref(),
-        &resolved,
-        Writes::Cache,
-        &links,
-    )?;
+    let named = root::named_paths(args.path.as_deref(), &path, &places, config.pwd.as_deref())?;
+    tracked::refuse_linked_wiki(&links, &named, &resolved, Writes::Cache)?;
     obsidian::check_vault(&resolved, offline, &links)?;
     let Run { result, notices } = init::init(
         &config.git,
@@ -182,17 +181,20 @@ pub(crate) fn run(
         output.event(notice)?;
     }
     let warnings = result?;
-    let skipped = merge_driver::write_wiring(&config.git, wiring.as_ref(), context)?;
-    output.status(&format!("Initialized wiki at: {}", path::diagnostic(&path)))?;
-    unapplied_settings(output, &path, seed.as_ref(), config)?;
-    for line in &skipped {
-        output.warning(line)?;
-    }
-    if !warnings.is_empty() {
-        for warning in &warnings {
-            output.warning(warning)?;
+    let wiring = merge_driver::write_wiring(&config.git, wiring.as_ref(), context);
+    if let Ok(skipped) = &wiring {
+        output.status(&format!("Initialized wiki at: {}", path::diagnostic(&path)))?;
+        unapplied_settings(output, &resolved, seed.as_ref(), config)?;
+        for line in skipped {
+            output.warning(line)?;
         }
-    } else {
+    }
+    // The vault step has already run, even when Git could not finish setup.
+    for warning in &warnings {
+        output.warning(warning)?;
+    }
+    wiring?;
+    if warnings.is_empty() {
         output.terminal_hint(OBSIDIAN_SETUP_HINT)?;
     }
     Ok(CommandOutcome::Success)

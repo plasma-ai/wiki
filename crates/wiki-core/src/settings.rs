@@ -1,6 +1,7 @@
 //! A wiki's settings, `.wiki/settings.json`, read as v1 reads them: the file
-//! once, and each policy block when a command first reads it, as v1's
+//! once for policy, and each block when a command first reads it, as v1's
 //! `_settings` and its cached policies do.
+//! A writer checks the file again before applying the plan.
 //!
 //! v1 checks a block when it first reads it, and that is observable: which
 //! of two malformed blocks a command names depends on which it reads first.
@@ -13,7 +14,6 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -26,6 +26,7 @@ use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
+use wiki_pytext::path;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
@@ -34,6 +35,7 @@ use wiki_pytext::repr;
 use wiki_pytext::text;
 use wiki_pytext::time::DateTime;
 use wiki_pytext::time::Format;
+use wiki_pytext::time::InvalidFormatError;
 use wiki_pytext::time::StrptimeError;
 use wiki_pytext::time::TzInfo;
 use wiki_pytext::time::ZoneInfoError;
@@ -42,6 +44,8 @@ use crate::exclusion::Exclusions;
 use crate::lint::Issue;
 use crate::lint::IssueKind;
 use crate::notice::Notice;
+use crate::read;
+use crate::read::ReadError;
 
 /// The control folder that declares a wiki's root.
 pub(crate) const WIKI_DIR: &str = ".wiki";
@@ -49,9 +53,11 @@ pub(crate) const WIKI_DIR: &str = ".wiki";
 /// The settings file, below a wiki's root.
 pub const SETTINGS: &str = ".wiki/settings.json";
 
-/// What the check of a `timestamp.format` finds each `%` with: `%:z`, the
-/// `%` and the character after it, or the `%` alone where it ends the
-/// format.
+/// The settings file's keys and values in file order.
+type Members = Vec<(String, Value)>;
+
+/// The directive pattern for the comparison probe: `%:z`, the `%` and the
+/// character after it, or the `%` alone where it ends the format.
 pub static TIMESTAMP_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(
         "%(?::z|.?)",
@@ -75,10 +81,6 @@ pub static TIMESTAMP_TOKEN: LazyLock<Pattern> = LazyLock::new(|| {
     )
     .expect("the gateway should compile the timestamp token")
 });
-
-/// The `timestamp.format` directives: each writes a number of fixed width,
-/// the offset or a percent sign, alike on every platform.
-const STAMP_DIRECTIVES: [&str; 9] = ["%Y", "%m", "%d", "%H", "%M", "%S", "%z", "%:z", "%%"];
 
 /// The directives that write the offset.
 const STAMP_OFFSETS: [&str; 2] = ["%z", "%:z"];
@@ -112,10 +114,9 @@ const ZONED_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%:z";
 /// terminal's width, so the value alone never wraps the error.
 const VALUE_CHARS: usize = 80;
 
-/// The characters a name never holds, whatever the naming block says: the
-/// path separator, the index delimiter's, an escape and the other path
-/// separator, the link and category grammar's, and a heading's.
-const ALWAYS_DENIED: [char; 7] = ['/', '*', '\\', '[', ']', '|', '#'];
+/// Characters that would break the index, link, category or heading grammar
+/// inside a path component. Slash separates components in a link target.
+pub(crate) const LINK_DELIMITERS: [char; 6] = ['*', '\\', '[', ']', '|', '#'];
 
 /// The name a page never takes, whatever the naming block says: the stem of
 /// every folder's index.
@@ -307,7 +308,7 @@ pub struct Settings {
     root: PathBuf,
     /// The folders a zone's file is looked for in, `zoneinfo`'s search path.
     tzpath: Vec<PathBuf>,
-    file: OnceLock<Result<Vec<(String, Value)>, CheckSettingsError>>,
+    file: OnceLock<Result<Option<Members>, CheckSettingsError>>,
     naming: OnceLock<Result<NamingPolicy, CheckSettingsError>>,
     timestamp: OnceLock<Result<TimestampPolicy, CheckSettingsError>>,
     map: OnceLock<Result<MapPolicy, CheckSettingsError>>,
@@ -344,7 +345,7 @@ impl Settings {
         let settings = Self::new(root, tzpath);
         settings
             .file
-            .set(Ok(seed))
+            .set(Ok(Some(seed)))
             .expect("a new cell should take a value");
         settings
     }
@@ -380,10 +381,50 @@ impl Settings {
     /// UTF-8 and text the strict reader refuses, and
     /// [`CheckSettingsError::NotAnObject`] for a value that is no object.
     pub fn file(&self) -> Result<&[(String, Value)], CheckSettingsError> {
-        self.file
-            .get_or_init(|| read(&self.root.join(SETTINGS)))
+        Ok(cell(&self.file, || read(&self.root))?
             .as_deref()
-            .map_err(Clone::clone)
+            .unwrap_or_default())
+    }
+
+    /// Checks the policy again and returns whether the marker still needs
+    /// restoring. Only a marker missing on the first read may be restored.
+    pub(crate) fn needs_restore(&self) -> Result<bool, CheckSettingsError> {
+        let planned = cell(&self.file, || read(&self.root))?;
+        let Some(current) = read(&self.root)? else {
+            if planned.is_none() {
+                return Ok(true);
+            }
+            return Err(CheckSettingsError::Changed);
+        };
+        let planned = planned.as_deref().unwrap_or_default();
+        if current == planned {
+            return Ok(false);
+        }
+        // A restore's {} and init's explicit naming defaults agree.
+        // As in init, ignore the order of keys even in nested objects.
+        let sorted = DumpOptions {
+            sort_keys: true,
+            ..DumpOptions::default()
+        };
+        let policy = |mut members: Members| {
+            if get(&members, Block::Naming.name()).is_none() {
+                members.extend(crate::init::naming_defaults());
+            }
+            json::dumps(&Value::Dict(members), sorted)
+        };
+        if policy(current) != policy(planned.to_vec()) {
+            return Err(CheckSettingsError::Changed);
+        }
+        Ok(false)
+    }
+
+    /// Refuses to write under settings another writer has changed. A
+    /// concurrent restore of the same defaults leaves the plan valid.
+    pub(crate) fn refuse_changed(&self) -> Result<(), CheckSettingsError> {
+        if self.needs_restore()? {
+            return Err(CheckSettingsError::Changed);
+        }
+        Ok(())
     }
 
     /// Returns the naming policy, v1's `_naming_policy`.
@@ -706,6 +747,9 @@ pub enum ValidateNameError {
 /// input the engine refuses where v1 runs it.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CheckSettingsError {
+    /// The file changed after the run read its policy.
+    #[error("{SETTINGS} changed during the run. Check or restore it before rerunning.")]
+    Changed,
     /// The file cannot be read: why, in v1's words or the platform's.
     #[error("Cannot read {SETTINGS} ({0}).")]
     Unreadable(String),
@@ -746,7 +790,7 @@ pub enum CheckSettingsError {
         max_length: Int,
     },
     /// Python's `re` rejects `naming.pattern`: its text for the error.
-    #[error("naming.pattern in {SETTINGS} is not a valid regex: {0}")]
+    #[error("naming.pattern in {SETTINGS} is not a valid regex: {}", path::diagnostic(.0))]
     InvalidPattern(String),
     /// Python's parser reads a number of `naming.pattern` past the digits
     /// `int` reads, and raises a `ValueError` of its own, which v1 prints as
@@ -977,30 +1021,30 @@ fn cell<T>(
     cell.get_or_init(check).as_ref().map_err(Clone::clone)
 }
 
-/// Reads the settings file at `path`, as v1's `_settings` does.
-fn read(path: &Path) -> Result<Vec<(String, Value)>, CheckSettingsError> {
-    let unreadable = |error: &io::Error| {
-        let reason = error
-            .raw_os_error()
-            .map_or_else(|| error.to_string(), codec::strerror);
-        CheckSettingsError::Unreadable(reason)
-    };
+/// Reads the settings below `root`, returning `None` for an absent file.
+fn read(root: &Path) -> Result<Option<Members>, CheckSettingsError> {
     // NOTE: Only a path that holds nothing is an absent file: one the
     // filesystem cannot reach, behind a loop of links or a folder that
     // cannot be searched, is unreadable, never read as all defaults.
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(unreadable(&error)),
+    let bytes = match read::read_regular(root, Path::new(SETTINGS)) {
+        Ok(bytes) => bytes,
+        Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(ReadError::Os { error, .. })
+            if !matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) =>
+        {
+            let reason = error
+                .raw_os_error()
+                .map_or_else(|| error.to_string(), codec::strerror);
+            return Err(CheckSettingsError::Unreadable(reason));
+        }
+        Err(_) => {
+            return Err(CheckSettingsError::Unreadable(
+                "not a regular file".to_owned(),
+            ));
+        }
     };
-    // NOTE: A FIFO blocks its reader until a writer comes, so only a regular
-    // file is opened.
-    if !metadata.is_file() {
-        return Err(CheckSettingsError::Unreadable(
-            "not a regular file".to_owned(),
-        ));
-    }
-    let bytes = fs::read(path).map_err(|error| unreadable(&error))?;
     let text = codec::read_text(&bytes).map_err(|error| {
         CheckSettingsError::Malformed(format!("not valid UTF-8 at byte {}", error.start()))
     })?;
@@ -1010,7 +1054,7 @@ fn read(path: &Path) -> Result<Vec<(String, Value)>, CheckSettingsError> {
         ));
     }
     match json::strict_loads(&text) {
-        Ok(Value::Dict(members)) => Ok(members),
+        Ok(Value::Dict(members)) => Ok(Some(members)),
         Ok(_) => Err(CheckSettingsError::NotAnObject),
         Err(error) => Err(CheckSettingsError::Malformed(error.to_string())),
     }
@@ -1022,19 +1066,6 @@ fn get<'v>(members: &'v [(String, Value)], key: &str) -> Option<&'v Value> {
         .iter()
         .find(|(name, _)| name == key)
         .map(|(_, value)| value)
-}
-
-/// Returns whether `value` is true as Python's `bool` reads it.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Int(int) => int.as_str() != "0",
-        Value::Float(double) => *double != 0.0,
-        Value::Str(text) => !text.is_empty(),
-        Value::List(items) => !items.is_empty(),
-        Value::Dict(members) => !members.is_empty(),
-    }
 }
 
 /// Returns the error of a value of the wrong kind or range.
@@ -1125,7 +1156,8 @@ fn naming_policy(block: &[(String, Value)]) -> Result<NamingPolicy, CheckSetting
     };
     // Always deny the structural characters, and reserve the index's stem.
     let mut denied: BTreeSet<char> = deny.chars().collect();
-    denied.extend(ALWAYS_DENIED);
+    denied.insert('/');
+    denied.extend(LINK_DELIMITERS);
     names.insert(ALWAYS_RESERVED.to_owned());
     // Compile the full-match regex.
     let pattern =
@@ -1166,15 +1198,11 @@ fn timestamp_policy(
     // states UTC, so a named zone takes the format that writes the offset.
     let authored = get(block, "format");
     let timezone = get(block, "timezone");
-    let default = if timezone.is_some_and(truthy) {
-        ZONED_FORMAT
-    } else {
-        UTC_FORMAT
-    };
     let format = match authored {
         Some(Value::Str(text)) => text.as_str(),
-        None => default,
         Some(value) => return Err(wrong("timestamp.format", "be a string", value)),
+        None if matches!(timezone, Some(Value::Str(key)) if !key.is_empty()) => ZONED_FORMAT,
+        None => UTC_FORMAT,
     };
     let quoted = || as_json(&Value::Str(format.to_owned()));
     // A length far above any real format, and far below the size at which a
@@ -1203,16 +1231,13 @@ fn timestamp_policy(
             value: quoted(),
         });
     }
-    // Every `%` opens a directive of the list, so one that ends the format
-    // opens none.
-    for directive in TIMESTAMP_DIRECTIVE.finditer(format) {
-        if !STAMP_DIRECTIVES.contains(&directive.as_str()) {
-            return Err(CheckSettingsError::Directive {
-                directive: directive.as_str().to_owned(),
-                format: quoted(),
-            });
+    // Reject unsupported directives before checking what follows an offset.
+    let parsed = Format::new(format).map_err(|InvalidFormatError::Unsupported { directive }| {
+        CheckSettingsError::Directive {
+            directive,
+            format: quoted(),
         }
-    }
+    })?;
     // No digit may follow an offset: a rule for every stamp, where the
     // read-back below samples two.
     let tokens: Vec<&str> = TIMESTAMP_TOKEN
@@ -1237,8 +1262,6 @@ fn timestamp_policy(
         Some(key) => timestamp_zone(key, tzpath)?,
         None => TzInfo::UTC,
     };
-    let parsed =
-        Format::new(format).expect("a format of the directives the check takes should read");
     // An authored format reads back the stamp it writes, or lint fails
     // every stamp of the wiki; the defaults read back in every zone.
     if authored.is_some() {

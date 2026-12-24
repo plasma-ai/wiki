@@ -112,23 +112,38 @@ fn logical_cwd(pwd: Option<OsString>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::os::unix;
 
     use super::*;
 
-    /// Checks that `PWD` counts only where it is absolute, holds no `.` or
-    /// `..` part, and names the working folder, which a test runs in at its
-    /// package's root.
+    /// Checks that a valid shell path keeps its symlink spelling and a stale or dotted one is ignored.
     #[test]
-    fn pwd_counts_only_where_it_names_the_working_folder() {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let pwd = |path: &Path| logical_cwd(Some(path.as_os_str().to_owned()));
-        assert_eq!(pwd(here), Some(here.to_path_buf()));
-        assert_eq!(pwd(&here.join(".")), None);
-        assert_eq!(pwd(&here.join("src/..")), None);
-        assert_eq!(pwd(&here.join("src")), None);
-        assert_eq!(pwd(&here.join("gone")), None);
-        assert_eq!(pwd(Path::new("src/..")), None);
+    fn pwd_preserves_the_route_to_the_working_directory() -> anyhow::Result<()> {
+        let project = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let alias = project.path().join("checkout");
+        // Cargo runs this test in the package directory.
+        let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        unix::fs::symlink(&here, &alias)?;
+        for path in [&here, &alias] {
+            assert_eq!(
+                logical_cwd(Some(path.as_os_str().to_owned())).as_ref(),
+                Some(path)
+            );
+        }
+        for path in [
+            alias.join("."),
+            alias.join("src/.."),
+            alias.join("src"),
+            project.path().join("missing"),
+            PathBuf::from("src/.."),
+        ] {
+            assert_eq!(
+                logical_cwd(Some(path.as_os_str().to_owned())),
+                None,
+                "{path:?}"
+            );
+        }
         assert_eq!(logical_cwd(None), None);
+        Ok(())
     }
 }

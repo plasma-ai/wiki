@@ -1,15 +1,7 @@
-//! Tests for the walk of a wiki's tree and the reads of its files.
-//!
-//! The walks below are held to v1's answer for the same tree, which the
-//! probe's reference side gave: the folders in v1's order, what each keeps,
-//! and why each entry it takes out is taken out. Every tree is built in a
-//! temporary folder of its own; a tree that needs a repository makes one
-//! with git as the tests' own `PATH` finds it. The refusals of names that are
-//! not UTF-8 run on Linux alone, since macOS refuses such names.
+//! Directory membership, traversal order and unsafe indexes.
 
-use std::collections::HashMap;
-use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
@@ -22,14 +14,17 @@ use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
+use wiki_core::counts;
+use wiki_core::counts::CountsError;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::git::Git;
+use wiki_core::map;
+use wiki_core::map::MapError;
+use wiki_core::map::MapOptions;
 use wiki_core::notice::Notice;
-use wiki_core::read;
-use wiki_core::read::ReadError;
+use wiki_core::settings::Settings;
 use wiki_core::walk::Cause;
 use wiki_core::walk::Excluded;
-use wiki_core::walk::Folder;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_core::walk::Tree;
@@ -38,76 +33,64 @@ use wiki_core::walk::WalkError;
 use crate::support;
 use crate::support::TestResult;
 
-/// A temporary folder that holds a test's tree.
-struct Sandbox {
-    _guard: TempDir,
-    /// The folder, resolved.
-    top: PathBuf,
+/// A wiki below a temporary directory that can hold a repository or outside file.
+struct Wiki {
+    temp: TempDir,
+    root: PathBuf,
+    git: Git,
+    patterns: Exclusions,
 }
 
-impl Sandbox {
-    /// Makes a sandbox.
-    fn new() -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let top = guard.path().canonicalize()?;
-        Ok(Self { _guard: guard, top })
+impl Wiki {
+    /// Builds the tree under the given exclusion rules.
+    fn new(files: &[(&str, &str)], patterns: &[&str]) -> TestResult<Self> {
+        let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let root = temp.path().canonicalize()?.join("wiki");
+        fs::create_dir(&root)?;
+        support::files(&root, files)?;
+        let patterns =
+            Exclusions::new(patterns.iter().map(|&pattern| pattern.to_owned()).collect());
+        Ok(Self {
+            temp,
+            root,
+            git: support::git(),
+            patterns,
+        })
     }
 
-    /// Writes each file of `files`, a path below the sandbox and its text,
-    /// with the folders it is in.
-    fn files(&self, files: &[(&str, &str)]) -> TestResult {
-        for (relative, text) in files {
-            let path = self.top.join(relative);
-            fs::create_dir_all(path.parent().unwrap_or(&self.top))?;
-            fs::write(path, text)?;
-        }
+    /// Makes the enclosing folder a repository with its own ignore rules.
+    fn repository(&self, ignore: &str) -> TestResult {
+        let init = self
+            .git
+            .run(self.temp.path(), &["init", "-q"], None, support::running())?
+            .expect("git should be installed");
+        assert!(init.status.success(), "{init:?}");
+        fs::write(self.temp.path().join(".gitignore"), ignore)?;
         Ok(())
     }
 
-    /// Makes the sandbox a repository of its own.
-    fn repository(&self) -> TestResult {
-        let finished = support::git()
-            .run(&self.top, &["init", "-q"], None, support::running())?
-            .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))?;
-        anyhow::ensure!(finished.status.success(), "git init should succeed");
-        Ok(())
+    /// Returns a fresh view of the tree.
+    fn listing(&self) -> Listing<'_> {
+        Listing::new(
+            self.root.clone(),
+            PatternSource::Patterns(&self.patterns),
+            &self.git,
+        )
+    }
+
+    /// Walks the wiki from its root.
+    fn walk(&self) -> Run<Tree, WalkError> {
+        self.listing()
+            .walk(&RelativePath::root(), support::running())
     }
 }
 
-/// Walks the wiki at `root` under `patterns` from `scope`, with git found
-/// by `git`, and returns the walk and the kinds of the notices.
-fn walk(
-    root: &Path,
-    patterns: &[&str],
-    scope: &str,
-    git: &Git,
-) -> (Result<Tree, WalkError>, Vec<&'static str>) {
-    let exclusions = Exclusions::new(patterns.iter().map(|&pattern| pattern.to_owned()).collect());
-    let mut listing = Listing::new(
-        root.to_path_buf(),
-        PatternSource::Patterns(&exclusions),
-        git,
-    );
-    let Run { result, notices } = listing.walk(&relative(scope), support::running());
-    (result, notices.iter().map(Notice::kind).collect())
+/// Returns paths in the order the walk gave them.
+fn paths(files: &[RelativePath]) -> Vec<&str> {
+    files.iter().map(RelativePath::as_str).collect()
 }
 
-/// Returns the path below a wiki's root that `text` spells.
-fn relative(text: &str) -> RelativePath {
-    RelativePath::new(text).expect("the test spells a path below a root")
-}
-
-/// Returns a folder of a walk.
-fn folder(path: &str, index: bool, folders: &[&str], files: &[&str]) -> Folder {
-    Folder {
-        path: relative(path),
-        index,
-        folders: folders.iter().map(|&path| relative(path)).collect(),
-        files: files.iter().map(|&path| relative(path)).collect(),
-    }
-}
-
-/// Returns an entry a walk takes out.
+/// Names a path the walk should omit and why.
 fn excluded(path: &str, cause: Cause) -> Excluded {
     Excluded {
         path: PathBuf::from(path),
@@ -115,546 +98,500 @@ fn excluded(path: &str, cause: Cause) -> Excluded {
     }
 }
 
-/// Builds the tree v1's answer below was given for: a repository whose
-/// ignore file names a folder and a suffix, a wiki in it with an exclude
-/// pattern, folders and files whose names sort otherwise as paths than as
-/// names, a folder named as an index, folders and files that open with a
-/// dot, and links to a page, to a folder and to nothing.
-fn mixed(sandbox: &Sandbox) -> TestResult<PathBuf> {
-    sandbox.repository()?;
-    sandbox.files(&[
-        (".gitignore", "ign/\n*.log\n"),
-        (
-            "w/.wiki/settings.json",
-            r#"{"exclude": {"patterns": ["x/"]}}"#,
-        ),
-        ("w/_index.md", ""),
-        ("w/a/_index.md", ""),
-        ("w/a/p.md", ""),
-        ("w/a/b/q.md", ""),
-        ("w/x/r.md", ""),
-        ("w/ign/s.md", ""),
-        ("w/t.log", ""),
-        ("w/a-b.md", ""),
-        ("w/a.md", ""),
-        ("w/a-b/z.md", ""),
-    ])?;
-    let root = sandbox.top.join("w");
-    fs::create_dir(root.join(".hid"))?;
-    fs::create_dir(root.join("_index.md.d"))?;
-    unix::fs::symlink("a/p.md", root.join("link.md"))?;
-    unix::fs::symlink("a", root.join("linkdir"))?;
-    unix::fs::symlink("nowhere", root.join("dangling"))?;
-    Ok(root)
-}
-
-/// Checks that a walk gives v1's folders in v1's order, with what each
-/// keeps, and takes out each entry for v1's cause: an index, a dot, a link,
-/// a pattern, then the fence. Siblings sort by their names, so `a-b` comes
-/// after `a` and `a-b.md` before `a.md`, and a link to nothing is no entry.
+/// Checks that the walk reports the first exclusion cause and that search
+/// visits each index before the files of its folder, in depth-first order.
 #[test]
-fn a_walk_keeps_and_takes_out_entries_as_v1_does() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = mixed(&sandbox)?;
-    let (walked, notices) = walk(&root, &["x/"], "", &support::git());
-    let expected = Tree {
-        folders: vec![
-            folder("", true, &["_index.md.d", "a", "a-b"], &["a-b.md", "a.md"]),
-            folder("_index.md.d", false, &[], &[]),
-            folder("a", true, &["a/b"], &["a/p.md"]),
-            folder("a/b", false, &[], &["a/b/q.md"]),
-            folder("a-b", false, &[], &["a-b/z.md"]),
+fn search_uses_the_walked_tree() -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            ("_index.md", ""),
+            ("a/_index.md", ""),
+            ("a/p.md", ""),
+            ("a/b/q.md", ""),
+            ("a-b/z.MD", ""),
+            ("a.md", ""),
+            ("a-b.md", ""),
+            ("notes.txt", ""),
+            ("vendor/hidden.md", ""),
+            ("build/ignored.md", ""),
+            ("both.tmp", ""),
+            ("run.log", ""),
+            (".hidden/page.md", ""),
         ],
-        excluded: vec![
-            excluded(".hid", Cause::Dot),
-            excluded(".wiki", Cause::Dot),
-            excluded("_index.md", Cause::Index),
-            excluded("ign", Cause::Gitignore),
-            excluded("link.md", Cause::Link),
-            excluded("linkdir", Cause::Link),
-            excluded("t.log", Cause::Gitignore),
-            excluded("x", Cause::Pattern("x/".to_owned())),
-            excluded("a/_index.md", Cause::Index),
-        ],
-    };
-    assert_eq!(walked?, expected);
-    assert!(notices.is_empty(), "{notices:?}");
-    Ok(())
-}
+        &["_index.md", "*.link", "vendor/", "*.tmp"],
+    )?;
+    wiki.repository("build/\n*.tmp\n*.log\n")?;
+    let root = &wiki.root;
+    unix::fs::symlink("a", root.join(".alias"))?;
+    unix::fs::symlink("a", root.join("dir.link"))?;
+    unix::fs::symlink("a/p.md", root.join("file.link"))?;
+    unix::fs::symlink("gone", root.join("dangling"))?;
+    let _socket = UnixListener::bind(root.join("socket"))?;
 
-/// Checks that a search reads each folder's index where it holds one, then
-/// its pages, folder by folder in the walk's order, as v1's `_search_files`
-/// lists them, and every file the walk keeps where it asks for all: a page
-/// is a file whose suffix is `.md`, in that case alone.
-#[test_case(false, &["_index.md", "a.md", "x/_index.md", "x/c.md"]; "the pages")]
-#[test_case(
-    true,
-    &["_index.md", "a.md", "b.txt", "x/_index.md", "x/c.md", "x/d", "y/e.MD"];
-    "every file"
-)]
-fn a_search_reads_each_index_and_page(all_files: bool, expected: &[&str]) {
-    let tree = Tree {
-        folders: vec![
-            folder("", true, &["x", "y"], &["a.md", "b.txt"]),
-            folder("x", true, &[], &["x/c.md", "x/d"]),
-            folder("y", false, &[], &["y/e.MD"]),
-        ],
-        excluded: Vec::new(),
-    };
-    let expected: Vec<RelativePath> = expected.iter().map(|&path| relative(path)).collect();
-    assert_eq!(tree.search_files(all_files), expected);
-}
-
-/// Checks that a walk from a folder gives that folder and those below it,
-/// as v1's walk from it does, and that the fence still holds every entry of
-/// the tree, as v1's holds them.
-#[test]
-fn a_scoped_walk_gives_its_subtree_and_the_whole_fence() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = mixed(&sandbox)?;
-    let exclusions = Exclusions::new(vec!["x/".to_owned()]);
-    let git = support::git();
-    let mut listing = Listing::new(root, PatternSource::Patterns(&exclusions), &git);
-    let Run { result, notices } = listing.walk(&relative("a"), support::running());
-    let expected = Tree {
-        folders: vec![
-            folder("a", true, &["a/b"], &["a/p.md"]),
-            folder("a/b", false, &[], &["a/b/q.md"]),
-        ],
-        excluded: vec![excluded("a/_index.md", Cause::Index)],
-    };
-    assert_eq!(result?, expected);
+    let Run { result, notices } = wiki.walk();
+    let tree = result?;
     assert!(notices.is_empty(), "{notices:?}");
-    let Run { result, notices } = listing.fence(support::running());
-    let mut fence: Vec<&[u8]> = result?.iter().map(Vec::as_slice).collect();
-    fence.sort_unstable();
-    assert_eq!(fence, [&b"ign"[..], b"ign/s.md", b"t.log"]);
-    assert!(notices.is_empty(), "{notices:?}");
-    Ok(())
-}
-
-/// Checks that a folder that is not there walks as absent, with nothing
-/// below it, as v1's walk of a folder gone before its listing does.
-#[test_case(""; "the root")]
-#[test_case("gone"; "a folder")]
-fn a_folder_that_is_not_there_walks_as_absent(scope: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let (walked, notices) = walk(&sandbox.top.join("missing"), &[], scope, &support::git());
+    assert_eq!(paths(&tree.folders[0].folders), ["a", "a-b"]);
     assert_eq!(
-        walked?,
-        Tree {
-            folders: Vec::new(),
-            excluded: Vec::new(),
-        }
+        paths(&tree.folders[0].files),
+        ["a-b.md", "a.md", "notes.txt"]
     );
-    assert!(notices.is_empty(), "{notices:?}");
-    Ok(())
-}
-
-/// Checks that git is asked for the fence only once an entry needs it, as
-/// v1 asks: where a repository encloses the root and no git is found, a
-/// walk whose entries are all taken out first says nothing, and one with a
-/// page says once that the fence is unavailable and keeps the page.
-#[test]
-fn the_fence_is_asked_for_only_when_an_entry_needs_it() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.repository()?;
-    sandbox.files(&[("w/_index.md", ""), ("w/.hidden.md", "")])?;
-    let root = sandbox.top.join("w");
-    let missing = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-    let (walked, notices) = walk(&root, &[], "", &missing);
-    assert_eq!(walked?.folders, [folder("", true, &[], &[])]);
-    assert!(notices.is_empty(), "{notices:?}");
-
-    sandbox.files(&[("w/page.md", ""), ("w/a/page.md", "")])?;
-    let (walked, notices) = walk(&root, &[], "", &missing);
     assert_eq!(
-        walked?.folders,
+        tree.excluded,
         [
-            folder("", true, &["a"], &["page.md"]),
-            folder("a", false, &[], &["a/page.md"]),
+            excluded(".alias", Cause::Dot),
+            excluded(".hidden", Cause::Dot),
+            excluded("_index.md", Cause::Index),
+            excluded("both.tmp", Cause::Pattern("*.tmp".to_owned())),
+            excluded("build", Cause::Gitignore),
+            excluded("dir.link", Cause::Link),
+            excluded("file.link", Cause::Link),
+            excluded("run.log", Cause::Gitignore),
+            excluded("vendor", Cause::Pattern("vendor/".to_owned())),
+            excluded("a/_index.md", Cause::Index),
         ]
     );
-    assert_eq!(notices, ["git_fence_unavailable"]);
+    assert_eq!(
+        paths(&tree.clone().search_files(false)),
+        [
+            "_index.md",
+            "a-b.md",
+            "a.md",
+            "a/_index.md",
+            "a/p.md",
+            "a/b/q.md",
+        ]
+    );
+    assert_eq!(
+        paths(&tree.search_files(true)),
+        [
+            "_index.md",
+            "a-b.md",
+            "a.md",
+            "notes.txt",
+            "a/_index.md",
+            "a/p.md",
+            "a/b/q.md",
+            "a-b/z.MD",
+        ]
+    );
     Ok(())
 }
 
-/// Checks that a wiki outside any repository is walked with no fence and no
-/// notice, and that a wiki its repository ignores whole is not fenced out of
-/// itself, as v1 leaves both.
+/// Checks that an ignore file under an excluded folder is never probed.
 #[test]
-fn a_wiki_with_no_fence_keeps_its_entries() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/page.md", ""), ("w/b.log", "")])?;
-    let root = sandbox.top.join("w");
-    let (walked, notices) = walk(&root, &[], "", &support::git());
-    assert_eq!(
-        walked?.folders,
-        [folder("", false, &[], &["b.log", "page.md"])]
+fn the_fence_skips_excluded_trees() -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            (
+                ".wiki/settings.json",
+                r#"{"exclude":{"patterns":["vendor/"]}}"#,
+            ),
+            ("page.md", ""),
+            ("vendor/hidden.md", ""),
+        ],
+        &[],
+    )?;
+    wiki.repository("")?;
+    support::fifo(&wiki.root.join("vendor/.gitignore"))?;
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let mut listing = Listing::new(
+        wiki.root.clone(),
+        PatternSource::Settings(&settings),
+        &wiki.git,
     );
-    assert!(notices.is_empty(), "{notices:?}");
+    let tree = listing
+        .walk(&RelativePath::root(), support::running())
+        .result?;
+    assert_eq!(paths(&tree.search_files(false)), ["page.md"]);
 
-    sandbox.repository()?;
-    sandbox.files(&[(".gitignore", "*\n")])?;
-    let (walked, notices) = walk(&root, &[], "", &support::git());
-    assert_eq!(
-        walked?.folders,
-        [folder("", false, &[], &["b.log", "page.md"])]
-    );
-    assert!(notices.is_empty(), "{notices:?}");
+    // With no patterns the same probe must refuse the FIFO.
+    assert!(matches!(wiki.walk().result, Err(WalkError::Input(_))));
     Ok(())
 }
 
-/// Checks that a folder the walk reaches and cannot list fails the walk
-/// with Python's words, as v1's listing raises, the root among them, and
-/// that one the walk takes out is passed over, as v1's listing for the
-/// fence passes over it.
+/// Checks that the search stays in scope while Git rules cover the whole wiki.
 #[test]
-fn a_folder_that_cannot_be_listed_fails_only_where_the_walk_reaches_it() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/locked/page.md", ""), ("w/out/page.md", "")])?;
-    let root = sandbox.top.join("w");
-    let locked = root.join("locked");
-    let out = root.join("out");
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o000))?;
-    let (refused, _) = walk(&root, &[], "", &support::git());
-    let (passed, notices) = walk(&root, &["locked", "out"], "", &support::git());
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o300))?;
-    let (shut, _) = walk(&root, &[], "", &support::git());
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o755))?;
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
-    fs::set_permissions(&out, fs::Permissions::from_mode(0o755))?;
-    assert_eq!(
-        refused.map_err(|error| error.to_string()),
-        Err(format!(
-            "[Errno 13] Permission denied: '{}'",
-            locked.display()
-        ))
-    );
-    assert_eq!(passed?.folders, [folder("", false, &[], &[])]);
-    assert!(notices.is_empty(), "{notices:?}");
-    assert_eq!(
-        shut.map_err(|error| error.to_string()),
-        Err(format!(
-            "[Errno 13] Permission denied: '{}'",
-            root.display()
-        ))
-    );
-    Ok(())
-}
-
-/// Checks that a folder that can be listed but not searched walks as
-/// empty, with no index, as v1 walks it: no entry in it can be asked what
-/// it is.
-#[test]
-fn a_folder_that_cannot_be_searched_walks_as_empty() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[
-        ("w/shut/_index.md", ""),
-        ("w/shut/page.md", ""),
-        ("w/shut/inner/page.md", ""),
-    ])?;
-    let root = sandbox.top.join("w");
-    let shut = root.join("shut");
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o600))?;
-    let (walked, notices) = walk(&root, &[], "", &support::git());
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755))?;
-    assert_eq!(
-        walked?,
-        Tree {
-            folders: vec![
-                folder("", false, &["shut"], &[]),
-                folder("shut", false, &[], &[]),
-            ],
-            excluded: Vec::new(),
-        }
-    );
-    assert!(notices.is_empty(), "{notices:?}");
-    Ok(())
-}
-
-/// Checks that a folder whose index is spelled in another case keeps that
-/// file as a page where the volume does not fold case, and that where it
-/// does, the walk refuses the index, which is the same file as the page: a
-/// run would read and write the one file both as the index and as a page.
-#[test]
-fn an_index_in_another_case_is_refused_where_the_volume_folds_case() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/area/_Index.md", ""), ("w/area/page.md", "")])?;
-    let root = sandbox.top.join("w");
-    let folds = root.join("area/_index.md").exists();
-    let (walked, notices) = walk(&root, &[], "", &support::git());
-    if folds {
-        assert_eq!(
-            walked.err().map(|error| error.to_string()).as_deref(),
-            Some("Cannot read area/_index.md (the same file as area/_Index.md).")
-        );
-    } else {
-        assert_eq!(
-            walked?.folders,
-            [
-                folder("", false, &["area"], &[]),
-                folder("area", false, &[], &["area/_Index.md", "area/page.md"]),
-            ]
-        );
-    }
-    assert!(notices.is_empty(), "{notices:?}");
-    Ok(())
-}
-
-/// Checks that a FIFO whose name differs from the index's in case alone is
-/// refused as the index where the volume folds case, and passed by where it
-/// does not, as any FIFO is.
-#[test]
-fn a_fifo_index_in_another_case_is_refused_where_the_volume_folds_case() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/area/page.md", "")])?;
-    let root = sandbox.top.join("w");
-    support::fifo(&root.join("area/_INDEX.md"))?;
-    let folds = root.join("area/_index.md").exists();
-    let (walked, _) = walk(&root, &[], "", &support::git());
-    let refused = walked.err().map(|error| error.to_string());
-    let expected = folds.then_some("Cannot read area/_index.md (not a regular file).");
-    assert_eq!(refused.as_deref(), expected);
-    Ok(())
-}
-
-/// Checks that an index that is no file of its own is refused, naming it:
-/// one that is no regular file, such as a FIFO, whose read would wait for a
-/// writer, there or behind a link; a link that reaches no file, which a run
-/// would sweep into a placeholder index, whether its target is missing, it
-/// loops or its path runs through a file; a link to a file the walk keeps,
-/// in its folder or another; and a link to any other file, out of the wiki
-/// or to a file the walk passes by, whose text a run would copy into the
-/// index it writes. A link to a folder is no index, as in v1.
-#[test_case(&[("w/a/_index.md", Made::Fifo)], Some("Cannot read a/_index.md (not a regular file).") ; "a fifo")]
-#[test_case(&[("w/a/fifo", Made::Fifo), ("w/a/_index.md", Made::Link("fifo"))], Some("Cannot read a/_index.md (not a regular file).") ; "a link to a fifo")]
-#[test_case(&[("w/a/_index.md", Made::Link("p.md"))], Some("Cannot read a/_index.md (the same file as a/p.md).") ; "a link to a page of its folder")]
-#[test_case(&[("w/b/_index.md", Made::Link("../a/p.md"))], Some("Cannot read b/_index.md (the same file as a/p.md).") ; "a link to a page of another folder")]
-#[test_case(&[("w/a/_index.md", Made::Link("../../outside.md"))], Some("Cannot read a/_index.md (a symlink).") ; "a link out of the wiki")]
-#[test_case(&[("w/a/_index.md", Made::Link("../.hidden.md"))], Some("Cannot read a/_index.md (a symlink).") ; "a link to a file the walk passes by")]
-#[test_case(&[("w/a/_index.md", Made::Link("../b"))], None ; "a link to a folder")]
-#[test_case(&[("w/a/_index.md", Made::Link("gone.md"))], Some("Cannot read a/_index.md (a broken link).") ; "a link that leads nowhere")]
-#[test_case(&[("w/a/_index.md", Made::Link("_index.md"))], Some("Cannot read a/_index.md (a broken link).") ; "a link to itself")]
-#[test_case(&[("w/a/_index.md", Made::Link("p.md/x"))], Some("Cannot read a/_index.md (a broken link).") ; "a link through a file")]
-fn an_index_that_is_no_file_of_its_own_is_refused(
-    made: &[(&str, Made)],
-    refused: Option<&str>,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[
-        ("w/a/p.md", ""),
-        ("w/b/q.md", ""),
-        ("w/.hidden.md", ""),
-        ("outside.md", ""),
-    ])?;
-    for (relative, made) in made {
-        let path = sandbox.top.join(relative);
-        match made {
-            Made::Fifo => support::fifo(&path)?,
-            Made::Link(target) => unix::fs::symlink(target, &path)?,
-        }
-    }
-    let (walked, _) = walk(&sandbox.top.join("w"), &[], "", &support::git());
-    assert_eq!(
-        walked.err().map(|error| error.to_string()).as_deref(),
-        refused
-    );
-    Ok(())
-}
-
-/// Checks that an index that is the same file as a page, here through a
-/// hard link, is refused only where v1 asks: where a page the walk keeps
-/// is named as the index in another case. A plain index beside such a page
-/// is refused, on a volume that keeps both names apart; an index the volume
-/// finds under a spelling the patterns take out is not, nor is a plain
-/// index with no such page beside it.
-#[test_case("_index.md", &["_Index.md"], &[], None, Some("Cannot read sub/_index.md (the same file as sub/page.md).") ; "a plain index beside a page in another case")]
-#[test_case("_INDEX.md", &[], &["_INDEX.md"], None, None ; "an index in another case the patterns take out")]
-#[test_case("_index.md", &[], &[], None, None ; "a plain index alone")]
-fn an_index_that_is_the_same_file_as_a_page_is_refused_where_v1_asks(
-    index: &str,
-    variants: &[&str],
-    patterns: &[&str],
-    folded: Option<&str>,
-    apart: Option<&str>,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[(&format!("w/sub/{index}"), "")])?;
-    let folds = sandbox.top.join("W").exists();
-    let folder = sandbox.top.join("w/sub");
-    fs::hard_link(folder.join(index), folder.join("page.md"))?;
-    for variant in variants {
-        sandbox.files(&[(&format!("w/sub/{variant}"), "")])?;
-    }
-    let (walked, _) = walk(&sandbox.top.join("w"), patterns, "", &support::git());
-    assert_eq!(
-        walked.err().map(|error| error.to_string()).as_deref(),
-        if folds { folded } else { apart }
-    );
-    Ok(())
-}
-
-/// Checks that a page deleted after the walk lists it, before the walk
-/// asks whether an index is the same file as a page, is passed by there,
-/// and the index is still refused at the page it is.
-///
-/// The listing keeps the folder as it first read it, so the walk keeps the
-/// page it lists ahead of the one the index leads to, and finds it gone.
-#[test]
-fn a_page_deleted_before_the_index_check_is_passed_by() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/notes/doomed.md", ""), ("w/notes/readme.md", "")])?;
-    let root = sandbox.top.join("w");
-    unix::fs::symlink("readme.md", root.join("notes/_index.md"))?;
-    let exclusions = Exclusions::new(Vec::new());
-    let git = support::git();
-    let mut listing = Listing::new(root.clone(), PatternSource::Patterns(&exclusions), &git);
+fn scoped_walk_retains_ignored_paths_outside_the_scope() -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            ("outside/ignored.md", ""),
+            ("other.md", ""),
+            ("docs/notes.md", ""),
+            ("docs/ignored.md", ""),
+        ],
+        &[],
+    )?;
+    wiki.repository("ignored.md\n")?;
+    let mut listing = wiki.listing();
     let context = support::running();
-    listing.find_entries(&relative("notes"), context).result?;
-    fs::remove_file(root.join("notes/doomed.md"))?;
-    let walked = listing.walk(&RelativePath::root(), context).result;
+    let tree = listing.walk(&RelativePath::new("docs")?, context).result?;
     assert_eq!(
-        walked.err().map(|error| error.to_string()).as_deref(),
-        Some("Cannot read notes/_index.md (the same file as notes/readme.md).")
+        tree.excluded,
+        [excluded("docs/ignored.md", Cause::Gitignore)]
+    );
+    assert_eq!(paths(&tree.search_files(false)), ["docs/notes.md"]);
+    let mut ignored: Vec<_> = listing
+        .fence(context)
+        .result?
+        .iter()
+        .map(Vec::as_slice)
+        .collect();
+    ignored.sort_unstable();
+    assert_eq!(
+        ignored,
+        [b"docs/ignored.md".as_slice(), b"outside/ignored.md"]
     );
     Ok(())
 }
 
-/// What a test makes at a path of its tree.
-#[derive(Debug)]
-enum Made {
-    /// A FIFO.
-    Fifo,
-    /// A link to this target.
-    Link(&'static str),
-}
-
-/// Checks that an entry that is neither a folder nor a file, such as a
-/// socket, is no part of the walk, as v1's walk passes it by, and that a
-/// git found but not run fails the walk where an entry needs the fence.
+/// Checks that only a walk needing Git warns about its absence and that a
+/// permission failure starting Git still stops the walk.
 #[test]
-fn a_socket_is_passed_by_and_a_git_that_cannot_run_fails_the_walk() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/page.md", "")])?;
-    let root = sandbox.top.join("w");
-    let _socket = UnixListener::bind(root.join("socket"))?;
-    let (walked, notices) = walk(&root, &[], "", &support::git());
-    assert_eq!(
-        walked?,
-        Tree {
-            folders: vec![folder("", false, &[], &["page.md"])],
-            excluded: Vec::new(),
-        }
-    );
-    assert!(notices.is_empty(), "{notices:?}");
-
-    let bin = sandbox.top.join("bin");
+fn missing_git_warns_once_and_unrunnable_git_fails() -> TestResult {
+    let mut wiki = Wiki::new(&[("_index.md", ""), (".hidden.md", "")], &[])?;
+    wiki.repository("*.md\n")?;
+    let bin = wiki.temp.path().join("bin");
     fs::create_dir(&bin)?;
+    wiki.git = support::git_on(bin.as_os_str());
+    let Run { result, notices } = wiki.walk();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(paths(&result?.search_files(false)), ["_index.md"]);
+
+    support::files(&wiki.root, &[("a.md", ""), ("docs/b.md", "")])?;
+    let Run { result, notices } = wiki.walk();
+    assert_eq!(notices, [Notice::GitFenceUnavailable]);
+    assert_eq!(
+        paths(&result?.search_files(false)),
+        ["_index.md", "a.md", "docs/b.md"]
+    );
+
     fs::write(bin.join("git"), "")?;
     fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
-    let unrunnable = Git::new([(OsString::from("PATH"), bin.into_os_string())]);
-    let (refused, _) = walk(&root, &[], "", &unrunnable);
-    assert!(matches!(refused, Err(WalkError::Git(_))), "{refused:?}");
+    assert!(matches!(wiki.walk().result, Err(WalkError::Git(_))));
     Ok(())
 }
 
-/// Checks that a run asked to stop ends the walk before it lists a folder.
+/// Checks that an ignored wiki keeps the same entries as a standalone one.
 #[test]
-fn a_run_asked_to_stop_ends_the_walk() -> TestResult {
-    static STOPPED: AtomicBool = AtomicBool::new(true);
-    let sandbox = Sandbox::new()?;
-    sandbox.files(&[("w/page.md", "")])?;
-    let exclusions = Exclusions::new(Vec::new());
-    let git = support::git();
-    let mut listing = Listing::new(
-        sandbox.top.join("w"),
-        PatternSource::Patterns(&exclusions),
-        &git,
+fn git_cannot_exclude_the_entire_wiki() -> TestResult {
+    let wiki = Wiki::new(&[("_index.md", ""), ("draft/page.md", "")], &[])?;
+    let standalone = wiki.walk();
+    assert!(standalone.notices.is_empty());
+    let before = standalone.result?;
+    assert_eq!(
+        paths(&before.clone().search_files(false)),
+        ["_index.md", "draft/page.md"]
     );
-    let Run { result, notices } = listing.walk(&RelativePath::root(), Context::new(&STOPPED));
-    assert!(
-        matches!(result, Err(WalkError::Interrupted(_))),
-        "{result:?}"
-    );
-    assert!(notices.is_empty());
+
+    wiki.repository("wiki/\n")?;
+    let Run { result, notices } = wiki.walk();
+    assert_eq!(result?, before);
+    assert!(notices.is_empty(), "{notices:?}");
     Ok(())
 }
 
-/// Checks that a read gives a file's text with every line end as `\n`, or
-/// v1's line for bytes that are not UTF-8, which names the file and the
-/// byte; that a carriage return shows in the bytes alone; and that a file
-/// that is gone reads as gone, where a plan's staged text wins over the
-/// file; and that a folder or a FIFO, no regular file, is refused before
-/// its read, as a FIFO's would wait for a writer.
+/// Checks that a missing folder contributes nothing, unlike a file or a link loop.
 #[test]
-fn a_read_gives_text_as_v1_reads_it() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = &sandbox.top;
-    fs::create_dir(root.join("a"))?;
-    fs::write(root.join("a/crlf.md"), b"one\r\ntwo\rthree\n")?;
-    fs::write(root.join("a/bad.md"), b"ok\n\xe9")?;
-    assert_eq!(
-        read::read_text(root, &relative("a/crlf.md"))?,
-        "one\ntwo\nthree\n"
-    );
-    assert!(read::has_crlf(root, &relative("a/crlf.md"))?);
-    assert_eq!(
-        read::read_text(root, &relative("a/bad.md")).map_err(|error| error.to_string()),
-        Err("a/bad.md: not valid UTF-8 at byte 3; re-save the file as UTF-8".to_owned())
-    );
-    assert!(!read::has_crlf(root, &relative("a/bad.md"))?);
-
-    assert_eq!(
-        read::current_text(root, &relative("a/gone.md"), None)?,
-        None
-    );
-    assert!(!read::has_crlf(root, &relative("a/gone.md"))?);
-    assert!(matches!(
-        read::read_text(root, &relative("a/gone.md")),
-        Err(ReadError::Os { .. })
-    ));
-    let overlay = HashMap::from([(relative("a/gone.md"), "staged".to_owned())]);
-    assert_eq!(
-        read::current_text(root, &relative("a/gone.md"), Some(&overlay))?,
-        Some("staged".to_owned())
-    );
-    assert_eq!(
-        read::current_text(root, &relative("a/crlf.md"), Some(&overlay))?,
-        Some("one\ntwo\nthree\n".to_owned())
-    );
-    support::fifo(&root.join("a/pipe.md"))?;
-    for (file, refusal) in [
-        ("a", "Cannot read a (not a regular file)."),
-        ("a/pipe.md", "Cannot read a/pipe.md (not a regular file)."),
-    ] {
-        let refused = |result: Result<_, ReadError>| {
-            matches!(&result, Err(ReadError::NotFile { .. }))
-                && result.err().map(|error| error.to_string()) == Some(refusal.to_owned())
+fn a_missing_scope_is_distinct_from_a_listing_error() -> TestResult {
+    let wiki = Wiki::new(&[("page.md", "")], &[])?;
+    unix::fs::symlink("loop", wiki.root.join("loop"))?;
+    let mut listing = wiki.listing();
+    let context = support::running();
+    let absent = listing.walk(&RelativePath::new("gone")?, context).result?;
+    assert!(absent.folders.is_empty() && absent.excluded.is_empty());
+    for (scope, errno) in [("page.md", libc::ENOTDIR), ("loop", libc::ELOOP)] {
+        let error = listing
+            .walk(&RelativePath::new(scope)?, context)
+            .result
+            .unwrap_err();
+        let WalkError::ListFolder { path, error } = error else {
+            panic!("{scope}: {error}");
         };
+        assert_eq!(path, wiki.root.join(scope));
+        assert_eq!(error.raw_os_error(), Some(errno));
+    }
+    fs::remove_dir_all(&wiki.root)?;
+    assert_eq!(wiki.walk().result?, absent);
+    Ok(())
+}
+
+/// Checks that a walk reports the first inaccessible folder it needs, skipping excluded ones.
+#[test]
+fn only_kept_folders_require_list_permission() -> TestResult {
+    let mut wiki = Wiki::new(&[("private/page.md", ""), ("public/page.md", "")], &[])?;
+    let root = &wiki.root;
+    let private = root.join("private");
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o000))?;
+    let denied = wiki.walk();
+    wiki.patterns = Exclusions::new(vec!["private/".to_owned()]);
+    let skipped = wiki.walk();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o300))?;
+    let shut = wiki.walk();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o755))?;
+
+    for (run, folder) in [(denied, &private), (shut, root)] {
+        let error = run.result.unwrap_err();
         assert!(
-            refused(read::read_text(root, &relative(file)).map(drop)),
-            "{file}"
+            matches!(&error, WalkError::ListFolder { path, error }
+            if path == folder && error.kind() == io::ErrorKind::PermissionDenied),
+            "{error}"
         );
+    }
+    assert_eq!(
+        paths(&skipped.result?.search_files(false)),
+        ["public/page.md"]
+    );
+    Ok(())
+}
+
+/// Checks that a listable directory without search permission looks empty.
+#[test]
+fn unsearchable_folder_hides_its_index_and_children() -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            ("docs/_index.md", ""),
+            ("docs/page.md", ""),
+            ("docs/sub/page.md", ""),
+        ],
+        &[],
+    )?;
+    let docs = wiki.root.join("docs");
+    fs::set_permissions(&docs, fs::Permissions::from_mode(0o600))?;
+    let run = wiki.walk();
+    fs::set_permissions(&docs, fs::Permissions::from_mode(0o755))?;
+    let tree = run.result?;
+    assert_eq!(tree.folders.len(), 2);
+    assert_eq!(tree.folders[1].path.as_str(), "docs");
+    assert!(tree.excluded.is_empty());
+    assert!(tree.search_files(true).is_empty());
+    Ok(())
+}
+
+/// Checks that the index refusal identifies a shared file before a generic
+/// symlink, and distinguishes a broken link from a link to another file.
+#[test_case("p.md", "the same file as a/p.md"; "local page")]
+#[test_case("../b/q.md", "the same file as b/q.md"; "another folder")]
+#[test_case("../../outside.md", "a symlink"; "outside file")]
+#[test_case("../.hidden.md", "a symlink"; "hidden file")]
+#[test_case("gone.md", "a broken link"; "missing target")]
+#[test_case("_index.md", "a broken link"; "self loop")]
+#[test_case("p.md/x", "a broken link"; "through a file")]
+fn invalid_index_links(target: &str, reason: &str) -> TestResult {
+    let wiki = Wiki::new(&[("a/p.md", ""), ("b/q.md", ""), (".hidden.md", "")], &[])?;
+    fs::write(wiki.temp.path().join("outside.md"), "outside\n")?;
+    unix::fs::symlink(target, wiki.root.join("a/_index.md"))?;
+    let error = wiki.walk().result.expect_err("linked index");
+    assert_eq!(
+        error.to_string(),
+        format!("Cannot read a/_index.md ({reason}).")
+    );
+    Ok(())
+}
+
+/// Checks that a link to a directory at the index path leaves its folder unindexed.
+#[test]
+fn directory_link_is_not_an_index() -> TestResult {
+    let wiki = Wiki::new(&[("docs/page.md", "")], &[])?;
+    unix::fs::symlink("docs", wiki.root.join("_index.md"))?;
+    let tree = wiki.walk().result?;
+    assert!(!tree.folders[0].index);
+    assert_eq!(tree.excluded, [excluded("_index.md", Cause::Link)]);
+    assert_eq!(paths(&tree.search_files(false)), ["docs/page.md"]);
+    Ok(())
+}
+
+/// Checks that a FIFO cannot become an index, including through a link or case alias.
+#[test_case("_index.md"; "plain")]
+#[test_case("pipe"; "through a link")]
+#[test_case("_INDEX.md"; "case variant")]
+fn special_file_at_the_index_path(file: &str) -> TestResult {
+    let wiki = Wiki::new(&[("page.md", "")], &[])?;
+    let index = wiki.root.join("_index.md");
+    support::fifo(&wiki.root.join(file))?;
+    if file == "pipe" {
+        unix::fs::symlink(file, &index)?;
+    }
+    let walk = wiki.walk();
+    if index.exists() {
         assert!(
-            refused(read::has_crlf(root, &relative(file)).map(drop)),
-            "{file}"
+            matches!(walk.result, Err(WalkError::IndexNotFile { path }) if path == Path::new("_index.md"))
         );
-        assert!(
-            refused(read::current_text(root, &relative(file), None).map(drop)),
-            "{file}"
-        );
+    } else {
+        assert_eq!(paths(&walk.result?.search_files(true)), ["page.md"]);
     }
     Ok(())
 }
 
-/// The trees that hold a name that is not UTF-8, as the refused families of
-/// the v1 comparison hold them, and the three that the walk must take as v1
-/// does.
+/// Checks that only a second managed name makes a hard link ambiguous.
+#[test_case("docs/page.md" ; "a page in another folder")]
+#[test_case("docs/_index.md" ; "another index")]
+fn an_index_must_have_its_own_file(other: &str) -> TestResult {
+    let wiki = Wiki::new(&[("_index.md", ""), ("docs/other.md", "")], &[])?;
+    let index = wiki.root.join("_index.md");
+    fs::hard_link(&index, wiki.temp.path().join("backup.md"))?;
+    assert_eq!(
+        paths(&wiki.walk().result?.search_files(false)),
+        ["_index.md", "docs/other.md"]
+    );
+
+    fs::hard_link(index, wiki.root.join(other))?;
+    let error = wiki.walk().result.expect_err("shared index");
+    assert!(
+        matches!(&error, WalkError::IndexNotOwn { index, file }
+        if index == Path::new("_index.md") && file == Path::new(other)),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Checks that a map only compares names in the folders it visits, while
+/// counts survey every folder even when their cache is warm.
+#[test_case("_index.md", "docs/page.md" ; "a page below the index")]
+#[test_case("docs/_index.md", "page.md" ; "a page above the index")]
+#[test_case("docs/_index.md", "docs/page.md" ; "a page beside the index")]
+fn a_map_checks_ownership_within_its_scope(index: &str, page: &str) -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            (".wiki/settings.json", "{}"),
+            (
+                "_index.md",
+                "# wiki\n[[docs/_index|docs/]]\n[[page|page]]\n***\n",
+            ),
+            ("docs/_index.md", "# docs\n[[docs/page|page]]\n***\n"),
+        ],
+        &[],
+    )?;
+    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let draw = |depth, words| {
+        let options = MapOptions {
+            depth,
+            words,
+            ..MapOptions::default()
+        };
+        map::map(
+            &mut wiki.listing(),
+            &settings,
+            "",
+            &options,
+            support::running(),
+        )
+        .result
+    };
+    // Both cache entries stay fresh when a hard link replaces the copy.
+    fs::copy(wiki.root.join(index), wiki.root.join(page))?;
+    fs::File::open(wiki.root.join(page))?
+        .set_modified(fs::metadata(wiki.root.join(index))?.modified()?)?;
+    draw(Some(0), true)?;
+    let cache = wiki.root.join(counts::CACHE).join(counts::COUNTS);
+    let previous = fs::read(&cache)?;
+    fs::remove_file(wiki.root.join(page))?;
+    fs::hard_link(wiki.root.join(index), wiki.root.join(page))?;
+
+    assert!(draw(Some(0), false)?.text.contains("docs/"));
+    let message = format!("Cannot read {index} (the same file as {page}).");
+    let error = draw(None, false).expect_err("the expanded map sees both names");
+    assert!(matches!(
+        error,
+        MapError::Walk(WalkError::IndexNotOwn { .. })
+    ));
+    assert_eq!(error.to_string(), message);
+    let error = draw(Some(0), true).expect_err("the count survey sees both names");
+    assert!(matches!(
+        error,
+        MapError::Counts(CountsError::Walk(WalkError::IndexNotOwn { .. }))
+    ));
+    assert_eq!(error.to_string(), message);
+    assert_eq!(fs::read(cache)?, previous);
+    Ok(())
+}
+
+/// Checks that a kept case variant exposes an alias of a walked page.
+#[test]
+fn a_case_variant_must_not_share_the_index_with_a_page() -> TestResult {
+    let mut wiki = Wiki::new(&[("_Index.md", ""), ("page.md", "")], &["_Index.md"])?;
+    let index = wiki.root.join("_index.md");
+    let folds = index.exists();
+    let tree = wiki.walk().result?;
+    assert_eq!(tree.folders[0].index, folds);
+    assert_eq!(paths(&tree.folders[0].files), ["page.md"]);
+
+    wiki.patterns = Exclusions::new(Vec::new());
+    let shared = if folds {
+        "_Index.md"
+    } else {
+        assert_eq!(
+            paths(&wiki.walk().result?.search_files(false)),
+            ["_Index.md", "page.md"]
+        );
+        fs::hard_link(wiki.root.join("page.md"), &index)?;
+        "page.md"
+    };
+    let error = wiki.walk().result.unwrap_err();
+    assert!(
+        matches!(&error, WalkError::IndexNotOwn { index, file }
+        if index == Path::new("_index.md") && file == Path::new(shared)),
+        "{error}"
+    );
+    let listed = wiki
+        .listing()
+        .find_entries(&RelativePath::root(), support::running());
+    assert!(matches!(listed.result, Err(WalkError::IndexNotOwn { .. })));
+    Ok(())
+}
+
+/// Checks that a vanished page cannot mask a shared index later in the tree
+/// or let a generic link refusal take precedence.
+#[test]
+fn a_deleted_page_does_not_hide_an_alias() -> TestResult {
+    let wiki = Wiki::new(
+        &[
+            (".hidden.md", ""),
+            ("docs/first.md", ""),
+            ("docs/last.md", ""),
+        ],
+        &[],
+    )?;
+    let root = &wiki.root;
+    unix::fs::symlink(".hidden.md", root.join("_index.md"))?;
+    unix::fs::symlink("last.md", root.join("docs/_index.md"))?;
+    let mut listing = wiki.listing();
+    let context = support::running();
+    let docs = listing
+        .find_entries(&RelativePath::new("docs")?, context)
+        .result?
+        .expect("docs exists before the deletion");
+    assert_eq!(paths(&docs.files), ["docs/first.md", "docs/last.md"]);
+    fs::remove_file(root.join("docs/first.md"))?;
+    let error = listing
+        .walk(&RelativePath::root(), context)
+        .result
+        .unwrap_err();
+    assert!(
+        matches!(&error, WalkError::IndexNotOwn { index, file }
+        if index == Path::new("docs/_index.md") && file == Path::new("docs/last.md")),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Checks that interruption takes precedence over any failure reading the tree.
+#[test]
+fn interrupted_walk_does_not_report_an_invalid_index() -> TestResult {
+    static STOPPED: AtomicBool = AtomicBool::new(true);
+    let wiki = Wiki::new(&[], &[])?;
+    unix::fs::symlink("missing", wiki.root.join("_index.md"))?;
+    let run = wiki
+        .listing()
+        .walk(&RelativePath::root(), Context::new(&STOPPED));
+    assert!(matches!(run.result, Err(WalkError::Interrupted(_))));
+    assert!(run.notices.is_empty());
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 mod not_utf8 {
-    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
 
@@ -662,156 +599,80 @@ mod not_utf8 {
 
     use super::*;
 
-    /// Writes `files`, each a path below the sandbox as bytes and its text.
-    fn write(sandbox: &Sandbox, files: &[(&[u8], &str)]) -> TestResult {
-        for (relative, text) in files {
-            let path = sandbox.top.join(OsStr::from_bytes(relative));
-            fs::create_dir_all(path.parent().unwrap_or(&sandbox.top))?;
-            fs::write(path, text)?;
+    /// Checks that a wildcard cannot silently hide an undecodable name.
+    #[test_case(b"docs/bad-\xe9.md", false; "page")]
+    #[test_case(b"docs/bad-\xe9.bin", false; "other file")]
+    #[test_case(b"docs/bad-\xe9", true; "folder")]
+    fn invalid_name_reports_the_path_and_byte(name: &[u8], folder: bool) -> TestResult {
+        let wiki = Wiki::new(&[("docs/good.md", "")], &["bad-*"])?;
+        let relative = Path::new(OsStr::from_bytes(name));
+        if folder {
+            fs::create_dir(wiki.root.join(relative))?;
+        } else {
+            fs::write(wiki.root.join(relative), "")?;
         }
-        Ok(())
-    }
-
-    /// Checks that a name the wiki would manage, and one that only an
-    /// exclude pattern would take out, are refused with a message that
-    /// names the entry and the byte, and that the tree is left as it was.
-    #[test_case(b"w/refused/caf\xe9.md", &[], "refused/caf\\udce9.md", 11; "a page")]
-    #[test_case(b"w/refused/dir\xff/inner.md", &[], "refused/dir\\udcff", 11; "a folder")]
-    #[test_case(b"w/refused/raw-\xe9.md", &["raw-*"], "refused/raw-\\udce9.md", 12; "a page a pattern names")]
-    #[test_case(b"w/refused/data\xe9.bin", &[], "refused/data\\udce9.bin", 12; "a file that is no page")]
-    fn a_managed_name_that_is_not_utf8_is_refused(
-        name: &[u8],
-        patterns: &[&str],
-        shown: &str,
-        at: usize,
-    ) -> TestResult {
-        let sandbox = Sandbox::new()?;
-        sandbox.files(&[("w/_index.md", ""), ("w/refused/_index.md", "")])?;
-        write(&sandbox, &[(name, "# odd\n")])?;
-        let before = read_tree(&sandbox.top)?;
-        let (refused, notices) = walk(&sandbox.top.join("w"), patterns, "", &support::git());
-        assert_eq!(
-            refused.map_err(|error| error.to_string()),
-            Err(format!(
-                "'{shown}': name is not valid UTF-8 at byte {at}; rename it in UTF-8, or have git ignore it"
-            ))
+        let error = wiki.walk().result.expect_err("undecodable name");
+        assert!(
+            matches!(&error, WalkError::NotUtf8 { path, at: 9 } if path == relative),
+            "{error}"
         );
-        assert!(notices.is_empty(), "{notices:?}");
-        assert_eq!(read_tree(&sandbox.top)?, before);
+        assert!(error.to_string().contains("docs/bad-\\udce9"));
         Ok(())
     }
 
-    /// Checks the names that are not UTF-8 which the walk takes as v1 does,
-    /// never decoding them: those below folders it takes out, one by a
-    /// pattern and one by the fence, and a file the fence holds in a folder
-    /// it keeps, which it takes out by its bytes; and that a walk from the
-    /// folder the pattern takes out takes out each name in it, a file and a
-    /// folder, by the folder's pattern.
+    /// Checks that a Git rule can match raw bytes while an exclusion pattern
+    /// can protect an undecodable file or folder by its ancestor.
     #[test]
-    fn a_name_that_is_not_utf8_under_an_excluded_folder_or_ignored_is_taken_as_v1_does()
-    -> TestResult {
-        let sandbox = Sandbox::new()?;
-        sandbox.repository()?;
-        sandbox.files(&[
-            (".gitignore", "build/\n*.log\n"),
-            (
-                "w/.wiki/settings.json",
-                r#"{"exclude": {"patterns": ["downloads/"]}}"#,
-            ),
-            ("w/_index.md", ""),
-            ("w/area/page.md", ""),
-        ])?;
-        write(
-            &sandbox,
-            &[
-                (b"w/area/downloads/b\xe9.bin", "excluded\n"),
-                (b"w/area/downloads/p\xe9.md", "# excluded\n"),
-                (b"w/area/downloads/d\xe9/x.md", "# excluded\n"),
-                (b"w/area/build/o\xe9.o", "ignored\n"),
-                (b"w/area/run\xe9.log", "ignored\n"),
-            ],
-        )?;
-        let root = sandbox.top.join("w");
-        let (walked, notices) = walk(&root, &["downloads/"], "", &support::git());
-        let expected = Tree {
-            folders: vec![
-                folder("", true, &["area"], &[]),
-                folder("area", false, &[], &["area/page.md"]),
-            ],
-            excluded: vec![
-                excluded(".wiki", Cause::Dot),
-                excluded("_index.md", Cause::Index),
-                excluded("area/build", Cause::Gitignore),
-                excluded("area/downloads", Cause::Pattern("downloads/".to_owned())),
-                Excluded {
-                    path: PathBuf::from(OsStr::from_bytes(b"area/run\xe9.log")),
-                    cause: Cause::Gitignore,
-                },
-            ],
-        };
-        assert_eq!(walked?, expected);
-        assert!(notices.is_empty(), "{notices:?}");
-
-        let (walked, notices) = walk(&root, &["downloads/"], "area/downloads", &support::git());
-        let pattern = || Cause::Pattern("downloads/".to_owned());
-        let expected = Tree {
-            folders: vec![folder("area/downloads", false, &[], &[])],
-            excluded: [&b"b\xe9.bin"[..], b"d\xe9", b"p\xe9.md"]
-                .into_iter()
-                .map(|name| Excluded {
-                    path: PathBuf::from(OsStr::from_bytes(&[b"area/downloads/", name].concat())),
-                    cause: pattern(),
-                })
-                .collect(),
-        };
-        assert_eq!(walked?, expected);
-        assert!(notices.is_empty(), "{notices:?}");
-        Ok(())
-    }
-
-    /// Checks that names sort as Python sorts them, by code points with a
-    /// byte that is not UTF-8 read as its surrogate: such a byte sorts
-    /// below a character past the basic plane, where its byte sorts above
-    /// the first byte of that character.
-    #[test]
-    fn a_name_that_is_not_utf8_sorts_as_its_surrogate() -> TestResult {
-        let sandbox = Sandbox::new()?;
-        sandbox.files(&[("w/.\u{1f642}", ""), ("w/.\u{e000}", "")])?;
-        write(&sandbox, &[(b"w/.\xff", "")])?;
-        let (walked, _) = walk(&sandbox.top.join("w"), &[], "", &support::git());
-        let order: Vec<Vec<u8>> = walked?
-            .excluded
-            .iter()
-            .map(|excluded| excluded.path.as_os_str().as_bytes().to_vec())
-            .collect();
+    fn ignored_and_excluded_names_need_no_decoding() -> TestResult {
+        let wiki = Wiki::new(&[("docs/page.md", "")], &["vendor/"])?;
+        wiki.repository("build/\n*.log\n")?;
+        let log = OsStr::from_bytes(b"docs/run\xe9.log");
+        let file = OsStr::from_bytes(b"docs/vendor/b\xe9.md");
+        let dir = OsStr::from_bytes(b"docs/vendor/d\xe9");
+        fs::create_dir_all(wiki.root.join(dir))?;
+        fs::create_dir_all(wiki.root.join("docs/build"))?;
+        for path in [log, file, OsStr::from_bytes(b"docs/build/bad\xfe")] {
+            fs::write(wiki.root.join(path), "")?;
+        }
+        let tree = wiki.walk().result?;
+        let pattern = Cause::Pattern("vendor/".to_owned());
         assert_eq!(
-            order,
+            tree.excluded,
             [
-                b".\xff".to_vec(),
-                ".\u{e000}".as_bytes().to_vec(),
-                ".\u{1f642}".as_bytes().to_vec(),
+                excluded("docs/build", Cause::Gitignore),
+                Excluded {
+                    path: log.into(),
+                    cause: Cause::Gitignore
+                },
+                excluded("docs/vendor", pattern.clone()),
             ]
         );
+        assert_eq!(paths(&tree.search_files(false)), ["docs/page.md"]);
+        let scope = RelativePath::new("docs/vendor")?;
+        let scoped = wiki.listing().walk(&scope, support::running()).result?;
+        assert_eq!(
+            scoped.excluded,
+            [file, dir].map(|path| Excluded {
+                path: path.into(),
+                cause: pattern.clone()
+            })
+        );
         Ok(())
     }
 
-    /// Reads the tree under `root` as relative paths, each with its contents
-    /// when it is a file.
-    fn read_tree(root: &Path) -> TestResult<BTreeMap<PathBuf, Option<Vec<u8>>>> {
-        let mut tree = BTreeMap::new();
-        let mut pending = vec![root.to_path_buf()];
-        while let Some(dir) = pending.pop() {
-            for entry in fs::read_dir(&dir)? {
-                let path = entry?.path();
-                let relative = path.strip_prefix(root)?.to_path_buf();
-                if path.is_dir() {
-                    tree.insert(relative, None);
-                    pending.push(path);
-                } else {
-                    tree.insert(relative, Some(fs::read(&path)?));
-                }
-            }
-        }
-        Ok(tree)
+    /// Checks that a raw byte sorts as its surrogate before higher Unicode characters.
+    #[test]
+    fn raw_names_sort_by_code_point() -> TestResult {
+        let wiki = Wiki::new(&[(".🙂", ""), (".\u{e000}", "")], &[])?;
+        let raw = OsStr::from_bytes(b".\xff");
+        fs::write(wiki.root.join(raw), "")?;
+        let tree = wiki.walk().result?;
+        let names: Vec<_> = tree
+            .excluded
+            .iter()
+            .map(|entry| entry.path.as_os_str())
+            .collect();
+        assert_eq!(names, [raw, OsStr::new(".\u{e000}"), OsStr::new(".🙂")]);
+        Ok(())
     }
 }

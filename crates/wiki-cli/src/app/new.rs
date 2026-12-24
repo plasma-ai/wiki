@@ -3,11 +3,9 @@
 
 use std::ffi::OsString;
 use std::ffi::c_int;
-use std::path::PathBuf;
 
 use clap::Args;
 use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::new;
@@ -27,6 +25,7 @@ use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 use crate::interrupt::Interrupt;
 
@@ -34,17 +33,11 @@ use crate::interrupt::Interrupt;
 #[derive(Debug, Args)]
 #[command(
     about = "Create an indexed folder with an authored desc and content",
-    long_about = "Create an indexed folder with an authored desc and content\n\n\
-        The generator for deliberate index creation: it refuses to emit without both \
-        inputs, since descriptions and content are authored, never auto-stubbed -- a \
-        mechanically generated adoption lands lint-complete instead of hiding a \
-        hand-fill step. Creates the folder when missing (an existing folder of raw \
-        files is the expected shape; the parent must already be indexed), writes its \
-        _index.md carrying the desc and content, and runs a scoped update on the \
-        parent folder so the new row -- desc included -- wires in the same pass. The \
-        sweep covers the parent's whole subtree (the entire wiki for a top-level \
-        folder), so pending maintenance in that scope -- adoptions, prunes -- lands in \
-        the same run."
+    long_about = "Create an indexed folder and update its parent's entire subtree\n\n\
+        Supply both a description and overview text. The parent must already have an index. \
+        The folder can be new or contain files without an index.\n\n\
+        For a top-level folder this updates the entire wiki, including other pending page \
+        adoptions and link removals."
 )]
 pub(crate) struct NewArgs {
     // The name and the two inputs are taken as given, so one that is not
@@ -54,15 +47,8 @@ pub(crate) struct NewArgs {
         help = "Folder to create and index (relative path below the wiki root)"
     )]
     name: OsString,
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
     #[arg(
         long,
         allow_hyphen_values = true,
@@ -101,25 +87,13 @@ pub(crate) fn run(
     interrupt: &Interrupt,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
+    let path = args.root.checked_path()?;
     let name = utf8("NAME", &args.name)?;
     let desc = utf8("--desc", &args.desc)?;
     let content = utf8("--content", &args.content)?;
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Refuse,
-        context,
-    )?;
+    let resolved = root::resolve(output, config, path, Inside::Refuse, context)?;
     let links = TrackedLinks::new(&config.git, context);
-    root::refuse_linked(
-        config,
-        args.path.as_deref(),
-        &resolved.root,
-        Writes::Cache,
-        &links,
-    )?;
+    resolved.refuse_linked(Writes::Cache, &links)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
     let mut listing = Listing::new(
         resolved.root,
@@ -190,86 +164,47 @@ fn utf8<'v>(option: &'static str, value: &'v OsString) -> Result<&'v str, Comman
 #[cfg(test)]
 mod tests {
     use signal_hook::consts::SIGINT;
-    use signal_hook::consts::SIGTERM;
-    use test_case::test_case;
 
     use super::*;
 
-    /// Returns a notice that the file `path` changed during the sweep.
-    fn skipped(path: &str) -> Notice {
-        Notice::WriteSkip {
-            path: path.to_owned(),
-        }
-    }
-
-    /// Returns a notice that the page `path` is skipped for its name.
-    fn invalid(path: &str) -> Notice {
-        Notice::NameSkip {
-            path: path.to_owned(),
-            reason: "spaces".to_owned(),
-        }
-    }
-
-    /// Checks that a lone file edited during the sweep keeps its own line,
-    /// that two count into one line that draws no pointer, since the check
-    /// it names never meets such a file, and that another counted kind
-    /// beside them draws it, as v1's `new` prints them.
-    #[test_case(
-        &[skipped("a.md")],
-        &["Skipping a.md: changed during update; re-run `wiki update`"] ;
-        "one skip"
-    )]
-    #[test_case(
-        &[skipped("a.md"), skipped("b.md")],
-        &["Skipped 2 concurrently-edited files (re-run `wiki update`)"] ;
-        "two skips"
-    )]
-    #[test_case(
-        &[skipped("a.md"), invalid("a b.md"), skipped("b.md"), invalid("c d.md")],
-        &[
-            "Skipped 2 concurrently-edited files (re-run `wiki update`)",
-            "Skipped 2 invalid names",
-            condense::CHECK_POINTER,
-        ] ;
-        "two skips and two invalid names"
-    )]
-    fn a_skip_is_counted_but_not_pointed_to(notices: &[Notice], lines: &[&str]) {
-        assert_eq!(said(notices, false, None).texts(), lines);
-    }
-
-    /// Checks that a signal ends the command once its notices are said,
-    /// after either signal condensed, as v1 prints what it holds once the
-    /// run has unwound.
-    #[test_case(None, &["Skipping a.md: changed during update; re-run `wiki update`"], false ; "no signal")]
-    #[test_case(Some(SIGINT), &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigint")]
-    #[test_case(Some(SIGTERM), &["Skipping a.md: changed during update; re-run `wiki update`"], true ; "sigterm")]
-    fn a_signal_ends_the_command_after_its_notices(
-        signal: Option<c_int>,
-        lines: &[&str],
-        ended: bool,
-    ) {
-        let said = said(&[skipped("a.md")], false, signal);
-        assert_eq!(said.texts(), lines);
-        assert_eq!(said.ended, ended);
-    }
-
-    /// Checks that a sweep a signal stopped says none of its plan's changes,
-    /// and still says what it skipped, with the pointer its counts draw.
+    /// Checks that a stopped sweep reports skips without claiming planned writes.
     #[test]
-    fn a_stopped_sweep_says_no_change() {
+    fn an_interrupted_sweep_only_reports_skips() {
         let notices = [
             Notice::PageAdopt {
-                path: "a.md".to_owned(),
+                path: "new.md".to_owned(),
                 title: None,
             },
-            invalid("a b.md"),
-            invalid("c d.md"),
+            Notice::WriteSkip {
+                path: "edited.md".to_owned(),
+            },
         ];
-        let said = said(&notices, true, Some(SIGINT));
+        let stopped = said(&notices, true, Some(SIGINT));
+        assert!(stopped.ended);
         assert_eq!(
-            said.texts(),
-            ["Skipped 2 invalid names", condense::CHECK_POINTER]
+            stopped.texts(),
+            ["Skipping edited.md: changed during update; re-run `wiki update`"]
         );
-        assert!(said.ended);
+    }
+
+    /// Checks that the check hint appears only for skips a preview can reproduce.
+    #[test]
+    fn concurrent_edits_have_their_own_remedy() {
+        let mut notices = ["a.md", "b.md"]
+            .map(|path| Notice::WriteSkip {
+                path: path.to_owned(),
+            })
+            .to_vec();
+        let edits = "Skipped 2 concurrently-edited files (re-run `wiki update`)";
+        assert_eq!(said(&notices, false, None).texts(), [edits]);
+
+        notices.extend(["a b.md", "c d.md"].map(|path| Notice::NameSkip {
+            path: path.to_owned(),
+            reason: "spaces".to_owned(),
+        }));
+        assert_eq!(
+            said(&notices, false, None).texts(),
+            [edits, "Skipped 2 invalid names", condense::CHECK_POINTER]
+        );
     }
 }

@@ -21,13 +21,15 @@ Use uv to install the latest stable version from PyPI.
    $ wiki --version
 
 ``pipx install plasma-wiki`` works too. This guide covers **wiki 2.0**. While
-2.0 is in preview, an unpinned install selects 1.x. To try a published
-candidate, specify its exact version with ``uv tool install``. Check
+2.0 is in preview, an unpinned install selects 1.x. Once the first release
+candidate is available, try ``uv tool install plasma-wiki==2.0.0rc1``. Check
 ``wiki --version`` in your project too, since it can pin a different version.
 
-The wheels hold the native binary for macOS on Apple silicon and for Linux
-on x86-64 and ARM64, with glibc or musl. A source build requires a Unix
-platform and a Rust toolchain. The installers need Python 3.11 or newer.
+The installers need Python 3.11 or newer. The 2.0 wheels contain a native binary
+for macOS on Apple silicon and Linux on x86-64 and ARM64 (glibc 2.17+ or musl
+1.2+). Building from source requires Unix, Rust 1.100.0 or newer, a C compiler
+for SQLite and a linker.
+
 At run time the binary needs ``git``, ``bash`` with the usual POSIX tools for
 merges of ``_index.md`` files (see :doc:`/guide/merge-driver`), and ``curl`` for
 the plugin download in ``wiki init`` and ``wiki config`` (see
@@ -58,16 +60,16 @@ through the CLI. ``wiki install`` copies it into both the Claude Code
    * - ``--link``
      - Symlink the skill folder of the git checkout the binary was built
        from instead of copying it, so source edits apply without
-       re-installing (default: off). A binary installed from a wheel, or
-       built from the source distribution, has no checkout, so the command
-       fails before it writes anything. A binary installed from a git URL,
-       as by ``uv tool install git+<url>`` or ``cargo install --git <url>``,
-       links into the checkout in the installer's cache, which a cache clean
-       removes, so use one built in a development clone.
+       re-installing (default: off). Use a development clone. Published
+       wheels and source distributions have no checkout to link, so
+       ``--link`` exits 2 before writing anything. After a git URL install
+       (``uv tool install git+<url>`` or ``cargo install --git <url>``),
+       ``--link`` points into the installer's cache. Clearing the cache
+       breaks those links.
 
-``wiki install`` replaces any prior install at each destination. After
-upgrading the package, re-run it to refresh a copied skill. The skill is also
-available through the plugin marketplace: ``/plugin marketplace add
+``wiki install`` replaces each existing ``wiki`` skill, including a symlink.
+After upgrading the package, re-run it to refresh a copied skill. The skill
+is also available through the plugin marketplace: ``/plugin marketplace add
 plasma-ai/plugins``, then ``/plugin install wiki@plasma``. See :doc:`/skill`
 for what the skill does and how to invoke it.
 
@@ -99,8 +101,9 @@ The command sets up:
   community plugin downloaded at setup time and the bundled Wiki Root Links
   plugin copied from the package. The Restricted Mode step in the hint above
   is the one manual action Obsidian requires. See :doc:`/guide/obsidian`.
-- ``wiki/.wiki/cache/`` — a derived word-counts cache; it ignores itself via
-  its own ``.gitignore`` and can be deleted at any time.
+- ``wiki/.wiki/cache/`` — a word-count cache with its own ``.gitignore``.
+  Search indexes and optional snapshots also live here. See
+  :doc:`/guide/structure` before clearing the cache.
 - In a git repository, the merge driver for ``_index.md`` files and pages,
   registered in the local git config and named in ``.gitattributes`` — the
   repository root's for indexes, ``wiki/.gitattributes`` for pages. See

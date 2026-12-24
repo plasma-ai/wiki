@@ -43,19 +43,21 @@ wiki --version
 ```
 
 `pipx install plasma-wiki` works too. This guide covers **wiki 2.0**. While 2.0
-is in preview, a plain install selects 1.x. To try a published candidate,
-specify its exact version with `uv tool install`. To try a local checkout, see
-[Development](#development). Check `wiki --version` in the environment where you
-run it, since a project can pin a different version. See the
+is in preview, a plain install selects 1.x. Once the first release candidate is
+available, try `uv tool install plasma-wiki==2.0.0rc1`. To try a local checkout,
+see [Development](#development). Check `wiki --version` in the environment where
+you run it, since a project can pin a different version. See the
 [migration notes](https://github.com/plasma-ai/wiki/blob/v2/CHANGELOG.md) before
 upgrading a script. Version 2.0 removes the Python API and changes the shape of
 `wiki search --json`.
 
-`wiki` 2.0 is a native binary. Wheels cover macOS on Apple silicon and Linux on
-x86-64 and ARM64 with glibc or musl. Building from source requires a Unix
-platform and a Rust toolchain. The installers need Python 3.11 or newer. At run
-time the binary needs `git`, `bash` with the usual POSIX tools for merges of
-`_index.md` files, and `curl` for the Obsidian plugin download in `wiki init`
+The installers need Python 3.11 or newer. The 2.0 wheels contain a native binary
+for macOS on Apple silicon and Linux on x86-64 and ARM64 (glibc 2.17+ or musl
+1.2+). Building from source requires Unix, Rust 1.100.0 or newer, a C compiler
+for SQLite and a linker.
+
+At run time the binary needs `git`, `bash` with the usual POSIX tools for merges
+of `_index.md` files, and `curl` for the Obsidian plugin download in `wiki init`
 and `wiki config`.
 
 ### Skill
@@ -82,12 +84,12 @@ wiki install
 ```
 
 After upgrading the package, re-run the install command to refresh the copied
-skill. `--link` works only for a binary built in a git checkout: it links that
-checkout's skill, and a binary installed from a wheel or built from the source
-distribution has none. A binary installed from a git URL, as by
-`uv tool install git+<url>` or `cargo install --git <url>`, links into the
-checkout in the installer's cache, which a cache clean removes, so use one built
-in a development clone.
+skill. Use `wiki install --link` with a binary built in a development clone to
+follow edits to that clone's skill. Published wheels and source distributions
+have no checkout to link, so `--link` exits 2 before writing anything. After a
+git URL install (`uv tool install git+<url>` or `cargo install --git <url>`),
+`--link` points into the installer's cache. Clearing the cache breaks those
+links.
 
 ## Usage
 
@@ -129,7 +131,9 @@ Otherwise pass `--path` with the folder holding `.wiki/settings.json`. Use
 | ------------------------------------------- | --------------------------------------------------------------- |
 | Browse one section                          | `wiki map guides --depth 1`                                     |
 | Find the five most relevant pages           | `wiki search 'parser design' --limit 5 --json`                  |
-| Find matching lines by regex                | `wiki match -i 'parsers?' --lines`                              |
+| Find passages in long pages                 | `wiki search 'parser design' --unit passage --with-heading`     |
+| Find matching lines with context            | `wiki match -i 'parsers?' -C 2`                                 |
+| Check lines 10 through 15 of the file       | `wiki read --range guides/setup 10:15`                          |
 | Read the first ten body lines               | `wiki read guides/setup --lines :10`                            |
 | Add a folder, description and introduction  | `wiki new notes --desc 'Design notes.' --content 'Start here.'` |
 | Check generated files and validate the wiki | `wiki update --check && wiki lint --json`                       |
@@ -137,8 +141,9 @@ Otherwise pass `--path` with the folder holding `.wiki/settings.json`. Use
 `wiki map` displays the index rows, so an unlinked page will be missing.
 `wiki search` indexes Markdown pages directly, excluding indexes. It requires
 all query terms by default and ranks hits in titles, headings, descriptions and
-tags above body text. Both commands maintain disposable caches under
-`.wiki/cache/`.
+tags above body text. Both commands maintain indexes under `.wiki/cache/`. If
+you use `wiki update --snapshot`, keep the snapshots there to repeat searches
+after pages change.
 
 **Editing.** Move the file to change its `name`. Set `title` in the YAML
 frontmatter to override its heading. The tool sets `created` and `updated`.
@@ -207,9 +212,14 @@ rustup toolchain install
 cargo run --locked -- map --path examples/hello --no-words
 ```
 
-For the lint and docs tools, run `install.sh` with no active virtual environment
-to create a local `.venv`. With an environment active, the script syncs that
-environment instead and can remove packages outside the requested groups.
+The lint and docs tools need uv 0.8 or newer. The plugin tests also need Node.js
+on `PATH`.
+
+Run `install.sh` with no active virtual environment to sync the project
+environment (`.venv` by default, or `UV_PROJECT_ENVIRONMENT`). With an
+environment active, the script syncs it in place and can remove packages outside
+the requested groups. In a Git checkout it installs the hooks from the same
+environment. Linked worktrees share these hooks.
 
 ```bash
 ./install.sh --groups=lint,docs
@@ -219,12 +229,13 @@ Run `./install.sh --help` for all options. Alternatively, run
 `uv sync --group lint --group docs` and `uv run --no-sync pre-commit install` to
 set up the environment manually.
 
-A binary built from the checkout can run `wiki install --link`, which symlinks
-the checkout's skill into the agent skill directories instead of copying it, so
-skill edits apply without re-running the install.
-
 Once installed, run tools with `uv run --no-sync <command>`, or activate the
-environment first (`source .venv/bin/activate`).
+environment first (`source .venv/bin/activate`). After editing Rust, use
+`cargo run --locked -- <command>` to rebuild and run the CLI.
+
+To distribute a wheel from a checkout, use
+`WIKI_BUILD_WHEEL=1 maturin build --release --locked`. This keeps `wiki install`
+from looking for your checkout on another machine.
 
 ### Tests
 
@@ -241,7 +252,7 @@ cargo test --doc
 Run linters and formatters:
 
 ```bash
-pre-commit run --all-files
+uv run --no-sync pre-commit run --all-files
 ```
 
 ### Contributing

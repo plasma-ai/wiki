@@ -7,13 +7,16 @@
 //! download runs `curl`, so a machine without it finishes setup as one
 //! offline does, with a warning that says to run the command again.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io;
 use std::io::Read as _;
+use std::os::unix;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::path::PathBuf;
@@ -36,11 +39,13 @@ use crate::child;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::filesystem;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
 use crate::notice::Notice;
+use crate::path_error::PathError;
 use crate::run::Run;
 use crate::settings::WIKI_DIR;
 use crate::sweep;
@@ -144,19 +149,35 @@ impl StagedConfig<'_> {
         plugins: &Path,
         online: bool,
         links: &TrackedLinks<'_>,
+        folders: &mut PluginFolders,
     ) -> Result<(), ConfigError> {
         match self {
             Self::Folder(folder) => {
+                // Copying one plugin can supply a dangling link's target.
+                // Never skip a link that the copy could later follow.
+                let is_folder = |path: &Path| -> Result<bool, ConfigError> {
+                    refuse_link(root, path, links)?;
+                    match fs::metadata(path) {
+                        Ok(metadata) => Ok(metadata.is_dir()),
+                        Err(error)
+                            if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() =>
+                        {
+                            Ok(false)
+                        }
+                        Err(error) => Err(naming(path)(error)),
+                    }
+                };
+                folders.record_source(root, folder)?;
                 let source = folder.join("plugins");
-                if !fs::metadata(&source).is_ok_and(|metadata| metadata.is_dir()) {
+                if !is_folder(&source)? {
                     return Ok(());
                 }
-                refuse_link(root, &source, links)?;
+                folders.record_source(root, &source)?;
                 for name in sorted_names(&source)? {
                     let from = source.join(&name);
-                    if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+                    if is_folder(&from)? {
                         let target = plugins.join(&name);
-                        refuse_copy_kinds(root, &from, &target, links)?;
+                        refuse_copy_kinds(root, &from, &target, links, folders)?;
                         if online {
                             refuse_download_kinds(root, &name, &target, Some(&from))?;
                         }
@@ -170,7 +191,7 @@ impl StagedConfig<'_> {
                 for (name, entry) in visible(source.entries()) {
                     if let DirEntry::Dir(child) = entry {
                         let target = plugins.join(name);
-                        refuse_template_kinds(root, child, &target, links)?;
+                        refuse_template_kinds(root, child, &target, links, folders)?;
                         if online {
                             refuse_download_kinds(root, name, &target, None)?;
                         }
@@ -277,6 +298,26 @@ pub enum ConfigError {
         /// The folder, below the root.
         path: PathBuf,
     },
+    /// Copying a plugin could add unchecked entries to a staged folder.
+    #[error(
+        "Cannot install the Obsidian config: {} is also a folder the install writes in.",
+        path::diagnostic(.path)
+    )]
+    Overlap {
+        /// The staged folder, below the root.
+        path: PathBuf,
+    },
+    /// Two distinct vault paths would write into the same directory.
+    #[error(
+        "Cannot install the Obsidian config: {} and {} are the same folder.",
+        path::diagnostic(.first), path::diagnostic(.second)
+    )]
+    SharedTarget {
+        /// The first vault folder, below the root.
+        first: PathBuf,
+        /// Its alias, below the root.
+        second: PathBuf,
+    },
     /// A file the install writes stands as a folder.
     #[error("Cannot install the Obsidian config: {} is a folder.", path::diagnostic(.path))]
     IsFolder {
@@ -292,7 +333,7 @@ pub enum ConfigError {
         path::diagnostic(.path)
     )]
     TrackedLink {
-        /// The link, below the root.
+        /// The link, relative to the root if it lies below it.
         path: PathBuf,
     },
     /// A folder the install writes in, or a file or folder it reads, is a
@@ -304,7 +345,7 @@ pub enum ConfigError {
         path::diagnostic(.path)
     )]
     UncheckedLink {
-        /// The link, below the root.
+        /// The link, relative to the root if it lies below it.
         path: PathBuf,
         /// The line git failed with, or what stopped it.
         failure: String,
@@ -320,8 +361,7 @@ pub enum ConfigError {
     /// limit, which v1 names no file for.
     #[error("{0}")]
     StagedJson(LoadError),
-    /// A JSON file is not UTF-8, or one of the vault's does not read as
-    /// JSON: the file, as v1 names it, and why.
+    /// A staged or installed file is not UTF-8 or does not parse as JSON.
     #[error("Malformed JSON in {}: {reason}", path::diagnostic(.name))]
     MalformedJson {
         /// The file, below the root.
@@ -345,38 +385,18 @@ pub enum ConfigError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for ConfigError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Settings(error),
+impl From<PathError> for ConfigError {
+    fn from(error: PathError) -> Self {
+        Self::Io {
+            path: error.path,
+            error: error.source,
         }
     }
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for ConfigError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WriteAtomicError> for ConfigError {
-    fn from(error: WriteAtomicError) -> Self {
-        match error {
-            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Write(error),
-        }
-    }
-}
+from_interruptible!(ConfigError, SweepError, Settings);
+from_interruptible!(ConfigError, RunChildError, Git);
+from_interruptible!(ConfigError, WriteAtomicError, Write);
 
 /// Returns whether `value`, the value of `OFFLINE_MODE`, keeps a run from
 /// downloading, as v1's `_is_offline` reads it: `true` in any case and with
@@ -530,7 +550,9 @@ pub fn merge_settings(
 /// Returns [`ConfigError::Offline`] for a value of `OFFLINE_MODE` other than
 /// `true` or `false`, [`ConfigError::Git`] where git cannot be run,
 /// [`ConfigError::NotFolder`] and [`ConfigError::IsFolder`] for a path of
-/// the wrong kind, [`ConfigError::TrackedLink`] for a symlink git tracks,
+/// the wrong kind, [`ConfigError::Overlap`] for a staged folder the install
+/// writes in, [`ConfigError::SharedTarget`] for two names of one destination,
+/// [`ConfigError::TrackedLink`] for a symlink git tracks,
 /// [`ConfigError::UncheckedLink`] for one git cannot tell of,
 /// [`ConfigError::NotRegular`] and [`ConfigError::Unreadable`] for a staged
 /// plugin's file the copy cannot read, the failure [`update_config`] returns
@@ -543,7 +565,8 @@ pub fn check_vault(
 ) -> Result<(), ConfigError> {
     let online = !is_offline(offline)?;
     let staged = root.join(STAGED);
-    let plugins = root.join(VAULT).join("plugins");
+    let vault = root.join(VAULT);
+    let plugins = vault.join("plugins");
     // The folders the install makes, then the files it writes in each
     // plugin's folder, in the order it makes them.
     refuse_link(root, &root.join(WIKI_DIR), links)?;
@@ -553,16 +576,29 @@ pub fn check_vault(
     } else {
         StagedConfig::Template
     };
-    refuse_not_folder(root, &root.join(VAULT), links)?;
+    refuse_not_folder(root, &vault, links)?;
     refuse_not_folder(root, &plugins, links)?;
-    source.refuse_plugin_kinds(root, &plugins, online, links)?;
+    // The vault and bundled plugins are written even when the staged
+    // config holds no plugins of its own.
+    let mut folders = PluginFolders::default();
+    folders.record_target(root, &vault)?;
+    folders.record_target(root, &plugins)?;
+    source.refuse_plugin_kinds(root, &plugins, online, links, &mut folders)?;
+    // Even offline, a staged plugin under another name must not write
+    // through an alias into an installed release.
+    for plugin in DOWNLOADED {
+        folders.record_target(root, &plugins.join(plugin.id))?;
+    }
     for id in BUNDLED {
         let target = plugins.join(id);
         refuse_not_folder(root, &target, links)?;
+        folders.record_target(root, &target)?;
+        let staged = staged.join("plugins").join(id);
         for name in BUNDLED_ASSETS {
-            refuse_folder(root, &target.join(name))?;
+            refuse_asset_folder(root, &target, Some(&staged), name)?;
         }
     }
+    folders.refuse_overlap()?;
     // The top-level JSON files the install reads and merges.
     vault_texts(root, &source, Some(links))?;
     Ok(())
@@ -596,10 +632,17 @@ fn updated(
                 continue;
             }
             let target = vault.join("plugins").join(&name);
-            copy_tree(root, &source, &target, context)?;
             let pinned = DOWNLOADED
                 .iter()
                 .find(|pinned| OsStr::new(pinned.id) == name.as_os_str());
+            // Only verified downloads and bundled code may replace a managed
+            // plugin's release, even when a staged copy includes those files.
+            let reserved = if BUNDLED.iter().any(|id| OsStr::new(id) == name.as_os_str()) {
+                Some(BUNDLED_ASSETS)
+            } else {
+                pinned.map(|plugin| plugin.assets.map(|(name, _)| name))
+            };
+            copy_tree(root, &source, &target, reserved, context)?;
             if let Some(pinned) = pinned {
                 if offline {
                     warnings.push(format!(
@@ -617,13 +660,14 @@ fn updated(
     for id in BUNDLED {
         let target = vault.join("plugins").join(id);
         filesystem::make_folders(&target)?;
-        for name in BUNDLED_ASSETS {
+        let [code, manifest] = BUNDLED_ASSETS.map(|name| {
             let path = format!("{id}/{name}");
             let file = asset::PLUGINS
                 .get_file(&path)
                 .expect("each bundled plugin should hold its assets");
-            filesystem::write_atomic(&target.join(name), file.contents(), context)?;
-        }
+            filesystem::write_staged(&target.join(name), file.contents())
+        });
+        publish_assets(&target.join(BUNDLED_ASSETS[0]), code?, manifest?, context)?;
     }
     // Write or merge each top-level JSON file of the staged config, each
     // read and merged before any is written. The check has refused each
@@ -658,40 +702,54 @@ fn vault_texts(
     links: Option<&TrackedLinks<'_>>,
 ) -> Result<Vec<(PathBuf, Vec<u8>)>, ConfigError> {
     let vault = root.join(VAULT);
+    // Check each link before reading the file or judging it absent.
+    let exists = |path: &Path| -> Result<bool, ConfigError> {
+        if let Some(links) = links {
+            refuse_link(root, path, links)?;
+        }
+        // An unreadable link is not a missing file. In particular, a plugin
+        // copy can make a dangling settings link readable after this check.
+        match fs::metadata(path) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+                Ok(false)
+            }
+            Err(error) => Err(naming(path)(error)),
+        }
+    };
     let mut texts = Vec::new();
-    // The targets whose planned text is a staged file's as it stands.
-    let mut verbatim = Vec::new();
     for name in staged.json_names()? {
         let bytes = staged.read(root, &name, links)?;
         let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
             name: Path::new(STAGED).join(&name),
             reason: invalid_utf8(error.start()),
         })?;
+        // Validate every staged file, even one copied into an empty vault.
+        let source = json::strict_loads(&text).map_err(|error| {
+            // Keep the staged file's integer digit-limit diagnostic.
+            if error == json::StrictLoadError::TooLarge
+                && let Err(error @ LoadError::Digits(_)) = json::loads(&text)
+            {
+                return ConfigError::StagedJson(error);
+            }
+            ConfigError::MalformedJson {
+                name: Path::new(STAGED).join(&name),
+                reason: error.to_string(),
+            }
+        })?;
         let target = vault.join(&name);
-        if fs::metadata(&target).is_err() {
-            verbatim.push(target.clone());
+        if !exists(&target)? {
             plan_text(&mut texts, target, text.into_owned().into_bytes());
             continue;
         }
-        // The staged file is named where it breaks the grammar of JSON, as
-        // v1 names a file whose `JSONDecodeError` it catches, and where it
-        // passes a limit of the engine's, which v1 reads; v1 names no file
-        // for an integer past its digit limit.
-        let source = json::loads(&text).map_err(|error| match error {
-            error @ LoadError::Digits(_) => ConfigError::StagedJson(error),
-            error => ConfigError::MalformedJson {
-                name: Path::new(STAGED).join(&name),
-                reason: error.to_string(),
-            },
-        })?;
-        let existing = read_vault_json(root, &target, &texts, &verbatim, links)?;
+        let existing = read_vault_json(root, &target, &texts)?;
         let merged = merge_settings(&existing, &source, &name)?;
         plan_text(&mut texts, target, json_text(&merged));
     }
     // Enable the bundled plugins, which the staged list does not name.
     let target = vault.join("community-plugins.json");
-    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(root, &target, &texts, &verbatim, links)?
+    let existing = if is_planned(&texts, &target) || exists(&target)? {
+        read_vault_json(root, &target, &texts)?
     } else {
         Value::List(Vec::new())
     };
@@ -701,8 +759,8 @@ fn vault_texts(
     // Seed each key of app.json the vault holds no value for: a value the
     // user chose stands.
     let target = vault.join("app.json");
-    let existing = if is_planned(&texts, &target) || fs::metadata(&target).is_ok() {
-        read_vault_json(root, &target, &texts, &verbatim, links)?
+    let existing = if is_planned(&texts, &target) || exists(&target)? {
+        read_vault_json(root, &target, &texts)?
     } else {
         Value::Dict(Vec::new())
     };
@@ -740,8 +798,10 @@ fn download(
     context: Context<'_>,
 ) -> Result<Option<String>, ConfigError> {
     let id = pinned.id;
-    let mut fetched = Vec::new();
-    for (name, digest_pinned) in pinned.assets {
+    let mut fetched = pinned
+        .assets
+        .map(|(name, _)| (target.join(name), Vec::new()));
+    for ((name, digest_pinned), (_, asset)) in pinned.assets.into_iter().zip(&mut fetched) {
         let url = pinned.url.replace("{asset}", name);
         let bytes = match fetch(&url, env, context)? {
             Ok(bytes) => bytes,
@@ -759,7 +819,7 @@ fn download(
                 &digest[..16]
             )));
         }
-        fetched.push((target.join(name), bytes));
+        *asset = bytes;
     }
     install_assets(id, &fetched, context)
 }
@@ -777,25 +837,93 @@ fn download(
 /// run to stop.
 fn install_assets(
     id: &str,
-    fetched: &[(PathBuf, Vec<u8>)],
+    fetched: &[(PathBuf, Vec<u8>); 2],
     context: Context<'_>,
 ) -> Result<Option<String>, ConfigError> {
-    let mut staged = Vec::new();
-    for (path, bytes) in fetched {
-        // An asset not yet placed is removed as it is dropped here.
-        match filesystem::write_staged(path, bytes) {
-            Ok(file) => staged.push(file),
-            Err(error) => {
-                return Ok(Some(format!(
-                    "Could not download {id} ({error}). Re-run `wiki config` to finish setup."
-                )));
-            }
+    let [(path, code), (manifest, data)] = fetched;
+    let staged = filesystem::write_staged(path, code)
+        .and_then(|code| filesystem::write_staged(manifest, data).map(|manifest| (code, manifest)));
+    match staged {
+        Ok((code, manifest)) => publish_assets(path, code, manifest, context)?,
+        Err(error) => {
+            return Ok(Some(format!(
+                "Could not download {id} ({error}). Re-run `wiki config` to finish setup."
+            )));
         }
     }
-    for file in staged {
-        file.replace(context)?;
-    }
     Ok(None)
+}
+
+/// Replace the code first and restore it if publishing the manifest fails
+/// or is interrupted. Each rename is atomic. A reader between renames or
+/// a process crash can still see a mixed pair.
+fn publish_assets(
+    path: &Path,
+    code: filesystem::Staged,
+    manifest: filesystem::Staged,
+    context: Context<'_>,
+) -> Result<(), ConfigError> {
+    let previous = match fs::symlink_metadata(path) {
+        Ok(entry) => {
+            let parent = path.parent().expect("a plugin lives in a folder");
+            let folder = tempfile::Builder::new()
+                .prefix(".wiki-")
+                .tempdir_in(parent)
+                .map_err(naming(parent))?;
+            let backup = folder.path().join("main.js");
+            // Preserve the link itself. A volume without hard links can
+            // still back up a regular file by copying it.
+            if entry.is_symlink() {
+                let target = fs::read_link(path).map_err(naming(path))?;
+                unix::fs::symlink(target, &backup).map_err(naming(&backup))?;
+            } else if let Err(error) = fs::hard_link(path, &backup) {
+                if !entry.is_file() {
+                    return Err(naming(path)(error));
+                }
+                fs::copy(path, &backup).map_err(naming(path))?;
+            }
+            Some((folder, backup))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(naming(path)(error)),
+    };
+    let identity = code.identity()?;
+    code.replace(context)?;
+    if let Err(error) = manifest.replace(context) {
+        restore_code(path, identity, previous)?;
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Undo only this run's replacement. Another installer may already have
+/// published its own code and manifest at the same names.
+fn restore_code(
+    path: &Path,
+    identity: (u64, u64),
+    previous: Option<(tempfile::TempDir, PathBuf)>,
+) -> Result<(), ConfigError> {
+    if !fs::symlink_metadata(path).is_ok_and(|entry| (entry.dev(), entry.ino()) == identity) {
+        let mut reason = String::from("Cannot roll back plugin code that changed during setup");
+        if let Some((folder, backup)) = previous {
+            let _ = folder.keep();
+            reason.push_str(&format!(
+                " (previous code saved at {})",
+                path::py_repr(&backup)
+            ));
+        }
+        return Err(naming(path)(io::Error::other(reason)));
+    }
+    if let Some((folder, backup)) = previous {
+        if let Err(error) = fs::rename(&backup, path) {
+            // Leave the only copy where the diagnostic names it.
+            let _ = folder.keep();
+            return Err(naming(&backup)(error));
+        }
+    } else {
+        fs::remove_file(path).map_err(naming(path))?;
+    }
+    Ok(())
 }
 
 /// Fetches `url` with `curl` in the environment `env`, and returns its
@@ -866,9 +994,9 @@ fn write_template(dir: &Dir<'_>, path: &Path, context: Context<'_>) -> Result<()
 /// `copy_folder` does: `target` and each folder below it are made where
 /// missing, and each file is written by [`filesystem::write_atomic`], so a
 /// new file or folder takes the mode an ordinary create gives it and a file
-/// that stands keeps its own. A dot-named entry is passed over
-/// ([`sorted_names`]), and a file that is not regular is refused before it is
-/// read ([`read_regular`]).
+/// that stands keeps its own. Skip dot-named entries ([`sorted_names`]) and
+/// the release assets `reserved` in a managed plugin's top folder. A file
+/// that is not regular is refused before it is read ([`read_regular`]).
 ///
 /// # Errors
 ///
@@ -878,19 +1006,77 @@ fn copy_tree(
     root: &Path,
     source: &Path,
     target: &Path,
+    reserved: Option<[&str; 2]>,
     context: Context<'_>,
 ) -> Result<(), ConfigError> {
     filesystem::make_folders(target)?;
     for name in sorted_names(source)? {
+        if reserved.is_some_and(|assets| {
+            assets
+                .iter()
+                .any(|asset| name.as_bytes().eq_ignore_ascii_case(asset.as_bytes()))
+        }) {
+            continue;
+        }
         let from = source.join(&name);
         let to = target.join(&name);
         if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-            copy_tree(root, &from, &to, context)?;
+            copy_tree(root, &from, &to, None, context)?;
         } else {
             filesystem::write_atomic(&to, &read_regular(root, &from)?, context)?;
         }
     }
     Ok(())
+}
+
+/// An earlier copy must not change the contents of a later source. Compare
+/// the folders by device and inode to catch links and case aliases alike.
+#[derive(Default)]
+struct PluginFolders {
+    sources: Vec<(PathBuf, (u64, u64))>,
+    targets: HashMap<(u64, u64), PathBuf>,
+}
+
+impl PluginFolders {
+    fn record_source(&mut self, root: &Path, source: &Path) -> Result<(), ConfigError> {
+        let from = fs::metadata(source).map_err(naming(source))?;
+        self.sources
+            .push((below(root, source), (from.dev(), from.ino())));
+        Ok(())
+    }
+
+    fn record_target(&mut self, root: &Path, target: &Path) -> Result<(), ConfigError> {
+        match fs::metadata(target) {
+            Ok(to) => {
+                // A staged plugin and its bundled assets share a single path.
+                // Distinct aliases could each validate against an empty folder
+                // and then overwrite or obstruct the other copy.
+                let second = below(root, target);
+                let first = self
+                    .targets
+                    .entry((to.dev(), to.ino()))
+                    .or_insert_with(|| second.clone());
+                if *first != second {
+                    return Err(ConfigError::SharedTarget {
+                        first: first.clone(),
+                        second,
+                    });
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(naming(target)(error)),
+        }
+        Ok(())
+    }
+
+    fn refuse_overlap(self) -> Result<(), ConfigError> {
+        for (path, identity) in self.sources {
+            if self.targets.contains_key(&identity) {
+                return Err(ConfigError::Overlap { path });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Refuses what stops [`copy_tree`] of the folder `source` into `target`
@@ -903,14 +1089,17 @@ fn refuse_copy_kinds(
     source: &Path,
     target: &Path,
     links: &TrackedLinks<'_>,
+    folders: &mut PluginFolders,
 ) -> Result<(), ConfigError> {
     refuse_link(root, source, links)?;
     refuse_not_folder(root, target, links)?;
+    folders.record_source(root, source)?;
+    folders.record_target(root, target)?;
     for name in sorted_names(source)? {
         let from = source.join(&name);
         let to = target.join(&name);
         if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-            refuse_copy_kinds(root, &from, &to, links)?;
+            refuse_copy_kinds(root, &from, &to, links, folders)?;
         } else {
             refuse_unreadable(root, &from, links)?;
             refuse_folder(root, &to)?;
@@ -936,14 +1125,26 @@ fn refuse_download_kinds(
         return Ok(());
     };
     for (asset, _) in pinned.assets {
-        refuse_folder(root, &target.join(asset))?;
-        if let Some(staged) = staged {
-            let from = staged.join(asset);
-            if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
-                return Err(ConfigError::IsFolder {
-                    path: below(root, &from),
-                });
-            }
+        refuse_asset_folder(root, target, staged, asset)?;
+    }
+    Ok(())
+}
+
+/// An asset replaces a file. A folder in the staged plugin would be
+/// copied into the vault before the asset is written there.
+fn refuse_asset_folder(
+    root: &Path,
+    target: &Path,
+    staged: Option<&Path>,
+    asset: &str,
+) -> Result<(), ConfigError> {
+    refuse_folder(root, &target.join(asset))?;
+    if let Some(staged) = staged {
+        let from = staged.join(asset);
+        if fs::metadata(&from).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(ConfigError::IsFolder {
+                path: below(root, &from),
+            });
         }
     }
     Ok(())
@@ -987,12 +1188,14 @@ fn refuse_template_kinds(
     dir: &Dir<'_>,
     target: &Path,
     links: &TrackedLinks<'_>,
+    folders: &mut PluginFolders,
 ) -> Result<(), ConfigError> {
     refuse_not_folder(root, target, links)?;
+    folders.record_target(root, target)?;
     for (name, entry) in visible(dir.entries()) {
         let to = target.join(name);
         match entry {
-            DirEntry::Dir(child) => refuse_template_kinds(root, child, &to, links)?,
+            DirEntry::Dir(child) => refuse_template_kinds(root, child, &to, links, folders)?,
             DirEntry::File(_) => refuse_folder(root, &to)?,
         }
     }
@@ -1028,25 +1231,16 @@ fn refuse_not_folder(
     refuse_link(root, path, links)
 }
 
-/// Refuses the path `path` below `root` where it is a symlink git tracks,
-/// or one in a repository where git cannot tell ([`TrackedLinks::tracking`]).
+/// Refuses a link git tracks or cannot check on the way to `path`.
 fn refuse_link(root: &Path, path: &Path, links: &TrackedLinks<'_>) -> Result<(), ConfigError> {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return Ok(());
-    };
-    if !metadata.is_symlink() {
-        return Ok(());
-    }
-    match links.tracking(path, &metadata)? {
-        Tracking::Untracked => Ok(()),
-        Tracking::Tracked => Err(ConfigError::TrackedLink {
-            path: below(root, path),
-        }),
-        Tracking::Unknown(failure) => Err(ConfigError::UncheckedLink {
-            path: below(root, path),
-            failure,
-        }),
-    }
+    links.check_path(root, &below(root, path), |path, tracking| {
+        let path = path.strip_prefix(root).unwrap_or(path).to_path_buf();
+        match tracking {
+            Tracking::Untracked => Ok(()),
+            Tracking::Tracked => Err(ConfigError::TrackedLink { path }),
+            Tracking::Unknown(failure) => Err(ConfigError::UncheckedLink { path, failure }),
+        }
+    })
 }
 
 /// Refuses the path `path` below `root`, a file the install writes, where a
@@ -1124,17 +1318,11 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
     Ok(names)
 }
 
-/// Reads the JSON file `path` of the vault of the wiki at `root`, as v1's
-/// `_read_vault_json` does: the text an earlier step of the install planned
-/// for it in `texts`, where there is one, or else the file's. For a path in
-/// `verbatim`, that text is a staged file's as it stands, and the staged
-/// file is named.
+/// Reads a vault setting from the planned writes or, if absent, from disk.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::TrackedLink`] and [`ConfigError::UncheckedLink`]
-/// for a file it reads that is a symlink git tracks or cannot tell of, as
-/// `links` finds, [`ConfigError::NotFile`] for a file that is not
+/// Returns [`ConfigError::NotFile`] for a file that is not
 /// regular, [`ConfigError::Io`] where it cannot be read, and
 /// [`ConfigError::MalformedJson`], which names it, where it is not UTF-8
 /// or does not read as JSON.
@@ -1142,29 +1330,17 @@ fn read_vault_json(
     root: &Path,
     path: &Path,
     texts: &[(PathBuf, Vec<u8>)],
-    verbatim: &[PathBuf],
-    links: Option<&TrackedLinks<'_>>,
 ) -> Result<Value, ConfigError> {
-    let folder = if verbatim.iter().any(|staged| staged == path) {
-        STAGED
-    } else {
-        VAULT
-    };
-    let name = Path::new(folder).join(path.file_name().unwrap_or_default());
+    let name = Path::new(VAULT).join(path.file_name().unwrap_or_default());
     let bytes = match texts.iter().find(|(planned, _)| planned == path) {
         Some((_, bytes)) => bytes.clone(),
-        None => {
-            if let Some(links) = links {
-                refuse_link(root, path, links)?;
-            }
-            read_regular(root, path)?
-        }
+        None => read_regular(root, path)?,
     };
     let text = codec::read_text(&bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.clone(),
         reason: invalid_utf8(error.start()),
     })?;
-    json::loads(&text).map_err(|error| ConfigError::MalformedJson {
+    json::strict_loads(&text).map_err(|error| ConfigError::MalformedJson {
         name,
         reason: error.to_string(),
     })
@@ -1345,154 +1521,70 @@ mod tests {
 
     use include_dir::File;
     use tempfile::TempDir;
+    use test_case::test_case;
 
     use super::*;
 
-    /// Checks that the template is written whole but for a dot-named entry,
-    /// such as the `.DS_Store` a build machine's folder can hold, as v1
-    /// passes one over in the package's folder.
+    /// Checks that bundled plugins skip hidden files during both preflight and copy,
+    /// and a folder in place of a nested asset stops the install.
     #[test]
-    fn a_dot_named_entry_of_the_template_is_passed_over() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let staged = top.path().join("obsidian");
-        static TEMPLATE: Dir<'_> = Dir::new(
-            "obsidian",
+    fn a_template_checks_only_the_files_it_copies() -> anyhow::Result<()> {
+        static PLUGIN: Dir<'_> = Dir::new(
+            "plugins/notes",
             &[
-                DirEntry::File(File::new("obsidian/.DS_Store", b"\x00")),
-                DirEntry::File(File::new("obsidian/app.json", b"{}")),
+                DirEntry::File(File::new("plugins/notes/.DS_Store", b"\0")),
                 DirEntry::Dir(Dir::new(
-                    "obsidian/plugins",
-                    &[DirEntry::File(File::new("obsidian/plugins/._x", b"\x00"))],
+                    "plugins/notes/sub",
+                    &[
+                        DirEntry::File(File::new("plugins/notes/sub/._data.json", b"\xff")),
+                        DirEntry::File(File::new("plugins/notes/sub/data.json", b"{}")),
+                    ],
                 )),
             ],
         );
-        write_template(&TEMPLATE, &staged, Context::new(&AtomicBool::new(false)))?;
-        let mut written: Vec<PathBuf> = Vec::new();
-        for folder in [&staged, &staged.join("plugins")] {
-            for entry in fs::read_dir(folder)? {
-                written.push(entry?.path());
-            }
-        }
-        written.sort();
-        assert_eq!(written, [staged.join("app.json"), staged.join("plugins")]);
+        let top = TempDir::new()?;
+        let root = top.path();
+        let target = root.join("notes");
+        let data = target.join("sub/data.json");
+        fs::create_dir_all(target.join(".DS_Store"))?;
+        fs::create_dir_all(&data)?;
+        let git = Git::new([]);
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        let links = TrackedLinks::new(&git, context);
+        let check = || {
+            refuse_template_kinds(
+                root,
+                &PLUGIN,
+                &target,
+                &links,
+                &mut PluginFolders::default(),
+            )
+        };
+        assert!(matches!(
+            check(),
+            Err(ConfigError::IsFolder { path }) if path == Path::new("notes/sub/data.json")
+        ));
+        fs::remove_dir(&data)?;
+        check()?;
+        write_template(&PLUGIN, &target, context)?;
+        assert!(target.join(".DS_Store").is_dir());
+        assert!(!target.join("sub/._data.json").exists());
+        assert_eq!(fs::read(data)?, b"{}");
         Ok(())
     }
 
-    /// Checks that each path the copy of a staged plugin writes is checked,
-    /// below its folders too, and a file beside the plugins or a dot-named
-    /// entry, which the copy passes over, is not.
+    /// Checks that a corrupt second asset leaves the installed pair intact,
+    /// then a verified retry replaces both files.
     #[test]
     #[expect(
         clippy::disallowed_methods,
-        reason = "the test writes the staged config and the vault it checks"
+        reason = "the test supplies a local curl and installed files"
     )]
-    fn a_staged_plugin_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let root = top.path();
-        let staged = root.join(STAGED).join("plugins");
-        fs::create_dir_all(staged.join("p/sub"))?;
-        fs::create_dir_all(staged.join(".hidden"))?;
-        fs::write(staged.join("p/data.json"), "{}")?;
-        fs::write(staged.join("p/sub/x.json"), "{}")?;
-        fs::write(staged.join("p/.x.json"), "{}")?;
-        fs::write(staged.join("note.txt"), "")?;
-        let vault = root.join(VAULT).join("plugins");
-        for path in ["note.txt", ".hidden", "p/.x.json/y"] {
-            fs::create_dir_all(vault.join(path))?;
-        }
-        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let running = AtomicBool::new(false);
-        let links = TrackedLinks::new(&git, Context::new(&running));
-        let check = || check_vault(root, None, &links);
-        check()?;
-        fs::create_dir_all(vault.join("p/sub/x.json"))?;
-        let refused = check().map_err(|error| error.to_string());
-        let shown =
-            "Cannot install the Obsidian config: .obsidian/plugins/p/sub/x.json is a folder.";
-        assert_eq!(refused, Err(shown.to_owned()));
-        fs::remove_dir_all(vault.join("p/sub"))?;
-        fs::write(vault.join("p/sub"), "")?;
-        let refused = check().map_err(|error| error.to_string());
-        let shown = "Cannot install the Obsidian config: .obsidian/plugins/p/sub is not a folder.";
-        assert_eq!(refused, Err(shown.to_owned()));
-        Ok(())
-    }
-
-    /// Checks that each path the copy of a plugin of the template writes is
-    /// checked, below its folders too, but for a dot-named entry, which
-    /// [`write_template`] passes over.
-    #[test]
-    fn a_plugin_of_the_template_is_checked_where_its_copy_writes() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let root = top.path();
-        static PLUGIN: Dir<'_> = Dir::new(
-            "plugins/p",
-            &[
-                DirEntry::File(File::new("plugins/p/.DS_Store", b"\x00")),
-                DirEntry::Dir(Dir::new(
-                    "plugins/p/sub",
-                    &[DirEntry::File(File::new("plugins/p/sub/x.json", b"{}"))],
-                )),
-            ],
-        );
-        let target = root.join("p");
-        fs::create_dir_all(target.join(".DS_Store"))?;
-        let git = Git::new([(OsString::from("PATH"), OsString::from("/nonexistent"))]);
-        let running = AtomicBool::new(false);
-        let links = TrackedLinks::new(&git, Context::new(&running));
-        refuse_template_kinds(root, &PLUGIN, &target, &links)?;
-        fs::create_dir_all(target.join("sub/x.json"))?;
-        let refused = refuse_template_kinds(root, &PLUGIN, &target, &links);
-        assert!(
-            matches!(&refused, Err(ConfigError::IsFolder { path }) if path == Path::new("p/sub/x.json")),
-            "{refused:?}"
-        );
-        Ok(())
-    }
-
-    /// Checks that an interrupt from the settings restore, from a write or
-    /// from git becomes the run's own, and that any other failure keeps its
-    /// own variant.
-    #[test]
-    fn an_interrupt_from_any_step_is_the_runs_own() {
-        let stopped = [
-            ConfigError::from(SweepError::Interrupted(Interrupted)),
-            ConfigError::from(WriteAtomicError::Interrupted(Interrupted)),
-            ConfigError::from(RunChildError::Interrupted(Interrupted)),
-        ];
-        for error in stopped {
-            assert!(matches!(error, ConfigError::Interrupted(_)), "{error:?}");
-        }
-        assert!(matches!(
-            ConfigError::from(SweepError::LegacyLayout),
-            ConfigError::Settings(_)
-        ));
-        let failed = WriteAtomicError::Write {
-            error: io::Error::other("no room"),
-        };
-        assert!(matches!(ConfigError::from(failed), ConfigError::Write(_)));
-        let broken = RunChildError::Io(io::Error::other("broken pipe"));
-        assert!(matches!(ConfigError::from(broken), ConfigError::Git(_)));
-    }
-
-    /// Checks that a download whose assets match their digests places both,
-    /// fetching each from its own URL, under the mode a new file takes, and
-    /// that a run asked to stop while curl runs stops with nothing placed.
-    #[test]
-    #[expect(clippy::disallowed_methods, reason = "the test writes a stand-in curl")]
-    fn a_download_that_matches_its_digests_places_both_assets() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let bin = top.path().join("bin");
-        let plugin = top.path().join("plugin");
-        fs::create_dir(&bin)?;
-        fs::create_dir(&plugin)?;
-        let curl = bin.join("curl");
-        let script = "#!/bin/sh\ncase \"$*\" in *main.js) printf code;; *) printf '{}';; esac\n";
-        fs::write(&curl, script)?;
-        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
-        // The digests of `code` and of `{}`.
+    fn both_assets_must_match_before_either_is_replaced() -> anyhow::Result<()> {
+        // The digests of "code" and "{}".
         let pinned = Pinned {
-            id: "plugin",
+            id: "notes",
             url: "https://example.invalid/{asset}",
             assets: [
                 (
@@ -1505,102 +1597,198 @@ mod tests {
                 ),
             ],
         };
-        let env = [(OsString::from("PATH"), bin.clone().into_os_string())];
-        let interrupted = AtomicBool::new(false);
-        let downloaded = download(&pinned, &plugin, &env, Context::new(&interrupted))?;
-        assert_eq!(downloaded, None);
-        assert_eq!(fs::read(plugin.join("main.js"))?, b"code");
-        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}");
-        // A file's mode is the one a new file takes, which the umask decides.
-        let made = top.path().join("new");
-        fs::File::create(&made)?;
-        let new = fs::metadata(&made)?.permissions().mode() & 0o777;
-        for name in ["main.js", "manifest.json"] {
-            let mode = fs::metadata(plugin.join(name))?.permissions().mode() & 0o777;
-            assert_eq!(mode, new, "{name}");
-        }
-        // The run is asked to stop while curl runs.
-        fs::write(&curl, "#!/bin/sh\nsleep 5\n")?;
-        let interrupted = AtomicBool::new(true);
-        let stopped = download(
-            &pinned,
-            &top.path().join("none"),
-            &env,
-            Context::new(&interrupted),
-        );
-        assert!(
-            matches!(stopped, Err(ConfigError::Interrupted(_))),
-            "{stopped:?}"
-        );
-        Ok(())
-    }
-
-    /// Checks that a fetch reads no config file of the user's: a `.curlrc`
-    /// in `HOME` that sets `remote-name` writes the asset into a folder of
-    /// its own and leaves curl's output empty where curl reads it.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the asset it serves and the user's curl config"
-    )]
-    fn a_fetch_reads_no_curl_config_of_the_users() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let asset = top.path().join("main.js");
-        fs::write(&asset, "the release\n")?;
-        let home = top.path().join("home");
-        let written = top.path().join("written");
-        fs::create_dir(&home)?;
-        fs::create_dir(&written)?;
-        let config = format!("remote-name\noutput-dir = \"{}\"\n", written.display());
-        fs::write(home.join(".curlrc"), config)?;
-        let env = [
-            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-            (OsString::from("HOME"), home.into_os_string()),
-        ];
-        let url = format!("file://{}", asset.display());
-        let interrupted = AtomicBool::new(false);
-        let fetched = fetch(&url, &env, Context::new(&interrupted))?;
-        assert_eq!(fetched.as_deref(), Ok(&b"the release\n"[..]));
-        assert_eq!(fs::read_dir(&written)?.count(), 0);
-        Ok(())
-    }
-
-    /// Checks that an asset that cannot be written is the warning of a
-    /// failed download, and that the assets that stood are left as they
-    /// were, with no temporary file beside them.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the assets that stand before the install"
-    )]
-    fn an_asset_that_cannot_be_written_leaves_the_pair_that_stood() -> anyhow::Result<()> {
-        let top = TempDir::new()?;
-        let plugin = top.path().join("plugin");
+        let folder = TempDir::new()?;
+        let curl = folder.path().join("curl");
+        fs::write(
+            &curl,
+            r#"#!/bin/sh
+case "$*" in
+  *https://example.invalid/main.js) printf code ;;
+  *https://example.invalid/manifest.json) printf %s "$MANIFEST" ;;
+  *) exit 1 ;;
+esac
+"#,
+        )?;
+        fs::set_permissions(&curl, Permissions::from_mode(0o755))?;
+        let plugin = folder.path().join("notes");
         fs::create_dir(&plugin)?;
-        fs::write(plugin.join("main.js"), "old code\n")?;
-        fs::write(plugin.join("manifest.json"), "{}\n")?;
-        let fetched = [
-            (plugin.join("main.js"), b"new code\n".to_vec()),
-            (plugin.join("manifest.json"), b"{\"v\": 2}\n".to_vec()),
-        ];
-        fs::set_permissions(&plugin, Permissions::from_mode(0o555))?;
-        let interrupted = AtomicBool::new(false);
-        let installed = install_assets("plugin", &fetched, Context::new(&interrupted));
-        fs::set_permissions(&plugin, Permissions::from_mode(0o755))?;
-        let warning = installed?.expect("an unwritable folder should be warned of");
+        let code = plugin.join("main.js");
+        let manifest = plugin.join("manifest.json");
+        fs::write(&code, "old")?;
+        fs::write(&manifest, r#"{"v": 1}"#)?;
+        let stopped = AtomicBool::new(false);
+        let install = |body: &str| {
+            let env = [
+                (OsString::from("PATH"), folder.path().as_os_str().to_owned()),
+                (OsString::from("MANIFEST"), OsString::from(body)),
+            ];
+            download(&pinned, &plugin, &env, Context::new(&stopped))
+        };
+        let warning = install("wrong")?.expect("a failed digest check");
         assert!(
-            warning.starts_with("Could not download plugin ([Errno 13] Permission denied: "),
+            warning.contains("Refused notes: manifest.json digest"),
             "{warning}"
         );
-        assert_eq!(fs::read(plugin.join("main.js"))?, b"old code\n");
-        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{}\n");
+        assert_eq!(fs::read(&code)?, b"old");
+        assert_eq!(fs::read(&manifest)?, br#"{"v": 1}"#);
         assert_eq!(fs::read_dir(&plugin)?.count(), 2);
-        // Where both can be written, both are placed.
-        let installed = install_assets("plugin", &fetched, Context::new(&interrupted));
-        assert_eq!(installed?, None);
-        assert_eq!(fs::read(plugin.join("main.js"))?, b"new code\n");
-        assert_eq!(fs::read(plugin.join("manifest.json"))?, b"{\"v\": 2}\n");
+
+        fs::remove_file(&manifest)?;
+        assert_eq!(install("{}")?, None);
+        assert_eq!(fs::read(&code)?, b"code");
+        assert_eq!(fs::read(&manifest)?, b"{}");
+        let mode = |path: &Path| fs::metadata(path).map(|file| file.permissions().mode() & 0o777);
+        assert_eq!(mode(&manifest)?, mode(&code)?);
         assert_eq!(fs::read_dir(&plugin)?.count(), 2);
+        Ok(())
+    }
+
+    /// Checks that a failed second write discards the first temporary file
+    /// and warns without replacing the running plugin.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test supplies the installed code"
+    )]
+    fn a_staging_failure_keeps_the_installed_plugin() -> anyhow::Result<()> {
+        let folder = TempDir::new()?;
+        let code = folder.path().join("main.js");
+        fs::write(&code, "old")?;
+        let fetched = [
+            (code.clone(), b"new".to_vec()),
+            (folder.path().join("missing/manifest.json"), b"{}".to_vec()),
+        ];
+        let stopped = AtomicBool::new(false);
+        let warning = install_assets("notes", &fetched, Context::new(&stopped))?
+            .expect("missing destination folder");
+        assert!(
+            warning.starts_with("Could not download notes ("),
+            "{warning}"
+        );
+        assert_eq!(fs::read(code)?, b"old");
+        assert_eq!(fs::read_dir(folder.path())?.count(), 1);
+        Ok(())
+    }
+
+    /// A directory that takes the manifest's place after preflight stops
+    /// the second rename. The first asset must return to its prior state.
+    #[test]
+    fn a_failed_manifest_rename_restores_the_code() -> anyhow::Result<()> {
+        let folder = TempDir::new()?;
+        let code = folder.path().join("main.js");
+        let manifest = folder.path().join("manifest.json");
+        fs::create_dir(&manifest)?;
+        let fetched = [
+            (code.clone(), b"new".to_vec()),
+            (manifest.clone(), b"{}".to_vec()),
+        ];
+        let stopped = AtomicBool::new(false);
+        let install = || install_assets("notes", &fetched, Context::new(&stopped));
+        assert!(matches!(install(), Err(ConfigError::Write(_))));
+        assert!(!code.exists());
+        filesystem::write_atomic(&code, b"old", Context::new(&stopped))?;
+        assert!(matches!(install(), Err(ConfigError::Write(_))));
+        assert_eq!(fs::read(&code)?, b"old");
+        fs::remove_file(&code)?;
+        unix::fs::symlink("local-copy", &code)?;
+        assert!(matches!(install(), Err(ConfigError::Write(_))));
+        assert_eq!(fs::read_link(&code)?, Path::new("local-copy"));
+        assert!(manifest.is_dir());
+        assert_eq!(fs::read_dir(folder.path())?.count(), 2);
+        Ok(())
+    }
+
+    /// Checks that a read-only plugin folder leaves the previous release
+    /// available at the backup path named by the rollback error.
+    #[test]
+    fn a_failed_rollback_keeps_the_reported_backup() -> anyhow::Result<()> {
+        if rustix::process::geteuid().is_root() {
+            return Ok(());
+        }
+        let folder = TempDir::new()?;
+        let saved = TempDir::new_in(folder.path())?;
+        let backup = saved.path().join("main.js");
+        let code = folder.path().join("main.js");
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        filesystem::write_atomic(&backup, b"old", context)?;
+        let staged = filesystem::write_staged(&code, b"new")?;
+        let identity = staged.identity()?;
+        staged.replace(context)?;
+
+        let permissions = fs::metadata(folder.path())?.permissions();
+        fs::set_permissions(folder.path(), Permissions::from_mode(0o555))?;
+        let result = restore_code(&code, identity, Some((saved, backup.clone())));
+        fs::set_permissions(folder.path(), permissions)?;
+        let error = result.expect_err("the folder is read-only");
+        assert!(error.to_string().contains(&path::py_repr(&backup)));
+        assert_eq!(fs::read(backup)?, b"old");
+        assert_eq!(fs::read(code)?, b"new");
+        Ok(())
+    }
+
+    /// A second install between our code rename and rollback keeps both
+    /// of its files. A previous release stays at the reported backup path.
+    #[test_case(false ; "first install")]
+    #[test_case(true ; "refresh")]
+    fn rollback_leaves_a_later_install_intact(refresh: bool) -> anyhow::Result<()> {
+        let folder = TempDir::new()?;
+        let code = folder.path().join("main.js");
+        let manifest = folder.path().join("manifest.json");
+        let stopped = AtomicBool::new(false);
+        let context = Context::new(&stopped);
+        let previous = if refresh {
+            let saved = TempDir::new_in(folder.path())?;
+            let backup = saved.path().join("main.js");
+            filesystem::write_atomic(&backup, b"old", context)?;
+            Some((saved, backup))
+        } else {
+            None
+        };
+        let backup = previous.as_ref().map(|(_, path)| path.clone());
+        let staged = filesystem::write_staged(&code, b"interrupted")?;
+        let identity = staged.identity()?;
+        staged.replace(context)?;
+        let release = [
+            (code.clone(), b"later".to_vec()),
+            (manifest.clone(), b"{}".to_vec()),
+        ];
+        assert_eq!(install_assets("notes", &release, context)?, None);
+        let error = restore_code(&code, identity, previous).expect_err("the code changed");
+        assert!(error.to_string().contains("changed during setup"));
+        assert_eq!(fs::read(&code)?, b"later");
+        assert_eq!(fs::read(manifest)?, b"{}");
+        if let Some(backup) = backup {
+            assert!(error.to_string().contains(&path::py_repr(&backup)));
+            assert_eq!(fs::read(backup)?, b"old");
+        }
+        Ok(())
+    }
+
+    /// Checks that a local curl config cannot redirect downloaded bytes to a file.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test supplies a local release and curl config"
+    )]
+    fn a_download_ignores_the_users_curl_config() -> anyhow::Result<()> {
+        let home = TempDir::new()?;
+        let asset = home.path().join("main.js");
+        let output = home.path().join("unexpected");
+        fs::write(&asset, "release\n")?;
+        fs::write(
+            home.path().join(".curlrc"),
+            format!("output = \"{}\"\n", output.display()),
+        )?;
+        let env = [
+            (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+            (OsString::from("HOME"), home.path().as_os_str().to_owned()),
+        ];
+        let url = format!("file://{}", asset.display());
+        let stopped = AtomicBool::new(false);
+        let fetched = fetch(&url, &env, Context::new(&stopped))?;
+        assert_eq!(fetched.as_deref(), Ok(&b"release\n"[..]));
+        assert!(!output.exists());
         Ok(())
     }
 }

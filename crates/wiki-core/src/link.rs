@@ -46,6 +46,7 @@ use wiki_pytext::repr;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::git::Git;
 use crate::name;
 use crate::notice::Notice;
@@ -106,34 +107,15 @@ pub enum LinkWikiError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for LinkWikiError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveRootError> for LinkWikiError {
-    fn from(error: ResolveRootError) -> Self {
-        match error {
-            ResolveRootError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Home(error),
-        }
-    }
-}
+from_interruptible!(LinkWikiError, WalkError, Walk);
+from_interruptible!(LinkWikiError, ResolveRootError, Home);
 
 /// The link folders of a wiki for one run, with the wikis that enclose its
 /// external targets, each judged once, as v1's `_link_wikis` holds them.
 ///
 /// A folder is judged once a run however many targets reach it, and the
-/// verdict is shared by every question that follows; a failure is not kept,
-/// so a later question judges the folder again, as v1 does.
+/// guest's settings, including a failed parse, are shared by every question
+/// that follows.
 #[derive(Debug)]
 pub struct Links<'a> {
     /// The wiki's root, resolved.
@@ -160,7 +142,7 @@ pub struct Links<'a> {
 struct Guest {
     /// Its root, resolved.
     root: PathBuf,
-    /// Its settings, whose exclude block is checked when it is judged.
+    /// Its settings, checked outside the lock on the folder lookup.
     settings: Settings,
     /// Its fence, drawn by the first question that needs it.
     fence: SharedFence,
@@ -260,6 +242,17 @@ impl<'a> Links<'a> {
         external_folder(self.folders, path)
     }
 
+    /// Checks the inferred page itself. Adding `.md` to a listed folder's
+    /// name can put the page beside the folder, outside the allowed tree.
+    /// A file at a listed folder's own path counts as a missing checkout.
+    pub(crate) fn external_page(&self, page: &Path) -> bool {
+        !name::inside_root(self.root, page)
+            && self
+                .external_folder(page)
+                .is_some_and(|folder| folder.joined.as_path() != page)
+            && is_file(page)
+    }
+
     /// Returns the target a link to the folder `joined` takes where the wiki
     /// that encloses it indexes it, as v1's `_external_index_target` does:
     /// the folder's index, spelled from the root, less its suffix. `None`
@@ -338,7 +331,7 @@ impl<'a> Links<'a> {
         // The ladder a link is read by: a page by its stem, a folder another
         // wiki indexes by its index, then the file or folder itself.
         let spelling = relpath(reading, self.root);
-        if exists(&suffixed(reading)) {
+        if self.external_page(&suffixed(reading)) {
             return Ok(Some(spelling));
         }
         match self.external_index_target(reading, context, noticed) {
@@ -390,30 +383,36 @@ impl<'a> Links<'a> {
                 }
             };
             if let Some(guest) = guest {
+                // Other workers can look up unrelated guests while this
+                // guest's settings are read and checked once.
+                drop(judged);
+                guest
+                    .settings
+                    .exclude()
+                    .map_err(|failure| LinkWikiError::Settings {
+                        folder: relpath(folder, self.root),
+                        failure,
+                    })?;
                 return Ok(Some((folder.to_path_buf(), guest)));
             }
         }
         Ok(None)
     }
 
-    /// Returns the guest rooted at `folder`, or `None` for a plain folder, as
-    /// v1's `_judge_link_wiki` does: the guest's exclude block is read and
-    /// checked now, so its failure names the guest.
+    /// Returns the guest rooted at `folder`, or `None` for a plain folder.
     ///
     /// # Errors
     ///
-    /// Returns [`LinkWikiError::Settings`] for a settings file that cannot be
-    /// read or fails its check, and [`LinkWikiError::Home`] where the homes
-    /// the question needs are not found.
+    /// Returns [`LinkWikiError::Settings`] for an unreadable marker and
+    /// [`LinkWikiError::Home`] where the user's home cannot be found.
     fn judge(&self, folder: &Path) -> Result<Option<Arc<Guest>>, LinkWikiError> {
-        let failed = |failure| LinkWikiError::Settings {
-            folder: relpath(folder, self.root),
-            failure,
-        };
         let marked = self
             .is_link_wiki_root(folder)
             .map_err(|error| match error {
-                Marker::Unreadable(reason) => failed(CheckSettingsError::Unreadable(reason)),
+                Marker::Unreadable(reason) => LinkWikiError::Settings {
+                    folder: relpath(folder, self.root),
+                    failure: CheckSettingsError::Unreadable(reason),
+                },
                 Marker::Home(error) => LinkWikiError::from(error),
             })?;
         if !marked {
@@ -421,7 +420,6 @@ impl<'a> Links<'a> {
         }
         let root = resolved(folder);
         let settings = Settings::new(root.clone(), self.tzpath.to_vec());
-        settings.exclude().map_err(failed)?;
         Ok(Some(Arc::new(Guest {
             root,
             settings,
@@ -733,21 +731,29 @@ pub fn skip_cause(
     notices: &mut Vec<Notice>,
 ) -> Result<Option<SkipCause>, WalkError> {
     let root = listing.root().to_path_buf();
-    let probes: Vec<PathBuf> = [target.to_owned(), format!("{target}{PAGE_SUFFIX}")]
-        .iter()
-        .map(|name| joined(&root, name))
-        .filter(|probe| name::inside_root(&root, probe))
-        .collect();
-    if probes.iter().any(|probe| is_link(probe)) {
-        return Ok(Some(SkipCause::Link));
+    let mut probes = Vec::new();
+    for name in [target, &format!("{target}{PAGE_SUFFIX}")] {
+        let probe = joined(&root, name);
+        if !name::inside_root(&root, &probe) {
+            continue;
+        }
+        // A symlink wins even where its destination is missing. A single
+        // probe also tells which names remain for the policy checks.
+        let Ok(metadata) = fs::symlink_metadata(&probe) else {
+            continue;
+        };
+        if metadata.is_symlink() {
+            return Ok(Some(SkipCause::Link));
+        }
+        probes.push(probe);
     }
-    for probe in probes.iter().filter(|probe| exists(probe)) {
+    for probe in &probes {
         let relative = name::relpath(&root, probe).as_bytes();
         if let Some(pattern) = listing.excluded_by(relative)? {
             return Ok(Some(SkipCause::Pattern(pattern.to_owned())));
         }
     }
-    for probe in probes.iter().filter(|probe| exists(probe)) {
+    for probe in &probes {
         let relative = name::relpath(&root, probe).as_bytes();
         if listing.is_gitignored(relative, context, notices)? {
             return Ok(Some(SkipCause::Gitignore));
@@ -780,7 +786,7 @@ pub fn root_relative_form(
         ));
     }
     let relative = text(name::relpath(listing.root(), resolved)).to_owned();
-    if exists(&suffixed(resolved)) {
+    if is_file(&suffixed(resolved)) {
         return Ok(Some(relative));
     }
     if is_dir(resolved) && listing.is_indexed_dir(relative.as_bytes(), context, notices)? {
@@ -906,9 +912,4 @@ fn is_dir(path: &Path) -> bool {
 /// `os.path.isfile` asks.
 fn is_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
-}
-
-/// Returns whether `path` is a link, as `os.path.islink` asks.
-fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
 }

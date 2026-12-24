@@ -21,7 +21,9 @@ use wiki_pytext::path;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::filesystem;
+use crate::filesystem::LinkIdentity;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git;
@@ -114,16 +116,7 @@ pub enum SweepError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for SweepError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(SweepError, RunChildError, Git);
 
 /// Refuses a sweep of the wiki at `root` where it holds the settings file
 /// of the legacy layout, as v1's `_refuse_legacy_layout` does.
@@ -197,24 +190,32 @@ pub fn ensure_settings(
     asked: Asked,
     context: Context<'_>,
 ) -> Result<Option<Notice>, SweepError> {
+    let link = filesystem::broken_link(&root.join(SETTINGS));
+    restore_settings(git, root, asked, link, context)
+}
+
+/// Restores the marker, replacing a broken link only if the run saw that
+/// link before reading its policy.
+pub(crate) fn restore_settings(
+    git: &Git,
+    root: &Path,
+    asked: Asked,
+    link: Option<LinkIdentity>,
+    context: Context<'_>,
+) -> Result<Option<Notice>, SweepError> {
     refuse_legacy_layout(root)?;
     refuse_lost_settings(git, root, asked, context)?;
     let path = root.join(SETTINGS);
-    // Restore over a broken link only if it already held the name.
-    let link = path.is_symlink();
     match fs::metadata(&path) {
         Ok(_) => Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            context.check_interrupt()?;
             let folder = path
                 .parent()
                 .expect("the settings file should lie in a folder");
             filesystem::make_folders(folder).map_err(SweepError::SettingsFolder)?;
             let bytes = RESTORED_SETTINGS.as_bytes();
-            let restored = if link {
-                filesystem::write_atomic(&path, bytes, context).map(|()| true)
-            } else {
-                filesystem::write_new(&path, bytes, context)
-            };
+            let restored = filesystem::write_seed(&path, bytes, link, context);
             if !restored.map_err(|error| match error {
                 WriteAtomicError::Interrupted(interrupted) => interrupted.into(),
                 error => SweepError::SettingsWrite(error),

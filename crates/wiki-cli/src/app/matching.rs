@@ -1,24 +1,31 @@
 //! The `match` command, with the hint lines v1 prints for a risky pattern
 //! (`pattern_hints`).
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::PathBuf;
 use std::str;
 
 use clap::Args;
-use clap::builder::OsStringValueParser;
-use clap::builder::TypedValueParser as _;
+use clap::ValueEnum;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::matching;
 use wiki_core::matching::FileMatch;
 use wiki_core::matching::MatchError;
+use wiki_core::matching::MatchGroup;
 use wiki_core::matching::MatchMode;
+use wiki_core::matching::MatchOptions;
+use wiki_core::matching::MatchSort;
 use wiki_core::notice::Level;
 use wiki_core::root::Inside;
 use wiki_core::settings::Settings;
+use wiki_core::temporal::TimeFilter;
+use wiki_core::temporal::parse_bound;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 use wiki_pytext::re;
@@ -29,6 +36,7 @@ use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
+use crate::app::root::RootArgs;
 use crate::config::Config;
 
 /// The line v1 prints for a pattern with an unescaped `[[`.
@@ -39,6 +47,15 @@ const NESTED_SET: &str =
 /// character class.
 const SET_OPERATION: &str = "A doubled '--', '&&', '~~' or '||' inside a character class is not a \
     set operation; escape each character to match it as written.";
+
+/// Sort order flag values for `wiki match --sort`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SortArg {
+    /// Preserve walk order (default).
+    Walk,
+    /// Order by event date descending, undated last.
+    Recent,
+}
 
 /// The arguments of `match`.
 #[derive(Debug, Args)]
@@ -57,15 +74,8 @@ pub(crate) struct MatchArgs {
     pattern: String,
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
-    // An empty value is taken, so the command refuses it in v1's words.
-    #[arg(
-        long,
-        value_parser = OsStringValueParser::new().map(PathBuf::from),
-        help = "Wiki root directory. Defaults to the enclosing wiki root (the \
-            ancestor declaring .wiki/settings.json, else the outermost _index.md \
-            chain), else {cwd}/wiki/"
-    )]
-    path: Option<PathBuf>,
+    #[command(flatten)]
+    root: RootArgs,
     #[arg(short, long, help = "Comma-separated frontmatter fields to match")]
     field: Option<OsString>,
     #[arg(short, long, help = "Case-insensitive matching")]
@@ -76,6 +86,120 @@ pub(crate) struct MatchArgs {
     lines: bool,
     #[arg(long, help = "Show file paths with line numbers (no content)")]
     lineno: bool,
+    #[arg(
+        short = 'C',
+        long,
+        value_name = "INTEGER",
+        help = "Show N lines of leading and trailing context around each match (implies --lines)"
+    )]
+    context: Option<usize>,
+    #[arg(
+        short = 'B',
+        long,
+        value_name = "INTEGER",
+        help = "Show N lines of leading context before each match (implies --lines)"
+    )]
+    before_context: Option<usize>,
+    #[arg(
+        short = 'A',
+        long,
+        value_name = "INTEGER",
+        help = "Show N lines of trailing context after each match (implies --lines)"
+    )]
+    after_context: Option<usize>,
+    #[arg(
+        short = 'm',
+        long,
+        value_name = "INTEGER",
+        help = "Show up to N matches per file (implies --lines unless --lineno is set)"
+    )]
+    max_count: Option<NonZeroUsize>,
+    #[arg(
+        long,
+        help = "Show the enclosing Markdown heading per group (ignored with --lineno)"
+    )]
+    with_heading: bool,
+    #[arg(
+        long,
+        help = "Show the page date and title per group (ignored with --lineno)"
+    )]
+    show_meta: bool,
+    #[arg(
+        long,
+        value_enum,
+        help = "Order match groups by walk order or event recency"
+    )]
+    sort: Option<SortArg>,
+    #[arg(
+        long,
+        value_name = "DATE",
+        help = "Include matches on or after this ISO-8601 date or timestamp"
+    )]
+    after: Option<String>,
+    #[arg(
+        long,
+        value_name = "DATE",
+        help = "Include matches strictly before this ISO-8601 date or timestamp"
+    )]
+    before: Option<String>,
+    #[arg(
+        long,
+        value_name = "INTEGER",
+        help = "Maximum serialized output size in bytes (at least 1)"
+    )]
+    max_bytes: Option<NonZeroUsize>,
+    #[arg(
+        long,
+        help = "Ignore redundant standalone (?i) flags with -i/--ignore-case"
+    )]
+    normalize_flags: bool,
+}
+
+impl MatchArgs {
+    /// Context and metadata imply full lines. A date filter or byte limit
+    /// alone still lists each matching path once.
+    fn show_lines(&self) -> bool {
+        self.lines
+            || self.context.is_some()
+            || self.before_context.is_some()
+            || self.after_context.is_some()
+            || self.max_count.is_some()
+            || self.with_heading
+            || self.show_meta
+    }
+
+    /// Check contextual options before resolving the wiki.
+    fn options(&self) -> Result<MatchOptions, CommandError> {
+        if self.lineno {
+            for (option, value) in [
+                ("--context", self.context),
+                ("--before-context", self.before_context),
+                ("--after-context", self.after_context),
+            ] {
+                if value.is_some() {
+                    return Err(CommandError::ExclusiveOptions {
+                        first: "--lineno",
+                        second: option,
+                    });
+                }
+            }
+        }
+        Ok(MatchOptions {
+            before: self.before_context.or(self.context).unwrap_or_default(),
+            after: self.after_context.or(self.context).unwrap_or_default(),
+            max_count: self.max_count,
+            with_heading: self.with_heading && !self.lineno,
+            show_meta: self.show_meta && !self.lineno,
+            sort: match self.sort.unwrap_or(SortArg::Walk) {
+                SortArg::Walk => MatchSort::Walk,
+                SortArg::Recent => MatchSort::Recent,
+            },
+            time: TimeFilter {
+                after: self.after.as_deref().map(parse_bound).transpose()?,
+                before: self.before.as_deref().map(parse_bound).transpose()?,
+            },
+        })
+    }
 }
 
 /// Runs the `match` command: prints each file that holds a line the
@@ -96,32 +220,50 @@ pub(crate) fn run(
     config: &Config,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    root::refuse_empty_path(args.path.as_deref())?;
+    let path = args.root.checked_path()?;
     if args.lines && args.lineno {
         return Err(CommandError::ExclusiveOptions {
             first: "--lines",
             second: "--lineno",
         });
     }
-    let resolved = root::resolve(
-        output,
-        config,
-        args.path.as_deref(),
-        Inside::Resolve,
-        context,
-    )?;
-    let hints = re::hints(&args.pattern).map_err(MatchError::Digits)?;
+    let options = args.options()?;
+    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
+    let pattern = if args.normalize_flags && args.ignore_case {
+        re::normalize_inline_ignore_case(&args.pattern)
+    } else {
+        Cow::Borrowed(args.pattern.as_str())
+    };
+    // Normalization preserves character positions. Report the original
+    // spelling on both compile and search failures.
+    let original_pattern = |mut error| {
+        if let MatchError::Invalid { pattern, .. }
+        | MatchError::Unsupported { pattern, .. }
+        | MatchError::Search { pattern, .. } = &mut error
+        {
+            pattern.clone_from(&args.pattern);
+        }
+        error
+    };
+    let hints = re::hints(&pattern).map_err(MatchError::Digits)?;
     let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
-    let compiled = matching::compile(&settings, &args.pattern, args.ignore_case);
+    let compiled = matching::compile(&settings, &pattern, args.ignore_case);
     if !matches!(compiled, Err(MatchError::Unsupported { .. })) {
         for hint in hints {
-            output.hint(match hint {
-                Hint::NestedSet => NESTED_SET,
-                Hint::SetOperation => SET_OPERATION,
-            })?;
+            output.hint(hint_line(hint))?;
         }
     }
-    let search = compiled?;
+    let search = compiled.map_err(original_pattern)?;
+    // Keep the simple scans for ordinary output, even with a byte limit.
+    let mode = if options != MatchOptions::default() {
+        MatchMode::Context(options, settings.timestamp().map_err(MatchError::Settings)?)
+    } else if args.lineno {
+        MatchMode::LineNumbers
+    } else if args.show_lines() {
+        MatchMode::Lines
+    } else {
+        MatchMode::Paths
+    };
     let fields = args.field.as_deref().map(fields);
     let mut listing = Listing::new(
         resolved.root,
@@ -129,13 +271,6 @@ pub(crate) fn run(
         &config.git,
     );
     let name = args.name.as_deref().unwrap_or_default();
-    let mode = if args.lines {
-        MatchMode::Lines
-    } else if args.lineno {
-        MatchMode::LineNumbers
-    } else {
-        MatchMode::Paths
-    };
     let Run { result, notices } = matching::match_mode(
         &mut listing,
         &search,
@@ -150,33 +285,140 @@ pub(crate) fn run(
             output.event(&notice)?;
         }
     }
-    let matched = result?;
+    let matched = result.map_err(original_pattern)?;
     // grep's convention: no match is the answer no, told on stderr.
     if matched.is_empty() {
         output.notice("No matches found.")?;
         return Ok(CommandOutcome::Negative);
     }
-    for file in &matched {
+    let budget = args.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
+    if !write_matches(output, &matched, args, budget, context)? {
+        output.notice(&format!("Output truncated at {budget} bytes."))?;
+    }
+    Ok(CommandOutcome::Success)
+}
+
+/// Writes complete lines or groups, returning false if the next one would
+/// exceed the byte budget. Each entry includes its final newline.
+fn write_matches(
+    output: &mut Output,
+    files: &[FileMatch],
+    args: &MatchArgs,
+    mut remaining: usize,
+    context: Context<'_>,
+) -> Result<bool, CommandError> {
+    let mut emit = |line: &str| -> Result<bool, CommandError> {
+        context.check_interrupt()?;
+        if line.len() > remaining {
+            return Ok(false);
+        }
+        remaining -= line.len();
+        output.data_text(line)?;
+        Ok(true)
+    };
+    let show_lines = args.show_lines();
+    let rich = args.with_heading || args.show_meta;
+    let mut seen = BTreeSet::new();
+    for (index, file) in files.iter().enumerate() {
         match file {
             FileMatch::Path(path) => {
-                context.check_interrupt()?;
-                output.data(path.as_str())?;
+                if !emit(&format!("{path}\n"))? {
+                    return Ok(false);
+                }
             }
             FileMatch::LineNumbers { path, lines } => {
-                for &line_number in lines {
-                    context.check_interrupt()?;
-                    output.data(&format!("{path}:{line_number}"))?;
+                for number in lines {
+                    if !emit(&format!("{path}:{number}\n"))? {
+                        return Ok(false);
+                    }
                 }
             }
             FileMatch::Lines { path, lines } => {
-                for (line_number, line) in lines {
-                    context.check_interrupt()?;
-                    output.data(&format!("{path}:{line_number}: {line}"))?;
+                for (number, line) in lines {
+                    if !emit(&format!("{path}:{number}: {line}\n"))? {
+                        return Ok(false);
+                    }
+                }
+            }
+            FileMatch::Group(group) if args.lineno => {
+                for line in &group.lines {
+                    if line.matched && !emit(&format!("{}:{}\n", group.path, line.number))? {
+                        return Ok(false);
+                    }
+                }
+            }
+            FileMatch::Group(group) if !show_lines => {
+                let path = group.path.as_str();
+                if seen.insert(path) && !emit(&format!("{path}\n"))? {
+                    return Ok(false);
+                }
+            }
+            FileMatch::Group(group) => {
+                let text = render_group(group, rich, index > 0, context)?;
+                if !emit(&text)? {
+                    return Ok(false);
                 }
             }
         }
     }
-    Ok(CommandOutcome::Success)
+    Ok(true)
+}
+
+/// Renders one group, including its separator.
+fn render_group(
+    group: &MatchGroup,
+    rich: bool,
+    separate: bool,
+    context: Context<'_>,
+) -> Result<String, CommandError> {
+    let mut out = String::new();
+    if rich {
+        if separate {
+            out.push('\n');
+        }
+        let _ = write!(out, "{}", group.path);
+        if let Some(meta) = &group.meta {
+            if let Some(date) = &group.event_date {
+                let _ = write!(out, "  {date}");
+            }
+            if !meta.title.is_empty() {
+                let _ = write!(out, "  {}", meta.title);
+            }
+        }
+        out.push('\n');
+        if let Some((number, heading)) = group.heading.as_deref()
+            && group
+                .lines
+                .first()
+                .is_none_or(|line| line.number != *number)
+        {
+            let _ = writeln!(out, "{number}  {heading}");
+        }
+    } else if separate {
+        out.push_str("--\n");
+    }
+    for line in &group.lines {
+        context.check_interrupt()?;
+        let separator = if line.matched { ':' } else { '-' };
+        if !rich {
+            let _ = write!(out, "{}{separator}", group.path);
+        }
+        let _ = write!(out, "{}{separator}", line.number);
+        if !rich || !line.text.is_empty() {
+            out.push(' ');
+            out.push_str(&line.text);
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Returns the line `wiki match` prints for `hint`, in v1's words.
+pub(super) fn hint_line(hint: Hint) -> &'static str {
+    match hint {
+        Hint::NestedSet => NESTED_SET,
+        Hint::SetOperation => SET_OPERATION,
+    }
 }
 
 /// Returns the frontmatter keys `--field` names, as v1 reads them: the

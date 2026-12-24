@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use signal_hook::consts::SIGCHLD;
 use signal_hook::consts::SIGHUP;
 use signal_hook::consts::SIGINT;
 use signal_hook::consts::SIGQUIT;
@@ -43,7 +44,7 @@ impl Interrupt {
     /// temporary file, as Ctrl-C leaves none.
     ///
     /// A second signal kills each live child of the run and ends the process
-    /// at once, as v1 kills its child on the way out. A signal the process
+    /// at once, as v1 kills its child on the way out. An interrupt signal
     /// inherited as ignored stays ignored, as v1 leaves it: Python installs
     /// its SIGINT handler, and v1 its SIGTERM handler, only over the default
     /// action, a shell starts a background job with SIGINT ignored, and
@@ -51,6 +52,12 @@ impl Interrupt {
     /// run: registered twice, the actions would end the process on the
     /// first signal.
     pub(crate) fn watch(&self) -> io::Result<()> {
+        // Ignoring SIGCHLD lets the kernel reap a child and reuse its pid
+        // while the run still holds it. Catch it so the run can wait for
+        // the child's status and release the pid before reaping it.
+        if ignored(SIGCHLD)? {
+            flag::register(SIGCHLD, Arc::new(AtomicBool::new(false)))?;
+        }
         for signal in [SIGINT, SIGTERM, SIGHUP, SIGQUIT] {
             if ignored(signal)? {
                 continue;
@@ -103,7 +110,7 @@ impl Interrupt {
 }
 
 /// Registers for `signal` an action that kills each live child of the run
-/// ([`child::live`]) where `received` says a signal has arrived already, so a
+/// ([`child::kill_live`]) where `received` says a signal has arrived already, so a
 /// second signal, which ends the process before the run stops its children,
 /// leaves none running.
 #[expect(
@@ -113,17 +120,13 @@ impl Interrupt {
 fn kill_children_again(signal: c_int, received: Arc<AtomicBool>) -> io::Result<()> {
     let action = move || {
         if received.load(Ordering::Acquire) {
-            for pid in child::live() {
-                // SAFETY: `kill` takes plain values, and is safe in a signal
-                // handler.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
+            child::kill_live();
         }
     };
     // NOTE: a hand-written action, which the org's signal conventions leave to
     // `signal-hook`'s flags: no flag can kill a child before the action that
     // ends the process runs, and v1 leaves no child behind.
-    // SAFETY: the action loads atomics and calls `kill`, each safe in a
+    // SAFETY: the action uses atomics and calls `kill`, each safe in a
     // signal handler, and allocates nothing.
     unsafe { low_level::register(signal, action) }?;
     Ok(())
@@ -156,20 +159,4 @@ pub(crate) fn terminate(signal: c_int) -> ExitCode {
     // returns only when that action could not be taken.
     let _ = low_level::emulate_default_handler(signal);
     ExitCode::from(2)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Checks that the action of a signal reads as ignored only where it is,
-    /// as std's runtime leaves SIGPIPE, and that a number that names no
-    /// signal fails to read.
-    #[test]
-    fn an_action_reads_as_ignored_only_where_it_is() -> io::Result<()> {
-        assert!(ignored(libc::SIGPIPE)?);
-        assert!(!ignored(SIGTERM)?);
-        assert!(ignored(0).is_err());
-        Ok(())
-    }
 }

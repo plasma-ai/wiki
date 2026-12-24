@@ -40,8 +40,7 @@ use crate::app::probe;
 use crate::app::probe::PatternEntry;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
-use crate::app::probe::format::patterns;
-use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::link;
 use crate::app::probe::name;
 use crate::app::probe::pytext;
@@ -69,14 +68,8 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 ];
 
 /// The patterns, with the operations v1 calls on each.
-pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
-    name: "WIKILINK",
-    home: "wiki_core::lint::WIKILINK",
-    text: Some(|| lint::WIKILINK.as_str()),
-    flags: || lint::WIKILINK.flags(),
-    operations: &[Operation::Finditer],
-    answer: |arguments| patterns::operated(&lint::WIKILINK, &[Operation::Finditer], arguments),
-}];
+pub(in crate::app::probe) const PATTERNS: &[PatternEntry] =
+    &[gateway!(WIKILINK, wiki_core::lint::WIKILINK, [Finditer])];
 
 /// Answers the issues and the notices of the checks `lint` makes of the
 /// file `path` whose text is `text`, as the rows `lint --json` writes for
@@ -198,7 +191,7 @@ fn checked_file(
     timestamp: &TimestampPolicy,
 ) -> ProbeOutcome {
     let masked = wiki_format::mask_code(file.text);
-    let (suppressed, mut issues) = lint::lint_regions(file.path, &masked);
+    let (suppressed, mut issues) = lint::lint_regions(file.path, &masked, file.text);
     issues.extend(lint::diff(file));
     if file.block.is_some() {
         issues.extend(lint::lint_unrepairable(file));

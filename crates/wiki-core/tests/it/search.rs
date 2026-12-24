@@ -1,16 +1,20 @@
-//! Tests for `search` and the SQLite built into the binary: the index kept
-//! level with the pages as they change, in a file of 2.0's own, a page that
-//! is not UTF-8, cannot be opened or is swapped for a FIFO after the walk, a
-//! corrupt index and others filled again, the fields a page is found by,
-//! each failure of a search, the order and the limit of what is found, the
-//! scope, and the queries refused.
+//! Recovery, ownership and read failures of the on-disk search index.
 
 use std::fs;
-use std::num::NonZeroU64;
+use std::io::Read as _;
+use std::os::unix;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
+use rusqlite::Connection;
+use rustix::fs::Access;
+use rustix::fs::access;
 use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
@@ -27,514 +31,631 @@ use wiki_core::walk::PatternSource;
 use crate::support;
 use crate::support::TestResult;
 
-/// A flag that asks each run to stop at its first check.
-static STOPPED: AtomicBool = AtomicBool::new(true);
+const WALRUS: Query<'static> = Query {
+    text: "walrus",
+    tag: None,
+    raw: false,
+    prefix: false,
+};
 
-/// A wiki in a temporary folder, with what a run of `search` takes.
-struct Sandbox {
+/// One searchable page and a cache reserved for the test's database and journals.
+struct Wiki {
     _guard: TempDir,
-    /// The wiki's root, resolved.
     root: PathBuf,
-    /// How a run runs git.
+    database: PathBuf,
+    settings: Settings,
     git: Git,
 }
 
-/// What one search returned: the path and the score of each page found, and
-/// the notices.
-struct Searched {
-    /// The pages found, best first, by path and score.
-    found: Vec<(String, f64)>,
-    /// The notices, as their descriptions.
-    notices: Vec<String>,
-}
-
-impl Sandbox {
-    /// Makes a sandbox whose wiki holds `files`, each a path below the root
-    /// and its bytes, beside its settings.
-    fn new(files: &[(&str, &[u8])]) -> TestResult<Self> {
+impl Wiki {
+    fn new() -> TestResult<Self> {
         let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let root = guard.path().canonicalize()?.join("w");
-        fs::create_dir_all(root.join(".wiki"))?;
+        let root = guard.path().canonicalize()?.join("wiki");
+        fs::create_dir_all(root.join(".wiki/cache"))?;
         fs::write(root.join(".wiki/settings.json"), "{}\n")?;
-        let sandbox = Self {
+        fs::write(root.join("ice.md"), "walrus\n")?;
+        let database = root.join(".wiki/cache/search.v2.db");
+        let settings = Settings::new(root.clone(), Vec::new());
+        Ok(Self {
             _guard: guard,
             root,
+            database,
+            settings,
             git: support::git(),
-        };
-        for (name, bytes) in files {
-            sandbox.write(name, bytes)?;
-        }
-        Ok(sandbox)
-    }
-
-    /// Writes `bytes` to the file `name` below the root.
-    fn write(&self, name: &str, bytes: &[u8]) -> TestResult {
-        let path = self.root.join(name);
-        fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
-        fs::write(path, bytes)?;
-        Ok(())
-    }
-
-    /// Searches the wiki for `text`, within `name`, for at most `limit`
-    /// pages.
-    fn search(&self, text: &str, name: &str, limit: Option<u64>) -> Result<Searched, SearchError> {
-        let query = Query {
-            text,
-            tag: None,
-            prefix: false,
-            raw: false,
-        };
-        self.query(&query, name, limit, support::running())
-    }
-
-    /// Runs `query` on the wiki, within `name`, for at most `limit` pages,
-    /// under `context`.
-    fn query(
-        &self,
-        query: &Query<'_>,
-        name: &str,
-        limit: Option<u64>,
-        context: Context<'_>,
-    ) -> Result<Searched, SearchError> {
-        let settings = Settings::new(self.root.clone(), Vec::new());
-        let mut listing = Listing::new(
-            self.root.clone(),
-            PatternSource::Settings(&settings),
-            &self.git,
-        );
-        let run = search::search(
-            &mut listing,
-            &settings,
-            query,
-            name,
-            limit.and_then(NonZeroU64::new),
-            context,
-        );
-        Ok(Searched {
-            found: run
-                .result?
-                .into_iter()
-                .map(|page| (page.path, page.score))
-                .collect(),
-            notices: run.notices.iter().map(Notice::description).collect(),
         })
     }
 
-    /// Returns the paths `search` finds for `text` in the whole wiki.
-    fn paths(&self, text: &str) -> TestResult<Vec<String>> {
-        Ok(self
-            .search(text, "", None)?
-            .found
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect())
+    fn listing(&self) -> Listing<'_> {
+        Listing::new(
+            self.root.clone(),
+            PatternSource::Settings(&self.settings),
+            &self.git,
+        )
+    }
+
+    /// Searches with a fresh walk and connection.
+    fn paths(&self, text: &str) -> Result<Vec<String>, SearchError> {
+        let query = Query { text, ..WALRUS };
+        let run = search::search(
+            &mut self.listing(),
+            &self.settings,
+            &query,
+            "",
+            None,
+            support::running(),
+        );
+        Ok(run.result?.into_iter().map(|hit| hit.path).collect())
+    }
+
+    /// Checks both the refusal and the original bytes, including the journal mode.
+    fn assert_preserved(&self) -> TestResult {
+        let original = fs::read(&self.database)?;
+        let result = self.paths("walrus");
+        assert!(
+            matches!(result, Err(SearchError::UnknownDatabase)),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(&self.database)?, original);
+        Ok(())
     }
 }
 
-/// Checks that the bundled SQLite makes a full-text table and matches a row of
-/// it, which a library built without FTS5 cannot do.
-#[test]
-fn bundled_sqlite_matches_a_row_of_a_full_text_table() -> TestResult {
-    search::check_full_text()?;
+/// Checks that rebuilding a partial index restores unchanged pages once and later edits replace them.
+#[test_case("DROP TABLE notes_fts"; "full text")]
+#[test_case("UPDATE meta SET value = '7'; UPDATE notes_fts SET body = ''"; "old text extraction")]
+#[test_case("UPDATE meta SET value = '7'; DROP TABLE notes_fts"; "prior schema without postings")]
+#[test_case("DROP TABLE files"; "signatures")]
+#[test_case("DELETE FROM files"; "missing signature row")]
+#[test_case("DELETE FROM notes_fts"; "missing full text row")]
+#[test_case("UPDATE files SET fts_rowid = fts_rowid + 1"; "broken full text reference")]
+#[test_case("DROP TABLE meta; DELETE FROM notes_fts"; "metadata")]
+#[test_case("DELETE FROM meta; DELETE FROM notes_fts"; "schema version")]
+#[test_case("DROP TABLE notes_fts_config"; "configuration")]
+#[test_case("DELETE FROM notes_fts_config WHERE k = 'version'"; "FTS version")]
+#[test_case("DROP TABLE notes_fts_content"; "content")]
+#[test_case("DELETE FROM notes_fts_content"; "match missing its content")]
+#[test_case("DROP TABLE notes_fts_data"; "data")]
+#[test_case("DROP TABLE notes_fts_idx"; "postings")]
+#[test_case("DROP TABLE notes_fts_docsize"; "document sizes")]
+fn incomplete_indexes_are_rebuilt_as_a_whole(damage: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Connection::open(&wiki.database)?.execute_batch(damage)?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    fs::write(wiki.root.join("ice.md"), "beluga whale\n")?;
+    assert!(wiki.paths("walrus")?.is_empty());
+    assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
     Ok(())
 }
 
-/// Checks that each search sees the pages as they are now: a page added,
-/// one changed and one removed after the index was filled, and that index
-/// pages are never found.
-#[test]
-fn the_index_follows_the_pages_as_they_change() -> TestResult {
-    let sandbox = Sandbox::new(&[
-        ("_index.md", b"# w\n\nwalrus listed here\n"),
-        ("a.md", b"# a\n\nwalrus\n"),
-        ("b.md", b"# b\n\nnothing\n"),
-    ])?;
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-    sandbox.write("b.md", b"# b\n\nthe walrus came\n")?;
-    sandbox.write("c/d.md", b"# d\n\nwalrus too\n")?;
-    fs::remove_file(sandbox.root.join("a.md"))?;
-    let mut found = sandbox.paths("walrus")?;
-    found.sort();
-    assert_eq!(found, ["b.md", "c/d.md"]);
-    assert!(sandbox.root.join(".wiki/cache/.gitignore").is_file());
-    Ok(())
-}
-
-/// Checks that the index goes to the file of 2.0, and that v1's index and
-/// the files of its write-ahead log are never read, changed or removed: a
-/// v1 index that is no database stays as it was.
-#[test]
-fn the_index_is_kept_in_a_file_of_its_own() -> TestResult {
-    let v1: [(&str, &[u8]); 3] = [
+/// Checks that upgrading old signatures restores descriptions missed after byte order marks.
+#[test_case("3", true; "signatures without row IDs")]
+#[test_case("4", false; "unchanged frontmatter")]
+#[test_case("5", true; "missing full text table")]
+#[test_case("6", false; "previous signatures")]
+#[test_case("6", true; "previous signatures without full text")]
+fn a_legacy_index_rereads_unchanged_frontmatter(version: &str, missing: bool) -> TestResult {
+    let wiki = Wiki::new()?;
+    fs::write(
+        wiki.root.join("ice.md"),
+        "---\nname: ice\n\u{feff}\u{feff}\u{feff}desc: orbit\n---\nbody\n",
+    )?;
+    assert_eq!(wiki.paths("orbit")?, ["ice.md"]);
+    let index = Connection::open(&wiki.database)?;
+    index.execute_batch(
+        "DROP TABLE files;
+        CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);
+        UPDATE notes_fts SET desc = '';",
+    )?;
+    let page = fs::metadata(wiki.root.join("ice.md"))?;
+    index.execute(
+        "INSERT INTO files VALUES ('ice.md', ?, ?)",
         (
-            ".wiki/cache/search.db",
-            b"no database at all, but long enough to read",
+            page.mtime() * 1_000_000_000 + page.mtime_nsec(),
+            i64::try_from(page.size())?,
         ),
-        (".wiki/cache/search.db-wal", b"no log at all"),
-        (".wiki/cache/search.db-shm", b"no shared memory at all"),
-    ];
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    for (name, bytes) in v1 {
-        sandbox.write(name, bytes)?;
+    )?;
+    if version != "3" {
+        index.execute_batch(
+            "ALTER TABLE files ADD COLUMN fts_rowid INTEGER;
+            UPDATE files SET fts_rowid = (SELECT rowid FROM notes_fts);",
+        )?;
     }
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-    for (name, bytes) in v1 {
-        assert_eq!(fs::read(sandbox.root.join(name))?, bytes, "{name}");
+    if missing {
+        index.execute_batch("DROP TABLE notes_fts")?;
     }
-    assert!(sandbox.root.join(".wiki/cache/search.v2.db").is_file());
+    index.execute(
+        "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+        (version,),
+    )?;
+    drop(index);
+    assert_eq!(wiki.paths("orbit")?, ["ice.md"]);
     Ok(())
 }
 
-/// Checks that a page that is not UTF-8 is told once, when it is first
-/// tried, and again once it changes, that the pages beside it are found,
-/// and that its record goes with it.
-#[test]
-fn a_page_that_cannot_be_read_is_told_once_until_it_changes() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("bad.md", b"\xff walrus\n")])?;
-    let skip = "Skipping bad.md: unreadable, or not valid UTF-8";
-    let first = sandbox.search("walrus", "", None)?;
-    assert_eq!(first.notices, [skip]);
-    assert_eq!(first.found.len(), 1);
-    assert!(sandbox.search("walrus", "", None)?.notices.is_empty());
-    sandbox.write("bad.md", b"\xfe\xff walrus walrus\n")?;
-    assert_eq!(sandbox.search("walrus", "", None)?.notices, [skip]);
-    fs::remove_file(sandbox.root.join("bad.md"))?;
-    let gone = sandbox.search("walrus", "", None)?;
-    assert_eq!((gone.found.len(), gone.notices.len()), (1, 0));
-    Ok(())
-}
-
-/// Checks that a page whose read fails for a reason that can pass with no
-/// change to the page, here a mode it may not be read under, is told on
-/// each search, and found once it can be read, its time and size as they
-/// were.
-#[test]
-fn a_page_that_cannot_be_opened_is_found_once_it_can_be() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("shut.md", b"walrus\n")])?;
-    let skip = "Skipping shut.md: unreadable, or not valid UTF-8";
-    let shut = sandbox.root.join("shut.md");
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000))?;
-    for _ in 0..2 {
-        let searched = sandbox.search("walrus", "", None)?;
-        assert_eq!(searched.notices, [skip]);
-        assert_eq!(searched.found.len(), 1);
+/// Checks that local header or data damage is repaired from the current files.
+#[test_case(true; "header")]
+#[test_case(false; "data pages")]
+fn only_identifiable_damage_allows_replacement(header: bool) -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    let size: u32 =
+        Connection::open(&wiki.database)?.query_row("PRAGMA page_size", (), |row| row.get(0))?;
+    let mut bytes = fs::read(&wiki.database)?;
+    if header {
+        bytes[..16].fill(0xff);
+    } else {
+        bytes[usize::try_from(size)?..].fill(0xff);
     }
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o644))?;
-    let mut found = sandbox.paths("walrus")?;
-    found.sort();
-    assert_eq!(found, ["a.md", "shut.md"]);
+    fs::write(&wiki.database, bytes)?;
+    fs::write(wiki.root.join("ice.md"), "a seal\n")?;
+    assert_eq!(wiki.paths("seal")?, ["ice.md"]);
+    assert!(wiki.paths("walrus")?.is_empty());
     Ok(())
 }
 
-/// Checks that a page swapped for a FIFO after the walk lists it is skipped
-/// with the read notice, as a page that cannot be read is, and that the
-/// pages beside it are found: a read of the FIFO would hold the search
-/// until a writer came.
-///
-/// The listing keeps the folder as the first walk read it, so the search's
-/// walk lists the page the FIFO took the place of.
+/// Checks that recovery never unlinks a read-only file through a writable parent.
 #[test]
-fn a_page_swapped_for_a_fifo_after_the_walk_is_skipped() -> TestResult {
-    let sandbox = Sandbox::new(&[
-        ("core/keep.md", b"walrus\n"),
-        ("core/swapped.md", b"walrus\n"),
-    ])?;
-    let settings = Settings::new(sandbox.root.clone(), Vec::new());
-    let mut listing = Listing::new(
-        sandbox.root.clone(),
-        PatternSource::Settings(&settings),
-        &sandbox.git,
+fn a_damaged_read_only_index_is_rebuilt_privately() -> TestResult {
+    let wiki = Wiki::new()?;
+    let damaged = [0xff; 512];
+    fs::write(&wiki.database, damaged)?;
+    fs::set_permissions(&wiki.database, fs::Permissions::from_mode(0o444))?;
+    if access(&wiki.database, Access::WRITE_OK).is_ok() {
+        return Ok(());
+    }
+    let inode = fs::metadata(&wiki.database)?.ino();
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    assert_eq!(fs::metadata(&wiki.database)?.ino(), inode);
+    assert_eq!(fs::read(&wiki.database)?, damaged);
+    Ok(())
+}
+
+/// Checks that a corrupt header cannot leave the rollback journal orphaned.
+#[test]
+fn recovery_keeps_a_rollback_journal_with_its_database() -> TestResult {
+    let wiki = Wiki::new()?;
+    let journal = wiki.database.with_extension("db-journal");
+    fs::write(&wiki.database, [0xff; 512])?;
+    fs::write(&journal, b"\0keep")?;
+    wiki.assert_preserved()?;
+    assert_eq!(fs::read(journal)?, b"\0keep");
+    Ok(())
+}
+
+/// Checks that a damaged catalog cannot establish ownership even when the header is intact.
+#[test]
+fn an_unreadable_catalog_prevents_replacement() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    let mut bytes = fs::read(&wiki.database)?;
+    // The catalog page type immediately follows SQLite's 100-byte header.
+    bytes[100] = 0;
+    fs::write(&wiki.database, bytes)?;
+    wiki.assert_preserved()
+}
+
+/// Checks that similar names, versions and even a real wiki index do not authorize deleting foreign data.
+#[test_case(false, "CREATE TABLE files (draft TEXT); INSERT INTO files VALUES ('keep')"; "same table name")]
+#[test_case(false, "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES ('schema_version', '3')"; "version alone")]
+#[test_case(false, "CREATE VIRTUAL TABLE notes_fts USING fts5(body)"; "another full text index")]
+#[test_case(false, "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO meta VALUES ('schema_version', 'external')"; "another tracker")]
+#[test_case(false, "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, fts_rowid INTEGER);
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+    INSERT INTO meta VALUES ('schema_version', '7')"; "mismatched signature version")]
+#[test_case(false, "PRAGMA application_id = 42"; "another application")]
+#[test_case(true, "INSERT INTO meta VALUES ('author', 'Ada')"; "foreign metadata")]
+#[test_case(true, "CREATE TABLE drafts (body TEXT)"; "foreign table")]
+#[test_case(true, "DROP TABLE notes_fts_data; CREATE TABLE notes_fts_data (draft TEXT)"; "foreign backing table")]
+#[test_case(true, "CREATE TRIGGER files AFTER DELETE ON files BEGIN SELECT 1; END"; "foreign trigger")]
+fn foreign_and_mixed_databases_are_preserved(warm: bool, schema: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    if warm {
+        assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+        // An incomplete index would ordinarily be rebuilt.
+        Connection::open(&wiki.database)?.execute_batch("DELETE FROM meta")?;
+    }
+    Connection::open(&wiki.database)?.execute_batch(schema)?;
+    wiki.assert_preserved()?;
+    let log = wiki.database.with_extension("db-wal");
+    fs::write(&log, b"")?;
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o444))?;
+    wiki.assert_preserved()
+}
+
+/// Checks that the last SQLite close cannot checkpoint another application's pending writes.
+#[test]
+fn an_uncheckpointed_foreign_log_survives_the_refusal() -> TestResult {
+    let wiki = Wiki::new()?;
+    let other = wiki.root.with_file_name("drafts.db");
+    let writer = Connection::open(&other)?;
+    writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE drafts (body TEXT); INSERT INTO drafts VALUES ('keep')")?;
+    let pending = fs::read(other.with_extension("db-wal"))?;
+    let log = wiki.database.with_extension("db-wal");
+    fs::copy(&other, &wiki.database)?;
+    fs::write(&log, &pending)?;
+    drop(writer);
+
+    wiki.assert_preserved()?;
+    assert_eq!(fs::read(log)?, pending);
+    Ok(())
+}
+
+/// Checks that a new index cannot erase orphaned SQLite files but an empty log is harmless.
+#[test_case("db-wal"; "write ahead log")]
+#[test_case("db-shm"; "shared memory")]
+#[test_case("db-journal"; "rollback journal")]
+fn a_nonempty_journal_prevents_creation(extension: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    let journal = wiki.database.with_extension(extension);
+    fs::write(&journal, b"other data")?;
+    assert!(matches!(
+        wiki.paths("walrus"),
+        Err(SearchError::UnknownDatabase)
+    ));
+    assert_eq!(fs::read(&journal)?, b"other data");
+    assert!(!wiki.database.try_exists()?);
+    fs::write(&journal, b"")?;
+    if extension != "db-journal" {
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o444))?;
+    }
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that an untracked cache link permits creation but never disposal of an unknown file.
+#[test]
+fn a_linked_cache_protects_an_unknown_header() -> TestResult {
+    let wiki = Wiki::new()?;
+    let cache = wiki.root.join(".wiki/cache");
+    let other = wiki.root.with_file_name("elsewhere");
+    fs::rename(&cache, &other)?;
+    unix::fs::symlink(&other, &cache)?;
+    fs::write(&wiki.database, "a draft at the cache path")?;
+    wiki.assert_preserved()?;
+    fs::write(&wiki.database, b"")?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that cancellation stops a wait for creation, recovery or refresh without
+/// publishing a new index, rolling back a writer or losing a pending edit.
+#[test_case(false, false; "creation")]
+#[test_case(true, false; "refresh")]
+#[test_case(true, true; "recovery while another search holds the index")]
+fn a_locked_refresh_is_interruptible(warm: bool, damaged: bool) -> TestResult {
+    let wiki = Wiki::new()?;
+    let cache = fs::File::open(wiki.root.join(".wiki/cache"))?;
+    let writer = if damaged {
+        fs::write(&wiki.database, [0xff; 512])?;
+        cache.lock_shared()?;
+        None
+    } else if warm {
+        assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+        let writer = Connection::open(&wiki.database)?;
+        writer.execute_batch("BEGIN IMMEDIATE")?;
+        Some(writer)
+    } else {
+        cache.lock()?;
+        None
+    };
+    fs::write(wiki.root.join("ice.md"), "beluga whale\n")?;
+
+    let stop = AtomicBool::new(false);
+    let (send, receive) = mpsc::channel();
+    let result = thread::scope(|scope| {
+        scope.spawn(|| {
+            let run = search::search(
+                &mut wiki.listing(),
+                &wiki.settings,
+                &WALRUS,
+                "",
+                None,
+                Context::new(&stop),
+            );
+            let _ = send.send(run.result);
+        });
+        let blocked = receive.recv_timeout(Duration::from_millis(200));
+        stop.store(true, Ordering::Release);
+        let result = receive.recv_timeout(Duration::from_secs(3));
+        drop(cache);
+        if let Some(writer) = writer {
+            writer.execute_batch("ROLLBACK")?;
+        }
+        assert!(
+            matches!(blocked, Err(mpsc::RecvTimeoutError::Timeout)),
+            "{blocked:?}"
+        );
+        Ok::<_, rusqlite::Error>(result)
+    })??;
+    assert!(
+        matches!(result, Err(SearchError::Interrupted(_))),
+        "{result:?}"
     );
+    assert_eq!(wiki.database.try_exists()?, warm);
+    if damaged {
+        assert_eq!(fs::read(&wiki.database)?, [0xff; 512]);
+    }
+    assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that a read-only index with a live writer still returns current results without replacement.
+#[test_case("db"; "index")]
+#[test_case("db-wal"; "write ahead log")]
+#[test_case("db-shm"; "shared memory")]
+fn read_only_search_leaves_a_live_index_in_place(extension: &str) -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    let original = fs::read(&wiki.database)?;
+    let inode = fs::metadata(&wiki.database)?.ino();
+    // Hold this handle until the writer closes. An earlier close would release
+    // the process's SQLite locks. Leave a committed change in the log.
+    let mut file = fs::File::open(&wiki.database)?;
+    let writer = Connection::open(&wiki.database)?;
+    writer.execute_batch(
+        "UPDATE meta SET value = '4' WHERE key = 'schema_version'; BEGIN IMMEDIATE",
+    )?;
+    let member = wiki.database.with_extension(extension);
+    fs::set_permissions(&member, fs::Permissions::from_mode(0o444))?;
+    if access(&member, Access::WRITE_OK).is_ok() {
+        return Ok(());
+    }
+    fs::write(wiki.root.join("ice.md"), "a beluga whale\n")?;
+    assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
+    assert_eq!(fs::metadata(&wiki.database)?.ino(), inode);
+    assert!(fs::metadata(&member)?.permissions().readonly());
+    let mut after = Vec::new();
+    file.read_to_end(&mut after)?;
+    assert_eq!(after, original);
+    fs::set_permissions(&member, fs::Permissions::from_mode(0o644))?;
+    writer.execute_batch("ROLLBACK")?;
+    drop(writer);
+    assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that an inaccessible database is kept for the next query.
+#[test]
+fn an_open_failure_does_not_trigger_corruption_recovery() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    let original = fs::read(&wiki.database)?;
+    fs::set_permissions(&wiki.database, fs::Permissions::from_mode(0o000))?;
+    if access(&wiki.database, Access::READ_OK).is_err() {
+        let result = wiki.paths("walrus");
+        assert!(matches!(result, Err(SearchError::Index(_))), "{result:?}");
+    }
+    fs::set_permissions(&wiki.database, fs::Permissions::from_mode(0o644))?;
+    assert_eq!(fs::read(&wiki.database)?, original);
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that replacing a listed page cannot block a read or index an outside file.
+#[test_case(false; "fifo")]
+#[test_case(true; "symlink")]
+fn a_non_file_substituted_after_listing_is_skipped(link: bool) -> TestResult {
+    let wiki = Wiki::new()?;
+    let swapped = wiki.root.join("swapped.md");
+    fs::write(&swapped, "walrus\n")?;
+    let mut listing = wiki.listing();
     let context = support::running();
     listing.walk(&RelativePath::root(), context).result?;
-    let swapped = sandbox.root.join("core/swapped.md");
     fs::remove_file(&swapped)?;
-    support::fifo(&swapped)?;
-    let query = Query {
-        text: "walrus",
-        tag: None,
-        prefix: false,
-        raw: false,
-    };
-    let run = search::search(&mut listing, &settings, &query, "", None, context);
-    let found: Vec<String> = run.result?.into_iter().map(|page| page.path).collect();
-    assert_eq!(found, ["core/keep.md"]);
-    let notices: Vec<String> = run.notices.iter().map(Notice::description).collect();
-    assert_eq!(
-        notices,
-        ["Skipping core/swapped.md: unreadable, or not valid UTF-8"]
-    );
-    Ok(())
-}
-
-/// Checks that an index that is no database is made anew.
-#[test]
-fn a_corrupt_index_is_made_anew() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    sandbox.write(
-        ".wiki/cache/search.v2.db",
-        b"no database at all, but long enough to read",
-    )?;
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-    Ok(())
-}
-
-/// Checks that a temporary failure to open a healthy index leaves it in
-/// place for the next search.
-#[test]
-fn an_index_that_cannot_be_opened_is_kept() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-    let database = sandbox.root.join(".wiki/cache/search.v2.db");
-    let original = fs::read(&database)?;
-    let permissions = fs::metadata(&database)?.permissions();
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o000))?;
-    let result = sandbox.search("walrus", "", None);
-    fs::set_permissions(&database, permissions)?;
-    assert!(matches!(result, Err(SearchError::Index(_))));
-    assert_eq!(fs::read(database)?, original);
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-    Ok(())
-}
-
-/// Checks that an index SQLite cannot write, one beside a write-ahead log
-/// another user left, and one of another version are each filled again.
-#[test]
-fn an_index_that_cannot_serve_is_filled_again() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    let cache = sandbox.root.join(".wiki/cache");
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-
-    let database = cache.join("search.v2.db");
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o444))?;
-    sandbox.write("b.md", b"walrus too\n")?;
-    assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
-
-    sandbox.write(".wiki/cache/search.v2.db-wal", b"")?;
-    fs::set_permissions(
-        cache.join("search.v2.db-wal"),
-        fs::Permissions::from_mode(0o444),
-    )?;
-    assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
-
-    // Rows emptied under an index of another version are filled again, as
-    // the version drops the tables.
-    let connection = rusqlite::Connection::open(&database)?;
-    connection.execute_batch(
-        "DELETE FROM notes_fts; UPDATE meta SET value = '2' WHERE key = 'schema_version';",
-    )?;
-    drop(connection);
-    assert_eq!(sandbox.paths("walrus")?, ["a.md", "b.md"]);
-    Ok(())
-}
-
-/// Checks that a partial index is rebuilt as a whole, so each unchanged
-/// page is found once and the next edit replaces its original row.
-#[test_case("DROP TABLE notes_fts" ; "missing full text table")]
-#[test_case("DROP TABLE files" ; "missing signatures")]
-#[test_case("DELETE FROM meta; DELETE FROM notes_fts" ; "missing version")]
-fn an_incomplete_index_is_filled_again(damage: &str) -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-    let database = sandbox.root.join(".wiki/cache/search.v2.db");
-    let connection = rusqlite::Connection::open(database)?;
-    connection.execute_batch(damage)?;
-    drop(connection);
-
-    assert_eq!(sandbox.paths("walrus")?, ["a.md"]);
-    sandbox.write("a.md", b"beluga whale\n")?;
-    assert!(sandbox.paths("walrus")?.is_empty());
-    assert_eq!(sandbox.paths("beluga")?, ["a.md"]);
-    Ok(())
-}
-
-/// Checks that editing and removing pages replaces or drops their indexed
-/// full-text rows cleanly without leaving stale hits or orphan rows behind.
-#[test]
-fn edits_and_removals_leave_no_stale_fts_rows() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"narwhal\n"), ("b.md", b"walrus\n")])?;
-    assert_eq!(sandbox.paths("narwhal")?, ["a.md"]);
-    assert_eq!(sandbox.paths("walrus")?, ["b.md"]);
-
-    sandbox.write("a.md", b"beluga\n")?;
-    fs::remove_file(sandbox.root.join("b.md"))?;
-    assert!(sandbox.paths("narwhal")?.is_empty());
-    assert!(sandbox.paths("walrus")?.is_empty());
-    assert_eq!(sandbox.paths("beluga")?, ["a.md"]);
-
-    let db = rusqlite::Connection::open(sandbox.root.join(".wiki/cache/search.v2.db"))?;
-    let fts_count: i64 = db.query_row("SELECT COUNT(*) FROM notes_fts", (), |r| r.get(0))?;
-    let files_count: i64 = db.query_row("SELECT COUNT(*) FROM files", (), |r| r.get(0))?;
-    assert_eq!(fts_count, 1);
-    assert_eq!(files_count, 1);
-    Ok(())
-}
-
-/// Checks that a page is found by each field of its row: its name and its
-/// title where they differ from its stem, its description, a heading, its
-/// tags, and a prefix of a word under `prefix`. Byte order marks before
-/// the name must not shift the tags field onto its preceding comment.
-#[test_case("seal", false ; "the name")]
-#[test_case("otter", false ; "the title")]
-#[test_case("haddock", false ; "the description")]
-#[test_case("kelp", false ; "a heading")]
-#[test_case("arctic", false ; "a tag")]
-#[test_case("walr", true ; "a prefix")]
-fn a_page_is_found_by_each_field(text: &str, prefix: bool) -> TestResult {
-    let sandbox = Sandbox::new(&[(
-        "a.md",
-        "---\n\u{feff}\u{feff}name: seal\ntitle: otter\ndesc: haddock\n# tags\ntags: [arctic]\n---\n\n\
-        ## kelp\n\nwalrus\n".as_bytes(),
-    )])?;
-    let query = Query {
-        text,
-        tag: None,
-        prefix,
-        raw: false,
-    };
-    let searched = sandbox.query(&query, "", None, support::running())?;
-    let paths: Vec<&str> = searched
-        .found
-        .iter()
-        .map(|(path, _)| path.as_str())
-        .collect();
-    assert_eq!(paths, ["a.md"]);
-    Ok(())
-}
-
-/// Checks each failure of a search: a scope that names no folder, an
-/// interrupt met as the scope resolves and as the walk lists, a folder the
-/// walk cannot list, a cache folder that cannot be made or written, and
-/// an index that cannot be opened.
-#[test]
-fn each_failure_of_a_search_is_its_own() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n"), ("shut/b.md", b"walrus\n")])?;
-    let query = Query {
-        text: "walrus",
-        tag: None,
-        prefix: false,
-        raw: false,
-    };
-
-    let missing = sandbox.search("walrus", "missing", None).err();
-    assert_eq!(
-        missing.map(|error| error.to_string()).as_deref(),
-        Some("Wiki folder not found: 'missing'")
-    );
-    for name in ["shut", ""] {
-        let stopped = sandbox
-            .query(&query, name, None, Context::new(&STOPPED))
-            .err();
-        assert!(
-            matches!(stopped, Some(SearchError::Interrupted(_))),
-            "{name:?}: {stopped:?}"
-        );
+    if link {
+        let outside = wiki.root.with_file_name("elsewhere.md");
+        fs::write(&outside, "walrus\n")?;
+        unix::fs::symlink(outside, &swapped)?;
+    } else {
+        support::fifo(&swapped)?;
     }
 
-    let shut = sandbox.root.join("shut");
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000))?;
-    let unlisted = sandbox.search("walrus", "", None).err();
-    fs::set_permissions(&shut, fs::Permissions::from_mode(0o755))?;
+    let run = search::search(&mut listing, &wiki.settings, &WALRUS, "", None, context);
+    let found = run.result?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "ice.md");
+    assert!(matches!(run.notices.as_slice(), [Notice::ReadSkip { path }] if path == "swapped.md"));
+    Ok(())
+}
+
+/// Checks that a warm search stays read-only when a later addition sorts first.
+#[test]
+fn a_warm_search_matches_signatures_by_path() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    fs::write(wiki.root.join("bay.md"), "beluga whale\n")?;
+    assert_eq!(wiki.paths("beluga")?, ["bay.md"]);
+
+    let writer = Connection::open(&wiki.database)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    assert_eq!(wiki.paths("beluga")?, ["bay.md"]);
+    Ok(())
+}
+
+/// Checks that a failed stat preserves the last readable text until the page is known to be gone.
+#[test]
+fn a_page_that_cannot_be_statted_keeps_its_hit() -> TestResult {
+    let wiki = Wiki::new()?;
+    let folder = wiki.root.join("notes");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("seal.md"), "walrus\n")?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md", "notes/seal.md"]);
+    let mut listing = wiki.listing();
+    let context = support::running();
+    listing.walk(&RelativePath::root(), context).result?;
+    // A component that stopped being a directory makes stat fail with
+    // ENOTDIR even when the test runs as root.
+    fs::rename(&folder, wiki.root.join(".moved"))?;
+    fs::write(&folder, b"")?;
+    // The page keeps its entry, so even a writer holding the lock need
+    // not delay the result.
+    let writer = Connection::open(&wiki.database)?;
+    writer.execute_batch("BEGIN IMMEDIATE")?;
+    let run = search::search(&mut listing, &wiki.settings, &WALRUS, "", None, context);
+    writer.execute_batch("ROLLBACK")?;
+    assert_eq!(run.result?.len(), 2);
     assert!(
-        matches!(unlisted, Some(SearchError::Walk(_))),
-        "{unlisted:?}"
+        matches!(run.notices.as_slice(), [Notice::ReadSkip { path }] if path == "notes/seal.md")
     );
 
-    let cache = sandbox.root.join(".wiki/cache");
-    assert!(!cache.try_exists()?);
-    sandbox.write(".wiki/cache", b"")?;
-    let unmade = sandbox.search("walrus", "", None).err();
-    assert!(
-        matches!(unmade, Some(SearchError::Cache { .. })),
-        "{unmade:?}"
-    );
+    fs::remove_file(&folder)?;
+    let run = search::search(&mut listing, &wiki.settings, &WALRUS, "", None, context);
+    let found = run.result?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, "ice.md");
+    assert!(run.notices.is_empty(), "{:?}", run.notices);
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Ok(())
+}
+
+/// Checks that marking pages read-only keeps their existing full-text entries.
+#[test]
+fn making_pages_read_only_does_not_reindex_them() -> TestResult {
+    let wiki = Wiki::new()?;
+    fs::write(wiki.root.join("sea.md"), "beluga\n")?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    // The file signatures may change, but the FTS5 index blocks should not.
+    let observer = Connection::open(&wiki.database)?;
+    let postings = || {
+        observer.query_row(
+            "SELECT group_concat(hex(block) ORDER BY id) FROM notes_fts_data",
+            (),
+            |row| row.get::<_, String>(0),
+        )
+    };
+    let original = postings()?;
+    for name in ["ice.md", "sea.md"] {
+        fs::set_permissions(wiki.root.join(name), fs::Permissions::from_mode(0o444))?;
+    }
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    assert_eq!(postings()?, original);
+
+    // The next search should find the refreshed signatures without writing.
+    let version = || observer.query_row("PRAGMA data_version", (), |row| row.get::<_, i64>(0));
+    let refreshed = version()?;
+    assert_eq!(wiki.paths("beluga")?, ["sea.md"]);
+    assert_eq!(version()?, refreshed);
+    Ok(())
+}
+
+/// Checks that a permissions failure is retried without a change to the file's size or time.
+#[test]
+fn a_transient_read_failure_does_not_cache_an_empty_hit() -> TestResult {
+    let wiki = Wiki::new()?;
+    let page = wiki.root.join("shut.md");
+    fs::write(&page, "walrus\n")?;
+    fs::set_permissions(&page, fs::Permissions::from_mode(0o000))?;
+    if access(&page, Access::READ_OK).is_ok() {
+        return Ok(());
+    }
+    for _ in 0..2 {
+        let mut listing = wiki.listing();
+        let run = search::search(
+            &mut listing,
+            &wiki.settings,
+            &WALRUS,
+            "",
+            None,
+            support::running(),
+        );
+        let found = run.result?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, "ice.md");
+        assert!(matches!(run.notices.as_slice(), [Notice::ReadSkip { path }] if path == "shut.md"));
+    }
+    fs::set_permissions(page, fs::Permissions::from_mode(0o644))?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md", "shut.md"]);
+    Ok(())
+}
+
+/// Checks that interruption and walk failure take precedence over preparing the cache.
+#[test]
+fn an_incomplete_walk_never_opens_the_index() -> TestResult {
+    let wiki = Wiki::new()?;
+    let folder = wiki.root.join("notes");
+    fs::create_dir(&folder)?;
+    let stopped = AtomicBool::new(true);
+    for name in ["", "notes"] {
+        let mut listing = wiki.listing();
+        let run = search::search(
+            &mut listing,
+            &wiki.settings,
+            &WALRUS,
+            name,
+            None,
+            Context::new(&stopped),
+        );
+        assert!(matches!(run.result, Err(SearchError::Interrupted(_))));
+    }
+    assert!(!wiki.database.try_exists()?);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
+    if access(&folder, Access::READ_OK).is_err() {
+        let result = wiki.paths("walrus");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+        assert!(matches!(result, Err(SearchError::Walk(_))), "{result:?}");
+        assert!(!wiki.database.try_exists()?);
+    }
+    Ok(())
+}
+
+/// Checks that a blocked cache or database path is reported without replacing the obstruction.
+#[test]
+fn search_never_replaces_an_obstructed_cache() -> TestResult {
+    let wiki = Wiki::new()?;
+    let cache = wiki.root.join(".wiki/cache");
+    fs::remove_dir(&cache)?;
+    fs::write(&cache, b"keep")?;
+    assert!(matches!(
+        wiki.paths("walrus"),
+        Err(SearchError::Cache { .. })
+    ));
+    assert_eq!(fs::read(&cache)?, b"keep");
 
     fs::remove_file(&cache)?;
     fs::create_dir(&cache)?;
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o555))?;
-    let unwritten = sandbox.search("walrus", "", None).err();
-    fs::set_permissions(&cache, fs::Permissions::from_mode(0o755))?;
-    assert!(
-        matches!(unwritten, Some(SearchError::Gitignore(_))),
-        "{unwritten:?}"
-    );
-
-    let directory = cache.join("search.v2.db");
-    fs::create_dir(&directory)?;
-    let unopened = sandbox.search("walrus", "", None).err();
-    assert!(
-        matches!(unopened, Some(SearchError::Index(_))),
-        "{unopened:?}"
-    );
-    assert!(directory.is_dir());
+    if access(&cache, Access::WRITE_OK).is_err() {
+        let result = wiki.paths("walrus");
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o755))?;
+        assert!(
+            matches!(result, Err(SearchError::Gitignore(_))),
+            "{result:?}"
+        );
+    }
+    fs::create_dir(&wiki.database)?;
+    assert!(matches!(
+        wiki.paths("walrus"),
+        Err(SearchError::NotFile { .. })
+    ));
+    assert!(wiki.database.is_dir());
     Ok(())
 }
 
-/// Checks that pages of one score are ordered by path, so a limit cuts the
-/// same ones whatever the order they were written in, and that a scope
-/// keeps the pages of its folder and of the folders below it alone.
-#[test_case("", Some(2), &["p01.md", "p02.md"] ; "a limit keeps the first by path")]
-#[test_case("x", None, &["x/p03.md", "x/y/p04.md"] ; "a scope keeps its subtree")]
-#[test_case("x/y", Some(5), &["x/y/p04.md"] ; "a nested scope")]
-fn ties_are_ordered_by_path(name: &str, limit: Option<u64>, expected: &[&str]) -> TestResult {
-    let sandbox = Sandbox::new(&[
-        ("p02.md", b"same\n"),
-        ("x/y/p04.md", b"same\n"),
-        ("xa/p05.md", b"same\n"),
-        ("x/p03.md", b"same\n"),
-        ("p01.md", b"same\n"),
-    ])?;
-    let searched = sandbox.search("same", name, limit)?;
-    let paths: Vec<&str> = searched
-        .found
-        .iter()
-        .map(|(path, _)| path.as_str())
-        .collect();
-    assert_eq!(paths, expected);
-    Ok(())
-}
-
-/// Checks that a query with no term is refused after the wiki is walked,
-/// and that a raw expression FTS5 cannot parse is refused in v1's words.
+/// An orphaned full-text path cannot redirect evidence reads outside the page set.
 #[test]
-fn queries_fts5_cannot_run_are_refused() -> TestResult {
-    let sandbox = Sandbox::new(&[("a.md", b"walrus\n")])?;
-    let error = sandbox.search(" \t ", "", None).err();
-    assert!(matches!(error, Some(SearchError::EmptyQuery)), "{error:?}");
-    let blank = Query {
-        text: " \n",
-        tag: None,
-        prefix: false,
-        raw: true,
-    };
-    let error = sandbox.query(&blank, "", None, support::running()).err();
-    assert!(matches!(error, Some(SearchError::EmptyQuery)), "{error:?}");
-    let settings = Settings::new(sandbox.root.clone(), Vec::new());
-    let mut listing = Listing::new(
-        sandbox.root.clone(),
-        PatternSource::Settings(&settings),
-        &sandbox.git,
-    );
-    let query = Query {
-        text: "walrus AND",
-        tag: Some("t\"x"),
-        prefix: false,
-        raw: true,
-    };
-    let run = search::search(
-        &mut listing,
-        &settings,
-        &query,
+fn evidence_reads_only_the_walked_file_for_a_hit() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    fs::write(
+        wiki.root.join(".wiki/private.txt"),
+        "walrus and private data\n",
+    )?;
+    Connection::open(&wiki.database)?
+        .execute("UPDATE notes_fts SET path = '.wiki/private.txt'", ())?;
+    let report = search::search_evidence(
+        &mut wiki.listing(),
+        &wiki.settings,
+        &WALRUS,
         "",
         None,
+        &search::SearchOptions::default(),
         support::running(),
-    );
-    let message = run.result.err().map(|error| error.to_string());
-    assert_eq!(
-        message.as_deref(),
-        Some(
-            "Invalid FTS5 query '(walrus AND) AND tags:\"t\"\"x\"': fts5: syntax error near \")\""
-        )
-    );
+    )
+    .result?;
+    assert!(report.hits.is_empty());
     Ok(())
 }

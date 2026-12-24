@@ -61,6 +61,12 @@ const VERBOSE: Flags = Flags {
 pub static LINK_ROW: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"^\[\[(.+?)\|(.+?)\]\](?::\s*(.*))?$", Flags::default()));
 
+/// A line git's merge opens or closes a conflict with: seven `<` or `>` or
+/// more, which git's `conflict-marker-size` lengthens, then a space or the
+/// end of the line. v1 runs it on one line.
+pub static CONFLICT_MARKER: LazyLock<Pattern> =
+    LazyLock::new(|| compiled(r"^(<{7,}|>{7,})( |$)", Flags::default()));
+
 /// The comment that opens or closes a region of an index: the word, the
 /// region's name, and the names after it.
 pub static REGION_DIRECTIVE: LazyLock<Pattern> = LazyLock::new(|| {
@@ -151,8 +157,8 @@ pub static PROPERTIES_THEN_SPACE: LazyLock<Pattern> =
 pub static BLOCK_HEADER: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"([|>][-+]?([0-9])?[-+]?)(?:[ \t]+#.*)?", Flags::default()));
 
-/// A byte order mark at the start of a line.
-pub static LINE_BOM: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^\ufeff", MULTILINE));
+/// The run of byte order marks at the start of a line.
+pub static LINE_BOM: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^\ufeff+", MULTILINE));
 
 /// A key as the line grammar spells it bare.
 pub static GRAMMAR_KEY: LazyLock<Pattern> =
@@ -318,7 +324,7 @@ pub fn key_pattern(key: &str) -> String {
 /// for a key starts with.
 fn key_colon(key: &str) -> String {
     let spelled = re::escape(key);
-    format!(r#"^(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)
+    format!(r#"^\ufeff*(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)
 }
 
 /// Returns the pattern of the key line of `key`, with the rest of the line
@@ -433,7 +439,7 @@ pub static HEADING: LazyLock<Pattern> =
 /// An HTML comment, across lines.
 pub static HTML_COMMENT: LazyLock<Pattern> = LazyLock::new(|| {
     compiled(
-        r"<!--.*?-->",
+        r"<!--(?:-?>|.*?-->)",
         Flags {
             dot_all: true,
             ..Flags::default()

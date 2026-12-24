@@ -1,37 +1,35 @@
-//! Tests for the identity record.
+//! Build identity recorded before argument parsing.
 
 use std::fs;
-use std::path::Path;
+
+use serde_json::Value;
+use serde_json::json;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
 
-/// Checks that each run under `WIKI_TRACE` appends one record that names this
-/// engine, its version and the commit of the checkout it was built in, and
-/// that a run clap ends with a usage error leaves its record too.
+/// Checks that a usage failure appends its own identity after a successful invocation.
 #[test]
-fn a_traced_run_appends_its_identity_record() -> TestResult {
+fn a_trace_includes_runs_that_fail_to_parse() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let trace = sandbox.home().join("trace");
-    let commit = sandbox.git(
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-        &["rev-parse", "HEAD"],
-    )?;
-    let record = format!(
-        "{{\"engine\": \"rust\", \"version\": \"{}\", \"build\": \"{commit}\"}}\n",
-        env!("CARGO_PKG_VERSION"),
-    );
+    let path = sandbox.home().join("trace");
+    let expected = json!({
+        "engine": "rust",
+        "version": env!("CARGO_PKG_VERSION"),
+        "build": env!("WIKI_BUILD_ID"),
+    });
+    for (argument, status, count) in [("--version", 0, 1), ("unknown", 2, 2)] {
+        let mut command = sandbox.command(&[argument]);
+        command.env("WIKI_TRACE", &path);
+        let output = sandbox.observe(command)?;
+        assert_eq!(output.status.code(), Some(status), "{output}");
 
-    let mut command = sandbox.command(&["--version"]);
-    command.env("WIKI_TRACE", &trace);
-    let output = sandbox.observe(command)?;
-    assert_eq!(output.to_string(), concat!(env!("CARGO_PKG_VERSION"), "\n"));
-    assert_eq!(fs::read_to_string(&trace)?, record);
-
-    let mut command = sandbox.command(&["no-such-command"]);
-    command.env("WIKI_TRACE", &trace);
-    let output = sandbox.observe(command)?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(fs::read_to_string(&trace)?, record.repeat(2));
+        let trace = fs::read_to_string(&path)?;
+        assert!(trace.ends_with('\n'));
+        assert_eq!(trace.lines().count(), count);
+        for record in trace.lines() {
+            assert_eq!(serde_json::from_str::<Value>(record)?, expected);
+        }
+    }
     Ok(())
 }

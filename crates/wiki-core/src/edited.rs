@@ -15,16 +15,19 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::str;
 
 use wiki_pytext::path::PurePath;
+use wiki_pytext::text;
 use wiki_pytext::time::OutOfRangeError;
 use wiki_pytext::unicode;
 
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::git;
 use crate::git::Git;
 use crate::plan::Kept;
@@ -41,8 +44,9 @@ use crate::stamp::StampError;
 /// names it, with no rename paired and no untracked file. It reads the index
 /// without the lock its refresh would take, which would fail a concurrent
 /// `git add` or commit.
-const STATUS: [&str; 7] = [
+const STATUS: [&str; 8] = [
     "--no-optional-locks",
+    "--literal-pathspecs",
     "status",
     "--porcelain",
     "-z",
@@ -68,7 +72,7 @@ const CAT_FILE: [&str; 2] = ["cat-file", "--batch"];
 /// --porcelain`, its space among them.
 const STATUS_CODE: usize = 3;
 
-/// The files of the scope that `git status` lists as changed from HEAD.
+/// Tracked changes in the scope, excluding deletions.
 #[derive(Debug, Clone, Default)]
 pub struct Status {
     /// Each file, relative to the wiki's root, as git spells it, in git's
@@ -110,20 +114,11 @@ pub enum EditedError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for EditedError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(EditedError, RunChildError, Git);
 
-/// Returns the files of the folder `scope` of the wiki at `root` that `git
-/// status` lists as changed from HEAD, staged or not, each relative to the
-/// root, as v1's `_edited_since_stamp` reads them.
+/// Returns the tracked files of `scope` that `git status` lists as changed
+/// from HEAD, staged or not, each relative to the wiki at `root`. Deleted
+/// paths are left out even if a local draft now occupies the path.
 ///
 /// git names each path from the top of its repository, so as many names
 /// open each path as the root's folder has below that top, and they are
@@ -144,7 +139,7 @@ pub fn status(
     if !git::in_repository(git, root) {
         return Ok(Status::default());
     }
-    // The scope goes as `./<path>`, which git reads literally.
+    // A literal pathspec keeps a question mark in the scope from matching a slash.
     let pathspec = format!("./{scope}");
     let mut args: Vec<&OsStr> = STATUS.iter().map(OsStr::new).collect();
     args.push(OsStr::new(&pathspec));
@@ -157,8 +152,12 @@ pub fn status(
     let entries: Vec<&[u8]> = listed
         .stdout
         .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| entry.get(STATUS_CODE..).unwrap_or_default())
+        .filter_map(|entry| {
+            let (status, name) = entry.split_at_checked(STATUS_CODE)?;
+            // A deletion can leave an untracked page at the same path.
+            // DU and UD describe a merge conflict with one side still present.
+            (!status.contains(&b'D') || status.contains(&b'U')).then_some(name)
+        })
         .collect();
     if entries.is_empty() {
         return Ok(Status::default());
@@ -188,8 +187,8 @@ pub fn status(
 /// timestamp policy `policy`.
 ///
 /// A listed name is a file of the plan by its spelling, or else by its name
-/// composed to NFC, as git may spell a name the walk read decomposed. A
-/// file whose text the plan did not read, HEAD does not hold, or that
+/// composed to NFC where both spellings reach the same file. A file whose
+/// text the plan did not read, HEAD does not hold, or that
 /// differs from HEAD's text in its line ends alone is no edit. Nor is one
 /// whose `updated` stamp is missing or is not HEAD's: a write since HEAD
 /// moved it. One whose last write falls within the stamp's period or the
@@ -234,29 +233,43 @@ pub(crate) fn edited_since_stamp(
             }
         }
     }
-    let mut composed: Option<HashMap<String, (Position, &RelativePath)>> = None;
+    // Git can compose a name the walk read decomposed. Keep only names
+    // still missing, even when a change outside the plan triggers this pass.
+    let mut composed = HashMap::with_capacity(unmatched);
+    if unmatched > 0 {
+        for (&name, file) in &exact {
+            if file.is_none() {
+                composed.insert(unicode::nfc(name), None);
+            }
+        }
+        for (position, path) in plan.files() {
+            if let Some(slot) = composed.get_mut(unicode::nfc(path.as_str()).as_ref()) {
+                *slot = Some((position, path));
+            }
+        }
+    }
     // Each file once, at its first place, with the last name that found it.
     let mut candidates: Vec<(Position, &RelativePath, &str)> = Vec::new();
     let mut placed: HashMap<Position, usize> = HashMap::new();
     for name in &status.names {
-        let found = match exact.get(name.as_str()).copied().flatten() {
-            Some(pair) => Some(pair),
-            None => composed
-                .get_or_insert_with(|| {
-                    plan.files()
-                        .map(|(position, path)| {
-                            (unicode::nfc(path.as_str()).into_owned(), (position, path))
-                        })
-                        .collect()
-                })
-                .get(unicode::nfc(name).as_ref())
-                .copied(),
-        };
+        let found = exact[name.as_str()].or_else(|| composed[unicode::nfc(name).as_ref()]);
         let Some((position, path)) =
             found.filter(|&(position, _)| baseline(plan, position).is_some())
         else {
             continue;
         };
+        // On a filesystem that keeps the two spellings distinct, Git may
+        // have named a page the walk excluded.
+        if name != path.as_str() {
+            let tracked = fs::symlink_metadata(root.join(name));
+            let walked = fs::symlink_metadata(root.join(path.as_str()));
+            if !matches!(
+                (tracked, walked),
+                (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino())
+            ) {
+                continue;
+            }
+        }
         match placed.get(&position) {
             Some(&at) => candidates[at].2 = name,
             None => {
@@ -279,13 +292,14 @@ pub(crate) fn edited_since_stamp(
         let Some(head) = heads.get(name) else {
             continue;
         };
-        if head.replace("\r\n", "\n").replace('\r', "\n") == text {
+        let head = text::universal_newlines(head);
+        if head == text {
             continue;
         }
         let Some(stamp) = stamp::updated_stamp(Some(text))? else {
             continue;
         };
-        if stamp::updated_stamp(Some(head))?.as_deref() != Some(stamp.as_str()) {
+        if stamp::updated_stamp(Some(&head))?.as_deref() != Some(stamp.as_str()) {
             continue;
         }
         // A file gone since the plan is the writer's to skip, as it skips

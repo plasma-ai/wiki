@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -26,6 +27,7 @@ use wiki_pytext::path::RealpathError;
 
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::notice::Notice;
 use crate::run::Run;
 use crate::settings::SETTINGS;
@@ -106,8 +108,7 @@ pub enum ResolveRootError {
 
 /// The failure of [`resolve_wiki`].
 ///
-/// Each message but the refusal of a hook is the text of the exception v1
-/// raises, in v1's words or in Python's.
+/// The messages follow v1's exceptions where both versions refuse a wiki.
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveWikiError {
     /// The root cannot be found.
@@ -130,6 +131,21 @@ pub enum ResolveWikiError {
     )]
     NoWiki {
         /// The folder.
+        root: PathBuf,
+    },
+    /// The folder or its settings belong to the user's global configuration.
+    #[error(
+        "No wiki at: {} (reserved for the user's wiki configuration).",
+        path::diagnostic(.root)
+    )]
+    Reserved {
+        /// The folder.
+        root: PathBuf,
+    },
+    /// The path names a file inside a wiki.
+    #[error("No wiki at: {} (not a directory).", path::diagnostic(.root))]
+    NotFolder {
+        /// The path.
         root: PathBuf,
     },
     /// The folder is not declared, and a folder below it is.
@@ -170,16 +186,7 @@ pub enum ResolveWikiError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ResolveRootError> for ResolveWikiError {
-    fn from(error: ResolveRootError) -> Self {
-        match error {
-            ResolveRootError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Root(error),
-        }
-    }
-}
+from_interruptible!(ResolveWikiError, ResolveRootError, Root);
 
 /// The two folders that are never a wiki's root, resolved.
 #[derive(Debug)]
@@ -188,6 +195,16 @@ pub(crate) struct Exempt {
     pub(crate) home: PathBuf,
     /// The user's config home, whose parent is exempt.
     pub(crate) config_home: PathBuf,
+}
+
+/// The wiki a command runs on, with the path discovery chose.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResolvedWiki {
+    /// The wiki's root, resolved.
+    pub root: PathBuf,
+    /// The path returned by [`resolve_wiki_root`], before resolving a
+    /// fallback's links or climbing to an enclosing root.
+    pub selected: PathBuf,
 }
 
 /// Resolves the root of the wiki a command runs on, from `path` or from the
@@ -218,7 +235,7 @@ pub fn resolve_wiki(
     inside: Inside,
     places: &Places<'_>,
     context: Context<'_>,
-) -> Run<PathBuf, ResolveWikiError> {
+) -> Run<ResolvedWiki, ResolveWikiError> {
     let mut notices = Vec::new();
     let result = resolve(path, fallbacks, inside, places, context, &mut notices);
     Run { result, notices }
@@ -260,17 +277,12 @@ pub fn resolve_wiki_root(
     }
     // An undeclared tree climbs from its nearest indexed ancestor, unless the
     // working folder is a project that holds a wiki of its own.
-    let indexed = cwd.join(INDEX).is_file();
-    let climb_from = if !(indexed || indexed_dir_below(&cwd, context)?.is_some()) {
-        cwd.ancestors()
-            .skip(1)
-            .find(|ancestor| ancestor.join(INDEX).is_file())
-    } else if indexed {
-        Some(cwd.as_path())
-    } else {
-        None
-    };
-    if let Some(climb_from) = climb_from {
+    // Only search the project for an indexed descendant if there is an
+    // ancestor to climb to.
+    context.check_interrupt()?;
+    if let Some(climb_from) = cwd.ancestors().find(|folder| folder.join(INDEX).is_file())
+        && (climb_from == cwd.as_path() || indexed_dir_below(&cwd, context)?.is_none())
+    {
         return Ok(topmost(climb_from));
     }
     // A nomination, and then the project's own wiki, wins only where it is
@@ -302,24 +314,25 @@ pub fn enclosing_wiki_root(
     places.wiki_roots(path.ancestors().skip(1), &exempt)
 }
 
-/// Returns each path a command names the wiki at `root` by, absolute, as
+/// Returns each path a command names the wiki by, absolute, as
 /// v1's `named_paths` does: a command that writes in the wiki checks each
 /// symlink on them before its first write
 /// ([`tracked::refuse_linked_wiki`](crate::tracked::refuse_linked_wiki)). A
 /// `path` that is given names the wiki, read from the working folder where it
-/// is relative; with none, the working folder names it, and so does its
-/// `wiki` folder where that leads to `root`. Wherever the working folder is
-/// read, `logical`, the path the shell reached it by, counts too, since the
-/// process sees only the folder a link on that path leads to.
+/// is relative. With none, check the fallback only if it was `selected` by
+/// discovery. An unused link can lead to the same root as a climb from
+/// the working folder. Wherever the working folder is read, `logical`, the
+/// path the shell reached it by, counts too, since the process sees only the
+/// folder a link on that path leads to.
 ///
 /// # Errors
 ///
 /// Returns [`ResolveRootError::NoHome`] where `path` opens with a `~` and no
 /// home is found, [`ResolveRootError::Cwd`] where the working folder cannot
-/// be read, and [`ResolveRootError::Realpath`] where a path holds a NUL.
+/// be read.
 pub fn named_paths(
     path: Option<&Path>,
-    root: &Path,
+    selected: &Path,
     places: &Places<'_>,
     logical: Option<&Path>,
 ) -> Result<Vec<PathBuf>, ResolveRootError> {
@@ -331,9 +344,9 @@ pub fn named_paths(
         }
         named.push(places.cwd()?.join(given));
     } else {
-        let fallback = places.cwd()?.join(DEFAULT_WIKI_NAME);
-        if places.realpath(&fallback)? == root {
-            named.push(fallback);
+        let cwd = places.cwd()?;
+        if !cwd.starts_with(selected) {
+            named.push(cwd.join(selected));
         }
     }
     if let Some(logical) = logical {
@@ -342,7 +355,7 @@ pub fn named_paths(
     Ok(named)
 }
 
-/// The refusal of [`refuse_nested_init`], in v1's words.
+/// The refusal of [`refuse_nested_init`].
 #[derive(Debug, thiserror::Error)]
 pub enum RefuseInitError {
     /// The path is the home directory, whose settings file is the user's
@@ -352,6 +365,15 @@ pub enum RefuseInitError {
         path::diagnostic(.path)
     )]
     Home {
+        /// The path, as given.
+        path: PathBuf,
+    },
+    /// The wiki would share the user's global configuration.
+    #[error(
+        "Cannot initialize a wiki at {} (reserved for the user's wiki configuration).",
+        path::diagnostic(.path)
+    )]
+    Config {
         /// The path, as given.
         path: PathBuf,
     },
@@ -370,24 +392,28 @@ pub enum RefuseInitError {
     Root(#[from] ResolveRootError),
 }
 
-/// Refuses to make a wiki at `path`, as v1's `refuse_nested_init` does,
-/// where it is the home directory, whose settings file is the user's own
-/// config file, or where it lies inside a wiki: below a declared root, or,
-/// unless it declares a root itself, below an indexed folder, whose chain
-/// of indexed folders is that wiki. A wiki has no boundary inside another,
-/// whose update would take in its pages.
+/// Refuses to make a wiki at `path` where it would share the user's home
+/// directory or global settings. A declared ancestor also rules out a new
+/// wiki, as does an indexed ancestor unless the path declares its own root.
+/// A wiki has no boundary inside another, whose update would take in its pages.
 ///
 /// # Errors
 ///
 /// Returns the refusal, each described at [`RefuseInitError`].
 pub fn refuse_nested_init(path: &Path, places: &Places<'_>) -> Result<(), RefuseInitError> {
-    let home = places.home()?;
-    if places.realpath(path)? == places.realpath(&home)? {
+    let exempt = places.exempt()?;
+    let root = places.realpath(path)?;
+    if same_folder(&root, &exempt.home) {
         return Err(RefuseInitError::Home {
             path: path.to_path_buf(),
         });
     }
-    let mut enclosing = enclosing_wiki_root(path, places)?;
+    if places.uses_config_home(&root, &exempt)? {
+        return Err(RefuseInitError::Config {
+            path: path.to_path_buf(),
+        });
+    }
+    let mut enclosing = places.wiki_roots(path.ancestors().skip(1), &exempt)?;
     if enclosing.is_none() && !path.join(SETTINGS).is_file() {
         enclosing = path
             .ancestors()
@@ -410,28 +436,27 @@ fn resolve(
     places: &Places<'_>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
-) -> Result<PathBuf, ResolveWikiError> {
-    let mut wiki_root = resolve_wiki_root(path, fallbacks, places, context)?;
+) -> Result<ResolvedWiki, ResolveWikiError> {
+    let selected = resolve_wiki_root(path, fallbacks, places, context)?;
+    // A fallback can be a link into a wiki. Its target has the ancestors
+    // that matter for discovery. Keep the link itself for the write check.
+    let expanded = places.expanduser(&selected)?;
+    let mut wiki_root = places.realpath(&expanded)?;
     let exempt = places.exempt()?;
+    // Refuse a reserved path before an enclosing wiki can claim it.
+    if places.is_exempt(&wiki_root, &exempt)? {
+        return Err(ResolveWikiError::Reserved { root: wiki_root });
+    }
     // A path inside a declared wiki resolves to that wiki's root; one that
     // is a declared root itself names its own wiki.
-    let enclosing = if places.is_wiki_root(&wiki_root, &exempt)? {
-        None
+    let (declared, enclosing) = if wiki_root.join(SETTINGS).is_file() {
+        (true, None)
+    } else if let Some(root) = places.wiki_roots(wiki_root.ancestors().skip(1), &exempt)? {
+        (true, Some(root))
     } else {
-        places.wiki_roots(wiki_root.ancestors().skip(1), &exempt)?
-    };
-    if let Some(enclosing) = enclosing {
-        if inside == Inside::Refuse {
-            return Err(ResolveWikiError::Inside { enclosing });
-        }
-        notices.push(inside_notice(&wiki_root, &enclosing));
-        wiki_root = enclosing;
-    }
-    // An undeclared wiki leaves no marker, so an indexed path climbs its
-    // chain of indexed parents, and a path that is not indexed belongs to
-    // the chain of its nearest indexed ancestor.
-    let declared = wiki_root.join(SETTINGS).is_file();
-    if !declared {
+        // An undeclared wiki leaves no marker, so an indexed path climbs its
+        // chain of indexed parents, and a path that is not indexed belongs to
+        // the chain of its nearest indexed ancestor.
         let chain = if wiki_root.join(INDEX).is_file() {
             Some(parent(&wiki_root)).filter(|chain| chain.join(INDEX).is_file())
         } else {
@@ -440,14 +465,23 @@ fn resolve(
                 .skip(1)
                 .find(|ancestor| ancestor.join(INDEX).is_file())
         };
-        if let Some(chain) = chain {
-            let enclosing = topmost(chain);
-            if inside == Inside::Refuse {
-                return Err(ResolveWikiError::Inside { enclosing });
-            }
-            notices.push(inside_notice(&wiki_root, &enclosing));
-            wiki_root = enclosing;
+        (false, chain.map(topmost))
+    };
+    if let Some(enclosing) = enclosing {
+        if inside == Inside::Refuse {
+            return Err(ResolveWikiError::Inside { enclosing });
         }
+        // A repeated project-relative path like `--path docs` from inside
+        // docs can be absent. A file cannot stand for the enclosing wiki.
+        if fs::metadata(&wiki_root).is_ok_and(|entry| !entry.is_dir()) {
+            return Err(ResolveWikiError::NotFolder { root: wiki_root });
+        }
+        // An index chain can also lead to a reserved folder.
+        if !declared && places.is_exempt(&enclosing, &exempt)? {
+            return Err(ResolveWikiError::Reserved { root: enclosing });
+        }
+        notices.push(inside_notice(&wiki_root, &enclosing));
+        wiki_root = enclosing;
     }
     // A root is declared, or at least indexed.
     let has_index = wiki_root.join(INDEX).is_file();
@@ -490,13 +524,24 @@ fn resolve(
             show(&wiki_root)
         )));
     }
-    // v1 runs a hook where this engine refuses the wiki.
-    let hook = wiki_root.join(HOOK);
+    refuse_hook(&wiki_root)?;
+    Ok(ResolvedWiki {
+        root: wiki_root,
+        selected,
+    })
+}
+
+/// Refuses a wiki whose hook this engine cannot run.
+///
+/// # Errors
+///
+/// Returns [`ResolveWikiError::Hook`] when the hook exists at `root`.
+pub fn refuse_hook(root: &Path) -> Result<(), ResolveWikiError> {
+    let hook = root.join(HOOK);
     if hook.exists() {
         return Err(ResolveWikiError::Hook { path: hook });
     }
-    let expanded = places.expanduser(&wiki_root)?;
-    Ok(places.realpath(&expanded)?)
+    Ok(())
 }
 
 impl Places<'_> {
@@ -576,18 +621,23 @@ impl Places<'_> {
         })
     }
 
+    /// Returns whether the root or its control folder is the user's config home.
+    fn uses_config_home(&self, root: &Path, exempt: &Exempt) -> Result<bool, ResolveRootError> {
+        Ok(same_folder(root, &exempt.config_home)
+            || same_folder(&self.realpath(&root.join(WIKI_DIR))?, &exempt.config_home))
+    }
+
+    /// Returns whether `path` is reserved for the user's own settings.
+    fn is_exempt(&self, path: &Path, exempt: &Exempt) -> Result<bool, ResolveRootError> {
+        Ok(same_folder(path, &exempt.home) || self.uses_config_home(path, exempt)?)
+    }
+
     /// Returns whether `path` declares a wiki's root, as v1's
     /// `_is_wiki_root` does: it holds the settings file, and it is neither
     /// the home directory nor the parent of the config home, where the
     /// user's config file has the settings file's name.
     fn is_wiki_root(&self, path: &Path, exempt: &Exempt) -> Result<bool, ResolveRootError> {
-        if self.realpath(path)? == exempt.home {
-            return Ok(false);
-        }
-        if self.realpath(&path.join(WIKI_DIR))? == exempt.config_home {
-            return Ok(false);
-        }
-        Ok(path.join(SETTINGS).is_file())
+        Ok(path.join(SETTINGS).is_file() && !self.is_exempt(path, exempt)?)
     }
 
     /// Returns the declared root of `chain` nearest its start, as v1's
@@ -626,6 +676,16 @@ impl Places<'_> {
     ) -> Result<Option<PathBuf>, ResolveRootError> {
         walk(path, context, |folder| self.is_wiki_root(folder, exempt))
     }
+}
+
+/// Resolved paths keep the typed case. Compare identities too where the
+/// folders exist, since the volume may treat two spellings as one.
+fn same_folder(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (fs::metadata(left), fs::metadata(right)),
+            (Ok(left), Ok(right)) if (left.dev(), left.ino()) == (right.dev(), right.ino())
+        )
 }
 
 /// Keeps the resolver's message for both outputs. Only stderr quotes

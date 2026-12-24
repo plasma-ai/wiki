@@ -1,254 +1,322 @@
-//! Tests for the writers of a block: what the function differential cannot
-//! show.
-//!
-//! The differential holds each writer to v1 on drawn blocks and on every
-//! block of the corpora. These tests pin the rest: that no block, key or
-//! stamp panics a writer, that a writer of a stamp leaves every byte outside
-//! the field it writes, which offsets in bytes on a character boundary keep,
-//! that the strip of blank lines drops blank lines alone and the order of
-//! fields moves whole lines, and what a writer does where v1 raises.
+//! Repair, initial values and edits to an existing block.
 
-use proptest::prelude::*;
 use test_case::test_case;
 use wiki_format::Frontmatter;
 use wiki_format::RepairError;
 use wiki_format::RepairOptions;
-use wiki_pytext::text;
+use wiki_format::build_frontmatter;
+use wiki_format::repair_breaks_frontmatter;
 
-use crate::support;
+use crate::support::TestResult;
 
-/// Returns the pieces a drawn block is made of: fences, the keys of the
-/// stamps and their colons, values a writer fills, keeps or replaces,
-/// comments, node properties, quotes, carriage returns, and characters of
-/// every width in UTF-8.
-fn block() -> impl Strategy<Value = String> {
-    let marks = vec![
-        "---\n", "\n---", "...\n", "\n", "\n", "\r\n", "\n  ", "created:", "updated:", "name: ",
-        ": ", " ", "''", "\"\"", "- ", "# c", " # c", "\"", "'", "&a ", "!t ", "|", "[", "{a: 1}",
-    ];
-    let others = vec![
-        "2026",
-        "a",
-        "\u{e9}",
-        "\u{4e2d}",
-        "\u{1f600}",
-        "\t",
-        "\u{85}",
-    ];
-    let piece = prop_oneof![
-        5 => prop::sample::select(marks).prop_map(str::to_owned),
-        2 => prop::sample::select(others).prop_map(str::to_owned),
-        1 => any::<char>().prop_map(String::from),
-    ];
-    prop::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat())
-}
+/// The options for a full repair of a page.
+const REPAIR: RepairOptions = RepairOptions {
+    category: true,
+    title: true,
+    order: true,
+};
 
-/// Returns the pieces a drawn block a repair is given is made of: fences,
-/// the keys a repair reads and their colons, values with none and the word
-/// `null`, blank lines and lines of white space, byte order marks, the
-/// headers of block scalars, quotes and brackets left open, anchors and
-/// aliases, comments, carriage returns, and characters of every width in
-/// UTF-8.
-fn repaired_block() -> impl Strategy<Value = String> {
-    let marks = vec![
-        "---\n",
-        "\n---",
-        "...\n",
-        "\n",
-        "\n",
-        "\n\n",
-        "\n  \n",
-        "\n \t",
-        "\r\n",
-        "\n  ",
-        "\u{feff}",
-        "name:",
-        "desc:",
-        "title:",
-        "category:",
-        "created:",
-        "updated:",
-        "tags:",
-        "k:",
-        "a b:",
-        ": ",
-        " ",
-        "null",
-        "''",
-        "\"\"",
-        "- ",
-        "# c",
-        " # c",
-        "\"",
-        "'",
-        "&a ",
-        "*a",
-        "!t ",
-        "|",
-        "|+",
-        ">-",
-        "|2",
-        "[",
-        "{",
-        "]",
-        "}",
-    ];
-    let others = vec![
-        "2026",
-        "a",
-        "\u{e9}",
-        "\u{4e2d}",
-        "\u{1f600}",
-        "\t",
-        "\u{85}",
-    ];
-    let piece = prop_oneof![
-        5 => prop::sample::select(marks).prop_map(str::to_owned),
-        2 => prop::sample::select(others).prop_map(str::to_owned),
-        1 => any::<char>().prop_map(String::from),
-    ];
-    prop::collection::vec(piece, 0..32).prop_map(|pieces| pieces.concat())
-}
-
-/// Returns a stamp: one of a clock, one with a backslash or a quote, one a
-/// plain scalar would misread, or any text.
-fn stamp() -> impl Strategy<Value = String> {
-    let stamps = vec![
-        "2026-01-02T03:04:05Z",
-        "2026\\01\\02",
-        "it's",
-        "null",
-        "# 1",
-        "1:30",
-        "\u{e9}t\u{e9} 2026",
-    ];
-    prop_oneof![
-        3 => prop::sample::select(stamps).prop_map(str::to_owned),
-        1 => any::<String>(),
-    ]
-}
-
-/// Checks that `written` keeps the bytes of `text` before `start` and
-/// from `end` on, as a writer that replaces that span alone writes it.
-fn keeps_outside(written: &str, text: &str, start: usize, end: usize) -> Result<(), TestCaseError> {
-    prop_assert!(
-        written.starts_with(&text[..start]),
-        "{written:?} of {text:?}"
+/// Checks that whole fields move in schema order, including comments and custom keys in source order.
+#[test]
+fn repair_preserves_authored_fields_and_fills_only_blanks() -> TestResult {
+    let original = Frontmatter::new(concat!(
+        "---\n# page\n",
+        "z.note: keep\n",
+        "other key: stays here\n",
+        "updated: old\n",
+        "sources:\n- https://example.com\n",
+        "category: Tea\n\n",
+        "name: | # path\n  stale\n  # stale too\n# keep\n",
+        "a-note: 'also mine'\n",
+        "tags: [hot,\n\n  green]\n",
+        "title: 'One\n\ncup'\n",
+        "created: '' # first\n",
+        "desc: # fill\n  # later\n",
+        "... # end\n# tail\n---",
+    ));
+    let expected = concat!(
+        "---\n# page\n",
+        "name: tea # path\n# keep\n",
+        "title: 'One\n\ncup'\n",
+        "desc: ... # fill\n  # later\n",
+        "category: Tea\n",
+        "tags: [hot,\n\n  green]\n",
+        "sources:\n- https://example.com\n",
+        "z.note: keep\n",
+        "other key: stays here\n",
+        "a-note: 'also mine'\n",
+        "created: now # first\n",
+        "updated: old\n",
+        "... # end\n# tail\n---",
     );
-    prop_assert!(written.ends_with(&text[end..]), "{written:?} of {text:?}");
+    let repaired = original.repair("tea", "now", REPAIR)?;
+    assert_eq!(repaired.as_str(), expected);
+    assert!(repaired.issues().is_empty(), "{:?}", repaired.issues());
+    assert!(!repair_breaks_frontmatter(&original, &repaired)?);
+    assert_eq!(repaired.repair("tea", "later", REPAIR)?.as_str(), expected);
     Ok(())
 }
 
-proptest! {
-    /// Checks that every writer takes any block, key and stamp, and that a
-    /// stamp written into a block leaves its bytes outside the field of the
-    /// key, or outside the place a missing one is added.
-    #[test]
-    fn no_block_panics_a_writer_and_each_keeps_what_lies_outside_its_field(
-        text in block(),
-        now in stamp(),
-        desc in any::<String>(),
-    ) {
-        let block = Frontmatter::new(text.as_str());
-        for (key, before) in [("created", Some("updated")), ("updated", None), ("name", Some("k"))] {
-            let (Ok(restamped), Ok(filled)) =
-                (block.restamp(key, &now), block.fill_stamp(key, &now, before))
-            else {
-                continue;
-            };
-            if let Some(span) = block.field_span(key) {
-                keeps_outside(restamped.as_str(), &text, span.start, span.end)?;
-                keeps_outside(filled.as_str(), &text, span.start, span.end)?;
-            } else {
-                let at = before
-                    .and_then(|before| block.field_span(before))
-                    .map_or_else(|| block.block_end(), |span| span.start);
-                keeps_outside(filled.as_str(), &text, at, at)?;
-            }
-        }
-        support::ran(wiki_format::build_frontmatter(&now, &now, &now, &desc));
-    }
+/// Checks that removing stray blank lines preserves paragraph breaks, spaces and chomped newlines.
+#[test_case("desc: plain\n\n  second"; "plain paragraphs")]
+#[test_case("desc: |2\n  first\n    "; "spaces beyond explicit indentation")]
+#[test_case("desc: |\n  first\n    "; "spaces beyond inferred indentation")]
+#[test_case("desc: |+\n  first\n\n"; "literal trailing breaks")]
+#[test_case("custom: |+\n  \u{a0}first\n  second\n"; "literal starting with a nonbreaking space")]
+#[test_case("custom: >\n  \u{a0}"; "nonbreaking space as folded content")]
+#[test_case("custom:\n  |+\n    first\n\n"; "indented literal header")]
+#[test_case("custom: # note\n  >+\n    first\n\n"; "indented folded header")]
+#[test_case("custom:\n- a: |\n    first\n  b: |+\n    second\n\n"; "sibling in a sequence")]
+#[test_case("custom:\n- a: |2\n    first\n  b: |+\n    second\n\n"; "explicit item indentation")]
+#[test_case("sources:\n- note: >+\n    first\n\n"; "nested folded trailing breaks")]
+#[test_case("desc: \"left\n\nright\""; "quoted paragraph")]
+fn blank_lines_within_a_value_belong_to_its_author(field: &str) {
+    let page = Frontmatter::new(format!("---\n\n{field}\nname: x\n\n---"));
+    assert_eq!(
+        page.strip_blank_lines().as_str(),
+        format!("---\n{field}\nname: x\n---")
+    );
 }
 
-proptest! {
-    /// Checks that no block, name or stamp panics a writer of the repair,
-    /// that the strip of blank lines keeps every other line in its order, and
-    /// that the order of the fields of a block of more than one line moves
-    /// its lines and keeps every one of them.
-    #[test]
-    fn no_block_panics_a_repair_and_each_writer_keeps_its_lines(
-        text in repaired_block(),
-        name in stamp(),
-        now in stamp(),
-        title in proptest::option::of(stamp()),
-        options in (any::<bool>(), any::<bool>(), any::<bool>()),
-    ) {
-        let block = Frontmatter::new(text.as_str());
-        let (title_unset, category, order) = options;
-        let options = RepairOptions { title: title_unset, category, order };
-        support::ran(block.repair(&name, &now, options));
-        let stripped = block.strip_blank_lines();
-        let mut kept = stripped.as_str().split('\n');
-        for line in text.split('\n') {
-            if !text::strip(line).is_empty() {
-                prop_assert!(kept.any(|kept| kept == line), "{line:?} of {text:?}");
-            }
-        }
-        let ordered = block.order();
-        if text.contains('\n') {
-            let mut lines: Vec<&str> = text.split('\n').collect();
-            let mut moved: Vec<&str> = ordered.as_str().split('\n').collect();
-            lines.sort_unstable();
-            moved.sort_unstable();
-            prop_assert_eq!(lines, moved);
-        }
-        support::ran(match &title {
-            Some(title) => block.seed_title(title),
-            None => block.seed_title_placeholder(),
-        });
-    }
-}
-
-/// Checks that a repair fails on the last line of an open block.
-#[test_case("---\nk: v\nname:", false, "name"; "a name on the last line of an open block")]
-#[test_case("---\nk: v\ndesc:", false, "desc"; "a desc on the last line of an open block")]
-#[test_case("---\nk: v\ncreated:", false, "created"; "a created on the last line of an open block")]
-#[test_case("---\nk: v\nupdated:", false, "updated"; "an updated on the last line of an open block")]
-#[test_case("---\nname: a\ntitle:", true, "title"; "an unset title on the last line of an open block")]
-fn a_repair_errs_where_v1_splits_a_key_line(text: &str, title: bool, key: &str) {
-    let options = RepairOptions {
-        title,
-        ..RepairOptions::default()
-    };
-    let block = Frontmatter::new(text);
-    let error = block.repair("n", "2026-01-02", options).err();
-    assert_eq!(error, Some(RepairError::NoKeyLine(key.to_owned())));
-}
-
-/// Checks that a repair can reach a field even after repeated byte order marks.
-#[test_case("---\nk: v\nname:\n---", false; "a name in a closed block")]
-#[test_case("---\nk: v\ndesc:\n---", false; "a desc in a closed block")]
-#[test_case("---\nk: v\ncreated:\n---", false; "a created in a closed block")]
-#[test_case("---\nk: v\nupdated:\n---", false; "an updated in a closed block")]
-#[test_case("---\nname: a\ntitle:", false; "an unset title kept in an open block")]
-#[test_case("---\n\u{feff}\u{feff}\nname: a\n---", false; "a name below two marks in a closed block")]
-#[test_case("---\n\u{feff}\u{feff}\u{feff}\nname: a\n---", false; "a name below three marks in a closed block")]
-fn a_repair_writes_where_every_key_line_it_edits_holds_a_colon(text: &str, title: bool) {
-    let options = RepairOptions {
-        title,
-        ..RepairOptions::default()
-    };
-    let block = Frontmatter::new(text);
-    assert!(block.repair("n", "2026-01-02", options).is_ok());
-}
-
-/// An open block's last line has no field span for either stamp writer.
+/// Checks that a reset removes only leading placeholders and keeps their comments with the page.
 #[test]
-fn a_field_whose_key_line_holds_no_colon_fails_a_stamp() {
-    let block = Frontmatter::new("---\nname: a\nupdated:");
-    let field = block.field_text("updated").unwrap_or_default();
-    assert!(!field.split('\n').next().unwrap_or_default().contains(':'));
-    let no_key_line = Err(RepairError::NoKeyLine("updated".to_owned()));
-    assert_eq!(block.restamp_updated("2026-01-02"), no_key_line);
-    assert_eq!(block.fill_stamp("updated", "2026-01-02", None), no_key_line);
+fn resets_reveal_the_next_authored_value() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\nname: old\n",
+        "title: null # request\n  # reason\n",
+        "title:\n",
+        "title: 'null'\n",
+        "category: null # clear\n",
+        "desc: null\n---",
+    ));
+    assert_eq!(page.title()?, "");
+    let repaired = page.repair("p", "now", REPAIR)?;
+    assert_eq!(
+        repaired.as_str(),
+        "---\nname: p\n# request\n# reason\ntitle: 'null'\n# clear\ndesc: null\ncreated: now\nupdated: now\n---"
+    );
+    assert_eq!(repaired.title()?, "null");
+    assert_eq!(repaired.category()?, "");
+    assert_eq!(repaired.desc()?.as_deref(), Some("null"));
+    Ok(())
+}
+
+/// Checks that a new name keeps the comments outside the old name, whatever its scalar style.
+#[test_case("rock-'n-roll"; "apostrophe after a dash")]
+#[test_case("!!str tea,\"coffee"; "double quote after a comma")]
+#[test_case("tea\u{a0}#leaf"; "hash after a nonbreaking space")]
+#[test_case("'tea # leaf'"; "hash inside quotes")]
+fn replacing_a_name_keeps_only_its_comments(name: &str) -> TestResult {
+    let page = Frontmatter::new(format!(
+        "---\nname: {name} # note\n# keep\ndesc: Good.\n---"
+    ));
+    assert!(page.issues().is_empty(), "{:?}", page.issues());
+    let repaired = page.repair("p", "now", REPAIR)?;
+    assert_eq!(
+        repaired.as_str(),
+        "---\nname: p # note\n# keep\ndesc: Good.\ncreated: now\nupdated: now\n---"
+    );
+    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
+    Ok(())
+}
+
+/// Checks that comments after continued values survive filling, removal and replacement.
+#[test]
+fn comments_after_continued_values_survive_repair() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\nname: rock\n  'n roll # rename\n",
+        "title:\n  null # reset\n",
+        "desc:\n  '' # pending\n",
+        "updated: 'old\n  # part of the value' # note\n---"
+    ));
+    let repaired = page.repair("p", "now", REPAIR)?.restamp_updated("now")?;
+    assert_eq!(
+        repaired.as_str(),
+        concat!(
+            "---\nname: p\n  # rename\n# reset\n",
+            "desc: ...\n  # pending\n",
+            "created: now\nupdated: now\n  # note\n---"
+        )
+    );
+    assert!(repaired.issues().is_empty(), "{:?}", repaired.issues());
+    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
+    Ok(())
+}
+
+/// Checks that replacing a block scalar keeps only comments outside its body.
+#[test_case("|"; "inferred indentation")]
+#[test_case("\n  >2"; "explicit indentation below the key")]
+fn a_dedented_comment_follows_the_replacement(header: &str) -> TestResult {
+    let page = Frontmatter::new(format!(
+        "---\nupdated: {header}\n  \u{a0}old\n  # text\n # note\n---"
+    ));
+    assert_eq!(
+        page.restamp_updated("now")?.as_str(),
+        "---\nupdated: now\n # note\n---"
+    );
+    Ok(())
+}
+
+/// Checks that title and category text resembling a reset stays literal across repair.
+#[test_case("!!str null", "null"; "tagged text")]
+#[test_case("|\n  null", "null"; "block scalar")]
+#[test_case("Null", "Null"; "capitalized")]
+#[test_case("NULL", "NULL"; "uppercase")]
+#[test_case("~", "~"; "tilde")]
+#[test_case("null\n  null", "null null"; "continued plain text")]
+fn only_plain_lowercase_null_resets_a_field(value: &str, expected: &str) -> TestResult {
+    let text = format!(
+        "---\nname: p\ntitle: {value}\ndesc: D.\ncategory: {value}\ncreated: c\nupdated: u\n---"
+    );
+    let page = Frontmatter::new(text.as_str());
+    assert_eq!(page.title()?, expected);
+    assert_eq!(page.category()?, expected);
+    assert_eq!(page.repair("p", "later", REPAIR)?.as_str(), text);
+    Ok(())
+}
+
+/// Checks that aliases stay after their anchors and keep working when a blank description is filled.
+#[test]
+fn an_alias_prevents_reordering() -> TestResult {
+    let page = Frontmatter::new("---\ncustom: &t Tea\ntitle: *t\ndesc: &d # fill\ncopy: *d\n---");
+    let repaired = page.repair("p", "now", REPAIR)?;
+    assert_eq!(
+        repaired.as_str(),
+        "---\ncustom: &t Tea\ntitle: *t\ndesc: &d ... # fill\ncopy: *d\nname: p\ncreated: now\nupdated: now\n---"
+    );
+    assert_eq!(repaired.title()?, "Tea");
+    assert_eq!(repaired.read_field("copy")?.as_deref(), Some("..."));
+    assert!(!repair_breaks_frontmatter(&page, &repaired)?);
+    Ok(())
+}
+
+/// Checks that refreshing a name and filling blank fields preserve the keys and their aliases.
+#[test]
+fn repair_keeps_anchors_on_generated_keys() -> TestResult {
+    let page = Frontmatter::new(concat!(
+        "---\n&n name: old # path\n&d desc: &text ''\n",
+        "!<tag:yaml.org,2002:str> &c 'created': # first\n&u updated:\n",
+        "columns: [*n, *d, *c, *u]\ncopy: *text\n---"
+    ));
+    let repaired = page.repair("p", "now", REPAIR)?;
+    assert_eq!(
+        repaired.as_str(),
+        concat!(
+            "---\n&n name: p # path\n&d desc: &text ...\n",
+            "!<tag:yaml.org,2002:str> &c 'created': now # first\n&u updated: now\n",
+            "columns: [*n, *d, *c, *u]\ncopy: *text\n---"
+        )
+    );
+    assert!(!repair_breaks_frontmatter(&page, &repaired)?);
+    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
+    Ok(())
+}
+
+/// Checks that the safety check protects structure folded into owned fields, including tags and items.
+#[test_case("name: !t \"p\nk: v\"", true; "key in a tagged name")]
+#[test_case("!<tag:yaml.org,2002:str> &k name: 'p\nk: v'\ncopy: *k", true; "tagged name key")]
+#[test_case("created: 'p\n- item'", true; "item in a stamp")]
+#[test_case("name: &x n\ntitle: *x", true; "rewrite would orphan an alias")]
+#[test_case("name: &x n\ntitle: *x\nkey: a\nkey: b", true; "duplicate and orphaned alias")]
+#[test_case("name: \"p\n  two\"\n#k: v", false; "marker after a closing quote")]
+#[test_case("name: [bad", false; "malformed name repaired")]
+#[test_case("desc: unfinished: list", false; "existing error in authored text")]
+fn the_repair_guard_detects_unsafe_edits(fields: &str, unsafe_edit: bool) -> TestResult {
+    let before = Frontmatter::new(format!("---\n{fields}\n---"));
+    let after = before.repair("p", "now", REPAIR)?;
+    assert_eq!(
+        repair_breaks_frontmatter(&before, &after)?,
+        unsafe_edit,
+        "{after:?}"
+    );
+    Ok(())
+}
+
+/// Checks that restoring valid YAML must keep custom fields and expose each generated key.
+#[test]
+fn a_valid_replacement_can_still_lose_fields() -> TestResult {
+    let before = Frontmatter::new("---\nname: [bad\ntitle: null\nnote: mine\n---");
+    let missing = Frontmatter::new("---\nname: p\ndesc: D.\ncreated: c\nupdated: u\n---");
+    let folded =
+        Frontmatter::new("---\nname: p\ndesc: D.\nnote: 'mine\ncreated: c'\nupdated: u\n---");
+    let kept = Frontmatter::new("---\nname: p\ndesc: D.\nnote: mine\ncreated: c\nupdated: u\n---");
+    assert!(repair_breaks_frontmatter(&before, &missing)?);
+    assert!(repair_breaks_frontmatter(&before, &folded)?);
+    assert!(!repair_breaks_frontmatter(&before, &kept)?);
+    Ok(())
+}
+
+/// Checks that repeated byte order marks disappear only at the start of frontmatter lines.
+#[test]
+fn repair_leaves_interior_marks_and_the_body_alone() -> TestResult {
+    let text = concat!(
+        "---\n\u{feff}\u{feff}desc: Keep \u{feff}this.\n",
+        "\u{feff}\u{feff}\u{feff}title: Page\n---\n\n\u{feff}\u{feff}Body."
+    );
+    let (block, body) = wiki_format::parse_page(text);
+    let repaired = block.expect("closed block").repair("p", "now", REPAIR)?;
+    assert_eq!(
+        wiki_format::render_page(&repaired, body),
+        "---\nname: p\ntitle: Page\ndesc: Keep \u{feff}this.\ncreated: now\nupdated: now\n---\n\n\u{feff}\u{feff}Body."
+    );
+    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
+    Ok(())
+}
+
+/// Checks that a restamp replaces a whole continued value and retains its anchor, comments and tail.
+#[test_case("\n"; "LF")]
+#[test_case("\r\n"; "CRLF")]
+fn restamping_an_anchored_field_changes_only_its_value(eol: &str) -> TestResult {
+    let head = "---\nname: café\nupdated: &when ";
+    let tail = "\u{feff}\u{feff}# Keep\ncopy: *when\n\u{feff}\u{feff}...\n\u{feff}# tail\n---";
+    let before = format!("{head}| # time\n  stale\n{tail}").replace('\n', eol);
+    let expected = format!("{head}'2026: O''Brien\\01' # time\n{tail}").replace('\n', eol);
+    let after = Frontmatter::new(before).restamp_updated("2026: O'Brien\\01")?;
+    assert_eq!(after.as_str(), expected);
+    assert_eq!(
+        after.read_field("copy")?.as_deref(),
+        Some("2026: O'Brien\\01")
+    );
+    Ok(())
+}
+
+/// Checks that an unrelated YAML error still allows replacing the existing marked stamp in place.
+#[test]
+fn fallback_finds_a_marked_stamp() -> TestResult {
+    let page = Frontmatter::new("---\nname: [page\n\u{feff}\u{feff}updated: old\n---");
+    let updated = page.restamp_updated("today")?;
+    assert_eq!(updated.as_str(), "---\nname: [page\nupdated: today\n---");
+    Ok(())
+}
+
+/// Checks that writers report an incomplete last field instead of appending another copy.
+#[test]
+fn an_open_final_field_names_the_key_that_cannot_be_edited() {
+    for key in ["name", "desc", "created", "updated", "title", "category"] {
+        let page = Frontmatter::new(format!("---\nk: v\n{key}:"));
+        let error = Err(RepairError::NoKeyLine(key.to_owned()));
+        assert_eq!(page.repair("p", "now", REPAIR), error, "{key}");
+        if matches!(key, "created" | "updated") {
+            assert_eq!(page.restamp(key, "now"), error);
+            assert_eq!(page.fill_stamp(key, "now", None), error);
+        }
+    }
+}
+
+/// Checks that a fresh multiline description preserves first-line indentation and escapes controls.
+#[test_case("  Leading\nLine.", "|2\n    Leading\n  Line."; "initial spaces")]
+#[test_case("\tLeading\nLine.", "|2\n  \tLeading\n  Line."; "initial tab")]
+#[test_case("First\n---\nLast.", "|\n  First\n  ---\n  Last."; "embedded fence")]
+#[test_case("First\n\u{2028}Last.", "\"First\\n\\LLast.\""; "escaped line separator")]
+fn fresh_descriptions_read_back_with_their_line_breaks(desc: &str, written: &str) -> TestResult {
+    let page = build_frontmatter("O'Brien: #1", "then", "now", desc);
+    assert_eq!(
+        page.as_str(),
+        format!(
+            "---\nname: 'O''Brien: #1'\ndesc: {written}\ntags: []\nsources: []\ncreated: then\nupdated: now\n---"
+        )
+    );
+    assert!(page.issues().is_empty(), "{:?}", page.issues());
+    assert_eq!(page.desc()?.as_deref(), Some(desc));
+    Ok(())
 }

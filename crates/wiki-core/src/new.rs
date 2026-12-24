@@ -21,7 +21,9 @@
 //! not UTF-8 or an index that is no file of its own anywhere in the
 //! wiki, and a file that holds a conflict marker, found by a plan that is
 //! thrown away with its notices.
-//! Only then is the folder made, where it is missing, and the index written
+//! A settings file missing on the first read is restored before creating
+//! the index. A competing save or deletion can stop the write. Only then
+//! is the folder made, where it is missing, and the index written
 //! ([`write_index`]) by a step that refuses a name another run or an editor
 //! took meanwhile. `update` then sweeps the parent's scope, the whole
 //! wiki for a folder in the root, and reads the clock again: the index
@@ -32,6 +34,7 @@
 //! the sweep fails the sweep with the index written, as in v1.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -45,6 +48,7 @@ use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::filesystem;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
@@ -230,16 +234,7 @@ pub enum NewError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<MergeDriverError> for NewError {
-    fn from(error: MergeDriverError) -> Self {
-        match error {
-            MergeDriverError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Attributes(error),
-        }
-    }
-}
+from_interruptible!(NewError, MergeDriverError, Attributes);
 
 /// An ignore file that is a FIFO becomes this error's own variant, and
 /// a failure of git converts as it does alone.
@@ -252,71 +247,12 @@ impl From<InputError> for NewError {
     }
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for NewError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Fence(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for NewError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Sweep(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for NewError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<PlanError> for NewError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Plan(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WriteAtomicError> for NewError {
-    fn from(error: WriteAtomicError) -> Self {
-        match error {
-            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Write(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<UpdateError> for NewError {
-    fn from(error: UpdateError) -> Self {
-        match error {
-            UpdateError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Update(error),
-        }
-    }
-}
+from_interruptible!(NewError, RunChildError, Fence);
+from_interruptible!(NewError, SweepError, Sweep);
+from_interruptible!(NewError, WalkError, Walk);
+from_interruptible!(NewError, PlanError, Plan);
+from_interruptible!(NewError, WriteAtomicError, Write);
+from_interruptible!(NewError, UpdateError, Update);
 
 /// The index of a new folder, rendered and cleared to be written below the
 /// root it was cleared against: what [`prepare`] alone makes, and hands
@@ -334,6 +270,8 @@ pub struct Draft {
     /// The scope of the sweep: the folder's parent, the root's empty path
     /// for a folder in the root.
     scope: RelativePath,
+    /// The device and inode of the parent checked before the sweep.
+    parent_id: (u64, u64),
     /// What the pre-flight heard from git about a missing settings file,
     /// which the sweep does not ask again.
     asked: Asked,
@@ -359,6 +297,22 @@ impl Draft {
     /// file, for the sweep to pass on.
     pub fn asked(&self) -> Asked {
         self.asked
+    }
+
+    /// Refuses to create or sweep a section in a replacement folder.
+    pub(crate) fn check_parent(&self, root: &Path) -> Result<(), MakeFoldersError> {
+        let parent = if self.scope.is_root() {
+            root.to_path_buf()
+        } else {
+            root.join(self.scope.as_str())
+        };
+        if update::folder_id(&parent) != Some(self.parent_id) {
+            return Err(MakeFoldersError {
+                path: parent,
+                error: io::Error::other("Parent folder changed during the run"),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -449,10 +403,14 @@ pub fn prepare(
 /// [`NewError::Interrupted`] where `context` asks the run to stop before
 /// the index takes its place.
 pub fn write_index(draft: &Draft, context: Context<'_>) -> Result<(), NewError> {
-    filesystem::make_folder(&draft.root.join(draft.folder.as_str())).map_err(NewError::Folder)?;
-    let written = filesystem::write_new(
+    draft.check_parent(&draft.root).map_err(NewError::Folder)?;
+    let folder = Path::new(draft.folder.as_str());
+    let parent = filesystem::make_managed_folder(&draft.root, folder).map_err(NewError::Folder)?;
+    let written = filesystem::write_managed(
+        &parent,
         &draft.root.join(draft.index.as_str()),
         draft.text.as_bytes(),
+        true,
         context,
     )?;
     if !written {
@@ -479,9 +437,23 @@ fn created(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<RelativePath, NewError> {
+    let link = filesystem::broken_link(&listing.root().join(SETTINGS));
     let mut draft = prepared(
         listing, settings, name, desc, content, pinned, context, notices,
     )?;
+    if settings.needs_restore().map_err(NewError::Settings)? {
+        draft.check_parent(&draft.root).map_err(NewError::Folder)?;
+        notices.extend(sweep::restore_settings(
+            listing.git(),
+            &draft.root,
+            draft.asked,
+            link,
+            context,
+        )?);
+        settings.refuse_changed().map_err(NewError::Settings)?;
+    } else {
+        sweep::refuse_legacy_layout(&draft.root)?;
+    }
     let made = !draft.root.join(draft.folder.as_str()).exists();
     context.time(|| Stage::Output, || write_index(&draft, context))?;
     // The pre-flight's walk of the whole wiki lists each folder that stood,
@@ -496,21 +468,13 @@ fn created(
             files: Vec::new(),
         });
     }
-    // The sweep lists the tree as it stands now, the new index in it, and
-    // reads the clock again; the settings warnings are said already.
-    *listing = listing.relisted();
+    // Probe the new listing too. An ignored file that appeared after
+    // pre-flight must never be adopted by the sweep.
+    listing.refresh();
     let Run {
         result,
         notices: swept,
-    } = update::write_warned(
-        listing,
-        settings,
-        draft.scope.as_str(),
-        draft.asked,
-        walked,
-        pinned,
-        context,
-    );
+    } = update::write_warned(listing, settings, &draft, walked, pinned, context);
     notices.extend(swept);
     result?;
     Ok(draft.index)
@@ -574,14 +538,7 @@ fn prepared(
     }
     let folder = RelativePath::new(folder.as_str())
         .expect("a path whose every name the policy takes should hold no NUL");
-    for end in 1..=parts.len() {
-        let crossed = parts[..end].join("/");
-        if fs::symlink_metadata(root.join(&crossed))
-            .is_ok_and(|metadata| metadata.file_type().is_symlink())
-        {
-            return Err(NewError::Symlink { crossed });
-        }
-    }
+    refuse_symlinks(&root, folder.as_str())?;
     if let Some(pattern) = listing.excluded_by(folder.as_str().as_bytes())? {
         return Err(NewError::Excluded {
             pattern: pattern.to_owned(),
@@ -610,10 +567,22 @@ fn prepared(
     let scope = RelativePath::new(parent.join("/"))
         .expect("the parent of a path below a root should be one too");
     let parent_path = root.join(scope.as_str());
-    if !fs::metadata(&parent_path).is_ok_and(|metadata| metadata.is_dir()) {
+    let Some(parent_id) = update::folder_id(&parent_path) else {
         return Err(NewError::NoParent {
             parent: shown(&scope),
         });
+    };
+    // A typed `..` can cancel a missing folder or cross a link whose
+    // parent is somewhere else.
+    let literal = path::PurePath::new(name);
+    if literal.parts().any(|part| part == "..") {
+        refuse_symlinks(&root, literal.as_str())?;
+        let parent = literal.parent();
+        if !fs::metadata(root.join(parent.as_str())).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(NewError::NoParent {
+                parent: parent.as_str().to_owned(),
+            });
+        }
     }
     if !scope.is_root()
         && !fs::metadata(parent_path.join(INDEX)).is_ok_and(|metadata| metadata.is_file())
@@ -653,7 +622,11 @@ fn prepared(
     let display = name::entry_name(&root, &folder);
     let frontmatter = wiki_format::build_frontmatter(&display, &now, &now, desc);
     let text = wiki_format::render_index(&display, &frontmatter, &[], content, DELIMITER);
-    if !conflict::conflict_marker_lines(&text).is_empty() {
+    // A multiline description is indented in the child but its continuation
+    // lines start at column zero in the parent's generated link.
+    if !conflict::conflict_marker_lines(&text::universal_newlines(desc)).is_empty()
+        || !conflict::conflict_marker_lines(&text::universal_newlines(&text)).is_empty()
+    {
         return Err(NewError::AuthoredConflict);
     }
     let (asked, walked) = preflight(listing, settings, &scope, now, context, notices)?;
@@ -663,6 +636,7 @@ fn prepared(
         index,
         text,
         scope,
+        parent_id,
         asked,
         walked,
     })
@@ -703,8 +677,7 @@ fn preflight(
     // Refuse a name that is not UTF-8 or an index that is no file of its
     // own anywhere in the wiki, which a walk of a folder below the root does
     // not reach. The fence is drawn first, where the walk of the scope has
-    // not drawn it, so its notice is said here: the sweep shares the fence
-    // and draws it no more.
+    // not drawn it, so its notice is said here.
     let mut walked = None;
     if !scope.is_root() {
         let Run {
@@ -800,6 +773,21 @@ fn target(root: &Path, name: &str) -> Result<String, NewError> {
         .to_str()
         .expect("the names a text adds to a root should be text");
     Ok(relative.to_owned())
+}
+
+/// Refuses the first symlink crossed by the path as spelled, before a
+/// later `..` can remove it.
+fn refuse_symlinks(root: &Path, folder: &str) -> Result<(), NewError> {
+    let mut crossed = PathBuf::new();
+    for part in Path::new(folder).components() {
+        crossed.push(part);
+        if root.join(&crossed).is_symlink() {
+            return Err(NewError::Symlink {
+                crossed: path::py_display(&crossed),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Refuses the target whose names below the wiki's root `root` are `parts`

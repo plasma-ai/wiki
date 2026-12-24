@@ -157,6 +157,11 @@ pub enum Notice {
         /// The index.
         path: String,
     },
+    /// A thematic break makes the end of the listing unclear.
+    IndexAmbiguous {
+        /// The index.
+        path: String,
+    },
     /// `map` read an index that has no `***` delimiter.
     IndexMarkerless {
         /// The index.
@@ -180,6 +185,13 @@ pub enum Notice {
     CacheRestore {
         /// The cache folder.
         path: String,
+    },
+    /// A query uses a temporary passage index and cannot save it for reuse.
+    TemporaryRetrievalIndex {
+        /// The database file.
+        path: String,
+        /// Why the index needs attention and how to restore it.
+        reason: String,
     },
     /// `lint` notes a desc that is a placeholder.
     DescMissing {
@@ -290,10 +302,12 @@ impl Notice {
             Self::ReadSkip { .. } => "read_skip",
             Self::FrontmatterMalformed { .. } => "frontmatter_malformed",
             Self::IndexTruncated { .. } => "index_truncated",
+            Self::IndexAmbiguous { .. } => "index_ambiguous",
             Self::IndexMarkerless { .. } => "index_markerless",
             Self::SettingsRestore { .. } => "settings_restore",
             Self::SettingsWarning { .. } => "settings_warning",
             Self::CacheRestore { .. } => "cache_restore",
+            Self::TemporaryRetrievalIndex { .. } => "temporary_retrieval_index",
             Self::DescMissing { .. } => "desc_missing",
             Self::DescLong { .. } => "desc_long",
             Self::ContentEmpty { .. } => "content_empty",
@@ -334,8 +348,10 @@ impl Notice {
             | Self::ReadSkip { .. }
             | Self::FrontmatterMalformed { .. }
             | Self::IndexTruncated { .. }
+            | Self::IndexAmbiguous { .. }
             | Self::IndexMarkerless { .. }
             | Self::SettingsWarning { .. }
+            | Self::TemporaryRetrievalIndex { .. }
             | Self::LinkFolderMissing { .. }
             | Self::ResolverNotice { .. } => Level::Warning,
         }
@@ -472,12 +488,19 @@ impl Notice {
                 "Empty or truncated index (no frontmatter) in {}; restore it from git or delete it to rebuild",
                 show(path)
             ),
+            Self::IndexAmbiguous { path } => format!(
+                "Ambiguous index delimiter in {}. Put *** after the listing. Remove stray rules or escape breaks in descriptions with a backslash",
+                show(path)
+            ),
             Self::IndexMarkerless { path } => {
                 format!("{} is missing its *** delimiter; run `wiki update`", show(path))
             }
             Self::SettingsRestore { path } => format!("Restored missing {} ({{}} -- all defaults)", show(path)),
             Self::SettingsWarning { path, reason, .. } => format!("{}: {reason}", show(path)),
             Self::CacheRestore { path } => format!("Recreated {}/ (derived counts cache)", show(path)),
+            Self::TemporaryRetrievalIndex { path, reason } => {
+                format!("Using a temporary passage index because {} {reason}", show(path))
+            }
             Self::DescMissing { path } => format!("{}: Needs desc", show(path)),
             Self::DescLong { path, length } => {
                 format!("{}: Desc is {length} chars; keep descs under {DESC_NOTE_CHARS}", show(path))
@@ -558,6 +581,7 @@ impl Notice {
             | Self::WriteSkip { path }
             | Self::ReadSkip { path }
             | Self::IndexTruncated { path }
+            | Self::IndexAmbiguous { path }
             | Self::IndexMarkerless { path }
             | Self::SettingsRestore { path }
             | Self::CacheRestore { path }
@@ -607,7 +631,9 @@ impl Notice {
                 fields.extend(page.as_deref().map(|page| ("page", text(page))));
                 fields
             }
-            Self::NameSkip { path, reason } | Self::FrontmatterMalformed { path, reason } => {
+            Self::NameSkip { path, reason }
+            | Self::FrontmatterMalformed { path, reason }
+            | Self::TemporaryRetrievalIndex { path, reason } => {
                 vec![("path", text(path)), ("reason", text(reason))]
             }
             Self::ExcludeSkip {

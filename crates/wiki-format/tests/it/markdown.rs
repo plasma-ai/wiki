@@ -1,71 +1,105 @@
-//! Tests for the masks and the first heading of a page: what the function
-//! differential cannot show.
-//!
-//! The differential holds each function to v1 on drawn pages and on every
-//! index of the corpora, so these tests pin the rest: that no text makes a
-//! mask or the heading panic, and that a mask keeps the lines of its text,
-//! which every scan of `lint` relies on to name a line of the page.
+//! Markdown masks and the first editable heading.
 
 use proptest::prelude::*;
+use test_case::test_case;
+use wiki_format::Heading;
+use wiki_format::find_heading;
+use wiki_format::mask_code;
+use wiki_format::mask_comments;
+use wiki_format::mask_indented_code;
+use wiki_format::replace_heading;
 
-/// Returns the pieces a drawn page is made of: fences and the runs that
-/// close them, code spans, comments, indentation and tabs, headings and list
-/// markers, line breaks of every kind, characters of every width in UTF-8,
-/// and whatever else a text holds.
-fn page() -> impl Strategy<Value = String> {
-    let marks = vec![
-        "```", "~~~", "`", "``", "<!--", "-->", "    ", "\t", "\n", "\n", "\n", "# ", "- ", "1. ",
-        " ", "\r",
-    ];
-    let others = vec![
-        "a",
-        "\u{e9}",
-        "\u{4e2d}",
-        "\u{1f600}",
-        "\u{2028}",
-        "\u{3000}",
-    ];
-    let piece = prop_oneof![
-        6 => prop::sample::select(marks).prop_map(str::to_owned),
-        2 => prop::sample::select(others).prop_map(str::to_owned),
-        1 => any::<char>().prop_map(String::from),
-    ];
-    prop::collection::vec(piece, 0..48).prop_map(|pieces| pieces.concat())
+/// Checks that shorter, mismatched or annotated fences leave the sample heading protected.
+#[test]
+fn only_the_first_unfenced_h1_is_replaced() {
+    let sample = "   ~~~~md\n~~~\n````\n~~~~ more\n# Sample\n~~~~~\n    # Code\n";
+    let text = format!("{sample}  # `茶`\n# Next");
+    assert_eq!(
+        find_heading(&text),
+        Some(Heading {
+            line: 7,
+            title: "`茶`"
+        })
+    );
+    assert_eq!(
+        replace_heading(&text, "Menu"),
+        format!("{sample}# Menu\n# Next")
+    );
 }
 
-/// Returns how many lines `text` has, split at its line feeds.
-fn lines(text: &str) -> usize {
-    text.split('\n').count()
+/// Checks that adoption and repair agree on the heading outside comments and code.
+#[test_case("  <!--\n# Private\n~~~\n-->\n"; "fence in a comment")]
+#[test_case("```\n<!--\n```\n"; "comment in a fence")]
+#[test_case("<!-->\n"; "empty comment")]
+#[test_case("   <!--->\n"; "empty comment with a dash")]
+#[test_case("Example: `<!--`\n<!-- note -->\n"; "inline code and a complete comment")]
+fn comments_and_code_cannot_hide_the_first_heading(before: &str) {
+    let page = format!("{before}# `Tea`\n# Next");
+    assert_eq!(find_heading(&page).expect("heading").title, "`Tea`");
+    assert_eq!(
+        replace_heading(&page, "Menu"),
+        format!("{before}# Menu\n# Next")
+    );
+}
+
+/// Checks that a backtick in the info string prevents a fence and an open fence protects to EOF.
+#[test_case("```language`\n# Page", "```language`\n# New"; "backtick in info string")]
+#[test_case("```\n# Page", "```\n# Page"; "unclosed fence")]
+#[test_case("<!--\n# Page", "<!--\n# Page"; "unclosed comment")]
+#[test_case("## Page\n#\n# ", "## Page\n#\n# "; "no heading text")]
+fn fences_and_heading_syntax_decide_what_gets_replaced(text: &str, expected: &str) {
+    assert_eq!(replace_heading(text, "New"), expected);
+}
+
+/// Checks that code and comment masks blank only the matched text and preserve every line break.
+#[test]
+fn code_spans_match_run_lengths_but_never_cross_a_blank_line() {
+    let source = "茶 ``a`\nb`` x `y`\n`keep\n \t\nthis`\n~~~\n# sample\n~~~\na<!--x\ny-->b";
+    let code = mask_code(source);
+    assert_eq!(code, "茶 \n x \n`keep\n \t\nthis`\n\n\n\na<!--x\ny-->b");
+    assert_eq!(
+        mask_comments(&code),
+        "茶 \n x \n`keep\n \t\nthis`\n\n\n\na\nb"
+    );
+}
+
+/// The dashes in an empty comment also close it. A later comment must
+/// not hide the prose in between.
+#[test_case("<!-->")]
+#[test_case("<!--->")]
+fn empty_comments_leave_the_next_link_visible(empty: &str) {
+    let text = format!("{empty}\nSee [[tea]].\n<!-- note -->");
+    assert_eq!(mask_comments(&text), "\nSee [[tea]].\n");
+}
+
+/// Checks that a four-column indentation after a blank line starts code only outside a list.
+#[test]
+fn indented_list_and_paragraph_continuations_remain_visible() {
+    let text = "\tcode\n    more\n\n1. Tea\n\n\titem\nParagraph\n    wraps\n\n  \tcode\nEnd";
+    assert_eq!(
+        mask_indented_code(text),
+        "\n\n\n1. Tea\n\n\titem\nParagraph\n    wraps\n\n\nEnd"
+    );
 }
 
 proptest! {
-    /// Checks that each mask, and the three in the order `lint` runs them,
-    /// gives a text of as many lines as the one it masks.
+    /// Checks that composing masks preserves line numbers even with unmatched delimiters.
     #[test]
-    fn a_mask_keeps_the_lines_of_its_text(text in page()) {
-        let code = wiki_format::mask_code(&text);
-        prop_assert_eq!(lines(&code), lines(&text));
-        prop_assert_eq!(lines(&wiki_format::mask_comments(&text)), lines(&text));
-        prop_assert_eq!(lines(&wiki_format::mask_indented_code(&text)), lines(&text));
-        let comments = wiki_format::mask_comments(&code);
-        prop_assert_eq!(lines(&wiki_format::mask_indented_code(&comments)), lines(&text));
-    }
-
-    /// Checks that the heading found is a line of the text that ends with its
-    /// title, and that replacing it rewrites that line alone.
-    #[test]
-    fn a_heading_is_a_line_of_its_text(text in page()) {
-        let replaced = wiki_format::replace_heading(&text, "Name");
-        let Some(heading) = wiki_format::find_heading(&text) else {
-            prop_assert_eq!(replaced.as_ref(), text.as_str());
-            return Ok(());
-        };
-        let line = text.split('\n').nth(heading.line).unwrap_or_default();
-        prop_assert!(line.ends_with(heading.title), "{line:?} {heading:?}");
-        prop_assert_eq!(lines(&replaced), lines(&text));
-        for (index, (old, new)) in text.split('\n').zip(replaced.split('\n')).enumerate() {
-            let expected = if index == heading.line { "# Name" } else { old };
-            prop_assert_eq!(new, expected);
+    fn masks_never_renumber_the_source(
+        pieces in prop::collection::vec(
+            prop::sample::select(vec![
+                "`", "``", "```", "~~~", "<!--", "-->", "\n", "\n\n",
+                "    ", "\t", "- ", "1. ", "# ", "茶", "é", " ", "\r", "\u{2028}",
+            ]),
+            0..48,
+        ),
+    ) {
+        let text = pieces.concat();
+        let code = mask_code(&text);
+        let comments = mask_comments(&code);
+        let masked = mask_indented_code(&comments);
+        for stage in [code.as_ref(), comments.as_ref(), masked.as_ref()] {
+            prop_assert_eq!(stage.matches('\n').count(), text.matches('\n').count());
         }
     }
 }

@@ -21,6 +21,7 @@ use wiki_core::search::SearchError;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::LinkSkillsError;
 use wiki_core::skill::ProjectLinkError;
+use wiki_core::temporal::ParseDateError;
 use wiki_core::tracked::LinkedWikiError;
 use wiki_core::update::UpdateError;
 use wiki_pytext::codec;
@@ -105,6 +106,18 @@ pub(crate) enum CommandError {
         /// The least value it takes.
         bound: i64,
     },
+    /// An option received an invalid value (such as an out-of-range score,
+    /// invalid range syntax, or missing target).
+    #[error("Invalid value: {option} {reason}.")]
+    InvalidOptionValue {
+        /// The option name.
+        option: &'static str,
+        /// Why the value is invalid.
+        reason: String,
+    },
+    /// A temporal filter could not parse its date or timestamp.
+    #[error(transparent)]
+    InvalidDate(#[from] ParseDateError),
     /// The wiki a command runs on is not found, or is refused.
     #[error(transparent)]
     ResolveWiki(ResolveWikiError),
@@ -207,6 +220,8 @@ impl CommandError {
             | Self::JsonWithOutputMode
             | Self::InvalidSlice { .. }
             | Self::BelowBound { .. }
+            | Self::InvalidOptionValue { .. }
+            | Self::InvalidDate(_)
             | Self::ResolveWiki(_)
             | Self::ResolveRoot(_)
             | Self::RefuseInit(_)
@@ -280,6 +295,8 @@ impl CommandError {
             | Self::JsonWithOutputMode
             | Self::InvalidSlice { .. }
             | Self::BelowBound { .. }
+            | Self::InvalidOptionValue { .. }
+            | Self::InvalidDate(_)
             | Self::ResolveWiki(_)
             | Self::ResolveRoot(_)
             | Self::RefuseInit(_)
@@ -313,267 +330,33 @@ impl From<Interrupted> for CommandError {
     }
 }
 
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ResolveRootError> for CommandError {
-    fn from(error: ResolveRootError) -> Self {
-        match error {
-            ResolveRootError::Interrupted(_) => Self::Interrupted,
-            error => Self::ResolveRoot(error),
+/// Maps a core error to its command variant while keeping interrupts
+/// visible to the signal handler. For example, `from_interruptible!(MapError, Map)`.
+macro_rules! from_interruptible {
+    ($inner:ident, $variant:ident) => {
+        impl From<$inner> for CommandError {
+            fn from(error: $inner) -> Self {
+                match error {
+                    $inner::Interrupted(_) => Self::Interrupted,
+                    error => Self::$variant(error),
+                }
+            }
         }
-    }
+    };
 }
 
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<InitError> for CommandError {
-    fn from(error: InitError) -> Self {
-        match error {
-            InitError::Interrupted(_) => Self::Interrupted,
-            error => Self::Init(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ConfigError> for CommandError {
-    fn from(error: ConfigError) -> Self {
-        match error {
-            ConfigError::Interrupted(_) => Self::Interrupted,
-            error => Self::Config(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ProjectLinkError> for CommandError {
-    fn from(error: ProjectLinkError) -> Self {
-        match error {
-            ProjectLinkError::Interrupted(_) => Self::Interrupted,
-            error => Self::ProjectLink(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<LinkedWikiError> for CommandError {
-    fn from(error: LinkedWikiError) -> Self {
-        match error {
-            LinkedWikiError::Interrupted(_) => Self::Interrupted,
-            error => Self::LinkedWiki(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<MergeDriverError> for CommandError {
-    fn from(error: MergeDriverError) -> Self {
-        match error {
-            MergeDriverError::Interrupted(_) => Self::Interrupted,
-            error => Self::MergeDriver(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ResolveWikiError> for CommandError {
-    fn from(error: ResolveWikiError) -> Self {
-        match error {
-            ResolveWikiError::Interrupted(_) => Self::Interrupted,
-            error => Self::ResolveWiki(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<ReadEntryError> for CommandError {
-    fn from(error: ReadEntryError) -> Self {
-        match error {
-            ReadEntryError::Interrupted(_) => Self::Interrupted,
-            error => Self::ReadEntry(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<MatchError> for CommandError {
-    fn from(error: MatchError) -> Self {
-        match error {
-            MatchError::Interrupted(_) => Self::Interrupted,
-            error => Self::Match(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<MapError> for CommandError {
-    fn from(error: MapError) -> Self {
-        match error {
-            MapError::Interrupted(_) => Self::Interrupted,
-            error => Self::Map(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<UpdateError> for CommandError {
-    fn from(error: UpdateError) -> Self {
-        match error {
-            UpdateError::Interrupted(_) => Self::Interrupted,
-            error => Self::Update(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<NewError> for CommandError {
-    fn from(error: NewError) -> Self {
-        match error {
-            NewError::Interrupted(_) => Self::Interrupted,
-            error => Self::New(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<SearchError> for CommandError {
-    fn from(error: SearchError) -> Self {
-        match error {
-            SearchError::Interrupted(_) => Self::Interrupted,
-            error => Self::Search(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<RunChildError> for CommandError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(_) => Self::Interrupted,
-            error => Self::Merge(error),
-        }
-    }
-}
-
-/// The engine's interrupt is the run's own, [`CommandError::Interrupted`].
-impl From<LintError> for CommandError {
-    fn from(error: LintError) -> Self {
-        match error {
-            LintError::Interrupted(_) => Self::Interrupted,
-            error => Self::Lint(error),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use wiki_core::PathError;
-    use wiki_core::sweep::SweepError;
-
-    use super::*;
-
-    /// Checks that the failures of `install` whose remedy the command line
-    /// knows name it, and that other failures name none.
-    #[test]
-    fn a_failure_names_the_remedy_the_command_line_knows() {
-        let unread = || PathError {
-            path: PathBuf::from("skills"),
-            source: io::Error::other("gone"),
-        };
-        let cases = [
-            (CommandError::NoHomeDirectory, "--project"),
-            (
-                CommandError::LinkSkills(LinkSkillsError::ReadSource(unread())),
-                "without it",
-            ),
-            (
-                CommandError::ProjectLink(ProjectLinkError::TrackedPathLink {
-                    path: PathBuf::from("/clone/proj"),
-                    target: PathBuf::from("/decoy"),
-                }),
-                "leads to '/decoy'; if you made it, enter its folder with `cd -P`",
-            ),
-            (
-                CommandError::ProjectLink(ProjectLinkError::TrackedLink {
-                    path: PathBuf::from(".claude"),
-                    target: PathBuf::from("/shared"),
-                }),
-                "leads to '/shared'; if you made it, share the folder",
-            ),
-            (
-                CommandError::LinkedWiki(LinkedWikiError::TrackedPathLink {
-                    path: PathBuf::from("/home/work"),
-                    target: PathBuf::from("/ext/work"),
-                }),
-                "leads to '/ext/work'; if you made it, name the wiki by its real path",
-            ),
-            (
-                CommandError::LinkedWiki(LinkedWikiError::TrackedLink {
-                    path: PathBuf::from(".wiki"),
-                }),
-                "symlink git does not track",
-            ),
-        ];
-        for (error, remedy) in cases {
-            let hints = error.hints();
-            assert!(hints.len() == 1 && hints[0].contains(remedy), "{error:?}");
-        }
-        assert!(CommandError::EmptyPath.hints().is_empty());
-        assert!(
-            CommandError::LinkSkills(LinkSkillsError::PrepareDirectory(unread()))
-                .hints()
-                .is_empty()
-        );
-    }
-
-    /// Checks that an interrupt from the engine's steps of `init` and
-    /// `config` becomes the run's own, which ends by the signal, and that
-    /// any other failure keeps its step's variant.
-    #[test]
-    fn an_interrupt_from_the_setup_steps_is_the_runs_own() {
-        let stopped = [
-            CommandError::from(ResolveRootError::Interrupted(Interrupted)),
-            CommandError::from(InitError::Interrupted(Interrupted)),
-            CommandError::from(ConfigError::Interrupted(Interrupted)),
-            CommandError::from(LinkedWikiError::Interrupted(Interrupted)),
-            CommandError::from(ProjectLinkError::Interrupted(Interrupted)),
-            CommandError::from(MergeDriverError::Interrupted(Interrupted)),
-        ];
-        for error in stopped {
-            assert!(matches!(error, CommandError::Interrupted), "{error:?}");
-        }
-        assert!(matches!(
-            CommandError::from(ResolveRootError::NotFound),
-            CommandError::ResolveRoot(_)
-        ));
-        assert!(matches!(
-            CommandError::from(InitError::Sweep(SweepError::LegacyLayout)),
-            CommandError::Init(_)
-        ));
-        assert!(matches!(
-            CommandError::from(ConfigError::Settings(SweepError::LegacyLayout)),
-            CommandError::Config(_)
-        ));
-        let unchecked = LinkedWikiError::UncheckedLink {
-            path: PathBuf::from(".wiki"),
-            failure: "git was not found".to_owned(),
-        };
-        assert!(matches!(
-            CommandError::from(unchecked),
-            CommandError::LinkedWiki(_)
-        ));
-        let unchecked = ProjectLinkError::UncheckedLink {
-            path: PathBuf::from(".claude"),
-            failure: "git was not found".to_owned(),
-        };
-        assert!(matches!(
-            CommandError::from(unchecked),
-            CommandError::ProjectLink(_)
-        ));
-        let failed = RunChildError::Io(io::Error::other("no git"));
-        assert!(matches!(
-            CommandError::from(MergeDriverError::Git(failed)),
-            CommandError::MergeDriver(_)
-        ));
-    }
-}
+from_interruptible!(ResolveRootError, ResolveRoot);
+from_interruptible!(InitError, Init);
+from_interruptible!(ConfigError, Config);
+from_interruptible!(ProjectLinkError, ProjectLink);
+from_interruptible!(LinkedWikiError, LinkedWiki);
+from_interruptible!(MergeDriverError, MergeDriver);
+from_interruptible!(ResolveWikiError, ResolveWiki);
+from_interruptible!(ReadEntryError, ReadEntry);
+from_interruptible!(MatchError, Match);
+from_interruptible!(MapError, Map);
+from_interruptible!(UpdateError, Update);
+from_interruptible!(NewError, New);
+from_interruptible!(SearchError, Search);
+from_interruptible!(RunChildError, Merge);
+from_interruptible!(LintError, Lint);

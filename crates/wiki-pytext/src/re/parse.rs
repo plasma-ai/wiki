@@ -7,6 +7,8 @@
 //! holds, and a warning stands for a place past a construct the gateway
 //! refuses.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 
 use crate::json::INT_MAX_STR_DIGITS;
@@ -30,6 +32,14 @@ const MAX_WIDTH: u128 = 1 << 64;
 
 /// Python's `MAXCODE`, the widest look-behind `_sre` holds.
 const MAX_CODE: u128 = (1 << 32) - 1;
+
+/// The deepest nesting of groups the gateway compiles. One level translates
+/// to as many as three native ones (a group that may be left out, of an
+/// alternation, is a choice that holds the group that holds it), an
+/// alternation of the whole pattern to one, and a spelled `\b` or `$` to two
+/// more; the backtracking engine reads at most 63. So every pattern nested
+/// this deep compiles, and one level more does not always.
+const NESTING_LIMIT: usize = 20;
 
 /// How deep groups may nest for the parser to read them. The parser calls
 /// itself for each level, so the limit bounds its stack: a pattern at the
@@ -98,9 +108,6 @@ pub(super) struct Tree {
     /// The fewest and the most code points a match holds.
     pub(super) width: Width,
     pub(super) uses: Uses,
-    /// How deep its groups nest: the most groups, lookarounds and
-    /// conditionals that hold one place of the pattern.
-    pub(super) depth: usize,
 }
 
 /// What a tree holds that decides how it runs.
@@ -110,8 +117,8 @@ pub(super) struct Uses {
     pub(super) backtracking: bool,
     /// A backreference.
     pub(super) backreference: bool,
-    /// `\b` or `\B`.
-    pub(super) boundary: bool,
+    /// Number of `\b` and `\B` assertions.
+    pub(super) boundaries: usize,
     /// A `$` outside the multiline flag.
     pub(super) dollar: bool,
 }
@@ -163,7 +170,7 @@ pub(super) struct Class {
 }
 
 /// One member of a character class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Member {
     Literal(u32),
     Range(u32, u32),
@@ -171,7 +178,7 @@ pub(super) enum Member {
 }
 
 /// A class escape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Category {
     Digit,
     NotDigit,
@@ -228,9 +235,41 @@ impl Width {
     }
 }
 
+/// Replaces standalone `(?i)` flags with empty comments under ignore-case.
+/// The replacement preserves token boundaries and character offsets so a
+/// diagnostic still points to the right place in the original pattern.
+/// Only the parser knows which occurrences are flags in the current scope.
+#[must_use]
+pub fn normalize_inline_ignore_case(text: &str) -> Cow<'_, str> {
+    let mut ends = Vec::new();
+    let flags = Flags {
+        ignore_case: true,
+        ..Flags::default()
+    };
+    parse_pattern(text, flags, Some(&mut ends));
+    if ends.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    for end in ends {
+        out.push_str(&text[start..end - "(?i)".len()]);
+        // A comment keeps tokens apart in a{2(?i)} but, like the flag,
+        // leaves the preceding item for a quantifier in a(?i){2}.
+        out.push_str("(?#)");
+        start = end;
+    }
+    out.push_str(&text[start..]);
+    Cow::Owned(out)
+}
+
 /// Parses `text` under `flags`. A pattern that names a character is refused,
 /// whatever error it holds.
 pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
+    parse_pattern(text, flags, None)
+}
+
+fn parse_pattern(text: &str, flags: Flags, redundant: Option<&mut Vec<usize>>) -> Parsed {
     let source = match Tokenizer::new(text) {
         Ok(source) => source,
         Err(error) => {
@@ -242,6 +281,7 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
     };
     let mut parser = Parser {
         source,
+        redundant,
         ignore_case: flags.ignore_case,
         multiline: flags.multiline,
         dot_all: flags.dot_all,
@@ -249,11 +289,10 @@ pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
         ascii: false,
         unicode: false,
         widths: vec![None],
-        names: Vec::new(),
+        names: HashMap::new(),
         look_behind_groups: None,
         conditions: Vec::new(),
         depth: 0,
-        deepest: 0,
         uses: Uses::default(),
         warnings: Vec::new(),
         outside: None,
@@ -572,6 +611,8 @@ enum InlineFlags {
 
 struct Parser<'a> {
     source: Tokenizer<'a>,
+    /// Byte offsets past redundant `(?i)` flags when normalizing a pattern.
+    redundant: Option<&'a mut Vec<usize>>,
     // The flags of the whole pattern: the ones given, and the ones an
     // inline group at the start of the pattern sets.
     ignore_case: bool,
@@ -583,13 +624,12 @@ struct Parser<'a> {
     /// The width of each group by its number, `None` while the group is
     /// open. Group zero is the pattern and stays open.
     widths: Vec<Option<Width>>,
-    names: Vec<(String, usize)>,
+    names: HashMap<String, usize>,
     /// How many groups there were when the outermost look-behind opened.
     look_behind_groups: Option<usize>,
-    /// Each group number a conditional names, with where it first did.
+    /// Group numbers named by conditionals, with their positions in order.
     conditions: Vec<(u64, usize)>,
     depth: usize,
-    deepest: usize,
     uses: Uses,
     warnings: Vec<ParseWarning>,
     /// The first construct outside the supported set.
@@ -636,13 +676,15 @@ impl Parser<'_> {
         if let Some(construct) = self.outside {
             return Err(CompileError::Unsupported { construct });
         }
+        // Group numbers follow opening order, including unnamed groups.
+        let mut names: Vec<_> = self.names.drain().collect();
+        names.sort_unstable_by_key(|&(_, index)| index);
         Ok(Tree {
             root: sub.node,
             groups,
-            names: std::mem::take(&mut self.names),
+            names,
             width: sub.width,
             uses: self.uses,
-            depth: self.deepest,
         })
     }
 
@@ -670,10 +712,8 @@ impl Parser<'_> {
 
     /// Python's `_parse_sub`: the branches of an alternation.
     ///
-    /// Python then moves a prefix all branches share out of them and turns
-    /// branches of one character each into a class. Neither changes what
-    /// the pattern matches, in which order or how wide, so the tree keeps
-    /// the branches as written.
+    /// Python also factors common prefixes and combines single characters
+    /// into classes. Only common word boundaries need factoring here.
     fn alternation(&mut self, mut scope: Scope, nested: usize) -> Result<Sub, CompileError> {
         let mut branches = Vec::new();
         loop {
@@ -700,7 +740,7 @@ impl Parser<'_> {
             nodes.push(branch.node);
         }
         Ok(Sub {
-            node: Node::Branch(nodes),
+            node: branch(nodes),
             width,
         })
     }
@@ -785,7 +825,9 @@ impl Parser<'_> {
             'z' | 'Z' => Some(At::EndOfText),
             _ => None,
         } {
-            self.uses.boundary |= matches!(place, At::Boundary | At::NotBoundary);
+            if matches!(place, At::Boundary | At::NotBoundary) {
+                self.uses.boundaries += 1;
+            }
             return Ok(at(place));
         }
         if let Some(category) = category(escaped) {
@@ -1022,13 +1064,11 @@ impl Parser<'_> {
                 }
             }
         }
-        let mut unique: Vec<Member> = Vec::with_capacity(members.len());
-        for member in members {
-            if !unique.contains(&member) {
-                unique.push(member);
-            }
-        }
-        let node = match unique[..] {
+        // Only the warnings depend on member order. A class that names
+        // one literal several times still follows the literal case rules.
+        members.sort_unstable();
+        members.dedup();
+        let node = match members[..] {
             [Member::Literal(code)] => Node::Literal {
                 code,
                 negated,
@@ -1036,7 +1076,7 @@ impl Parser<'_> {
             },
             _ => Node::Class(Class {
                 negated,
-                members: unique,
+                members,
                 ignore_case: scope.ignore_case,
             }),
         };
@@ -1139,7 +1179,6 @@ impl Parser<'_> {
     fn group(&mut self, scope: &mut Scope, first: bool) -> Result<Option<Item>, CompileError> {
         let start = self.source.tell() - 1;
         let mut capture = true;
-        let mut atomic = false;
         let mut name = None;
         let mut inner = *scope;
         if self.source.eat('?')? {
@@ -1184,12 +1223,19 @@ impl Parser<'_> {
                 Token::Char('(') => return self.conditional(*scope, start).map(Some),
                 Token::Char('>') => {
                     capture = false;
-                    atomic = true;
+                    self.refuse(Construct::AtomicGroup);
                 }
                 Token::Char(letter @ ('i' | 'L' | 'm' | 's' | 'x' | 'a' | 'u' | '-')) => match self
                     .inline_flags(letter)?
                 {
                     InlineFlags::Global => {
+                        if scope.ignore_case
+                            && let Some(ends) = &mut self.redundant
+                            && self.source.text[..self.source.start].ends_with("(?i)")
+                        {
+                            ends.push(self.source.start);
+                            return Ok(None);
+                        }
                         if !first {
                             return Err(self.error(
                                 "global flags not at the start of the expression",
@@ -1229,9 +1275,6 @@ impl Parser<'_> {
                 self.source.tell() - start,
             ));
         }
-        if atomic {
-            self.refuse(Construct::AtomicGroup);
-        }
         let node = match index {
             Some(index) => {
                 self.widths[index] = Some(sub.width);
@@ -1256,13 +1299,17 @@ impl Parser<'_> {
 
     /// Goes one level deeper, where the parser reads that deep.
     fn descend(&mut self) -> Result<(), CompileError> {
+        // Remember the first unsupported construct in source order, but
+        // keep parsing for syntax errors and warnings up to the stack limit.
+        if self.depth == NESTING_LIMIT {
+            self.refuse(Construct::Nesting);
+        }
         if self.depth == PARSE_LIMIT {
             return Err(CompileError::Unsupported {
-                construct: Construct::Nesting,
+                construct: self.outside.unwrap_or(Construct::Nesting),
             });
         }
         self.depth += 1;
-        self.deepest = self.deepest.max(self.depth);
         Ok(())
     }
 
@@ -1271,7 +1318,7 @@ impl Parser<'_> {
         let index = self.widths.len();
         self.widths.push(None);
         if let Some(name) = name {
-            if let Some((_, other)) = self.names.iter().find(|(known, _)| *known == name) {
+            if let Some(other) = self.names.get(&name) {
                 return Err(self.error(
                     format!(
                         "redefinition of group name {} as group {index}; was group {other}",
@@ -1280,7 +1327,7 @@ impl Parser<'_> {
                     name.chars().count() + 1,
                 ));
             }
-            self.names.push((name, index));
+            self.names.insert(name, index);
         }
         Ok(index)
     }
@@ -1290,7 +1337,7 @@ impl Parser<'_> {
         let name = self.source.get_until(')', "group name")?;
         self.source.check_group_name(&name, 1)?;
         let offset = name.chars().count() + 1;
-        let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
+        let Some(&group) = self.names.get(&name) else {
             return Err(self.error(
                 format!("unknown group name {}", repr::py_repr(&name)),
                 offset,
@@ -1378,6 +1425,7 @@ impl Parser<'_> {
     /// outside the supported set, and it is read whole for the errors and
     /// the warnings of what it holds.
     fn conditional(&mut self, scope: Scope, start: usize) -> Result<Item, CompileError> {
+        self.refuse(Construct::ConditionalGroup);
         let name = self.source.get_until(')', "group name")?;
         let offset = name.chars().count() + 1;
         let group = if name.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -1391,13 +1439,11 @@ impl Parser<'_> {
                     offset,
                 ));
             }
-            if !self.conditions.iter().any(|&(known, _)| known == number) {
-                self.conditions.push((number, self.source.tell() - offset));
-            }
+            self.conditions.push((number, self.source.tell() - offset));
             usize::try_from(number).unwrap_or(usize::MAX)
         } else {
             self.source.check_group_name(&name, 1)?;
-            let Some(&(_, group)) = self.names.iter().find(|(known, _)| *known == name) else {
+            let Some(&group) = self.names.get(&name) else {
                 return Err(self.error(
                     format!("unknown group name {}", repr::py_repr(&name)),
                     offset,
@@ -1424,7 +1470,6 @@ impl Parser<'_> {
                 self.source.tell() - start,
             ));
         }
-        self.refuse(Construct::ConditionalGroup);
         let (lo, hi) = match &no {
             Some(no) => (yes.width.lo.min(no.width.lo), yes.width.hi.max(no.width.hi)),
             None => (0, yes.width.hi),
@@ -1644,6 +1689,56 @@ pub(super) fn template(
 /// Returns the character of a code point up to U+00FF.
 fn latin(code: u32) -> char {
     char::from(u8::try_from(code).expect("an octal escape should be checked to fit a byte"))
+}
+
+/// A word boundary expands to four copies of the Unicode word class.
+/// Share it across literal alternatives, keeping the original count in
+/// `Uses` for the size check. Leave complex arms separate: merging their
+/// automata can put a counted repeat over the engine's size limit.
+fn branch(mut arms: Vec<Node>) -> Node {
+    let boundaries = |arm: &Node| {
+        let Node::Concat(items) = arm else {
+            return None;
+        };
+        let (start, items) = match items.as_slice() {
+            [Node::At(at @ (At::Boundary | At::NotBoundary)), rest @ ..] => (Some(*at), rest),
+            items => (None, items),
+        };
+        let (end, word) = match items {
+            [rest @ .., Node::At(at @ (At::Boundary | At::NotBoundary))] => (Some(*at), rest),
+            items => (None, items),
+        };
+        if start.is_none() && end.is_none() || word.is_empty() {
+            return None;
+        }
+        word.iter()
+            .all(|node| matches!(node, Node::Literal { negated: false, .. }))
+            .then_some((start, end))
+    };
+    let Some((start, end)) = boundaries(&arms[0]) else {
+        return Node::Branch(arms);
+    };
+    if arms[1..]
+        .iter()
+        .any(|arm| boundaries(arm) != Some((start, end)))
+    {
+        return Node::Branch(arms);
+    }
+    for arm in &mut arms {
+        if let Node::Concat(items) = arm {
+            if start.is_some() {
+                items.remove(0);
+            }
+            if end.is_some() {
+                items.pop();
+            }
+        }
+    }
+    let mut nodes = Vec::with_capacity(3);
+    nodes.extend(start.map(Node::At));
+    nodes.push(Node::Branch(arms));
+    nodes.extend(end.map(Node::At));
+    Node::Concat(nodes)
 }
 
 /// Builds the item of an anchor or a boundary.

@@ -13,12 +13,13 @@ Keep private workspaces and project names out of public changes.
 ## Build and check
 
 Use the Rust version in `rust-toolchain.toml` and the tool versions in
-[the workflows](.github/workflows). Run from the repository root.
+[the workflows](.github/workflows). The build needs a C compiler and linker. The
+plugin tests need Node.js on `PATH`. Run from the repository root.
 
 ```bash
 rustup toolchain install
 uv sync --group lint --group docs
-cargo run -- --help
+cargo run --locked -- --help
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo nextest run --workspace --all-targets --all-features --locked
@@ -33,8 +34,8 @@ install can replace existing skill links. A project install writes under the
 current directory.
 
 Use behavior tests for file contents, command output, failure order and exit
-status. Include the case that would have failed before a fix. Review changed
-snapshots with `cargo insta review`. Keep generated fixtures reproducible. The
+status. Include the case that would have failed before a fix. Check JSON as data
+and compare file contents and command streams without trimming whitespace. The
 integration test binaries use standard library calls to create fixtures and run
 children. Their Clippy exception applies only to those binaries. Production code
 uses the wrappers named in `clippy.toml`.
@@ -71,8 +72,10 @@ uses the wrappers named in `clippy.toml`.
   symlinks, use the shared rules in `tracked`, including the logical path the
   shell used, the project's shared skills directory, and each file a database
   can create beside itself. Check a file's type on its open handle. Avoid
-  blocking on a FIFO. Use `filesystem::write_atomic` for replacement and
-  preserve edits made between planning and writing.
+  blocking on a FIFO. Use `filesystem::write_managed` for updates and new
+  sections so the write uses the same open parent directory as the final check.
+  Preserve edits made between planning and writing. Use
+  `filesystem::write_atomic` for general file replacement.
 - **Planning and lint.** Pages and indexes are parsed in parallel. An index may
   only see changes from files earlier in planning order. Lint sees the whole
   plan. Keep notices, the first error and writes in deterministic order,
@@ -104,8 +107,13 @@ against the rendered template. The Rust lint workflow warns about available
 updates so they can land separately. An invalid pin or unresolved patch conflict
 fails CI.
 
-The [build workflow](.github/workflows/build.yaml) sets the build ID, verifies
-license files and uses the Amazon ECR mirror for the musl smoke test.
+Build wheels for distribution with
+`WIKI_BUILD_WHEEL=1 maturin build --release --locked`. Pass the variable into
+build containers too. Any value selects a wheel build. Leave it unset for
+development builds so `wiki install --link` can use the checkout. The
+[build workflow](.github/workflows/build.yaml) checks the binary's build ID
+against the commit, verifies license files and uses the Amazon ECR mirror for
+the musl smoke test.
 
 After changing dependencies, run the supply-chain checks and regenerate the
 notices with the version of cargo-about pinned in the workflow.

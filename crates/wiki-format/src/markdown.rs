@@ -6,6 +6,8 @@
 //! line of the page.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::ops::Range;
 
 use wiki_pytext::text;
 
@@ -37,7 +39,12 @@ pub fn mask_code(text: &str) -> Cow<'_, str> {
     if !text.contains('`') && !text.contains("~~~") {
         return Cow::Borrowed(text);
     }
-    // Blank the fenced blocks. find_heading walks the fences the same way.
+    let fenced = mask_fences(text);
+    Cow::Owned(mask_spans(&fenced))
+}
+
+fn mask_fences(text: &str) -> String {
+    // Blank the fenced blocks. Only find_heading skips fences inside comments.
     let mut lines = Vec::new();
     let mut fence: Option<&str> = None;
     for line in text.split('\n') {
@@ -55,17 +62,20 @@ pub fn mask_code(text: &str) -> Cow<'_, str> {
         }
         lines.push(line);
     }
+    lines.join("\n")
+}
+
+fn mask_spans(fenced: &str) -> String {
     // Blank the code spans, keeping the line breaks inside each.
-    let fenced = lines.join("\n");
     let mut masked = String::with_capacity(fenced.len());
     let mut last = 0;
-    for span in patterns::CODE_SPAN.finditer(&fenced) {
+    for span in patterns::CODE_SPAN.finditer(fenced) {
         masked.push_str(&fenced[last..span.start]);
         masked.extend(fenced[span.clone()].matches('\n'));
         last = span.end;
     }
     masked.push_str(&fenced[last..]);
-    Cow::Owned(masked)
+    masked
 }
 
 /// Blanks the HTML comments of `text`, from `<!--` to the next `-->`, each to
@@ -77,6 +87,51 @@ pub fn mask_comments(text: &str) -> Cow<'_, str> {
     patterns::HTML_COMMENT.sub_with(text, |comment| {
         "\n".repeat(comment.as_str().matches('\n').count())
     })
+}
+
+/// Maps a zero-based line and byte column in prose back to the source column.
+/// Only inline code and comments shorten lines that still contain prose.
+pub fn prose_columns(text: &str) -> impl Fn(usize, usize) -> usize {
+    let fenced = mask_fences(text);
+    let code = source_columns(&fenced, patterns::CODE_SPAN.finditer(&fenced));
+    let masked = mask_spans(&fenced);
+    let comments = source_columns(
+        &masked,
+        patterns::HTML_COMMENT.finditer(&masked).map(|m| m.range()),
+    );
+    move |line, column| {
+        let restore = |offsets: &BTreeMap<_, _>, column| {
+            let removed = offsets.range((line, 0)..=(line, column)).next_back();
+            column + removed.map_or(0, |(_, &bytes)| bytes)
+        };
+        restore(&code, restore(&comments, column))
+    }
+}
+
+/// Record a change in byte offset at each gap in a line's visible text.
+fn source_columns(
+    text: &str,
+    hidden: impl Iterator<Item = Range<usize>>,
+) -> BTreeMap<(usize, usize), usize> {
+    let mut offsets = BTreeMap::new();
+    let mut hidden = hidden.peekable();
+    let mut start = 0;
+    for (index, line) in text.split('\n').enumerate() {
+        let end = start + line.len();
+        let mut removed = 0;
+        while let Some(span) = hidden.peek().filter(|span| span.start < end) {
+            let from = start.max(span.start);
+            let column = from - start - removed;
+            removed += end.min(span.end) - from;
+            offsets.insert((index, column), removed);
+            if span.end > end {
+                break;
+            }
+            hidden.next();
+        }
+        start = end + 1;
+    }
+    offsets
 }
 
 /// Blanks the code blocks of `text` that an indentation of four columns
@@ -122,18 +177,30 @@ pub fn mask_indented_code(text: &str) -> Cow<'_, str> {
     Cow::Owned(lines.join("\n"))
 }
 
-/// Finds the first heading of the first level of `text` outside its fenced
-/// code blocks: a line of `# ` and some text, after at most three spaces.
+/// Finds the first top-level heading outside fenced code and HTML comment
+/// blocks: a line of `# ` and some text, after at most three spaces.
 ///
 /// The fences are those of [`mask_code`], and the code spans are not
 /// blanked, so a heading whose text is a code span is one.
 pub fn find_heading(text: &str) -> Option<Heading<'_>> {
     let mut fence: Option<&str> = None;
+    let mut comment = false;
     for (index, line) in text.split('\n').enumerate() {
         if let Some(opened) = fence {
             if closes(line, opened) {
                 fence = None;
             }
+            continue;
+        }
+        // A fence inside a comment is text, as is a comment inside a fence.
+        if comment {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let start = text::lstrip_chars(line, " ");
+        if line.len() - start.len() <= 3 && start.starts_with("<!--") {
+            // In <!--> and <!---> the opener and closer share dashes.
+            comment = !start.contains("-->");
             continue;
         }
         if let Some(span) = patterns::FENCE_OPEN.match_start(line) {

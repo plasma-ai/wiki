@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 mod build_script;
 pub(crate) mod git;
+pub(crate) mod retrieval;
 mod shell;
 pub(crate) mod signal;
 pub(crate) mod spawned;
@@ -19,6 +20,18 @@ pub(crate) mod tree;
 
 /// The result a fallible test returns.
 pub(crate) type TestResult<T = ()> = anyhow::Result<T>;
+
+/// Returns a TZif file with one UTC+05:45 type and no transitions.
+pub(crate) fn east_zone() -> Vec<u8> {
+    let mut zone = b"TZif".to_vec();
+    zone.extend([0; 16]);
+    for count in [0_u32, 0, 0, 0, 1, 4] {
+        zone.extend(count.to_be_bytes());
+    }
+    zone.extend(20_700_i32.to_be_bytes());
+    zone.extend(b"\x00\x00ABC\x00");
+    zone
+}
 
 /// A test's own root directory, holding the home, temporary and working
 /// directories the binary runs with.
@@ -43,6 +56,16 @@ impl Sandbox {
         })
     }
 
+    /// Creates a declared wiki with an empty index in the working directory.
+    pub(crate) fn wiki() -> TestResult<Self> {
+        let sandbox = Self::new()?;
+        let root = sandbox.work();
+        fs::create_dir(root.join(".wiki"))?;
+        fs::write(root.join(".wiki/settings.json"), "{}")?;
+        fs::write(root.join("_index.md"), "")?;
+        Ok(sandbox)
+    }
+
     /// Returns the home directory the binary sees.
     pub(crate) fn home(&self) -> PathBuf {
         self.root.join("home")
@@ -55,9 +78,9 @@ impl Sandbox {
 
     /// Builds the command that runs the binary with `args`.
     ///
-    /// The environment holds only `HOME`, `TMPDIR` and a fixed `COLUMNS`, plus
-    /// the caller's `PATH` and `LLVM_PROFILE_FILE`, which keeps the coverage
-    /// profile of the binary out of the working directory.
+    /// Use a private home and Git environment. Downloads are off unless a
+    /// test supplies its own curl. Pass through the profile path so coverage
+    /// includes the child without adding files to its working directory.
     pub(crate) fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_wiki"));
         command
@@ -67,6 +90,9 @@ impl Sandbox {
             .env_clear()
             .env("HOME", self.home())
             .env("TMPDIR", self.root.join("tmp"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.root)
+            .env("OFFLINE_MODE", "true")
             .env("COLUMNS", "80");
         for name in ["PATH", "LLVM_PROFILE_FILE"] {
             if let Some(value) = env::var_os(name) {
@@ -91,14 +117,28 @@ impl Sandbox {
         })
     }
 
-    /// Decodes a stream, writes this sandbox's root as `[ROOT]`, and drops the
-    /// trailing spaces clap leaves on some help lines.
+    /// Checks a timely preflight refusal, including files reached through
+    /// links into the private home. A blocked input must not hang the suite.
+    pub(crate) fn assert_refused(&self, mut command: Command, expected: &[&str]) -> TestResult {
+        let project = tree::tree(&self.work())?;
+        let home = tree::tree(&self.home())?;
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let output = spawned::Spawned::new(command)?.finish()?;
+        let stderr = self.normalize(output.stderr)?;
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+        assert!(stderr.contains("error: "), "{stderr}");
+        for text in expected {
+            assert!(stderr.contains(text), "missing {text:?} in {stderr}");
+        }
+        assert_eq!(tree::tree(&self.work())?, project, "{stderr}");
+        assert_eq!(tree::tree(&self.home())?, home, "{stderr}");
+        Ok(())
+    }
+
+    /// Replaces only the temporary root. Whitespace is part of the command's data.
     fn normalize(&self, stream: Vec<u8>) -> TestResult<String> {
-        let text = String::from_utf8(stream)?.replace(&self.root.display().to_string(), "[ROOT]");
-        Ok(text
-            .lines()
-            .map(|line| format!("{}\n", line.trim_end()))
-            .collect())
+        Ok(String::from_utf8(stream)?.replace(&self.root.display().to_string(), "[ROOT]"))
     }
 }
 

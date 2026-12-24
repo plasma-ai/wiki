@@ -5,7 +5,8 @@
 //! still tracks. Validate the existing settings or the proposed seed, then
 //! check link folder aliases and the root name. For an existing tree, plan
 //! the sweep before writing anything. Hold the proposed root index in memory
-//! so an unreadable index or a merge conflict leaves the tree untouched.
+//! so a nested wiki, unreadable index or merge conflict leaves the tree
+//! untouched.
 //!
 //! Check for a root index or settings file created during planning, then
 //! create missing files with [`filesystem::write_new`] to catch later races.
@@ -33,20 +34,25 @@ use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::counts;
 use crate::counts::CountsError;
 use crate::filesystem;
+use crate::filesystem::LinkIdentity;
 use crate::filesystem::MakeFoldersError;
 use crate::filesystem::WriteAtomicError;
 use crate::git::Git;
 use crate::link;
 use crate::marker::DELIMITER;
+use crate::name;
+use crate::name::RefuseNestedWikiError;
 use crate::notice::Notice;
 use crate::obsidian;
 use crate::obsidian::ConfigError;
 use crate::obsidian::OfflineModeError;
 use crate::plan;
 use crate::plan::Listed;
+use crate::plan::Plan;
 use crate::plan::PlanError;
 use crate::relative::RelativePath;
 use crate::run::Run;
@@ -67,7 +73,7 @@ use crate::walk::WalkError;
 /// The desc of a new root index, which the author fills in.
 const PLACEHOLDER_DESC: &str = "...";
 
-/// The failure of [`init()`], where v1 raises, in v1's words.
+/// A failure to initialize a wiki or run its first sweep.
 #[derive(Debug, thiserror::Error)]
 pub enum InitError {
     /// `OFFLINE_MODE` holds a value other than `true` or `false`.
@@ -110,6 +116,9 @@ pub enum InitError {
     /// The walk of the tree fails.
     #[error(transparent)]
     Walk(WalkError),
+    /// A folder the walk reached declares a wiki of its own.
+    #[error(transparent)]
+    Nested(#[from] RefuseNestedWikiError),
     /// The plan of the tree fails.
     #[error(transparent)]
     Plan(PlanError),
@@ -127,82 +136,13 @@ pub enum InitError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<SweepError> for InitError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Sweep(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WriteAtomicError> for InitError {
-    fn from(error: WriteAtomicError) -> Self {
-        match error {
-            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Write(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ConfigError> for InitError {
-    fn from(error: ConfigError) -> Self {
-        match error {
-            ConfigError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Config(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<WalkError> for InitError {
-    fn from(error: WalkError) -> Self {
-        match error {
-            WalkError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Walk(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<PlanError> for InitError {
-    fn from(error: PlanError) -> Self {
-        match error {
-            PlanError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Plan(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<ApplyError> for InitError {
-    fn from(error: ApplyError) -> Self {
-        match error {
-            ApplyError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Apply(error),
-        }
-    }
-}
-
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<CountsError> for InitError {
-    fn from(error: CountsError) -> Self {
-        match error {
-            CountsError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Counts(error),
-        }
-    }
-}
+from_interruptible!(InitError, SweepError, Sweep);
+from_interruptible!(InitError, WriteAtomicError, Write);
+from_interruptible!(InitError, ConfigError, Config);
+from_interruptible!(InitError, WalkError, Walk);
+from_interruptible!(InitError, PlanError, Plan);
+from_interruptible!(InitError, ApplyError, Apply);
+from_interruptible!(InitError, CountsError, Counts);
 
 /// What a run of [`init()`] is given besides its root.
 #[derive(Debug)]
@@ -226,7 +166,7 @@ pub struct InitOptions<'a> {
 ///
 /// # Errors
 ///
-/// Returns the failure v1 raises first, each described at [`InitError`].
+/// Returns the first [`InitError`] encountered during setup or the sweep.
 /// The notices emitted before it stay in the [`Run`]. A failed preflight
 /// leaves the tree untouched. A later failure leaves earlier writes in place.
 pub fn init(
@@ -274,13 +214,11 @@ fn initialized(
     obsidian::is_offline(options.offline)?;
     sweep::refuse_legacy_layout(root)?;
     sweep::refuse_lost_settings(git, root, Asked::NotYet, context)?;
-    // The settings are the file's where it stands, and else the seed's,
-    // checked before the seed is written. Only a path that holds nothing is
-    // a missing file: one the filesystem cannot reach is never seeded over.
+    // Validate the existing settings or, if the file is missing, the seed
+    // before writing it. Only the original link may give way to the seed,
+    // and only while its target is still missing.
     let path = root.join(SETTINGS);
-    // Whether an entry stands at the settings file's name, a broken link
-    // among them, for the probe before the writes.
-    let settings_stood = fs::symlink_metadata(&path).is_ok();
+    let settings_link = filesystem::broken_link(&path);
     let (settings, seed) = match fs::metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let seed = options.seed.unwrap_or_else(naming_defaults);
@@ -307,78 +245,41 @@ fn initialized(
     }
     let policy = settings.timestamp().map_err(InitError::Settings)?;
     let now = clock::utc_now(policy, options.pinned);
-    let titles_required = settings.titles_required().map_err(InitError::Settings)?;
     // The root index a new wiki gets, held until the writes.
     let index = root.join(INDEX);
-    let index_stood = fs::symlink_metadata(&index).is_ok();
+    let index_link = filesystem::broken_link(&index);
     let root_text = fs::metadata(&index).is_err().then(|| {
         let frontmatter =
             wiki_format::build_frontmatter(options.name, &now, &now, PLACEHOLDER_DESC);
         wiki_format::render_index(options.name, &frontmatter, &[], "", DELIMITER)
     });
-    // Walk and plan the tree before anything is written, so a tree the
-    // sweep refuses, for an index the walk refuses, a file the plan cannot
-    // read or a conflict marker, leaves the tree as it was. The plan reads
-    // the root index from memory, and a root not made yet holds no tree. The
-    // walk's notices wait for the settings warnings, which lead; the plan's
-    // are not said, as v1 drops them.
+    // Walk and plan an existing tree before writing anything. The plan
+    // reads a missing root index from memory. The walk's notices wait for
+    // the settings warnings, which lead.
     let mut listing = Listing::new(root.to_path_buf(), PatternSource::Settings(&settings), git);
+    let mut walked = Vec::new();
     let early = if root.is_dir() {
-        let Run {
-            result,
-            notices: walked,
-        } = context.time(
-            || Stage::Walk,
-            || listing.walk(&RelativePath::root(), context),
-        );
-        let tree = result?;
-        // An index that is a folder passes the walk, but the plan reads the
-        // index of every folder walked, so it is refused here, in the
-        // sweep's words.
-        for folder in tree.folders.iter().filter(|folder| !folder.index) {
-            let index = PathBuf::from(folder.path.as_str()).join(INDEX);
-            if fs::metadata(root.join(&index)).is_ok_and(|metadata| metadata.is_dir()) {
-                return Err(InitError::Walk(WalkError::IndexNotFile { path: index }));
-            }
-        }
-        let Run { result, .. } = context.time(
-            || Stage::Read,
-            || match &root_text {
-                Some(text) => plan::plan_unwritten_root(
-                    &mut listing,
-                    &settings,
-                    tree,
-                    now.clone(),
-                    titles_required,
-                    text,
-                    context,
-                ),
-                None => plan::plan(
-                    &mut listing,
-                    &settings,
-                    tree,
-                    now.clone(),
-                    titles_required,
-                    &Listed::default(),
-                    context,
-                ),
-            },
-        );
-        let plan = result?;
-        conflict::refuse_conflicted(plan.conflicted())?;
-        Some((plan, walked))
+        Some(plan_tree(
+            &mut listing,
+            &settings,
+            now.clone(),
+            root_text.as_deref(),
+            context,
+            &mut walked,
+        )?)
     } else {
         None
     };
-    // An entry that stood before the run, such as a broken link, was not
-    // made during it.
     refuse_made_during_run(
         root,
         [
-            (root_text.is_some() && !index_stood, INDEX),
-            (seed.is_some() && !settings_stood, SETTINGS),
+            (root_text.is_some(), INDEX, index_link),
+            (seed.is_some(), SETTINGS, settings_link),
         ],
     )?;
+    if seed.is_none() {
+        settings.refuse_changed().map_err(InitError::Settings)?;
+    }
     // Write the root and the settings file, the root's marker; the warnings
     // then name a file that stands.
     filesystem::make_folders(root)?;
@@ -395,47 +296,22 @@ fn initialized(
             },
         );
         text.push('\n');
-        write_seed(root, SETTINGS, &text, settings_stood, context)?;
+        write_seed(root, SETTINGS, &text, settings_link, context)?;
     }
     notices.extend(settings.warnings().map_err(InitError::Settings)?);
     obsidian::seed_template(root, context)?;
     if let Some(text) = &root_text {
-        write_seed(root, INDEX, text, index_stood, context)?;
+        settings.refuse_changed().map_err(InitError::Settings)?;
+        write_seed(root, INDEX, text, index_link, context)?;
     }
-    // Sweep the whole tree under the run's stamp: a root this run made is
-    // planned now, with nothing in it to refuse.
+    // A new root can already hold files another writer added. Plan it
+    // under the same checks as an existing tree.
+    notices.extend(walked);
     let plan = match early {
-        Some((plan, walked)) => {
-            notices.extend(walked);
-            plan
-        }
-        None => {
-            let Run {
-                result,
-                notices: walked,
-            } = context.time(
-                || Stage::Walk,
-                || listing.walk(&RelativePath::root(), context),
-            );
-            notices.extend(walked);
-            let tree = result?;
-            let Run { result, .. } = context.time(
-                || Stage::Read,
-                || {
-                    plan::plan(
-                        &mut listing,
-                        &settings,
-                        tree,
-                        now,
-                        titles_required,
-                        &Listed::default(),
-                        context,
-                    )
-                },
-            );
-            result?
-        }
+        Some(plan) => plan,
+        None => plan_tree(&mut listing, &settings, now, None, context, notices)?,
     };
+    settings.refuse_changed().map_err(InitError::Settings)?;
     let Run {
         result,
         notices: applied,
@@ -452,11 +328,73 @@ fn initialized(
     Ok(())
 }
 
+/// Plans the first sweep, keeping the walk's notices and dropping the
+/// plan's as v1 does.
+fn plan_tree(
+    listing: &mut Listing<'_>,
+    settings: &Settings,
+    now: String,
+    root_text: Option<&str>,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<Plan, InitError> {
+    let Run {
+        result,
+        notices: walked,
+    } = context.time(
+        || Stage::Walk,
+        || listing.walk(&RelativePath::root(), context),
+    );
+    notices.extend(walked);
+    let tree = result?;
+    let root = listing.root();
+    name::refuse_enclosed_wiki(root, &tree)?;
+    // An index that is a folder passes the walk, but the plan reads the
+    // index of every folder walked, so it is refused here, in the
+    // sweep's words.
+    for folder in tree.folders.iter().filter(|folder| !folder.index) {
+        let index = PathBuf::from(folder.path.as_str()).join(INDEX);
+        if fs::metadata(root.join(&index)).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(InitError::Walk(WalkError::IndexNotFile { path: index }));
+        }
+    }
+    let titles_required = settings.titles_required().map_err(InitError::Settings)?;
+    let Run { result, .. } = context.time(
+        || Stage::Read,
+        || match root_text {
+            Some(text) => plan::plan_unwritten_root(
+                listing,
+                settings,
+                tree,
+                now,
+                titles_required,
+                text,
+                context,
+            ),
+            None => plan::plan(
+                listing,
+                settings,
+                tree,
+                now,
+                titles_required,
+                &Listed::default(),
+                context,
+            ),
+        },
+    );
+    let plan = result?;
+    conflict::refuse_conflicted(plan.conflicted())?;
+    Ok(plan)
+}
+
 /// Refuses a new index or settings file that appeared while planning,
 /// before writing any part of the wiki.
-fn refuse_made_during_run(root: &Path, files: [(bool, &'static str); 2]) -> Result<(), InitError> {
-    for (held, name) in files {
-        if held && fs::symlink_metadata(root.join(name)).is_ok() {
+fn refuse_made_during_run(
+    root: &Path,
+    files: [(bool, &'static str, Option<LinkIdentity>); 2],
+) -> Result<(), InitError> {
+    for (held, name, link) in files {
+        if held && !filesystem::can_seed(&root.join(name), link) {
             return Err(InitError::MadeDuringRun { name });
         }
     }
@@ -469,13 +407,11 @@ fn write_seed(
     root: &Path,
     name: &'static str,
     text: &str,
-    stood: bool,
+    link: Option<LinkIdentity>,
     context: Context<'_>,
 ) -> Result<(), InitError> {
     let path = root.join(name);
-    if stood {
-        filesystem::write_atomic(&path, text.as_bytes(), context)?;
-    } else if !filesystem::write_new(&path, text.as_bytes(), context)? {
+    if !filesystem::write_seed(&path, text.as_bytes(), link, context)? {
         return Err(InitError::MadeDuringRun { name });
     }
     Ok(())
@@ -483,88 +419,80 @@ fn write_seed(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+    use std::io::Write as _;
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::AtomicBool;
+
+    use test_case::test_case;
+
     use super::*;
-    use crate::child::RunChildError;
 
-    /// Checks that an interrupt from any step of a run becomes the run's
-    /// own, and that any other failure of a step keeps its step's variant.
-    #[test]
-    fn an_interrupt_from_any_step_is_the_runs_own() {
-        let git = || WalkError::Git(RunChildError::Io(io::Error::other("no git")));
-        let write = || WriteAtomicError::Write {
-            error: io::Error::other("no room"),
-        };
-        let stopped = [
-            InitError::from(SweepError::Interrupted(Interrupted)),
-            InitError::from(WriteAtomicError::Interrupted(Interrupted)),
-            InitError::from(ConfigError::Interrupted(Interrupted)),
-            InitError::from(WalkError::Interrupted(Interrupted)),
-            InitError::from(PlanError::Interrupted(Interrupted)),
-            InitError::from(ApplyError::Interrupted(Interrupted)),
-            InitError::from(CountsError::Interrupted(Interrupted)),
-        ];
-        for error in stopped {
-            assert!(matches!(error, InitError::Interrupted(_)), "{error:?}");
-        }
-        assert!(matches!(
-            InitError::from(SweepError::LegacyLayout),
-            InitError::Sweep(_)
-        ));
-        assert!(matches!(InitError::from(write()), InitError::Write(_)));
-        assert!(matches!(
-            InitError::from(ConfigError::Write(write())),
-            InitError::Config(_)
-        ));
-        assert!(matches!(InitError::from(git()), InitError::Walk(_)));
-        assert!(matches!(
-            InitError::from(PlanError::Walk(git())),
-            InitError::Plan(_)
-        ));
-        assert!(matches!(
-            InitError::from(ApplyError::Write(write())),
-            InitError::Apply(_)
-        ));
-        assert!(matches!(
-            InitError::from(CountsError::Walk(git())),
-            InitError::Counts(_)
-        ));
-    }
-
-    /// Checks that a root index or settings file the run holds to write is
-    /// refused where one stands, a broken link among them, and that a file
-    /// the run does not hold is not.
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test writes the files another writer makes"
-    )]
-    fn a_file_made_during_the_run_is_refused() -> anyhow::Result<()> {
+    /// Checks that a competing file or link wins both before and after preflight.
+    #[test_case(INDEX ; "a new root index")]
+    #[test_case(SETTINGS ; "a new dangling settings link")]
+    fn a_competing_writer_keeps_the_name(name: &'static str) -> anyhow::Result<()> {
         let top = tempfile::TempDir::new()?;
         let root = top.path();
         fs::create_dir(root.join(".wiki"))?;
-        fs::write(root.join(INDEX), "# Mine\n")?;
-        std::os::unix::fs::symlink("gone.json", root.join(SETTINGS))?;
-        for (files, made) in [
-            ([(true, INDEX), (true, SETTINGS)], Some(INDEX)),
-            ([(false, INDEX), (true, SETTINGS)], Some(SETTINGS)),
-            ([(false, INDEX), (false, SETTINGS)], None),
-        ] {
-            let refused = refuse_made_during_run(root, files).map_err(|error| error.to_string());
-            let made = made.map_or(Ok(()), |name| {
-                Err(format!("Cannot initialize: {name} was made during init."))
-            });
-            assert_eq!(refused, made, "{files:?}");
+        let pending = [(true, INDEX, None), (true, SETTINGS, None)];
+        refuse_made_during_run(root, pending)?;
+        if name == INDEX {
+            File::create(root.join(INDEX))?.write_all(b"# Mine\n")?;
+        } else {
+            symlink("gone.json", root.join(SETTINGS))?;
         }
-        // A writer that wins the race after preflight keeps its entry too.
-        let stopped = std::sync::atomic::AtomicBool::new(false);
-        for name in [INDEX, SETTINGS] {
-            let result = write_seed(root, name, "seed", false, Context::new(&stopped));
+        let stopped = AtomicBool::new(false);
+        for result in [
+            refuse_made_during_run(root, pending),
+            write_seed(root, name, "seed", None, Context::new(&stopped)),
+        ] {
             assert!(matches!(result, Err(InitError::MadeDuringRun { name: made }) if made == name));
         }
-        assert_eq!(fs::read_to_string(root.join(INDEX))?, "# Mine\n");
-        assert_eq!(fs::read_link(root.join(SETTINGS))?, Path::new("gone.json"));
-        fs::remove_file(root.join(INDEX))?;
-        assert!(refuse_made_during_run(root, [(true, INDEX), (false, SETTINGS)]).is_ok());
+        if name == INDEX {
+            assert_eq!(fs::read(root.join(INDEX))?, b"# Mine\n");
+        } else {
+            assert_eq!(fs::read_link(root.join(SETTINGS))?, Path::new("gone.json"));
+            assert!(!root.join(".wiki/gone.json").exists());
+        }
+        Ok(())
+    }
+
+    /// Checks that permission to replace a broken link expires when it changes or resolves.
+    #[test_case(false ; "the editor restores the target")]
+    #[test_case(true ; "the editor substitutes a different dangling link")]
+    fn a_seed_only_replaces_the_original_broken_link(replace: bool) -> anyhow::Result<()> {
+        let top = tempfile::TempDir::new()?;
+        let root = top.path();
+        fs::create_dir(root.join(".wiki"))?;
+        let marker = root.join(SETTINGS);
+        symlink("mine.json", &marker)?;
+        let link = filesystem::broken_link(&marker);
+        let pending = [(false, INDEX, None), (true, SETTINGS, link)];
+        refuse_made_during_run(root, pending)?;
+        if replace {
+            let draft = root.join(".wiki/draft");
+            symlink("other.json", &draft)?;
+            fs::rename(draft, &marker)?;
+        } else {
+            File::create(root.join(".wiki/mine.json"))?.write_all(b"{}\n")?;
+        }
+        let stopped = AtomicBool::new(false);
+        for result in [
+            refuse_made_during_run(root, pending),
+            write_seed(root, SETTINGS, "seed", link, Context::new(&stopped)),
+        ] {
+            assert!(matches!(
+                result,
+                Err(InitError::MadeDuringRun { name: SETTINGS })
+            ));
+        }
+        if replace {
+            assert_eq!(fs::read_link(marker)?, Path::new("other.json"));
+        } else {
+            assert_eq!(fs::read_link(&marker)?, Path::new("mine.json"));
+            assert_eq!(fs::read(marker)?, b"{}\n");
+        }
         Ok(())
     }
 }

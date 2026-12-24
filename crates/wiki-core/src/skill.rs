@@ -17,6 +17,7 @@ use wiki_pytext::path;
 
 use crate::child::RunChildError;
 use crate::context::Interrupted;
+use crate::context::from_interruptible;
 use crate::path_error::IoResultExt as _;
 use crate::path_error::PathError;
 use crate::tracked::TrackedLinks;
@@ -25,16 +26,11 @@ use crate::tracked::Tracking;
 /// The skills folder of the repository, embedded at build time.
 static SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../wiki/skills");
 
-/// The root of the source tree this crate was built in.
-///
-/// The tree exists only on the machine that built the crate, and only while
-/// it does. It is the checkout [`link`] is given, which refuses a tree that
-/// is no checkout, such as the one an installer unpacks a source archive
-/// into and may delete later.
-pub const CHECKOUT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+/// The development checkout, empty for a build with no checkout to link.
+pub const CHECKOUT_DIR: &str = env!("SKILL_CHECKOUT_DIR");
 
-/// The skills folder of the source tree this crate was built in.
-pub const SOURCE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wiki/skills");
+/// The file that identifies a skill in a checkout or in the package.
+const SKILL_FILE: &str = "SKILL.md";
 
 /// The skills folder of a checkout, relative to its root.
 const CHECKOUT_SKILLS: &str = "wiki/skills";
@@ -58,6 +54,8 @@ pub struct InstalledSkill {
     pub name: String,
     /// The directory the skill was written to.
     pub path: PathBuf,
+    /// A cleanup failure after the replacement was installed.
+    pub warning: Option<String>,
 }
 
 /// The failure of [`install`].
@@ -79,6 +77,11 @@ pub enum InstallSkillsError {
 /// The failure of [`link`].
 #[derive(Debug, thiserror::Error)]
 pub enum LinkSkillsError {
+    /// A packaged build cannot link a directory on the builder's machine.
+    #[error(
+        "this binary has no development checkout. Run `wiki install` without `--link` to copy the skill."
+    )]
+    NoCheckout,
     /// The source folder could not be read, as when no clone holds it, or
     /// the tree that holds it is no git checkout.
     #[error("cannot read the skills of the development clone")]
@@ -167,22 +170,13 @@ pub enum ProjectLinkError {
     Interrupted(Interrupted),
 }
 
-/// An interrupt becomes this error's own variant, so a caller finds it one
-/// level down.
-impl From<RunChildError> for ProjectLinkError {
-    fn from(error: RunChildError) -> Self {
-        match error {
-            RunChildError::Interrupted(interrupted) => Self::Interrupted(interrupted),
-            error => Self::Git(error),
-        }
-    }
-}
+from_interruptible!(ProjectLinkError, RunChildError, Git);
 
-/// The directories the agents will read, and the links needed to reach them.
+/// The directories the agents will read and the paths needed to reach them.
 #[derive(Debug)]
 pub struct Destinations {
     targets: Vec<PathBuf>,
-    links: Vec<PathBuf>,
+    required: Vec<PathBuf>,
 }
 
 impl Destinations {
@@ -192,7 +186,7 @@ impl Destinations {
     ///
     /// Returns [`PathError`] for an invalid directory.
     pub fn home(root: &Path) -> Result<Self, PathError> {
-        Self::resolve(root, |_, _| Ok(()))
+        Self::resolve(root, Vec::new(), |_, _| Ok(()))
     }
 
     /// Check each link on the shell's route into a project and on the way to
@@ -208,14 +202,15 @@ impl Destinations {
         root: &Path,
         logical: Option<&Path>,
     ) -> Result<Self, ProjectLinkError> {
+        let mut required = Vec::new();
         if let Some(logical) = logical {
-            resolve(logical, |path, metadata| {
+            resolve(logical, &mut required, |path, metadata| {
                 check_link(links, path, metadata, None)
             })?;
         }
         let root = std::path::absolute(root).with_path(root)?;
         let [claude, codex] = AGENT_DIRS.map(|dir| root.join(dir));
-        Self::resolve(&root, |path, metadata| {
+        Self::resolve(&root, required, |path, metadata| {
             if (path == claude && shares_skills(links, path, &codex)?)
                 || (path == codex && shares_skills(links, path, &claude)?)
             {
@@ -227,19 +222,15 @@ impl Destinations {
 
     fn resolve<E: From<PathError>>(
         root: &Path,
+        mut required: Vec<PathBuf>,
         mut check: impl FnMut(&Path, &fs::Metadata) -> Result<(), E>,
     ) -> Result<Self, E> {
         let mut targets = Vec::new();
-        let mut links = Vec::new();
         for dir in AGENT_DIRS {
-            let target = resolve(&root.join(dir), |path, metadata| {
-                check(path, metadata)?;
-                links.push(path.to_path_buf());
-                Ok::<(), E>(())
-            })?;
+            let target = resolve(&root.join(dir), &mut required, &mut check)?;
             targets.push(target);
         }
-        Ok(Self { targets, links })
+        Ok(Self { targets, required })
     }
 }
 
@@ -341,45 +332,50 @@ pub fn install<E>(
 where
     E: From<InstallSkillsError>,
 {
-    // An installed binary may have no source tree on this machine.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "compare the physical source and destination"
-    )]
-    let source = fs::canonicalize(SOURCE_DIR).ok();
-    copy_skills(destinations, source.as_deref(), placed)
+    copy_skills(destinations, Path::new(CHECKOUT_DIR), placed)
 }
 
 /// Copy the embedded skills, protecting the build checkout when present.
 fn copy_skills<E>(
     destinations: &Destinations,
-    source: Option<&Path>,
+    checkout: &Path,
     mut placed: impl FnMut(InstalledSkill) -> Result<(), E>,
 ) -> Result<(), E>
 where
     E: From<InstallSkillsError>,
 {
-    let mut skills: Vec<&Dir<'_>> = SKILLS.dirs().collect();
+    let mut skills: Vec<&Dir<'_>> = SKILLS
+        .dirs()
+        .filter(|dir| dir.get_file(dir.path().join(SKILL_FILE)).is_some())
+        .collect();
     skills.sort_by_key(|skill| skill.path());
-    if let Some(source) = source {
-        source_skills(source).map_err(InstallSkillsError::PrepareDirectory)?;
-    }
+    let source = if checkout.as_os_str().is_empty() {
+        None
+    } else {
+        build_source(&checkout.join(CHECKOUT_SKILLS))
+            .map_err(InstallSkillsError::PrepareDirectory)?
+    };
     let targets = prepare_targets(
         destinations,
-        source,
+        source.as_ref(),
         skills.iter().map(|skill| skill.path()),
     )
     .map_err(InstallSkillsError::PrepareDirectory)?;
     for skill in &skills {
         let name = skill.path().display().to_string();
-        for target in &targets {
+        for (target, checked) in &targets {
             let path = target.join(skill.path());
-            if let Err(source) = remove(&path).and_then(|()| write_tree(skill, target)) {
-                return Err(InstallSkillsError::WriteSkill { name, source }.into());
-            }
+            let warning =
+                replace(&path, checked, |next| write_tree(skill, next)).map_err(|source| {
+                    InstallSkillsError::WriteSkill {
+                        name: name.clone(),
+                        source,
+                    }
+                })?;
             placed(InstalledSkill {
                 name: name.clone(),
                 path,
+                warning,
             })?;
         }
     }
@@ -398,7 +394,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`LinkSkillsError::ReadSource`] when `checkout` holds no `.git`
+/// Returns [`LinkSkillsError::NoCheckout`] for a build without a checkout,
+/// [`LinkSkillsError::ReadSource`] when `checkout` holds no `.git`
 /// or its skills folder cannot be read,
 /// [`LinkSkillsError::PrepareDirectory`] when a skills directory cannot be
 /// created or resolved, [`LinkSkillsError::LinkSkill`] when a link cannot
@@ -411,63 +408,129 @@ pub fn link<E>(
 where
     E: From<LinkSkillsError>,
 {
+    if checkout.as_os_str().is_empty() {
+        return Err(LinkSkillsError::NoCheckout.into());
+    }
     let source = checkout_source(checkout).map_err(LinkSkillsError::ReadSource)?;
-    let skills = source_skills(&source).map_err(LinkSkillsError::ReadSource)?;
     let targets = prepare_targets(
         destinations,
         Some(&source),
-        skills.iter().map(|(name, _)| Path::new(name)),
+        source.skills.iter().map(|(name, _)| Path::new(name)),
     )
     .map_err(LinkSkillsError::PrepareDirectory)?;
-    for (name, skill) in &skills {
-        for target in &targets {
+    for (name, skill) in &source.skills {
+        for (target, checked) in &targets {
             let path = target.join(name);
-            let made =
-                remove(&path).and_then(|()| unix::fs::symlink(skill, &path).with_path(&path));
-            if let Err(source) = made {
-                let name = name.clone();
-                return Err(LinkSkillsError::LinkSkill { name, source }.into());
-            }
+            let warning = replace(&path, checked, |next| {
+                unix::fs::symlink(skill, next).with_path(next)
+            })
+            .map_err(|source| LinkSkillsError::LinkSkill {
+                name: name.clone(),
+                source,
+            })?;
             placed(InstalledSkill {
                 name: name.clone(),
                 path,
+                warning,
             })?;
         }
     }
     Ok(())
 }
 
-/// Returns the canonical skills folder of the git checkout.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the installer resolves a folder of its own, which is no wiki path"
-)]
-fn checkout_source(checkout: &Path) -> Result<PathBuf, PathError> {
+/// A binary can outlive its build directory or come from a private
+/// build machine. A visible checkout still needs protection,
+/// even if a link to its skills or package directory has gone stale.
+fn build_source(source: &Path) -> Result<Option<Source>, PathError> {
+    // If we cannot even reach the package entry, an install cannot
+    // replace it. Fail on errors inside a reachable package.
+    if let Some(package) = source.parent()
+        && fs::symlink_metadata(package)
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+    {
+        return Ok(None);
+    }
+    match fs::symlink_metadata(source) {
+        Ok(_) => source_skills(source).map(Some),
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && !source.parent().is_some_and(Path::is_symlink) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error).with_path(source),
+    }
+}
+
+/// Returns the skills of the git checkout.
+fn checkout_source(checkout: &Path) -> Result<Source, PathError> {
     // A source archive unpacked into an installer's cache holds the skills
     // folder too, and a link into it breaks once the cache is cleaned.
     let git = checkout.join(CHECKOUT_GIT);
     fs::symlink_metadata(&git).with_path(&git)?;
-    let source = checkout.join(CHECKOUT_SKILLS);
-    fs::canonicalize(&source).with_path(&source)
+    source_skills(&checkout.join(CHECKOUT_SKILLS))
+}
+
+/// Keep the links and directories on the way to the physical source too.
+struct Source {
+    path: PathBuf,
+    required: Vec<PathBuf>,
+    skills: Vec<(String, PathBuf)>,
 }
 
 /// List the source skills in name order before either install mode writes
 /// anything. A link could point to the only copy in an agent's directory.
-fn source_skills(source: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
+fn source_skills(source: &Path) -> Result<Source, PathError> {
+    let mut required = Vec::new();
+    let path = resolve(source, &mut required, |_, _| Ok::<(), PathError>(()))?;
     let mut skills = Vec::new();
-    for entry in fs::read_dir(source).with_path(source)? {
-        let entry = entry.with_path(source)?;
+    for entry in fs::read_dir(&path).with_path(&path)? {
+        let entry = entry.with_path(&path)?;
         let path = entry.path();
         let kind = entry.file_type().with_path(&path)?;
         if kind.is_symlink() {
             return Err(io::Error::other("the source skill is a symbolic link")).with_path(&path);
         }
-        if kind.is_dir() {
-            skills.push((entry.file_name().to_string_lossy().into_owned(), path));
+        if kind.is_dir() && check_skill(&path)? {
+            let Ok(name) = entry.file_name().into_string() else {
+                return Err(io::Error::other("the source skill name is not valid UTF-8"))
+                    .with_path(&path);
+            };
+            skills.push((name, path));
         }
     }
     skills.sort();
-    Ok(skills)
+    Ok(Source {
+        path,
+        required,
+        skills,
+    })
+}
+
+/// Check every descendant for links. Only a regular SKILL.md at the root
+/// of the skill identifies a folder to install.
+fn check_skill(skill: &Path) -> Result<bool, PathError> {
+    let mut pending = vec![skill.to_path_buf()];
+    let mut found = false;
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).with_path(&dir)? {
+            let entry = entry.with_path(&dir)?;
+            let path = entry.path();
+            let kind = entry.file_type().with_path(&path)?;
+            if kind.is_symlink() {
+                return Err(io::Error::other(
+                    "the source skill contains a symbolic link",
+                ))
+                .with_path(&path);
+            }
+            if kind.is_dir() {
+                pending.push(path);
+            } else if dir == skill && entry.file_name() == SKILL_FILE && kind.is_file() {
+                found = true;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Reject existing overlaps before creating folders. Once both folders
@@ -479,12 +542,12 @@ fn source_skills(source: &Path) -> Result<Vec<(String, PathBuf)>, PathError> {
 )]
 fn prepare_targets<'a>(
     destinations: &Destinations,
-    source: Option<&Path>,
+    source: Option<&Source>,
     names: impl Iterator<Item = &'a Path> + Clone,
-) -> Result<Vec<PathBuf>, PathError> {
+) -> Result<Vec<(PathBuf, fs::Metadata)>, PathError> {
     check_targets(
         &destinations.targets,
-        &destinations.links,
+        &destinations.required,
         source,
         names.clone(),
     )?;
@@ -502,9 +565,16 @@ fn prepare_targets<'a>(
         }
     }
     if created {
-        check_targets(&targets, &destinations.links, source, names)?;
+        check_targets(&targets, &destinations.required, source, names)?;
     }
-    Ok(targets)
+    // A directory can be replaced under the same name between placements.
+    targets
+        .into_iter()
+        .map(|path| {
+            let checked = fs::metadata(&path).with_path(&path)?;
+            Ok((path, checked))
+        })
+        .collect()
 }
 
 /// Check the identity of existing entries too. A case-insensitive
@@ -526,14 +596,27 @@ fn contains(parent: &Path, child: &Path) -> bool {
 /// Replacing one skill must never remove the source or the other agent's destination.
 fn check_targets<'a>(
     targets: &[PathBuf],
-    links: &[PathBuf],
-    source: Option<&Path>,
+    required: &[PathBuf],
+    source: Option<&Source>,
     names: impl Iterator<Item = &'a Path>,
 ) -> Result<(), PathError> {
+    // Even with no skills to install, creating a destination here would
+    // add a directory to the source.
+    if let Some(source) = source
+        && let Some(target) = targets.iter().find(|dir| contains(&source.path, dir))
+    {
+        return Err(io::Error::other(
+            "installing here would overwrite the source skills",
+        ))
+        .with_path(target);
+    }
     for name in names {
         for target in targets {
             let path = target.join(name);
-            if source.is_some_and(|source| contains(source, target) || contains(&path, source)) {
+            if source.is_some_and(|source| {
+                contains(&path, &source.path)
+                    || source.required.iter().any(|part| contains(&path, part))
+            }) {
                 return Err(io::Error::other(
                     "installing here would overwrite the source skills",
                 ))
@@ -541,7 +624,7 @@ fn check_targets<'a>(
             }
             if targets
                 .iter()
-                .chain(links)
+                .chain(required)
                 .any(|other| contains(&path, other))
             {
                 return Err(io::Error::other(
@@ -563,6 +646,7 @@ fn check_targets<'a>(
 )]
 fn resolve<E: From<PathError>>(
     path: &Path,
+    required: &mut Vec<PathBuf>,
     mut check: impl FnMut(&Path, &fs::Metadata) -> Result<(), E>,
 ) -> Result<PathBuf, E> {
     let failed = |source| {
@@ -579,6 +663,9 @@ fn resolve<E: From<PathError>>(
         while let Some(part) = parts.next() {
             if part == Component::ParentDir {
                 fs::metadata(resolved.join("..")).map_err(failed)?;
+                // This directory must survive even though it is absent
+                // from the resolved path.
+                required.push(resolved.clone());
                 resolved.pop();
                 continue;
             }
@@ -602,6 +689,7 @@ fn resolve<E: From<PathError>>(
                 return Err(failed(io::Error::from_raw_os_error(libc::ENOTDIR)));
             }
             check(&resolved, &metadata)?;
+            required.push(resolved.clone());
             // Linux follows at most 40 links per lookup, including a loop.
             links += 1;
             if links > 40 {
@@ -616,17 +704,54 @@ fn resolve<E: From<PathError>>(
     }
 }
 
-/// Removes what `path` holds: a directory tree, a file or a link.
-fn remove(path: &Path) -> Result<(), PathError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path).with_path(path),
-        Ok(_) => fs::remove_file(path).with_path(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_path(path),
+/// Prepare the whole skill beside its destination. A nonempty directory
+/// must move aside before the rename, so keep it until the new entry lands.
+fn replace(
+    path: &Path,
+    checked: &fs::Metadata,
+    prepare: impl FnOnce(&Path) -> Result<(), PathError>,
+) -> Result<Option<String>, PathError> {
+    let parent = path.parent().expect("a skill has a parent directory");
+    let current = fs::symlink_metadata(parent).with_path(parent)?;
+    if !current.is_dir() || (current.dev(), current.ino()) != (checked.dev(), checked.ino()) {
+        return Err(io::Error::other(
+            "the skills directory changed during installation",
+        ))
+        .with_path(parent);
     }
+    let staged = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+        .with_path(parent)?;
+    let next = staged.path().join("new");
+    let old = staged.path().join("old");
+    prepare(&next)?;
+    let saved = match fs::rename(path, &old) {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error).with_path(path),
+    };
+    if let Err(error) = fs::rename(&next, path) {
+        if saved && let Err(restore) = fs::rename(&old, path) {
+            // Leave the previous install at the reported path for recovery.
+            let _ = staged.keep();
+            return Err(restore).with_path(&old);
+        }
+        return Err(error).with_path(path);
+    }
+    // Cleanup can leave only part of an old tree. Never put it back.
+    let folder = staged.path().to_path_buf();
+    Ok(staged.close().err().map(|error| {
+        format!(
+            "Could not clean up {} after installing {} ({}).",
+            path::diagnostic(&folder),
+            path::diagnostic(path),
+            path::diagnostic(&error.to_string())
+        )
+    }))
 }
 
-/// Writes the embedded directory `dir`, with everything in it, under `root`,
+/// Writes the embedded directory `dir`, with everything in it, at `path`,
 /// each file and directory under the mode a package installs it with, as v1
 /// copies its package's skill with the modes it has there, whatever the
 /// umask.
@@ -634,60 +759,218 @@ fn remove(path: &Path) -> Result<(), PathError> {
     clippy::disallowed_methods,
     reason = "the installer writes only into folders it has just created"
 )]
-fn write_tree(dir: &Dir<'_>, root: &Path) -> Result<(), PathError> {
-    let path = root.join(dir.path());
-    fs::create_dir(&path).with_path(&path)?;
+fn write_tree(dir: &Dir<'_>, path: &Path) -> Result<(), PathError> {
+    fs::create_dir(path).with_path(path)?;
     for entry in dir.entries() {
+        let path = path.join(
+            entry
+                .path()
+                .file_name()
+                .expect("an embedded entry has a name"),
+        );
         match entry {
-            DirEntry::Dir(child) => write_tree(child, root)?,
+            DirEntry::Dir(child) => write_tree(child, &path)?,
             DirEntry::File(file) => {
-                let path = root.join(file.path());
                 fs::write(&path, file.contents()).with_path(&path)?;
                 fs::set_permissions(&path, Permissions::from_mode(FILE_MODE)).with_path(&path)?;
             }
         }
     }
-    fs::set_permissions(&path, Permissions::from_mode(DIR_MODE)).with_path(&path)
+    fs::set_permissions(path, Permissions::from_mode(DIR_MODE)).with_path(path)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
+    use test_case::test_case;
+
     use super::*;
 
-    /// A wheel can install without its build tree. If a checkout then links
-    /// back to that installation, copying again must preserve local edits.
-    #[test]
-    fn a_copy_protects_a_skill_linked_from_a_checkout() -> anyhow::Result<()> {
-        let home = tempfile::tempdir()?;
-        let destinations = Destinations::home(home.path())?;
-        let placed = |_: InstalledSkill| Ok::<(), InstallSkillsError>(());
-        copy_skills(&destinations, None, placed)?;
-        let installed = home.path().join(".agents/skills/wiki");
-        assert!(installed.join("SKILL.md").is_file());
-        fs::File::create(installed.join("draft.md"))?;
+    /// Substitute a disposable build checkout.
+    fn copy(checkout: &Path, destinations: &Destinations) -> Result<(), InstallSkillsError> {
+        copy_skills(destinations, checkout, |_| Ok(()))
+    }
 
-        let source = tempfile::tempdir()?;
-        unix::fs::symlink(&installed, source.path().join("wiki"))?;
-        assert!(matches!(
-            copy_skills(&destinations, Some(source.path()), placed),
-            Err(InstallSkillsError::PrepareDirectory(_))
-        ));
-        assert!(installed.join("draft.md").is_file());
+    /// Checks that builds without a checkout can only install copies.
+    #[test]
+    fn a_packaged_build_has_no_checkout_to_link() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let destinations = Destinations::home(root.path())?;
+        let checkout = Path::new("");
+        let linked = link::<LinkSkillsError>(checkout, &destinations, |_| Ok(()));
+        assert!(matches!(linked, Err(LinkSkillsError::NoCheckout)));
+        assert_eq!(fs::read_dir(root.path())?.count(), 0);
+        copy(checkout, &destinations)?;
+        for agent in AGENT_DIRS {
+            assert!(root.path().join(agent).join("wiki/SKILL.md").is_file());
+        }
         Ok(())
     }
 
-    /// Checks that an interrupt from git becomes the check's own, and that
-    /// any other failure of the run of git keeps its own variant.
+    /// Checks that an installed binary still works without the builder's home.
+    #[test_case(false ; "removed checkout")]
+    #[test_case(true ; "private home")]
+    fn a_missing_build_tree_does_not_prevent_a_copy(private: bool) -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let builder = root.path().join("builder");
+        fs::create_dir(&builder)?;
+        let destinations = Destinations::home(root.path())?;
+        if private {
+            fs::set_permissions(&builder, Permissions::from_mode(0o000))?;
+        }
+        let result = copy(&builder.join("checkout"), &destinations);
+        fs::set_permissions(&builder, Permissions::from_mode(0o700))?;
+        result?;
+        for agent in [".claude", ".agents"] {
+            assert!(
+                root.path()
+                    .join(agent)
+                    .join("skills/wiki/SKILL.md")
+                    .is_file()
+            );
+        }
+        Ok(())
+    }
+
+    /// Checks that copying cannot remove a stale link on the route to the source.
+    #[test_case("wiki" ; "package")]
+    #[test_case("wiki/skills" ; "skills")]
+    fn a_dangling_source_link_survives_a_copy(part: &str) -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let checkout = root.path().join("checkout");
+        let alias = checkout.join(part);
+        fs::create_dir_all(alias.parent().expect("the source is in the checkout"))?;
+        unix::fs::symlink("missing", &alias)?;
+        fs::create_dir(root.path().join(".agents"))?;
+        unix::fs::symlink(&checkout, root.path().join(".agents/skills"))?;
+
+        let destinations = Destinations::home(root.path())?;
+        assert!(matches!(
+            copy(&checkout, &destinations),
+            Err(InstallSkillsError::PrepareDirectory(_))
+        ));
+        assert_eq!(fs::read_link(alias)?, Path::new("missing"));
+        assert!(!root.path().join(".claude").exists());
+        Ok(())
+    }
+
+    /// Checks that neither install mode can replace a draft referenced by a source link.
+    #[test_case("wiki" ; "whole skill")]
+    #[test_case("wiki/SKILL.md" ; "file")]
+    #[test_case("wiki/references/draft.md" ; "nested file")]
+    fn a_link_in_the_checkout_protects_the_only_copy(name: &str) -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let checkout = root.path().join("checkout");
+        fs::create_dir_all(checkout.join(".git"))?;
+        let alias = checkout.join("wiki/skills").join(name);
+        fs::create_dir_all(alias.parent().expect("the source link is in the checkout"))?;
+        let installed = root.path().join(".agents/skills/wiki");
+        fs::create_dir_all(&installed)?;
+        let draft = installed.join("SKILL.md");
+        fs::File::create(&draft)?.write_all(b"unpublished")?;
+        unix::fs::symlink(if name == "wiki" { &installed } else { &draft }, &alias)?;
+
+        let destinations = Destinations::home(root.path())?;
+        assert!(matches!(
+            copy(&checkout, &destinations),
+            Err(InstallSkillsError::PrepareDirectory(_))
+        ));
+        let linked = link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
+        assert!(matches!(linked, Err(LinkSkillsError::ReadSource(_))));
+        assert!(!root.path().join(".claude").exists());
+        assert!(alias.is_symlink());
+        assert_eq!(fs::read(draft)?, b"unpublished");
+        Ok(())
+    }
+
+    /// Checks that losing the staged link leaves the previous skill in place.
     #[test]
-    fn an_interrupt_from_git_is_the_project_checks_own() {
+    fn a_failed_replacement_restores_the_installed_skill() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let installed = root.path().join("wiki");
+        fs::create_dir(&installed)?;
+        let draft = installed.join("SKILL.md");
+        fs::File::create(&draft)?.write_all(b"unpublished")?;
+
+        let checked = fs::metadata(root.path())?;
+        let error = replace(&installed, &checked, |next| {
+            unix::fs::symlink("checkout", next).with_path(next)?;
+            fs::remove_file(next).with_path(next)
+        })
+        .expect_err("the staged link disappeared");
+        assert_eq!(error.path, installed);
+        assert_eq!(error.source.kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(draft)?, b"unpublished");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+
+    /// Checks that a lossy conversion of a source name cannot select another skill.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_invalid_skill_name_preserves_the_other_draft() -> anyhow::Result<()> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let root = tempfile::tempdir()?;
+        let checkout = root.path().join("checkout");
+        let source = checkout
+            .join("wiki/skills")
+            .join(OsStr::from_bytes(b"draft-\xff"));
+        fs::create_dir_all(&source)?;
+        fs::File::create(source.join("SKILL.md"))?;
+        fs::create_dir(checkout.join(".git"))?;
+        let installed = root.path().join(".agents/skills/draft-\u{fffd}");
+        fs::create_dir_all(&installed)?;
+        let draft = installed.join("SKILL.md");
+        fs::File::create(&draft)?.write_all(b"unpublished")?;
+
+        let destinations = Destinations::home(root.path())?;
         assert!(matches!(
-            ProjectLinkError::from(RunChildError::Interrupted(Interrupted)),
-            ProjectLinkError::Interrupted(_)
+            copy(&checkout, &destinations),
+            Err(InstallSkillsError::PrepareDirectory(_))
         ));
-        let broken = RunChildError::Io(io::Error::other("broken pipe"));
+        let linked = link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
+        assert!(matches!(linked, Err(LinkSkillsError::ReadSource(_))));
+        assert!(!root.path().join(".claude").exists());
+        assert_eq!(fs::read(draft)?, b"unpublished");
+        Ok(())
+    }
+
+    /// Checks that a destination cannot remove a checkout or add a skill to it.
+    #[test_case("wiki/skills", false ; "source skills after a branch change")]
+    #[test_case("wiki/skills/wiki/subfolder", false ; "inside a source skill")]
+    #[test_case("wiki/skills/personal", false ; "a new source skill")]
+    #[test_case("", false ; "the whole source package")]
+    #[test_case("", true ; "the link to the source package")]
+    fn both_modes_protect_the_checkout(target: &str, alias: bool) -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let checkout = root.path().join("checkout");
+        fs::create_dir_all(checkout.join(".git"))?;
+        let package = checkout.join("wiki");
+        if alias {
+            unix::fs::symlink(root.path().join("package"), &package)?;
+            fs::create_dir(root.path().join("package"))?;
+        }
+        let skills = package.join("skills");
+        fs::create_dir_all(skills.join("wiki"))?;
+        fs::File::create(skills.join("wiki/SKILL.md"))?.write_all(b"local edits")?;
+        fs::create_dir(root.path().join(".agents"))?;
+        unix::fs::symlink(checkout.join(target), root.path().join(".agents/skills"))?;
+
+        let destinations = Destinations::home(root.path())?;
         assert!(matches!(
-            ProjectLinkError::from(broken),
-            ProjectLinkError::Git(_)
+            copy(&checkout, &destinations),
+            Err(InstallSkillsError::PrepareDirectory(_))
         ));
+        let linked = link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
+        assert!(matches!(linked, Err(LinkSkillsError::PrepareDirectory(_))));
+        assert!(!root.path().join(".claude").exists());
+        assert!(!skills.join("personal").exists());
+        assert!(!skills.join("wiki/subfolder").exists());
+        assert_eq!(package.is_symlink(), alias);
+        assert_eq!(fs::read(skills.join("wiki/SKILL.md"))?, b"local edits");
+        Ok(())
     }
 }

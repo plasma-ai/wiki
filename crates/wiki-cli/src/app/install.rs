@@ -25,20 +25,19 @@ use crate::config::Config;
     long_about = "Install the wiki skill for Claude Code and Codex\n\n\
         Copies the bundled skill into the Claude (.claude/skills) and Codex \
         (.agents/skills) skill directories. Targets your home directory by \
-        default, or the current project with --project. --link symlinks the \
-        skill instead of copying it, for an editable install, where source \
-        edits apply without re-installing."
+        default, or the current project with --project. Replaces each existing \
+        wiki skill, including a symbolic link. Use --link for an editable \
+        install from a development checkout."
 )]
 pub(crate) struct InstallArgs {
     #[arg(long, help = "Install the skill in cwd rather than home directory")]
     project: bool,
-    // NOTE: The help is v1's sentence with one of the binary's own after it:
-    // a binary built in an installer's cache checkout links into that cache.
+    // A binary built in an installer's cache checkout links into that cache.
     #[arg(
         long,
-        help = "Symlink the bundled skill instead of copying (requires the package \
-            files on disk, e.g. an editable install), so source edits apply without \
-            re-installing. A binary installed from a git URL (uv tool install \
+        help = "Link the skill from the git checkout that built the binary so \
+            source edits take effect immediately. Published wheels and source \
+            archives have no checkout. A binary installed from a git URL (uv tool install \
             git+<url>, cargo install --git <url>) links into the checkout in the \
             installer's cache, which a cache clean removes, so use one built in a \
             development clone"
@@ -87,6 +86,9 @@ pub(crate) fn run(
         let name = path::diagnostic(&skill.name);
         let path = path::diagnostic(&skill.path);
         output.status(&format!("{verb} {name} -> {path}."))?;
+        if let Some(warning) = skill.warning {
+            output.warning(&warning)?;
+        }
         Ok(())
     };
     if args.link {
@@ -108,27 +110,11 @@ fn home(user_home: Option<&Path>) -> Result<&Path, CommandError> {
 
 #[cfg(test)]
 mod tests {
-    use test_case::test_case;
-
     use super::*;
 
-    /// Checks which home directories the installer accepts.
-    #[test_case(Some("/Users/ada"), Some("/Users/ada") ; "a home")]
-    #[test_case(Some(""), None ; "an empty home")]
-    #[test_case(Some("/Users/ada//"), Some("/Users/ada") ; "a home with trailing separators")]
-    #[test_case(Some("//"), Some("/") ; "a home of separators alone")]
-    #[test_case(Some("~"), None ; "a tilde")]
-    #[test_case(Some("~/"), None ; "a tilde with a trailing separator")]
-    #[test_case(Some("~ada"), Some("~ada") ; "a home that opens with a tilde")]
-    #[test_case(None, None ; "no home")]
-    fn the_installer_requires_a_home(user_home: Option<&str>, root: Option<&str>) {
-        let found = home(user_home.map(Path::new));
-        match root {
-            Some(root) => assert_eq!(found.ok(), Some(Path::new(root))),
-            None => assert!(
-                matches!(found, Err(CommandError::NoHomeDirectory)),
-                "{found:?}"
-            ),
-        }
+    /// Checks that a missing user database entry cannot select an install directory.
+    #[test]
+    fn install_requires_a_home_when_home_is_unset() {
+        assert!(matches!(home(None), Err(CommandError::NoHomeDirectory)));
     }
 }

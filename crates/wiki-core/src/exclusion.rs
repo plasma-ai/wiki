@@ -57,7 +57,7 @@ impl Exclusions {
     }
 
     /// Returns the pattern, as written, that excludes the root-relative path
-    /// `relative`, as v1's `_excluded_by` does; `None` where no pattern does.
+    /// `relative`, or `None` where no pattern does.
     ///
     /// A pattern excludes a path it matches, and every path below a folder it
     /// matches: it is tested on the path and on each ancestor of it below the
@@ -77,13 +77,11 @@ impl Exclusions {
                 Some(at) => (Some(&candidate[..at]), &candidate[at + 1..]),
                 None => (None, candidate),
             };
-            if let Some(&place) = self.floating.get(name) {
-                // NOTE: v1's regex of a bare name reaches below the root
-                // through the run `.+`, which is never empty and never spans
-                // a newline, so the name counts only under such a parent.
-                if parent.is_none_or(|parent| !parent.is_empty() && !parent.contains('\n')) {
-                    first = first.min(place);
-                }
+            // A floating glob matches at the root or below a nonempty parent.
+            if (parent != Some(""))
+                && let Some(&place) = self.floating.get(name)
+            {
+                first = first.min(place);
             }
             candidate = parent.unwrap_or("");
         }

@@ -45,6 +45,15 @@ function isDotLink(linktext) {
   return target.split('/').some((segment) => segment === '.' || segment === '..');
 }
 
+// A directory can also end in .md. Only hand regular files to Obsidian.
+function isFile(target) {
+  try {
+    return fs.statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
 // The span a wikilink's text sits in: Obsidian's token mark, present in
 // source mode and Live Preview on every text node of a wikilink however a
 // highlight splits it. The underline mark is built by Live Preview alone and
@@ -109,7 +118,7 @@ function registryPath() {
 }
 
 // Return the paths of the vaults Obsidian registers on this machine, or
-// null when its registry cannot be read; a row without an absolute string
+// none when its registry cannot be read; a row without an absolute string
 // path holds nothing.
 function registeredVaults() {
   try {
@@ -118,7 +127,7 @@ function registeredVaults() {
       .map((vault) => vault?.path)
       .filter((vaultPath) => typeof vaultPath === 'string' && path.isAbsolute(vaultPath));
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -132,13 +141,12 @@ function canonical(target) {
   }
 }
 
-// Return whether `folder` holds `target`, compared at a segment boundary so
+// Return whether `folder` holds the canonical file, compared at a segment boundary so
 // a vault at `wiki` never claims `wiki2/x.md`; a canonical path ends in a
 // separator only when it is a filesystem or drive root, which already
 // stands at a boundary.
-function holds(folder, target) {
+function holds(folder, file) {
   const vault = canonical(folder);
-  const file = canonical(target);
   const prefix = vault.endsWith(path.sep) ? vault : vault + path.sep;
   return file === vault || file.startsWith(prefix);
 }
@@ -242,11 +250,11 @@ module.exports = class WikiRootLinks extends Plugin {
     const prefix = base.endsWith(path.sep) ? base : base + path.sep;
     if (target === base || target.startsWith(prefix)) {
       let form = path.relative(base, target).split(path.sep).join('/') || '_index';
-      const paged = fs.existsSync(target + '.md');
+      const paged = isFile(target + '.md');
       // a folder `wiki update` indexes links by its index page, as lint's fix
       // does; the _index.md update mints marks such a folder, so one made
       // since the last update keeps its bare form until then
-      if (target !== base && !paged && fs.existsSync(path.join(target, '_index.md'))) {
+      if (target !== base && !paged && isFile(path.join(target, '_index.md'))) {
         form += '/_index';
       }
       const found = paged || fs.existsSync(target);
@@ -257,15 +265,17 @@ module.exports = class WikiRootLinks extends Plugin {
     // it, so a trailing slash never names a page; or its explicit .md name
     let page = null;
     const pageForm = path.resolve(root, spelled + '.md');
-    if (fs.existsSync(pageForm)) page = pageForm;
-    else if (target.endsWith('.md') && fs.existsSync(target)) page = target;
+    if (isFile(pageForm)) page = pageForm;
+    else if (target.endsWith('.md') && isFile(target)) page = target;
     if (page !== null) {
-      const vaults = registeredVaults();
-      // an unreadable registry leaves the lookup to Obsidian, whose "Vault
-      // not found" dialog then precedes the notice
-      if (vaults === null || vaults.some((vault) => holds(vault, page))) {
-        window.open('obsidian://open?path=' + encodeURIComponent(page));
-        if (vaults !== null) return;
+      const file = canonical(page);
+      if (registeredVaults().some((vault) => holds(vault, file))) {
+        try {
+          window.open('obsidian://open?path=' + encodeURIComponent(page));
+          return;
+        } catch {
+          // A failed dispatch still consumes the link. Stock could create it.
+        }
       }
     }
     const suffix = page === null && !fs.existsSync(target) ? ' (not found)' : '';

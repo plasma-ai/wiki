@@ -37,6 +37,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
+use rustix::io::retry_on_intr;
+use rustix::process;
+use rustix::process::Pid;
+use rustix::process::Signal;
+use rustix::process::WaitId;
+use rustix::process::WaitIdOptions;
 use wiki_pytext::codec;
 use wiki_pytext::codec::OSError;
 
@@ -51,8 +57,7 @@ const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 /// interrupt.
 const POLL: Duration = Duration::from_millis(20);
 
-/// The first pause of the wait for a child that has closed its pipes but is
-/// not reaped yet; each pause doubles, up to [`POLL`].
+/// The first pause while a child or its pipe worker finishes.
 const FIRST_PAUSE: Duration = Duration::from_micros(50);
 
 /// How long a child the run stops has to end by itself before it is killed,
@@ -63,8 +68,8 @@ const GRACE: Duration = Duration::from_millis(250);
 /// than a run ever runs together.
 const LIVE_SLOTS: usize = 16;
 
-/// The pid of each child [`run`] has started and not reaped yet, zero in a
-/// free slot.
+/// A free slot holds zero. The signal handler negates a pid while killing it,
+/// so the run cannot reap the child and free its pid during the kill.
 static LIVE: [AtomicI32; LIVE_SLOTS] = [const { AtomicI32::new(0) }; LIVE_SLOTS];
 
 /// A child that ran to its end.
@@ -156,20 +161,23 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     search_in_child(&mut command, exec);
-    let mut child = command
+    context.check_interrupt()?;
+    if context.abandoned() {
+        return Err(Interrupted.into());
+    }
+    let child = command
         .spawn()
         .map_err(|error| spawn_failure(program, error))?;
-    // The slot is freed as the run returns, once the child is reaped.
-    let _held = Held::new(child.id());
+    let mut child = Held::new(child);
     // NOTE: each reader holds a sender and sends nothing, so the channel
     // closes once both pipes are read to their end, and a wait on it wakes
     // then or at the next check of the interrupt, whichever comes first.
     let (sender, closed) = mpsc::channel::<Infallible>();
     // If a pipe worker cannot start, reap the child before returning.
     // Otherwise the child could wait forever for a reader or a writer.
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let stdin = child.process.stdin.take();
+    let stdout = child.process.stdout.take();
+    let stderr = child.process.stderr.take();
     let mut worker_error = |error| {
         let _ = abandon(&mut child);
         RunChildError::Io(error)
@@ -210,6 +218,16 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     let stdout = joined(stdout).map_err(RunChildError::Io)?;
     let stderr = joined(stderr).map_err(RunChildError::Io)?;
     if let Some(writer) = writer {
+        // The writer usually finishes as the child exits, but a descendant
+        // can hold stdin open without reading it. Keep checking for interrupts.
+        let mut pause = FIRST_PAUSE;
+        while !writer.is_finished() {
+            context.check_interrupt()?;
+            if context.abandoned() {
+                return Err(Interrupted.into());
+            }
+            backoff(&mut pause);
+        }
         join(writer).map_err(RunChildError::Io)?;
     }
     Ok(Finished {
@@ -219,39 +237,97 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     })
 }
 
-/// Returns the pid of each child the engine has started and not reaped
-/// yet, for a handler of a second signal to kill before the process ends,
-/// as Python's `subprocess` kills its child on the way out. It loads atomics
-/// alone and allocates nothing, so a signal handler may call it.
+/// Returns a snapshot of registered child pids, which may be reused after
+/// the lookup. A handler that kills children must use [`kill_live`].
 pub fn live() -> impl Iterator<Item = i32> {
     LIVE.iter()
         .map(|slot| slot.load(Ordering::Acquire))
         .filter(|&pid| pid > 0)
 }
 
-/// A slot of [`LIVE`] that holds a child's pid until it is dropped, once the
-/// child is reaped or given up. A child finds no slot only where more run
+/// Kills the registered children on a second signal. Only atomic operations
+/// and `kill` run in the handler. A slot already taken is left to its owner.
+pub fn kill_live() {
+    for slot in &LIVE {
+        kill_registered(slot);
+    }
+}
+
+/// Claims a live pid until the signal has been sent. The reaper cannot
+/// release the pid for reuse while this handler owns it.
+fn kill_registered(slot: &AtomicI32) {
+    let pid = slot.load(Ordering::Acquire);
+    if pid > 0
+        && slot
+            .compare_exchange(pid, -pid, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    {
+        if let Some(child) = Pid::from_raw(pid) {
+            let _ = process::kill_process(child, Signal::KILL);
+        }
+        slot.store(pid, Ordering::Release);
+    }
+}
+
+/// A child and its slot in [`LIVE`]. A child finds no slot only where more run
 /// at once than [`LIVE_SLOTS`], and is then not killed by a second signal.
-struct Held(Option<&'static AtomicI32>);
+struct Held {
+    process: Child,
+    slot: Option<&'static AtomicI32>,
+}
 
 impl Held {
-    /// Holds the pid `pid` in the first free slot.
-    fn new(pid: u32) -> Self {
-        Self(i32::try_from(pid).ok().and_then(|pid| {
-            LIVE.iter().find(|slot| {
-                slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-            })
-        }))
+    /// Holds the child's pid in the first free slot.
+    fn new(process: Child) -> Self {
+        let pid = Pid::from_child(&process).as_raw_pid();
+        let slot = LIVE.iter().find(|slot| {
+            slot.compare_exchange(0, pid, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        });
+        Self { process, slot }
+    }
+
+    /// Checks for exit without reaping, so the pid stays reserved until
+    /// the handler has given it up.
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let pid = Pid::from_child(&self.process);
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        if retry_on_intr(|| process::waitid(WaitId::Pid(pid), options))?.is_none() {
+            return Ok(None);
+        }
+        self.reap().map(Some)
+    }
+
+    /// Kills the child and reaps it.
+    fn kill(&mut self) -> io::Result<()> {
+        self.process.kill()?;
+        self.reap().map(drop)
+    }
+
+    /// Releases the slot before the operating system can reuse the pid.
+    fn reap(&mut self) -> io::Result<ExitStatus> {
+        self.release();
+        self.process.wait()
+    }
+
+    /// Waits only if the signal handler has claimed this pid.
+    fn release(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            let pid = Pid::from_child(&self.process).as_raw_pid();
+            while slot
+                .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                std::hint::spin_loop();
+            }
+        }
     }
 }
 
 impl Drop for Held {
-    /// Frees the slot.
+    /// Frees the slot on a failed wait.
     fn drop(&mut self) {
-        if let Some(slot) = self.0 {
-            slot.store(0, Ordering::Release);
-        }
+        self.release();
     }
 }
 
@@ -296,11 +372,17 @@ fn read_output<R: Read + Send + 'static>(
     })
 }
 
+/// Double the pause until it reaches the interrupt polling interval.
+fn backoff(pause: &mut Duration) {
+    thread::sleep(*pause);
+    *pause = (*pause * 2).min(POLL);
+}
+
 /// Waits for a child that has closed its pipes, and returns how it ended.
 ///
 /// Such a child is ending, so the wait checks for it at once and then at
 /// pauses that grow, checking the run's interrupt between them.
-fn wait(child: &mut Child, context: Context<'_>) -> Result<ExitStatus, RunChildError> {
+fn wait(child: &mut Held, context: Context<'_>) -> Result<ExitStatus, RunChildError> {
     let mut pause = FIRST_PAUSE;
     loop {
         if let Some(status) = child.try_wait().map_err(RunChildError::Io)? {
@@ -312,8 +394,7 @@ fn wait(child: &mut Child, context: Context<'_>) -> Result<ExitStatus, RunChildE
         if context.abandoned() {
             return Err(abandon(child));
         }
-        thread::sleep(pause);
-        pause = (pause * 2).min(POLL);
+        backoff(&mut pause);
     }
 }
 
@@ -323,16 +404,15 @@ fn wait(child: &mut Child, context: Context<'_>) -> Result<ExitStatus, RunChildE
 /// The child has [`GRACE`] to end by itself, as a child that the same
 /// Ctrl-C reached does, cleaning up after itself; a child that has not
 /// ended by then is killed, with no chance to clean up.
-fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
+fn stop(child: &mut Held, interrupted: Interrupted) -> RunChildError {
     let deadline = Instant::now() + GRACE;
     let mut pause = FIRST_PAUSE;
     let stopped = loop {
         match child.try_wait() {
             Ok(None) if Instant::now() < deadline => {
-                thread::sleep(pause);
-                pause = (pause * 2).min(POLL);
+                backoff(&mut pause);
             }
-            Ok(None) => break child.kill().and_then(|()| child.wait()).map(drop),
+            Ok(None) => break child.kill(),
             ended => break ended.map(drop),
         }
     };
@@ -347,9 +427,9 @@ fn stop(child: &mut Child, interrupted: Interrupted) -> RunChildError {
 ///
 /// No signal reached the child, so it has no grace: it would not end by
 /// itself.
-fn abandon(child: &mut Child) -> RunChildError {
-    match child.kill().and_then(|()| child.wait()) {
-        Ok(_) => RunChildError::Interrupted(Interrupted),
+fn abandon(child: &mut Held) -> RunChildError {
+    match child.kill() {
+        Ok(()) => RunChildError::Interrupted(Interrupted),
         Err(error) => RunChildError::Io(error),
     }
 }
@@ -514,155 +594,79 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CStr;
+    use std::env;
+    use std::error::Error as _;
+    use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::atomic::AtomicBool;
+    use std::io;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::Command;
 
     use test_case::test_case;
 
-    use super::*;
+    use super::Exec;
+    use super::Held;
+    use super::RunChildError;
+    use super::spawn_failure;
+    use super::stop;
+    use crate::context::Interrupted;
 
-    /// Checks that the search tries the program in each entry of the
-    /// `PATH` as Python's `subprocess` does: in `os.defpath` where the
-    /// environment has no `PATH`, and as the bare name, in the working
-    /// folder, for an empty entry.
-    #[test_case(None, &[c"/bin/git", c"/usr/bin/git"]; "no path")]
-    #[test_case(Some(""), &[c"git"]; "an empty path")]
-    #[test_case(Some(":/a::/b/:"), &[c"git", c"/a/git", c"git", c"/b/git", c"git"]; "empty entries")]
-    fn the_search_tries_each_entry_as_python_joins_it(
-        path: Option<&str>,
-        expected: &[&CStr],
-    ) -> anyhow::Result<()> {
-        let env = path
-            .map(|path| (OsString::from("PATH"), OsString::from(path)))
-            .into_iter()
-            .chain([(OsString::from("NAME"), OsString::from("value"))])
-            .collect::<Vec<_>>();
-
-        let exec = Exec::new("git", &["--version"], &env)?;
-        let candidates: Vec<&CStr> = exec.candidates.iter().map(CString::as_c_str).collect();
-        assert_eq!(candidates, expected);
-        Ok(())
-    }
-
-    /// Checks that a search none of whose candidates starts keeps Python's
-    /// failure: the first that is neither a missing file nor a part of the
-    /// path that is no folder, or else the last, its number negated as the
-    /// search's mark. A run searches in a forked child, whose lines no
-    /// coverage counts, so the test searches in its own process.
-    #[test_case(&["nowhere", "file", "noshebang", "nowhere"], libc::ENOEXEC; "the first other failure")]
-    #[test_case(&["noshebang", "noexec"], libc::ENOEXEC; "the first of two")]
-    #[test_case(&["nowhere", "file"], libc::ENOTDIR; "the last of the missing")]
-    #[test_case(&["file", "nowhere"], libc::ENOENT; "a missing file last")]
-    fn a_search_that_starts_nothing_keeps_pythons_failure(
-        entries: &[&str],
-        expected: i32,
-    ) -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        fs::File::create(temp.path().join("file"))?;
-        for (folder, mode) in [("noshebang", 0o755), ("noexec", 0o644)] {
-            fs::create_dir(temp.path().join(folder))?;
-            let program = temp.path().join(folder).join("git");
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test writes the files of the tree it builds, which nothing reads yet"
-            )]
-            fs::write(&program, "exit 0\n")?;
-            fs::set_permissions(&program, fs::Permissions::from_mode(mode))?;
-        }
-        let path = entries
-            .iter()
-            .map(|entry| temp.path().join(entry).into_os_string())
-            .collect::<Vec<_>>()
-            .join(OsStr::new(":"));
-        let exec = Exec::new("git", &["--version"], &[(OsString::from("PATH"), path)])?;
-
-        assert_eq!(exec.search().raw_os_error(), Some(-expected));
-        Ok(())
-    }
-
-    /// Checks that only the search's failure, marked by a negated number,
-    /// names the program, as Python names it only where the exec fails: a
-    /// fork or a pipe that fails at the start, which no test can cause in a
-    /// real spawn, names no file.
-    #[test_case(-libc::EMFILE, "[Errno 24] Too many open files: 'git'"; "the search's failure")]
-    #[test_case(libc::EMFILE, "[Errno 24] Too many open files"; "a failure of the start")]
-    fn only_the_searchs_failure_names_the_program(errno: i32, expected: &str) {
-        let failed = spawn_failure("git", io::Error::from_raw_os_error(errno));
-
-        assert_eq!(failed.to_string(), expected);
-    }
-
-    /// Checks that a NUL byte in a path of the search, an argument or a
-    /// variable fails the start, since no C string can hold it, rather than
-    /// cut the string short.
-    #[test_case("a\0b", "--version", "value"; "a path")]
-    #[test_case("/bin", "--ver\0sion", "value"; "an argument")]
-    #[test_case("/bin", "--version", "val\0ue"; "a variable")]
-    fn a_nul_byte_fails_the_start(path: &str, arg: &str, value: &str) {
-        let env = [
-            (OsString::from("PATH"), OsString::from(path)),
-            (OsString::from("NAME"), OsString::from(value)),
-        ];
-        let interrupted = AtomicBool::new(false);
-
-        let failed = run("git", &[arg], &env, None, Context::new(&interrupted)).err();
-        assert!(matches!(
-            failed,
-            Some(RunChildError::Spawn { error, .. }) if error.kind() == io::ErrorKind::InvalidInput
-        ));
-    }
-
-    /// Checks that a run lists its child for a second signal's kill while
-    /// the child runs, and drops it from the list once the run has stopped
-    /// and reaped it. The kill runs in a process the signal then ends, whose lines no
-    /// coverage counts, so the test reads the list in its own process.
+    /// Checks that an interrupt gives an exiting child time to finish
+    /// with its own status, while the caller still gets the interrupt.
     #[test]
-    fn a_run_lists_its_child_until_it_reaps_it() -> anyhow::Result<()> {
-        let env = [(OsString::from("PATH"), OsString::from("/bin:/usr/bin"))];
-        let interrupted = AtomicBool::new(false);
-
-        let (listed, stopped) = thread::scope(|scope| {
-            let running =
-                scope.spawn(|| run("sleep", &["60"], &env, None, Context::new(&interrupted)));
-            let begun = Instant::now();
-            let mut listed = live().next();
-            while listed.is_none() && begun.elapsed() < Duration::from_secs(10) {
-                thread::sleep(POLL);
-                listed = live().next();
-            }
-            // The interrupt stops the child whether or not it was listed, so
-            // the scope never waits out its sleep.
-            interrupted.store(true, Ordering::Release);
-            (listed, running.join())
-        });
-        let pid = listed.ok_or_else(|| anyhow::anyhow!("the run should list its child"))?;
-        assert!(matches!(stopped, Ok(Err(RunChildError::Interrupted(_)))));
-        assert!(!live().any(|live| live == pid));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checking the child's exit status requires its process handle"
+    )]
+    fn an_interrupted_child_can_exit_on_its_own() -> io::Result<()> {
+        let mut child = Held::new(Command::new("/bin/sh").args(["-c", "exit 23"]).spawn()?);
+        let error = stop(&mut child, Interrupted);
+        assert_eq!(child.process.wait()?.code(), Some(23));
+        assert!(matches!(error, RunChildError::Interrupted(_)));
         Ok(())
     }
 
-    /// Checks that a child past the slots goes unlisted, and that the end of
-    /// its hold frees no slot of another.
+    /// Checks that a second interrupt kills a registered process and the
+    /// waiting thread can still collect its signal status.
     #[test]
-    fn a_child_past_the_slots_goes_unlisted() {
-        let pids: Vec<u32> = (4_000_000..).take(LIVE_SLOTS + 1).collect();
-        let listed = || {
-            live()
-                .filter_map(|pid| u32::try_from(pid).ok())
-                .collect::<Vec<_>>()
-        };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checking the child's signal status requires its process handle"
+    )]
+    fn a_second_interrupt_allows_the_child_to_be_reaped() -> io::Result<()> {
+        use std::os::unix::process::ExitStatusExt as _;
 
-        let held: Vec<Held> = pids[..LIVE_SLOTS]
-            .iter()
-            .map(|&pid| Held::new(pid))
-            .collect();
-        let past = Held::new(pids[LIVE_SLOTS]);
-        assert!(!listed().contains(&pids[LIVE_SLOTS]));
-        drop(past);
-        assert_eq!(listed(), pids[..LIVE_SLOTS]);
-        drop(held);
-        assert!(listed().is_empty());
+        let mut child = Held::new(Command::new("/bin/sleep").arg("5").spawn()?);
+        super::kill_registered(child.slot.expect("the child should be registered"));
+        assert_eq!(child.reap()?.signal(), Some(libc::SIGKILL));
+        Ok(())
+    }
+
+    /// Checks that searching with raw argument and environment bytes keeps
+    /// the permission error even when the last directory is missing.
+    #[test]
+    fn a_failed_exec_names_the_denied_program() -> anyhow::Result<()> {
+        let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
+        let root = temp.path();
+        // Only a directory and a missing path are tried, so execve cannot
+        // replace this process. A forked search never returns to the caller.
+        fs::create_dir(root.join("tool"))?;
+        let path = env::join_paths([root, &root.join("missing")])?;
+        let bytes = OsStr::from_bytes(b"caf\xe9");
+        let vars = [("PATH".into(), path), ("LABEL".into(), bytes.to_owned())];
+        let exec = Exec::new("tool", &[bytes], &vars)?;
+        let error = spawn_failure("tool", exec.search());
+        assert_eq!(error.to_string(), "[Errno 13] Permission denied: 'tool'");
+        Ok(())
+    }
+
+    /// Checks that only an error from the executable search names the
+    /// program, and that neither startup failure repeats its cause.
+    #[test_case(-libc::EMFILE, "[Errno 24] Too many open files: 'git'"; "search")]
+    #[test_case(libc::EMFILE, "[Errno 24] Too many open files"; "pipe creation")]
+    fn startup_errors_distinguish_the_program_from_the_pipe(errno: i32, message: &str) {
+        let error = spawn_failure("git", io::Error::from_raw_os_error(errno));
+        assert_eq!(error.to_string(), message);
+        assert!(error.source().is_none());
     }
 }

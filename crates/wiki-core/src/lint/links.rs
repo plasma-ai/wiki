@@ -17,6 +17,8 @@
 //! places in its order of files (`lint::pass`), so a fence's notice lands
 //! where v1 emits it; [`CheckedLinks::place`] places the check of one file.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -105,7 +107,7 @@ struct Wikilink<'t> {
     /// The target less its anchor and the spaces and tabs at either end.
     page_target: &'t str,
     /// The anchor, `#` and the heading or block, or empty.
-    anchor: String,
+    anchor: &'t str,
 }
 
 impl<'a> LinkCheck<'a> {
@@ -167,21 +169,9 @@ impl<'a> LinkCheck<'a> {
         // NOTE: A target carries no line, so a repeat of it is reported
         // once, with the display text of the first.
         let mut reported = HashSet::new();
-        // Mask code first: the regions are parsed from that mask, since
-        // their directives are comments, which the link checks pass over
-        // next, with indented code.
-        let masked = wiki_format::mask_code(content);
-        let suppressed = wiki_format::no_lint_lines(&masked);
-        let commented = wiki_format::mask_comments(&masked);
-        let stripped = wiki_format::mask_indented_code(&commented);
-        let mut lineno = 1;
-        let mut counted = 0;
-        for found in WIKILINK.finditer(&stripped) {
-            lineno += stripped[counted..found.start()].matches('\n').count();
-            counted = found.start();
-            if suppressed.contains(&lineno) {
-                continue;
-            }
+        let (stripped, suppressed) = link_prose(content);
+        let prose = unsuppressed(&stripped, &suppressed);
+        for found in prose.flat_map(|span| WIKILINK.finditer(span)) {
             let written = found.get(1).expect("a wikilink should have a target");
             let link = Wikilink::read(written, found.get(2));
             let Wikilink {
@@ -256,7 +246,7 @@ impl<'a> LinkCheck<'a> {
                 // NOTE: v1 asks about the target joined by `pathlib`, which
                 // for a target with no `.` or `..` part is the normal form,
                 // so the page form and the joined target answer for it.
-                if exists(&page_form) {
+                if is_file(&page_form) {
                     continue;
                 }
                 // A link to a folder the walk indexes names the folder, not
@@ -300,8 +290,8 @@ impl<'a> LinkCheck<'a> {
                         continue;
                     }
                     Some(external) if is_dir(&external.joined) => {
-                        // A page by its stem is live wherever it lies.
-                        if exists(&page_form) {
+                        // The page named by a stem must itself be under a listed folder.
+                        if self.links.external_page(&page_form) {
                             continue;
                         }
                         // A folder the wiki enclosing it indexes is the
@@ -447,20 +437,58 @@ impl<'a> LinkCheck<'a> {
     }
 }
 
+/// Returns the lines to scan for wikilinks and the lines to pass over.
+/// Mask code first since region directives are themselves comments.
+pub(crate) fn link_prose(content: &str) -> (Cow<'_, str>, BTreeSet<usize>) {
+    let mut prose = wiki_format::mask_code(content);
+    let suppressed = wiki_format::no_lint_lines(&prose, content);
+    if let Cow::Owned(masked) = wiki_format::mask_comments(&prose) {
+        prose = Cow::Owned(masked);
+    }
+    if let Cow::Owned(masked) = wiki_format::mask_indented_code(&prose) {
+        prose = Cow::Owned(masked);
+    }
+    (prose, suppressed)
+}
+
+/// Returns the target without a table's pipe escape, its page and its anchor.
+pub(crate) fn wikilink_parts(written: &str) -> (&str, &str, &str) {
+    let target = text::rstrip_chars(written, "\\");
+    let trimmed = text::strip_chars(target, " \t");
+    let (page, anchor) = trimmed.split_at(trimmed.find('#').unwrap_or(trimmed.len()));
+    (target, page, anchor)
+}
+
+/// Returns the runs of prose between `no-lint` regions. A wikilink can span
+/// lines, so an unfinished example must end before the next run is scanned.
+fn unsuppressed<'t>(text: &'t str, suppressed: &BTreeSet<usize>) -> impl Iterator<Item = &'t str> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    if !suppressed.is_empty() {
+        let mut at = 0;
+        for (number, line) in (1..).zip(text.split_inclusive('\n')) {
+            if suppressed.contains(&number) {
+                if start < at {
+                    runs.push(&text[start..at]);
+                }
+                start = at + line.len();
+            }
+            at += line.len();
+        }
+    }
+    runs.into_iter().chain([&text[start..]])
+}
+
 impl<'t> Wikilink<'t> {
     /// Returns the link whose target is written as `written` and whose
     /// display text is `display`, where it has one.
     fn read(written: &'t str, display: Option<&str>) -> Self {
-        let target = text::rstrip_chars(written, "\\");
+        let (target, page_target, anchor) = wikilink_parts(written);
         // NOTE: The display text rides into a fix, so the fix stays one to
         // paste, and a table's escaped pipe stays escaped, or the paste
         // splits the cell.
         let escape = if written.ends_with('\\') { "\\" } else { "" };
         let alias = display.map_or_else(String::new, |display| format!("{escape}|{display}"));
-        let (page_target, anchor) = match text::strip_chars(target, " \t").split_once('#') {
-            Some((page_target, heading)) => (page_target, format!("#{heading}")),
-            None => (text::strip_chars(target, " \t"), String::new()),
-        };
         Self {
             target,
             alias,

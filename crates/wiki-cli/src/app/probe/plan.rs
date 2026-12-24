@@ -39,8 +39,7 @@ use crate::app::probe::PatternEntry;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
-use crate::app::probe::format::patterns;
-use crate::app::probe::format::patterns::Operation;
+use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::pytext::path as tree;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
@@ -89,16 +88,11 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
 ];
 
 /// The patterns, with the operations v1 calls on each.
-pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[PatternEntry {
-    name: "CONFLICT_MARKER",
-    home: "wiki_core::conflict::CONFLICT_MARKER",
-    text: Some(|| conflict::CONFLICT_MARKER.as_str()),
-    flags: || conflict::CONFLICT_MARKER.flags(),
-    operations: &[Operation::Match],
-    answer: |arguments| {
-        patterns::operated(&conflict::CONFLICT_MARKER, &[Operation::Match], arguments)
-    },
-}];
+pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[gateway!(
+    CONFLICT_MARKER,
+    wiki_core::conflict::CONFLICT_MARKER,
+    [Match]
+)];
 
 /// Answers the plan of the page `path` whose text is `text`, stamped at
 /// the pinned instant `instant`, in seconds since the epoch, under the
