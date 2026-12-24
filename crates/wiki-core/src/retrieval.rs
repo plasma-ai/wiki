@@ -79,20 +79,16 @@ const PAGE_CANDIDATES: &str = "), ranked AS (
 
 const RANKED_CHUNKS: &str = " SELECT id, score FROM selected ORDER BY score, path, ordinal";
 
-/// A short description can outrank the passage it quotes. Find the best
-/// match that contains it under the same query and filters. Only look up
-/// descriptions that made the candidate cut.
+/// A short description can outrank the passage it quotes. Pair selected
+/// descriptions with eligible hits on the same page, in rank order.
+/// Only hits containing the description get a candidate body ID.
 const RANKED_EXCERPTS: &str = "
-    SELECT s.id, s.score, excerpt.id, excerpt.text,
-           CASE WHEN excerpt.id IS NOT NULL THEN c.text END
+    SELECT s.id, s.score, body.id
     FROM selected s JOIN chunks c ON c.id = s.id
-    LEFT JOIN chunks excerpt ON excerpt.id = (
-        SELECT body.id FROM scored hit JOIN chunks body ON body.id = hit.id
-        WHERE c.match_field = 'desc' AND hit.page_id = c.page_id
-          AND body.match_field IS NULL AND instr(body.text, c.text) > 0
-        ORDER BY hit.score, hit.ordinal LIMIT 1
-    )
-    ORDER BY s.score, s.path, s.ordinal";
+    LEFT JOIN scored hit ON hit.page_id = CASE WHEN c.match_field = 'desc' THEN c.page_id END
+    LEFT JOIN chunks body ON body.id = hit.id
+        AND body.match_field IS NULL AND instr(body.text, c.text) > 0
+    ORDER BY s.score, s.path, s.ordinal, hit.score, hit.ordinal";
 
 /// Chunk BM25 weights: `title = 3.0, heading = 5.0, tags = 2.0, body = 1.0, desc = 2.0`.
 const CHUNK_BM25_WEIGHTS: &str = "3.0, 5.0, 2.0, 1.0, 2.0";
@@ -460,10 +456,15 @@ struct ChunkRow {
 }
 
 /// A match belongs to the chunk text, or solely to its enclosing heading.
-#[derive(Clone)]
 enum Highlights {
     Text(Vec<(usize, usize)>),
     Heading(SourceSpan, Range<usize>),
+}
+
+/// Original text and the byte spans matched by one tokenizer.
+struct MatchedText {
+    text: String,
+    spans: Vec<(usize, usize)>,
 }
 
 /// Accumulate the contributions of the enabled channels by chunk ID.
@@ -789,66 +790,151 @@ impl PassageQuery<'_> {
 
         let rows = (|| {
             let mut stmt = self.connection.prepare(&sql)?;
-            let mut highlight = self.connection.prepare(&format!(
-                "SELECT highlight({table_name}, ?1, ?2, ?3)
-                 FROM {table_name} WHERE rowid = ?4 AND {table_name} MATCH ?5"
-            ))?;
             let mut rows = stmt.query(params_from_iter(params))?;
             let mut hits = Vec::new();
-            let mut seen = HashSet::new();
+            let mut copies = Vec::new();
             while let Some(row) = rows.next()? {
-                let mut id = row.get::<_, i64>(0)?;
+                let id = row.get(0)?;
+                if hits.last().is_none_or(|&(previous, _)| previous != id) {
+                    hits.push((id, row.get(1)?));
+                }
                 if !self.raw
                     && let Some(body) = row.get::<_, Option<i64>>(2)?
                 {
-                    let text = row.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
-                    let desc = row.get_ref(4)?.as_str().map_err(rusqlite::Error::from)?;
-                    let (start, end) = choose_sentinels(&[text]);
-                    let mut matches = |chunk, column| {
-                        highlight.query_row((column, &start, &end, chunk, expression), |r| {
-                            let value = r.get::<_, String>(0)?;
-                            Ok(locate_highlighted_spans(&value, &start, &end))
-                        })
-                    };
-                    let body_matches = matches(body, 3)?;
-                    let desc_matches = matches(id, 4)?;
-                    if quotes_description(text, &body_matches, desc, &desc_matches) {
-                        id = body;
-                    }
+                    copies.push((id, body, copies.len()));
                 }
+            }
+            if !copies.is_empty() {
+                let replacements = self.find_copies(table_name, expression, &mut copies)?;
                 // The full passage can also rank on its own. Count it
                 // once, at the stronger of the two ranks.
-                if self.raw || seen.insert(id) {
-                    hits.push((id, row.get::<_, f64>(1)?));
-                }
+                let mut seen = HashSet::new();
+                hits.retain_mut(|(id, _)| {
+                    if let Some(&(_, body)) = replacements.get(id) {
+                        *id = body;
+                    }
+                    seen.insert(*id)
+                });
             }
             Ok(hits)
         })();
 
         map_passage_query_error(rows, expression)
     }
+
+    /// Read bodies in index order so later batches do not rescan a long
+    /// page. Keep the best valid copy by the original search rank.
+    fn find_copies(
+        &self,
+        table: &str,
+        expression: &str,
+        copies: &mut [(i64, i64, usize)],
+    ) -> rusqlite::Result<HashMap<i64, (usize, i64)>> {
+        copies.sort_unstable_by_key(|&(_, body, _)| body);
+        let mut best = HashMap::new();
+        let mut matched = HashMap::new();
+        for batch in copies.chunks(250) {
+            // A description can recur in many batches. Read it only once
+            // and skip copies ranked below a known match.
+            let mut ids = Vec::new();
+            for &(desc, body, rank) in batch {
+                if best.get(&desc).is_none_or(|&(prev, _)| rank < prev) {
+                    ids.push(body);
+                    if !matched.contains_key(&desc) {
+                        ids.push(desc);
+                    }
+                }
+            }
+            if ids.is_empty() {
+                continue;
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            self.highlight_copies(table, expression, &ids, &mut matched)?;
+            for &(desc, body, rank) in batch {
+                let Some(passage) = matched.remove(&body) else {
+                    continue;
+                };
+                let description = &matched[&desc];
+                if quotes_description(&passage, description) {
+                    let winner = best.entry(desc).or_insert((rank, body));
+                    *winner = (*winner).min((rank, body));
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// Ask FTS5 for the matching bytes of both fields in one scan per batch.
+    fn highlight_copies(
+        &self,
+        table: &str,
+        expression: &str,
+        ids: &[i64],
+        matched: &mut HashMap<i64, MatchedText>,
+    ) -> rusqlite::Result<()> {
+        let placeholders = vec!["?"; ids.len()].join(", ");
+        let mut stmt = self.connection.prepare(&format!(
+            "SELECT id, text FROM chunks WHERE id IN ({placeholders})"
+        ))?;
+        let rows = stmt.query_map(params_from_iter(ids), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut texts = rows.collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        let columns: Vec<_> = texts.values().map(String::as_str).collect();
+        let (start, end) = choose_sentinels(&columns);
+
+        // A plain rowid IN restarts MATCH for every row. The unary + leaves
+        // FTS5 with just the bounds and filters the scan before highlighting.
+        let sql = format!(
+            "SELECT rowid, highlight({table}, CASE WHEN desc IS NULL THEN 3 ELSE 4 END, ?, ?)
+             FROM {table} WHERE {table} MATCH ? AND rowid BETWEEN ? AND ?
+               AND +rowid IN ({placeholders})"
+        );
+        let params = [
+            Value::Text(start.clone()),
+            Value::Text(end.clone()),
+            Value::Text(expression.to_owned()),
+            Value::Integer(ids[0]),
+            Value::Integer(ids[ids.len() - 1]),
+        ];
+        let params = params
+            .into_iter()
+            .chain(ids.iter().copied().map(Value::Integer));
+        let mut stmt = self.connection.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(params))?;
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, i64>(0)?;
+            let value = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            let spans = locate_highlighted_spans(value, &start, &end);
+            let text = texts
+                .remove(&id)
+                .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            matched.insert(id, MatchedText { text, spans });
+        }
+        if !texts.is_empty() {
+            return Err(rusqlite::Error::QueryReturnedNoRows);
+        }
+        Ok(())
+    }
 }
 
 /// A description can end mid-word. Every match must survive in the
 /// copy, which may also match more terms. Align the first highlight
 /// with each possible match so overlapping copies count too.
-fn quotes_description(
-    body: &str,
-    body_matches: &[(usize, usize)],
-    desc: &str,
-    desc_matches: &[(usize, usize)],
-) -> bool {
-    let Some(&(first, _)) = desc_matches.first() else {
+fn quotes_description(body: &MatchedText, desc: &MatchedText) -> bool {
+    let Some(&(first, _)) = desc.spans.first() else {
         return false;
     };
-    body_matches.iter().any(|&(at, _)| {
+    body.spans.iter().any(|&(at, _)| {
         let Some(offset) = at.checked_sub(first) else {
             return false;
         };
-        body.get(offset..)
-            .is_some_and(|text| text.starts_with(desc))
-            && desc_matches.iter().all(|&(start, end)| {
-                body_matches
+        body.text
+            .get(offset..)
+            .is_some_and(|text| text.starts_with(&desc.text))
+            && desc.spans.iter().all(|&(start, end)| {
+                body.spans
                     .binary_search(&(offset + start, offset + end))
                     .is_ok()
             })
@@ -1117,15 +1203,18 @@ fn search_passages_inner(
     let ids: Vec<_> = candidates.chunks.keys().copied().collect();
     let chunk_rows = load_chunks_by_ids(&connection, &ids)?;
 
-    // Only focused and support-aware queries need corpus term frequencies.
-    let words = if !calendar
+    // Raw expressions may include negation or field restrictions. Only
+    // the indexed passage is known to satisfy those constraints.
+    let live_conversation = options.conversation && !query.raw && options.snapshot.is_none();
+    let check_support = options.support_aware
         && !query.raw
-        && (options.conversation || options.focused || options.support_aware)
-    {
+        && !matches!(temporal_intent, Some(TemporalIntent::OnDate { .. }));
+    let words = if !calendar && (live_conversation || check_support) {
         terms::content_words(query.text, query.prefix)
     } else {
         Vec::new()
     };
+    // Only focused and support-aware queries need corpus term frequencies.
     let terms = if (options.focused || options.support_aware) && !words.is_empty() {
         terms::document_frequencies(&connection, &words, search.tables())?
     } else {
@@ -1142,9 +1231,7 @@ fn search_passages_inner(
     if effective_version.has_bounds() || current_state_recency {
         candidates.add_recency(&chunk_rows, current_state_recency);
     }
-    let unsupported = if options.support_aware
-        && !matches!(temporal_intent, Some(TemporalIntent::OnDate { .. }))
-    {
+    let unsupported = if check_support {
         terms.unsupported(&connection, &chunk_rows, effective_version)?
     } else {
         HashSet::new()
@@ -1161,7 +1248,8 @@ fn search_passages_inner(
     // retaining more candidates for long conversations in focused mode.
     let page_limit = usize::try_from(limit_u64.get()).unwrap_or(usize::MAX);
     let max_passages = options.passages.map_or(2, NonZeroUsize::get);
-    let bucket_collect_cap = if options.conversation && options.focused {
+    let focused_conversation = options.conversation && options.focused;
+    let bucket_collect_cap = if focused_conversation {
         max_passages.max(24)
     } else if options.conversation {
         max_passages.max(4)
@@ -1170,36 +1258,29 @@ fn search_passages_inner(
     };
     let pages = rank_pages(scored_chunks, &candidates, page_limit, bucket_collect_cap);
     let num_pages = pages.len();
-    let adaptive_anchor_cap = if options.focused {
-        (64 / num_pages.max(1)).clamp(4, 24).max(max_passages)
-    } else {
-        max_passages.max(4)
-    };
+    let anchor_cap = (64 / num_pages.max(1)).clamp(4, 24).max(max_passages);
     let page_budgets = allocate_page_budgets(num_pages, options);
     let outline = options.outline && !query.raw && terms::outline(query.text);
-    // Raw expressions may include negation or field restrictions. Only
-    // the indexed passage is known to satisfy those constraints.
-    let conversation =
-        (options.conversation && !query.raw && options.snapshot.is_none()).then(|| Conversation {
-            root: listing.root(),
-            connection: &connection,
-            eligibility,
-            query_terms: &conv_query_terms,
-            weights: &terms,
-            options: ConversationOptions {
-                max_passages: options.passages,
-                resolve_dates: options.resolve_dates,
-                weighted_terms: &[],
-                focused: options.focused,
-                prefer_operands: options.focused && terms::operand(query.text),
-                prefer_assistant: options.focused && terms::assistant_recall(query.text),
-                outline_buckets: if outline {
-                    if num_pages <= 6 { 10 } else { 4 }
-                } else {
-                    0
-                },
+    let conversation = live_conversation.then(|| Conversation {
+        root: listing.root(),
+        connection: &connection,
+        eligibility,
+        query_terms: &conv_query_terms,
+        weights: &terms,
+        options: ConversationOptions {
+            max_passages: options.passages,
+            resolve_dates: options.resolve_dates,
+            weighted_terms: &[],
+            focused: options.focused,
+            prefer_operands: options.focused && terms::operand(query.text),
+            prefer_assistant: options.focused && terms::assistant_recall(query.text),
+            outline_buckets: if outline {
+                if num_pages <= 6 { 10 } else { 4 }
+            } else {
+                0
             },
-        });
+        },
+    });
 
     let mut hits = Vec::with_capacity(num_pages);
     for (page, budget) in pages.into_iter().zip(page_budgets) {
@@ -1208,12 +1289,8 @@ fn search_passages_inner(
         }
         context.check_interrupt()?;
         let mut bucket = page.chunks;
-        if options.conversation && bucket.len() > adaptive_anchor_cap {
-            if options.focused {
-                select_diverse_ordinal_anchors(&mut bucket, adaptive_anchor_cap);
-            } else {
-                bucket.truncate(adaptive_anchor_cap);
-            }
+        if focused_conversation && bucket.len() > anchor_cap {
+            select_diverse_ordinal_anchors(&mut bucket, anchor_cap);
         }
         let first_row = bucket[0].row;
         let meta = PageMeta {
@@ -1232,29 +1309,23 @@ fn search_passages_inner(
             }
         };
         let matches = highlights(first_row)?;
-        let indexed = |matches| {
-            let mut first = Some(matches);
+        let indexed = || {
             indexed_passages(
-                &connection,
-                eligibility,
+                &search,
                 &bucket,
                 max_passages,
                 options,
                 budget,
-                |row| match first.take() {
-                    Some(matches) => Ok(matches),
-                    None => highlights(row),
-                },
+                &matches,
+                highlights,
             )
         };
         let passages = if let Some(conversation) = &conversation
             && first_row.match_field.is_none()
         {
-            conversation.passages(&bucket, &meta, budget, &matches, || {
-                indexed(matches.clone())
-            })?
+            conversation.passages(&bucket, &meta, budget, &matches, indexed)?
         } else {
-            indexed(matches)?
+            indexed()?
         };
 
         hits.push(EvidenceHit {
@@ -1538,14 +1609,15 @@ fn map_chunk_row(row: &rusqlite::Row<'_>) -> Result<ChunkRow, rusqlite::Error> {
 
 /// A neighbor range must stop at the first excluded chunk. Merging
 /// across a gap would advertise a source span containing ineligible text.
+/// The first chunk already has highlights from the dialogue check.
 fn indexed_passages(
-    connection: &Connection,
-    eligibility: Eligibility<'_>,
+    search: &PassageQuery<'_>,
     bucket: &[ScoredChunk<'_>],
     max_passages: usize,
     options: &PassageSearchOptions,
     mut budget: usize,
-    mut match_in: impl FnMut(&ChunkRow) -> Result<Highlights, SearchError>,
+    first: &Highlights,
+    match_in: impl Fn(&ChunkRow) -> Result<Highlights, SearchError>,
 ) -> Result<Vec<Passage>, SearchError> {
     let mut passages = Vec::new();
     let radius = i64::try_from(options.neighbors).unwrap_or(i64::MAX);
@@ -1557,23 +1629,23 @@ fn indexed_passages(
         append_eligibility_filters(
             &mut sql,
             &mut filters,
-            eligibility.scope,
-            eligibility.version,
+            search.eligibility.scope,
+            search.eligibility.version,
         );
         sql.push_str(" ORDER BY c.ordinal");
-        Some(connection.prepare(&sql)?)
+        Some(search.connection.prepare(&sql)?)
     } else {
         None
     };
     let mut covered = BTreeSet::new();
     let mut headings = BTreeSet::new();
-    for hit in bucket {
+    for (i, hit) in bucket.iter().enumerate() {
         if passages.len() >= max_passages || budget == 0 {
             break;
         }
         let anchor = hit.row;
-        let matches = match_in(anchor)?;
-        if let Highlights::Heading(span, _) = &matches
+        let matches = if i == 0 { first } else { &match_in(anchor)? };
+        if let Highlights::Heading(span, _) = matches
             && !headings.insert(span.line_start)
         {
             continue;
@@ -1642,20 +1714,20 @@ fn merge_neighbor_chunks(
     anchor: &ChunkRow,
     options: &PassageSearchOptions,
     budget: &mut usize,
-    matches: Highlights,
+    matches: &Highlights,
 ) -> Passage {
     let first = &neighbors[0];
     let last = &neighbors[neighbors.len() - 1];
     let (mut merged_text, mut matched, span, match_field) = match matches {
         Highlights::Heading(span, matched) => (
             anchor.heading.clone(),
-            matched,
-            span,
+            matched.clone(),
+            *span,
             Some("heading".to_owned()),
         ),
         Highlights::Text(spans) => (
             first.text.clone(),
-            match_anchor(&anchor.text, &spans),
+            match_anchor(&anchor.text, spans),
             SourceSpan {
                 byte_start: first.byte_start,
                 byte_end: last.byte_end,
@@ -1813,24 +1885,15 @@ fn sample_page_outline_spans(
     Ok(spans)
 }
 
-/// Keeps the top-2 highest-scoring anchors in `bucket` and selects remaining
-/// anchors up to `cap` maximizing minimum ordinal distance from already-picked
-/// anchors so long mega-sessions cover distinct parts of the conversation.
+/// Keep the two strongest anchors, then favor hits farther from those
+/// already selected. The caller supplies more hits than the cap.
 fn select_diverse_ordinal_anchors(bucket: &mut Vec<ScoredChunk<'_>>, cap: usize) {
-    if bucket.len() <= cap || cap <= 2 {
-        bucket.truncate(cap);
-        return;
-    }
-    let mut chosen: Vec<ScoredChunk<'_>> = Vec::with_capacity(cap);
-    let mut remaining: Vec<ScoredChunk<'_>> = std::mem::take(bucket);
-    chosen.push(remaining.remove(0));
-    chosen.push(remaining.remove(0));
-
-    while chosen.len() < cap && !remaining.is_empty() {
+    let mut remaining = bucket.split_off(2);
+    while bucket.len() < cap {
         let mut best_pos = 0_usize;
         let mut best_val = f64::NEG_INFINITY;
         for (pos, cand) in remaining.iter().enumerate() {
-            let min_dist = chosen
+            let min_dist = bucket
                 .iter()
                 .map(|c| c.row.ordinal.abs_diff(cand.row.ordinal))
                 .min()
@@ -1843,9 +1906,8 @@ fn select_diverse_ordinal_anchors(bucket: &mut Vec<ScoredChunk<'_>>, cap: usize)
                 best_pos = pos;
             }
         }
-        chosen.push(remaining.remove(best_pos));
+        bucket.push(remaining.remove(best_pos));
     }
-    *bucket = chosen;
 }
 
 /// Split the conversation budget in relevance order. Give short result

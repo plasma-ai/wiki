@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 
 use rusqlite::Connection;
+use rusqlite::Statement;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 
@@ -45,9 +46,46 @@ pub(super) fn expand(
         return Ok(HashMap::new());
     }
     let effective_hops = options.hops.max(u8::from(options.entities)).min(2);
-    let total_pages: i64 = connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
-    // Skip ubiquitous entities that appear in >25% of pages (with floor of 12 mentions).
-    let max_entity_df = (total_pages / 4).max(12);
+    // Only the source chunk changes between seeds and hops.
+    let mut filters = String::new();
+    let mut params = Vec::new();
+    eligibility.append(&mut filters, &mut params);
+    params.push(Value::Integer(
+        i64::try_from(options.fanout).unwrap_or(i64::MAX),
+    ));
+
+    // Count each neighbor once per seed before limiting the fanout.
+    // Each adjacent pair has both a next edge and a previous edge.
+    let mut edges = connection.prepare(&format!(
+        "SELECT p.path, c.ordinal, c.id, MAX(e.weight) AS weight
+         FROM edges e
+         JOIN chunks c ON c.id = CASE WHEN e.src = ?1 THEN e.dst ELSE e.src END
+         JOIN pages p ON p.id = c.page_id
+         WHERE (e.src = ?1 OR e.dst = ?1) AND c.id != ?1{filters}
+         GROUP BY c.id ORDER BY weight DESC, p.path, c.ordinal LIMIT ?"
+    ))?;
+    let mut mentions = if options.entities {
+        // Skip entities that appear on more than a quarter of all pages
+        // unless they occur on at most twelve pages.
+        // Overlapping chunks can carry the same mention. Only a different
+        // source line or page gives a second mention of the entity.
+        Some(connection.prepare(&format!(
+            "SELECT p.path, c.ordinal, c.id, COUNT(DISTINCT m2.entity_id) AS shared
+             FROM mentions m1
+             JOIN chunks src ON src.id = m1.chunk_id
+             JOIN mentions m2 ON m2.entity_id = m1.entity_id AND m2.chunk_id != m1.chunk_id
+             JOIN chunks c ON c.id = m2.chunk_id
+             JOIN pages p ON p.id = c.page_id
+             WHERE m1.chunk_id = ?1
+               AND (src.page_id != c.page_id OR m1.line != m2.line)
+               AND (SELECT COUNT(DISTINCT c3.page_id) FROM mentions m3
+                    JOIN chunks c3 ON c3.id = m3.chunk_id
+                    WHERE m3.entity_id = m1.entity_id) <= MAX(12, (SELECT COUNT(*) FROM pages) / 4){filters}
+             GROUP BY c.id ORDER BY shared DESC, p.path, c.ordinal LIMIT ?"
+        ))?)
+    } else {
+        None
+    };
 
     let mut scores: HashMap<GraphNode, f64> = HashMap::new();
     let mut visited: BTreeSet<i64> = seeds.iter().copied().collect();
@@ -62,11 +100,10 @@ pub(super) fn expand(
                 break;
             }
             let neighbors = fetch_eligible_neighbors(
-                connection,
+                &mut edges,
+                mentions.as_mut(),
                 *src,
-                eligibility,
-                options.entities,
-                max_entity_df,
+                &params,
                 options.fanout,
             )?;
             for (dst, edge_weight) in neighbors {
@@ -105,68 +142,26 @@ pub(super) fn expand(
 /// Fetches up to `fanout` eligible neighbor chunks of `src_chunk` across
 /// structural `edges` and (optionally) rare shared entity `mentions`.
 fn fetch_eligible_neighbors(
-    connection: &Connection,
+    edges: &mut Statement<'_>,
+    mentions: Option<&mut Statement<'_>>,
     src_chunk: i64,
-    eligibility: Eligibility<'_>,
-    include_entities: bool,
-    max_entity_df: i64,
+    params: &[Value],
     fanout: usize,
 ) -> Result<Vec<(GraphNode, f64)>, SearchError> {
     let mut acc: HashMap<GraphNode, f64> = HashMap::new();
-    let fanout_i64 = i64::try_from(fanout).unwrap_or(i64::MAX);
-
-    // 1. Count each neighbor once per seed before limiting the fanout.
-    // Each adjacent pair has both a next edge and a previous edge.
-    let mut edge_sql = String::from(
-        "SELECT p.path, c.ordinal, c.id, MAX(e.weight) AS weight \
-         FROM edges e \
-         JOIN chunks c ON c.id = CASE WHEN e.src = ? THEN e.dst ELSE e.src END \
-         JOIN pages p ON p.id = c.page_id \
-         WHERE (e.src = ? OR e.dst = ?) AND c.id != ?",
-    );
-    let mut edge_params = vec![
-        Value::Integer(src_chunk),
-        Value::Integer(src_chunk),
-        Value::Integer(src_chunk),
-        Value::Integer(src_chunk),
-    ];
-    eligibility.append(&mut edge_sql, &mut edge_params);
-    edge_sql.push_str(" GROUP BY c.id ORDER BY weight DESC, p.path, c.ordinal LIMIT ?");
-    edge_params.push(Value::Integer(fanout_i64));
-
-    {
-        let mut stmt = connection.prepare(&edge_sql)?;
-        let rows = stmt.query_map(params_from_iter(edge_params), |row| {
-            Ok((graph_node(row)?, row.get::<_, f64>(3)?))
-        })?;
-        for item in rows {
-            let (dst, weight) = item?;
-            acc.insert(dst, weight);
-        }
+    let source = Value::Integer(src_chunk);
+    let bindings = || params_from_iter(std::iter::once(&source).chain(params));
+    let rows = edges.query_map(bindings(), |row| {
+        Ok((graph_node(row)?, row.get::<_, f64>(3)?))
+    })?;
+    for item in rows {
+        let (dst, weight) = item?;
+        acc.insert(dst, weight);
     }
 
-    // 2. On-demand entity co-mention neighbors (inverted index; zero quadratic cliques).
-    if include_entities {
-        // Overlapping chunks can carry the same mention. Only a different
-        // source line or page gives a second mention of the entity.
-        let mut ent_sql = String::from(
-            "SELECT p.path, c.ordinal, c.id, COUNT(DISTINCT m2.entity_id) AS shared \
-             FROM mentions m1 \
-             JOIN chunks src ON src.id = m1.chunk_id \
-             JOIN mentions m2 ON m2.entity_id = m1.entity_id AND m2.chunk_id != m1.chunk_id \
-             JOIN chunks c ON c.id = m2.chunk_id \
-             JOIN pages p ON p.id = c.page_id \
-             WHERE m1.chunk_id = ? \
-               AND (src.page_id != c.page_id OR m1.line != m2.line) \
-               AND (SELECT COUNT(DISTINCT c3.page_id) FROM mentions m3 JOIN chunks c3 ON c3.id = m3.chunk_id WHERE m3.entity_id = m1.entity_id) <= ?",
-        );
-        let mut ent_params = vec![Value::Integer(src_chunk), Value::Integer(max_entity_df)];
-        eligibility.append(&mut ent_sql, &mut ent_params);
-        ent_sql.push_str(" GROUP BY c.id ORDER BY shared DESC, p.path, c.ordinal LIMIT ?");
-        ent_params.push(Value::Integer(fanout_i64));
-
-        let mut stmt = connection.prepare(&ent_sql)?;
-        let rows = stmt.query_map(params_from_iter(ent_params), |row| {
+    // Find shared mentions on demand so the index need not store every pair.
+    if let Some(mentions) = mentions {
+        let rows = mentions.query_map(bindings(), |row| {
             Ok((graph_node(row)?, row.get::<_, i64>(3)?))
         })?;
         for item in rows {

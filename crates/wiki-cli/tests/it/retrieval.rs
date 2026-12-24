@@ -232,6 +232,41 @@ fn a_matching_copy_uses_one_passage(desc: &str, body: &str, query: &str) -> Test
     Ok(())
 }
 
+/// Checks that a stemmed copy and a truncated number keep their own matches and ranks.
+#[test]
+fn each_description_uses_its_own_matches() -> TestResult {
+    let notice = "\u{E000}«Notice»\u{E001} Gates opened at noon.";
+    let gates = format!("---\ndesc: Gates opened\n---\n{notice}\n");
+    let sandbox = wiki(&[
+        ("ops/arrival.md", &gates),
+        (
+            "ops/bill.md",
+            "---\ndesc: Café 15\n---\nCafé 150 on Friday.\n",
+        ),
+        (
+            "other.md",
+            "---\ndesc: Café 15\n---\nCafé 15 opened at noon.\n",
+        ),
+    ])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "cafe 15 open",
+            "ops",
+            "--any",
+            "--stem",
+            "--candidates",
+            "2",
+        ],
+    )?;
+    assert_eq!(paths(&result), ["ops/bill.md", "ops/arrival.md"]);
+    let hits = &result["results"];
+    assert_eq!(hits[0]["passages"][0]["text"], "Café 15");
+    assert_eq!(hits[1]["passages"][0]["text"], notice);
+    Ok(())
+}
+
 /// A longer number in the body cannot replace the requested number.
 #[test]
 fn a_truncated_number_can_match_the_description_alone() -> TestResult {
@@ -247,6 +282,21 @@ fn a_truncated_number_can_match_the_description_alone() -> TestResult {
     ];
     let result = document(&sandbox, &args)?;
     assert_eq!(result["results"][0]["passages"][0]["text"], "invoice 15");
+    Ok(())
+}
+
+/// Checks that a higher-ranked match elsewhere in a passage cannot hide a full copy.
+#[test]
+fn a_later_copy_can_preserve_all_description_matches() -> TestResult {
+    let paid = "## Paid\nInvoice 15 was paid by check on Friday after the review.";
+    let due = "## Due\nInvoice 150 costs 15.\n".repeat(600);
+    let source = format!("---\ndesc: Invoice 15\n---\n{due}{paid}\n");
+    let sandbox = wiki(&[("bill.md", &source)])?;
+    let result = document(
+        &sandbox,
+        &["search", "invoice 15", "--stem", "--candidates", "1"],
+    )?;
+    assert_eq!(result["results"][0]["passages"][0]["text"], paid);
     Ok(())
 }
 
@@ -753,9 +803,11 @@ fn focused_passages_keep_separated_evidence() -> TestResult {
 #[test]
 fn outlines_keep_milestones_in_order() -> TestResult {
     let reply = "Check the local wind and tide forecasts. ".repeat(45);
+    let stop = "We waited for the crew to finish loading supplies and checking the weather \
+                before we set sail from Madeira.";
     let log = format!(
         "user: Our voyage began in Lisbon.\nassistant: {reply}\n\
-         user: We took on supplies in Madeira.\nassistant: {reply}\n\
+         user: {stop}\nassistant: {reply}\n\
          user: We spent a week in Tenerife.\nassistant: {reply}\n\
          user: We finally arrived in Dakar.\nassistant: {reply}\n"
     );
@@ -779,7 +831,7 @@ fn outlines_keep_milestones_in_order() -> TestResult {
         .collect::<Vec<_>>()
         .join("\n");
     let mut remaining = outline.as_str();
-    for place in ["Lisbon", "Madeira", "Tenerife", "Dakar"] {
+    for place in ["Lisbon", stop, "Tenerife", "Dakar"] {
         let Some((_, rest)) = remaining.split_once(place) else {
             anyhow::bail!("expected {place} next in {outline}");
         };

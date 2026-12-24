@@ -19,6 +19,9 @@ use crate::evidence::match_anchor;
 use crate::search::SearchError;
 use crate::temporal::resolve_relative_dates;
 
+/// A focused reply or outline entry shares the page with other evidence.
+const CONTEXT_CHARS: usize = 480;
+
 /// One parsed speaker turn inside a conversational Markdown document.
 #[derive(Debug, Clone)]
 struct ConversationTurn<'a> {
@@ -55,6 +58,12 @@ impl ConversationTurn<'_> {
 
     fn overlaps(&self, span: &SourceSpan) -> bool {
         self.span.byte_start < span.byte_end && self.span.byte_end > span.byte_start
+    }
+
+    /// Preserve the complete indexed word whenever the caller's limit permits.
+    fn reply_limit(&self, budget: usize, reply_budget: usize) -> usize {
+        let matched = self.text[self.anchor.clone()].chars().count();
+        budget.min(reply_budget.max(matched))
     }
 
     fn whole(&self) -> Excerpt {
@@ -150,7 +159,7 @@ pub(crate) fn build_conversation_passages(
             Cow::Borrowed(opts.weighted_terms)
         };
         let scores = score_turns(turns, &terms, evidence, opts);
-        let selected = select_turns(turns, &scores, &terms, budget, opts);
+        let selected = select_turns(turns, &scores, &terms, budget, max_chars, opts);
         passages(turns, selected, &scores, meta, opts)
     };
 
@@ -244,8 +253,11 @@ fn score_turns(
             lexical + if overlap > 0.0 { 6.0 } else { 0.0 }
         } else if lexical > 0.0 {
             lexical + 2.5 * overlap
-        } else {
+        } else if opts.prefer_operands || opts.outline_buckets > 0 {
+            // A date, count or milestone can appear without the topic words.
             0.45 * overlap
+        } else {
+            0.0
         };
         if opts.focused && lexical > 0.0 {
             if opts.prefer_operands && has_numeric_or_date_operand(&turn.lower) {
@@ -273,7 +285,10 @@ fn score_turns(
             continue;
         }
         if scores[i].direct {
-            scores[i - 1].total += if opts.focused { 1.2 } else { 2.0 };
+            // Favor the question that prompted a matching reply over
+            // an equally close follow-up on a different topic.
+            let question = turns[i - 1].role == "user" && turns[i].role == "assistant";
+            scores[i - 1].total += if opts.focused && !question { 1.2 } else { 2.0 };
         }
         if scores[i - 1].direct {
             let prefer_reply = opts.prefer_assistant && turns[i].role == "assistant";
@@ -287,6 +302,28 @@ fn score_turns(
     scores
 }
 
+/// Prefer whole replies when everything fits or the query asks for a
+/// recommendation. Otherwise reserve most of the page for user statements.
+fn reply_budget(
+    turns: &[ConversationTurn<'_>],
+    budget: usize,
+    opts: &ConversationOptions<'_>,
+) -> usize {
+    if !opts.focused || opts.prefer_assistant {
+        return usize::MAX;
+    }
+    // Charge one separator per turn except the first.
+    let mut remaining = budget + 1;
+    for turn in turns {
+        let cost = turn.text.chars().count() + 1;
+        if cost > remaining {
+            return (budget.saturating_mul(30) / 100).max(CONTEXT_CHARS);
+        }
+        remaining -= cost;
+    }
+    usize::MAX
+}
+
 /// Reserve the strongest match, then prefer whole user turns and their
 /// replies. Source order is the tie-breaker and final presentation order.
 fn select_turns(
@@ -294,6 +331,7 @@ fn select_turns(
     scores: &[Score],
     terms: &[(ConversationTerm, f64)],
     budget: usize,
+    page_budget: usize,
     opts: &ConversationOptions<'_>,
 ) -> BTreeMap<usize, Excerpt> {
     // A turn that merely shares a chunk with a match is context. Reserve
@@ -314,7 +352,11 @@ fn select_turns(
         return BTreeMap::new();
     };
     let turn = &turns[first];
-    let cap = if turn.text.chars().count() <= budget {
+    let reply_budget = reply_budget(turns, budget, opts);
+    let len = turn.text.chars().count();
+    let cap = if turn.role == "assistant" && len > reply_budget {
+        turn.reply_limit(budget, reply_budget)
+    } else if len <= budget {
         budget
     } else {
         (budget.saturating_mul(65) / 100).max(256).min(budget)
@@ -323,14 +365,20 @@ fn select_turns(
     // Each additional turn needs one separator before its text.
     let mut used = excerpt.text.chars().count();
     let mut selected = BTreeMap::from([(first, excerpt)]);
-    let allowance = (budget.saturating_mul(45) / 100).min(budget - used);
+    let allowance = (page_budget.saturating_mul(45) / 100).min(budget - used);
     for (i, excerpt) in outline(turns, scores, terms, first, allowance, opts) {
         used += excerpt.text.chars().count() + 1;
         selected.insert(i, excerpt);
     }
 
-    let user_pct = if opts.prefer_assistant { 55 } else { 70 };
-    let user_budget = budget.saturating_mul(user_pct) / 100;
+    // User statements can fill the outline. Otherwise leave space for replies.
+    let user_budget = if opts.prefer_assistant {
+        budget.saturating_mul(55) / 100
+    } else if selected.len() > 1 {
+        budget
+    } else {
+        budget.saturating_mul(70) / 100
+    };
     for &i in &order {
         if scores[i].total <= 0.0 {
             continue;
@@ -345,45 +393,81 @@ fn select_turns(
         }
     }
 
-    let paired_score = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
-        let adjacent =
-            (i > 0 && selected.contains_key(&(i - 1)) && turns[i].follows(&turns[i - 1]))
-                || (selected.contains_key(&(i + 1)) && turns[i + 1].follows(&turns[i]));
-        scores[i].total + if adjacent { 1.5 } else { 0.0 }
+    add_context(
+        turns,
+        scores,
+        terms,
+        budget - used,
+        reply_budget,
+        opts,
+        &mut selected,
+    );
+    selected
+}
+
+/// Complete exchanges before clipping another oversized turn. In focused
+/// mode, a shared chunk alone does not justify starting a new exchange.
+fn add_context(
+    turns: &[ConversationTurn<'_>],
+    scores: &[Score],
+    terms: &[(ConversationTerm, f64)],
+    mut remaining: usize,
+    reply_budget: usize,
+    opts: &ConversationOptions<'_>,
+    selected: &mut BTreeMap<usize, Excerpt>,
+) {
+    let adjacent = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
+        (i > 0 && selected.contains_key(&(i - 1)) && turns[i].follows(&turns[i - 1]))
+            || (selected.contains_key(&(i + 1)) && turns[i + 1].follows(&turns[i]))
     };
-    order.retain(|i| !selected.contains_key(i));
+    let paired_score = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
+        scores[i].total + if adjacent(i, selected) { 1.5 } else { 0.0 }
+    };
+    let mut order: Vec<_> = (0..turns.len())
+        .filter(|i| !selected.contains_key(i))
+        .collect();
     order.sort_by(|&a, &b| {
-        paired_score(b, &selected)
-            .total_cmp(&paired_score(a, &selected))
+        paired_score(b, selected)
+            .total_cmp(&paired_score(a, selected))
             .then(a.cmp(&b))
     });
+    let relevant = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
+        !opts.focused
+            || opts.prefer_assistant
+            || scores[i].direct
+            || !turns[i].anchor.is_empty()
+            || adjacent(i, selected)
+    };
     for &i in &order {
-        if scores[i].total <= 0.0 {
+        if scores[i].total <= 0.0 || !relevant(i, selected) {
             continue;
         }
-        let cost = turns[i].text.chars().count() + 1;
-        if used + cost <= budget {
+        let len = turns[i].text.chars().count();
+        if len < remaining && (turns[i].role != "assistant" || len <= reply_budget) {
+            remaining -= len + 1;
             selected.insert(i, turns[i].whole());
-            used += cost;
         }
     }
 
-    // Use spare room for one oversized turn, such as a long reply.
-    let remaining = budget.saturating_sub(used + 1);
-    if remaining >= 256
+    // Use any spare space for one oversized turn, including its separator.
+    if remaining > 256
         && let Some(i) = order
             .into_iter()
-            .filter(|i| !selected.contains_key(i))
+            .filter(|&i| !selected.contains_key(&i) && relevant(i, selected))
             .max_by(|&a, &b| {
-                paired_score(a, &selected)
-                    .total_cmp(&paired_score(b, &selected))
+                paired_score(a, selected)
+                    .total_cmp(&paired_score(b, selected))
                     .then(b.cmp(&a))
             })
-        && paired_score(i, &selected) > 0.0
+        && paired_score(i, selected) > 0.0
     {
-        selected.insert(i, clip_turn(&turns[i], terms, remaining, opts));
+        let cap = if turns[i].role == "assistant" {
+            turns[i].reply_limit(remaining - 1, reply_budget)
+        } else {
+            remaining - 1
+        };
+        selected.insert(i, clip_turn(&turns[i], terms, cap, opts));
     }
-    selected
 }
 
 /// For chronology questions, spread part of the budget across the
@@ -396,22 +480,21 @@ fn outline(
     allowance: usize,
     opts: &ConversationOptions<'_>,
 ) -> BTreeMap<usize, Excerpt> {
+    // Keep enough room for a speaker label and a short sentence.
+    const MIN_SHARE: usize = 64;
+
     let mut selected = BTreeMap::new();
     if opts.outline_buckets < 3 || turns.len() < 8 {
         return selected;
     }
-    // Keep enough room for a speaker label and a short sentence.
     let buckets = opts
         .outline_buckets
         .min(turns.len() / 2)
         .min(12)
-        .min(allowance / 64);
-    let mut remaining = allowance;
+        .min(allowance / MIN_SHARE);
+    let mut samples = Vec::with_capacity(buckets);
     let mut seen = BTreeSet::new();
     for bucket in 0..buckets {
-        // Leave room for every later interval, including its separator.
-        // A short turn leaves the rest of its share for later excerpts.
-        let share = (remaining / (buckets - bucket)).min(480);
         let start = bucket * turns.len() / buckets;
         let end = (bucket + 1) * turns.len() / buckets;
         let mut best = None;
@@ -425,17 +508,37 @@ fn outline(
             if has_milestone_cue(&turns[i].lower) {
                 score += 0.5;
             }
-            if best.is_none_or(|(_, prev)| score > prev) {
-                best = Some((i, score));
+            let matched_user = opts.focused
+                && !opts.prefer_assistant
+                && turns[i].role == "user"
+                && scores[i].direct;
+            if best.is_none_or(|(_, prev)| (matched_user, score) > prev) {
+                best = Some((i, (matched_user, score)));
             }
         }
         let (i, _) = best.expect("each bucket spans at least two turns");
         if i == first {
             continue;
         }
+        seen.extend(novelty_tokens(&turns[i].lower));
+        let cost = turns[i].text.chars().take(CONTEXT_CHARS).count() + 1;
+        samples.push((cost, i));
+    }
+
+    // Keep as many events whole as possible. Reserve a short excerpt for
+    // each other interval, then divide the rest evenly among long turns.
+    samples.sort_unstable();
+    let mut remaining = allowance;
+    for (n, &(cost, i)) in samples.iter().enumerate() {
+        let left = samples.len() - n;
+        let available = (remaining - (left - 1) * MIN_SHARE).min(CONTEXT_CHARS);
+        let share = if cost <= available {
+            cost
+        } else {
+            (remaining / left).min(CONTEXT_CHARS)
+        };
         let excerpt = clip_turn(&turns[i], terms, share - 1, opts);
         remaining -= excerpt.text.chars().count() + 1;
-        seen.extend(novelty_tokens(&excerpt.text.to_ascii_lowercase()).map(str::to_owned));
         selected.insert(i, excerpt);
     }
     selected
@@ -700,10 +803,9 @@ fn clip_turn(
     if source.chars().nth(max_chars).is_none() {
         return turn.whole();
     }
-    let (prefix, body) = match source.find(": ") {
-        Some(pos) if pos <= 32 => source.split_at(pos + 2),
-        _ => ("", source),
-    };
+    // The speaker can occupy a line of its own.
+    let colon = source.find(':').expect("every turn has a speaker");
+    let (prefix, body) = source.split_at((colon + 2).min(source.len()));
     // Reserve room for a leading and a trailing ellipsis.
     let budget = max_chars.saturating_sub(prefix.chars().count() + 8);
 
@@ -729,12 +831,7 @@ fn clip_turn(
         }
     };
     if budget == 0 || text::strip(body).is_empty() {
-        let anchor = if source[turn.anchor.clone()].chars().count() > max_chars {
-            0..0
-        } else {
-            turn.anchor.clone()
-        };
-        return centered(anchor);
+        return centered(turn.anchor.clone());
     }
     // Split only before whitespace and keep the original separators.
     // Punctuation inside a price, URL or abbreviation belongs to the text.
@@ -754,20 +851,18 @@ fn clip_turn(
         if sentence.is_empty() {
             continue;
         }
-        let lower = sentence.to_ascii_lowercase();
+        let lower = &turn.lower[offset..offset + sentence.len()];
         let matched = terms
             .iter()
             .enumerate()
-            .filter_map(|(i, (term, _))| {
-                term.find(&lower, turn.offset + offset).map(|pos| (i, pos))
-            })
+            .filter_map(|(i, (term, _))| term.find(lower, turn.offset + offset).map(|pos| (i, pos)))
             .collect();
         sentences.push(Sentence {
             offset,
             text: sentence,
             chars: sentence.chars().count(),
             matched,
-            operand: opts.prefer_operands && has_numeric_or_date_operand(&lower),
+            operand: opts.prefer_operands && has_numeric_or_date_operand(lower),
         });
     }
     let selected = select_sentences(&sentences, terms, budget, opts.focused);
@@ -936,7 +1031,7 @@ fn has_milestone_cue(lower: &str) -> bool {
 }
 
 /// Measures how many content words are new to the outline.
-fn lexical_novelty(lower: &str, seen: &BTreeSet<String>) -> f64 {
+fn lexical_novelty(lower: &str, seen: &BTreeSet<&str>) -> f64 {
     let mut total = 0.0;
     let mut novel = 0.0;
     for token in novelty_tokens(lower) {

@@ -9,16 +9,13 @@ use test_case::test_case;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::retrieval::document;
+use crate::support::retrieval::wiki;
 
 /// Searches a single page and returns its passages in display order.
 fn passages(source: &str, args: &[&str]) -> TestResult<Value> {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(sandbox.work().join("log.md"), source)?;
-    let mut command = sandbox.command(&["search", "--json"]);
-    command.args(args);
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{output}");
-    let mut document: Value = serde_json::from_str(&output.stdout)?;
+    let sandbox = wiki(&[("log.md", source)])?;
+    let args = [&["search"][..], args].concat();
+    let mut document = document(&sandbox, &args)?;
     Ok(document["results"][0]["passages"].take())
 }
 
@@ -57,6 +54,7 @@ fn an_exact_fit_keeps_the_reply(ending: &str) -> TestResult {
     for options in [
         &["ferry", "--conversation"][..],
         &["ferry", "--turn-budget", &budget],
+        &["costs", "--focused", "--turn-budget", &budget],
     ] {
         let hits = passages(&page, options)?;
         assert_eq!(hits[0]["text"], exchange);
@@ -96,20 +94,80 @@ fn a_generous_context_budget_keeps_long_replies(budget: usize) -> TestResult {
     Ok(())
 }
 
+/// A long reply should leave room for the event that prompted it.
+#[test]
+fn a_focused_reply_keeps_the_original_event() -> TestResult {
+    let event = "user: I submitted it today.";
+    let chat = format!(
+        "{event}\nAI:\n{} Congratulations on your thesis defense!",
+        "Remember to keep in touch. ".repeat(30)
+    );
+    let budget = (chat.len() - 1).to_string();
+    let turns = passages(
+        &chat,
+        &["thesis defense", "--focused", "--turn-budget", &budget],
+    )?;
+    let text = turns[0]["text"].as_str().expect("exchange");
+    assert!(text.starts_with(&format!("{event}\nAI:\n")), "{text}");
+    assert!(text.contains("thesis defense"), "{text}");
+
+    let complete = passages(&chat, &["thesis defense", "--focused"])?;
+    assert_eq!(complete[0]["text"], chat);
+    Ok(())
+}
+
+/// Only the question or the follow-up can fit alongside this reply.
+#[test]
+fn the_question_precedes_an_unrelated_follow_up() -> TestResult {
+    let chat = format!(
+        "user: I submitted it today.\nassistant: {} Your thesis was approved.\n\
+         user: Is the train on time?",
+        "x".repeat(600)
+    );
+    let turns = passages(&chat, &["thesis", "--focused", "--turn-budget", "520"])?;
+    let text = turns[0]["text"].as_str().expect("exchange");
+    assert!(text.contains("submitted it today"), "{text}");
+    assert!(text.contains("thesis"), "{text}");
+    assert!(!text.contains("train"), "{text}");
+    Ok(())
+}
+
+/// More room for a reply should not cut off an answer that already fit.
+#[test]
+fn a_larger_budget_keeps_the_answer() -> TestResult {
+    let chat = format!(
+        "user: Ferry timetable? {}\nassistant: {} Boarding starts at noon. {}",
+        "x".repeat(2730),
+        "y".repeat(750),
+        "z".repeat(800)
+    );
+    for budget in ["3900", "4000"] {
+        let turns = passages(&chat, &["ferry", "--focused", "--turn-budget", budget])?;
+        let text = turns[0]["text"].as_str().expect("exchange");
+        assert!(text.contains("Boarding starts at noon"), "{text}");
+    }
+    Ok(())
+}
+
 /// Checks that a long answer keeps its speaker and the match near the end
 /// of a single sentence. Even a tiny excerpt must end at a character boundary.
-#[test_case(150, "Torx screwdriver"; "matched tool")]
-#[test_case(5, "雪"; "first multibyte character")]
-fn recalling_a_recommendation_clips_the_assistant_reply(cap: usize, expected: &str) -> TestResult {
+#[test_case("Remind me which Torx screwdriver you recommended", 150, "Torx screwdriver"; "matched tool")]
+#[test_case("recommended", 5, "recom"; "prefix of a long word")]
+#[test_case("工具箱", 2, "工具"; "prefix of a multibyte match")]
+fn recalling_a_recommendation_clips_the_assistant_reply(
+    query: &str,
+    cap: usize,
+    expected: &str,
+) -> TestResult {
     let chat = format!(
         "system: Keep replies brief.\nHuman: Which tool did you choose?\nAI:\n\
-         {} I recommended the Torx screwdriver in 2023.\n",
+         {} I recommended the Torx screwdriver in 2023. 工具箱\n",
         "雪".repeat(700)
     );
     let turns = passages(
         &chat,
         &[
-            "Remind me which Torx screwdriver you recommended",
+            query,
             "--blend",
             "--focused",
             "--turn-budget",
