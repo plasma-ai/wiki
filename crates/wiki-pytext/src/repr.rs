@@ -1,23 +1,21 @@
-//! Python's `repr` of a `str`, which v1 writes into its messages wherever it
-//! names a value with `!r` or `%r`.
+//! Python string quoting for diagnostic messages.
+
+use std::fmt::Write as _;
 
 use crate::unicode;
 
 /// Returns the text Python's `repr` writes for `text`.
 ///
-/// The text is quoted with `'`, or with `"` where it holds a `'` and no `"`.
-/// A backslash and the quote are escaped, a tab, a newline and a carriage
-/// return are written as `\t`, `\n` and `\r`, a character of
-/// [`unicode::PRINTABLE`] is written as it is, and any other is written as
-/// `\xhh`, `\uhhhh` or `\Uhhhhhhhh`, the shortest that holds its code point.
+/// Uses single quotes unless double quotes avoid escaping a single quote.
+/// Escapes the delimiter, backslashes, tabs, newlines and carriage returns.
+/// Other characters outside [`unicode::PRINTABLE`] use the shortest of
+/// `\xhh`, `\uhhhh` and `\Uhhhhhhhh` that fits the code point.
 pub fn py_repr(text: &str) -> String {
     py_repr_code_points(text.chars().map(u32::from))
 }
 
-/// Returns the text Python's `repr` writes for a `str` of the code points
-/// `points`, which may hold a surrogate, as a `str` of Python's does. A
-/// surrogate is no character of [`unicode::PRINTABLE`], so it is written as
-/// `\uhhhh`.
+/// Quotes Python code points, including unpaired surrogates, as [`py_repr`]
+/// quotes UTF-8 text. Surrogates always use `\uhhhh`.
 pub fn py_repr_code_points(points: impl Iterator<Item = u32> + Clone) -> String {
     let quote = if points.clone().any(|point| point == u32::from('\''))
         && !points.clone().any(|point| point == u32::from('"'))
@@ -39,15 +37,14 @@ pub fn py_repr_code_points(points: impl Iterator<Item = u32> + Clone) -> String 
                 repr.push(c);
             }
             Some(c) if unicode::PRINTABLE.contains(c) => repr.push(c),
+            _ if point <= 0xFF => {
+                let _ = write!(repr, r"\x{point:02x}");
+            }
+            _ if point <= 0xFFFF => {
+                let _ = write!(repr, r"\u{point:04x}");
+            }
             _ => {
-                let escape = if point <= 0xFF {
-                    format!(r"\x{point:02x}")
-                } else if point <= 0xFFFF {
-                    format!(r"\u{point:04x}")
-                } else {
-                    format!(r"\U{point:08x}")
-                };
-                repr.push_str(&escape);
+                let _ = write!(repr, r"\U{point:08x}");
             }
         }
     }

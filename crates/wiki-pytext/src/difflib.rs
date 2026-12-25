@@ -1,45 +1,34 @@
-//! Python's `difflib` over lines: the `SequenceMatcher` that `unified_diff`
-//! runs, with no junk function and with its rule for popular lines, and the
-//! unified diff it writes.
+//! Python's `difflib` over whole lines, including whitespace.
 //!
-//! A sequence is a slice of lines, compared whole: two lines that differ in
-//! white space alone are two lines. The time a diff takes grows with the
-//! product of the two lengths where the lines repeat, as Python's does.
+//! Repeated lines can make matching take time proportional to the product
+//! of the two sequence lengths.
 
 use std::collections::HashMap;
 use std::mem;
 use std::ops::Range;
 
-/// The lines of context [`unified_diff`] writes around each change, its
-/// default `n`.
+/// Python's default number of context lines on either side of a change.
 const CONTEXT: usize = 3;
 
-/// The length from which a sequence drops its popular lines from the index
-/// of the second sequence.
+/// `SequenceMatcher` applies its popular-line heuristic from this length on.
 const AUTOJUNK_LENGTH: usize = 200;
 
-/// Python's `difflib.SequenceMatcher(None, a, b)` over two sequences of
-/// lines: no line is junk, and `autojunk` is on.
+/// Python's `difflib.SequenceMatcher(None, a, b)` with `autojunk` enabled.
 ///
-/// The second sequence is indexed once: each line maps to the positions it
-/// holds in `b`. Where `b` holds 200 lines or more, a line that fills more
-/// than one percent of it, that is more than `len(b) // 100 + 1` positions,
-/// is popular and left out of the index, so no match starts on it. A popular
-/// line is not junk: a match found elsewhere still grows over it.
+/// In a long enough second sequence, a line is popular if its repetitions
+/// after the first account for more than one percent of the sequence.
+/// Popular lines can extend a match but are left out of the search index.
 #[derive(Debug)]
 pub struct SequenceMatcher<'s> {
-    /// The first sequence.
     a: &'s [&'s str],
-    /// The second sequence.
     b: &'s [&'s str],
-    /// The positions of each line of `b` that is not popular, in order.
-    b2j: HashMap<&'s str, Vec<usize>>,
+    /// Positions of each indexed line in `b`, in ascending order.
+    positions: HashMap<&'s str, Vec<usize>>,
 }
 
-/// A block of lines two sequences share, as Python's `difflib.Match` holds
-/// it: `size` lines from `a` in the first and from `b` in the second.
+/// A contiguous block shared by the two sequences.
 ///
-/// Blocks order by `a`, then `b`, then `size`, as Python's tuples do.
+/// Blocks sort by `a`, then `b`, then `size`, like Python's `difflib.Match`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Match {
     /// The position of the block in the first sequence.
@@ -50,269 +39,183 @@ pub struct Match {
     pub size: usize,
 }
 
-/// One step that turns the first sequence into the second, as
-/// `SequenceMatcher.get_opcodes` gives it: the lines `a` of the first
-/// sequence and `b` of the second, which `tag` says what to do with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Opcode {
-    /// What the step does.
-    tag: Tag,
-    /// The lines of the first sequence, Python's `i1:i2`.
-    a: Range<usize>,
-    /// The lines of the second sequence, Python's `j1:j2`.
-    b: Range<usize>,
-}
+impl Match {
+    fn end_a(self) -> usize {
+        self.a + self.size
+    }
 
-/// What an [`Opcode`] does, by the tag Python gives it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tag {
-    /// The lines of the first sequence are replaced by those of the second.
-    Replace,
-    /// The lines of the first sequence are deleted; the second's are empty.
-    Delete,
-    /// The lines of the second sequence are inserted; the first's are
-    /// empty.
-    Insert,
-    /// The lines of the two sequences are equal.
-    Equal,
+    fn end_b(self) -> usize {
+        self.b + self.size
+    }
 }
 
 impl<'s> SequenceMatcher<'s> {
-    /// Returns the matcher of `a` and `b`, with the index of `b` built.
+    /// Builds the index of `b` for comparison with `a`.
     pub fn new(a: &'s [&'s str], b: &'s [&'s str]) -> Self {
-        let mut b2j: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (j, &line) in b.iter().enumerate() {
-            b2j.entry(line).or_default().push(j);
+        let mut positions: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, &line) in b.iter().enumerate() {
+            positions.entry(line).or_default().push(index);
         }
         if b.len() >= AUTOJUNK_LENGTH {
-            let ntest = b.len() / 100 + 1;
-            b2j.retain(|_, indices| indices.len() <= ntest);
+            let max_occurrences = 1 + b.len() / 100;
+            positions.retain(|_, indices| indices.len() <= max_occurrences);
         }
-        Self { a, b, b2j }
+        Self { a, b, positions }
     }
 
-    /// Returns the longest block that the lines `a` of the first sequence and
-    /// the lines `b` of the second share, as `find_longest_match` finds it,
-    /// or an empty block at the start of both where they share no line. Both
-    /// ranges lie within their sequences.
+    /// Returns matching blocks in order, followed by an empty block at the
+    /// end of both sequences.
     ///
-    /// Of two blocks as long, the one that starts first in `a` wins, and of
-    /// those the one that starts first in `b`. The block is found from the
-    /// index, so it starts on no popular line, and then grows at both ends
-    /// over every line the two sequences share there, popular or not. With
-    /// no junk function Python's two further loops, which grow a block over
-    /// junk, never run.
-    fn find_longest_match(&self, a: Range<usize>, b: Range<usize>) -> Match {
-        let (alo, ahi, blo, bhi) = (a.start, a.end, b.start, b.end);
-        let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0);
-        // The length of the run that ends at each position of `b`, for the
-        // line before and for this line of `a`.
-        let mut j2len: HashMap<usize, usize> = HashMap::new();
-        let mut newj2len: HashMap<usize, usize> = HashMap::new();
-        for i in alo..ahi {
-            for &j in self.b2j.get(self.a[i]).map_or(&[][..], Vec::as_slice) {
-                if j < blo {
-                    continue;
-                }
-                if j >= bhi {
-                    break;
-                }
-                let k = j
-                    .checked_sub(1)
-                    .and_then(|before| j2len.get(&before))
-                    .map_or(1, |run| run + 1);
-                newj2len.insert(j, k);
-                if k > bestsize {
-                    (besti, bestj, bestsize) = (i + 1 - k, j + 1 - k, k);
-                }
-            }
-            mem::swap(&mut j2len, &mut newj2len);
-            newj2len.clear();
-        }
-        while (besti > alo) && (bestj > blo) && (self.a[besti - 1] == self.b[bestj - 1]) {
-            (besti, bestj, bestsize) = (besti - 1, bestj - 1, bestsize + 1);
-        }
-        while (besti + bestsize < ahi)
-            && (bestj + bestsize < bhi)
-            && (self.a[besti + bestsize] == self.b[bestj + bestsize])
-        {
-            bestsize += 1;
-        }
-        Match {
-            a: besti,
-            b: bestj,
-            size: bestsize,
-        }
-    }
-
-    /// Returns the blocks the two sequences share, as `get_matching_blocks`
-    /// gives them: in order, and an empty block at the ends of both
-    /// sequences last.
-    ///
-    /// Each block is the longest match of what lies between the blocks found
-    /// before it, taken from a queue as Python takes it, from the back. With
-    /// no junk function Python's pass that joins adjacent blocks has nothing
-    /// to join, since a block grows over every line the two sequences share
-    /// at its ends.
+    /// Each longest match splits the remaining search into two independent
+    /// ranges. Extending the match at both ends leaves no adjacent blocks
+    /// to merge.
     pub fn get_matching_blocks(&self) -> Vec<Match> {
-        let (la, lb) = (self.a.len(), self.b.len());
-        let mut queue = vec![(0..la, 0..lb)];
-        let mut matching_blocks = Vec::new();
-        while let Some((a, b)) = queue.pop() {
-            let (alo, ahi, blo, bhi) = (a.start, a.end, b.start, b.end);
-            let x = self.find_longest_match(a, b);
-            let (i, j, k) = (x.a, x.b, x.size);
-            if k > 0 {
-                matching_blocks.push(x);
-                if (alo < i) && (blo < j) {
-                    queue.push((alo..i, blo..j));
-                }
-                if (i + k < ahi) && (j + k < bhi) {
-                    queue.push((i + k..ahi, j + k..bhi));
-                }
+        let mut pending = vec![(0..self.a.len(), 0..self.b.len())];
+        let mut blocks = Vec::new();
+        while let Some((a, b)) = pending.pop() {
+            let block = self.longest_match(&a, &b);
+            if block.size == 0 {
+                continue;
+            }
+            blocks.push(block);
+            if a.start < block.a && b.start < block.b {
+                pending.push((a.start..block.a, b.start..block.b));
+            }
+            if block.end_a() < a.end && block.end_b() < b.end {
+                pending.push((block.end_a()..a.end, block.end_b()..b.end));
             }
         }
-        matching_blocks.sort_unstable();
-        matching_blocks.push(Match {
-            a: la,
-            b: lb,
+        blocks.sort_unstable();
+        blocks.push(Match {
+            a: self.a.len(),
+            b: self.b.len(),
             size: 0,
         });
-        matching_blocks
+        blocks
     }
 
-    /// Returns the steps that turn the first sequence into the second, as
-    /// `get_opcodes` gives them: between two shared blocks a replacement, a
-    /// deletion or an insertion, and each shared block an equal step.
-    fn get_opcodes(&self) -> Vec<Opcode> {
-        let (mut i, mut j) = (0, 0);
-        let mut answer = Vec::new();
-        for Match { a: ai, b: bj, size } in self.get_matching_blocks() {
-            let tag = if (i < ai) && (j < bj) {
-                Some(Tag::Replace)
-            } else if i < ai {
-                Some(Tag::Delete)
-            } else if j < bj {
-                Some(Tag::Insert)
-            } else {
-                None
-            };
-            if let Some(tag) = tag {
-                answer.push(Opcode {
-                    tag,
-                    a: i..ai,
-                    b: j..bj,
-                });
+    /// Ties favor the earliest start in `a`, then the earliest in `b`.
+    fn longest_match(&self, a: &Range<usize>, b: &Range<usize>) -> Match {
+        let mut best = Match {
+            a: a.start,
+            b: b.start,
+            size: 0,
+        };
+        // Each row maps the exclusive end in `b` to the length of a run
+        // ending there. A match at `j` extends the previous row's run to `j + 1`.
+        let mut previous = HashMap::new();
+        let mut current = HashMap::new();
+        for i in a.clone() {
+            for &j in self.positions.get(self.a[i]).into_iter().flatten() {
+                if j < b.start {
+                    continue;
+                }
+                if j >= b.end {
+                    break;
+                }
+                let size = previous.get(&j).copied().unwrap_or(0) + 1;
+                current.insert(j + 1, size);
+                if size > best.size {
+                    best = Match {
+                        a: i + 1 - size,
+                        b: j + 1 - size,
+                        size,
+                    };
+                }
             }
-            (i, j) = (ai + size, bj + size);
-            if size > 0 {
-                answer.push(Opcode {
-                    tag: Tag::Equal,
-                    a: ai..i,
-                    b: bj..j,
-                });
-            }
+            mem::swap(&mut previous, &mut current);
+            current.clear();
         }
-        answer
+
+        // Extend over popular lines too. An empty match at the start can
+        // grow into a shared prefix even when no line was indexed.
+        while best.a > a.start && best.b > b.start && self.a[best.a - 1] == self.b[best.b - 1] {
+            best.a -= 1;
+            best.b -= 1;
+            best.size += 1;
+        }
+        while best.end_a() < a.end
+            && best.end_b() < b.end
+            && self.a[best.end_a()] == self.b[best.end_b()]
+        {
+            best.size += 1;
+        }
+        best
     }
 
-    /// Returns the steps in groups with `n` lines of context, as
-    /// `get_grouped_opcodes` gives them: each group is the steps of one hunk,
-    /// with at most `n` equal lines at either end, and a run of more than
-    /// `2 * n` equal lines ends one group and opens the next.
-    ///
-    /// Two equal sequences give no group, and two empty ones none either.
-    fn get_grouped_opcodes(&self, n: usize) -> Vec<Vec<Opcode>> {
-        let mut codes = self.get_opcodes();
-        // Python's stand-in step for two empty sequences, a line past both
-        // ends: it is the one equal step of its group, so no group holds it.
-        if codes.is_empty() {
-            codes.push(Opcode {
-                tag: Tag::Equal,
-                a: 0..1,
-                b: 0..1,
-            });
-        }
-        if let Some(first) = codes.first_mut().filter(|code| code.tag == Tag::Equal) {
-            first.a.start = first.a.start.max(first.a.end.saturating_sub(n));
-            first.b.start = first.b.start.max(first.b.end.saturating_sub(n));
-        }
-        if let Some(last) = codes.last_mut().filter(|code| code.tag == Tag::Equal) {
-            last.a.end = last.a.end.min(last.a.start + n);
-            last.b.end = last.b.end.min(last.b.start + n);
-        }
-
-        let nn = n + n;
-        let mut groups = Vec::new();
-        let mut group = Vec::new();
-        for Opcode { tag, mut a, mut b } in codes {
-            if (tag == Tag::Equal) && (a.len() > nn) {
-                group.push(Opcode {
-                    tag,
-                    a: a.start..a.end.min(a.start + n),
-                    b: b.start..b.end.min(b.start + n),
+    /// The empty final block also closes any trailing change.
+    fn changes(&self) -> Vec<Change> {
+        let mut changes = Vec::new();
+        let (mut old, mut new) = (0, 0);
+        for block in self.get_matching_blocks() {
+            if old < block.a || new < block.b {
+                changes.push(Change {
+                    a: old..block.a,
+                    b: new..block.b,
                 });
-                groups.push(mem::take(&mut group));
-                a.start = a.start.max(a.end.saturating_sub(n));
-                b.start = b.start.max(b.end.saturating_sub(n));
             }
-            group.push(Opcode { tag, a, b });
+            old = block.end_a();
+            new = block.end_b();
         }
-        if !group.is_empty() && !((group.len() == 1) && (group[0].tag == Tag::Equal)) {
-            groups.push(group);
-        }
-        groups
+        changes
     }
 }
 
-/// Returns the lines of the unified diff of `a` and `b`, as
-/// `difflib.unified_diff(a, b, lineterm='')` writes them.
+/// A gap between matches. An empty side represents an insertion or deletion.
+struct Change {
+    a: Range<usize>,
+    b: Range<usize>,
+}
+
+/// Returns the lines of `difflib.unified_diff(a, b, lineterm='')`.
 ///
-/// Where the sequences differ, the diff opens with the two header lines
-/// `--- ` and `+++ `, which name no file. Each hunk then has its header,
-/// `@@ -start,length +start,length @@` in the ranges of both sequences, and
-/// its lines: an equal line after a space, a line of the first sequence
-/// after `-` and one of the second after `+`, with three lines of context.
-/// Where they do not differ, the diff holds no line.
+/// A nonempty diff starts with `--- ` and `+++ `, with no filenames. Each hunk
+/// carries a range header and up to three lines of context on either side.
 pub fn unified_diff(a: &[&str], b: &[&str]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for group in SequenceMatcher::new(a, b).get_grouped_opcodes(CONTEXT) {
-        if lines.is_empty() {
-            lines.push("--- ".to_owned());
-            lines.push("+++ ".to_owned());
+    let changes = SequenceMatcher::new(a, b).changes();
+    if changes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut lines = vec!["--- ".to_owned(), "+++ ".to_owned()];
+    // Intervening lines are identical on both sides. Changes belong to
+    // the same hunk when their context overlaps or touches.
+    for hunk in changes.chunk_by(|left, right| right.a.start - left.a.end <= 2 * CONTEXT) {
+        let first = &hunk[0];
+        let last = &hunk[hunk.len() - 1];
+        let old = with_context(first.a.start, last.a.end, a.len());
+        let new = with_context(first.b.start, last.b.end, b.len());
+        lines.push(format!(
+            "@@ -{} +{} @@",
+            format_range(&old),
+            format_range(&new)
+        ));
+
+        let mut cursor = old.start;
+        for change in hunk {
+            lines.extend(
+                a[cursor..change.a.start]
+                    .iter()
+                    .map(|line| format!(" {line}")),
+            );
+            lines.extend(a[change.a.clone()].iter().map(|line| format!("-{line}")));
+            lines.extend(b[change.b.clone()].iter().map(|line| format!("+{line}")));
+            cursor = change.a.end;
         }
-        if let (Some(first), Some(last)) = (group.first(), group.last()) {
-            let file1_range = format_range_unified(first.a.start, last.a.end);
-            let file2_range = format_range_unified(first.b.start, last.b.end);
-            lines.push(format!("@@ -{file1_range} +{file2_range} @@"));
-        }
-        for Opcode { tag, a: i, b: j } in group {
-            if tag == Tag::Equal {
-                lines.extend(a[i].iter().map(|line| format!(" {line}")));
-                continue;
-            }
-            if matches!(tag, Tag::Replace | Tag::Delete) {
-                lines.extend(a[i].iter().map(|line| format!("-{line}")));
-            }
-            if matches!(tag, Tag::Replace | Tag::Insert) {
-                lines.extend(b[j].iter().map(|line| format!("+{line}")));
-            }
-        }
+        lines.extend(a[cursor..old.end].iter().map(|line| format!(" {line}")));
     }
     lines
 }
 
-/// Returns the range `start..stop` of a hunk header as `difflib` writes it:
-/// the first line counted from 1 and the length, the length left out where
-/// it is 1, and an empty range starting at the line before it.
-fn format_range_unified(start: usize, stop: usize) -> String {
-    let mut beginning = start + 1;
-    let length = stop - start;
-    if length == 1 {
-        return beginning.to_string();
+fn with_context(start: usize, end: usize, len: usize) -> Range<usize> {
+    start.saturating_sub(CONTEXT)..len.min(end + CONTEXT)
+}
+
+/// Line numbers start at one. An empty range names the preceding line.
+fn format_range(range: &Range<usize>) -> String {
+    match range.len() {
+        0 => format!("{},0", range.start),
+        1 => (range.start + 1).to_string(),
+        len => format!("{},{len}", range.start + 1),
     }
-    if length == 0 {
-        beginning -= 1;
-    }
-    format!("{beginning},{length}")
 }

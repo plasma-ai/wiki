@@ -1,6 +1,4 @@
-//! What Python makes of bytes it reads and says of a failed call into the
-//! operating system: a read in text mode, the message of its UTF-8 decoder,
-//! a decode with `surrogateescape`, and the text of an `OSError`.
+//! Python-compatible text reads, UTF-8 decoding and operating system errors.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -10,15 +8,11 @@ use std::str;
 use crate::repr;
 use crate::text;
 
-/// Python's `UnicodeDecodeError` from its UTF-8 codec: the first bytes of a
-/// text that do not decode, and why.
+/// The first invalid UTF-8 sequence and Python's reason for rejecting it.
 ///
-/// Its message is the codec's: `'utf-8' codec can't decode byte 0xff in
-/// position 3: invalid start byte` for one byte, and `'utf-8' codec can't
-/// decode bytes in position 3-4: invalid continuation byte` for more.
-///
-/// Only [`decode_utf8`] makes one, so the bytes it names are never empty and
-/// its byte is the first of them.
+/// The range is nonempty and refers to the input before newline conversion.
+/// The message identifies one byte by value and offset, or several bytes by
+/// their first and last offsets.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("'utf-8' codec can't decode {}: {reason}", place(*.start, *.end, *.byte))]
 pub struct UnicodeDecodeError {
@@ -53,15 +47,12 @@ impl UnicodeDecodeError {
 /// Why bytes do not decode as UTF-8, in the words of Python's codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeReason {
-    /// A byte that starts no character: a continuation byte, a byte that
-    /// could start only an overlong form, or a byte past the last that UTF-8
-    /// uses.
+    /// The first byte cannot start a UTF-8 sequence.
     InvalidStartByte,
-    /// A byte that does not continue the character the bytes before it
-    /// start, or that continues it into an overlong form, a surrogate or a
-    /// code point past U+10FFFF. The bytes are those up to it.
+    /// A byte fails to continue the sequence or would encode an overlong
+    /// form, a surrogate or a code point past U+10FFFF. The range excludes it.
     InvalidContinuationByte,
-    /// The text ends inside a character. The bytes are those to the end.
+    /// The input ends inside a character.
     UnexpectedEndOfData,
 }
 
@@ -75,27 +66,20 @@ impl fmt::Display for DecodeReason {
     }
 }
 
-/// Python's `OSError` of a call that names one file: the error number the
-/// operating system gave, and the file.
+/// Python's `OSError` for an operation on one file.
 ///
-/// Its text is Python's: `[Errno 13] Permission denied: 'page.md'`, where
-/// the message is the platform's own text for the number, as [`strerror`]
-/// gives it, and the file is written as its `repr`.
+/// Pairs the platform message from [`strerror`] with the file's `repr`, as
+/// in `[Errno 13] Permission denied: 'page.md'`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("[Errno {errno}] {}: {}", strerror(*.errno), repr::py_repr(.filename))]
 pub struct OSError {
     /// The error number.
     pub errno: i32,
-    /// The file the call named, as the caller named it.
+    /// The filename as supplied by the caller.
     pub filename: String,
 }
 
-/// Returns `bytes` as a text, or the error of Python's UTF-8 codec for the
-/// first bytes that do not decode.
-///
-/// Python's codec and the standard library's read the same bytes as one bad
-/// sequence: a byte that starts none, or the start of a sequence up to the
-/// first byte that does not continue it, or that the text ends before.
+/// Decodes UTF-8 without changing line endings.
 ///
 /// # Errors
 ///
@@ -104,9 +88,7 @@ pub fn decode_utf8(bytes: &[u8]) -> Result<&str, UnicodeDecodeError> {
     str::from_utf8(bytes).map_err(|error| utf8_decode_error(bytes, error))
 }
 
-/// Returns the text a read of `bytes` in text mode returns, as v1 reads a
-/// page or a settings file with `read_text(encoding='utf-8')`: decoded as
-/// UTF-8, with each `\r\n` and each other `\r` written as `\n`.
+/// Decodes UTF-8 and converts `\r\n` and bare `\r` to `\n` as in Python text mode.
 ///
 /// # Errors
 ///
@@ -115,26 +97,23 @@ pub fn read_text(bytes: &[u8]) -> Result<Cow<'_, str>, UnicodeDecodeError> {
     decode_utf8(bytes).map(text::universal_newlines)
 }
 
-/// Consumes `bytes`, validates UTF-8, normalizes `\r\n` and `\r` to `\n`, and
-/// returns the decoded [`String`] alongside whether `bytes` contained any
-/// carriage return. Reuses `bytes`'s allocation without copying when `bytes`
-/// is already valid LF-only UTF-8.
+/// Reads UTF-8 text and reports whether any carriage returns were normalized.
+///
+/// Reuses the input allocation if the line endings are already normalized.
 ///
 /// # Errors
 ///
 /// Returns [`UnicodeDecodeError`] for the first bytes that do not decode.
 pub fn read_text_with_crlf(bytes: Vec<u8>) -> Result<(String, bool), UnicodeDecodeError> {
-    let crlf = bytes.contains(&b'\r');
     let text = String::from_utf8(bytes)
         .map_err(|error| utf8_decode_error(error.as_bytes(), error.utf8_error()))?;
-    if !crlf {
-        return Ok((text, false));
-    }
-    Ok((text::universal_newlines(&text).into_owned(), true))
+    Ok(match text::universal_newlines(&text) {
+        Cow::Borrowed(_) => (text, false),
+        Cow::Owned(normalized) => (normalized, true),
+    })
 }
 
-/// Consumes `bytes` and returns decoded text with universal newlines, reusing
-/// `bytes`'s allocation without copying for LF-only UTF-8.
+/// Reads owned bytes like [`read_text`], reusing the input allocation for LF-only text.
 ///
 /// # Errors
 ///
@@ -143,12 +122,15 @@ pub fn read_text_owned(bytes: Vec<u8>) -> Result<String, UnicodeDecodeError> {
     read_text_with_crlf(bytes).map(|(text, _)| text)
 }
 
-/// Builds a Python-compatible [`UnicodeDecodeError`] from a [`str::Utf8Error`].
+/// Rust and Python agree on the invalid byte range. Python distinguishes a
+/// bad lead byte from a valid multibyte prefix followed by an invalid byte.
 fn utf8_decode_error(bytes: &[u8], error: str::Utf8Error) -> UnicodeDecodeError {
     let start = error.valid_up_to();
     let byte = bytes[start];
     let (end, reason) = match error.error_len() {
         None => (bytes.len(), DecodeReason::UnexpectedEndOfData),
+        // Valid multibyte lead bytes start at C2 to exclude overlong forms
+        // and end at F4 because UTF-8 stops at U+10FFFF.
         Some(length) if matches!(byte, 0xC2..=0xF4) => {
             (start + length, DecodeReason::InvalidContinuationByte)
         }
@@ -162,10 +144,9 @@ fn utf8_decode_error(bytes: &[u8], error: str::Utf8Error) -> UnicodeDecodeError 
     }
 }
 
-/// Returns the code points of the `str` Python decodes `bytes` to with the
-/// `surrogateescape` handler, as it decodes a path or a value of the
-/// environment: UTF-8, with each byte that does not decode read as the
-/// surrogate 0xDC00 plus the byte.
+/// Decodes paths and environment values with Python's `surrogateescape`.
+///
+/// Each invalid byte maps to the surrogate U+DC00 plus the byte.
 pub fn decode_surrogateescape(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone {
     bytes.utf8_chunks().flat_map(|chunk| {
         let valid = chunk.valid().chars().map(u32::from);
@@ -174,12 +155,9 @@ pub fn decode_surrogateescape(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone
     })
 }
 
-/// Returns the message the platform gives for the error number `errno`, as
-/// Python's `os.strerror` does.
+/// Returns the platform message for `errno` like Python's `os.strerror`.
 pub fn strerror(errno: i32) -> String {
-    // NOTE: The standard library writes the message of the platform's C
-    // library and then this suffix, so the message is read from it rather
-    // than from a call into the C library of this crate's own.
+    // Rust appends the error number to the platform's message.
     let text = io::Error::from_raw_os_error(errno).to_string();
     let suffix = format!(" (os error {errno})");
     match text.strip_suffix(&suffix) {
@@ -188,9 +166,8 @@ pub fn strerror(errno: i32) -> String {
     }
 }
 
-/// Returns the text Python gives the `OSError` of `error`, without a file:
-/// `[Errno 13] Permission denied`, or the error's own text where it has no
-/// number.
+/// Formats an OS error without a filename, e.g. `[Errno 13] Permission denied`.
+/// Errors without a number keep their own text.
 pub fn os_error_text(error: &io::Error) -> String {
     error.raw_os_error().map_or_else(
         || error.to_string(),
@@ -198,9 +175,7 @@ pub fn os_error_text(error: &io::Error) -> String {
     )
 }
 
-/// Returns where the codec's message places the bytes from `start` to `end`:
-/// the one byte, `byte`, with its offset, or the offsets of the first and
-/// the last.
+/// Python prints a single byte in hex or a range with an inclusive end.
 fn place(start: usize, end: usize, byte: u8) -> String {
     if end == start + 1 {
         format!("byte {byte:#04x} in position {start}")

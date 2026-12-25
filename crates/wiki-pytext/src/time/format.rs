@@ -1,38 +1,35 @@
-//! A timestamp format: the directives v1 takes, with literal text around
-//! them.
+//! Timestamp directives and the patterns used to read them.
 
 use std::mem;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use crate::re::CompileError;
 use crate::re::Flags;
 use crate::re::Pattern;
 use crate::repr;
+use crate::time::StrptimeError;
 use crate::unicode::WHITESPACE;
 
-/// A timestamp format, as `datetime.strftime` and `datetime.strptime` take
-/// one: literal text and the directives `%Y`, `%m`, `%d`, `%H`, `%M`, `%S`,
-/// `%z`, `%:z` and `%%`.
+/// A timestamp format made up of literal text and the directives `%Y`,
+/// `%m`, `%d`, `%H`, `%M`, `%S`, `%z`, `%:z` and `%%`.
 #[derive(Debug)]
 pub struct Format {
     items: Vec<Item>,
-    /// The pattern `_strptime` reads a text of the format by, compiled when a
-    /// text is first read, or why the gateway does not compile it.
-    compiled: OnceLock<Result<Pattern, Arc<CompileError>>>,
+    /// Formatting alone never needs to compile the pattern.
+    compiled: OnceLock<Result<Pattern, StrptimeError>>,
 }
 
 impl Format {
-    /// Reads the format `text`.
+    /// Parses the directives and literal text of a timestamp format.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidFormatError::Unsupported`] for a `%` that opens none
-    /// of the nine directives, a `%` that ends the text among them.
+    /// Returns [`InvalidFormatError::Unsupported`] for the first unknown
+    /// directive or a trailing `%`.
     pub fn new(text: &str) -> Result<Self, InvalidFormatError> {
         let mut items = Vec::new();
         let mut literal = String::new();
-        let mut chars = text.chars();
+        let mut chars = text.chars().peekable();
         while let Some(char) = chars.next() {
             if char != '%' {
                 literal.push(char);
@@ -47,10 +44,7 @@ impl Format {
                 Some('M') => Directive::Minute,
                 Some('S') => Directive::Second,
                 Some('z') => Directive::Offset,
-                Some(':') if chars.clone().next() == Some('z') => {
-                    chars.next();
-                    Directive::ColonOffset
-                }
+                Some(':') if chars.next_if_eq(&'z').is_some() => Directive::ColonOffset,
                 Some('%') => Directive::Percent,
                 _ => {
                     return Err(InvalidFormatError::Unsupported {
@@ -72,12 +66,11 @@ impl Format {
         })
     }
 
-    /// Returns the pattern `_strptime` reads a text of the format by, as
-    /// CPython 3.14's `TimeRE.pattern` builds it: in the literal text, each
-    /// character `re` takes for syntax is escaped, each run of white space
-    /// reads as a run of white space, and an apostrophe reads as itself or as
-    /// U+02BC; each directive is the group `TimeRE` holds for it, and `%:z`,
-    /// which `TimeRE` does not hold, is the group of `%z`.
+    /// Returns the regular expression for reading a stamp in this format.
+    ///
+    /// As in CPython 3.14's `TimeRE.pattern`, literal whitespace matches
+    /// runs of whitespace and an apostrophe also matches U+02BC. Other
+    /// regex syntax is escaped. The two offset directives share one group.
     pub fn pattern(&self) -> String {
         let mut pattern = String::new();
         for item in &self.items {
@@ -89,58 +82,46 @@ impl Format {
         pattern
     }
 
-    /// Returns the parts of the format, in order.
-    pub(crate) fn items(&self) -> &[Item] {
+    pub(super) fn items(&self) -> &[Item] {
         &self.items
     }
 
-    /// Returns the first directive whose group the format names a second
-    /// time, which `re` rejects in its pattern as a group named twice; `%%`
-    /// holds no group, so it may repeat, and `%z` and `%:z` share one.
-    pub(crate) fn repeated(&self) -> Option<Directive> {
-        let mut seen = Vec::new();
-        self.items.iter().find_map(|item| match item {
-            Item::Directive(Directive::Percent) | Item::Literal(_) => None,
-            Item::Directive(directive) if seen.contains(&directive.group()) => Some(*directive),
-            Item::Directive(directive) => {
-                seen.push(directive.group());
-                None
-            }
-        })
+    pub(super) fn compiled(&self) -> Result<&Pattern, StrptimeError> {
+        self.compiled
+            .get_or_init(|| self.compile())
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
-    /// Returns the pattern a text of the format is read by, compiled under
-    /// `re.IGNORECASE` as `_strptime` compiles it.
-    ///
-    /// The pattern holds the format's literal text escaped and the fixed
-    /// group of each directive, so `re` compiles it where the format names no
-    /// directive twice, which the caller checks first ([`Format::repeated`]).
-    /// The gateway spells each run of white space and each letter out from
-    /// the character tables, so a format of some hundred thousand characters
-    /// is past its size limit, which Python's engine does not have.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`CompileError`] of a pattern the gateway does not
-    /// compile.
-    pub(crate) fn compiled(&self) -> Result<&Pattern, Arc<CompileError>> {
+    fn compile(&self) -> Result<Pattern, StrptimeError> {
+        // A group can only be named once. %% has no capture and the two
+        // offset directives name the same group.
+        let mut seen = Vec::new();
+        for item in &self.items {
+            let Item::Directive(directive) = item else {
+                continue;
+            };
+            if *directive == Directive::Percent {
+                continue;
+            }
+            let group = directive.group();
+            if seen.contains(&group) {
+                return Err(StrptimeError::Repeated(*directive));
+            }
+            seen.push(group);
+        }
         let flags = Flags {
             ignore_case: true,
             ..Flags::default()
         };
-        self.compiled
-            .get_or_init(|| Pattern::new(&self.pattern(), flags).map_err(Arc::new))
-            .as_ref()
-            .map_err(Arc::clone)
+        Pattern::new(&self.pattern(), flags)
+            .map_err(|error| StrptimeError::Uncompiled(Arc::new(error)))
     }
 }
 
-/// A part of a format.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Item {
-    /// A directive.
+#[derive(Debug)]
+pub(super) enum Item {
     Directive(Directive),
-    /// Literal text, which holds no `%`.
     Literal(String),
 }
 
@@ -159,21 +140,18 @@ pub enum Directive {
     Minute,
     /// `%S`, the second, of two digits.
     Second,
-    /// `%z`, the offset from UTC, as `+HHMM` with seconds and microseconds
-    /// where it holds them.
+    /// `%z` writes an offset like `+HHMM`, adding seconds and microseconds
+    /// when necessary.
     Offset,
-    /// `%:z`, the offset from UTC, as `+HH:MM` with seconds and microseconds
-    /// where it holds them, as Python 3.12's `strftime` writes it. It reads
-    /// as `%z` reads, with or without the colons, since `_strptime` does not
-    /// take it.
+    /// `%:z` writes a colon between the offset fields. Python's
+    /// `_strptime` lacks this directive, so it reads the same forms as `%z`.
     ColonOffset,
     /// `%%`, a percent sign.
     Percent,
 }
 
 impl Directive {
-    /// Returns the group of the pattern `_strptime` reads the directive by,
-    /// CPython 3.14's text byte for byte.
+    /// Returns the capture pattern from CPython 3.14's `_strptime.TimeRE`.
     fn group(self) -> &'static str {
         match self {
             Self::Year => r"(?P<Y>\d\d\d\d)",
@@ -190,14 +168,13 @@ impl Directive {
     }
 }
 
-/// The reason a text is not a timestamp format.
+/// A failure to parse a timestamp format.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidFormatError {
-    /// A `%` opens none of the nine directives.
+    /// A percent sign starts an unsupported directive.
     #[error("unsupported directive {}", repr::py_repr(.directive))]
     Unsupported {
-        /// The `%` and the character after it, or the `%` alone where it
-        /// ends the text.
+        /// The percent sign and the next character, if present.
         directive: String,
     },
 }

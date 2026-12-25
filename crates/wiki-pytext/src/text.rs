@@ -1,10 +1,7 @@
-//! Python's `str` for text the engine does not control: the methods v1 calls
-//! on a page, a name, a setting or the output of git, each as the oracle's
-//! interpreter answers it.
+//! Python string operations on page text, names, settings and Git output.
 //!
-//! A position that slices a text is a byte offset, and a length is a count
-//! of code points, as Python counts it: [`len`] and [`offset`] turn one into
-//! the other.
+//! [`len`] counts Unicode code points. [`offset`] converts a Python index to a
+//! byte offset for slicing.
 
 use std::borrow::Cow;
 use std::iter;
@@ -12,90 +9,79 @@ use std::mem;
 
 use crate::unicode;
 
-/// The capital sigma, which `str.lower` lowers by what stands around it to
-/// one of the two small sigmas.
+/// Greek capital sigma has two lowercase forms depending on context.
 const CAPITAL_SIGMA: char = '\u{3A3}';
 const SMALL_SIGMA: char = '\u{3C3}';
 const FINAL_SIGMA: char = '\u{3C2}';
 
-/// Returns `text` without the white space at either end, as `str.strip`
-/// does with no argument.
+/// Strips leading and trailing Python whitespace.
 pub fn strip(text: &str) -> &str {
     text.trim_matches(is_space)
 }
 
-/// Returns `text` without the white space at its start, as `str.lstrip`
-/// does with no argument.
+/// Strips leading Python whitespace.
 pub fn lstrip(text: &str) -> &str {
     text.trim_start_matches(is_space)
 }
 
-/// Returns `text` without the white space at its end, as `str.rstrip` does
-/// with no argument.
+/// Strips trailing Python whitespace.
 pub fn rstrip(text: &str) -> &str {
     text.trim_end_matches(is_space)
 }
 
-/// Returns `text` without the characters of `chars` at either end, as
-/// `str.strip` does with an argument.
+/// Strips characters in `chars` from both ends.
 pub fn strip_chars<'a>(text: &'a str, chars: &str) -> &'a str {
     text.trim_matches(|c| chars.contains(c))
 }
 
-/// Returns `text` without the characters of `chars` at its start, as
-/// `str.lstrip` does with an argument.
+/// Strips leading characters in `chars`.
 pub fn lstrip_chars<'a>(text: &'a str, chars: &str) -> &'a str {
     text.trim_start_matches(|c| chars.contains(c))
 }
 
-/// Returns `text` without the characters of `chars` at its end, as
-/// `str.rstrip` does with an argument.
+/// Strips trailing characters in `chars`.
 pub fn rstrip_chars<'a>(text: &'a str, chars: &str) -> &'a str {
     text.trim_end_matches(|c| chars.contains(c))
 }
 
-/// Returns the words of `text`, the runs between its white space, as
-/// `str.split` gives them with no separator: no word is empty.
+/// Splits on runs of Python whitespace and omits empty words.
 pub fn split(text: &str) -> impl Iterator<Item = &str> {
     text.split(is_space).filter(|word| !word.is_empty())
 }
 
-/// Returns the lines of `text` without their ends, as `str.splitlines`
-/// gives them: a line ends at any character of [`unicode::LINE_BREAK`], and
-/// at `\r\n` as one end. A line end at the end of the text opens no other
-/// line.
+/// Splits at [`unicode::LINE_BREAK`] characters like `str.splitlines()`.
+///
+/// The pair `\r\n` counts as one break. A final break adds no empty line.
 pub fn splitlines(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;
     iter::from_fn(move || {
         if rest.is_empty() {
             return None;
         }
-        let Some(end) = rest.find(|c| unicode::LINE_BREAK.contains(c)) else {
+        let Some((end, separator)) = rest
+            .char_indices()
+            .find(|&(_, c)| unicode::LINE_BREAK.contains(c))
+        else {
             return Some(mem::take(&mut rest));
         };
-        let (line, after) = rest.split_at(end);
-        let mut chars = after.chars();
-        chars.next();
-        rest = after.strip_prefix("\r\n").unwrap_or(chars.as_str());
+        let line = &rest[..end];
+        rest = &rest[end + separator.len_utf8()..];
+        if separator == '\r' {
+            rest = rest.strip_prefix('\n').unwrap_or(rest);
+        }
         Some(line)
     })
 }
 
-/// Returns the lines of `text` split at `\n` alone, as v1's `split_lines`
-/// gives them: a final `\n` ends the last line without opening another, and
-/// no other character ends a line.
+/// Splits wiki lines at `\n` alone. A final `\n` adds no empty line.
 pub fn split_lines(text: &str) -> impl Iterator<Item = &str> {
-    let body = text.strip_suffix('\n').unwrap_or(text);
-    (!text.is_empty())
-        .then(|| body.split('\n'))
-        .into_iter()
-        .flatten()
+    text.split_terminator('\n')
 }
 
-/// Returns `text` with each tab replaced by the spaces up to the next column
-/// that is a multiple of `tabsize`, as `str.expandtabs` does. A column is
-/// counted in code points from the start of the text or of the last `\n` or
-/// `\r`; a tab size of 0 removes every tab.
+/// Expands tabs to the next multiple of `tabsize` like `str.expandtabs`.
+///
+/// Columns count code points and reset at `\n` or `\r`. A tab size of zero
+/// removes tabs.
 pub fn expandtabs(text: &str, tabsize: usize) -> Cow<'_, str> {
     if !text.contains('\t') {
         return Cow::Borrowed(text);
@@ -124,19 +110,19 @@ pub fn expandtabs(text: &str, tabsize: usize) -> Cow<'_, str> {
     Cow::Owned(expanded)
 }
 
-/// Returns `text` in lower case, as `str.lower` writes it: each character
-/// as it lowers by itself, but for a capital sigma, which lowers to the
-/// final sigma where a cased letter comes before it and none after it, with
-/// case-ignorable characters between them read past.
+/// Converts `text` to lowercase using Python's Unicode tables.
+///
+/// A capital sigma takes the final form if a cased letter precedes it and
+/// none follows it, skipping case-ignorable characters in both directions.
 pub fn lower(text: &str) -> String {
     let mut lowered = String::with_capacity(text.len());
     for (at, c) in text.char_indices() {
         if c == CAPITAL_SIGMA {
             let before = &text[..at];
             let after = &text[at + CAPITAL_SIGMA.len_utf8()..];
-            let ends =
+            let is_final =
                 cased_past_ignorable(before.chars().rev()) && !cased_past_ignorable(after.chars());
-            lowered.push(if ends { FINAL_SIGMA } else { SMALL_SIGMA });
+            lowered.push(if is_final { FINAL_SIGMA } else { SMALL_SIGMA });
         } else {
             match unicode::LOWER.get(c) {
                 Some(mapped) => lowered.push_str(mapped),
@@ -147,8 +133,7 @@ pub fn lower(text: &str) -> String {
     lowered
 }
 
-/// Returns `text` folded for a comparison that ignores case, as
-/// `str.casefold` writes it.
+/// Folds `text` for case-insensitive comparison.
 pub fn casefold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());
     for c in text.chars() {
@@ -160,20 +145,17 @@ pub fn casefold(text: &str) -> String {
     folded
 }
 
-/// Returns whether `text` holds a character and only letters, as
-/// `str.isalpha` does.
+/// Tests for a nonempty string of letters.
 pub fn isalpha(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| unicode::ALPHA.contains(c))
 }
 
-/// Returns whether `text` holds a character and only letters and digits, as
-/// `str.isalnum` does.
+/// Tests for a nonempty string of letters and numbers.
 pub fn isalnum(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| unicode::ALNUM.contains(c))
 }
 
-/// Returns whether `text` is an identifier, as `str.isidentifier` does: a
-/// character that may start one, then characters that may continue one.
+/// Tests whether `text` is a valid Python identifier.
 pub fn isidentifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
@@ -182,57 +164,51 @@ pub fn isidentifier(text: &str) -> bool {
         && chars.all(|c| unicode::IDENTIFIER_CONTINUE.contains(c))
 }
 
-/// Returns whether every character of `text` is printable, as
-/// `str.isprintable` does: the empty text is.
+/// Tests whether every character is printable. The empty string is printable.
 pub fn isprintable(text: &str) -> bool {
     text.chars().all(|c| unicode::PRINTABLE.contains(c))
 }
 
-/// Returns `text` with the margin its lines share removed, as
-/// `textwrap.dedent` of the oracle's interpreter writes it.
+/// Removes common indentation like `textwrap.dedent`.
 ///
-/// The margin is the run of spaces and tabs at the start of every line that
-/// is not white space alone, so a space and a tab are two margins. A line of
-/// white space alone, which is any character `str.isspace` accepts, is
-/// written empty.
+/// Only spaces and tabs count toward indentation, and they must match
+/// exactly. Lines consisting entirely of Python whitespace become empty.
 pub fn dedent(text: &str) -> String {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let written = || {
-        lines
-            .iter()
-            .copied()
-            .filter(|line| !line.is_empty() && !isspace(line))
-    };
-    // The margin the first and the last of those lines in code-point order
-    // share is the margin every line between them shares, which is how
-    // Python measures it.
-    let first = written().min().unwrap_or("");
-    let last = written().max().unwrap_or("");
+    let mut lines: Vec<_> = text
+        .split('\n')
+        .map(|line| if line.chars().all(is_space) { "" } else { line })
+        .collect();
+    // The lexicographic extremes share exactly the prefix common to all lines.
+    let nonblank = lines.iter().copied().filter(|line| !line.is_empty());
+    let first = nonblank.clone().min().unwrap_or("");
+    let last = nonblank.max().unwrap_or("");
     let margin = first
         .bytes()
         .zip(last.bytes())
         .take_while(|&(one, other)| one == other && matches!(one, b' ' | b'\t'))
         .count();
-    let kept: Vec<&str> = lines
-        .iter()
-        .map(|line| {
-            if line.is_empty() || isspace(line) {
-                ""
-            } else {
-                &line[margin..]
-            }
-        })
-        .collect();
-    kept.join("\n")
+    for line in &mut lines {
+        if !line.is_empty() {
+            *line = &line[margin..];
+        }
+    }
+    lines.join("\n")
 }
 
-/// Returns `text` as a read in text mode returns it: each `\r\n` and each
-/// other `\r` written as `\n`.
+/// Converts `\r\n` and bare `\r` to `\n` as Python does in text mode.
+///
+/// Borrows the input exactly when it contains no carriage returns.
 pub fn universal_newlines(text: &str) -> Cow<'_, str> {
-    if !text.contains('\r') {
+    let Some((first, rest)) = text.split_once('\r') else {
         return Cow::Borrowed(text);
+    };
+    let mut normalized = String::with_capacity(text.len());
+    normalized.push_str(first);
+    for line in rest.split('\r') {
+        normalized.push('\n');
+        normalized.push_str(line.strip_prefix('\n').unwrap_or(line));
     }
-    Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    Cow::Owned(normalized)
 }
 
 /// Returns the length of `text` as Python's `len` counts it, in code points.
@@ -240,28 +216,18 @@ pub fn len(text: &str) -> usize {
     text.chars().count()
 }
 
-/// Returns the byte offset in `text` of the code point at `index`, or the
-/// length of `text` in bytes where `index` is past its last code point, as
-/// a slice of Python's clamps it.
+/// Converts a code point index to a byte offset, clamped to the end of `text`.
 pub fn offset(text: &str, index: usize) -> usize {
     text.char_indices()
         .nth(index)
         .map_or(text.len(), |(at, _)| at)
 }
 
-/// Returns whether `c` is white space, as `str.isspace` reads a character.
 fn is_space(c: char) -> bool {
     unicode::WHITESPACE.contains(c)
 }
 
-/// Returns whether `text` holds a character and only white space, as
-/// `str.isspace` does.
-fn isspace(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(is_space)
-}
-
-/// Returns whether the first character of `chars` that is not case
-/// ignorable is a cased letter.
+/// Tests the first character outside [`unicode::CASE_IGNORABLE`] for case.
 fn cased_past_ignorable(mut chars: impl Iterator<Item = char>) -> bool {
     chars
         .find(|&c| !unicode::CASE_IGNORABLE.contains(c))

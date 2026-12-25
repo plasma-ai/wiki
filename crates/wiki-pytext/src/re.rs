@@ -1,24 +1,26 @@
-//! Python's `re` for `str` patterns: the regex gateway.
+//! Python `re` operations for Unicode strings.
 //!
-//! A [`Pattern`] is compiled from the text and the flags Python's
-//! `re.compile` takes, and its operations give what Python's give. The
-//! pattern is read as CPython 3.14 parses it and then written out as a
-//! native pattern, which the `regex` crate runs where it holds no
-//! lookaround and no backreference, and the `fancy-regex` crate otherwise.
+//! [`Pattern`] parses CPython 3.14 syntax and translates it for `regex` or
+//! `fancy-regex`. Match ranges are UTF-8 byte offsets. Diagnostics count
+//! code points, as Python does.
 //!
-//! The supported set is: literals and escapes, the dot, character classes,
-//! `\d`, `\w`, `\s` and `\b` with their negations, `^`, `$`, `\A`, `\Z` and
-//! `\z`, capturing, non-capturing and named groups, alternation, greedy and
-//! lazy quantifiers, lookahead, look-behind, backreferences, and the flags
-//! `i`, `m`, `s` and `x`. A pattern that holds a [`Construct`] outside the
-//! set is refused, and so is one the native engine does not compile; a
-//! pattern is never run under rules that are not Python's.
+//! Supported syntax includes literals and escapes, the dot, character
+//! classes, `\d`, `\w`, `\s` and `\b` and their negations, `^`, `$`, `\A`,
+//! `\Z` and `\z`, capturing, non-capturing and named groups, alternation,
+//! greedy and lazy quantifiers, lookahead, look-behind, backreferences,
+//! and the flags `i`, `m`, `s` and `x`. Compilation rejects unsupported
+//! [constructs](Construct) and patterns the native engines cannot run.
 
+mod engine;
 mod line;
 mod parse;
 mod pattern;
+mod template;
+mod token;
 mod translate;
+mod tree;
 
+pub use crate::re::engine::SearchError;
 pub use crate::re::line::LineSearch;
 pub use crate::re::parse::ParseWarning;
 pub use crate::re::parse::ParseWarningKind;
@@ -32,13 +34,10 @@ pub use crate::re::pattern::Match;
 pub use crate::re::pattern::Matches;
 pub use crate::re::pattern::Pattern;
 pub use crate::re::pattern::Replacement;
-pub use crate::re::pattern::SearchError;
 pub use crate::re::pattern::TryMatches;
 pub use crate::re::pattern::escape;
 
-/// A construct of a pattern that Python's parser warns may come to mean
-/// something else: what one or more of its warnings say, as a reader of the
-/// pattern is told it.
+/// A class syntax warning to show once per pattern.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hint {
     /// An unescaped `[[`, which opens a class whose first member is `[`.
@@ -48,41 +47,43 @@ pub enum Hint {
     SetOperation,
 }
 
-/// Returns the warnings Python's parser gives for the pattern `text` under
-/// `flags`, in the order it gives them. A pattern that does not compile
-/// gives the warnings its parse reached.
+/// Returns Python's warnings in source order, including any warnings
+/// before a parse error.
 pub fn warnings(text: &str, flags: Flags) -> Vec<ParseWarning> {
     parse::parse(text, flags).warnings
 }
 
-/// Returns the hints of the warnings Python's parser gives for the pattern
-/// `text` under no flag: [`Hint::NestedSet`] before [`Hint::SetOperation`],
-/// each once. A pattern that does not compile gives the hints of the
-/// warnings its parse reached.
+/// Groups warnings from the default flags into distinct hints.
+///
+/// [`Hint::NestedSet`] precedes [`Hint::SetOperation`]. Syntax errors
+/// preserve any hints from the part of the pattern already parsed.
 ///
 /// # Errors
 ///
-/// Returns [`CompileError::Digits`] for a pattern with a number longer than
-/// Python's `int` reads, whose `ValueError` v1 lets through before it gives
-/// any hint.
+/// Returns [`CompileError::Digits`] before any hints when an integer
+/// exceeds Python's digit limit.
 pub fn hints(text: &str) -> Result<Vec<Hint>, CompileError> {
     let parsed = parse::parse(text, Flags::default());
     if let Err(error @ CompileError::Digits(_)) = parsed.tree {
         return Err(error);
     }
-    let warned: Vec<Hint> = parsed
-        .warnings
-        .iter()
-        .map(|warning| match warning.kind {
-            ParseWarningKind::NestedSet => Hint::NestedSet,
+    let mut nested = false;
+    let mut operation = false;
+    for warning in parsed.warnings {
+        match warning.kind {
+            ParseWarningKind::NestedSet => nested = true,
             ParseWarningKind::SetDifference
             | ParseWarningKind::SetIntersection
             | ParseWarningKind::SetSymmetricDifference
-            | ParseWarningKind::SetUnion => Hint::SetOperation,
-        })
-        .collect();
-    Ok([Hint::NestedSet, Hint::SetOperation]
-        .into_iter()
-        .filter(|hint| warned.contains(hint))
-        .collect())
+            | ParseWarningKind::SetUnion => operation = true,
+        }
+    }
+    let mut hints = Vec::new();
+    if nested {
+        hints.push(Hint::NestedSet);
+    }
+    if operation {
+        hints.push(Hint::SetOperation);
+    }
+    Ok(hints)
 }
