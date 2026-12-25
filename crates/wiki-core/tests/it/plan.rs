@@ -212,6 +212,56 @@ fn fixing_one_decode_error_reveals_the_next_in_plan_order(threads: usize) -> Tes
     Ok(())
 }
 
+/// A page loses its explicit .md suffix when the asset sharing its stem goes away.
+#[test]
+fn removing_an_asset_keeps_the_pages_own_description() -> TestResult {
+    let wiki = Wiki::new(&[
+        (
+            "notes/_index.md",
+            concat!(
+                "---\nname: notes\ndesc: Notes.\ncreated: c\nupdated: u\n---\n\n# notes\n\n",
+                "[[_index|..]]\n\n",
+                "[[notes/build|build]]: Build script.\n\n",
+                "[[notes/build.md|build.md]]: Keep this\npage description.\n\n",
+                "[[notes/café|café]]: Café script.\n\n",
+                "[[notes/café.md|café.md]]: Menu.\n\n",
+                "[[notes/te\u{301}|té]]: Tea script.\n\n",
+                "[[notes/té.md|té.md]]: Tea menu.\n\n",
+                "[[notes/notes.md|notes.md]]: Another page.\n\n",
+                "[[notes/run|run]]: Run script.\n\n",
+                "[[notes/run.md|run.md]]: Removed page.\n\n",
+                "***\n\nOverview.\n",
+            ),
+        ),
+        ("notes/build.md", "---\ndesc: ...\n---\n"),
+        ("notes/cafe\u{301}.md", "---\ndesc: ...\n---\n"),
+        ("notes/té.md", "---\ndesc: ...\n---\n"),
+        ("notes/notes.md", "---\ndesc: ...\n---\n"),
+        ("notes/notes.md.md", "---\ndesc: Another page.\n---\n"),
+        ("notes/run", "raw"),
+    ])?;
+    let plan = wiki.plan(wiki.walk()?)?;
+    let (_, index) = plan
+        .changes()
+        .find(|(path, _)| path.as_str() == "notes/_index.md")
+        .expect("the rows change");
+    assert_eq!(
+        index.text(),
+        concat!(
+            "---\nname: notes\ndesc: Notes.\ncreated: c\nupdated: u\n---\n\n# notes\n\n",
+            "[[_index|..]]\n\n",
+            "[[notes/build|build]]: Keep this\npage description.\n\n",
+            "[[notes/café|café]]: Menu.\n\n",
+            "[[notes/notes|notes]]: ...\n\n",
+            "[[notes/notes.md.md|notes.md.md]]: Another page.\n\n",
+            "[[notes/run|run]]: Run script.\n\n",
+            "[[notes/te\u{301}|té]]: Tea menu.\n\n",
+            "***\n\nOverview.\n",
+        )
+    );
+    Ok(())
+}
+
 /// Checks that a category orders rows without changing the target or the authored wrapping.
 #[test]
 fn categories_and_descriptions_come_from_the_matching_child() -> TestResult {

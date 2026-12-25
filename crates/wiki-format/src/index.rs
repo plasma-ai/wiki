@@ -262,41 +262,44 @@ fn boundary(
         None => (body.len(), IndexDelimiter::Missing),
     };
     let before = skip_blank(&body[..marker]);
-    let rows = opening_rows(before);
-    let start = marker - rows.len();
+    let mut rows = opening_rows(before);
     let Some((&first, rest)) = rows.split_first() else {
         return fallback;
     };
-    // A rule just below the heading can end an empty listing. A row
-    // before the literal delimiter may hold a file's only description.
+    // A rule just below the heading can end an empty listing.
     let has_heading = rows.len() < before.len();
     if has_heading && fallback != IndexDelimiter::Missing && thematic_break(first) {
-        if let Some(lookup) = child
-            && rest
-                .iter()
-                .filter_map(|line| described_row(line))
-                .any(|row| match lookup(&row.target) {
-                    IndexChild::Listed(desc) => desc.is_empty() || desc == "...",
-                    IndexChild::Ambiguous => true,
-                    IndexChild::Unlisted => false,
-                })
-        {
-            return IndexDelimiter::Ambiguous(start);
-        }
-        return IndexDelimiter::Rewritten(start);
+        return leading_break(marker - rows.len(), rest, child);
     }
-    let Some(opening) = match_link_row(first) else {
-        return fallback;
+    // With a literal delimiter the reader takes rows after a preface too.
+    // Without one, only the opening run can be reclaimed from the prose.
+    let opening = loop {
+        let Some((&line, rest)) = rows.split_first() else {
+            return fallback;
+        };
+        if let Some(row) = match_link_row(line) {
+            break row;
+        }
+        if fallback == IndexDelimiter::Missing {
+            return fallback;
+        }
+        rows = rest;
     };
     // A parent has no description. Prose before the next row means the
     // delimiter is missing and the later break belongs to the author.
-    if opening.label == ".."
-        && let Some(next) = skip_blank(rest).first()
-        && match_link_row(next).is_none()
-    {
-        return IndexDelimiter::Missing;
+    if opening.label == ".." {
+        let next = skip_blank(&rows[1..]);
+        if let Some((&line, rest)) = next.split_first()
+            && match_link_row(line).is_none()
+        {
+            if fallback != IndexDelimiter::Missing && thematic_break(line) {
+                return leading_break(marker - next.len(), rest, child);
+            }
+            return IndexDelimiter::Missing;
+        }
     }
-    let escaped = text::lstrip(first).starts_with("\\[");
+    let start = marker - rows.len();
+    let escaped = text::lstrip(rows[0]).starts_with("\\[");
     let mut unique = None;
     let mut lines = rows.iter().enumerate().skip(1);
     while let Some((i, _)) = lines
@@ -351,6 +354,24 @@ fn boundary(
         }
     }
     fallback
+}
+
+/// Checks a rule after the heading or parent row. A row between the rule
+/// and the literal delimiter may hold a file's only description.
+fn leading_break(at: usize, rest: &[&str], child: Option<&mut Lookup<'_>>) -> IndexDelimiter {
+    if let Some(lookup) = child
+        && rest
+            .iter()
+            .filter_map(|line| described_row(line))
+            .any(|row| match lookup(&row.target) {
+                IndexChild::Listed(desc) => desc.is_empty() || desc == "...",
+                IndexChild::Ambiguous => true,
+                IndexChild::Unlisted => false,
+            })
+    {
+        return IndexDelimiter::Ambiguous(at);
+    }
+    IndexDelimiter::Rewritten(at)
 }
 
 /// Returns whether the line is a thematic break at the left margin.

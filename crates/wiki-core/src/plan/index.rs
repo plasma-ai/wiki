@@ -998,7 +998,7 @@ fn index_rows(
         aliases,
         pruned,
         added,
-    } = merge_links(&parsed.links, &expected, &labels);
+    } = merge_links(&parsed.links, &expected, &labels, files, stems);
     let mut links = sort_links(rows);
     let rest = (|| {
         let mut tail: Vec<Notice> = added
@@ -1307,26 +1307,50 @@ fn merge_links<'a>(
     links: &'a [Link],
     expected: &'a [(String, String)],
     labels: &HashMap<String, String>,
+    files: &[&RelativePath],
+    stems: &[bool],
 ) -> Merged<'a> {
     let LinkMatches {
         matched,
-        held,
+        mut held,
         aliases,
     } = match_links(links, expected);
-    let pruned = links
-        .iter()
-        .filter(|link| held.contains_key(link.target.as_str()) && (link.label != PARENT))
-        .cloned()
-        .collect();
+    // When an asset disappears, the page beside it takes over its stem.
+    // Only a pair of old rows identifies that change. A lone "a.md" row
+    // could have belonged to a page named "a.md.md".
+    let mut pages = HashMap::new();
+    if held.keys().any(|target| target.ends_with(PAGE_SUFFIX)) {
+        // The two rows can spell the same name in different Unicode forms.
+        // Match the full filenames independently, with the same alias rules.
+        let names = files
+            .iter()
+            .zip(stems)
+            .filter_map(|(file, &stem)| stem.then_some(file.as_str()));
+        let full = match_targets(held.clone(), names.clone());
+        for (name, page) in names.zip(full.matched) {
+            if let Some(page) = page {
+                let stem = name.strip_suffix(PAGE_SUFFIX).expect("a page has a suffix");
+                pages.insert(stem, page.target.as_str());
+            }
+        }
+    }
     let mut rows = Vec::with_capacity(expected.len());
     let mut added = Vec::new();
     for ((target, base), link) in expected.iter().zip(matched) {
         let label = labels.get(target).unwrap_or(base).clone();
         if let Some(link) = link {
+            let desc = if let Some(&name) = pages.get(target.as_str())
+                && let Some(page) = held.remove(name)
+            {
+                held.insert(&link.target, link);
+                &page.desc
+            } else {
+                &link.desc
+            };
             rows.push(Link {
                 target: link.target.clone(),
                 label,
-                desc: link.desc.clone(),
+                desc: desc.clone(),
             });
             continue;
         }
@@ -1341,6 +1365,11 @@ fn merge_links<'a>(
         }
         rows.push(link);
     }
+    let pruned = links
+        .iter()
+        .filter(|link| held.contains_key(link.target.as_str()) && (link.label != PARENT))
+        .cloned()
+        .collect();
     Merged {
         rows,
         aliases,
@@ -1370,10 +1399,15 @@ pub(crate) fn match_links<'a>(
     for link in links {
         held.insert(link.target.as_str(), link);
     }
-    let mut matched: Vec<_> = expected
-        .iter()
-        .map(|(target, _)| held.remove(target.as_str()))
-        .collect();
+    match_targets(held, expected.iter().map(|(target, _)| target.as_str()))
+}
+
+/// Assign exact targets before considering unique Unicode aliases.
+fn match_targets<'a>(
+    mut held: HashMap<&'a str, &'a Link>,
+    targets: impl Iterator<Item = &'a str> + Clone,
+) -> LinkMatches<'a> {
+    let mut matched: Vec<_> = targets.clone().map(|target| held.remove(target)).collect();
     let mut aliases = HashMap::new();
     // Distinct files can share a composed name. A row may supply its
     // description once, and only where its destination is unambiguous.
@@ -1386,12 +1420,12 @@ pub(crate) fn match_links<'a>(
                 .or_insert(Some(target));
         }
         let mut missing = HashMap::new();
-        for (slot, (target, _)) in matched.iter_mut().zip(expected) {
+        for (slot, target) in matched.iter_mut().zip(targets) {
             if slot.is_none() {
                 missing
                     .entry(unicode::nfc(target))
                     .and_modify(|entry| *entry = None)
-                    .or_insert(Some((slot, target.as_str())));
+                    .or_insert(Some((slot, target)));
             }
         }
         for (name, slot) in missing {

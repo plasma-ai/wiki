@@ -95,9 +95,14 @@ pub static LIST_MARKER: LazyLock<Pattern> =
 /// The bullet of a list item and the space after it.
 pub static BULLET: LazyLock<Pattern> = LazyLock::new(|| compiled(r"[-+*] ", Flags::default()));
 
-/// A thematic break: a run of three or more `*`, `-` or `_`.
-pub static THEMATIC_BREAK: LazyLock<Pattern> =
-    LazyLock::new(|| compiled(r"\*{3,}|-{3,}|_{3,}", Flags::default()));
+/// A thematic break repeats `*`, `-` or `_` at least three times, with
+/// optional spaces or tabs between marks.
+pub static THEMATIC_BREAK: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"\*(?:[ \t]*\*){2,}|-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}",
+        Flags::default(),
+    )
+});
 
 /// A key whose value is a block scalar: the key, its colon and the header.
 pub static SCALAR_HEADER: LazyLock<Pattern> =

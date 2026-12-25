@@ -427,12 +427,44 @@ fn a_thematic_break_stays_with_its_page(following: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that the same spaced rule can appear in a description and end the listing.
+#[test_case("- - -"; "dashes")]
+#[test_case("*\t* **"; "asterisks with tabs and spaces")]
+#[test_case("_  _ _"; "underscores")]
+fn a_spaced_rule_keeps_the_overview_out_of_the_description(rule: &str) -> TestResult {
+    let sandbox = Sandbox::new()?;
+    let root = wiki(&sandbox)?;
+    let index = root.join("_index.md");
+    fs::write(
+        root.join("a.md"),
+        format!("---\nname: a\ndesc: |-\n  First.\n\n  {rule}\n\n  Second.\n---\n\n# a\n"),
+    )?;
+    let row = format!("[[a|a]]: First.\n\n{rule}\n\nSecond.");
+    let original = INDEX.replace("***", &format!("{row}\n\n{rule}\n\nIntroduction.\n\n***"));
+    fs::write(&index, original)?;
+
+    let write = frozen(&sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    let expected = INDEX
+        .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
+        .replace(
+            "***",
+            &format!("[[a|a]]: First.\n\n\\{rule}\n\nSecond.\n\n***\n\nIntroduction.\n\n***"),
+        );
+    assert_eq!(fs::read_to_string(index)?, expected);
+    let check = sandbox.run(&["update", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    Ok(())
+}
+
 /// Checks that an example row below a reformatted delimiter stays in the introduction.
-#[test_case("First.", "[[a|a]]: First.", "First.", "***\n\n"; "ordinary row")]
-#[test_case("|-\n  First.\n\n  ---\n\n  Second.", "\\[\\[a|a\\]\\]: First.\n\n---\n\nSecond.", "First. --- Second.", "***\n\n"; "escaped row with a break")]
-#[test_case("|-\n  First.\n\n  ---\n\n  Second.", "[[a|a]]: First.\n\n---\n\nSecond.", "First. --- Second.", ""; "no literal delimiter")]
+#[test_case("First.", "", "[[a|a]]: First.", "First.", "***\n\n"; "ordinary row")]
+#[test_case("First.", "Preface.\n\n", "[[a|a]]: First.", "First.", "***\n\n"; "preface before the rows")]
+#[test_case("|-\n  First.\n\n  ---\n\n  Second.", "", "\\[\\[a|a\\]\\]: First.\n\n---\n\nSecond.", "First. --- Second.", "***\n\n"; "escaped row with a break")]
+#[test_case("|-\n  First.\n\n  ---\n\n  Second.", "", "[[a|a]]: First.\n\n---\n\nSecond.", "First. --- Second.", ""; "no literal delimiter")]
 fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
     desc: &str,
+    preface: &str,
     row: &str,
     shown: &str,
     later: &str,
@@ -447,7 +479,10 @@ fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
     )?;
     fs::write(
         &index,
-        INDEX.replace("***\n\nOverview.", &format!("{row}\n\n---\n\n{prose}")),
+        INDEX.replace(
+            "***\n\nOverview.",
+            &format!("{preface}{row}\n\n---\n\n{prose}"),
+        ),
     )?;
 
     let map = sandbox.run(&["map", "--no-words"])?;
@@ -461,17 +496,25 @@ fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
         fs::read_to_string(&index)?,
         INDEX
             .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-            .replace("***\n\nOverview.", &format!("{repaired}\n\n***\n\n{prose}"))
+            .replace(
+                "***\n\nOverview.",
+                &format!("{repaired}\n\n***\n\n{preface}{prose}")
+            )
     );
     let check = sandbox.run(&["update", "--check"])?;
     assert!(check.status.success(), "{check}");
     Ok(())
 }
 
-/// Checks that a rule below the heading cannot move a listed asset's description into the prose.
-#[test_case("wiki", ""; "root")]
-#[test_case("notes", "notes/"; "subfolder")]
-fn a_leading_break_keeps_the_original_asset_row(name: &str, prefix: &str) -> TestResult {
+/// Checks that a rule before the first child cannot move an asset's description into the prose.
+#[test_case("wiki", "", ""; "root")]
+#[test_case("notes", "notes/", ""; "subfolder")]
+#[test_case("notes", "notes/", "[[_index|..]]\n\n"; "after the parent row")]
+fn a_leading_break_keeps_the_original_asset_row(
+    name: &str,
+    prefix: &str,
+    parent: &str,
+) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
     let folder = root.join(prefix);
@@ -480,7 +523,7 @@ fn a_leading_break_keeps_the_original_asset_row(name: &str, prefix: &str) -> Tes
     let index = folder.join("_index.md");
     let original = INDEX.replace("wiki", name).replace(
         "***",
-        &format!("---\n\n[[{prefix}map.png|map.png]]: Street map.\n\n***"),
+        &format!("{parent}---\n\n[[{prefix}map.png|map.png]]: Street map.\n\n***"),
     );
     fs::write(&index, &original)?;
 
@@ -625,16 +668,15 @@ fn a_retained_description_stays_together_when_the_following_row_goes(
 }
 
 /// Checks that update leaves an ambiguous index alone when no page confirms either reading.
-#[test_case("First.\n\n---\n\nSecond.\n\n***"; "literal delimiter")]
-#[test_case("First.\n\n\\---\n\nSecond.\n\n---"; "escaped description without a literal delimiter")]
-fn an_ambiguous_delimiter_keeps_the_original_index(tail: &str) -> TestResult {
+#[test_case("[[a|a]]: First.\n\n---\n\nSecond.\n\n***"; "literal delimiter")]
+#[test_case("Preface.\n\n[[a|a]]: First.\n\n---\n\nSecond.\n\n***"; "preface before the rows")]
+#[test_case("[[a|a]]: First.\n\n\\---\n\nSecond.\n\n---"; "escaped description without a literal delimiter")]
+fn an_ambiguous_delimiter_keeps_the_original_index(rows: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = wiki(&sandbox)?;
     let index = root.join("_index.md");
     fs::write(root.join("a.md"), "---\nname: a\ndesc: ...\n---\n\n# a\n")?;
-    let original = INDEX
-        .replace("***", &format!("[[a|a]]: {tail}"))
-        .replace('\n', "\r\n");
+    let original = INDEX.replace("***", rows).replace('\n', "\r\n");
     fs::write(&index, &original)?;
     let lint = sandbox.run(&["lint", "--json"])?;
     assert_eq!(lint.status.code(), Some(1), "{lint}");
