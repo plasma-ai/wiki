@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 
 use wiki_core::notice::Notice;
-use wiki_pytext::path::diagnostic;
 
 use crate::app::outcome::CommandError;
 use crate::app::output::Label;
@@ -17,57 +16,48 @@ use crate::app::output::Line;
 use crate::app::output::Output;
 use crate::interrupt::Interrupt;
 
-/// The line that closes a condensed run where a kind that changes no file
-/// is counted, which says how to list what the count stands for.
-pub(crate) const POINTER: &str = "Run with --full to list each line.";
-
-/// The line that closes the condensed sweep of `new`, which takes no
-/// `--full`, where a kind that changes no file is counted.
-pub(crate) const CHECK_POINTER: &str = "Run `wiki update --check --full` to list each line.";
-
-/// The line that closes `lint`'s condensed notes where a kind is counted.
-const NOTE_POINTER: &str = "Run with --full to list each note.";
-
-/// What a command prints on stderr of its run's notices, and whether it
-/// ends there.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Said {
-    /// The lines, in the order they print.
-    pub(crate) lines: Vec<Line>,
-    /// Whether the command ends once they are said, with no answer or
-    /// count, since a signal has arrived
-    /// ([`Interrupt::ends`](crate::interrupt::Interrupt::ends)).
-    pub(crate) ended: bool,
-}
-
-impl Said {
-    /// Prints the lines on stderr, and fails with
-    /// [`CommandError::Interrupted`] where the command ends there.
-    ///
-    /// v1 meets a signal at its next step, so one that arrives while the
-    /// lines print stops them at the next line and ends the command too,
-    /// before its answer.
-    pub(crate) fn print(
-        &self,
-        output: &mut Output,
-        interrupt: &Interrupt,
-    ) -> Result<(), CommandError> {
-        for line in &self.lines {
-            if !self.ended && interrupt.signal().is_some() {
-                break;
-            }
-            output.line(line)?;
-        }
-        if self.ended || Interrupt::ends(interrupt.signal()) {
+/// Samples the signal before formatting. A command already interrupted
+/// prints its remaining diagnostics. A signal during formatting or output
+/// stops the next line. Neither case prints a final result.
+pub(crate) fn print(
+    output: &mut Output,
+    interrupt: &Interrupt,
+    lines: impl FnOnce() -> Vec<Line>,
+) -> Result<(), CommandError> {
+    let interrupted = interrupt.signal().is_some();
+    for line in lines() {
+        if !interrupted && interrupt.signal().is_some() {
             return Err(CommandError::Interrupted);
         }
-        Ok(())
+        output.line(&line)?;
     }
+    if interrupted || interrupt.signal().is_some() {
+        return Err(CommandError::Interrupted);
+    }
+    Ok(())
+}
+
+/// A stopped write may have published only part of its plan. Keep every
+/// diagnostic in order but make no claims about which files changed.
+pub(crate) fn reported(notices: &mut Vec<Notice>, stopped: bool) -> &[Notice] {
+    if stopped {
+        notices.retain(|notice| notice.changed_path().is_none());
+    }
+    notices
+}
+
+/// The command determines how to describe changes and list individual notes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Summary {
+    New,
+    Update,
+    Check,
+    Lint,
 }
 
 /// How the notices of a kind with a row read once they are counted.
 enum Row {
-    /// A kind that changes a file, v1's row of `_UPDATE_CATEGORIES`.
+    /// A file change, with separate wording for a preview.
     Change {
         /// The line of one notice, of a write.
         one: &'static str,
@@ -82,35 +72,18 @@ enum Row {
     Note(&'static str),
 }
 
-/// Groups the notices of `update` or `new`, using preview text for a check.
-/// A group needs no hint if the suggested command cannot list its notices.
-pub(crate) fn condense(
-    notices: &[Notice],
-    pointer: &str,
-    unlisted: impl Fn(&Notice) -> bool,
-    check: bool,
-) -> Vec<Line> {
-    grouped_lines(notices, row, pointer, unlisted, check)
-}
-
-/// Groups lint notes and adds a hint when a count replaces individual notes.
-pub(crate) fn condense_notes(notes: &[Notice]) -> Vec<Line> {
-    grouped_lines(notes, note_row, NOTE_POINTER, |_| false, false)
-}
-
-/// Returns each group's line at its first notice, leaving other lines in place.
-fn grouped_lines(
-    notices: &[Notice],
-    row: impl Fn(&Notice) -> Option<Row>,
-    pointer: &str,
-    unlisted: impl Fn(&Notice) -> bool,
-    check: bool,
-) -> Vec<Line> {
+/// Prints each group's count at its first notice, leaving other lines in place.
+pub(crate) fn grouped(notices: &[Notice], summary: Summary) -> Vec<Line> {
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for notice in notices {
         *counts.entry(notice.kind()).or_default() += 1;
     }
 
+    let row = if summary == Summary::Lint {
+        note_row
+    } else {
+        change_row
+    };
     let mut lines = Vec::new();
     let mut show_hint = false;
     for notice in notices {
@@ -130,7 +103,7 @@ fn grouped_lines(
                 check_one,
                 check_many,
             } => {
-                let (one, many) = if check {
+                let (one, many) = if summary == Summary::Check {
                     (check_one, check_many)
                 } else {
                     (one, many)
@@ -143,20 +116,25 @@ fn grouped_lines(
             }
             Row::Note(_) if count == 1 => notice.diagnostic(),
             Row::Note(many) => {
-                show_hint |= !unlisted(notice);
+                // `new` suggests a check, which cannot reproduce a skipped write.
+                show_hint |= summary != Summary::New || !matches!(notice, Notice::WriteSkip { .. });
                 many.replace("{n}", &count.to_string())
             }
         };
         lines.push(Line::of(notice, line));
     }
     if show_hint {
-        lines.push(Line::new(Label::Hint, pointer));
+        let hint = match summary {
+            Summary::New => "Run `wiki update --check --full` to list each line.",
+            Summary::Update | Summary::Check => "Run with --full to list each line.",
+            Summary::Lint => "Run with --full to list each note.",
+        };
+        lines.push(Line::new(Label::Hint, hint));
     }
     lines
 }
 
-/// Returns the line of `{n}` notes of `note`'s kind, where `lint`'s table,
-/// v1's `_LINT_NOTE_CATEGORIES`, has a row for it.
+/// Groups only the notes counted by `lint`.
 fn note_row(note: &Notice) -> Option<Row> {
     let many = match note {
         Notice::DescMissing { .. } => "{n} pages need a desc",
@@ -172,106 +150,13 @@ fn note_row(note: &Notice) -> Option<Row> {
         Notice::PathUntrackable { .. } => {
             "{n} indexed paths this machine's git ignores; their rows ship where the files cannot"
         }
-        Notice::IndexCreate { .. }
-        | Notice::PageAdopt { .. }
-        | Notice::Restamp { .. }
-        | Notice::LinkAdd { .. }
-        | Notice::LinkPrune { .. }
-        | Notice::DescOverwrite { .. }
-        | Notice::NameSkip { .. }
-        | Notice::SymlinkSkip { .. }
-        | Notice::ExcludeSkip { .. }
-        | Notice::GitignoreSkip { .. }
-        | Notice::GitFenceUnavailable
-        | Notice::MergeDriverUnconfigured
-        | Notice::PageMergeUnmapped
-        | Notice::WriteSkip { .. }
-        | Notice::ReadSkip { .. }
-        | Notice::FrontmatterMalformed { .. }
-        | Notice::IndexTruncated { .. }
-        | Notice::IndexAmbiguous { .. }
-        | Notice::IndexMarkerless { .. }
-        | Notice::SettingsRestore { .. }
-        | Notice::SettingsWarning { .. }
-        | Notice::CacheRestore { .. }
-        | Notice::TemporaryRetrievalIndex { .. }
-        | Notice::ResolverNotice { .. } => return None,
+        _ => return None,
     };
     Some(Row::Note(many))
 }
 
-/// Returns the diagnostic for `notice` during a check. As in v1's
-/// `_check_line`, a change is pending. A skip or a warning applies
-/// equally to a check and a write.
-pub(crate) fn check_line(notice: &Notice) -> String {
-    match notice {
-        Notice::IndexCreate { path } => format!("Would create index: {}", diagnostic(path)),
-        Notice::PageAdopt { path, title } => {
-            let seeded = if title.as_deref().is_some_and(|title| !title.is_empty()) {
-                " (would seed title: from its H1)"
-            } else {
-                ""
-            };
-            format!("Would adopt bare page: {}{seeded}", diagnostic(path))
-        }
-        Notice::Restamp { path } => {
-            format!(
-                "Would restamp {}: edited since its updated: stamp",
-                diagnostic(path)
-            )
-        }
-        Notice::LinkAdd {
-            path,
-            target,
-            label,
-        } => format!(
-            "Would add link: [[{}|{}]] in {}",
-            diagnostic(target),
-            diagnostic(label),
-            diagnostic(path)
-        ),
-        Notice::LinkPrune {
-            path,
-            target,
-            label,
-        } => format!(
-            "Would prune link: [[{}|{}]] from {}",
-            diagnostic(target),
-            diagnostic(label),
-            diagnostic(path)
-        ),
-        Notice::DescOverwrite {
-            path,
-            target,
-            label,
-            page,
-        } => {
-            // An overwrite built without its page names the target and the
-            // `.md` it strips, as its description does.
-            let page = match page.as_deref() {
-                Some(page) if !page.is_empty() => page.to_owned(),
-                _ => format!("{target}.md"),
-            };
-            format!(
-                "Would overwrite desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
-                diagnostic(target),
-                diagnostic(label),
-                diagnostic(path),
-                diagnostic(&page)
-            )
-        }
-        notice => notice.diagnostic(),
-    }
-}
-
-/// Returns whether `notice` is of a kind that changes a file, which a
-/// write says it made.
-pub(crate) fn changes_a_file(notice: &Notice) -> bool {
-    matches!(row(notice), Some(Row::Change { .. }))
-}
-
-/// Returns the row of `notice`'s kind, where it has one.
-fn row(notice: &Notice) -> Option<Row> {
+/// Groups planned changes and skips for `new` and `update`.
+fn change_row(notice: &Notice) -> Option<Row> {
     let row = match notice {
         Notice::IndexCreate { .. } => Row::Change {
             one: "Created 1 new index (fill in its desc)",
@@ -320,27 +205,7 @@ fn row(notice: &Notice) -> Option<Row> {
         Notice::IndexTruncated { .. } => {
             Row::Note("{n} empty or truncated indexes (restore from git or delete to rebuild)")
         }
-        Notice::SymlinkSkip { .. }
-        | Notice::ExcludeSkip { .. }
-        | Notice::GitignoreSkip { .. }
-        | Notice::GitFenceUnavailable
-        | Notice::MergeDriverUnconfigured
-        | Notice::PageMergeUnmapped
-        | Notice::ReadSkip { .. }
-        | Notice::IndexAmbiguous { .. }
-        | Notice::IndexMarkerless { .. }
-        | Notice::SettingsRestore { .. }
-        | Notice::SettingsWarning { .. }
-        | Notice::CacheRestore { .. }
-        | Notice::TemporaryRetrievalIndex { .. }
-        | Notice::DescMissing { .. }
-        | Notice::DescLong { .. }
-        | Notice::ContentEmpty { .. }
-        | Notice::CrlfNotice { .. }
-        | Notice::ContentControlCharacter { .. }
-        | Notice::LinkStale { .. }
-        | Notice::LinkFolderMissing { .. }
-        | Notice::ResolverNotice { .. } => return None,
+        _ => return None,
     };
     Some(row)
 }

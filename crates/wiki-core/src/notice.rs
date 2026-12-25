@@ -1,10 +1,7 @@
-//! The notices of the engine: what an operation did, skipped or tolerated,
-//! each kind with v1's words.
+//! Changes, warnings and lint notes in the order the engine reports them.
 //!
-//! An operation collects its notices in its [`Run`](crate::Run) and prints
-//! none: the command line renders each, condenses them and routes them to a
-//! stream. A notice's description is the text of its `lint --json` row.
-//! Its diagnostic quotes the names it writes on stderr where needed.
+//! A [`Run`](crate::Run) keeps the notices. The CLI uses their descriptions
+//! for JSON and their diagnostics, with unsafe names quoted, for stderr.
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -17,18 +14,15 @@ use wiki_pytext::json::Value;
 use wiki_pytext::path;
 use wiki_pytext::repr;
 
-/// The reason a malformed-frontmatter notice gives where its emitter names
-/// none, v1's default: a block whose closing fence is missing.
+use crate::walk::PAGE_SUFFIX;
+
+/// Default reason for malformed frontmatter without a closing fence.
 pub const UNCLOSED: &str = "no closing ---";
 
-/// The length past which `lint` notes a desc, as v1's notice names it.
+/// `lint` reports descriptions longer than this many Unicode code points.
 pub(crate) const DESC_NOTE_CHARS: usize = 500;
 
-/// One notice, of one of v1's kinds, with the fields of v1's event in v1's
-/// order.
-///
-/// A path is the text v1 gives it, relative to the wiki's root where v1's
-/// is. An optional field holds `None` where v1's event leaves it unset.
+/// A single event. Optional fields are omitted from the JSON report when unset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     /// `update` created a missing index.
@@ -178,7 +172,7 @@ pub enum Notice {
         path: String,
         /// The key of the setting.
         key: String,
-        /// Why it has no effect, in v1's words.
+        /// Why the setting has no effect.
         reason: String,
     },
     /// A deleted cache folder was made again.
@@ -213,7 +207,7 @@ pub enum Notice {
     /// `lint` notes line ends that `update` will normalize.
     #[expect(
         clippy::enum_variant_names,
-        reason = "a variant keeps the name of v1's event class"
+        reason = "the variant matches the event name in JSON"
     )]
     CrlfNotice {
         /// The file.
@@ -225,7 +219,7 @@ pub enum Notice {
         path: String,
         /// The line of the first one, counted from 1.
         line: usize,
-        /// The first one, as v1 names it.
+        /// The name of the first control character.
         character: String,
         /// How many there are.
         count: usize,
@@ -244,11 +238,10 @@ pub enum Notice {
         /// The entry.
         folder: String,
     },
-    /// A diagnostic of the resolution of a wiki's root, which v1's command
-    /// line words whole.
+    /// A diagnostic from root discovery with separate JSON and terminal text.
     #[expect(
         clippy::enum_variant_names,
-        reason = "a variant keeps the name of v1's event class"
+        reason = "the variant matches the event name in JSON"
     )]
     ResolverNotice {
         /// The line in the JSON report.
@@ -258,13 +251,12 @@ pub enum Notice {
     },
 }
 
-/// The level v1 logs a notice at: the default of its kind's hook, or of
-/// its event where the kind has no hook.
+/// Severity on stderr. JSON reports all notices as notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
-    /// `logging.INFO`: what a run did, or a note of `lint`.
+    /// A status update or lint note.
     Info,
-    /// `logging.WARNING`: what a run skipped or tolerated.
+    /// An operation skipped or tolerated a problem.
     Warning,
 }
 
@@ -279,141 +271,151 @@ enum Field<'a> {
     Count(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Description,
+    Diagnostic,
+    Preview,
+}
+
+/// How a notice appears in reports and which planned write it describes.
+struct Report<'a> {
+    kind: &'static str,
+    level: Level,
+    changed_path: Option<&'a str>,
+}
+
 impl Notice {
-    /// Returns the name of the notice's kind, as `lint --json` writes it:
-    /// v1's event class in snake case, without its `Event`.
+    /// Returns the event name used in `lint --json`.
     pub fn kind(&self) -> &'static str {
-        match self {
-            Self::IndexCreate { .. } => "index_create",
-            Self::PageAdopt { .. } => "page_adopt",
-            Self::Restamp { .. } => "restamp",
-            Self::LinkAdd { .. } => "link_add",
-            Self::LinkPrune { .. } => "link_prune",
-            Self::DescOverwrite { .. } => "desc_overwrite",
-            Self::NameSkip { .. } => "name_skip",
-            Self::SymlinkSkip { .. } => "symlink_skip",
-            Self::ExcludeSkip { .. } => "exclude_skip",
-            Self::GitignoreSkip { .. } => "gitignore_skip",
-            Self::GitFenceUnavailable => "git_fence_unavailable",
-            Self::PathUntrackable { .. } => "path_untrackable",
-            Self::MergeDriverUnconfigured => "merge_driver_unconfigured",
-            Self::PageMergeUnmapped => "page_merge_unmapped",
-            Self::WriteSkip { .. } => "write_skip",
-            Self::ReadSkip { .. } => "read_skip",
-            Self::FrontmatterMalformed { .. } => "frontmatter_malformed",
-            Self::IndexTruncated { .. } => "index_truncated",
-            Self::IndexAmbiguous { .. } => "index_ambiguous",
-            Self::IndexMarkerless { .. } => "index_markerless",
-            Self::SettingsRestore { .. } => "settings_restore",
-            Self::SettingsWarning { .. } => "settings_warning",
-            Self::CacheRestore { .. } => "cache_restore",
-            Self::TemporaryRetrievalIndex { .. } => "temporary_retrieval_index",
-            Self::DescMissing { .. } => "desc_missing",
-            Self::DescLong { .. } => "desc_long",
-            Self::ContentEmpty { .. } => "content_empty",
-            Self::CrlfNotice { .. } => "crlf_notice",
-            Self::ContentControlCharacter { .. } => "content_control_character",
-            Self::LinkStale { .. } => "link_stale",
-            Self::LinkFolderMissing { .. } => "link_folder_missing",
-            Self::ResolverNotice { .. } => "resolver_notice",
-        }
+        self.report().kind
     }
 
-    /// Returns the level v1 logs the notice at.
+    /// Returns the severity on stderr.
     pub fn level(&self) -> Level {
-        match self {
-            Self::IndexCreate { .. }
-            | Self::PageAdopt { .. }
-            | Self::Restamp { .. }
-            | Self::LinkAdd { .. }
-            | Self::LinkPrune { .. }
-            | Self::SettingsRestore { .. }
-            | Self::CacheRestore { .. }
-            | Self::DescMissing { .. }
-            | Self::DescLong { .. }
-            | Self::ContentEmpty { .. }
-            | Self::CrlfNotice { .. }
-            | Self::ContentControlCharacter { .. }
-            | Self::LinkStale { .. } => Level::Info,
-            Self::DescOverwrite { .. }
-            | Self::NameSkip { .. }
-            | Self::SymlinkSkip { .. }
-            | Self::ExcludeSkip { .. }
-            | Self::GitignoreSkip { .. }
-            | Self::GitFenceUnavailable
-            | Self::PathUntrackable { .. }
-            | Self::MergeDriverUnconfigured
-            | Self::PageMergeUnmapped
-            | Self::WriteSkip { .. }
-            | Self::ReadSkip { .. }
-            | Self::FrontmatterMalformed { .. }
-            | Self::IndexTruncated { .. }
-            | Self::IndexAmbiguous { .. }
-            | Self::IndexMarkerless { .. }
-            | Self::SettingsWarning { .. }
-            | Self::TemporaryRetrievalIndex { .. }
-            | Self::LinkFolderMissing { .. }
-            | Self::ResolverNotice { .. } => Level::Warning,
+        self.report().level
+    }
+
+    /// Returns the planned file change this notice reports, if any.
+    /// For a link edit this is the index containing the link.
+    pub fn changed_path(&self) -> Option<&str> {
+        self.report().changed_path
+    }
+
+    fn report(&self) -> Report<'_> {
+        use Level::Info;
+        use Level::Warning;
+
+        let (kind, level, changed_path) = match self {
+            Self::IndexCreate { path } => ("index_create", Info, Some(path.as_str())),
+            Self::PageAdopt { path, .. } => ("page_adopt", Info, Some(path.as_str())),
+            Self::Restamp { path } => ("restamp", Info, Some(path.as_str())),
+            Self::LinkAdd { path, .. } => ("link_add", Info, Some(path.as_str())),
+            Self::LinkPrune { path, .. } => ("link_prune", Info, Some(path.as_str())),
+            Self::DescOverwrite { path, .. } => ("desc_overwrite", Warning, Some(path.as_str())),
+            Self::NameSkip { .. } => ("name_skip", Warning, None),
+            Self::SymlinkSkip { .. } => ("symlink_skip", Warning, None),
+            Self::ExcludeSkip { .. } => ("exclude_skip", Warning, None),
+            Self::GitignoreSkip { .. } => ("gitignore_skip", Warning, None),
+            Self::GitFenceUnavailable => ("git_fence_unavailable", Warning, None),
+            Self::PathUntrackable { .. } => ("path_untrackable", Warning, None),
+            Self::MergeDriverUnconfigured => ("merge_driver_unconfigured", Warning, None),
+            Self::PageMergeUnmapped => ("page_merge_unmapped", Warning, None),
+            Self::WriteSkip { .. } => ("write_skip", Warning, None),
+            Self::ReadSkip { .. } => ("read_skip", Warning, None),
+            Self::FrontmatterMalformed { .. } => ("frontmatter_malformed", Warning, None),
+            Self::IndexTruncated { .. } => ("index_truncated", Warning, None),
+            Self::IndexAmbiguous { .. } => ("index_ambiguous", Warning, None),
+            Self::IndexMarkerless { .. } => ("index_markerless", Warning, None),
+            Self::SettingsRestore { .. } => ("settings_restore", Info, None),
+            Self::SettingsWarning { .. } => ("settings_warning", Warning, None),
+            Self::CacheRestore { .. } => ("cache_restore", Info, None),
+            Self::TemporaryRetrievalIndex { .. } => ("temporary_retrieval_index", Warning, None),
+            Self::DescMissing { .. } => ("desc_missing", Info, None),
+            Self::DescLong { .. } => ("desc_long", Info, None),
+            Self::ContentEmpty { .. } => ("content_empty", Info, None),
+            Self::CrlfNotice { .. } => ("crlf_notice", Info, None),
+            Self::ContentControlCharacter { .. } => ("content_control_character", Info, None),
+            Self::LinkStale { .. } => ("link_stale", Info, None),
+            Self::LinkFolderMissing { .. } => ("link_folder_missing", Warning, None),
+            Self::ResolverNotice { .. } => ("resolver_notice", Warning, None),
+        };
+        Report {
+            kind,
+            level,
+            changed_path,
         }
     }
 
-    /// Returns the description of the event for the JSON report.
-    ///
-    /// An optional text that is empty counts as unset where v1 tests it for
-    /// truth, as the title of an adopted page and the canonical target of a
-    /// stale link are.
+    /// Returns the description for the JSON report. Empty titles and
+    /// canonical link targets count as absent in the description.
     pub fn description(&self) -> String {
-        self.render(false)
+        self.render(Format::Description)
     }
 
     /// Returns the line for stderr, quoting names that could change the
     /// display. The JSON report keeps the original fields and description.
     pub fn diagnostic(&self) -> String {
-        self.render(true)
+        self.render(Format::Diagnostic)
     }
 
-    /// Renders a notice for stderr or the JSON report.
-    fn render(&self, diagnostic: bool) -> String {
+    /// Returns the diagnostic for a dry run, describing changes as pending.
+    pub fn preview(&self) -> String {
+        self.render(Format::Preview)
+    }
+
+    fn render(&self, format: Format) -> String {
+        let diagnostic = format != Format::Description;
+        let preview = format == Format::Preview;
         let show: fn(&str) -> Cow<'_, str> = if diagnostic {
             path::diagnostic
         } else {
             |text| Cow::Borrowed(text)
         };
         match self {
-            Self::IndexCreate { path } => format!("New index: {} (fill in its desc)", show(path)),
-            Self::PageAdopt { path, title } => {
-                let seeded = if title.as_deref().is_some_and(|title| !title.is_empty()) {
-                    "; title: seeded from its H1"
+            Self::IndexCreate { path } => {
+                if preview {
+                    format!("Would create index: {}", show(path))
                 } else {
-                    ""
-                };
-                format!("Adopted bare page: {} (frontmatter added{seeded})", show(path))
+                    format!("New index: {} (fill in its desc)", show(path))
+                }
             }
-            Self::Restamp { path } => format!("Restamped {}: edited since its updated: stamp", show(path)),
-            Self::LinkAdd {
-                path,
-                target,
-                label,
-            } => format!("New link: [[{}|{}]] in {}", show(target), show(label), show(path)),
-            Self::LinkPrune {
-                path,
-                target,
-                label,
-            } => format!("Pruned link: [[{}|{}]] from {}", show(target), show(label), show(path)),
+            Self::PageAdopt { path, title } => {
+                let seeded = title.as_deref().is_some_and(|title| !title.is_empty());
+                if preview {
+                    let title = if seeded { " (would seed title: from its H1)" } else { "" };
+                    format!("Would adopt bare page: {}{title}", show(path))
+                } else {
+                    let title = if seeded { "; title: seeded from its H1" } else { "" };
+                    format!("Adopted bare page: {} (frontmatter added{title})", show(path))
+                }
+            }
+            Self::Restamp { path } => {
+                let action = if preview { "Would restamp" } else { "Restamped" };
+                format!("{action} {}: edited since its updated: stamp", show(path))
+            }
+            Self::LinkAdd { path, target, label } => {
+                let action = if preview { "Would add" } else { "New" };
+                format!("{action} link: [[{}|{}]] in {}", show(target), show(label), show(path))
+            }
+            Self::LinkPrune { path, target, label } => {
+                let action = if preview { "Would prune" } else { "Pruned" };
+                format!("{action} link: [[{}|{}]] from {}", show(target), show(label), show(path))
+            }
             Self::DescOverwrite {
                 path,
                 target,
                 label,
                 page,
             } => {
-                // An event built without its page names the target and the
-                // `.md` it strips.
+                let action = if preview { "Would overwrite" } else { "Overwrote" };
+                // A link target omits the page suffix.
                 let page = match page.as_deref() {
-                    Some(page) if !page.is_empty() => page.to_owned(),
-                    _ => format!("{target}.md"),
+                    Some(page) if !page.is_empty() => Cow::Borrowed(page),
+                    _ => Cow::Owned(format!("{target}{PAGE_SUFFIX}")),
                 };
                 format!(
-                    "Overwrote desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
+                    "{action} desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
                     show(target),
                     show(label),
                     show(path),
@@ -541,13 +543,9 @@ impl Notice {
         }
     }
 
-    /// Returns the note `lint --json` writes for the notice: its severity
-    /// and its kind, each field that is set, in the order of v1's event,
-    /// and its description as `text`.
-    ///
-    /// The row is v1's `dict`, so a key set twice keeps its first place and
-    /// its last value: a resolver notice's own `text` field gives the key
-    /// its place, and the description its value.
+    /// Returns the ordered fields of a `lint --json` note.
+    /// Replacing a field keeps its position. A resolver notice contributes
+    /// `text` before the final description supplies its value.
     pub fn row(&self) -> Value {
         let mut row = vec![
             ("severity".to_owned(), Value::Str("note".to_owned())),
@@ -571,8 +569,7 @@ impl Notice {
         Value::Dict(row)
     }
 
-    /// Returns each field of the notice that is set, by its name, in the
-    /// order of v1's event.
+    /// Returns the populated fields in JSON order.
     fn fields(&self) -> Vec<(&'static str, Field<'_>)> {
         let text = Field::Text;
         match self {

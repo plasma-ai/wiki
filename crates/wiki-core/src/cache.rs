@@ -1,15 +1,20 @@
-//! File signatures shared by the search and word-count caches.
+//! File signatures shared by the word-count, search and retrieval caches.
 
+use std::fs;
 use std::fs::Metadata;
+use std::io;
 use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
 
 use serde::Deserialize;
 use serde::Serialize;
 
-/// The change time catches in-place edits that restore the modification
-/// time, provided the file system's clock has advanced.
-/// The device and inode distinguish replacements within one clock tick.
-/// Both times keep seconds and nanoseconds separate for the full Unix range.
+/// The metadata persisted with a cached file.
+///
+/// Change time catches edits that restore the modification time once the
+/// filesystem clock advances. Device and inode distinguish replacements
+/// within one tick. Both times keep seconds and nanoseconds separate for
+/// the full Unix range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Signature {
@@ -30,5 +35,45 @@ impl Signature {
             dev: metadata.dev(),
             ino: metadata.ino(),
         }
+    }
+}
+
+/// Both indexes write the same seven signature columns before their own
+/// fields. Each reader keeps its own column order for SQLite diagnostics.
+/// For example, `signature_params![signature, id]` binds a metadata-only update.
+macro_rules! signature_params {
+    ($signature:ident, $($field:expr),+ $(,)?) => {
+        rusqlite::params![
+            $signature.mtime.0,
+            $signature.mtime.1,
+            $signature.ctime.0,
+            $signature.ctime.1,
+            $signature.size.cast_signed(),
+            $signature.dev.cast_signed(),
+            $signature.ino.cast_signed(),
+            $($field),+
+        ]
+    };
+}
+
+pub(crate) use signature_params;
+
+/// A page's state on disk or in a search index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stat {
+    /// The signature to compare against the index.
+    Present(Signature),
+    /// The page has gone since the walk or has no entry in the index.
+    Gone,
+    /// The page may still be present. Keep its row and try again next time.
+    Failed,
+}
+
+/// Reads a page's signature without following a link that took its place.
+pub(crate) fn stat(path: &Path) -> Stat {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Stat::Present(Signature::from_metadata(&metadata)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Stat::Gone,
+        Ok(_) | Err(_) => Stat::Failed,
     }
 }

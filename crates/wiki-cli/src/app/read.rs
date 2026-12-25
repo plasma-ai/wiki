@@ -1,19 +1,14 @@
-//! The `read` command, with v1's reading of its slice options (`parse_int`
-//! and `parse_slice`).
+//! The `read` command for whole entries, body slices and physical line ranges.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::iter;
 use std::num::NonZeroUsize;
-use std::os::unix::ffi::OsStrExt as _;
-use std::str;
 use std::sync::LazyLock;
 
 use clap::ArgAction;
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::Run;
-use wiki_core::notice::Level;
 use wiki_core::read;
 use wiki_core::read::ReadRequest;
 use wiki_core::read::ReadResult;
@@ -21,11 +16,8 @@ use wiki_core::read::Slice;
 use wiki_core::read::SourceLines;
 use wiki_core::read::Unit;
 use wiki_core::root::Inside;
-use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 use wiki_pytext::re::Flags;
@@ -33,26 +25,21 @@ use wiki_pytext::re::Pattern;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
+use crate::app::output::JSON;
 use crate::app::output::Output;
+use crate::app::output::counted_list;
 use crate::app::root;
 use crate::app::root::RootArgs;
 use crate::config::Config;
 
-/// The one form a number of an option takes, as v1 states it: an optional
-/// sign, then ASCII digits, with the leading zeros grouped apart from the
-/// digits that carry the value.
+/// A slice bound. The captures separate the sign and significant digits.
 pub(crate) static INTEGER: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new("([+-]?)0*([0-9]+)", Flags::default())
         .expect("the gateway should compile the integer")
 });
 
-/// The most digits a number of an option holds past its leading zeros:
-/// those of the largest magnitude a signed 64-bit integer holds.
-const INT64_DIGITS: usize = 19;
-
-/// The most bytes of the text written at once: a write waits while the
-/// reader takes nothing, and an interrupt is seen between two writes.
-const PART: usize = 1 << 16;
+/// Maximum bytes between interrupt checks while writing a large entry or report.
+const WRITE_CHUNK_BYTES: usize = 64 * 1024;
 
 /// The arguments of `read`.
 #[derive(Debug, Args)]
@@ -67,8 +54,6 @@ const PART: usize = 1 << 16;
         Each has a header unless you select --json."
 )]
 pub(crate) struct ReadArgs {
-    // The name is taken as UTF-8, as the resolution reads it, so a name
-    // that is not is a usage error where v1 resolves it.
     #[arg(
         required_unless_present_any = ["batch", "range"],
         help = "File or directory path to read (relative to wiki root)"
@@ -122,15 +107,7 @@ pub(crate) struct ReadArgs {
     json: bool,
 }
 
-/// Runs the `read` command: prints the text of the entry a name names, or
-/// the slice of its body one option names, as it is, with no line break
-/// added, as v1 does.
-///
-/// The options are checked in v1's order, before the wiki is found: an empty
-/// `--path`, then two slice options given together, then the slice. A
-/// notice of a warning's level prints on stderr as v1's logging prints it
-/// where no handler is set. The text is written in parts, so an interrupt
-/// stops it between two, as it stops v1's write.
+/// Writes a single entry or body slice without adding a newline, or a complete batch.
 pub(crate) fn run(
     output: &mut Output,
     args: &ReadArgs,
@@ -141,22 +118,14 @@ pub(crate) fn run(
     let slice = slice(args)?;
     let ranges = parse_ranges(&args.range)?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
-    let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
-    let mut listing = Listing::new(
-        resolved.root,
-        PatternSource::Settings(&settings),
-        &config.git,
-    );
+    let settings = config.settings(resolved.root);
+    let mut listing = Listing::from_settings(&settings, &config.git);
     if let Some(name) = &args.name
         && ranges.is_empty()
         && !args.json
     {
         let Run { result, notices } = read::read(&mut listing, name, slice, context);
-        for notice in notices {
-            if notice.level() == Level::Warning {
-                output.event(&notice)?;
-            }
-        }
+        output.warnings(&notices)?;
         write_text(output, &result?, context)?;
         return Ok(CommandOutcome::Success);
     }
@@ -169,41 +138,15 @@ pub(crate) fn run(
         .chain(ranges)
         .collect();
     let Run { result, notices } = read::read_many(&mut listing, &requests, context);
-    for notice in notices {
-        if notice.level() == Level::Warning {
-            output.event(&notice)?;
-        }
-    }
+    output.warnings(&notices)?;
     let results = result?;
     if args.json {
-        let options = DumpOptions {
-            indent: Some(2),
-            ensure_ascii: false,
-            ..DumpOptions::default()
-        };
-        let document = json::dumps(&batch_document(results), options);
+        let entries = results.into_iter().map(entry_document).collect();
+        let document = json::dumps(&counted_list("results", entries), JSON);
         write_text(output, &document, context)?;
         output.data("")?;
     } else {
-        for (index, entry) in results.iter().enumerate() {
-            if index > 0 {
-                output.data("")?;
-            }
-            match &entry.lines {
-                Some(lines) => output.data(&format!(
-                    "==> {}:{}-{} <==",
-                    entry.path,
-                    lines.start(),
-                    lines.end()
-                ))?,
-                None => output.data(&format!("==> {} <==", entry.path))?,
-            }
-            write_text(output, &entry.text, context)?;
-            // Ranges contain separators only. A trailing separator starts a blank line.
-            if entry.lines.is_some() || !entry.text.ends_with('\n') {
-                output.data("")?;
-            }
-        }
+        write_batch(output, &results, context)?;
     }
     Ok(CommandOutcome::Success)
 }
@@ -219,8 +162,8 @@ fn parse_ranges(raw: &[String]) -> Result<Vec<ReadRequest<'_>>, CommandError> {
                 reason: format!("expects FIRST:LAST with 1 <= FIRST <= LAST, got {spec:?}"),
             };
             let (first, last) = spec.split_once(':').ok_or_else(invalid)?;
-            let first = first.parse::<NonZeroUsize>().ok().ok_or_else(invalid)?;
-            let last = last.parse::<NonZeroUsize>().ok().ok_or_else(invalid)?;
+            let first = first.parse::<NonZeroUsize>().map_err(|_error| invalid())?;
+            let last = last.parse::<NonZeroUsize>().map_err(|_error| invalid())?;
             if last < first {
                 return Err(invalid());
             }
@@ -232,124 +175,97 @@ fn parse_ranges(raw: &[String]) -> Result<Vec<ReadRequest<'_>>, CommandError> {
         .collect()
 }
 
-/// Builds the JSON document for `wiki read --json`.
-fn batch_document(results: Vec<ReadResult>) -> Value {
-    let count = results.len();
-    let entries = results
-        .into_iter()
-        .map(|entry| {
-            let mut fields = vec![("path".to_owned(), Value::Str(entry.path))];
-            if let Some(lines) = entry.lines {
-                fields.push((
-                    "line_start".to_owned(),
-                    Value::Int(Int::from(*lines.start())),
-                ));
-                fields.push(("line_end".to_owned(), Value::Int(Int::from(*lines.end()))));
-            }
-            fields.push(("text".to_owned(), Value::Str(entry.text)));
-            Value::Dict(fields)
-        })
-        .collect();
-    Value::Dict(vec![
-        ("results".to_owned(), Value::List(entries)),
-        (
-            "summary".to_owned(),
-            Value::Dict(vec![("results".to_owned(), Value::Int(Int::from(count)))]),
-        ),
-    ])
+fn entry_document(entry: ReadResult) -> Value {
+    let mut fields = vec![("path".to_owned(), Value::Str(entry.path))];
+    if let Some(lines) = entry.lines {
+        fields.push((
+            "line_start".to_owned(),
+            Value::Int(Int::from(*lines.start())),
+        ));
+        fields.push(("line_end".to_owned(), Value::Int(Int::from(*lines.end()))));
+    }
+    fields.push(("text".to_owned(), Value::Str(entry.text)));
+    Value::Dict(fields)
 }
 
-/// Writes a result in parts so an interrupt stops a large read promptly.
-fn write_text(output: &mut Output, text: &str, context: Context<'_>) -> Result<(), CommandError> {
-    for part in parts(text) {
-        context.check_interrupt()?;
-        output.data_text(part)?;
+fn write_batch(
+    output: &mut Output,
+    results: &[ReadResult],
+    context: Context<'_>,
+) -> Result<(), CommandError> {
+    for (index, entry) in results.iter().enumerate() {
+        if index > 0 {
+            output.data("")?;
+        }
+        match &entry.lines {
+            Some(lines) => output.data(&format!(
+                "==> {}:{}-{} <==",
+                entry.path,
+                lines.start(),
+                lines.end()
+            ))?,
+            None => output.data(&format!("==> {} <==", entry.path))?,
+        }
+        write_text(output, &entry.text, context)?;
+        // A final newline in a range starts a blank line that still needs its end.
+        if entry.lines.is_some() || !entry.text.ends_with('\n') {
+            output.data("")?;
+        }
     }
     Ok(())
 }
 
-/// Returns `text` in parts of at most [`PART`] bytes, each cut on a
-/// character's boundary.
-fn parts(text: &str) -> impl Iterator<Item = &str> {
-    let mut rest = text;
-    iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
-        let (part, after) = rest.split_at(rest.floor_char_boundary(PART));
-        rest = after;
-        Some(part)
-    })
+fn write_text(
+    output: &mut Output,
+    mut text: &str,
+    context: Context<'_>,
+) -> Result<(), CommandError> {
+    while !text.is_empty() {
+        let (chunk, rest) = text.split_at(text.floor_char_boundary(WRITE_CHUNK_BYTES));
+        context.check_interrupt()?;
+        output.data_text(chunk)?;
+        text = rest;
+    }
+    Ok(())
 }
 
-/// Returns the slice the options name, or `None` where none is given.
-///
-/// # Errors
-///
-/// Returns [`CommandError::ExclusiveOptions`] for two options given
-/// together, and [`CommandError::InvalidSlice`] for a value that is not a
-/// slice, an empty one among them.
+/// Reports conflicts in flag order before validating either slice.
 fn slice(args: &ReadArgs) -> Result<Option<Slice>, CommandError> {
-    let options = [
+    let mut given = [
         ("--lines", Unit::Lines, &args.lines),
         ("--words", Unit::Words, &args.words),
         ("--chars", Unit::Chars, &args.chars),
-    ];
-    for (index, (first, _, given)) in options.iter().enumerate() {
-        for (second, _, other) in &options[index + 1..] {
-            if given.is_some() && other.is_some() {
-                return Err(CommandError::ExclusiveOptions { first, second });
-            }
-        }
+    ]
+    .into_iter()
+    .filter_map(|(name, unit, value)| Some((name, unit, value.as_deref()?)));
+    let Some((first, unit, value)) = given.next() else {
+        return Ok(None);
+    };
+    if let Some((second, ..)) = given.next() {
+        return Err(CommandError::ExclusiveOptions { first, second });
     }
-    options
-        .into_iter()
-        .find_map(|(_, unit, given)| Some((unit, given.as_deref()?)))
-        .map(|(unit, value)| parse_slice(unit, value))
-        .transpose()
+    parse_slice(unit, value).map(Some)
 }
 
-/// Reads `value` as a slice of `unit`, as v1's `parse_slice` does: two
-/// numbers on either side of the first `:`, each of which may be left out.
-///
-/// # Errors
-///
-/// Returns [`CommandError::InvalidSlice`] for a value with no `:`, or with a
-/// side that is not a number.
+/// Parses a half-open body slice. Either or both bounds may be omitted.
 fn parse_slice(unit: Unit, value: &OsStr) -> Result<Slice, CommandError> {
     let invalid = || CommandError::InvalidSlice {
         value: value.to_owned(),
     };
-    let bytes = value.as_bytes();
-    let colon = bytes
-        .iter()
-        .position(|&byte| byte == b':')
+    let (start, stop) = value
+        .to_str()
+        .and_then(|text| text.split_once(':'))
         .ok_or_else(invalid)?;
-    let (left, right) = (&bytes[..colon], &bytes[colon + 1..]);
-    let bound = |side: &[u8]| -> Result<Option<i64>, CommandError> {
-        if side.is_empty() {
+    let bound = |text: &str| -> Result<Option<i64>, CommandError> {
+        if text.is_empty() {
             return Ok(None);
         }
-        parse_int(side).map(Some).ok_or_else(invalid)
+        INTEGER.fullmatch(text).ok_or_else(invalid)?;
+        text.parse().map(Some).map_err(|_error| invalid())
     };
     Ok(Slice {
         unit,
-        start: bound(left)?,
-        stop: bound(right)?,
+        start: bound(start)?,
+        stop: bound(stop)?,
     })
-}
-
-/// Reads `value` as v1's `parse_int` reads a number: an optional sign and
-/// ASCII digits, which must fit a signed 64-bit integer. `None` for any
-/// other value.
-fn parse_int(value: &[u8]) -> Option<i64> {
-    // A byte that is not UTF-8 is no character of the form.
-    let text = str::from_utf8(value).ok()?;
-    let matched = INTEGER.fullmatch(text)?;
-    let (sign, digits) = (matched.get(1)?, matched.get(2)?);
-    // A run past the digit count is out of range whatever it holds.
-    if digits.len() > INT64_DIGITS {
-        return None;
-    }
-    format!("{sign}{digits}").parse().ok()
 }

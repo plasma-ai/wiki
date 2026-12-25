@@ -1,21 +1,18 @@
-//! The checks of a run that plans a sweep of the tree, `update` whether it
-//! writes or checks and `lint`: the refusals of a wiki the sweep would run on
-//! defaults for, v1's `_refuse_legacy_layout` and `_refuse_lost_settings`,
-//! and the note of each indexed path this machine's git ignores, v1's
-//! `_warn_untrackable_rows`; and the restore of a missing settings file that
-//! a writing run makes after them, v1's `_ensure_settings`.
+//! Settings and Git checks for commands that plan changes across a wiki.
 //!
-//! The commands that only read, `read`, `search`, `match` and `map`, make
-//! none of these checks, so a wiki either refusal stops stays readable.
+//! A sweep must not adopt pages using defaults if the wiki still has legacy
+//! settings or Git holds a missing settings file. Read-only commands such as
+//! `map` and `search` can still inspect the wiki.
 
+use std::array;
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::str;
 
-use wiki_pytext::codec;
 use wiki_pytext::path;
 
 use crate::child::RunChildError;
@@ -33,19 +30,15 @@ use crate::git::IrregularInput;
 use crate::notice::Notice;
 use crate::settings::CheckSettingsError;
 use crate::settings::SETTINGS;
-use crate::walk;
 use crate::walk::INDEX;
 use crate::walk::Tree;
 
-/// The settings file of a wiki of the legacy layout, which no run reads.
 const LEGACY_SETTINGS: &str = "_config/settings.json";
 
-/// The text of a restored settings file: every setting at its default.
-const RESTORED_SETTINGS: &str = "{}\n";
+/// An empty object selects the defaults for every setting.
+const RESTORED_SETTINGS: &[u8] = b"{}\n";
 
-/// The arguments of the first probe of the untrackable check: the patterns
-/// of every ignore file, the user's own excludes file among them, for each
-/// path on stdin, each NUL-separated.
+/// Matches paths against all ignore rules, including the user's own.
 const PATTERNS_PROBE: [&str; 5] = [
     "--no-optional-locks",
     "check-ignore",
@@ -54,61 +47,50 @@ const PATTERNS_PROBE: [&str; 5] = [
     "--no-index",
 ];
 
-/// The arguments of the second probe of the untrackable check: the first
-/// probe's hits, judged against git's index, so a tracked file is no hit,
-/// each with the pattern that matches it.
+/// Removes tracked paths from the matches and identifies each rule.
 const INDEX_PROBE: [&str; 5] = ["--no-optional-locks", "check-ignore", "-z", "-v", "--stdin"];
 
-/// What a run has heard from git about a missing settings file: v1 asks
-/// once a run (`_settings_in_git` is cached), so a run hands the answer of
-/// its first ask to each later refusal and restore.
+/// The result of this run's Git lookup for a missing settings file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Asked {
-    /// git has not been asked: the file was there at each look.
+    /// No lookup has been needed.
     NotYet,
-    /// git was asked, and does not hold the file.
+    /// Git did not report a copy in HEAD or the index.
     NotHeld,
 }
 
-/// The failure of a check of a run that plans a sweep, in v1's words.
+/// A failed settings or Git check during a sweep.
 #[derive(Debug, thiserror::Error)]
 pub enum SweepError {
-    /// The wiki holds the settings file of the legacy layout, which no run
-    /// reads: a sweep would run on defaults and index the legacy folder as
-    /// content.
+    /// A sweep would ignore the legacy settings and index their folder.
     #[error(
         "Legacy wiki layout. Please perform the following migration:\n  (1) move \
         `_config/` -> `.wiki/` (delete `.wiki/` first if present)\n  (2) run `wiki \
         config`\n  (3) run `wiki update`"
     )]
     LegacyLayout,
-    /// The settings file is missing and git still holds it: a sweep would
-    /// run on defaults and adopt every page its exclude patterns kept out.
+    /// Default settings could expose pages excluded by the missing file.
     #[error(
         "{SETTINGS} is missing, but git still holds it. Restore it from git and rerun: \
         the file is recreated with default settings only when git does not hold it."
     )]
     LostSettings,
-    /// git cannot be run for a reason other than a missing file (see
-    /// [`Git::run`]), or a pipe to it fails.
+    /// Git could not start or a pipe failed.
     #[error(transparent)]
     Git(RunChildError),
-    /// An ignore file the untrackable check reads is a FIFO, whose read
-    /// would wait for a writer.
+    /// An ignore file is a FIFO, so Git would wait for a writer.
     #[error(transparent)]
     Input(IrregularInput),
-    /// git numbers the line of a pattern otherwise than in decimal, as
-    /// Python's `int` words it: the line as Python's `repr` writes it.
+    /// A Git ignore record has an invalid decimal line number.
     #[error("invalid literal for int() with base 10: {0}")]
     PatternLine(String),
-    /// The settings file cannot be reached for another reason than its
-    /// being missing, so a writing run restores nothing.
+    /// The settings file is inaccessible.
     #[error(transparent)]
     Settings(CheckSettingsError),
-    /// The folder of a missing settings file cannot be made.
+    /// The settings folder could not be created.
     #[error(transparent)]
     SettingsFolder(MakeFoldersError),
-    /// A missing settings file cannot be written.
+    /// The missing settings file could not be restored.
     #[error(transparent)]
     SettingsWrite(WriteAtomicError),
     /// The run was asked to stop.
@@ -118,13 +100,12 @@ pub enum SweepError {
 
 from_interruptible!(SweepError, RunChildError, Git);
 
-/// Refuses a sweep of the wiki at `root` where it holds the settings file
-/// of the legacy layout, as v1's `_refuse_legacy_layout` does.
+/// Checks for settings in the legacy layout.
 ///
 /// # Errors
 ///
-/// Returns [`SweepError::LegacyLayout`] where that file is a file, or a link
-/// to one.
+/// Returns [`SweepError::LegacyLayout`] if `_config/settings.json` is a file
+/// or a symlink to one.
 pub fn refuse_legacy_layout(root: &Path) -> Result<(), SweepError> {
     if fs::metadata(root.join(LEGACY_SETTINGS)).is_ok_and(|metadata| metadata.is_file()) {
         return Err(SweepError::LegacyLayout);
@@ -132,58 +113,46 @@ pub fn refuse_legacy_layout(root: &Path) -> Result<(), SweepError> {
     Ok(())
 }
 
-/// Refuses a sweep of the wiki at `root` whose settings file is missing
-/// while git holds it, as v1's `_refuse_lost_settings` does: lost, not left
-/// out. A missing file git does not hold is one a writing run restores.
+/// Checks whether Git holds a missing settings file.
 ///
-/// Only a path that holds nothing is a missing file, and git is asked about
-/// nothing else: a file that cannot be reached for another reason is the
-/// settings check's to report. `asked` is what the run has heard from git
-/// already, and git is asked only where the run has not asked it yet; the
-/// answer is returned for the run's next refusal or restore.
+/// Only a missing path triggers a lookup. The settings reader reports other
+/// access errors. Pass the result to subsequent checks and restores to reuse
+/// the answer for this run.
 ///
 /// # Errors
 ///
-/// Returns [`SweepError::LostSettings`] where git holds the missing file, and
-/// the errors of [`settings_in_git`].
+/// Returns [`SweepError::LostSettings`] if Git holds the file, or the
+/// failures of [`settings_in_git`] as [`SweepError::Git`] or
+/// [`SweepError::Interrupted`].
 pub fn refuse_lost_settings(
     git: &Git,
     root: &Path,
     asked: Asked,
     context: Context<'_>,
 ) -> Result<Asked, SweepError> {
-    match fs::metadata(root.join(SETTINGS)) {
-        Err(error) if (error.kind() == io::ErrorKind::NotFound) && (asked == Asked::NotYet) => {
-            if settings_in_git(git, root, context)? {
-                return Err(SweepError::LostSettings);
-            }
-            Ok(Asked::NotHeld)
-        }
-        _ => Ok(asked),
+    let missing = fs::metadata(root.join(SETTINGS))
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    if !missing || asked == Asked::NotHeld {
+        return Ok(asked);
     }
+    if settings_in_git(git, root, context)? {
+        return Err(SweepError::LostSettings);
+    }
+    Ok(Asked::NotHeld)
 }
 
-/// Restores the settings file of the wiki at `root` where it is missing, as
-/// v1's `_ensure_settings` does before a writing run reads its policy: as
-/// `{}` and a newline, every setting at its default, with the folder it
-/// needs, and returns the notice that says so. A file that is there is left
-/// as it is.
+/// Restores a missing settings file with all settings at their defaults.
 ///
-/// The refusals of a sweep come first again, since a run restores only a
-/// file that git does not hold; `asked` is what the run has heard from git
-/// already, so a run that has asked does not ask again. Only a path that
-/// holds nothing is a missing file: one the file system cannot reach for
-/// another reason fails the run, and the write never names the settings
-/// file.
+/// Leaves an existing file alone. Returns a notice only if this run
+/// created the file.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`refuse_legacy_layout`] and
-/// [`refuse_lost_settings`]; [`SweepError::Settings`] where the file cannot
-/// be reached, which says why as v1 does; [`SweepError::SettingsFolder`] and
-/// [`SweepError::SettingsWrite`] where its folder cannot be made or the file
-/// cannot be written; and [`SweepError::Interrupted`] where `context` asks
-/// the run to stop before the file is written.
+/// Returns the errors of [`refuse_legacy_layout`] and [`refuse_lost_settings`],
+/// [`SweepError::Settings`] if the path is inaccessible,
+/// [`SweepError::SettingsFolder`] if the folder cannot be created,
+/// [`SweepError::SettingsWrite`] if the file cannot be written, or
+/// [`SweepError::Interrupted`] on cancellation before publication.
 pub fn ensure_settings(
     git: &Git,
     root: &Path,
@@ -194,8 +163,7 @@ pub fn ensure_settings(
     restore_settings(git, root, asked, link, context)
 }
 
-/// Restores the marker, replacing a broken link only if the run saw that
-/// link before reading its policy.
+/// Restores settings over a broken link only if it is the one the caller saw.
 pub(crate) fn restore_settings(
     git: &Git,
     root: &Path,
@@ -207,45 +175,35 @@ pub(crate) fn restore_settings(
     refuse_lost_settings(git, root, asked, context)?;
     let path = root.join(SETTINGS);
     match fs::metadata(&path) {
-        Ok(_) => Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            context.check_interrupt()?;
-            let folder = path
-                .parent()
-                .expect("the settings file should lie in a folder");
-            filesystem::make_folders(folder).map_err(SweepError::SettingsFolder)?;
-            let bytes = RESTORED_SETTINGS.as_bytes();
-            let restored = filesystem::write_seed(&path, bytes, link, context);
-            if !restored.map_err(|error| match error {
-                WriteAtomicError::Interrupted(interrupted) => interrupted.into(),
-                error => SweepError::SettingsWrite(error),
-            })? {
-                // Another writer supplied the settings.
-                return Ok(None);
-            }
-            Ok(Some(Notice::SettingsRestore {
-                path: SETTINGS.to_owned(),
-            }))
-        }
-        Err(error) => Err(SweepError::Settings(CheckSettingsError::Unreadable(
-            error
-                .raw_os_error()
-                .map_or_else(|| error.to_string(), codec::strerror),
-        ))),
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(SweepError::Settings(CheckSettingsError::unreadable(&error))),
     }
+
+    context.check_interrupt()?;
+    let folder = path
+        .parent()
+        .expect("the settings file should lie in a folder");
+    filesystem::make_folders(folder).map_err(SweepError::SettingsFolder)?;
+    let restored = filesystem::write_seed(&path, RESTORED_SETTINGS, link, context).map_err(
+        |error| match error {
+            WriteAtomicError::Interrupted(interrupted) => interrupted.into(),
+            error => SweepError::SettingsWrite(error),
+        },
+    )?;
+    Ok(restored.then(|| Notice::SettingsRestore {
+        path: SETTINGS.to_owned(),
+    }))
 }
 
-/// Returns whether git holds the settings file of the wiki at `root`, as
-/// v1's `_settings_in_git` does: whether HEAD's tree or the index names the
-/// path, at any merge stage, whatever a sparse checkout or a flag of the
-/// index leaves out of the working tree. No blob is read. False outside a
-/// repository and where git gives no answer.
+/// Returns whether HEAD or any Git index stage lists the settings file.
+///
+/// This checks names without reading blobs, even in a sparse checkout.
+/// Returns `false` outside a repository or if Git gives no answer.
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError`] where git cannot be started for a reason other
-/// than a missing file (see [`Git::run`]), where a pipe fails, or where
-/// `context` asks the run to stop.
+/// Returns the startup, I/O and cancellation errors of [`Git::run`].
 pub fn settings_in_git(
     git: &Git,
     root: &Path,
@@ -254,69 +212,49 @@ pub fn settings_in_git(
     if !git::in_repository(git, root) {
         return Ok(false);
     }
-    // git runs in a folder that exists: the root, or the nearest folder
-    // above a root the working tree lacks too.
+    // The working tree may be missing the entire wiki. Run Git from the
+    // nearest existing ancestor, treating every path component literally.
     let folder = root
         .ancestors()
         .find(|folder| fs::metadata(folder).is_ok_and(|metadata| metadata.is_dir()))
         .unwrap_or(root);
     let settings = root.join(SETTINGS);
-    let relative = settings.strip_prefix(folder).unwrap_or(&settings);
-    // The path goes as a literal `./<path>`, so no name of a folder reads as
-    // pathspec magic or as a glob that matches a sibling.
-    let mut pathspec = b"./".to_vec();
-    pathspec.extend_from_slice(relative.as_os_str().as_bytes());
-    let pathspec = OsStr::from_bytes(&pathspec);
-    let listing = |with_tree: bool| {
+    let mut pathspec = OsString::from("./");
+    pathspec.push(settings.strip_prefix(folder).unwrap_or(&settings));
+    // A repository with no commits has no HEAD. If the combined listing
+    // fails, retry with the index alone.
+    for tree in [Some(OsStr::new("--with-tree=HEAD")), None] {
         let mut args = vec![
             OsStr::new("--no-optional-locks"),
             OsStr::new("--literal-pathspecs"),
             OsStr::new("ls-files"),
             OsStr::new("-z"),
         ];
-        if with_tree {
-            args.push(OsStr::new("--with-tree=HEAD"));
+        args.extend(tree);
+        args.extend([OsStr::new("--"), pathspec.as_os_str()]);
+        let Some(listing) = git.run(folder, &args, None, context)? else {
+            return Ok(false);
+        };
+        if listing.status.success() {
+            return Ok(!listing.stdout.is_empty());
         }
-        args.extend([OsStr::new("--"), pathspec]);
-        git.run(folder, &args, None, context)
-    };
-    let mut finished = listing(true)?;
-    // A repository without a commit has no tree to lay over the index, and
-    // git refuses the listing: the index answers alone.
-    if finished
-        .as_ref()
-        .is_some_and(|finished| !finished.status.success())
-    {
-        finished = listing(false)?;
     }
-    Ok(finished.is_some_and(|finished| finished.status.success() && !finished.stdout.is_empty()))
+    Ok(false)
 }
 
-/// Adds to `notices` a `path_untrackable` notice for each path the walk
-/// `tree` of the wiki at `root` indexes that this machine's git ignores, as
-/// v1's
-/// `_warn_untrackable_rows` does: each folder's index, whether it exists or
-/// not, and every file the walk keeps.
+/// Warns about files and proposed indexes that local Git rules would ignore.
 ///
-/// The fence reads the repository's own patterns alone, so every clone
-/// indexes alike, but a pattern of the user's own excludes file still keeps
-/// a file out of their commits: its row would ship where the file cannot.
-/// A first probe reads the patterns alone and keeps the hits; a second asks
-/// git's index about the hits, so a tracked file is no hit, and names the
-/// pattern of each. A probe that fails ends the check with no notice. A hit
-/// whose last pattern is a negation is a file git takes back, so it draws
-/// none. The caller runs the check inside a repository alone. An ignore file
-/// the probes read that is a FIFO, the user's own among them, is refused
-/// first.
+/// The walk uses repository rules so clones agree. A user's personal rules
+/// can still leave an indexed page out of their commits. Call this check
+/// inside a repository. Tracked files and negated matches draw no warning,
+/// and a failed probe leaves the check silent.
 ///
 /// # Errors
 ///
-/// Returns [`SweepError::Input`] for such an ignore file, [`SweepError::Git`]
-/// where git cannot be started for a reason other than a missing file (see
-/// [`Git::run`]) or where a pipe fails,
-/// [`SweepError::PatternLine`] where git numbers a line otherwise than in
-/// decimal, after the notices of the hits before it, and
-/// [`SweepError::Interrupted`] where `context` asks the run to stop.
+/// Returns [`SweepError::Input`] for an ignore file that is a FIFO,
+/// [`SweepError::Git`] for Git startup or pipe failures,
+/// [`SweepError::PatternLine`] for a malformed line number after retaining
+/// earlier notices, or [`SweepError::Interrupted`] on cancellation.
 pub fn untrackable_rows(
     git: &Git,
     root: &Path,
@@ -324,58 +262,50 @@ pub fn untrackable_rows(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<(), SweepError> {
-    // Each path goes as `./<path>`, as the fence's do, so a name that opens
-    // with `:` never reads as pathspec magic.
     let mut payload = Vec::new();
     for folder in &tree.folders {
-        let index = if folder.path.is_root() {
-            INDEX.to_owned()
-        } else {
-            format!("{}/{INDEX}", folder.path)
-        };
-        let files = folder.files.iter().map(|file| file.as_str());
-        for path in [index.as_str()].into_iter().chain(files) {
-            payload.extend_from_slice(b"./");
-            payload.extend_from_slice(path.as_bytes());
-            payload.push(0);
+        git::push_candidate(
+            &mut payload,
+            folder.path.as_str().as_bytes(),
+            INDEX.as_bytes(),
+        );
+        for file in &folder.files {
+            git::push_candidate(&mut payload, b"", file.as_str().as_bytes());
         }
     }
     if payload.is_empty() {
         return Ok(());
     }
-    // An ignore file the probes read that is a FIFO would hold them until a
-    // writer came; they read the user's own too.
-    let parents = payload
-        .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| walk::parent(entry.strip_prefix(b"./").unwrap_or(entry)));
-    let folders = git::enclosing_folders(parents);
-    git.inputs(root, true, context)?
-        .refuse(Input::Ignores, &folders, true)
+    let folders = git::candidate_folders(&payload);
+    let include_personal = true;
+    git.inputs(root, include_personal, context)?
+        .refuse(Input::Ignores, &folders, include_personal)
         .map_err(SweepError::Input)?;
-    // The probe against the index reads the whole index once per path, so
-    // the probe of the patterns alone narrows the paths first, and git
-    // writes its hits back in the framing of its input.
-    let Some(hits) = git
-        .run(root, &PATTERNS_PROBE, Some(payload), context)?
-        .filter(|finished| finished.status.success())
-    else {
+
+    // Checking the index reads it once per path. First narrow the list to
+    // paths that match ignore rules. Git echoes them in the same framing.
+    let Some(hits) = git.stdout(root, &PATTERNS_PROBE, Some(payload), context)? else {
         return Ok(());
     };
+    // Exit status 1 means no path was ignored.
     let Some(judged) = git
-        .run(root, &INDEX_PROBE, Some(hits.stdout), context)?
+        .run(root, &INDEX_PROBE, Some(hits), context)?
         .filter(|finished| matches!(finished.status.code(), Some(0 | 1)))
     else {
         return Ok(());
     };
-    // `-v -z` frames each hit as its source, its line, its pattern and its
-    // path, and an empty field is dropped before the fields are counted off.
-    let fields: Vec<&[u8]> = judged
-        .stdout
+    report_ignores(&judged.stdout, notices)
+}
+
+/// Reads `git check-ignore -v -z` records. Empty fields are discarded before
+/// grouping and an incomplete trailing record is ignored.
+fn report_ignores(output: &[u8], notices: &mut Vec<Notice>) -> Result<(), SweepError> {
+    let mut fields = output
         .split(|&byte| byte == 0)
-        .filter(|field| !field.is_empty())
-        .collect();
-    for &[source, line, pattern, path] in fields.as_chunks::<4>().0 {
+        .filter(|field| !field.is_empty());
+    while let [Some(source), Some(line), Some(pattern), Some(path)] =
+        array::from_fn(|_| fields.next())
+    {
         if pattern.starts_with(b"!") {
             continue;
         }

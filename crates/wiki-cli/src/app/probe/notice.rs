@@ -1,6 +1,4 @@
-//! The notices of the engine: each kind under the name `lint --json` gives
-//! it, made with its fields, and rendered as v1's event and `lint --json`
-//! render it.
+//! Notice fields and their human-readable and JSON representations.
 
 use std::any;
 
@@ -19,18 +17,16 @@ use crate::app::probe::pytext;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entry, under the name of the reference side's function.
-pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {
+pub(super) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {
     name: "notice",
     home: || any::type_name_of_val(&Notice::row),
     answer: notice,
 }];
 
-/// Answers the line, the row of `lint --json` and the name of the level of
-/// the notice of `kind` that `fields` give, as a tuple.
+/// Returns the notice text, its `lint --json` row and the level name.
 ///
-/// A field that is optional in v1's event may be left out or `None`, and a
-/// malformed frontmatter's reason may be left out, which gives v1's default.
+/// Optional fields may be absent or null. The default reason for malformed
+/// frontmatter is an unclosed block.
 fn notice(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let kind = arguments.text("kind")?;
     let mut fields = Fields(arguments.mapping("fields")?);
@@ -180,11 +176,23 @@ fn notice(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
     )))
 }
 
-/// The fields of a request's notice, which its kind takes one by one.
+/// Returns notice kinds in emission order, including duplicates.
+pub(super) fn kinds(notices: &[Notice]) -> Vec<&'static str> {
+    notices.iter().map(Notice::kind).collect()
+}
+
+/// Pairs each notice with the line the command reports.
+pub(super) fn described(notices: &[Notice]) -> Vec<Value> {
+    notices
+        .iter()
+        .map(|notice| serde_json::json!([notice.kind(), notice.description()]))
+        .collect()
+}
+
+/// Notice fields that have not yet been consumed.
 struct Fields<'a>(Vec<(&'a str, &'a Value)>);
 
 impl Fields<'_> {
-    /// Takes the field `name`, a text.
     fn text(&mut self, name: &'static str) -> Result<String, InvalidRequestError> {
         match self.take(name) {
             Some(Value::String(text)) => Ok(text.clone()),
@@ -192,7 +200,6 @@ impl Fields<'_> {
         }
     }
 
-    /// Takes the field `name`, a text, `None` or left out.
     fn optional_text(&mut self, name: &'static str) -> Result<Option<String>, InvalidRequestError> {
         match self.take(name) {
             None | Some(Value::Null) => Ok(None),
@@ -201,7 +208,6 @@ impl Fields<'_> {
         }
     }
 
-    /// Takes the field `name`, a count: an integer that is not negative.
     fn count(&mut self, name: &'static str) -> Result<usize, InvalidRequestError> {
         self.take(name)
             .and_then(Value::as_u64)
@@ -209,7 +215,7 @@ impl Fields<'_> {
             .ok_or_else(|| wrong(name, "a count"))
     }
 
-    /// Checks that the kind took every field the request gives.
+    /// Rejects fields that do not belong to this kind of notice.
     fn finish(self) -> Result<(), InvalidRequestError> {
         if self.0.is_empty() {
             Ok(())
@@ -218,14 +224,12 @@ impl Fields<'_> {
         }
     }
 
-    /// Removes the field `name`, and returns its value where it is given.
     fn take(&mut self, name: &str) -> Option<&Value> {
         let at = self.0.iter().position(|(key, _)| *key == name)?;
         Some(self.0.remove(at).1)
     }
 }
 
-/// Returns the refusal of a request whose field `name` is not `expected`.
 fn wrong(name: &'static str, expected: &'static str) -> InvalidRequestError {
     InvalidRequestError::WrongType { name, expected }
 }

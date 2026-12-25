@@ -1,18 +1,7 @@
-//! The argument types of the command line, and the dispatch of each command.
+//! Argument parsing and command dispatch.
 //!
-//! The parser takes what v1's parser takes wherever a script could notice:
-//! every option overrides itself, so the last of a repeated option wins;
-//! `-h` and `--help` print the same page; a run with no command prints the
-//! help page as a usage error; and the version is the bare version. It
-//! departs from v1's in an option's value: a value given in the next
-//! argument that opens with a dash is read as an option, so the option is
-//! missing its value, except where such a value has a meaning (a slice of
-//! `read`, the text of `new --desc` and `--content`, and a negative
-//! `map --desc-limit`); a short option's value after an `=`, as in
-//! `-l=1:2`, is the text after the `=`; and each number is clap's.
-//! Beside v1's, it takes the global `--color` and `-q/--quiet`, `-V` for the
-//! version and a `help` command. Help text lives in attributes so the doc
-//! comment of an argument type documents the Rust item.
+//! Repeated options take their last value. Both help flags show long help.
+//! Commands that accept a leading dash in a value opt in on the argument.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt as _;
@@ -23,6 +12,9 @@ use clap::ColorChoice;
 use clap::Parser;
 use clap::Subcommand;
 use wiki_core::Context;
+use wiki_core::temporal::ParseDateError;
+use wiki_core::temporal::TimeFilter;
+use wiki_core::temporal::parse_bound;
 
 use crate::app::completion;
 use crate::app::config;
@@ -85,12 +77,11 @@ pub(crate) struct GlobalArgs {
 }
 
 impl Cli {
-    /// Parses the command line `args`, its program's name first.
+    /// Parses arguments starting with the program name.
     ///
     /// # Errors
     ///
-    /// Returns the parser's error for a command line it does not take, and
-    /// for one that asks for help or the version, which it answers itself.
+    /// Returns a clap error for invalid arguments, help or version requests.
     pub(crate) fn try_parse_args(
         args: impl IntoIterator<Item = OsString>,
     ) -> Result<Self, clap::Error> {
@@ -98,42 +89,63 @@ impl Cli {
     }
 }
 
-/// The global options that take their value in the next argument.
-const VALUED_GLOBALS: &[&str] = &["--color"];
+/// Find the command by argument shape alone. Leave validation to the full
+/// parser. Even an invalid color must not turn a Git filename into a help
+/// request that exits successfully without merging.
+fn merge_command(args: &[OsString]) -> Option<usize> {
+    if !args.iter().any(|arg| arg == "_merge") {
+        return None;
+    }
+    let globals = GlobalArgs::augment_args(clap::Command::new("wiki"));
+    let mut words = args.iter().enumerate().skip(1);
+    while let Some((at, word)) = words.next() {
+        if !word.as_bytes().starts_with(b"-") {
+            return (word == "_merge").then_some(at);
+        }
+        if globals.get_arguments().any(|arg| {
+            arg.get_action().takes_values()
+                && (arg
+                    .get_long()
+                    .is_some_and(|name| word == format!("--{name}").as_str())
+                    || arg
+                        .get_short()
+                        .is_some_and(|name| word == format!("-{name}").as_str()))
+        }) {
+            words.next()?;
+        }
+    }
+    None
+}
 
-/// Treats all five merge operands as values. When an extra separator is
-/// present, consume it. With exactly five operands, even `--` is a name.
-///
-/// `_merge` has no option, and v1's parser keeps an option it does not know
-/// as a value, so a pathname that opens with a dash, `-h` among them, is a
-/// value; clap would read a help flag there. The command is the first
-/// argument that opens with no dash and is no global option's value, as
-/// `never` is in `--color never`.
+/// Force clap to treat all Git operands as values, even `--help`.
 fn merge_values(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
-    let mut args: Vec<OsString> = args.into_iter().collect();
-    let mut command = None;
-    let mut at = 1;
-    while let Some(arg) = args.get(at) {
-        if !arg.as_bytes().starts_with(b"-") {
-            command = Some(at);
-            break;
-        }
-        at += if VALUED_GLOBALS.iter().any(|option| arg == option) {
-            2
-        } else {
-            1
-        };
+    let mut args: Vec<_> = args.into_iter().collect();
+    let Some(command) = merge_command(&args) else {
+        return args;
+    };
+
+    // Git supplies %O %A %B %L %P. Only an extra `--` is a separator.
+    const OPERANDS: usize = 5;
+    let first = command + 1;
+    let operands = &args[first..];
+    if operands.len() == OPERANDS + 1
+        && let Some(end) = operands.iter().position(|arg| arg == "--")
+    {
+        args.remove(first + end);
     }
-    if let Some(at) = command.filter(|&at| args[at] == "_merge") {
-        let operands = &args[at + 1..];
-        if operands.len() == 6
-            && let Some(end) = operands.iter().position(|arg| arg == "--")
-        {
-            args.remove(at + 1 + end);
-        }
-        args.insert(at + 1, OsString::from("--"));
-    }
+    args.insert(first, OsString::from("--"));
     args
+}
+
+/// Parse the lower bound first so commands agree which error to report.
+pub(crate) fn time_filter(
+    after: Option<&str>,
+    before: Option<&str>,
+) -> Result<TimeFilter, ParseDateError> {
+    Ok(TimeFilter {
+        after: after.map(parse_bound).transpose()?,
+        before: before.map(parse_bound).transpose()?,
+    })
 }
 
 // A variant carries no doc comment: clap would take it over the help written
@@ -187,17 +199,18 @@ impl Command {
         config: &Config,
         interrupt: &Interrupt,
         context: Context<'_>,
+        pinned: Option<i64>,
     ) -> Result<CommandOutcome, CommandError> {
         match self {
             Self::Install(args) => install::run(output, args, config, context),
-            Self::Init(args) => init::run(output, args, config, context),
+            Self::Init(args) => init::run(output, args, config, context, pinned),
             Self::Config(args) => config::run(output, args, config, context),
             Self::Read(args) => read::run(output, args, config, context),
             Self::Search(args) => search::run(output, args, config, context),
             Self::Match(args) => matching::run(output, args, config, context),
-            Self::Update(args) => update::run(output, args, config, interrupt, context),
-            Self::New(args) => new::run(output, args, config, interrupt, context),
-            Self::Lint(args) => lint::run(output, args, config, interrupt, context),
+            Self::Update(args) => update::run(output, args, config, interrupt, context, pinned),
+            Self::New(args) => new::run(output, args, config, interrupt, context, pinned),
+            Self::Lint(args) => lint::run(output, args, config, interrupt, context, pinned),
             Self::Map(args) => map::run(output, args, config, context),
             Self::Completion(args) => completion::run(output, args),
             Self::Merge(args) => merge::run(output, args, config, context),

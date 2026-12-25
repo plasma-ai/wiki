@@ -1,5 +1,4 @@
-//! The timings record, which tells a harness how long each stage of a run
-//! took.
+//! One JSON record per completed stage for `WIKI_TIMINGS`.
 
 use std::path::Path;
 
@@ -9,11 +8,7 @@ use wiki_core::timing::Timing;
 
 use crate::trace;
 
-/// Appends one line of JSON for each of `timings` to the file at `path`: the
-/// stage's name, the arguments of a git child, and the wall time in seconds.
-///
-/// A harness reads a missing record as a failed run, which is all a failure
-/// here needs: nothing is reported.
+/// Report elapsed seconds and the arguments of any Git subprocess.
 pub(crate) fn append(path: &Path, timings: &[Timing]) {
     let mut records = String::new();
     for timing in timings {
@@ -28,8 +23,7 @@ pub(crate) fn append(path: &Path, timings: &[Timing]) {
         records.push_str(&record.to_string());
         records.push('\n');
     }
-    // A failed write leaves the run's records missing, and that is the
-    // report.
+    // Missing timing data never changes the command's result.
     let _ = trace::write(path, &records);
 }
 

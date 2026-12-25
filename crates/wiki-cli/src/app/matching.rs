@@ -1,11 +1,8 @@
-//! The `match` command, with the hint lines v1 prints for a risky pattern
-//! (`pattern_hints`).
+//! The `match` command for regex searches over page bodies or frontmatter.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 use std::str;
@@ -15,23 +12,17 @@ use clap::ValueEnum;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::matching;
-use wiki_core::matching::FileMatch;
 use wiki_core::matching::MatchError;
-use wiki_core::matching::MatchGroup;
 use wiki_core::matching::MatchMode;
 use wiki_core::matching::MatchOptions;
 use wiki_core::matching::MatchSort;
-use wiki_core::notice::Level;
 use wiki_core::root::Inside;
-use wiki_core::settings::Settings;
-use wiki_core::temporal::TimeFilter;
-use wiki_core::temporal::parse_bound;
 use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 use wiki_pytext::re;
 use wiki_pytext::re::Hint;
 use wiki_pytext::text;
 
+use crate::app::args::time_filter;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -39,14 +30,7 @@ use crate::app::root;
 use crate::app::root::RootArgs;
 use crate::config::Config;
 
-/// The line v1 prints for a pattern with an unescaped `[[`.
-const NESTED_SET: &str =
-    "An unescaped '[[' opens a character class; match a wikilink with '\\[\\['.";
-
-/// The line v1 prints for a pattern with a doubled set operator inside a
-/// character class.
-const SET_OPERATION: &str = "A doubled '--', '&&', '~~' or '||' inside a character class is not a \
-    set operation; escape each character to match it as written.";
+mod render;
 
 /// Sort order flag values for `wiki match --sort`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -67,9 +51,6 @@ enum SortArg {
         2, so scripts should branch on the exit code rather than parse the output."
 )]
 pub(crate) struct MatchArgs {
-    // The pattern and the name are taken as UTF-8, as the gateway and the
-    // resolution read them, so one that is not is a usage error where v1
-    // runs it.
     #[arg(help = "Regex pattern to match")]
     pattern: String,
     #[arg(help = "Restrict scope to named subtree (relative path)")]
@@ -168,9 +149,15 @@ impl MatchArgs {
             || self.show_meta
     }
 
-    /// Check contextual options before resolving the wiki.
+    /// Checks output conflicts before date filters and wiki discovery.
     fn options(&self) -> Result<MatchOptions, CommandError> {
         if self.lineno {
+            if self.lines {
+                return Err(CommandError::ExclusiveOptions {
+                    first: "--lines",
+                    second: "--lineno",
+                });
+            }
             for (option, value) in [
                 ("--context", self.context),
                 ("--before-context", self.before_context),
@@ -194,26 +181,23 @@ impl MatchArgs {
                 SortArg::Walk => MatchSort::Walk,
                 SortArg::Recent => MatchSort::Recent,
             },
-            time: TimeFilter {
-                after: self.after.as_deref().map(parse_bound).transpose()?,
-                before: self.before.as_deref().map(parse_bound).transpose()?,
-            },
+            time: time_filter(self.after.as_deref(), self.before.as_deref())?,
         })
+    }
+
+    /// Normalization preserves character offsets, so errors can show the input.
+    fn restore_pattern(&self, mut error: MatchError) -> MatchError {
+        if let MatchError::Invalid { pattern, .. }
+        | MatchError::Unsupported { pattern, .. }
+        | MatchError::Search { pattern, .. } = &mut error
+        {
+            pattern.clone_from(&self.pattern);
+        }
+        error
     }
 }
 
-/// Runs the `match` command: prints each file that holds a line the
-/// pattern finds, or with `--lines` or `--lineno` each such line, as v1
-/// does; no line found is the answer no.
-///
-/// The options are checked in v1's order, before the wiki is found: an empty
-/// `--path`, then `--lines` given with `--lineno`. Once the wiki is found,
-/// a hint line for each risky construct of the pattern prints on stderr,
-/// before the pattern is refused or run; a number in it too long for `int`
-/// is the error in their place, as in v1. A pattern the engine does not run
-/// prints no hint line: its refusal stands for v1's lines. A notice of
-/// a warning's level prints on stderr as v1's logging prints it where no
-/// handler is set.
+/// Matches the requested fields or body and reports a miss even in quiet mode.
 pub(crate) fn run(
     output: &mut Output,
     args: &MatchArgs,
@@ -221,12 +205,6 @@ pub(crate) fn run(
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
     let path = args.root.checked_path()?;
-    if args.lines && args.lineno {
-        return Err(CommandError::ExclusiveOptions {
-            first: "--lines",
-            second: "--lineno",
-        });
-    }
     let options = args.options()?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     let pattern = if args.normalize_flags && args.ignore_case {
@@ -234,26 +212,17 @@ pub(crate) fn run(
     } else {
         Cow::Borrowed(args.pattern.as_str())
     };
-    // Normalization preserves character positions. Report the original
-    // spelling on both compile and search failures.
-    let original_pattern = |mut error| {
-        if let MatchError::Invalid { pattern, .. }
-        | MatchError::Unsupported { pattern, .. }
-        | MatchError::Search { pattern, .. } = &mut error
-        {
-            pattern.clone_from(&args.pattern);
-        }
-        error
-    };
     let hints = re::hints(&pattern).map_err(MatchError::Digits)?;
-    let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
+    let settings = config.settings(resolved.root);
     let compiled = matching::compile(&settings, &pattern, args.ignore_case);
+    // Hints precede syntax and settings errors. An unsupported pattern gets
+    // only the engine's refusal.
     if !matches!(compiled, Err(MatchError::Unsupported { .. })) {
         for hint in hints {
             output.hint(hint_line(hint))?;
         }
     }
-    let search = compiled.map_err(original_pattern)?;
+    let search = compiled.map_err(|error| args.restore_pattern(error))?;
     // Keep the simple scans for ordinary output, even with a byte limit.
     let mode = if options != MatchOptions::default() {
         MatchMode::Context(options, settings.timestamp().map_err(MatchError::Settings)?)
@@ -265,11 +234,7 @@ pub(crate) fn run(
         MatchMode::Paths
     };
     let fields = args.field.as_deref().map(fields);
-    let mut listing = Listing::new(
-        resolved.root,
-        PatternSource::Settings(&settings),
-        &config.git,
-    );
+    let mut listing = Listing::from_settings(&settings, &config.git);
     let name = args.name.as_deref().unwrap_or_default();
     let Run { result, notices } = matching::match_mode(
         &mut listing,
@@ -280,153 +245,31 @@ pub(crate) fn run(
         mode,
         context,
     );
-    for notice in notices {
-        if notice.level() == Level::Warning {
-            output.event(&notice)?;
-        }
-    }
-    let matched = result.map_err(original_pattern)?;
-    // grep's convention: no match is the answer no, told on stderr.
+    output.warnings(&notices)?;
+    let matched = result.map_err(|error| args.restore_pattern(error))?;
     if matched.is_empty() {
         output.notice("No matches found.")?;
         return Ok(CommandOutcome::Negative);
     }
-    let budget = args.max_bytes.map_or(usize::MAX, NonZeroUsize::get);
-    if !write_matches(output, &matched, args, budget, context)? {
-        output.notice(&format!("Output truncated at {budget} bytes."))?;
-    }
+    render::matches(output, args, &matched, context)?;
     Ok(CommandOutcome::Success)
 }
 
-/// Writes complete lines or groups, returning false if the next one would
-/// exceed the byte budget. Each entry includes its final newline.
-fn write_matches(
-    output: &mut Output,
-    files: &[FileMatch],
-    args: &MatchArgs,
-    mut remaining: usize,
-    context: Context<'_>,
-) -> Result<bool, CommandError> {
-    let mut emit = |line: &str| -> Result<bool, CommandError> {
-        context.check_interrupt()?;
-        if line.len() > remaining {
-            return Ok(false);
-        }
-        remaining -= line.len();
-        output.data_text(line)?;
-        Ok(true)
-    };
-    let show_lines = args.show_lines();
-    let rich = args.with_heading || args.show_meta;
-    let mut seen = BTreeSet::new();
-    for (index, file) in files.iter().enumerate() {
-        match file {
-            FileMatch::Path(path) => {
-                if !emit(&format!("{path}\n"))? {
-                    return Ok(false);
-                }
-            }
-            FileMatch::LineNumbers { path, lines } => {
-                for number in lines {
-                    if !emit(&format!("{path}:{number}\n"))? {
-                        return Ok(false);
-                    }
-                }
-            }
-            FileMatch::Lines { path, lines } => {
-                for (number, line) in lines {
-                    if !emit(&format!("{path}:{number}: {line}\n"))? {
-                        return Ok(false);
-                    }
-                }
-            }
-            FileMatch::Group(group) if args.lineno => {
-                for line in &group.lines {
-                    if line.matched && !emit(&format!("{}:{}\n", group.path, line.number))? {
-                        return Ok(false);
-                    }
-                }
-            }
-            FileMatch::Group(group) if !show_lines => {
-                let path = group.path.as_str();
-                if seen.insert(path) && !emit(&format!("{path}\n"))? {
-                    return Ok(false);
-                }
-            }
-            FileMatch::Group(group) => {
-                let text = render_group(group, rich, index > 0, context)?;
-                if !emit(&text)? {
-                    return Ok(false);
-                }
-            }
-        }
-    }
-    Ok(true)
-}
-
-/// Renders one group, including its separator.
-fn render_group(
-    group: &MatchGroup,
-    rich: bool,
-    separate: bool,
-    context: Context<'_>,
-) -> Result<String, CommandError> {
-    let mut out = String::new();
-    if rich {
-        if separate {
-            out.push('\n');
-        }
-        let _ = write!(out, "{}", group.path);
-        if let Some(meta) = &group.meta {
-            if let Some(date) = &group.event_date {
-                let _ = write!(out, "  {date}");
-            }
-            if !meta.title.is_empty() {
-                let _ = write!(out, "  {}", meta.title);
-            }
-        }
-        out.push('\n');
-        if let Some((number, heading)) = group.heading.as_deref()
-            && group
-                .lines
-                .first()
-                .is_none_or(|line| line.number != *number)
-        {
-            let _ = writeln!(out, "{number}  {heading}");
-        }
-    } else if separate {
-        out.push_str("--\n");
-    }
-    for line in &group.lines {
-        context.check_interrupt()?;
-        let separator = if line.matched { ':' } else { '-' };
-        if !rich {
-            let _ = write!(out, "{}{separator}", group.path);
-        }
-        let _ = write!(out, "{}{separator}", line.number);
-        if !rich || !line.text.is_empty() {
-            out.push(' ');
-            out.push_str(&line.text);
-        }
-        out.push('\n');
-    }
-    Ok(out)
-}
-
-/// Returns the line `wiki match` prints for `hint`, in v1's words.
+/// Returns the diagnostic shared by `match` and the regex probe.
 pub(super) fn hint_line(hint: Hint) -> &'static str {
     match hint {
-        Hint::NestedSet => NESTED_SET,
-        Hint::SetOperation => SET_OPERATION,
+        Hint::NestedSet => {
+            "An unescaped '[[' opens a character class; match a wikilink with '\\[\\['."
+        }
+        Hint::SetOperation => {
+            "A doubled '--', '&&', '~~' or '||' inside a character class is not a \
+                set operation; escape each character to match it as written."
+        }
     }
 }
 
-/// Returns the frontmatter keys `--field` names, as v1 reads them: the
-/// parts of the value between its commas, each stripped of white space,
-/// an empty one among them.
-///
-/// A part that is not UTF-8 names no key a block holds, so it is left out,
-/// and the value still asks for the fields in place of the body.
+/// Keeps empty keys and skips undecodable ones. An explicit field list always
+/// searches frontmatter, even when no key can match.
 fn fields(field: &OsStr) -> Vec<String> {
     field
         .as_bytes()

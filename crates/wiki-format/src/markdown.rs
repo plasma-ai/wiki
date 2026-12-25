@@ -1,9 +1,7 @@
-//! Markdown text: the masks that blank what a check of a page must not read,
-//! and the first heading of a page.
+//! Markdown masks and heading detection.
 //!
-//! A mask keeps the lines of the text it masks: it blanks a region to the
-//! line breaks inside it, so a line a check finds in the masked text is the
-//! line of the page.
+//! Each mask removes text but keeps line breaks. Use [`prose_columns`] to
+//! recover byte columns where a mask shortens a line.
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
@@ -14,7 +12,10 @@ use wiki_pytext::text;
 
 use crate::patterns;
 
-/// The heading of the first level that [`find_heading`] finds.
+/// Four columns start indented code and set the tab stops for indentation.
+const CODE_INDENT: &str = "    ";
+
+/// The first top-level heading found by [`find_heading`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heading<'t> {
     /// The index of its line in the text, from 0.
@@ -50,11 +51,10 @@ impl CommentBlock {
     /// Reads one unfenced line and returns whether it belongs to a comment
     /// block, including its opening and closing lines.
     pub fn visit(&mut self, line: &str) -> bool {
-        if !self.open {
-            let start = text::lstrip_chars(line, " ");
-            if line.len() - start.len() > 3 || !start.starts_with("<!--") {
-                return false;
-            }
+        if !self.open
+            && (line.starts_with(CODE_INDENT) || !text::lstrip_chars(line, " ").starts_with("<!--"))
+        {
+            return false;
         }
         // In <!--> and <!---> the opener and closer share dashes.
         self.open = !line.contains("-->");
@@ -62,20 +62,17 @@ impl CommentBlock {
     }
 }
 
-/// Blanks the fenced code blocks and the inline code spans of `text`.
+/// Blanks fenced code blocks and inline code spans, keeping line breaks.
 ///
-/// A fence is a run of three or more backticks or tildes after at most
-/// three spaces, and a fence of backticks has no backtick after it on its
-/// line. Every line from a fence to the fence that closes it is blanked,
-/// both fences included. A block closes on a run of the fence's character at
-/// least as long as the fence, after at most three spaces and with only
-/// blanks after it, and a block that never closes runs to the end of the
-/// text. Then each code span, from a run of backticks to the next run of the
-/// same length with no blank line between them, is replaced by the line
-/// breaks inside it.
+/// A fence starts with at least three backticks or tildes, indented by at
+/// most three spaces. A backtick opener allows no later backtick on its
+/// line. A closing fence repeats the character at least as many times with
+/// only blanks after it. Both fences are masked. An unclosed block runs to
+/// the end of the text.
+///
+/// In the remaining text, equal-length runs of backticks delimit inline
+/// code unless a blank line separates them.
 pub fn mask_code(text: &str) -> Cow<'_, str> {
-    // With no backtick and no run of three tildes there is no span and no
-    // fence, and the text is its own mask.
     if !text.contains('`') && !text.contains("~~~") {
         return Cow::Borrowed(text);
     }
@@ -85,47 +82,64 @@ pub fn mask_code(text: &str) -> Cow<'_, str> {
 
 fn mask_fences(text: &str) -> String {
     // Keep comments intact for region directives and the comment mask.
-    let mut lines = Vec::new();
+    block_lines(text, CommentBlock::for_mask(text))
+        .map(|line| match line {
+            BlockLine::Fenced => "",
+            BlockLine::Comment(line) | BlockLine::Prose(line) => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+enum BlockLine<'t> {
+    Fenced,
+    Comment(&'t str),
+    Prose(&'t str),
+}
+
+/// A comment inside a fence is literal, as is a fence inside a comment.
+/// Only masking ignores unfinished comments. Heading edits protect them.
+fn block_lines<'t>(
+    text: &'t str,
+    mut in_comment: impl FnMut(usize, &str) -> bool,
+) -> impl Iterator<Item = BlockLine<'t>> {
     let mut fence: Option<&str> = None;
-    let mut in_comment = CommentBlock::for_mask(text);
-    for (index, line) in text.split('\n').enumerate() {
+    text.split('\n').enumerate().map(move |(index, line)| {
         if let Some(opened) = fence {
-            lines.push("");
-            if closes(line, opened) {
+            if patterns::FENCE_CLOSE
+                .match_start(line)
+                .and_then(|close| close.get(1))
+                .is_some_and(|run| run.starts_with(opened))
+            {
                 fence = None;
             }
-            continue;
-        }
-        if !in_comment(index, line)
-            && let Some(span) = patterns::FENCE_OPEN.match_start(line)
-        {
+            BlockLine::Fenced
+        } else if in_comment(index, line) {
+            BlockLine::Comment(line)
+        } else if let Some(span) = patterns::FENCE_OPEN.match_start(line) {
             fence = Some(&line[span]);
-            lines.push("");
-            continue;
+            BlockLine::Fenced
+        } else {
+            BlockLine::Prose(line)
         }
-        lines.push(line);
-    }
-    lines.join("\n")
+    })
 }
 
 fn mask_spans(fenced: &str) -> String {
-    // Blank the code spans, keeping the line breaks inside each.
     let mut masked = String::with_capacity(fenced.len());
     let mut last = 0;
     for span in patterns::CODE_SPAN.finditer(fenced) {
         masked.push_str(&fenced[last..span.start]);
-        masked.extend(fenced[span.clone()].matches('\n'));
         last = span.end;
+        masked.extend(fenced[span].matches('\n'));
     }
     masked.push_str(&fenced[last..]);
     masked
 }
 
-/// Blanks the HTML comments of `text`, from `<!--` to the next `-->`, each to
-/// the line breaks inside it.
+/// Blanks HTML comments from `<!--` to the next `-->`, keeping line breaks.
 ///
-/// A comment that opens a region is blanked with the rest, so a caller that
-/// reads the regions of a page reads them before it blanks the comments.
+/// Run [`crate::parse_regions`] first if needed. It reads HTML comments.
 pub fn mask_comments(text: &str) -> Cow<'_, str> {
     patterns::HTML_COMMENT.sub_with(text, |comment| {
         "\n".repeat(comment.as_str().matches('\n').count())
@@ -133,6 +147,7 @@ pub fn mask_comments(text: &str) -> Cow<'_, str> {
 }
 
 /// Maps a zero-based line and byte column in prose back to the source column.
+///
 /// Only inline code and comments shorten lines that still contain prose.
 pub fn prose_columns(text: &str) -> impl Fn(usize, usize) -> usize {
     let fenced = mask_fences(text);
@@ -151,7 +166,7 @@ pub fn prose_columns(text: &str) -> impl Fn(usize, usize) -> usize {
     }
 }
 
-/// Record a change in byte offset at each gap in a line's visible text.
+/// Records the cumulative bytes removed at each gap in a visible line.
 fn source_columns(
     text: &str,
     hidden: impl Iterator<Item = Range<usize>>,
@@ -177,20 +192,14 @@ fn source_columns(
     offsets
 }
 
-/// Blanks the code blocks of `text` that an indentation of four columns
-/// makes, with a tab read as four columns.
+/// Blanks indented code blocks outside lists, with four-column tab stops.
 ///
-/// A block opens on a line indented four columns or more that follows a
-/// blank line or opens the text, and it runs to the next line that is not
-/// blank and is indented less. Its blank lines are kept as they are. Inside
-/// a list, from a line indented less than four columns that opens with a
-/// list marker to the next line indented less that does not, an indented
-/// line is the list's and no code: a list indents what goes on with an item
-/// as far.
+/// Indentation of at least four columns starts a block after a blank line
+/// or at the start of the text. Blank lines keep their original whitespace.
+/// A block ends at the next nonblank line with less indentation. A list
+/// marker at that level makes indented lines part of the item instead.
 pub fn mask_indented_code(text: &str) -> Cow<'_, str> {
-    // A text with no run of four spaces and no tab has no line indented
-    // four columns.
-    if !text.contains("    ") && !text.contains('\t') {
+    if !text.contains(CODE_INDENT) && !text.contains('\t') {
         return Cow::Borrowed(text);
     }
     let mut lines = Vec::new();
@@ -203,12 +212,8 @@ pub fn mask_indented_code(text: &str) -> Cow<'_, str> {
             after_blank = true;
             continue;
         }
-        // A tab indents as four spaces do, so the indent is that of the
-        // expanded line, whose spaces are each one byte.
-        let expanded = text::expandtabs(line, 4);
-        let indent = expanded.len() - text::lstrip_chars(&expanded, " ").len();
-        // A line indented less closes a block and reads the list again.
-        if indent < 4 {
+        let expanded = text::expandtabs(line, CODE_INDENT.len());
+        if !expanded.starts_with(CODE_INDENT) {
             in_code = false;
             in_list = patterns::LIST_MARKER_LINE.match_start(&expanded).is_some();
         } else if after_blank && !in_list {
@@ -220,44 +225,25 @@ pub fn mask_indented_code(text: &str) -> Cow<'_, str> {
     Cow::Owned(lines.join("\n"))
 }
 
-/// Finds the first top-level heading outside fenced code and HTML comment
-/// blocks: a line of `# ` and some text, after at most three spaces.
+/// Finds the first top-level heading outside fenced code and HTML comments.
 ///
-/// The fences are those of [`mask_code`], and the code spans are not
-/// blanked, so a heading whose text is a code span is one.
+/// A heading has at most three leading spaces, `# ` and some text. The
+/// fences follow [`mask_code`]. Inline code counts as heading text, and
+/// unfinished comment blocks hide headings through the end of the page.
 pub fn find_heading(text: &str) -> Option<Heading<'_>> {
-    let mut fence: Option<&str> = None;
-    let mut comment = CommentBlock::default();
-    for (index, line) in text.split('\n').enumerate() {
-        if let Some(opened) = fence {
-            if closes(line, opened) {
-                fence = None;
-            }
-            continue;
-        }
-        // A fence inside a comment is text, as is a comment inside a fence.
-        if comment.visit(line) {
-            continue;
-        }
-        if let Some(span) = patterns::FENCE_OPEN.match_start(line) {
-            fence = Some(&line[span]);
-            continue;
-        }
-        if let Some(heading) = patterns::HEADING.match_start(line) {
-            let title = heading
-                .get(1)
-                .expect("the text of a heading should take part in every match");
-            return Some(Heading { line: index, title });
-        }
-    }
-    None
+    heading_line(text).map(|(heading, _)| heading)
 }
 
-/// Returns whether `line` closes the block that the fence `opened` opens: a
-/// run of the fence's character at least as long as the fence.
-fn closes(line: &str, opened: &str) -> bool {
-    patterns::FENCE_CLOSE
-        .match_start(line)
-        .and_then(|close| close.get(1))
-        .is_some_and(|run| run.starts_with(opened))
+/// Keeps the original line, including its indentation, for replacement.
+pub(crate) fn heading_line(text: &str) -> Option<(Heading<'_>, &str)> {
+    let mut comment = CommentBlock::default();
+    let lines = block_lines(text, |_, line| comment.visit(line));
+    lines.enumerate().find_map(|(index, line)| {
+        let BlockLine::Prose(line) = line else {
+            return None;
+        };
+        let heading = patterns::HEADING.match_start(line)?;
+        let title = heading.get(1).expect("each heading captures its title");
+        Some((Heading { line: index, title }, line))
+    })
 }

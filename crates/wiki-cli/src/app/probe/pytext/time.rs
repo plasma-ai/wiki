@@ -1,16 +1,10 @@
-//! Python's `datetime` and `zoneinfo`, as v1 writes a stamp and reads one
-//! back: `strftime`, `strptime`, the pattern `strptime` reads by, and v1's
-//! judge of a zone file.
+//! Date and time formatting, parsing and time zone lookup.
 //!
-//! A failure is answered as `None`, as the reference side answers it, since
-//! v1 reads these errors alike: a key `zoneinfo` takes for none, an instant
-//! outside the years Python holds, a text that does not read. A zone file
-//! that cannot be used is answered as v1's `ValueError`, with the reason v1
-//! gives between the parentheses of its settings error as the text. A zone
-//! whose file no folder of the search path holds is a refusal, and so is a
-//! format whose pattern the regex gateway does not compile.
+//! An unparseable stamp or an instant outside Python's year range returns
+//! null. A pattern the regex engine cannot compile is a refusal.
 
 use std::any;
+use std::path::PathBuf;
 
 use serde_json::Value;
 use serde_json::json;
@@ -28,7 +22,6 @@ use crate::app::probe::PythonException;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "strftime",
@@ -52,27 +45,14 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers the instant `instant`, in seconds since the epoch, written in
-/// `format` in `zone`, a key of `zoneinfo` or `None` for UTC.
+/// Formats a Unix timestamp in seconds, using UTC for a null zone.
 fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let format = format(arguments)?;
+    let format = format(arguments.text("format")?)?;
     let instant = arguments.wide_integer("instant")?;
-    let zone = arguments.optional_text("zone")?;
-    let tz = match zone.map(|key| TzInfo::zoneinfo(key, arguments.tzpath())) {
-        None => TzInfo::UTC,
-        Some(Ok(tz)) => tz,
-        Some(Err(error @ ZoneInfoError::NotFound { .. })) => {
-            return Ok(ProbeOutcome::Refused(probe::chain(&error)));
-        }
-        Some(Err(error)) => {
-            return Ok(match error.reason() {
-                Some(text) => ProbeOutcome::Raised {
-                    exception: PythonException::ValueError,
-                    text,
-                },
-                None => ProbeOutcome::Returned(Value::Null),
-            });
-        }
+    let key = arguments.optional_text("zone")?;
+    let tz = match zone(key, &arguments.config.tzpath) {
+        Ok(tz) => tz,
+        Err(outcome) => return Ok(outcome),
     };
     let stamp = DateTime::fromtimestamp(instant, &tz)
         .ok()
@@ -80,12 +60,11 @@ fn strftime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     Ok(ProbeOutcome::Returned(Value::from(stamp)))
 }
 
-/// Answers what `data_string` reads as in `format`: the date and the time,
-/// the offset in microseconds or `None` for a naive datetime, and the text
-/// the datetime is written in `format` again.
+/// Returns the date and time, offset in microseconds and reformatted stamp.
+/// The offset is null for a naive datetime.
 fn strptime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("data_string")?;
-    let format = format(arguments)?;
+    let format = format(arguments.text("format")?)?;
     let moment = match DateTime::strptime(text, &format) {
         Ok(moment) => moment,
         Err(error @ StrptimeError::Uncompiled(_)) => {
@@ -93,41 +72,65 @@ fn strptime(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
         }
         Err(_) => return Ok(ProbeOutcome::Returned(Value::Null)),
     };
-    let fields = [
-        i64::from(moment.year()),
-        i64::from(moment.month()),
-        i64::from(moment.day()),
-        i64::from(moment.hour()),
-        i64::from(moment.minute()),
-        i64::from(moment.second()),
-    ];
     let offset = moment.offset().map(|offset| offset.microseconds());
     let stamp = moment.strftime(&format);
-    Ok(ProbeOutcome::Returned(json!([fields, offset, stamp])))
+    Ok(ProbeOutcome::Returned(json!([
+        fields(&moment),
+        offset,
+        stamp
+    ])))
 }
 
-/// Answers the pattern a text in `format` is read by.
 fn strptime_pattern(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let format = format(arguments)?;
+    let format = format(arguments.text("format")?)?;
     Ok(ProbeOutcome::Returned(Value::from(format.pattern())))
 }
 
-/// Answers why the TZif data `data` cannot write stamps, in v1's words, or
-/// `None` where it can.
+/// Returns the reason a TZif file cannot supply timestamps, or null.
 fn refusal(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let data = arguments.bytes("data")?;
     let reason = tzif::refusal(&data).map(|reason| reason.to_string());
     Ok(ProbeOutcome::Returned(Value::from(reason)))
 }
 
-/// Reads the argument of the parameter `format`, a timestamp format of the
-/// directives v1 takes.
-fn format(arguments: &mut Arguments<'_>) -> Result<Format, InvalidRequestError> {
-    let Ok(format) = Format::new(arguments.text("format")?) else {
+pub(in crate::app::probe) fn format(text: &str) -> Result<Format, InvalidRequestError> {
+    let Ok(format) = Format::new(text) else {
         return Err(InvalidRequestError::WrongType {
             name: "format",
             expected: "a format of the directives v1 takes",
         });
     };
     Ok(format)
+}
+
+/// A missing zone file is a refusal because Python can fall back to `tzdata`.
+/// An invalid key returns null. An unreadable or malformed file raises `ValueError`.
+pub(in crate::app::probe) fn zone(
+    key: Option<&str>,
+    tzpath: &[PathBuf],
+) -> Result<TzInfo, ProbeOutcome> {
+    let Some(key) = key else {
+        return Ok(TzInfo::UTC);
+    };
+    TzInfo::zoneinfo(key, tzpath).map_err(|error| match error {
+        ZoneInfoError::NotFound { .. } => ProbeOutcome::Refused(probe::chain(&error)),
+        error => match error.reason() {
+            Some(text) => ProbeOutcome::Raised {
+                exception: PythonException::ValueError,
+                text,
+            },
+            None => ProbeOutcome::Returned(Value::Null),
+        },
+    })
+}
+
+pub(in crate::app::probe) fn fields(moment: &DateTime) -> [i64; 6] {
+    [
+        i64::from(moment.year()),
+        i64::from(moment.month()),
+        i64::from(moment.day()),
+        i64::from(moment.hour()),
+        i64::from(moment.minute()),
+        i64::from(moment.second()),
+    ]
 }

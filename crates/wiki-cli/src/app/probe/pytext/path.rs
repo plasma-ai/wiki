@@ -1,17 +1,13 @@
-//! Python's paths: `os.path.realpath`, and how `pathlib` parses, joins and
-//! changes a path.
+//! Python path resolution and `pathlib` operations.
 //!
-//! Where `pathlib` raises a `ValueError`, an answer is `None`, as the
-//! reference side answers it: v1 reads none of those messages.
+//! The comparison ignores the text of `pathlib` errors and returns null
+//! when Python raises `ValueError`.
 
 use std::any;
 use std::fs;
 use std::fs::File;
-use std::io;
 use std::os::unix;
 use std::path::Path;
-use std::path::PathBuf;
-use std::process;
 
 use serde_json::Value;
 use serde_json::json;
@@ -24,12 +20,8 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
+use crate::app::probe::tree;
 
-/// What stands in an answer of `os_path_realpath` for the resolved folder the
-/// tree is built in, which differs from one side to the other.
-const ROOT: &str = "<root>";
-
-/// The entries, in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "os_path_realpath",
@@ -77,52 +69,27 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers the path `path` names below a folder that holds the tree `tree`,
-/// as `realpath` resolves it and as `Path.resolve` does, with [`ROOT`] for
-/// the resolved folder. The tree is built in a folder of its own and removed
-/// once it is resolved. That folder is below the folder for temporary files,
-/// which may be relative, so the working folder must be readable.
+/// Returns both `realpath` and `Path.resolve` spellings with a common `<root>`.
 fn realpath(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let tree = arguments.text_lists("tree")?;
+    let entries = arguments.text_lists("tree")?;
     let path = arguments.text("path")?;
-    let cwd = arguments.cwd().ok_or_else(|| {
-        InvalidRequestError::Unbuilt(io::Error::other("the working folder cannot be read"))
-    })?;
-    let folder = fresh(arguments.temp()).map_err(InvalidRequestError::Unbuilt)?;
-    let outcome = resolved(&folder, cwd, &tree, path);
-    let removed = fs::remove_dir_all(&folder);
-    let outcome = outcome?;
-    removed.map_err(InvalidRequestError::Unbuilt)?;
-    Ok(outcome)
-}
-
-/// Builds the tree `tree` in `folder` and answers the path `path` names
-/// below it, resolved from the working folder `cwd`.
-fn resolved(
-    folder: &Path,
-    cwd: &Path,
-    tree: &[Vec<&str>],
-    path: &str,
-) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = folder.to_string_lossy();
-    build(&root, tree)?;
-    let real = path::realpath(folder, cwd).map_err(unresolved)?;
-    let real = real.to_string_lossy();
-    match path::realpath(Path::new(&format!("{root}/{path}")), cwd) {
-        Ok(resolved) => {
-            let rooted = rooted(&resolved.to_string_lossy(), &real);
-            Ok(ProbeOutcome::Returned(json!([rooted, rooted])))
+    // The temporary directory may itself be relative.
+    let cwd = arguments.cwd()?;
+    tree::in_temp(arguments, |folder| {
+        let root = folder.to_string_lossy();
+        build(&root, &entries)?;
+        let real = tree::resolve(folder, cwd)?;
+        match path::realpath(Path::new(&format!("{root}/{path}")), cwd) {
+            Ok(resolved) => {
+                let rooted = tree::rooted(&resolved.to_string_lossy(), &real.to_string_lossy());
+                Ok(ProbeOutcome::Returned(json!([rooted, rooted])))
+            }
+            Err(error @ RealpathError::EmbeddedNull) => Ok(ProbeOutcome::Raised {
+                exception: PythonException::ValueError,
+                text: error.to_string(),
+            }),
         }
-        Err(error @ RealpathError::EmbeddedNull) => Ok(ProbeOutcome::Raised {
-            exception: PythonException::ValueError,
-            text: error.to_string(),
-        }),
-    }
-}
-
-/// Returns the request error of a tree whose folder does not resolve.
-fn unresolved(error: RealpathError) -> InvalidRequestError {
-    InvalidRequestError::Unbuilt(io::Error::other(error))
+    })
 }
 
 /// Builds the tree `tree` below `root`: each entry is a folder (`dir` and
@@ -152,28 +119,6 @@ fn build(root: &str, tree: &[Vec<&str>]) -> Result<(), InvalidRequestError> {
         made.map_err(InvalidRequestError::Unbuilt)?;
     }
     Ok(())
-}
-
-/// Returns `resolved` with [`ROOT`] in place of the folder `real` where it
-/// opens with that folder.
-pub(in crate::app::probe) fn rooted(resolved: &str, real: &str) -> String {
-    match resolved.strip_prefix(real) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{ROOT}{rest}"),
-        _ => resolved.to_owned(),
-    }
-}
-
-/// Makes a folder of its own in `temp` and returns it.
-pub(in crate::app::probe) fn fresh(temp: &Path) -> io::Result<PathBuf> {
-    let mut count = 0_u32;
-    loop {
-        let folder = temp.join(format!("wiki-probe-{}-{count}", process::id()));
-        match fs::create_dir(&folder) {
-            Ok(()) => return Ok(folder),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => count += 1,
-            Err(error) => return Err(error),
-        }
-    }
 }
 
 /// Answers what `pathlib` makes of `path`: its text, its parts, its name,

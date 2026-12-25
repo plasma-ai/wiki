@@ -1,14 +1,10 @@
-//! Python's `datetime` and `zoneinfo`, as v1 writes a timestamp and reads one
-//! back.
+//! Timestamp formats, calendar arithmetic and time zones for wiki stamps.
 //!
-//! A [`Format`] holds the directives v1 takes in a timestamp format, `%Y`,
-//! `%m`, `%d`, `%H`, `%M`, `%S`, `%z` and `%%`, with literal text around
-//! them. [`DateTime::strftime`] writes a [`DateTime`] in a format as CPython
-//! 3.14's `datetime.strftime` does, and [`DateTime::strptime`] reads one as
-//! its `datetime.strptime` does: by the pattern `_strptime` builds from the
-//! format, run through the regex gateway. A [`TzInfo`] is UTC or a zone of
-//! `zoneinfo`, built from the file that names it on `zoneinfo`'s search
-//! path, once [`tzif::refusal`] finds its data can write stamps.
+//! [`DateTime::strftime`] writes a stamp and [`DateTime::strptime`] reads it
+//! using CPython 3.14's directive patterns. A [`TzInfo`] is UTC or a zone
+//! loaded from a TZif file on the configured [search path](tzpath).
+
+use jiff::civil;
 
 mod datetime;
 mod format;
@@ -25,3 +21,16 @@ pub use crate::time::format::InvalidFormatError;
 pub use crate::time::zone::TzInfo;
 pub use crate::time::zone::ZoneInfoError;
 pub use crate::time::zone::tzpath;
+
+const EPOCH: civil::DateTime = civil::datetime(1970, 1, 1, 0, 0, 0, 0);
+const SECONDS_PER_HOUR: i32 = 60 * 60;
+const SECONDS_PER_DAY: i32 = 24 * SECONDS_PER_HOUR;
+
+/// The Gregorian calendar repeats every 400 years, including weekdays.
+const CYCLE_YEARS: i16 = 400;
+
+fn cycle_seconds() -> i64 {
+    civil::date(1 + CYCLE_YEARS, 1, 1)
+        .duration_since(civil::date(1, 1, 1))
+        .as_secs()
+}

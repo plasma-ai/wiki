@@ -1,22 +1,15 @@
-//! Python's paths on a POSIX system, as v1 spells and resolves them:
-//! `os.path.realpath` over the file system, and the parsing of `pathlib`'s
-//! paths.
+//! Python's POSIX paths and their spelling in diagnostics.
 //!
-//! Rust's own paths read a text otherwise: `std::path::Path` keeps a `.` that
-//! opens a path, reads `//` as `/`, keeps the separators it was given when it
-//! is written out, and splits a name such as `..md` at another dot. Its
-//! `parent` of one name is empty and of `/` is `None`, its `strip_prefix` of
-//! a path by itself is empty, and its `join("")` adds a separator, where
-//! `pathlib` gives `.`, `/`, `.` and nothing, so the spelling of a page path
-//! goes through [`PurePath`]. And `std::fs::canonicalize` fails where a part
-//! of the path is missing and gives a name the case it has on the disk,
-//! where Python resolves what is there and keeps the rest as it is typed.
+//! [`PurePath`] implements `pathlib`'s lexical rules for anchors, separators,
+//! parents and suffixes. [`realpath`] follows symlinks on disk, preserving
+//! missing components and the caller's capitalization.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fmt;
+use std::fmt::Write as _;
 use std::fs;
 use std::iter;
 use std::os::unix::ffi::OsStrExt as _;
@@ -30,56 +23,34 @@ use crate::repr;
 /// The separator of a path's parts.
 const SEP: char = '/';
 
-/// Returns the path `path` names with every link on it resolved, as
-/// `os.path.realpath` does when it is not strict.
+/// Resolves symlinks like non-strict `os.path.realpath`.
 ///
-/// The parts are read from the left. A part that is a link is replaced by
-/// its target, read from the folder the link is in, or from the root where
-/// the target is absolute. A part that is no link is kept as it is typed,
-/// in the case it is typed in, whatever case the file system gives the name
-/// it finds, and so is a part that cannot be read, a missing one among
-/// them, with the parts after it read on from there. A `..` takes out the
-/// part before it, once the links before it are resolved. A link met again
-/// before its own target is resolved closes a loop, and is kept as it is. A
-/// relative path is read from `cwd`, the working folder, which Python reads
-/// with `os.getcwd()`: the caller reads it, and only a relative path needs
-/// it.
-///
-/// `pathlib`'s `Path.resolve` gives this path too: in the oracle's
-/// interpreter it is `realpath` of the text of the path, which holds no `.`
-/// part, no `..` part and no doubled separator, so it is already the text
-/// of a `pathlib` path.
+/// Resolution starts at `cwd` for relative paths. Each link target is
+/// resolved relative to its containing folder or from the root if absolute.
+/// A following `..` applies to the resolved target. Missing or unreadable
+/// names and links that close a loop retain their original spelling.
 ///
 /// # Errors
 ///
-/// Returns [`RealpathError::EmbeddedNull`] for a path that holds a NUL,
-/// which Python refuses with a `ValueError`.
+/// Returns [`RealpathError::EmbeddedNull`] for a path containing a NUL.
 pub fn realpath(path: &Path, cwd: &Path) -> Result<PathBuf, RealpathError> {
     let filename = path.as_os_str().as_bytes();
-    let mut rest: Vec<Pending> = filename
-        .split(|&byte| byte == b'/')
-        .rev()
-        .map(|part| Pending::Part(part.to_vec()))
-        .collect();
-    let mut parts = rest.len();
+    let mut pending: Vec<_> = pending_parts(filename).collect();
     let mut resolved = if filename.starts_with(b"/") {
         b"/".to_vec()
     } else {
         cwd.as_os_str().as_bytes().to_vec()
     };
     let mut seen: HashMap<Vec<u8>, Option<Vec<u8>>> = HashMap::new();
-    while parts > 0
-        && let Some(pending) = rest.pop()
-    {
-        let name = match pending {
+    while let Some(next) = pending.pop() {
+        let name = match next {
             Pending::Part(name) => name,
             Pending::Resolved(link) => {
                 seen.insert(link, Some(resolved.clone()));
                 continue;
             }
         };
-        parts -= 1;
-        if name.is_empty() || (name == b".") {
+        if name.is_empty() || name == b"." {
             continue;
         }
         if name == b".." {
@@ -90,8 +61,7 @@ pub fn realpath(path: &Path, cwd: &Path) -> Result<PathBuf, RealpathError> {
             }
             continue;
         }
-        // NOTE: Python's lstat refuses a NUL, and Rust's `read_link` reads it
-        // as a failed call, which this function reads as a missing part.
+        // Python rejects a NUL even in a missing component.
         if name.contains(&0) {
             return Err(RealpathError::EmbeddedNull);
         }
@@ -100,9 +70,8 @@ pub fn realpath(path: &Path, cwd: &Path) -> Result<PathBuf, RealpathError> {
             joined.push(b'/');
         }
         joined.extend_from_slice(&name);
-        // NOTE: Python calls `lstat` before it looks a link up among those
-        // it has met and `readlink` after; `read_link` fails wherever either
-        // fails or the part is no link, so one call does for both.
+        // Like Python's lstat, this check precedes the cache lookup. A
+        // failed read_link also covers files that are not links.
         let Ok(target) = fs::read_link(OsStr::from_bytes(&joined)) else {
             resolved = joined;
             continue;
@@ -112,20 +81,17 @@ pub fn realpath(path: &Path, cwd: &Path) -> Result<PathBuf, RealpathError> {
             resolved = known.clone().unwrap_or(joined);
             continue;
         }
-        let target = target.into_os_string().into_vec();
+        let target = target.as_os_str().as_bytes();
         if target.starts_with(b"/") {
             resolved = b"/".to_vec();
         }
         seen.insert(joined.clone(), None);
-        rest.push(Pending::Resolved(joined));
-        let before = rest.len();
-        rest.extend(
-            target
-                .split(|&byte| byte == b'/')
-                .rev()
-                .map(|part| Pending::Part(part.to_vec())),
-        );
-        parts += rest.len() - before;
+        // Only cache a resolved target if another component can use it.
+        // The in-progress entry above still detects a loop in the final link.
+        if !pending.is_empty() {
+            pending.push(Pending::Resolved(joined));
+        }
+        pending.extend(pending_parts(target));
     }
     Ok(PathBuf::from(OsString::from_vec(resolved)))
 }
@@ -133,77 +99,78 @@ pub fn realpath(path: &Path, cwd: &Path) -> Result<PathBuf, RealpathError> {
 /// A failed [`realpath`].
 #[derive(Debug, thiserror::Error)]
 pub enum RealpathError {
-    /// The path holds a NUL, which no call of the operating system takes.
-    /// The message is that of the `ValueError` Python raises.
+    /// Python raises `ValueError` for a NUL in the path.
     #[error("lstat: embedded null character in path")]
     EmbeddedNull,
 }
 
-/// What [`realpath`] has still to read, last first.
+/// A step on the resolution stack.
 enum Pending {
     /// A part of the path, or of a link's target.
     Part(Vec<u8>),
-    /// The link whose target is resolved once the parts above this are read.
+    /// Cache the link's target after resolving all the components above it.
     Resolved(Vec<u8>),
 }
 
-/// Returns a name for a diagnostic. Quote the whole name as Python's
-/// `repr` does if it could start a line, control the terminal or reorder
-/// the text, or if a byte would otherwise be lost.
+/// Components go on the stack in reverse so the leftmost resolves first.
+fn pending_parts(path: &[u8]) -> impl Iterator<Item = Pending> {
+    path.split(|&byte| byte == b'/')
+        .rev()
+        .map(|part| Pending::Part(part.to_vec()))
+}
+
+/// Quotes the entire name with Python's `repr` if it could start a line,
+/// control the terminal, reorder text or lose an invalid UTF-8 byte.
 pub fn diagnostic<T: AsRef<OsStr> + ?Sized>(name: &T) -> Cow<'_, str> {
     let name = name.as_ref();
     if let Some(text) = name.to_str()
-        && !text.chars().any(|c| {
-            matches!(
-                c,
-                '\0'..='\x1f'
-                    | '\x7f'..='\u{9f}'
-                    | '\u{061c}'
-                    | '\u{200e}'..='\u{200f}'
-                    | '\u{2028}'..='\u{202e}'
-                    | '\u{2066}'..='\u{2069}'
-            )
-        })
+        && !text.chars().any(needs_quoting)
     {
         return Cow::Borrowed(text);
     }
     Cow::Owned(py_repr(Path::new(name)))
 }
 
-/// Returns the text Python writes on stderr for the `str` of `path`: a byte
-/// that is no UTF-8 is the surrogate `os.fsdecode` reads it as, which
-/// stderr's `backslashreplace` writes as `\udcXX`.
+fn needs_quoting(c: char) -> bool {
+    matches!(
+        c,
+        '\0'..='\x1f'
+            | '\x7f'..='\u{9f}'
+            | '\u{061c}'
+            | '\u{200e}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Displays a path as Python does on stderr, writing each invalid UTF-8
+/// byte as its `os.fsdecode` surrogate escape `\udcXX`.
 pub fn py_display(path: &Path) -> String {
     let mut text = String::with_capacity(path.as_os_str().len());
     for point in codec::decode_surrogateescape(path.as_os_str().as_bytes()) {
         match char::from_u32(point) {
             Some(c) => text.push(c),
-            // A surrogate is no char: Python's escape names its code point.
-            None => text.push_str(&format!(r"\u{point:04x}")),
+            None => {
+                let _ = write!(text, r"\u{point:04x}");
+            }
         }
     }
     text
 }
 
-/// Returns the text Python's `repr` writes for the `str` of `path`, in which
-/// a byte that is no UTF-8 is the surrogate `os.fsdecode` reads it as.
+/// Quotes a path like Python's `repr(os.fsdecode(path))`.
 pub fn py_repr(path: &Path) -> String {
     repr::py_repr_code_points(codec::decode_surrogateescape(path.as_os_str().as_bytes()))
 }
 
-/// A path as `pathlib` parses it on a POSIX system: the pure path that
-/// stands behind each of v1's `pathlib.Path` values, and its
-/// `pathlib.PurePosixPath`.
+/// A POSIX path normalized by `pathlib`'s lexical rules.
 ///
-/// A path is its anchor, `/`, `//` or nothing, and the names after it. The
-/// text it is made from is read once: empty parts and `.` parts are dropped,
-/// a `..` part is kept, and two separators that open the text are an anchor
-/// of their own, where one or three or more are `/`. Two paths are equal
-/// where their texts are, case and all.
+/// Exactly two leading slashes form the distinct anchor `//`. Any other
+/// positive number becomes `/`. Empty components and `.` disappear, but
+/// `..` survives. Equality compares the normalized spelling, including case.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PurePath {
-    /// The path as `str` writes it: the anchor, then the names joined by
-    /// `/`, or `.` for a path of no anchor and no name.
+    /// A relative path with no names is written as `.`.
     text: String,
     /// The length of the anchor in bytes: 0, 1 or 2.
     anchor: usize,
@@ -213,11 +180,9 @@ impl PurePath {
     /// Returns the path `pathlib` reads from `path`.
     pub fn new(path: &str) -> Self {
         let (anchor, rest) = split_root(path);
-        let names: Vec<&str> = rest
-            .split(SEP)
-            .filter(|name| !name.is_empty() && (*name != "."))
-            .collect();
-        Self::formatted(anchor, &names.join("/"))
+        let mut path = Self::formatted(anchor, "");
+        path.push_names(rest);
+        path
     }
 
     /// Returns the path as `str` and `as_posix` write it.
@@ -227,90 +192,66 @@ impl PurePath {
 
     /// Returns the anchor, then each name, as `parts` gives them.
     pub fn parts(&self) -> impl Iterator<Item = &str> {
-        let anchor = self.anchor_text();
-        iter::once(anchor)
-            .filter(|anchor| !anchor.is_empty())
-            .chain(names(self.tail()))
+        self.is_absolute()
+            .then(|| self.anchor_text())
+            .into_iter()
+            .chain(self.tail().split_terminator(SEP))
     }
 
-    /// Returns the last name, or nothing for a path of none, as `name` does.
+    /// Returns the last name, or an empty string for a path with no names.
     pub fn name(&self) -> &str {
-        let tail = self.tail();
-        tail.rsplit_once(SEP).map_or(tail, |(_, name)| name)
+        Self::name_of(self.tail())
     }
 
-    /// Returns the last name less its suffix, as `stem` does: the name
-    /// where no dot past the dots that open it splits it, or where the stem
-    /// would be dots alone.
+    /// Returns the last name without its [`suffix`](Self::suffix).
     pub fn stem(&self) -> &str {
-        let name = self.name();
-        match name.rfind('.') {
-            Some(dot) if !name[..dot].trim_start_matches('.').is_empty() => &name[..dot],
-            _ => name,
-        }
+        Self::stem_of(self.tail())
     }
 
-    /// Returns the suffix of the last name, as `suffix` does: from its last
-    /// dot, unless that dot is among the dots that open it. A name that ends
-    /// in a dot has the suffix `.`.
+    /// Returns the suffix starting at the last dot, ignoring leading dots.
+    ///
+    /// The suffix of `page.` is `.` and that of `..md` is empty.
     pub fn suffix(&self) -> &str {
         Self::suffix_of(self.tail())
     }
 
-    /// Returns the last component of a normalized relative path string without
-    /// allocating a [`PurePath`], matching [`Self::name`].
+    /// Borrows the last name of a normalized relative path with at least one name.
     pub fn name_of(path: &str) -> &str {
         path.rsplit_once(SEP).map_or(path, |(_, name)| name)
     }
 
-    /// Returns the suffix of a normalized relative path string without
-    /// allocating a [`PurePath`], matching [`Self::suffix`].
+    /// Returns [`Self::suffix`] directly from a normalized relative path.
     pub fn suffix_of(path: &str) -> &str {
-        let name = Self::name_of(path);
-        let name = name.trim_start_matches('.');
-        name.rfind('.').map_or("", |dot| &name[dot..])
+        split_suffix(Self::name_of(path)).1
     }
 
-    /// Returns the stem of a normalized relative path string without
-    /// allocating a [`PurePath`], matching [`Self::stem`].
+    /// Borrows the stem of a normalized relative path with at least one name.
     pub fn stem_of(path: &str) -> &str {
-        let name = path.rsplit_once(SEP).map_or(path, |(_, name)| name);
-        match name.rfind('.') {
-            Some(dot) if !name[..dot].trim_start_matches('.').is_empty() => &name[..dot],
-            _ => name,
-        }
+        split_suffix(Self::name_of(path)).0
     }
 
-    /// Returns the parent directory text of a normalized relative path string
-    /// without allocating a [`PurePath`], matching [`Self::parent`]'s string
-    /// representation (`"."` for a single-component path).
+    /// Returns [`Self::parent`] directly from a normalized relative path,
+    /// using `.` for the parent of a single name.
     pub fn parent_of(path: &str) -> &str {
         path.rsplit_once(SEP).map_or(".", |(parent, _)| parent)
     }
 
-    /// Returns the path less its last name, as `parent` does: the path
-    /// itself where it has no name.
+    /// Returns the path without its last name, or itself if it has no names.
     #[must_use]
     pub fn parent(&self) -> Self {
-        let tail = self.tail();
-        if tail.is_empty() {
-            return self.clone();
-        }
-        let rest = tail.rsplit_once(SEP).map_or("", |(rest, _)| rest);
-        Self::formatted(self.anchor_text(), rest)
+        let parent = self
+            .tail()
+            .rsplit_once(SEP)
+            .map_or("", |(parent, _)| parent);
+        Self::formatted(self.anchor_text(), parent)
     }
 
-    /// Returns each path above this one, the nearest first, down to the
-    /// anchor alone, as `parents` gives them.
+    /// Returns ancestors in order from the immediate parent to the anchor.
     pub fn parents(&self) -> impl Iterator<Item = Self> {
-        let mut current = self.clone();
-        iter::from_fn(move || {
-            if current.tail().is_empty() {
-                return None;
-            }
-            current = current.parent();
-            Some(current.clone())
+        iter::successors(Some(self.clone()), |path| {
+            (!path.tail().is_empty()).then(|| path.parent())
         })
+        .skip(1)
     }
 
     /// Returns whether the path has an anchor, as `is_absolute` does.
@@ -318,70 +259,73 @@ impl PurePath {
         self.anchor > 0
     }
 
-    /// Returns `other` read from this path, as the `/` operator and
-    /// `joinpath` give it: `other` itself where it is absolute.
+    /// Joins `other` to this path. An absolute `other` replaces it.
     #[must_use]
     pub fn joinpath(&self, other: &str) -> Self {
         if other.starts_with(SEP) {
             return Self::new(other);
         }
-        let mut joined = self.text.clone();
-        if !joined.ends_with(SEP) {
-            joined.push(SEP);
-        }
-        joined.push_str(other);
-        Self::new(&joined)
+        let mut joined = self.clone();
+        joined.push_names(other);
+        joined
     }
 
-    /// Returns the names of this path past those of `other`, as
-    /// `relative_to` does: `other` must be this path, or one of its
-    /// [`Self::parents`]. `None` where it is not, where Python raises a
-    /// `ValueError`.
+    fn push_names(&mut self, path: &str) {
+        for name in path.split(SEP) {
+            if name.is_empty() || name == "." {
+                continue;
+            }
+            if self.text == "." {
+                self.text.clear();
+            } else if self.text.len() > self.anchor {
+                self.text.push(SEP);
+            }
+            self.text.push_str(name);
+        }
+    }
+
+    /// Returns the path relative to `other`, or `None` if `other` is neither
+    /// this path nor an ancestor.
     pub fn relative_to(&self, other: &Self) -> Option<Self> {
-        if self.anchor_text() != other.anchor_text() {
+        self.relative_tail(other)
+            .map(|tail| Self::formatted("", tail))
+    }
+
+    /// Returns whether `other` is this path or one of its [`Self::parents`].
+    pub fn is_relative_to(&self, other: &Self) -> bool {
+        self.relative_tail(other).is_some()
+    }
+
+    /// A prefix must match both the anchor and whole components.
+    fn relative_tail(&self, other: &Self) -> Option<&str> {
+        if self.anchor != other.anchor {
             return None;
         }
-        let mut ours = names(self.tail());
-        for theirs in names(other.tail()) {
-            if ours.next() != Some(theirs) {
-                return None;
-            }
+        let base = other.tail();
+        let rest = self.tail().strip_prefix(base)?;
+        if base.is_empty() || rest.is_empty() {
+            Some(rest)
+        } else {
+            rest.strip_prefix(SEP)
         }
-        let rest: Vec<&str> = ours.collect();
-        Some(Self::formatted("", &rest.join("/")))
     }
 
-    /// Returns whether `other` is this path or one of its [`Self::parents`],
-    /// as `is_relative_to` does.
-    pub fn is_relative_to(&self, other: &Self) -> bool {
-        self.relative_to(other).is_some()
-    }
-
-    /// Returns the path with its last name replaced by `name`, as
-    /// `with_name` does. `None` where Python raises a `ValueError`: `name` is
-    /// empty, `.` or holds a separator, or the path has no name.
+    /// Replaces the last name. Returns `None` if there is no name to replace
+    /// or if `name` is empty, is `.` or contains a separator.
     #[must_use]
     pub fn with_name(&self, name: &str) -> Option<Self> {
-        if name.is_empty() || name.contains(SEP) || (name == ".") {
+        let current = self.name();
+        if current.is_empty() || name.is_empty() || name.contains(SEP) || name == "." {
             return None;
         }
-        let tail = self.tail();
-        if tail.is_empty() {
-            return None;
-        }
-        let rest = tail.rsplit_once(SEP).map_or("", |(rest, _)| rest);
-        let tail = if rest.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{rest}/{name}")
-        };
-        Some(Self::formatted(self.anchor_text(), &tail))
+        let mut path = self.clone();
+        path.text.truncate(path.text.len() - current.len());
+        path.text.push_str(name);
+        Some(path)
     }
 
-    /// Returns the path with the suffix of its last name replaced by
-    /// `suffix`, or taken off where `suffix` is empty, as `with_suffix` does.
-    /// `None` where Python raises a `ValueError`: the path has no name,
-    /// `suffix` opens with no dot, or the name it makes is no name.
+    /// Replaces the suffix, removing it if `suffix` is empty. Returns `None`
+    /// if a nonempty suffix lacks a leading dot or [`Self::with_name`] fails.
     #[must_use]
     pub fn with_suffix(&self, suffix: &str) -> Option<Self> {
         let stem = self.stem();
@@ -391,8 +335,7 @@ impl PurePath {
         self.with_name(&format!("{stem}{suffix}"))
     }
 
-    /// Returns the path of the anchor `anchor` and the names `tail` holds,
-    /// joined by `/`.
+    /// Combines an anchor and a normalized tail.
     fn formatted(anchor: &str, tail: &str) -> Self {
         let text = if anchor.is_empty() && tail.is_empty() {
             ".".to_owned()
@@ -410,7 +353,7 @@ impl PurePath {
         &self.text[..self.anchor]
     }
 
-    /// Returns the names, joined by `/`: empty for a path of none.
+    /// Returns names joined by `/`, treating `.` as an empty tail.
     fn tail(&self) -> &str {
         let tail = &self.text[self.anchor..];
         if tail == "." { "" } else { tail }
@@ -423,9 +366,7 @@ impl fmt::Display for PurePath {
     }
 }
 
-/// Splits `path` into its anchor and the rest, as `posixpath.splitroot`
-/// does: two separators that open it are its anchor, and one, or three or
-/// more, are `/`, the rest keeping those past the first.
+/// Splits off the POSIX anchor, preserving exactly two leading slashes.
 fn split_root(path: &str) -> (&str, &str) {
     if !path.starts_with(SEP) {
         ("", path)
@@ -436,10 +377,9 @@ fn split_root(path: &str) -> (&str, &str) {
     }
 }
 
-/// Returns the names `tail` joins with `/`: none for an empty text.
-fn names(tail: &str) -> impl Iterator<Item = &str> {
-    (!tail.is_empty())
-        .then(|| tail.split(SEP))
-        .into_iter()
-        .flatten()
+fn split_suffix(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if !name[..dot].trim_start_matches('.').is_empty() => name.split_at(dot),
+        _ => (name, ""),
+    }
 }

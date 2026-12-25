@@ -1,10 +1,7 @@
-//! The one parallel shape of the engine: an order-preserving map over an
-//! indexed list, on the ambient thread pool.
+//! Parallel work on the caller's thread pool.
 //!
-//! A worker returns what it found, the notices among it, and never prints
-//! or writes state another worker reads; the caller then takes the answers
-//! in the list's order, so what a run emits never turns on how the work was
-//! scheduled. The binary sizes the pool, and this crate builds none.
+//! Workers return data and notices. Only the caller publishes results,
+//! in input order, so scheduling cannot change what a command reports.
 
 use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelIterator;
@@ -13,18 +10,12 @@ use rayon::iter::ParallelIterator as _;
 use crate::context::Context;
 use crate::context::Interrupted;
 
-/// Applies `work` to each item of `items` on the ambient pool, and returns
-/// the answers in the order of `items`.
-///
-/// Each call first checks `context`, so once the run is asked to stop, the
-/// items not yet begun are passed by.
+/// Maps items in parallel and checks for cancellation before each item.
 ///
 /// # Errors
 ///
-/// Returns the error of the first item in the order of `items` whose work
-/// failed, an item passed by on an interrupt among them as
-/// `E::from(Interrupted)`, so which error a run reports never turns on which
-/// thread reached its item first.
+/// Returns the first error in input order. An item skipped on cancellation
+/// contributes `E::from(Interrupted)` at its original position.
 pub fn map<I, U, E>(
     items: I,
     context: Context<'_>,
@@ -43,9 +34,8 @@ where
         .collect()
 }
 
-/// Applies `work` as [`map`] does, with scratch space local to each worker.
-/// Keeps each result in input order, including an interruption for each
-/// item passed by, so the caller can collect notices before the first error.
+/// Gives workers local scratch space. Keep every result in input order
+/// so the caller can collect notices up to the first error.
 pub(crate) fn map_with_scratch<I, S, U, E>(
     items: I,
     context: Context<'_>,

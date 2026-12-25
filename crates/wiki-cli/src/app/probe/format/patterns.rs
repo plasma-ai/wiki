@@ -1,12 +1,8 @@
-//! The patterns of the page format the probe answers for, each under the
-//! name its row of the format map states.
+//! Pattern comparisons for page formatting.
 //!
-//! A request gives the text a pattern runs over, and the answer holds what
-//! each operation the entry lists finds in it, as Python's `re` names the
-//! operation: a match as the span of each group by its number, the whole
-//! match first, and then the named groups, with every position a count of
-//! code points. A pattern built for a key also takes the key, and its
-//! answer holds the text it built, as `pattern`.
+//! Each entry selects the Python `re` operations to run. A match lists spans
+//! in code points, first by group number and then by name. A pattern built
+//! for a key includes its source in the reply.
 
 use std::ops::Range;
 
@@ -23,9 +19,8 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// An operation of Python's `re` that a compiled pattern answers, as v1
-/// calls it on the pattern; `findall`, `split` and `sub` step through the
-/// matches of `finditer`.
+/// A Python `re` operation. The comparison uses `finditer` for operations
+/// that consume successive matches, including `findall`, `split` and `sub`.
 #[derive(Clone, Copy)]
 pub(in crate::app::probe) enum Operation {
     /// `search`: the first match.
@@ -49,8 +44,7 @@ impl Operation {
         }
     }
 
-    /// Returns what the operation finds with `pattern` in `text`: a match or
-    /// none, or for `finditer` the list of every match.
+    /// Returns a match or null, or the list of all matches for `finditer`.
     fn found(self, pattern: &Pattern, text: &str) -> Value {
         match self {
             Self::Search => probe::found(pattern, text, pattern.search(text).as_ref()),
@@ -64,14 +58,11 @@ impl Operation {
     }
 }
 
-/// The key a pattern built for a key is built for where `--list` reads its
-/// flags.
+/// Pattern flags are independent of the key, so `--list` can use an empty one.
 const ANY_KEY: &str = "";
 
-/// Makes the entry of a static of the gateway, which answers under its name
-/// with the operations v1 calls on it: `gateway!(LINK_ROW, [Match])`.
-/// Give the full Rust path for a static outside `wiki_format::patterns`:
-/// `gateway!(GLOB_STAR_RUN, wiki_core::glob::STAR_RUN, [Finditer])`.
+/// Registers a compiled pattern and its operations. Supply the full Rust
+/// path for patterns outside `wiki_format::patterns`.
 macro_rules! gateway {
     ($name:ident, [$($operation:ident),+]) => {
         gateway!($name, wiki_format::patterns::$name, [$($operation),+])
@@ -95,9 +86,7 @@ macro_rules! gateway {
 
 pub(in crate::app::probe) use gateway;
 
-/// Makes the entry of a hand scanner, which answers under the name of its
-/// static with the operations v1 calls on the pattern it stands for:
-/// `scanner!(FENCE_OPEN, [Match], fence_open)`.
+/// Registers a hand-written scanner under the pattern's name.
 macro_rules! scanner {
     ($name:ident, [$($operation:ident),+], $answer:ident) => {
         PatternEntry {
@@ -111,10 +100,7 @@ macro_rules! scanner {
     };
 }
 
-/// Makes the entry of a function that builds a pattern for a key, which
-/// answers under its name with the operations v1 calls on the pattern and
-/// the text it built:
-/// `built!(key_value, patterns::key_value(ANY_KEY), [Search], key_value)`.
+/// Registers a pattern built from the key in each request.
 macro_rules! built {
     ($name:ident, $flags:expr, [$($operation:ident),+], $answer:ident) => {
         PatternEntry {
@@ -128,7 +114,6 @@ macro_rules! built {
     };
 }
 
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[PatternEntry] = &[
     gateway!(LINK_ROW, [Match]),
     gateway!(REGION_DIRECTIVE, [Fullmatch]),
@@ -264,8 +249,7 @@ fn block_body(
     built(&patterns::block_body(key), operations, arguments)
 }
 
-/// Answers what each of `operations` finds with `pattern` in the text of a
-/// request.
+/// Runs a compiled pattern on the request text.
 pub(in crate::app::probe) fn operated(
     pattern: &Pattern,
     operations: &[Operation],
@@ -275,8 +259,7 @@ pub(in crate::app::probe) fn operated(
     Ok(ProbeOutcome::Returned(found(pattern, operations, text)))
 }
 
-/// Answers as [`operated`] does, with the text of `pattern`, which was built
-/// for the key of the request.
+/// Includes the source of the pattern built for this key.
 fn built(
     pattern: &Pattern,
     operations: &[Operation],
@@ -288,9 +271,7 @@ fn built(
     Ok(ProbeOutcome::Returned(found))
 }
 
-/// Returns what each of `operations` finds with `pattern` in `text`, under
-/// the operation's name. No other runs: one v1 never calls on the pattern
-/// can run out of time on a text v1 puts it to.
+/// Run only the listed operations. Others can time out on the same input.
 fn found(pattern: &Pattern, operations: &[Operation], text: &str) -> Value {
     operations
         .iter()
@@ -307,9 +288,7 @@ fn escaped_wikilink(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Inval
     Ok(ProbeOutcome::Returned(json!({"search": found})))
 }
 
-/// Answers the whole match beside the fence the scanner returns: the pattern
-/// is anchored, so the match runs from the start of the text to the end of
-/// the fence.
+/// The pattern is anchored, so the whole match includes any leading indentation.
 fn fence_open(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let found = patterns::FENCE_OPEN
@@ -318,8 +297,7 @@ fn fence_open(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     Ok(ProbeOutcome::Returned(json!({"match": found})))
 }
 
-/// Answers the opening run of backticks beside each span the scanner
-/// returns: group 1 of the pattern is the run a match opens with.
+/// Group 1 captures the opening run of backticks.
 fn code_span(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let found: Vec<Value> = patterns::CODE_SPAN
@@ -336,9 +314,7 @@ fn code_span(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
     Ok(ProbeOutcome::Returned(json!({"finditer": found})))
 }
 
-/// Returns a match a scanner found as the spec states it: the span of each
-/// group, the whole match first, and no named group, since the three
-/// patterns have none.
+/// Scanner patterns have numbered groups only. The whole match comes first.
 fn scanned(text: &str, groups: &[Range<usize>]) -> Value {
     let spans: Vec<Value> = groups
         .iter()

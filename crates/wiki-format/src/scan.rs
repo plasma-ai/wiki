@@ -1,23 +1,28 @@
-//! The scans `lint` runs over the lines of a page.
+//! Line-based checks for `lint`.
 //!
-//! A scan reads a text split at its line feeds and names a line by its
-//! number from 1. Except for [`control_characters`] and [`conflict_marker_lines`],
-//! each scan reads the page as
-//! [`crate::mask_code`] masks it, so code a page quotes is never taken for
-//! what it shows.
+//! Line numbers start at one and advance only at LF. Most checks read the
+//! output of [`crate::mask_code`]. Conflict markers and control characters
+//! matter even inside code, so those checks read the source.
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::mem;
 use std::ops::RangeInclusive;
 
 use wiki_pytext::text;
 
 use crate::patterns;
 
-/// Returns the opening and closing lines of conflicts in raw text, including
-/// code blocks. A single conventional Git marker is enough. For a shorter
-/// conflict-marker-size, require a complete group with matching widths so
-/// an ordinary Markdown quotation or underline cannot block a write.
+/// Git's default width, the minimum recognized by [`patterns::CONFLICT_MARKER`].
+/// Shorter markers use their width as an array index.
+pub(crate) const DEFAULT_MARKER_WIDTH: usize = 7;
+
+const NO_LINT: &str = "no-lint";
+
+/// Returns the opening and closing lines of conflicts in raw text.
+///
+/// A single conventional Git marker is enough. Shorter markers must form a
+/// complete group of one width so a quote or underline cannot block a write.
 pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
     let short = text.contains("< ") && text.contains("> ") && text.contains("\n=");
     if !short && !text.contains("<<<<<<<") && !text.contains(">>>>>>>") {
@@ -26,7 +31,7 @@ pub fn conflict_marker_lines(text: &str) -> Vec<usize> {
     let mut found = Vec::new();
     // A comparison or quotation inside a conflict may look like a marker
     // of another width. Each width keeps its own opening until it closes.
-    let mut openings = [None; 7];
+    let mut openings = [None; DEFAULT_MARKER_WIDTH];
     for (number, line) in (1..).zip(text.split('\n')) {
         if patterns::CONFLICT_MARKER.match_start(line).is_some() {
             found.push(number);
@@ -62,40 +67,31 @@ pub(crate) fn short_marker(line: &str) -> Option<(u8, usize)> {
         b'=' => line.strip_suffix('\r').unwrap_or(line),
         _ => return None,
     };
-    (run.len() < 7 && run.bytes().all(|b| b == marker)).then_some((marker, run.len()))
+    (run.len() < DEFAULT_MARKER_WIDTH && run.bytes().all(|b| b == marker))
+        .then_some((marker, run.len()))
 }
 
-/// The directive a region of no lint opens and closes with.
-const NO_LINT: &str = "no-lint";
-
-/// The well-formed regions of a page and the directives out of their place,
-/// as [`parse_regions`] reads them.
+/// The regions and directive errors found by [`parse_regions`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Regions<'t> {
-    /// The well-formed regions, in the order their end directives come.
+    /// Well-formed regions in order of their end directives.
     pub regions: Vec<Region<'t>>,
-    /// The directives out of their place: each nested start and each end
-    /// with no start, in the order they come, and then each start that the
-    /// page leaves open, in the order its directive first opens a region.
+    /// Nested starts and unmatched ends in source order, then unclosed
+    /// regions in the order each directive first opened a region.
     pub errors: Vec<RegionError>,
 }
 
-/// A region of a page: the lines from a start directive to the end of the
-/// same directive.
+/// A region between matching directives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Region<'t> {
     /// The directive, a word of lowercase letters and digits, or several
     /// joined by hyphens.
     pub directive: &'t str,
-    /// The lines from the start directive's to the end directive's, each
-    /// from 1.
+    /// One-based line numbers, including both directives.
     pub lines: RangeInclusive<usize>,
 }
 
-/// A directive out of its place.
-///
-/// Its message is v1's, which `lint` prints as a finding, so it keeps v1's
-/// capital letter.
+/// A misplaced directive, displayed verbatim as a lint finding.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RegionError {
     /// A start inside an open region of its directive.
@@ -124,8 +120,7 @@ pub enum RegionError {
     },
 }
 
-/// A character outside the text of a page, which [`control_characters`]
-/// finds.
+/// A control character found by [`control_characters`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlCharacter {
     /// The line that holds it, from 1.
@@ -134,103 +129,79 @@ pub struct ControlCharacter {
     pub character: char,
 }
 
-/// The state of one directive while [`parse_regions`] reads a page.
-struct Open<'t> {
-    /// The directive.
-    directive: &'t str,
-    /// The line of the start of its open region, or `None` where none is
-    /// open.
-    start: Option<usize>,
-    /// Whether a start nested in the open region spoils it, so that its end
-    /// closes no region.
-    poisoned: bool,
+struct OpenRegion {
+    line: usize,
+    nested: bool,
 }
 
-/// Reads the regions of a page from its directives, `<!-- start: <directive>
-/// [words] -->` and `<!-- end: <directive> -->`, each alone on its line.
+/// Pairs `<!-- start: name [words] -->` and `<!-- end: name -->` directives.
 ///
-/// Each directive pairs by itself, so the regions of two directives may
-/// overlap. A start inside an open region of its directive is an error, and
-/// it spoils that region, which then holds nothing. An end with no open
-/// region, and a start still open at the end of the page, are errors too.
-/// A directive must stand alone in both the source `text` and its code
-/// mask `masked`. Removing an inline code span can leave a comment alone
-/// on a line where it was part of an example.
+/// Regions of different names can overlap. A nested start of the same name
+/// invalidates the whole region until its next end. Unmatched starts and
+/// ends are errors too. Each directive must stand alone on the same line
+/// in `text` and `masked`, since removing inline code can expose an example.
 pub fn parse_regions<'t>(masked: &'t str, text: &str) -> Regions<'t> {
     let mut regions = Vec::new();
     let mut errors = Vec::new();
-    // Each directive met in a start, in the order of its first start, which
-    // is the order of the starts left open at the end, and where each is.
-    let mut opens: Vec<Open<'_>> = Vec::new();
-    let mut places: HashMap<&str, usize> = HashMap::new();
-    // A directive is an HTML comment, so a text that holds none holds no
-    // directive.
     if !masked.contains("<!--") {
         return Regions { regions, errors };
     }
+    // Keep each key after it closes so reopening it preserves error order.
+    let mut order = Vec::new();
+    let mut starts: HashMap<&str, Option<OpenRegion>> = HashMap::new();
     let lines = masked.split('\n').zip(text.split('\n'));
-    for (line_number, (line, raw)) in (1..).zip(lines) {
-        if line != raw {
+    for (line, (masked, raw)) in (1..).zip(lines) {
+        if masked != raw {
             continue;
         }
-        let Some(matched) = patterns::REGION_DIRECTIVE.fullmatch(text::strip(line)) else {
+        let Some(matched) = patterns::REGION_DIRECTIVE.fullmatch(text::strip(masked)) else {
             continue;
         };
-        let kind = matched
-            .get(1)
-            .expect("the kind of a directive should take part in every match");
-        let directive = matched
-            .get(2)
-            .expect("the name of a directive should take part in every match");
-        let open = places.get(directive).map(|&at| &mut opens[at]);
-        let start = open.as_ref().and_then(|open| open.start);
+        let kind = matched.get(1).expect("each directive has a start or end");
+        let directive = matched.get(2).expect("each directive has a name");
         if kind == "start" {
-            match (open, start) {
-                (Some(open), Some(_)) => {
-                    errors.push(RegionError::NestedStart {
-                        directive: directive.to_owned(),
-                        line: line_number,
-                    });
-                    open.poisoned = true;
-                }
-                (Some(open), None) => open.start = Some(line_number),
-                (None, _) => {
-                    places.insert(directive, opens.len());
-                    opens.push(Open {
-                        directive,
-                        start: Some(line_number),
-                        poisoned: false,
-                    });
-                }
-            }
-        } else if let (Some(open), Some(start)) = (open, start) {
-            if !open.poisoned {
-                regions.push(Region {
-                    directive,
-                    lines: start..=line_number,
+            let start = starts.entry(directive).or_insert_with(|| {
+                order.push(directive);
+                None
+            });
+            if let Some(open) = start {
+                errors.push(RegionError::NestedStart {
+                    directive: directive.to_owned(),
+                    line,
+                });
+                open.nested = true;
+            } else {
+                *start = Some(OpenRegion {
+                    line,
+                    nested: false,
                 });
             }
-            open.poisoned = false;
-            open.start = None;
+        } else if let Some(open) = starts.get_mut(directive).and_then(Option::take) {
+            if !open.nested {
+                regions.push(Region {
+                    directive,
+                    lines: open.line..=line,
+                });
+            }
         } else {
             errors.push(RegionError::DanglingEnd {
                 directive: directive.to_owned(),
-                line: line_number,
+                line,
             });
         }
     }
-    errors.extend(opens.iter().filter_map(|open| {
-        let line = open.start?;
-        Some(RegionError::DanglingStart {
-            directive: open.directive.to_owned(),
-            line,
-        })
-    }));
+    for directive in order {
+        if let Some(open) = &starts[directive] {
+            errors.push(RegionError::DanglingStart {
+                directive: directive.to_owned(),
+                line: open.line,
+            });
+        }
+    }
     Regions { regions, errors }
 }
 
-/// Returns the lines inside the well-formed regions of no lint of a page,
-/// each from 1, its directives' lines among them.
+/// Returns the one-based lines in valid `no-lint` regions, directives included.
 ///
 /// `masked` and `text` are the mask and source [`parse_regions`] reads.
 pub fn no_lint_lines(masked: &str, text: &str) -> BTreeSet<usize> {
@@ -242,16 +213,11 @@ pub fn no_lint_lines(masked: &str, text: &str) -> BTreeSet<usize> {
         .collect()
 }
 
-/// Returns the lines of a page that hold a wikilink whose brackets a
-/// formatter escaped, `\[\[` or `\[[`, each from 1.
+/// Returns the one-based lines with formatter escapes `\[\[` or `\[[`.
 ///
-/// Such an escape is never in what the tool writes, so it is the sign of a
-/// formatter's damage. A `[` before it is the escape of a description, which
-/// the tool writes, and is no damage. `masked` is the page as
-/// [`parse_regions`] takes it.
+/// An opening `[` before the escape marks an intentional escape in an
+/// index description. Pass the code mask as for [`parse_regions`].
 pub fn escaped_wikilink_lines(masked: &str) -> Vec<usize> {
-    // The escape holds a backslash before a bracket, so a text with no such
-    // pair holds no line of one.
     if !masked.contains("\\[") {
         return Vec::new();
     }
@@ -262,26 +228,22 @@ pub fn escaped_wikilink_lines(masked: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Returns the lines of a page that end in a hyphen a line break split from
-/// the rest of its word, each from 1.
+/// Returns the one-based lines where a hyphenated word breaks across lines.
 ///
-/// Such a line ends in a word character and a hyphen, white space aside, and
-/// the next line opens with a word character, white space aside: a folded
-/// read would join the two halves with a space. A next line that opens with
-/// `and `, `or ` or `nor ` holds the second word of a suspended hyphen
-/// (`twenty- and thirty-class`) and is no break. `masked` is the page as
-/// [`parse_regions`] takes it.
+/// Folding inserts a space between the hyphen and the next word. A line
+/// starting with `and `, `or ` or `nor ` allows a suspended hyphen instead
+/// (`twenty- and thirty-class`). Pass the code mask as for [`parse_regions`].
 pub fn hyphen_dangle_lines(masked: &str) -> Vec<usize> {
-    let lines: Vec<&str> = masked.split('\n').collect();
+    let mut lines = masked.split('\n');
+    let mut current = lines.next().unwrap_or_default();
     let mut result = Vec::new();
-    for (line_number, pair) in (1..).zip(lines.windows(2)) {
-        // A line that does not end in a hyphen is none, before the pattern
-        // runs.
-        let stripped = text::rstrip(pair[0]);
-        if !stripped.ends_with('-') || patterns::HYPHEN_DANGLE.search(stripped).is_none() {
+    for (line_number, next) in (1..).zip(lines) {
+        let line = text::rstrip(current);
+        current = next;
+        if !line.ends_with('-') || !patterns::HYPHEN_DANGLE.is_match(line) {
             continue;
         }
-        let following = text::lstrip(pair[1]);
+        let following = text::lstrip(next);
         if patterns::WORD_START.match_start(following).is_some()
             && patterns::SUSPENDED_HYPHEN.match_start(following).is_none()
         {
@@ -291,97 +253,78 @@ pub fn hyphen_dangle_lines(masked: &str) -> Vec<usize> {
     result
 }
 
-/// Returns the lines of a page where a list marker breaks a paragraph, each
-/// from 1.
+/// Returns the one-based lines where a bullet breaks a paragraph.
 ///
-/// A line that opens with a bullet, `+ `, `- ` or `* `, after white space,
-/// shows as an item of a list. Under a line of a paragraph it is either a
-/// wrapped line that shows as an item or a list that opens with no blank
-/// line before it, and either shows broken. A bullet is no break under a
-/// blank line, another item, a heading, a quote, a row of a table, a
-/// thematic break, a comment or the header of a block scalar, nor inside an
-/// open list: under an item, opened since the last blank line, indented no
-/// more than the bullet is, whose wrapped lines the paragraph line is.
+/// A bullet directly below prose may be a wrapped line or a list missing
+/// its leading blank line. Within a list the prose can continue an earlier
+/// item, so a bullet at the same or deeper indentation is valid.
 ///
-/// `masked` is the page as [`parse_regions`] takes it, and `text` the page
-/// it was masked from, with as many lines; a line `text` lacks reads as a
-/// blank one. A marker counts only where it also opens the line of `text`,
-/// since a blanked code span before it leaves a marker no reader shows; and
-/// only a blank line of `text` closes a list, since a line that is a code
-/// span alone is blanked and goes on with an item.
+/// A marker must open the line in both `masked` and its source `text`.
+/// Masking inline code can expose a marker or make an item look blank.
+/// Only blank source lines close lists. Missing source lines count as blank.
 pub fn wrapped_marker_lines(masked: &str, text: &str) -> Vec<usize> {
-    let lines: Vec<&str> = masked.split('\n').collect();
-    let raw: Vec<&str> = text.split('\n').collect();
-    let raw_line = |line_number: usize| raw.get(line_number - 1).copied().unwrap_or_default();
+    let mut source = text.split('\n');
     let mut result = Vec::new();
-    // The indents of the items opened since the last blank line.
-    let mut open_items: Vec<usize> = Vec::new();
-    for (line_number, line) in (1..).zip(lines.iter().copied()) {
-        if text::strip(line).is_empty() {
-            // A blank line of the mask that is no blank line of the page
-            // goes on with an item.
-            if text::strip(raw_line(line_number)).is_empty() {
-                open_items.clear();
+    let mut previous = "";
+    let mut list_indent = None;
+    for (line_number, line) in (1..).zip(masked.split('\n')) {
+        let raw = source.next().unwrap_or_default();
+        let above = mem::replace(&mut previous, line);
+        let stripped = text::lstrip(line);
+        if stripped.is_empty() {
+            if text::strip(raw).is_empty() {
+                list_indent = None;
             }
             continue;
         }
-        let stripped = text::lstrip(line);
-        let indent = text::len(&line[..line.len() - stripped.len()]);
-        let marker = patterns::LIST_MARKER.match_start(stripped).is_some()
-            && patterns::LIST_MARKER
-                .match_start(text::lstrip(raw_line(line_number)))
-                .is_some();
-        let in_open_list = open_items.iter().any(|item| *item <= indent);
-        if marker
-            && patterns::BULLET.match_start(stripped).is_some()
-            && (line_number > 1)
-            && !in_open_list
+        if patterns::LIST_MARKER.match_start(stripped).is_none()
+            || patterns::LIST_MARKER
+                .match_start(text::lstrip(raw))
+                .is_none()
         {
-            // Only a line of a paragraph above breaks the marker's line.
-            let previous = text::strip(lines[line_number - 2]);
-            let list_item = patterns::LIST_MARKER.match_start(previous).is_some();
-            let block_start = ["#", ">", "|", "<!--"]
-                .iter()
-                .any(|opening| previous.starts_with(opening));
-            let thematic_break = patterns::THEMATIC_BREAK.fullmatch(previous).is_some();
-            let scalar_header = patterns::SCALAR_HEADER.fullmatch(previous).is_some();
-            let structural = list_item || block_start || thematic_break || scalar_header;
-            if !previous.is_empty() && !structural {
-                result.push(line_number);
-            }
+            continue;
         }
-        if marker {
-            open_items.push(indent);
+        // The shallowest item since the last blank line covers all deeper ones.
+        let indent = text::len(&line[..line.len() - stripped.len()]);
+        if list_indent.is_some_and(|open| open <= indent) {
+            continue;
+        }
+        list_indent = Some(indent);
+        if patterns::BULLET.match_start(stripped).is_some() && is_paragraph(above) {
+            result.push(line_number);
         }
     }
     result
 }
 
-/// Returns the control characters of `text`, each with its line from 1, in
-/// their order.
+fn is_paragraph(line: &str) -> bool {
+    let line = text::strip(line);
+    !line.is_empty()
+        && !line.starts_with(['#', '>', '|'])
+        && !line.starts_with("<!--")
+        && patterns::LIST_MARKER.match_start(line).is_none()
+        && patterns::THEMATIC_BREAK.fullmatch(line).is_none()
+        && patterns::SCALAR_HEADER.fullmatch(line).is_none()
+}
+
+/// Returns control characters in source order with one-based line numbers.
 ///
-/// A tab and a line feed are text; any other C0 control, and the DEL, is
-/// what a decoded backslash escape leaves where LaTeX stood, such as the
-/// form feed of `\frac`. A line ends at a line feed alone, so a form feed
-/// opens none. The whole text is read, code included, since an escape
-/// decodes in code as in prose.
+/// A C0 control other than tab or LF, or a DEL, can indicate a decoded
+/// backslash escape even in code. For example, `\frac` can leave a form
+/// feed, which does not advance the line number.
 pub fn control_characters(text: &str) -> Vec<ControlCharacter> {
-    // A text that holds none is the common case, which one search settles.
-    if patterns::CONTENT_CONTROLS.search(text).is_none() {
-        return Vec::new();
-    }
     let mut result = Vec::new();
-    for (line_number, line) in (1..).zip(text.split('\n')) {
-        for found in patterns::CONTENT_CONTROLS.findall(line) {
-            let character = found
-                .chars()
-                .next()
-                .expect("a match of a class of characters should be one character");
-            result.push(ControlCharacter {
-                line: line_number,
-                character,
-            });
-        }
+    let mut line = 1;
+    let mut previous = 0;
+    for found in patterns::CONTENT_CONTROLS.finditer(text) {
+        line += text[previous..found.start()].matches('\n').count();
+        previous = found.end();
+        let character = found
+            .as_str()
+            .chars()
+            .next()
+            .expect("the control character class matches one character");
+        result.push(ControlCharacter { line, character });
     }
     result
 }

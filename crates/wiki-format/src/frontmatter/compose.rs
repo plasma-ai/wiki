@@ -1,21 +1,13 @@
-//! The nodes a strict YAML reader composes from the events of a text.
+//! Composes libyaml events into a graph without constructing typed values.
 //!
-//! v1 reads a block with `yaml.compose` under PyYAML's C loader: the loader
-//! builds a graph of nodes from libyaml's events, gives each scalar its tag,
-//! and constructs no value. [`compose`] builds that graph from the events of
-//! [`wiki_yaml::Reader`], in the loader's order, so the first error of a text
-//! is the loader's first error.
-//!
-//! A node is named by its [`NodeId`]. An alias composes as the node its
-//! anchor names, so a graph reaches one node by several paths, and two paths
-//! reach one node exactly when their ids are equal.
+//! Aliases share the anchored node's [`NodeId`], even for recursive collections.
+//! Process each event before reading the next so a later syntax error cannot
+//! mask an earlier composition error.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::mem;
 
 use wiki_pytext::codec;
-use wiki_pytext::codec::UnicodeDecodeError;
 use wiki_yaml::Event;
 use wiki_yaml::EventKind;
 use wiki_yaml::Mark;
@@ -24,117 +16,91 @@ use wiki_yaml::Reader;
 use wiki_yaml::ScalarStyle;
 use wiki_yaml::TagText;
 
+use crate::frontmatter::issue::ComposeError;
 use crate::frontmatter::resolve::ScalarTag;
 
-/// The problem of an alias whose anchor no node before it states, in the
-/// loader's words.
-const UNDEFINED_ALIAS: &str = "found undefined alias";
-
-/// The context and the problem of an anchor that two nodes of a document
-/// state, in the loader's words.
-const DUPLICATE_ANCHOR: &str = "found duplicate anchor; first occurrence";
-const SECOND_OCCURRENCE: &str = "second occurrence";
-
-/// The context and the problem of a stream that holds a second document, in
-/// the loader's words.
-const SINGLE_DOCUMENT: &str = "expected a single document in the stream";
-const ANOTHER_DOCUMENT: &str = "but found another document";
-
-/// The tag under which the loader resolves the tag of a node from its kind
-/// and its text, as it does for a node that states none.
+/// The explicit tag that requests implicit resolution.
 const NON_SPECIFIC_TAG: &str = "!";
 
-/// Composes the one document of `text`, or `None` for a text that holds
-/// none.
-///
-/// This is `yaml.compose` of the loader: `get_single_node` of its C composer.
-/// A node is composed when its event is read, and an event is read only once
-/// the node before it is composed, so the error returned is the first the
-/// loader meets.
+/// Composes a single document, or returns `None` for an empty stream.
 ///
 /// # Errors
 ///
-/// Returns [`ComposeError::Read`] where the reader rejects the text;
-/// [`ComposeError::UndefinedAlias`] for an alias with no anchor before it;
-/// [`ComposeError::DuplicateAnchor`] for an anchor stated twice;
-/// [`ComposeError::Tag`] for a node whose tag does not decode; and
-/// [`ComposeError::SecondDocument`] where a second document follows.
-pub(crate) fn compose(text: &str) -> Result<Option<Graph>, ComposeError> {
+/// Returns the first reader, anchor or tag error, or
+/// [`ComposeError::SecondDocument`] if the stream continues.
+pub(super) fn compose(text: &str) -> Result<Option<Graph>, ComposeError> {
     let mut events = Reader::new(text);
+    // The reader always emits a stream start, even for an empty stream.
     read(&mut events)?;
     if read(&mut events)?.kind == EventKind::StreamEnd {
         return Ok(None);
     }
     let graph = document(&mut events)?;
-    // The end of the document.
+    // The document end must be followed by the end of the stream.
     read(&mut events)?;
     let event = read(&mut events)?;
     if event.kind != EventKind::StreamEnd {
         return Err(ComposeError::SecondDocument {
-            first: graph.node(graph.root()).start,
+            first: graph.root().start,
             second: event.start,
         });
     }
     Ok(Some(graph))
 }
 
-/// The nodes of the one document of a text.
+/// The nodes of a single YAML document.
 #[derive(Debug)]
-pub(crate) struct Graph {
+pub(super) struct Graph {
     nodes: Vec<Node>,
-    root: NodeId,
+    pub(super) root_id: NodeId,
 }
 
 impl Graph {
-    /// Returns the node the document is.
-    pub(crate) fn root(&self) -> NodeId {
-        self.root
+    pub(super) fn root(&self) -> &Node {
+        self.node(self.root_id)
     }
 
-    /// Returns the node `id` names.
-    pub(crate) fn node(&self, id: NodeId) -> &Node {
+    pub(super) fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0]
     }
 
-    /// Returns a set of the graph's nodes that holds none of them.
-    pub(crate) fn node_set(&self) -> NodeSet {
+    pub(super) fn node_set(&self) -> NodeSet {
         NodeSet(vec![false; self.nodes.len()])
     }
 }
 
 /// The name of a node in its [`Graph`]: what an alias and its anchor share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NodeId(usize);
+pub(super) struct NodeId(usize);
 
 /// A set of the nodes of one [`Graph`].
 #[derive(Debug)]
-pub(crate) struct NodeSet(Vec<bool>);
+pub(super) struct NodeSet(Vec<bool>);
 
 impl NodeSet {
     /// Adds `id` and returns whether the set did not hold it.
-    pub(crate) fn insert(&mut self, id: NodeId) -> bool {
-        let held = mem::replace(&mut self.0[id.0], true);
-        !held
+    pub(super) fn insert(&mut self, id: NodeId) -> bool {
+        !mem::replace(&mut self.0[id.0], true)
     }
 
     /// Returns whether the set holds `id`.
-    pub(crate) fn contains(&self, id: NodeId) -> bool {
+    pub(super) fn contains(&self, id: NodeId) -> bool {
         self.0[id.0]
     }
 }
 
 /// One node of a document.
 #[derive(Debug)]
-pub(crate) struct Node {
+pub(super) struct Node {
     /// Where the node starts: at its anchor or its tag where it states one.
-    pub(crate) start: Mark,
+    pub(super) start: Mark,
     /// What the node holds.
-    pub(crate) content: Content,
+    pub(super) content: Content,
 }
 
 /// What a node holds.
 #[derive(Debug)]
-pub(crate) enum Content {
+pub(super) enum Content {
     /// A scalar.
     Scalar {
         /// The text of the scalar, as the reader gives it.
@@ -157,7 +123,7 @@ pub(crate) enum Content {
 
 /// The tag of a scalar node.
 #[derive(Debug)]
-pub(crate) enum Tag {
+pub(super) enum Tag {
     /// The tag the loader resolves from the text of the scalar.
     Resolved(ScalarTag),
     /// The tag the text states.
@@ -166,96 +132,10 @@ pub(crate) enum Tag {
 
 impl Tag {
     /// Returns the tag in YAML's spelling.
-    pub(crate) fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         match self {
             Self::Resolved(tag) => tag.as_str(),
             Self::Stated(tag) => tag,
-        }
-    }
-}
-
-/// A text the loader composes no document from.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ComposeError {
-    /// The reader rejects the text.
-    #[error(transparent)]
-    Read(#[from] ReadError),
-    /// An alias names an anchor that no node before it states.
-    #[error("{} at {mark}", UNDEFINED_ALIAS)]
-    UndefinedAlias {
-        /// Where the alias is.
-        mark: Mark,
-    },
-    /// A node states the anchor of a node before it.
-    #[error("{} at {first}, {} at {second}", DUPLICATE_ANCHOR, SECOND_OCCURRENCE)]
-    DuplicateAnchor {
-        /// Where the first node starts.
-        first: Mark,
-        /// Where the second node starts.
-        second: Mark,
-    },
-    /// The text holds a second document.
-    #[error("{} at {first}, {} at {second}", SINGLE_DOCUMENT, ANOTHER_DOCUMENT)]
-    SecondDocument {
-        /// Where the first document's node starts.
-        first: Mark,
-        /// Where the second document starts.
-        second: Mark,
-    },
-    /// The percent escapes of a tag spell bytes that are no UTF-8, which the
-    /// loader fails to decode into the tag of a node.
-    #[error("the tag of a node is no UTF-8 text")]
-    Tag(#[source] UnicodeDecodeError),
-}
-
-impl ComposeError {
-    /// Returns what the loader found, in its words: the problem of an error
-    /// that names a place, and the reason of one that names none.
-    pub(crate) fn problem(&self) -> Cow<'_, str> {
-        match self {
-            Self::Read(
-                ReadError::Reader { problem, .. }
-                | ReadError::Scanner { problem, .. }
-                | ReadError::Parser { problem, .. },
-            ) => Cow::Borrowed(problem),
-            Self::Read(error @ ReadError::Memory) => Cow::Owned(error.to_string()),
-            Self::UndefinedAlias { .. } => Cow::Borrowed(UNDEFINED_ALIAS),
-            Self::DuplicateAnchor { .. } => Cow::Borrowed(SECOND_OCCURRENCE),
-            Self::SecondDocument { .. } => Cow::Borrowed(ANOTHER_DOCUMENT),
-            Self::Tag(error) => Cow::Owned(error.reason().to_string()),
-        }
-    }
-
-    /// Returns where the loader found the problem, or `None` for an error
-    /// that names no place: a character the reader refuses, a limit of the
-    /// parser, and a tag that does not decode.
-    pub(crate) fn problem_mark(&self) -> Option<Mark> {
-        match self {
-            Self::Read(
-                ReadError::Scanner { problem_mark, .. } | ReadError::Parser { problem_mark, .. },
-            ) => Some(*problem_mark),
-            Self::Read(ReadError::Reader { .. } | ReadError::Memory) | Self::Tag(_) => None,
-            Self::UndefinedAlias { mark } => Some(*mark),
-            Self::DuplicateAnchor { second, .. } | Self::SecondDocument { second, .. } => {
-                Some(*second)
-            }
-        }
-    }
-
-    /// Returns what the loader was reading, in its words, with where that
-    /// starts, or `None` for an error that names nothing.
-    pub(crate) fn context(&self) -> Option<(&str, Mark)> {
-        match self {
-            Self::Read(ReadError::Scanner { context, .. } | ReadError::Parser { context, .. }) => {
-                context
-                    .as_ref()
-                    .map(|context| (context.text.as_str(), context.mark))
-            }
-            Self::Read(ReadError::Reader { .. } | ReadError::Memory)
-            | Self::UndefinedAlias { .. }
-            | Self::Tag(_) => None,
-            Self::DuplicateAnchor { first, .. } => Some((DUPLICATE_ANCHOR, *first)),
-            Self::SecondDocument { first, .. } => Some((SINGLE_DOCUMENT, *first)),
         }
     }
 }
@@ -267,23 +147,31 @@ fn read(events: &mut Reader<'_>) -> Result<Event, ReadError> {
         .expect("the reader should yield events until one ends the stream or fails")
 }
 
-/// Composes the node of the document whose start the reader has given, with
-/// every node below it.
-///
-/// The loader composes a collection by a call for each node inside it. Here
-/// the collections that are open are a stack, so a text nests as deep as the
-/// reader reads it.
+/// Builds one document iteratively, keeping its open collections on a stack.
 fn document(events: &mut Reader<'_>) -> Result<Graph, ComposeError> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut anchors: HashMap<String, NodeId> = HashMap::new();
     let mut open: Vec<Open> = Vec::new();
     loop {
-        let event = read(events)?;
+        let Event { kind, start, .. } = read(events)?;
         let next = NodeId(nodes.len());
-        let composed = match event.kind {
+        // Check the anchor before decoding the tag. A collection must already
+        // be reachable when an alias inside it refers back to the collection.
+        let mut register = |anchor: Option<String>, tag| {
+            if let Some(anchor) = anchor
+                && let Some(first) = anchors.insert(anchor, next)
+            {
+                return Err(ComposeError::DuplicateAnchor {
+                    first: nodes[first.0].start,
+                    second: start,
+                });
+            }
+            explicit_tag(tag)
+        };
+        let composed = match kind {
             EventKind::Alias { anchor } => *anchors
                 .get(&anchor)
-                .ok_or(ComposeError::UndefinedAlias { mark: event.start })?,
+                .ok_or(ComposeError::UndefinedAlias { mark: start })?,
             EventKind::Scalar {
                 anchor,
                 tag,
@@ -292,62 +180,51 @@ fn document(events: &mut Reader<'_>) -> Result<Graph, ComposeError> {
                 style,
                 ..
             } => {
-                unused(&anchors, anchor.as_deref(), &nodes, event.start)?;
-                let tag = match stated(tag)? {
+                let tag = match register(anchor, tag)? {
                     Some(tag) => Tag::Stated(tag),
                     None if plain_implicit => Tag::Resolved(ScalarTag::resolve(&value)),
                     None => Tag::Resolved(ScalarTag::Str),
                 };
                 nodes.push(Node {
-                    start: event.start,
+                    start,
                     content: Content::Scalar { value, style, tag },
                 });
-                if let Some(anchor) = anchor {
-                    anchors.insert(anchor, next);
-                }
                 next
             }
             EventKind::SequenceStart { anchor, tag, .. } => {
-                unused(&anchors, anchor.as_deref(), &nodes, event.start)?;
-                stated(tag)?;
+                register(anchor, tag)?;
                 nodes.push(Node {
-                    start: event.start,
+                    start,
                     content: Content::Sequence(Vec::new()),
                 });
-                // An anchor names its node before the node's items are
-                // composed, so an alias inside a collection reaches the
-                // collection it is in.
-                if let Some(anchor) = anchor {
-                    anchors.insert(anchor, next);
-                }
-                open.push(Open::Sequence(next));
-                continue;
-            }
-            EventKind::MappingStart {
-                anchor, tag, flow, ..
-            } => {
-                unused(&anchors, anchor.as_deref(), &nodes, event.start)?;
-                stated(tag)?;
-                nodes.push(Node {
-                    start: event.start,
-                    content: Content::Mapping {
-                        pairs: Vec::new(),
-                        flow,
-                    },
-                });
-                if let Some(anchor) = anchor {
-                    anchors.insert(anchor, next);
-                }
-                open.push(Open::Mapping {
+                open.push(Open {
                     node: next,
                     key: None,
                 });
                 continue;
             }
-            EventKind::SequenceEnd | EventKind::MappingEnd => match open.pop() {
-                Some(Open::Sequence(node) | Open::Mapping { node, .. }) => node,
-                None => unreachable!("the reader should end only a collection it has started"),
-            },
+            EventKind::MappingStart {
+                anchor, tag, flow, ..
+            } => {
+                register(anchor, tag)?;
+                nodes.push(Node {
+                    start,
+                    content: Content::Mapping {
+                        pairs: Vec::new(),
+                        flow,
+                    },
+                });
+                open.push(Open {
+                    node: next,
+                    key: None,
+                });
+                continue;
+            }
+            EventKind::SequenceEnd | EventKind::MappingEnd => {
+                open.pop()
+                    .expect("the reader should end only an open collection")
+                    .node
+            }
             EventKind::StreamStart
             | EventKind::StreamEnd
             | EventKind::DocumentStart { .. }
@@ -355,66 +232,32 @@ fn document(events: &mut Reader<'_>) -> Result<Graph, ComposeError> {
                 unreachable!("the reader should end a document only after its node")
             }
         };
-        match open.last_mut() {
-            None => {
-                return Ok(Graph {
-                    nodes,
-                    root: composed,
-                });
-            }
-            Some(Open::Sequence(node)) => match &mut nodes[node.0].content {
-                Content::Sequence(items) => items.push(composed),
-                Content::Scalar { .. } | Content::Mapping { .. } => {
-                    unreachable!("an open sequence should name a sequence node")
-                }
+        let Some(parent) = open.last_mut() else {
+            return Ok(Graph {
+                nodes,
+                root_id: composed,
+            });
+        };
+        match &mut nodes[parent.node.0].content {
+            Content::Sequence(items) => items.push(composed),
+            Content::Mapping { pairs, .. } => match parent.key.take() {
+                Some(key) => pairs.push((key, composed)),
+                None => parent.key = Some(composed),
             },
-            Some(Open::Mapping { node, key }) => match (&mut nodes[node.0].content, key.take()) {
-                (Content::Mapping { .. }, None) => *key = Some(composed),
-                (Content::Mapping { pairs, .. }, Some(key)) => pairs.push((key, composed)),
-                (Content::Scalar { .. } | Content::Sequence(_), _) => {
-                    unreachable!("an open mapping should name a mapping node")
-                }
-            },
+            Content::Scalar { .. } => unreachable!("only collections should be on the stack"),
         }
     }
 }
 
-/// A collection whose start the reader has given and whose end it has not.
+/// An open collection and, for a mapping, the key waiting for its value.
 #[derive(Debug)]
-enum Open {
-    /// A sequence.
-    Sequence(NodeId),
-    /// A mapping, with the key whose value the reader gives next.
-    Mapping {
-        /// The mapping.
-        node: NodeId,
-        /// The key of the pair that is open, or `None` between pairs.
-        key: Option<NodeId>,
-    },
+struct Open {
+    node: NodeId,
+    key: Option<NodeId>,
 }
 
-/// Checks that no node before the one at `start` states `anchor`.
-fn unused(
-    anchors: &HashMap<String, NodeId>,
-    anchor: Option<&str>,
-    nodes: &[Node],
-    start: Mark,
-) -> Result<(), ComposeError> {
-    match anchor.and_then(|anchor| anchors.get(anchor)) {
-        Some(first) => Err(ComposeError::DuplicateAnchor {
-            first: nodes[first.0].start,
-            second: start,
-        }),
-        None => Ok(()),
-    }
-}
-
-/// Returns the tag a node states, or `None` for a node whose tag the loader
-/// resolves: one that states none, or the non-specific tag `!`.
-///
-/// The loader decodes the tag a node states where it composes the node, a
-/// collection's before any node inside it.
-fn stated(tag: Option<TagText>) -> Result<Option<String>, ComposeError> {
+/// Decodes a node's explicit tag, if any, before visiting its children.
+fn explicit_tag(tag: Option<TagText>) -> Result<Option<String>, ComposeError> {
     match tag {
         None => Ok(None),
         Some(TagText::Text(tag)) if tag == NON_SPECIFIC_TAG => Ok(None),

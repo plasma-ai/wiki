@@ -39,18 +39,12 @@ impl Interrupt {
         }
     }
 
-    /// Makes SIGINT, SIGTERM, SIGHUP and SIGQUIT set this record instead of
-    /// ending the process, so a closed terminal or `Ctrl-\` leaves no
-    /// temporary file, as Ctrl-C leaves none.
+    /// The first signal requests cleanup. The second kills live children
+    /// and terminates immediately. Register only once or a single signal
+    /// could trigger both actions.
     ///
-    /// A second signal kills each live child of the run and ends the process
-    /// at once, as v1 kills its child on the way out. An interrupt signal
-    /// inherited as ignored stays ignored, as v1 leaves it: Python installs
-    /// its SIGINT handler, and v1 its SIGTERM handler, only over the default
-    /// action, a shell starts a background job with SIGINT ignored, and
-    /// `nohup` starts its command with SIGHUP ignored. It is called once a
-    /// run: registered twice, the actions would end the process on the
-    /// first signal.
+    /// Respect ignored signals inherited from the shell, such as SIGINT
+    /// for background jobs and SIGHUP under `nohup`.
     pub(crate) fn watch(&self) -> io::Result<()> {
         // Ignoring SIGCHLD lets the kernel reap a child and reuse its pid
         // while the run still holds it. Catch it so the run can wait for
@@ -62,12 +56,9 @@ impl Interrupt {
             if ignored(signal)? {
                 continue;
             }
-            // NOTE: the actions run in the order they are registered. The
-            // kill of the children and the conditional action go first: after
-            // the flag, they would act on the first signal; the kill goes
-            // before the action that ends the process. The number goes before
-            // the flag, so a thread that sees the flag finds the number `main`
-            // reports.
+            // Handlers run in registration order. On a second signal kill
+            // children before terminating. On the first, publish the number
+            // before the flag so a reader that sees the flag can report it.
             kill_children_again(signal, Arc::clone(&self.received))?;
             flag::register_conditional_default(signal, Arc::clone(&self.received))?;
             flag::register_usize(
@@ -97,22 +88,9 @@ impl Interrupt {
             signal => c_int::try_from(signal).ok(),
         }
     }
-
-    /// Returns whether a command whose run returned ends once it has said
-    /// the notices it prints, with no answer or count, where `signal` is
-    /// the signal that arrived: any signal. v1 meets a signal between any
-    /// two of its steps, so one that arrives before the answer prints keeps
-    /// it from printing, where the engine's run may have passed its last
-    /// check for one.
-    pub(crate) fn ends(signal: Option<c_int>) -> bool {
-        signal.is_some()
-    }
 }
 
-/// Registers for `signal` an action that kills each live child of the run
-/// ([`child::kill_live`]) where `received` says a signal has arrived already, so a
-/// second signal, which ends the process before the run stops its children,
-/// leaves none running.
+/// Kill live children before restoring the default action on a second signal.
 #[expect(
     unsafe_code,
     reason = "no safe interface registers a signal handler that kills the children"
@@ -123,9 +101,7 @@ fn kill_children_again(signal: c_int, received: Arc<AtomicBool>) -> io::Result<(
             child::kill_live();
         }
     };
-    // NOTE: a hand-written action, which the org's signal conventions leave to
-    // `signal-hook`'s flags: no flag can kill a child before the action that
-    // ends the process runs, and v1 leaves no child behind.
+    // A flag alone cannot stop the children before the next handler exits.
     // SAFETY: the action uses atomics and calls `kill`, each safe in a
     // signal handler, and allocates nothing.
     unsafe { low_level::register(signal, action) }?;
@@ -135,7 +111,7 @@ fn kill_children_again(signal: c_int, received: Arc<AtomicBool>) -> io::Result<(
 /// Returns whether the action the process holds for `signal` is to ignore it.
 #[expect(
     unsafe_code,
-    reason = "no safe interface reads the action of a signal; see AGENTS.md, Rust Workspace"
+    reason = "no safe interface reads the current action of a signal"
 )]
 fn ignored(signal: c_int) -> io::Result<bool> {
     let mut action = MaybeUninit::<libc::sigaction>::zeroed();

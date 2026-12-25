@@ -1,11 +1,7 @@
-//! A child process, run to its end while the run can still stop it.
+//! Interruptible child processes for every external command.
 //!
-//! `run` is the one function of the engine that starts a process: git
-//! goes through it, and so does every program the engine runs. It finds the
-//! program on the `PATH` as Python's `subprocess` does, feeds the child's
-//! stdin and reads its stdout and stderr on threads of their own, and the
-//! run's thread waits on the child by checking the run's interrupt, so an
-//! interrupt stops the child rather than wait for it to end.
+//! Each pipe has a worker so a full pipe cannot prevent progress on another.
+//! The caller handles cancellation while the workers and the child finish.
 
 use std::convert::Infallible;
 use std::ffi::CString;
@@ -30,6 +26,7 @@ use std::sync::atomic::AtomicI32;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
+use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -49,23 +46,21 @@ use wiki_pytext::codec::OSError;
 use crate::context::Context;
 use crate::context::Interrupted;
 
-/// The search path Python's `subprocess` reads where the child's
-/// environment has no `PATH` (`os.defpath`).
+/// Python's `os.defpath` when the child's environment has no `PATH`.
 const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 
-/// The longest the run waits on a child between two checks of its
-/// interrupt.
+/// Maximum time between interrupt checks while waiting for a child.
 const POLL: Duration = Duration::from_millis(20);
 
-/// The first pause while a child or its pipe worker finishes.
+/// A child closing its pipes usually exits soon. Start with a short wait
+/// and back off to [`POLL`] if the child or its writer takes longer.
 const FIRST_PAUSE: Duration = Duration::from_micros(50);
 
-/// How long a child the run stops has to end by itself before it is killed,
-/// as Python's `subprocess` waits after a `KeyboardInterrupt`.
+/// Python's `subprocess` grace period after a `KeyboardInterrupt`.
 const GRACE: Duration = Duration::from_millis(250);
 
-/// The count of children [`run`] holds a pid of at once for [`live`]: more
-/// than a run ever runs together.
+/// Capacity of the signal handler's fixed registry. Children beyond this
+/// limit still poll for cancellation but miss the second signal's kill.
 const LIVE_SLOTS: usize = 16;
 
 /// A free slot holds zero. The signal handler negates a pid while killing it,
@@ -85,14 +80,11 @@ pub struct Finished {
 
 /// The failure of a child process the engine runs.
 ///
-/// Each message is the text of the `OSError` Python's `subprocess` raises
-/// for the same failure, and the whole of what the error says: the
-/// `io::Error` it is built from is no `source`, so a renderer that prints
-/// each cause prints Python's line alone.
+/// The message contains the full Python `OSError` text. Exposing the
+/// `io::Error` as a source would repeat it in the rendered error chain.
 #[derive(Debug, thiserror::Error)]
 pub enum RunChildError {
-    /// The program could not be started: it is missing, say, or no one may
-    /// run it.
+    /// The program could not be started.
     #[error("{}", spawn_text(.program, .error))]
     Spawn {
         /// The program, as the caller named it.
@@ -100,38 +92,27 @@ pub enum RunChildError {
         /// The operating system's error.
         error: io::Error,
     },
-    /// The start of the child failed before its search ran, at the fork or
-    /// at a pipe; or a pipe to or from the child, or the wait for it,
-    /// failed.
+    /// The fork, a pipe, a worker thread or the wait failed.
     #[error("{}", codec::os_error_text(.0))]
     Io(io::Error),
-    /// The run was asked to stop while the child ran. The child is stopped
-    /// and reaped.
+    /// The run stopped before spawning or after reaping the child.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
 }
 
-/// Runs `program` with `args` in an environment of `env` alone, writes
-/// `input` to its stdin, and returns how it ended and what it wrote.
+/// Runs `program` with `args` and only the supplied environment.
 ///
-/// The program, a bare name, is found as Python's `subprocess` finds it:
-/// the child tries it in each entry of the `PATH` of `env`, or of
-/// `/bin:/usr/bin` where `env` has none, and runs the first that starts. A
-/// file that is no program fails to start, where libc's search would run it
-/// through `sh`. Where none starts, the failure is the first that is neither
-/// a missing file nor a part of the path that is no folder, or else the last
-/// entry's.
+/// The child searches `PATH` like Python's `subprocess`. It never falls
+/// back to running a file without an interpreter through `sh`.
 ///
-/// Without `input` its stdin is closed. A child that ends before it reads
-/// all of `input` is no failure of the run: what it did is read from its
-/// status, as Python's `communicate` reads it.
+/// Without `input`, stdin reads EOF. A child that closes stdin early
+/// still supplies its own exit status.
 ///
 /// # Errors
 ///
-/// Returns [`RunChildError::Spawn`] where the program cannot be started,
-/// [`RunChildError::Io`] where the fork, a pipe or the wait fails, and
-/// [`RunChildError::Interrupted`] where `context` asks the run to stop
-/// while the child runs, whatever the status the child ends with.
+/// Returns [`RunChildError::Spawn`] if execution fails, [`RunChildError::Io`]
+/// for a fork, pipe, worker or wait failure, and [`RunChildError::Interrupted`]
+/// when the caller stops the run.
 #[expect(
     clippy::disallowed_methods,
     reason = "this is the one place that starts a process"
@@ -152,9 +133,8 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         program: program.to_owned(),
         error,
     })?;
-    // NOTE: The child runs the search itself and never returns from it, so
-    // the program std is given is never run, and the arguments and the
-    // environment are the search's alone.
+    // NOTE: The pre-exec hook always replaces the child or fails. It uses
+    // the arguments and environment in `exec` before std can apply its own.
     let mut command = Command::new(program);
     command
         .stdin(stdin)
@@ -168,18 +148,23 @@ pub(crate) fn run<A: AsRef<OsStr>>(
     let child = command
         .spawn()
         .map_err(|error| spawn_failure(program, error))?;
-    let mut child = Held::new(child);
-    // NOTE: each reader holds a sender and sends nothing, so the channel
-    // closes once both pipes are read to their end, and a wait on it wakes
-    // then or at the next check of the interrupt, whichever comes first.
+    communicate(&mut Held::new(child), input, context)
+}
+
+fn communicate(
+    child: &mut Held,
+    input: Option<Vec<u8>>,
+    context: Context<'_>,
+) -> Result<Finished, RunChildError> {
+    // Neither reader sends a message. Dropping both senders wakes the
+    // caller immediately when stdout and stderr are drained.
     let (sender, closed) = mpsc::channel::<Infallible>();
-    // If a pipe worker cannot start, reap the child before returning.
-    // Otherwise the child could wait forever for a reader or a writer.
     let stdin = child.process.stdin.take();
-    let stdout = child.process.stdout.take();
-    let stderr = child.process.stderr.take();
+    let stdout = child.process.stdout.take().expect("stdout is piped");
+    let stderr = child.process.stderr.take().expect("stderr is piped");
+    // A child missing a worker could wait forever for a reader or writer.
     let mut worker_error = |error| {
-        let _ = abandon(&mut child);
+        let _ = abandon(child);
         RunChildError::Io(error)
     };
     let writer = stdin
@@ -187,36 +172,14 @@ pub(crate) fn run<A: AsRef<OsStr>>(
         .map(|(pipe, input)| thread::Builder::new().spawn(move || write_input(pipe, &input)))
         .transpose()
         .map_err(&mut worker_error)?;
-    let stdout = stdout
-        .map(|pipe| read_output(pipe, sender.clone()))
-        .transpose()
-        .map_err(&mut worker_error)?;
-    let stderr = stderr
-        .map(|pipe| read_output(pipe, sender.clone()))
-        .transpose()
-        .map_err(&mut worker_error)?;
-    drop(sender);
-    loop {
-        match closed.recv_timeout(POLL) {
-            Ok(never) => match never {},
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                if let Err(interrupted) = context.check_interrupt() {
-                    return Err(stop(&mut child, interrupted));
-                }
-                if context.abandoned() {
-                    return Err(abandon(&mut child));
-                }
-            }
-        }
-    }
-    let status = wait(&mut child, context)?;
-    // NOTE: A Ctrl-C reaches the child too, and a child it killed has ended
-    // by the time the run reads the flag, so its status is the interrupt's
-    // and no answer; a pipe it broke is the interrupt's too.
+    let stdout = read_output(stdout, sender.clone()).map_err(&mut worker_error)?;
+    let stderr = read_output(stderr, sender).map_err(worker_error)?;
+    let status = wait(child, &closed, context)?;
+    // NOTE: Ctrl-C may have killed the child and broken a pipe before
+    // we saw the flag. Report the interrupt ahead of either result.
     context.check_interrupt()?;
-    let stdout = joined(stdout).map_err(RunChildError::Io)?;
-    let stderr = joined(stderr).map_err(RunChildError::Io)?;
+    let stdout = join(stdout)?;
+    let stderr = join(stderr)?;
     if let Some(writer) = writer {
         // The writer usually finishes as the child exits, but a descendant
         // can hold stdin open without reading it. Keep checking for interrupts.
@@ -228,7 +191,7 @@ pub(crate) fn run<A: AsRef<OsStr>>(
             }
             backoff(&mut pause);
         }
-        join(writer).map_err(RunChildError::Io)?;
+        join(writer)?;
     }
     Ok(Finished {
         status,
@@ -269,8 +232,7 @@ fn kill_registered(slot: &AtomicI32) {
     }
 }
 
-/// A child and its slot in [`LIVE`]. A child finds no slot only where more run
-/// at once than [`LIVE_SLOTS`], and is then not killed by a second signal.
+/// A child and its slot in [`LIVE`], if one was available at spawn.
 struct Held {
     process: Child,
     slot: Option<&'static AtomicI32>,
@@ -331,11 +293,8 @@ impl Drop for Held {
     }
 }
 
-/// Makes the child of `command` run Python's search of `exec`'s
-/// candidates, in place of std's run of its program.
-///
-/// std hands back the failure the search returns as the error of the spawn,
-/// beside its own failures to start the child.
+/// Installs the path search in the child. Its error propagates through
+/// `Command::spawn` alongside std's own startup errors.
 #[expect(
     unsafe_code,
     reason = "Python's path search must run in the child after the fork"
@@ -348,9 +307,6 @@ fn search_in_child(command: &mut Command, exec: Exec) {
     unsafe { command.pre_exec(move || Err(exec.search())) };
 }
 
-/// Writes `input` to the child's stdin and closes it.
-///
-/// A child that has closed its end has stopped reading, which is no failure.
 fn write_input(mut pipe: ChildStdin, input: &[u8]) -> io::Result<()> {
     match pipe.write_all(input) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
@@ -358,8 +314,6 @@ fn write_input(mut pipe: ChildStdin, input: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Reads `pipe` to its end on a thread of its own, which drops `closed` when
-/// it is done.
 fn read_output<R: Read + Send + 'static>(
     mut pipe: R,
     closed: Sender<Infallible>,
@@ -372,38 +326,49 @@ fn read_output<R: Read + Send + 'static>(
     })
 }
 
-/// Double the pause until it reaches the interrupt polling interval.
+/// Propagates the worker's panic or I/O failure to the calling thread.
+fn join<T>(handle: JoinHandle<io::Result<T>>) -> Result<T, RunChildError> {
+    handle
+        .join()
+        .unwrap_or_else(|payload| panic::resume_unwind(payload))
+        .map_err(RunChildError::Io)
+}
+
 fn backoff(pause: &mut Duration) {
     thread::sleep(*pause);
     *pause = (*pause * 2).min(POLL);
 }
 
-/// Waits for a child that has closed its pipes, and returns how it ended.
-///
-/// Such a child is ending, so the wait checks for it at once and then at
-/// pauses that grow, checking the run's interrupt between them.
-fn wait(child: &mut Held, context: Context<'_>) -> Result<ExitStatus, RunChildError> {
+/// Waits for both output pipes, then for the child itself.
+fn wait(
+    child: &mut Held,
+    closed: &Receiver<Infallible>,
+    context: Context<'_>,
+) -> Result<ExitStatus, RunChildError> {
+    while let Err(RecvTimeoutError::Timeout) = closed.recv_timeout(POLL) {
+        check_cancellation(child, context)?;
+    }
     let mut pause = FIRST_PAUSE;
     loop {
         if let Some(status) = child.try_wait().map_err(RunChildError::Io)? {
             return Ok(status);
         }
-        if let Err(interrupted) = context.check_interrupt() {
-            return Err(stop(child, interrupted));
-        }
-        if context.abandoned() {
-            return Err(abandon(child));
-        }
+        check_cancellation(child, context)?;
         backoff(&mut pause);
     }
 }
 
-/// Stops `child` and reaps it, and returns the error the run then fails
-/// with: `interrupted`, or the error of the kill or of the wait.
-///
-/// The child has [`GRACE`] to end by itself, as a child that the same
-/// Ctrl-C reached does, cleaning up after itself; a child that has not
-/// ended by then is killed, with no chance to clean up.
+fn check_cancellation(child: &mut Held, context: Context<'_>) -> Result<(), RunChildError> {
+    if let Err(interrupted) = context.check_interrupt() {
+        return Err(stop(child, interrupted));
+    }
+    if context.abandoned() {
+        return Err(abandon(child));
+    }
+    Ok(())
+}
+
+/// Gives a child reached by the same Ctrl-C time to clean up before killing it.
 fn stop(child: &mut Held, interrupted: Interrupted) -> RunChildError {
     let deadline = Instant::now() + GRACE;
     let mut pause = FIRST_PAUSE;
@@ -422,11 +387,7 @@ fn stop(child: &mut Held, interrupted: Interrupted) -> RunChildError {
     }
 }
 
-/// Kills `child`, whose answer the caller has given up, and reaps it, and
-/// returns the error the run then reads, as an interrupt's.
-///
-/// No signal reached the child, so it has no grace: it would not end by
-/// itself.
+/// An abandoned request sends no signal to the child. Kill it immediately.
 fn abandon(child: &mut Held) -> RunChildError {
     match child.kill() {
         Ok(()) => RunChildError::Interrupted(Interrupted),
@@ -434,22 +395,8 @@ fn abandon(child: &mut Held) -> RunChildError {
     }
 }
 
-/// Returns what the thread of a pipe read, or nothing where the child had no
-/// such pipe.
-fn joined(reader: Option<JoinHandle<io::Result<Vec<u8>>>>) -> io::Result<Vec<u8>> {
-    reader.map_or_else(|| Ok(Vec::new()), join)
-}
-
-/// Returns what the thread `handle` returned, and goes on with its panic
-/// where it panicked.
-fn join<T>(handle: JoinHandle<T>) -> T {
-    handle
-        .join()
-        .unwrap_or_else(|payload| panic::resume_unwind(payload))
-}
-
-/// What the child of a run execs, built before the fork, since the child of
-/// a process that runs threads may not allocate.
+/// The path search and its arguments, allocated before the fork because
+/// the child of a multithreaded process cannot safely allocate.
 struct Exec {
     /// The paths the search tries, in order: the program in each entry of
     /// the `PATH`.
@@ -461,11 +408,8 @@ struct Exec {
 }
 
 impl Exec {
-    /// Builds what the child of a run of `program` with `args` in an
-    /// environment of `env` alone execs.
-    ///
-    /// An entry of the `PATH` joins the program as Python's `os.path.join`
-    /// does, so an empty entry tries the bare name in the working folder.
+    /// An empty `PATH` entry tries the bare name in the working folder,
+    /// following Python's `os.path.join`.
     fn new<A: AsRef<OsStr>>(
         program: &str,
         args: &[A],
@@ -496,13 +440,10 @@ impl Exec {
         })
     }
 
-    /// Execs each candidate in turn, and returns the failure Python's
-    /// search keeps where none starts: the first that is neither a missing
-    /// file nor a part of the path that is no folder, or else the last.
-    ///
-    /// The failure's number is negated, which marks it as the search's
-    /// beside std's own failures to start the child, as [`spawn_failure`]
-    /// reads it.
+    /// Tries each candidate, keeping the first error other than `ENOENT`
+    /// or `ENOTDIR`, or the last error if all candidates were missing.
+    /// Negating the error number lets [`spawn_failure`] distinguish an
+    /// execution failure from a fork or pipe failure.
     ///
     /// It allocates nothing, so a child of a fork may run it. A candidate
     /// that starts replaces the process and never returns.
@@ -562,11 +503,8 @@ impl CStrings {
     }
 }
 
-/// Returns the failure of a run whose spawn failed with `error`.
-///
-/// Only the search's failure, which [`Exec::search`] marks by a negated
-/// number, names the program, as Python names it only where the exec
-/// fails: a fork or a pipe that fails names no file.
+/// Python names the program only for an execution failure marked by
+/// [`Exec::search`].
 fn spawn_failure(program: &str, error: io::Error) -> RunChildError {
     match error.raw_os_error() {
         Some(marked) if marked < 0 => RunChildError::Spawn {

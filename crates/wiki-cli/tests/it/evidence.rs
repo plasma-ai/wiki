@@ -166,6 +166,38 @@ fn dated_search_keeps_looking_for_an_eligible_page() -> TestResult {
     Ok(())
 }
 
+/// Checks that a relaxed retry keeps the filters and reports its own candidate count.
+#[test]
+fn relaxed_evidence_counts_only_the_fallback_candidates() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "old.md",
+            "---\ntags: [trip]\n---\n## 2024-01-01\nferry harbor\n",
+        ),
+        ("new.md", "---\ntags: [trip]\n---\n## 2024-03-01\nferry\n"),
+        ("other.md", "## 2024-03-01\nferry harbor\n"),
+    ])?;
+    let report = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry harbor",
+            "--relaxed",
+            "--passages",
+            "1",
+            "--tag",
+            "trip",
+            "--after",
+            "2024-02-01",
+        ],
+    )?;
+    assert_eq!(paths(&report), ["new.md"]);
+    assert_eq!(report["summary"]["mode"], "any");
+    // The strict pass considers only old.md. The retry considers both tagged pages.
+    assert_eq!(report["summary"]["candidates"], 2);
+    Ok(())
+}
+
 /// Checks that negation sees only eligible text while tag and folder still restrict the page.
 #[test]
 fn dated_raw_queries_evaluate_the_entire_expression_on_eligible_fields() -> TestResult {

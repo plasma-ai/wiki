@@ -8,36 +8,31 @@ use clap::Args;
 use clap::ValueEnum;
 use wiki_core::Context;
 use wiki_core::Run;
-use wiki_core::notice::Level;
 use wiki_core::retrieval;
-use wiki_core::retrieval::ExpansionOptions;
 use wiki_core::retrieval::PassageSearchOptions;
 use wiki_core::retrieval::ResultOrder;
-use wiki_core::retrieval::VersionFilter;
 use wiki_core::root::Inside;
 use wiki_core::search;
+use wiki_core::search::DEFAULT_LIMIT;
 use wiki_core::search::DEFAULT_SNIPPET_TOKENS;
 use wiki_core::search::MAX_SNIPPET_TOKENS;
 use wiki_core::search::Query;
 use wiki_core::search::QueryMode;
-use wiki_core::search::SearchError;
 use wiki_core::search::SearchOptions;
-use wiki_core::settings::Settings;
-use wiki_core::temporal::TimeFilter;
-use wiki_core::temporal::parse_as_of_bound;
-use wiki_core::temporal::parse_bound;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 
+use crate::app::args::time_filter;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
 use crate::app::root::RootArgs;
+use crate::app::search::passage::PassageArgs;
 use crate::config::Config;
 
+mod passage;
 mod render;
 
 /// The unit to rank before grouping the results by page.
@@ -73,8 +68,6 @@ enum OrderArg {
         No match returns an empty array. An error writes no report."
 )]
 pub(crate) struct SearchArgs {
-    // The query, the name and the tag are taken as UTF-8, as SQLite and the
-    // resolution read them, so one that is not is a usage error.
     #[arg(help = "Terms to search, combined with AND by default")]
     query: String,
     #[arg(help = "Restrict scope to named subtree (relative path)")]
@@ -85,7 +78,8 @@ pub(crate) struct SearchArgs {
         long,
         allow_negative_numbers = true,
         value_name = "INTEGER",
-        help = "Maximum number of ranked pages to return (at least 1; defaults to 10)"
+        help = format!("Maximum number of ranked pages to return \
+            (at least 1; defaults to {DEFAULT_LIMIT})")
     )]
     limit: Option<i64>,
     #[arg(long, help = "Require a frontmatter tag token")]
@@ -109,7 +103,8 @@ pub(crate) struct SearchArgs {
         long,
         value_name = "INTEGER",
         value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SNIPPET_TOKENS)),
-        help = "Set the snippet or excerpt length for page search (1-64 tokens, default 12)"
+        help = format!("Set the snippet or excerpt length for page search \
+            (1-{MAX_SNIPPET_TOKENS} tokens, default {DEFAULT_SNIPPET_TOKENS})")
     )]
     snippet_tokens: Option<u32>,
     #[arg(
@@ -185,119 +180,29 @@ pub(crate) struct SearchArgs {
     passage: Option<PassageArgs>,
 }
 
-// Each of these options requires the passage index.
-#[derive(Debug, Args, Default)]
-#[command(next_help_heading = "Passage search (implies --unit passage)")]
-struct PassageArgs {
-    #[arg(
-        long,
-        value_name = "TIME",
-        help = "Include versions known by the given time (dates include the entire UTC day)"
-    )]
-    as_of: Option<String>,
-    #[arg(
-        long,
-        value_name = "TIME",
-        help = "Include only pages modified on or after this date or timestamp"
-    )]
-    changed_since: Option<String>,
-    #[arg(long, help = "Exclude versions superseded by the selected date")]
-    current_only: bool,
-    #[arg(long, help = "Also match words using Porter stemming")]
-    stem: bool,
-    #[arg(
-        long,
-        value_name = "INTEGER",
-        help = "Include up to this many adjacent passages on each side of a hit"
-    )]
-    neighbors: Option<usize>,
-    #[arg(
-        long,
-        value_name = "INTEGER",
-        value_parser = clap::value_parser!(u8).range(0..=2),
-        help = "Follow links between passages up to this many times (0-2)"
-    )]
-    hops: Option<u8>,
-    #[arg(
-        long,
-        help = "Also follow mentions of the same entities (enables at least one hop)"
-    )]
-    entities: bool,
-    #[arg(
-        long,
-        value_name = "ID",
-        help = "Search a saved snapshot without walking the wiki"
-    )]
-    snapshot: Option<String>,
-    #[arg(
-        long,
-        conflicts_with_all = ["raw", "any"],
-        help = "Combine hits for all terms with hits for any significant term"
-    )]
-    blend: bool,
-    #[arg(
-        long,
-        conflicts_with = "raw",
-        help = "Favor coverage of distinct parts of a compound query"
-    )]
-    facets: bool,
-    #[arg(
-        long,
-        help = "Return dialogue turns around each match, or indexed passages with --raw or --snapshot"
-    )]
-    conversation: bool,
-    #[arg(
-        long,
-        value_name = "INTEGER",
-        help = "Limit dialogue characters per page (default 4000, implies --conversation)"
-    )]
-    turn_budget: Option<NonZeroUsize>,
-    #[arg(
-        long,
-        value_name = "INTEGER",
-        help = "Limit dialogue characters across all hits (implies --conversation)"
-    )]
-    context_budget: Option<NonZeroUsize>,
-    #[arg(long, help = "Resolve relative dates using each passage's timestamp")]
-    resolve_dates: bool,
-    #[arg(
-        long,
-        conflicts_with = "raw",
-        help = "Apply historical cutoffs such as 'as of' and 'up to' in the query"
-    )]
-    auto_as_of: bool,
-    #[arg(
-        long,
-        help = "Select relevant excerpts from long turns (implies --conversation)"
-    )]
-    focused: bool,
-    #[arg(
-        long,
-        value_name = "DATE",
-        conflicts_with = "raw",
-        help = "Resolve relative dates in the query from this date or timestamp (implies --temporal-intent)"
-    )]
-    reference_date: Option<String>,
-    #[arg(
-        long,
-        conflicts_with = "raw",
-        help = "Apply 'before' and 'as of' cutoffs and use other dates to rank matches"
-    )]
-    temporal_intent: bool,
-    #[arg(
-        long,
-        help = "Favor passages that support the requested facts (no score adjustment with --raw)"
-    )]
-    support_aware: bool,
-    #[arg(
-        long,
-        help = "Include a timeline for ordering and summary queries (implies --conversation)"
-    )]
-    outline: bool,
-}
-
 impl SearchArgs {
-    /// Checks the page filters before resolving the wiki.
+    fn checked_limit(&self) -> Result<Option<NonZeroU64>, CommandError> {
+        let Some(limit) = self.limit else {
+            return Ok(None);
+        };
+        let Some(limit) = u64::try_from(limit).ok().and_then(NonZeroU64::new) else {
+            return Err(CommandError::BelowBound {
+                option: "--limit",
+                bound: 1,
+            });
+        };
+        Ok(Some(limit))
+    }
+
+    /// Page ranking can produce either snippets or passages with source locations.
+    fn needs_evidence(&self) -> bool {
+        self.passages.is_some()
+            || self.section
+            || self.with_heading
+            || self.show_meta
+            || self.max_bytes.is_some()
+    }
+
     fn page_options(&self) -> Result<SearchOptions, CommandError> {
         if self
             .min_score
@@ -322,17 +227,14 @@ impl SearchArgs {
             passages: self.passages,
             section: self.section,
             min_score: self.min_score,
-            time: TimeFilter {
-                after: self.after.as_deref().map(parse_bound).transpose()?,
-                before: self.before.as_deref().map(parse_bound).transpose()?,
-            },
+            time: time_filter(self.after.as_deref(), self.before.as_deref())?,
         })
     }
 
     /// Selects the passage index only when the command needs it.
     fn passage_options(
         &self,
-        options: &SearchOptions,
+        page: &SearchOptions,
     ) -> Result<Option<PassageSearchOptions>, CommandError> {
         let order = match self.order.unwrap_or(OrderArg::Relevance) {
             OrderArg::Relevance => ResultOrder::Relevance,
@@ -357,55 +259,15 @@ impl SearchArgs {
                 });
             }
         }
-        let defaults = PassageArgs::default();
-        let args = self.passage.as_ref().unwrap_or(&defaults);
-        Ok(Some(PassageSearchOptions {
-            mode: options.mode,
-            candidates: options.candidates,
-            passages: options.passages,
-            neighbors: args.neighbors.unwrap_or(0),
-            stem: args.stem,
-            min_score: options.min_score,
-            version: VersionFilter {
-                time: options.time,
-                as_of: args.as_of.as_deref().map(parse_as_of_bound).transpose()?,
-                changed_since: args.changed_since.as_deref().map(parse_bound).transpose()?,
-                current_only: args.current_only,
-            },
-            expansion: ExpansionOptions {
-                hops: args.hops.unwrap_or(0),
-                entities: args.entities,
-                ..ExpansionOptions::default()
-            },
-            snapshot: args.snapshot.clone(),
-            blend: args.blend,
-            facets: args.facets,
-            conversation: args.conversation
-                || args.focused
-                || args.outline
-                || args.turn_budget.is_some()
-                || args.context_budget.is_some(),
-            turn_budget: args.turn_budget,
-            order,
-            resolve_dates: args.resolve_dates,
-            auto_as_of: args.auto_as_of,
-            focused: args.focused,
-            reference_date: args
-                .reference_date
-                .as_deref()
-                .map(parse_bound)
-                .transpose()?,
-            temporal_intent: args.temporal_intent || args.reference_date.is_some(),
-            support_aware: args.support_aware,
-            outline: args.outline,
-            context_budget: args.context_budget,
-            anchor_first: self.max_bytes.is_some(),
-        }))
+        self.passage
+            .as_ref()
+            .unwrap_or(&PassageArgs::default())
+            .options(page, order, self.max_bytes)
+            .map(Some)
     }
 }
 
-/// Runs the search, reporting its warnings before the results or an error.
-/// Check the path, prefix and limit in that order.
+/// Refuses tracked links for the selected index before starting the search.
 pub(crate) fn run(
     output: &mut Output,
     args: &SearchArgs,
@@ -419,15 +281,7 @@ pub(crate) fn run(
             second: "--raw",
         });
     }
-    let limit = match args.limit {
-        None => None,
-        Some(limit) => Some(u64::try_from(limit).ok().and_then(NonZeroU64::new).ok_or(
-            CommandError::BelowBound {
-                option: "--limit",
-                bound: 1,
-            },
-        )?),
-    };
+    let limit = args.checked_limit()?;
     let options = args.page_options()?;
     let passage = args.passage_options(&options)?;
     let writes = match &passage {
@@ -438,12 +292,8 @@ pub(crate) fn run(
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
     let links = TrackedLinks::new(&config.git, context);
     resolved.refuse_linked(writes, &links)?;
-    let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
-    let mut listing = Listing::new(
-        resolved.root,
-        PatternSource::Settings(&settings),
-        &config.git,
-    );
+    let settings = config.settings(resolved.root);
+    let mut listing = Listing::from_settings(&settings, &config.git);
     let query = Query {
         text: &args.query,
         tag: args.tag.as_deref(),
@@ -451,7 +301,7 @@ pub(crate) fn run(
         raw: args.raw,
     };
     let name = args.name.as_deref().unwrap_or_default();
-    let evidence = if let Some(passage) = passage {
+    let Run { result, notices } = if let Some(passage) = passage {
         retrieval::search_passages(
             &mut listing,
             &settings,
@@ -461,12 +311,7 @@ pub(crate) fn run(
             &passage,
             context,
         )
-    } else if args.passages.is_some()
-        || args.section
-        || args.with_heading
-        || args.show_meta
-        || args.max_bytes.is_some()
-    {
+    } else if args.needs_evidence() {
         search::search_evidence(
             &mut listing,
             &settings,
@@ -477,7 +322,7 @@ pub(crate) fn run(
             context,
         )
     } else {
-        let pages = search::search_with_options(
+        let Run { result, notices } = search::search_with_options(
             &mut listing,
             &settings,
             &query,
@@ -486,28 +331,20 @@ pub(crate) fn run(
             &options,
             context,
         );
-        let found = report(output, pages)?;
-        render::pages(output, &found, args.json)?;
-        return outcome(output, found.is_empty());
+        output.warnings(&notices)?;
+        let pages = result?;
+        let empty = pages.is_empty();
+        render::pages(output, pages, args.json)?;
+        return outcome(output, empty);
     };
-    let report = report(output, evidence)?;
+    output.warnings(&notices)?;
+    let report = result?;
     let empty = report.hits.is_empty();
     render::evidence(output, args, report)?;
     outcome(output, empty)
 }
 
-/// Reports a search's warnings even when the command fails.
-fn report<T>(output: &mut Output, run: Run<T, SearchError>) -> Result<T, CommandError> {
-    for notice in run.notices {
-        if notice.level() == Level::Warning {
-            output.event(&notice)?;
-        }
-    }
-    Ok(run.result?)
-}
-
-/// No match is a negative answer. Trimming hits to fit a byte limit does
-/// not turn a match into a miss.
+/// Uses the hit count before trimming so a match succeeds even if no hits fit.
 fn outcome(output: &mut Output, empty: bool) -> Result<CommandOutcome, CommandError> {
     if empty {
         output.notice("No matches found.")?;

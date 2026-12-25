@@ -1,12 +1,8 @@
-//! The line grammar of a frontmatter block, each function under the name its
-//! row of the format map states.
+//! Frontmatter line grammar.
 //!
-//! An answer is in Python's shape: a position is a count of code points, and
-//! one v1 does not find is -1. Where v1 indexes past the end of a text or a
-//! list, which no caller of v1's does, the answer is the `IndexError` v1
-//! raises, and the engine's function is not called: a key line with no
-//! colon, an empty value whose opening quote v1 reads, and a start at the end
-//! of a value.
+//! Positions count code points, with -1 for a missing position. Inputs that
+//! violate the Rust parser's preconditions receive Python's `IndexError`
+//! before the parser runs.
 
 use std::any;
 
@@ -25,7 +21,6 @@ use crate::app::probe::PythonException;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "fold_lines",
@@ -130,8 +125,7 @@ fn properties(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     )))
 }
 
-/// Answers the depth and the quote as Python's tuple, the quote as its
-/// character or `None`.
+/// Returns the final depth and any open quote.
 fn flow_depth(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let depth = arguments.count("depth")?;
@@ -155,8 +149,7 @@ fn collection_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
     ))))
 }
 
-/// Answers for one of v1's two tuples of nulls, the spellings the enum
-/// stands for.
+/// Accepts the two sets of null spellings used by the Python reader.
 fn is_valueless(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let indicator = arguments.text("indicator")?;
     let body = arguments.text("body")?;
@@ -178,7 +171,6 @@ fn is_valueless(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     )))
 }
 
-/// Answers for v1's flag `indented`, the comment lines the enum stands for.
 fn comment_lines(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let body = arguments.text("body")?;
     let comments = if arguments.boolean("indented")? {
@@ -191,7 +183,7 @@ fn comment_lines(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
     )))
 }
 
-/// Answers the comment and the lines as Python's tuple.
+/// Returns the inline comment and the comment lines.
 fn field_comments(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let indicator = arguments.text("indicator")?;
     let body = arguments.text("body")?;
@@ -205,8 +197,7 @@ fn field_comments(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invalid
     ])))
 }
 
-/// Answers -1 for no lines, as v1 does, though no caller of v1's gives none
-/// and the engine's function takes one at least.
+/// Python returns -1 for empty input. The Rust parser requires at least one line.
 fn end_line(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let lines = arguments.texts("lines")?;
     if lines.is_empty() {
@@ -215,8 +206,7 @@ fn end_line(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     Ok(ProbeOutcome::Returned(json!(wiki_format::end_line(&lines))))
 }
 
-/// Answers a function of `value` and `start`, which is given and answered
-/// as a count of code points.
+/// Converts both the starting position and the result between code points and bytes.
 fn from_start(
     arguments: &mut Arguments<'_>,
     function: fn(&str, usize) -> Option<usize>,
@@ -239,8 +229,7 @@ fn quote_close(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReq
     Ok(ProbeOutcome::Returned(position(value, at)))
 }
 
-/// Returns the argument of the parameter `name`, the character of a quote
-/// or `None`.
+/// Accepts a single quote character or null.
 fn quote(
     arguments: &mut Arguments<'_>,
     name: &'static str,

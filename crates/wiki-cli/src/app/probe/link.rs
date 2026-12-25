@@ -1,9 +1,7 @@
-//! The link folders of a wiki and the wikis there, each under the name the
-//! reference side's names state.
+//! External wiki links and canonical targets.
 //!
-//! Each reads a tree on disk, which the harness gives both sides at the same
-//! absolute path, and a link's target is joined onto the wiki's root as
-//! `lint` joins it. A spelling in an answer is v1's, from the root.
+//! Both implementations read the same tree on disk. Targets are joined to
+//! the wiki root as in `lint` and reported relative to that root.
 
 use std::any;
 use std::collections::HashSet;
@@ -16,21 +14,20 @@ use wiki_core::link::Noticed;
 use wiki_core::link::SkipCause;
 use wiki_core::name;
 use wiki_core::notice::Notice;
-use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 
 use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 use crate::app::probe::PythonException;
+use crate::app::probe::notice;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 use crate::app::probe::settings;
+use crate::app::probe::tree;
 use crate::app::probe::walk;
 
-/// The entries, in the order of the reference side's names.
-pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(super) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "link_folders",
         home: || any::type_name_of_val(&link::refuse_aliased_link_folders),
@@ -53,13 +50,10 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers the text of v1's refusal of a link folder of the wiki at `root`
-/// that an alias leads back into it, or `None`, and each link folder v1
-/// notes as absent from this machine, as written; or the error of the
-/// settings' links block, as v1 raises it.
+/// Reports an alias back into the wiki and any missing link folders.
 fn link_folders(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = probe::name::root(arguments)?;
-    let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
+    let root = tree::root(arguments)?;
+    let settings = arguments.config.settings(root.clone());
     let folders = match settings.links() {
         Ok(folders) => folders,
         Err(error) => return Ok(settings::failed(&error)),
@@ -80,29 +74,25 @@ fn link_folders(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     Ok(ProbeOutcome::Returned(json!([refusal, missing])))
 }
 
-/// Answers what v1 makes of the link target `target` below the wiki at
-/// `root`, joined onto the root: the link folder that holds it, spelled
-/// from the root, or `None`; for a target outside the root that no folder
-/// holds, the entry that would admit it; the spelling of the file, page or
-/// folder it names; for a target under a folder on this machine, the index
-/// of the folder the wiki enclosing it indexes; each `None` where v1 has
-/// none; and the kind of each notice, in the order emitted. A guest whose
-/// settings fail raises v1's `ValueError`.
+/// Returns the link folder, suggested entry, target spelling, guest index and notices.
+///
+/// Only targets outside the wiki and all configured link folders need a
+/// suggested entry. Only a local folder can supply a guest index.
 fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = probe::name::root(arguments)?;
+    let root = tree::root(arguments)?;
     let target = arguments.text("target")?;
-    let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
+    let settings = arguments.config.settings(root.clone());
     let folders = match settings.links() {
         Ok(folders) => folders,
         Err(error) => return Ok(settings::failed(&error)),
     };
-    let context = arguments.context();
+    let context = arguments.context;
     let links = Links::new(
         &root,
         folders,
-        arguments.places(),
-        arguments.tzpath(),
-        arguments.git(),
+        arguments.config.places(),
+        &arguments.config.tzpath,
+        &arguments.config.git,
     );
     let joined = link::joined(&root, target);
     let folder = links.external_folder(&joined);
@@ -130,21 +120,18 @@ fn external_target(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
         entry,
         spelling,
         index,
-        probe::name::kinds(&notices)
+        notice::kinds(&notices)
     ])))
 }
 
-/// Answers why the walk of the wiki at `root` takes out the target `target`
-/// of an index row, where it is still on disk: `link`, `pattern` with the
-/// pattern, `gitignore`, or `None`, as v1 asks in turn, and the kind of each
-/// notice, in the order emitted.
+/// Reports the first rule that excludes an existing index target.
 fn skip_cause(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = probe::name::root(arguments)?;
+    let root = tree::root(arguments)?;
     let target = arguments.text("target")?;
-    let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
-    let mut listing = Listing::new(root, PatternSource::Settings(&settings), arguments.git());
+    let settings = arguments.config.settings(root);
+    let mut listing = Listing::from_settings(&settings, &arguments.config.git);
     let mut notices = Vec::new();
-    let cause = match link::skip_cause(&mut listing, target, arguments.context(), &mut notices) {
+    let cause = match link::skip_cause(&mut listing, target, arguments.context, &mut notices) {
         Ok(cause) => cause,
         Err(error) => return Ok(walk::failed(&error)),
     };
@@ -157,30 +144,23 @@ fn skip_cause(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     Ok(ProbeOutcome::Returned(json!([
         cause,
         pattern,
-        probe::name::kinds(&notices)
+        notice::kinds(&notices)
     ])))
 }
 
-/// Answers the target from the root that the link target `target` takes
-/// below the wiki at `root`: read from the root, where it lands inside it,
-/// and read from the folder of the page `path`, each `None` where v1 has
-/// none; and the kind of each notice, in the order emitted.
+/// Compares the root-relative spelling with the target resolved from the page.
 fn canonical_link_target(
     arguments: &mut Arguments<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {
-    let root = probe::name::root(arguments)?;
+    let root = tree::root(arguments)?;
     let page = arguments.relative_path("path")?;
     let target = arguments.text("target")?;
-    let settings = Settings::new(root.clone(), arguments.tzpath().to_vec());
-    let context = arguments.context();
-    let mut listing = Listing::new(
-        root.clone(),
-        PatternSource::Settings(&settings),
-        arguments.git(),
-    );
+    let settings = arguments.config.settings(root);
+    let context = arguments.context;
+    let mut listing = Listing::from_settings(&settings, &arguments.config.git);
     let mut notices = Vec::new();
-    let joined = link::joined(&root, target);
-    let form = if name::inside_root(&root, &joined) {
+    let joined = link::joined(listing.root(), target);
+    let form = if name::inside_root(listing.root(), &joined) {
         link::root_relative_form(&mut listing, &joined, context, &mut notices)
     } else {
         Ok(None)
@@ -191,16 +171,14 @@ fn canonical_link_target(
     });
     Ok(match canonical {
         Ok((form, canonical)) => {
-            ProbeOutcome::Returned(json!([form, canonical, probe::name::kinds(&notices)]))
+            ProbeOutcome::Returned(json!([form, canonical, notice::kinds(&notices)]))
         }
         Err(error) => walk::failed(&error),
     })
 }
 
-/// Returns the answer of a question that needs a guest wiki and fails: v1's
-/// `ValueError` for a guest's settings, Python's error of a fence that
-/// cannot be drawn, and otherwise the engine's own message, as a refusal.
-pub(in crate::app::probe) fn failed(error: &LinkWikiError) -> ProbeOutcome {
+/// A guest settings error raises `ValueError`, including the guest's path.
+pub(super) fn failed(error: &LinkWikiError) -> ProbeOutcome {
     match error {
         LinkWikiError::Settings { .. } => ProbeOutcome::Raised {
             exception: PythonException::ValueError,

@@ -1,6 +1,4 @@
-//! What Python says of bytes it reads and of a failed call into the
-//! operating system: a read in text mode, a decode that replaces what does
-//! not decode, and the text of an `OSError`.
+//! Python text decoding and operating system error messages.
 
 use std::any;
 
@@ -14,7 +12,6 @@ use crate::app::probe::PythonException;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "read_text",
@@ -38,8 +35,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers the text a read of `data` in text mode returns, as v1 reads a
-/// file: decoded as UTF-8, with its line ends written as `\n`.
+/// Reads strict UTF-8 and normalizes line endings to `\n`.
 fn read_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let data = arguments.bytes("data")?;
     Ok(match codec::read_text(&data) {
@@ -51,8 +47,7 @@ fn read_text(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReque
     })
 }
 
-/// Answers `data` decoded as UTF-8 with each sequence that does not decode
-/// replaced by U+FFFD, as v1 decodes what git gives it.
+/// Git output uses U+FFFD for invalid UTF-8 sequences.
 fn decode_replace(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let data = arguments.bytes("data")?;
     Ok(ProbeOutcome::Returned(Value::String(

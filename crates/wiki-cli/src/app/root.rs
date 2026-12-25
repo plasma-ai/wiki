@@ -1,5 +1,4 @@
-//! The one step that finds the wiki a command runs on, which every command
-//! that runs on a wiki calls.
+//! Wiki discovery and the paths a command must check before writing.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -12,10 +11,11 @@ use wiki_core::Run;
 use wiki_core::notice::Notice;
 use wiki_core::root;
 use wiki_core::root::Inside;
-use wiki_core::root::Places;
+use wiki_core::root::ResolveRootError;
 use wiki_core::tracked;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
+use wiki_pytext::codec;
 
 use crate::app::outcome::CommandError;
 use crate::app::output::Output;
@@ -25,7 +25,7 @@ use crate::config::Config;
 // into.
 #[derive(Debug, Args)]
 pub(crate) struct RootArgs {
-    // An empty value is taken, so the command refuses it in v1's words.
+    // The command supplies the diagnostic for an empty path.
     #[arg(
         long,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
@@ -45,8 +45,7 @@ impl RootArgs {
     }
 }
 
-/// The wiki a command runs on: its root, and the notices its resolution
-/// printed, which `lint --json` reports among its notes.
+/// A resolved wiki and the notices that `lint --json` includes in its notes.
 #[derive(Debug)]
 pub(crate) struct Resolved {
     /// The wiki's root, resolved.
@@ -57,11 +56,7 @@ pub(crate) struct Resolved {
     pub(crate) notices: Vec<Notice>,
 }
 
-/// Refuses an empty `--path`, which a command checks before anything else
-/// it checks, as v1 does.
-///
-/// An empty value taken as no `--path` would send a script whose variable is
-/// unset (`--path "$WIKI"`) to whichever wiki the working folder resolves to.
+/// Rejects an empty `--path "$WIKI"` before discovery can select a different wiki.
 pub(crate) fn refuse_empty_path(path: Option<&Path>) -> Result<(), CommandError> {
     match path {
         Some(path) if path.as_os_str().is_empty() => Err(CommandError::EmptyPath),
@@ -69,14 +64,20 @@ pub(crate) fn refuse_empty_path(path: Option<&Path>) -> Result<(), CommandError>
     }
 }
 
-/// Finds the wiki a command runs on, from its `--path` or from the working
-/// folder, and prints each notice of the resolution on stderr, as v1
-/// streams each when it is emitted.
+/// Returns the working directory or its deferred lookup error.
+pub(super) fn cwd(config: &Config) -> Result<&Path, ResolveRootError> {
+    config
+        .cwd
+        .as_deref()
+        .map_err(|error| ResolveRootError::Cwd {
+            text: codec::os_error_text(error),
+        })
+}
+
+/// Resolves the wiki and prints discovery notices even when resolution fails.
 ///
-/// `inside` says what becomes of a path inside a wiki: it resolves to the
-/// wiki's root, or, for a command whose argument names a file to write, it
-/// is refused. A wiki with a hook is refused after its notices are printed.
-/// `context` stops the walks below a folder that the resolution may need.
+/// Commands that name a file to write can refuse a path inside the wiki.
+/// Resolving it to the root would redirect the write.
 pub(crate) fn resolve(
     output: &mut Output,
     config: &Config,
@@ -84,10 +85,7 @@ pub(crate) fn resolve(
     inside: Inside,
     context: Context<'_>,
 ) -> Result<Resolved, CommandError> {
-    let places = Places {
-        cwd: config.cwd.as_deref(),
-        home: config.user_home.as_deref(),
-    };
+    let places = config.places();
     let Run { result, notices } = root::resolve_wiki(path, &[], inside, &places, context);
     for notice in &notices {
         output.event(notice)?;
@@ -102,9 +100,8 @@ pub(crate) fn resolve(
 }
 
 impl Resolved {
-    /// Refuses a link git tracks or cannot check on the way to the wiki
-    /// or where the command writes in `.wiki`. The working folder counts
-    /// as the shell reached it, where `PWD` names it.
+    /// Rejects tracked or unverifiable symlinks on the way to the wiki and
+    /// its write targets, including links in the shell's logical `PWD`.
     pub(crate) fn refuse_linked(
         &self,
         writes: Writes,

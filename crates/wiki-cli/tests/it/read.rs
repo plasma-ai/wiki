@@ -19,7 +19,8 @@ use crate::support::spawned::Spawned;
 #[cfg(target_os = "linux")]
 use crate::support::tree::tree;
 
-/// Checks that whole pages precede ranges counted from the frontmatter through the last blank line.
+/// Whole pages precede ranges. A blank line and a range past EOF both
+/// return empty text but have different line counts.
 #[test]
 fn batches_preserve_request_order_and_physical_lines() -> TestResult {
     let sandbox = wiki(&[
@@ -30,6 +31,7 @@ fn batches_preserve_request_order_and_physical_lines() -> TestResult {
         &sandbox,
         &[
             "read", "--batch", "b.md", "a.md", "--range", "a", "1:2", "--range", "b", "2:3",
+            "--range", "a", "5:5", "--range", "a", "9:9",
         ],
     )?;
     assert_eq!(
@@ -40,8 +42,10 @@ fn batches_preserve_request_order_and_physical_lines() -> TestResult {
                 {"path": "a.md", "text": "---\ntitle: A\n---\nfirst\n\nsecond\n\n"},
                 {"path": "a.md", "line_start": 1, "line_end": 2, "text": "---\ntitle: A"},
                 {"path": "b.md", "line_start": 2, "line_end": 2, "text": "gamma"},
+                {"path": "a.md", "line_start": 5, "line_end": 5, "text": ""},
+                {"path": "a.md", "line_start": 9, "line_end": 8, "text": ""},
             ],
-            "summary": {"results": 4}
+            "summary": {"results": 6}
         })
     );
     let output = sandbox.run(&["read", "b.md", "--range", "a", "4:5", "--range", "a", "6:8"])?;

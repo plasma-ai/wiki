@@ -1,8 +1,8 @@
-//! The on-disk page format of `wiki`: frontmatter, index rows and page text.
+//! Frontmatter, index rows and Markdown text in a `wiki` page.
 //!
-//! The crate ports two modules of v1, the Python tool, `wiki.core.format`
-//! and `wiki.util.markdown`. The format map of the v1 comparison names the
-//! home of each of their functions and of every pattern text v1 holds.
+//! [`parse_page`] and [`parse_index`] separate generated fields and rows from
+//! authored text. The Markdown masks preserve line breaks so checks can report
+//! findings against the original page.
 
 #![forbid(unsafe_code)]
 
@@ -48,6 +48,7 @@ pub use crate::frontmatter::flow_close;
 pub use crate::frontmatter::flow_depth;
 pub use crate::frontmatter::fold_lines;
 pub use crate::frontmatter::folds_structure;
+pub use crate::frontmatter::is_opening_fence;
 pub use crate::frontmatter::is_plain_safe;
 pub use crate::frontmatter::is_valueless;
 pub use crate::frontmatter::join_lines;
@@ -81,7 +82,9 @@ pub use crate::markdown::mask_code;
 pub use crate::markdown::mask_comments;
 pub use crate::markdown::mask_indented_code;
 pub use crate::markdown::prose_columns;
+pub use crate::page::PLACEHOLDER;
 pub use crate::page::body_words;
+pub use crate::page::is_authored;
 pub use crate::page::parse_page;
 pub use crate::page::render_page;
 pub use crate::page::replace_heading;

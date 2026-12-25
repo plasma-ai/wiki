@@ -1,9 +1,7 @@
-//! The `map` command, with v1's reading of its pairs of flags and of its
-//! list of categories.
+//! The `map` command for index trees, entity mentions and topics.
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStrExt as _;
 
@@ -14,30 +12,24 @@ use wiki_core::Run;
 use wiki_core::map;
 use wiki_core::map::DescLimit;
 use wiki_core::map::MapOptions;
-use wiki_core::notice::Level;
 use wiki_core::retrieval;
-use wiki_core::retrieval::EntitySummary;
-use wiki_core::retrieval::TopicSummary;
 use wiki_core::root::Inside;
-use wiki_core::search::SearchError;
-use wiki_core::settings::Settings;
-use wiki_core::temporal::TimeFilter;
-use wiki_core::temporal::parse_bound;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
-use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
-use wiki_pytext::json::Int;
-use wiki_pytext::json::Value;
 
+use crate::app::args::time_filter;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
 use crate::app::root::RootArgs;
 use crate::config::Config;
+
+mod render;
+
+const DEFAULT_ENTITY_LIMIT: usize = 40;
+const DEFAULT_TOPIC_LIMIT: usize = 20;
 
 /// The arguments of `map`.
 #[derive(Debug, Args)]
@@ -53,8 +45,6 @@ use crate::config::Config;
             "markdown", "no_markdown", "words", "no_words", "stat"]))
 )]
 pub(crate) struct MapArgs {
-    // The name is taken as UTF-8, as the resolution reads it, so a name
-    // that is not is a usage error where v1 resolves it.
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     #[command(flatten)]
@@ -66,9 +56,7 @@ pub(crate) struct MapArgs {
         help = "Maximum tree depth (0 means top-level only)"
     )]
     depth: Option<i64>,
-    // Each flag has its own help. The last flag of a pair wins.
-    // clap prints no default for a flag, so the default of each pair is
-    // part of its first flag's help, as v1 prints it.
+    // clap keeps the last flag of each pair and omits flag defaults from help.
     #[arg(
         long,
         overrides_with = "no_desc",
@@ -136,7 +124,8 @@ pub(crate) struct MapArgs {
         long,
         requires = "retrieval",
         value_name = "INTEGER",
-        help = "Maximum number of results (default 40 entities or 20 topics)"
+        help = format!("Maximum number of results \
+            (default {DEFAULT_ENTITY_LIMIT} entities or {DEFAULT_TOPIC_LIMIT} topics)")
     )]
     limit: Option<NonZeroUsize>,
     #[arg(
@@ -161,153 +150,48 @@ pub(crate) struct MapArgs {
     json: bool,
 }
 
-/// Runs the `map` command: prints the tree of the wiki, or with `--stat` the
-/// size of the tree the same options print, as v1 does.
-///
-/// The options are checked in v1's order, before the wiki is found: an empty
-/// `--path`, then the depth, then the limit of a description. Every notice
-/// prints on stderr as v1 streams it. An empty tree says why: that the
-/// filters or the scope match nothing, or that the wiki holds nothing, but
-/// not where the scope's index lacks its delimiter, which a notice has
-/// said.
-pub(crate) fn run(
-    output: &mut Output,
-    args: &MapArgs,
-    config: &Config,
-    context: Context<'_>,
-) -> Result<CommandOutcome, CommandError> {
-    let path = args.root.checked_path()?;
-    if args.depth.is_some_and(|depth| depth < 0) {
-        return Err(CommandError::BelowBound {
-            option: "--depth",
-            bound: 0,
-        });
-    }
-    if args.desc_limit.is_some_and(|limit| limit < -1) {
-        return Err(CommandError::BelowBound {
-            option: "--desc-limit",
-            bound: -1,
-        });
-    }
-    let time = TimeFilter {
-        after: args.after.as_deref().map(parse_bound).transpose()?,
-        before: args.before.as_deref().map(parse_bound).transpose()?,
-    };
-    let depth = args.depth.map(|depth| {
-        u64::try_from(depth).expect("a depth that passed its check should not be negative")
-    });
-    let desc_limit = args
-        .desc_limit
-        .map(|limit| u64::try_from(limit).map_or(DescLimit::Uncut, DescLimit::At));
-    let category = args.category.as_deref().map(|category| {
-        category
-            .as_bytes()
-            .split(|&byte| byte == b',')
-            .filter(|part| !part.is_empty())
-            .map(|part| OsStr::from_bytes(part).to_owned())
-            .collect()
-    });
-    let markdown = flag(args.markdown, args.no_markdown);
-    let options = MapOptions {
-        depth,
-        desc: flag(args.desc, args.no_desc).unwrap_or(true),
-        desc_limit,
-        category,
-        markdown,
-        words: flag(args.words, args.no_words).unwrap_or(true),
-    };
-    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
-    // Protect the cache used by this view. A tree without counts writes nothing.
-    let retrieval = args.entities || args.entity.is_some() || args.topics;
-    if retrieval || options.words {
-        let links = TrackedLinks::new(&config.git, context);
-        let writes = if retrieval {
-            Writes::Retrieval
-        } else {
-            Writes::Cache
+impl MapArgs {
+    fn tree_options(&self) -> Result<MapOptions, CommandError> {
+        let depth = self
+            .depth
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_error| CommandError::BelowBound {
+                option: "--depth",
+                bound: 0,
+            })?;
+        let desc_limit = match self.desc_limit {
+            None => None,
+            Some(-1) => Some(DescLimit::Uncut),
+            Some(limit) => {
+                let limit = u64::try_from(limit).map_err(|_error| CommandError::BelowBound {
+                    option: "--desc-limit",
+                    bound: -1,
+                })?;
+                Some(DescLimit::At(limit))
+            }
         };
-        resolved.refuse_linked(writes, &links)?;
+        // An explicit empty list selects uncategorized entries.
+        let category = self.category.as_deref().map(|category| {
+            category
+                .as_bytes()
+                .split(|&byte| byte == b',')
+                .filter(|part| !part.is_empty())
+                .map(|part| OsStr::from_bytes(part).to_owned())
+                .collect()
+        });
+        Ok(MapOptions {
+            depth,
+            desc: flag(self.desc, self.no_desc).unwrap_or(true),
+            desc_limit,
+            category,
+            markdown: flag(self.markdown, self.no_markdown),
+            words: flag(self.words, self.no_words).unwrap_or(true),
+        })
     }
-    let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
-    let mut listing = Listing::new(
-        resolved.root,
-        PatternSource::Settings(&settings),
-        &config.git,
-    );
-    let name = args.name.as_deref().unwrap_or_default();
-    if retrieval {
-        let limit = args.limit.map(NonZeroUsize::get);
-        if args.topics {
-            let topics = retrieval::map_topics(
-                &mut listing,
-                &settings,
-                name,
-                limit.unwrap_or(20),
-                time,
-                context,
-            );
-            print_retrieval(
-                output,
-                topics,
-                args.json,
-                "topics",
-                topics_document,
-                render_topics_text,
-            )?;
-        } else {
-            let entities = retrieval::map_entities(
-                &mut listing,
-                &settings,
-                name,
-                args.entity.as_deref(),
-                limit.unwrap_or(40),
-                time,
-                context,
-            );
-            print_retrieval(
-                output,
-                entities,
-                args.json,
-                "entities",
-                entities_document,
-                render_entities_text,
-            )?;
-        }
-        return Ok(CommandOutcome::Success);
-    }
-    if args.stat {
-        let Run { result, notices } =
-            map::map_stat(&mut listing, &settings, name, &options, context);
-        for notice in &notices {
-            output.event(notice)?;
-        }
-        let stat = result?;
-        output.data(&format_summary(stat.lines, stat.chars, stat.words))?;
-        return Ok(CommandOutcome::Success);
-    }
-    let Run { result, notices } = map::map(&mut listing, &settings, name, &options, context);
-    for notice in &notices {
-        output.event(notice)?;
-    }
-    let map = result?;
-    if !map.text.is_empty() {
-        output.data(&map.text)?;
-        return Ok(CommandOutcome::Success);
-    }
-    // A scope or a filter that shows nothing is no sign the wiki holds
-    // nothing.
-    if !map.markerless {
-        if !name.is_empty() || args.category.is_some() || markdown.is_some() {
-            output.data("No entries match.")?;
-        } else {
-            output.data("Wiki is empty.")?;
-        }
-    }
-    Ok(CommandOutcome::Success)
 }
 
-/// Returns what a pair of flags says: yes for the first, no for the second,
-/// and nothing for neither; the last of them given wins.
+/// Preserves the distinction between an explicit negative flag and neither flag.
 fn flag(yes: bool, no: bool) -> Option<bool> {
     match (yes, no) {
         (true, _) => Some(true),
@@ -316,138 +200,83 @@ fn flag(yes: bool, no: bool) -> Option<bool> {
     }
 }
 
-/// Returns v1's one-line size of the tree: its lines, its characters and its
-/// words, each with the plural where it is not one.
-fn format_summary(lines: usize, chars: usize, words: usize) -> String {
-    let plural = |count: usize| if count == 1 { "" } else { "s" };
-    format!(
-        "{lines} line{}, {chars} char{}, {words} word{}",
-        plural(lines),
-        plural(chars),
-        plural(words)
-    )
-}
-
-/// Prints the warnings before the result, including on a failed refresh.
-fn print_retrieval<T>(
+/// Prints the tree, its size, or a list of topics or entities.
+pub(crate) fn run(
     output: &mut Output,
-    run: Run<Vec<T>, SearchError>,
-    json: bool,
-    kind: &str,
-    document: fn(&[T]) -> Vec<Value>,
-    render: fn(&[T]) -> String,
-) -> Result<(), CommandError> {
-    for notice in run.notices {
-        if notice.level() == Level::Warning {
-            output.event(&notice)?;
-        }
-    }
-    let items = run.result?;
-    if json {
-        let options = DumpOptions {
-            indent: Some(2),
-            ensure_ascii: false,
-            ..DumpOptions::default()
-        };
-        let summary = Value::Dict(vec![(kind.to_owned(), Value::Int(Int::from(items.len())))]);
-        let value = Value::Dict(vec![
-            (kind.to_owned(), Value::List(document(&items))),
-            ("summary".to_owned(), summary),
-        ]);
-        output.data(&json::dumps(&value, options))?;
-    } else if items.is_empty() {
-        output.data(&format!("No {kind} found."))?;
+    args: &MapArgs,
+    config: &Config,
+    context: Context<'_>,
+) -> Result<CommandOutcome, CommandError> {
+    let path = args.root.checked_path()?;
+    let options = args.tree_options()?;
+    let time = time_filter(args.after.as_deref(), args.before.as_deref())?;
+    let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
+
+    // A tree without word counts writes neither cache.
+    let entities = args.entities || args.entity.is_some();
+    let writes = if args.topics || entities {
+        Some(Writes::Retrieval)
+    } else if options.words {
+        Some(Writes::Cache)
     } else {
-        output.data_text(&render(&items))?;
+        None
+    };
+    if let Some(writes) = writes {
+        let links = TrackedLinks::new(&config.git, context);
+        resolved.refuse_linked(writes, &links)?;
     }
-    Ok(())
-}
-
-/// Renders derived-cache entities as evidence-backed plain text.
-fn render_entities_text(entities: &[EntitySummary]) -> String {
-    let mut out = String::new();
-    for entity in entities {
-        let plural = if entity.mentions_count == 1 { "" } else { "s" };
-        let _ = writeln!(
-            out,
-            "{:<36}  {:>4} mention{plural}  [{}]",
-            entity.display, entity.mentions_count, entity.kind
+    let settings = config.settings(resolved.root);
+    let mut listing = Listing::from_settings(&settings, &config.git);
+    let name = args.name.as_deref().unwrap_or_default();
+    let limit = args.limit.map(NonZeroUsize::get);
+    if args.topics {
+        let Run { result, notices } = retrieval::map_topics(
+            &mut listing,
+            &settings,
+            name,
+            limit.unwrap_or(DEFAULT_TOPIC_LIMIT),
+            time,
+            context,
         );
-        for mention in &entity.mentions {
-            if let Some(date) = &mention.event_date {
-                let _ = writeln!(out, "  {date}  {}:{}", mention.path, mention.line);
+        output.warnings(&notices)?;
+        render::list(output, result?, args.json)?;
+    } else if entities {
+        let Run { result, notices } = retrieval::map_entities(
+            &mut listing,
+            &settings,
+            name,
+            args.entity.as_deref(),
+            limit.unwrap_or(DEFAULT_ENTITY_LIMIT),
+            time,
+            context,
+        );
+        output.warnings(&notices)?;
+        render::list(output, result?, args.json)?;
+    } else if args.stat {
+        let Run { result, notices } =
+            map::map_stat(&mut listing, &settings, name, &options, context);
+        for notice in &notices {
+            output.event(notice)?;
+        }
+        output.data(&render::summary(result?))?;
+    } else {
+        let Run { result, notices } = map::map(&mut listing, &settings, name, &options, context);
+        for notice in &notices {
+            output.event(notice)?;
+        }
+        let map = result?;
+        // The warning for a missing delimiter already explains an empty tree.
+        if !map.text.is_empty() {
+            output.data(&map.text)?;
+        } else if !map.markerless {
+            let filtered =
+                !name.is_empty() || options.category.is_some() || options.markdown.is_some();
+            output.data(if filtered {
+                "No entries match."
             } else {
-                let _ = writeln!(out, "  {}:{}", mention.path, mention.line);
-            }
+                "Wiki is empty."
+            })?;
         }
     }
-    out
-}
-
-/// Renders corpus-weighted topics as aligned plain text.
-fn render_topics_text(topics: &[TopicSummary]) -> String {
-    let mut out = String::new();
-    for topic in topics {
-        let plural = if topic.pages == 1 { "" } else { "s" };
-        let _ = writeln!(
-            out,
-            "{:<28}  {:>6.3}  ({} occ, {} page{plural})",
-            topic.term, topic.score, topic.occurrences, topic.pages
-        );
-    }
-    out
-}
-
-/// Builds the JSON document for `wiki map --entities --json` / `--entity`.
-fn entities_document(entities: &[EntitySummary]) -> Vec<Value> {
-    entities
-        .iter()
-        .map(|entity| {
-            let mentions = entity
-                .mentions
-                .iter()
-                .map(|m| {
-                    let mut fields = vec![
-                        ("path".to_owned(), Value::Str(m.path.clone())),
-                        ("line".to_owned(), Value::Int(Int::from(m.line))),
-                    ];
-                    if let Some(date) = &m.event_date {
-                        fields.push(("event_date".to_owned(), Value::Str(date.clone())));
-                    }
-                    Value::Dict(fields)
-                })
-                .collect();
-            Value::Dict(vec![
-                ("kind".to_owned(), Value::Str(entity.kind.clone())),
-                (
-                    "normalized".to_owned(),
-                    Value::Str(entity.normalized.clone()),
-                ),
-                ("display".to_owned(), Value::Str(entity.display.clone())),
-                (
-                    "mentions_count".to_owned(),
-                    Value::Int(Int::from(entity.mentions_count)),
-                ),
-                ("mentions".to_owned(), Value::List(mentions)),
-            ])
-        })
-        .collect()
-}
-
-/// Builds the JSON document for `wiki map --topics --json`.
-fn topics_document(topics: &[TopicSummary]) -> Vec<Value> {
-    topics
-        .iter()
-        .map(|topic| {
-            Value::Dict(vec![
-                ("term".to_owned(), Value::Str(topic.term.clone())),
-                ("score".to_owned(), Value::Float(topic.score)),
-                (
-                    "occurrences".to_owned(),
-                    Value::Int(Int::from(topic.occurrences)),
-                ),
-                ("pages".to_owned(), Value::Int(Int::from(topic.pages))),
-            ])
-        })
-        .collect()
+    Ok(CommandOutcome::Success)
 }

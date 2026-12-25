@@ -1,15 +1,13 @@
-//! A path below a wiki's root, as v1's walk spells it.
+//! Root-relative paths used by the wiki walk and managed file operations.
 
 use std::fmt;
 
 use wiki_pytext::repr;
 
-/// A path below a wiki's root, as v1's `_relpath` spells a walked one: its
-/// names joined with `/`, none of them empty, `.` or `..`, and no NUL in it.
-/// The root's own path is empty.
+/// A sequence of plain names separated by `/`. The empty path names the root.
 ///
-/// A path of this type is joined onto a root and never leaves it, so the
-/// walk takes its scope as one and a read takes its file as one.
+/// Validation is lexical. Callers that follow symlinks must also check the
+/// destination.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RelativePath(String);
 
@@ -19,32 +17,33 @@ impl RelativePath {
         Self::default()
     }
 
-    /// Returns `text` as a path below a wiki's root.
+    /// Validates a path relative to the wiki root.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidRelativePathError`] where a name of `text` is empty,
-    /// `.` or `..`, as in a path that opens or ends with `/`, or where it
-    /// holds a NUL. The empty text is the root's path.
+    /// Returns [`InvalidRelativePathError`] for a NUL or an empty, `.` or
+    /// `..` component, including a leading, trailing or repeated slash.
+    /// The empty string is valid.
     pub fn new(text: impl Into<String>) -> Result<Self, InvalidRelativePathError> {
         let text = text.into();
-        let plain = text.is_empty()
-            || text
-                .split('/')
-                .all(|name| !(name.is_empty() || (name == ".") || (name == "..")));
-        if plain && !text.contains('\0') {
+        if Self::is_valid(&text) {
             Ok(Self(text))
         } else {
             Err(InvalidRelativePathError(text))
         }
     }
 
-    /// Returns the path a walk spells as `text`, which a listing's names
-    /// make, so it needs no check outside a debug build: the walk makes one
-    /// for each entry it keeps.
+    fn is_valid(text: &str) -> bool {
+        text.is_empty()
+            || (!text.contains('\0')
+                && text.split('/').all(|name| !matches!(name, "" | "." | "..")))
+    }
+
+    /// A walk builds paths from directory entries, which already satisfy
+    /// the name rules. Check that invariant in debug builds.
     pub(crate) fn walked(text: String) -> Self {
         debug_assert!(
-            Self::new(text.as_str()).is_ok(),
+            Self::is_valid(&text),
             "{text:?} should be a path below a root"
         );
         Self(text)
@@ -59,6 +58,14 @@ impl RelativePath {
     pub fn is_root(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// The root has no parent. A top-level entry has the empty root path.
+    pub(crate) fn parent(&self) -> Option<&str> {
+        if self.is_root() {
+            return None;
+        }
+        Some(self.0.rsplit_once('/').map_or("", |(parent, _)| parent))
+    }
 }
 
 impl fmt::Display for RelativePath {
@@ -67,7 +74,7 @@ impl fmt::Display for RelativePath {
     }
 }
 
-/// A text that is no path below a wiki's root.
+/// A path rejected by [`RelativePath::new`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{} is no path below a wiki's root", repr::py_repr(.0))]
 pub struct InvalidRelativePathError(String);

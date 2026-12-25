@@ -1,16 +1,10 @@
-//! The writers of a frontmatter block, each function under the name its row
-//! of the format map states, and each again under that name with `_checked`
-//! after it; and the repair of a block as a planner checks and writes it,
-//! under `repaired`.
+//! Frontmatter writers and repair checks.
 //!
-//! An answer under a writer's own name is the text of the block it writes.
-//! An answer under the second name is a list of that text and whether the
-//! block written breaks the block the writer was given, as
-//! `repair_breaks_frontmatter` answers it; the block of a new page is
-//! checked against the empty block, of a page that has none. So a write that
-//! breaks a block shows in the verdict as well as in the text. Where v1
-//! splits a key line that holds no colon past its end, the writer or the
-//! check errs at v1's step, and the answer is the `IndexError` v1 raises.
+//! Each writer returns the new text. Its `_checked` entry also reports
+//! whether the edit breaks the original block. For a new page the comparison
+//! uses an empty block. The `repaired` entry checks what a planner would write.
+//! A missing colon on a key line can raise Python's `IndexError` during
+//! either the edit or the check.
 
 use std::any;
 
@@ -27,12 +21,9 @@ use crate::app::probe::format::block;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The block a new page's block is checked against: the empty one, of a
-/// page that has none.
+/// Baseline for checking a new page.
 const EMPTY: &str = "---\n---";
 
-/// The entries, in the order of the format map, each followed by its
-/// checked form.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "build_frontmatter",
@@ -121,21 +112,16 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// What a writer did with the arguments of one request.
+/// Both reply forms use the same edit or Python exception.
 enum Written {
-    /// The writer wrote `after` of the block `before`.
     Block {
-        /// The block the writer was given.
         before: Frontmatter,
-        /// The block it wrote.
         after: Frontmatter,
     },
-    /// v1 raises, where the writer errs or is not called.
     Raised(ProbeOutcome),
 }
 
 impl Written {
-    /// Answers the text of the block written.
     fn text(self) -> ProbeOutcome {
         match self {
             Self::Block { after, .. } => ProbeOutcome::Returned(Value::from(after.as_str())),
@@ -143,8 +129,7 @@ impl Written {
         }
     }
 
-    /// Answers the text of the block written and whether it breaks the
-    /// block the writer was given, or the `IndexError` v1's check raises.
+    /// Reports whether the edit breaks the original block.
     fn checked(self) -> ProbeOutcome {
         match self {
             Self::Block { before, after } => {
@@ -178,8 +163,7 @@ fn strip_blank_lines(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRe
     })
 }
 
-/// Returns what the repair wrote of the block of a request, and the stamp
-/// of the request.
+/// Keeps the request's timestamp for the planner's restamp step.
 fn repair<'a>(arguments: &mut Arguments<'a>) -> Result<(Written, &'a str), InvalidRequestError> {
     let block = Frontmatter::new(arguments.text("frontmatter")?);
     let name = arguments.text("name")?;
@@ -193,15 +177,10 @@ fn repair<'a>(arguments: &mut Arguments<'a>) -> Result<(Written, &'a str), Inval
     Ok((written(block, after), now))
 }
 
-/// Answers the repair of a block as a planner checks and writes it: the
-/// block repaired, whether `repair_breaks_frontmatter` holds of the block
-/// given and the block repaired and restamped with the stamp of the
-/// request, as a planner checks it, the findings of a strict reader on the
-/// block given and on the block a write makes of the repaired one,
-/// restamped, ordered and rid of stray blank lines, and whether a planner
-/// repairs the block given: one that is not empty, that is the whole block
-/// v1 cuts from its lines, and that is neither valid YAML that is no mapping
-/// nor a mapping no writer can address.
+/// Reports the repaired text, the planner's checks and whether it would repair
+/// this block. The planner checks for breakage after restamping. The strict
+/// reader compares the original block with the final text after ordering
+/// fields and stripping blank lines.
 fn repaired(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let (repaired, now) = repair(arguments)?;
     let (before, after) = match repaired {
@@ -277,7 +256,7 @@ fn fill_stamp(arguments: &mut Arguments<'_>) -> Result<Written, InvalidRequestEr
     Ok(written(block, after))
 }
 
-/// Returns what a writer that errs where v1 raises wrote of `block`.
+/// A missing colon on the key line raises Python's `IndexError`.
 fn written(block: Frontmatter, after: Result<Frontmatter, RepairError>) -> Written {
     match after {
         Ok(after) => Written::Block {

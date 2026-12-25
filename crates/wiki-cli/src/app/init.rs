@@ -1,7 +1,5 @@
-//! The `init` command: a wiki made at a folder, with its Obsidian config and
-//! the wiring of git's merge driver.
+//! Wiki creation and setup for `init`.
 
-use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
@@ -17,34 +15,25 @@ use wiki_core::init::InitOptions;
 use wiki_core::merge_driver;
 use wiki_core::obsidian;
 use wiki_core::root;
-use wiki_core::root::Places;
-use wiki_core::root::ResolveRootError;
 use wiki_core::settings::SETTINGS;
-use wiki_core::settings::Settings;
 use wiki_core::tracked;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::INDEX;
-use wiki_pytext::codec;
 use wiki_pytext::json;
 use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Value;
 use wiki_pytext::path;
 
-use crate::app::clock;
+use crate::app::config as setup;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root as app_root;
 use crate::config::Config;
 
-/// The folder a project's wiki is made in, below the working folder.
+/// The wiki folder under the project when `--path` is omitted.
 const DEFAULT_WIKI_NAME: &str = "wiki";
-
-/// The manual step of the Obsidian setup: Obsidian holds community plugins
-/// behind its Restricted Mode.
-pub(crate) const OBSIDIAN_SETUP_HINT: &str = "In Obsidian: Settings -> Community plugins -> \
-    turn off Restricted Mode, then enable Front Matter Title and Wiki Root Links if needed.";
 
 /// The arguments of `init`.
 #[derive(Debug, Args)]
@@ -60,8 +49,7 @@ pub(crate) const OBSIDIAN_SETUP_HINT: &str = "In Obsidian: Settings -> Community
         stderr line says it was not applied, and the exit code stays 0."
 )]
 pub(crate) struct InitArgs {
-    // The name is taken as given, so one that is not UTF-8 is refused in
-    // v1's words once the root is found.
+    // Path errors take precedence over a non-UTF-8 name.
     #[arg(
         value_name = "name",
         value_parser = OsStringValueParser::new(),
@@ -69,7 +57,7 @@ pub(crate) struct InitArgs {
             default). Defaults to the project (cwd) name, or the --path folder name"
     )]
     name: Option<OsString>,
-    // An empty value is taken, so the command refuses it in v1's words.
+    // The command supplies the diagnostic for an empty path.
     #[arg(
         long,
         value_parser = OsStringValueParser::new().map(PathBuf::from),
@@ -84,86 +72,75 @@ pub(crate) struct InitArgs {
     settings: Option<String>,
 }
 
-/// Runs the `init` command: makes the wiki, installs its Obsidian config and
-/// wires git's merge driver, and says where, as v1 does.
-///
-/// The arguments are checked in v1's order: an empty `--path`; the root,
-/// from `--path` or the working folder; the name, from the argument or the
-/// root's folder, refused where it is not UTF-8; and `--settings`, held to
-/// what a settings file is held to. A root inside a wiki, sharing the user's
-/// global config or holding a hook is refused. A root with its own index is
-/// left as it is. The run says so, warns on stderr if `--settings` differs
-/// from the wiki's settings and exits 0. Otherwise each notice prints,
-/// then the root, the attributes files left as they stood, and the warnings
-/// of a setup left unfinished, or, on a terminal, the one manual step, all
-/// on stderr.
+impl InitArgs {
+    /// Names an explicit wiki after the resolved folder and a default wiki
+    /// after its project. A nonempty argument overrides either name.
+    fn destination(
+        &self,
+        config: &Config,
+        context: Context<'_>,
+    ) -> Result<(PathBuf, String), CommandError> {
+        app_root::refuse_empty_path(self.path.as_deref())?;
+        let name_for = |folder: &Path| {
+            self.name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .or_else(|| folder.file_name())
+                .unwrap_or_default()
+                .to_str()
+                .map(str::to_owned)
+                .ok_or(CommandError::NotUtf8 { option: "NAME" })
+        };
+        if let Some(path) = &self.path {
+            let path = root::resolve_wiki_root(Some(path), &[], &config.places(), context)?;
+            let name = name_for(&path)?;
+            Ok((path, name))
+        } else {
+            let cwd = app_root::cwd(config)?;
+            Ok((cwd.join(DEFAULT_WIKI_NAME), name_for(cwd)?))
+        }
+    }
+}
+
+/// Initializes a wiki unless the root already has a regular index file.
 pub(crate) fn run(
     output: &mut Output,
     args: &InitArgs,
     config: &Config,
     context: Context<'_>,
+    pinned: Option<i64>,
 ) -> Result<CommandOutcome, CommandError> {
-    app_root::refuse_empty_path(args.path.as_deref())?;
-    let places = Places {
-        cwd: config.cwd.as_deref(),
-        home: config.user_home.as_deref(),
-    };
-    let given = args.name.as_deref().filter(|name| !name.is_empty());
-    let (path, name) = match &args.path {
-        Some(path) => {
-            let path = root::resolve_wiki_root(Some(path), &[], &places, context)?;
-            let name = given.unwrap_or_else(|| path.file_name().unwrap_or_default());
-            let name = name.to_owned();
-            (path, name)
-        }
-        None => {
-            let cwd = config.cwd.as_ref().map_err(|error| {
-                CommandError::ResolveRoot(ResolveRootError::Cwd {
-                    text: codec::os_error_text(error),
-                })
-            })?;
-            let name = given.unwrap_or_else(|| cwd.file_name().unwrap_or_default());
-            (cwd.join(DEFAULT_WIKI_NAME), name.to_owned())
-        }
-    };
-    let name = name
-        .to_str()
-        .ok_or(CommandError::NotUtf8 { option: "NAME" })?;
-    let seed = parse_settings(args.settings.as_deref())?;
+    let (path, name) = args.destination(config, context)?;
+    let seed = args.settings.as_deref().map(parse_settings).transpose()?;
+
     // A default wiki folder can link into another wiki or repository.
+    let places = config.places();
     let resolved = root::resolve_wiki_root(Some(&path), &[], &places, context)?;
     root::refuse_nested_init(&resolved, &places)?;
     root::refuse_hook(&resolved)?;
-    // An existing wiki is never swept again by init.
     if fs::symlink_metadata(resolved.join(INDEX)).is_ok_and(|metadata| metadata.is_file()) {
         output.status(&format!(
             "Wiki already initialized at: {}",
             path::diagnostic(&path)
         ))?;
-        unapplied_settings(output, &resolved, seed.as_ref(), config)?;
+        warn_unapplied_settings(output, &resolved, seed, config)?;
         return Ok(CommandOutcome::Success);
     }
-    // An attributes file the wiring would read and wait on, or cannot read,
-    // or an ignore file its read of an attributes file's changes would, is
-    // refused before anything is written.
-    merge_driver::refuse_irregular_attributes(&config.git, &resolved, context)?;
-    merge_driver::refuse_irregular_ignores(&config.git, &resolved, context)?;
-    let wiring = merge_driver::read_wiring(&config.git, &resolved, context)?;
-    let offline = offline_mode(config);
-    let pinned = clock::pinned_now(config)?;
-    // The symlinks the run writes through and what the install of the staged
-    // config writes are checked before init writes anything, on one listing
-    // of each repository's links, so a run they would refuse leaves the tree
-    // as it was.
+
+    // Check every destination against the same listing of tracked links
+    // before creating the wiki or installing the vault.
+    let wiring = setup::prepare_wiring(&config.git, &resolved, context)?;
+    let offline = setup::offline_mode(config);
     let links = TrackedLinks::new(&config.git, context);
     let named = root::named_paths(args.path.as_deref(), &path, &places, config.pwd.as_deref())?;
     tracked::refuse_linked_wiki(&links, &named, &resolved, Writes::Cache)?;
     obsidian::check_vault(&resolved, offline, &links)?;
+
     let Run { result, notices } = init::init(
         &config.git,
         &resolved,
         InitOptions {
-            name,
+            name: &name,
             seed: seed.clone(),
             offline,
             tzpath: config.tzpath.clone(),
@@ -175,16 +152,12 @@ pub(crate) fn run(
         output.event(notice)?;
     }
     result?;
-    let Run { result, notices } =
-        obsidian::update_config(&config.git, &resolved, offline, &config.env, context);
-    for notice in &notices {
-        output.event(notice)?;
-    }
-    let warnings = result?;
+
+    let warnings = setup::update_vault(output, config, &resolved, offline, context)?;
     let wiring = merge_driver::write_wiring(&config.git, wiring.as_ref(), context);
     if let Ok(skipped) = &wiring {
         output.status(&format!("Initialized wiki at: {}", path::diagnostic(&path)))?;
-        unapplied_settings(output, &resolved, seed.as_ref(), config)?;
+        warn_unapplied_settings(output, &resolved, seed, config)?;
         for line in skipped {
             output.warning(line)?;
         }
@@ -195,35 +168,20 @@ pub(crate) fn run(
     }
     wiring?;
     if warnings.is_empty() {
-        output.terminal_hint(OBSIDIAN_SETUP_HINT)?;
+        output.terminal_hint(setup::OBSIDIAN_HINT)?;
     }
     Ok(CommandOutcome::Success)
 }
 
-/// Returns the value of `OFFLINE_MODE` in the environment of `config`.
-pub(crate) fn offline_mode(config: &Config) -> Option<&OsStr> {
-    config
-        .env
-        .iter()
-        .find(|(name, _)| name == obsidian::OFFLINE_MODE)
-        .map(|(_, value)| value.as_os_str())
-}
-
-/// Returns the object `--settings` gives, as v1's `parse_settings` reads
-/// it: held to what a settings file is held to, so a seed that reads is
-/// never written as a file the next command refuses.
+/// Parses `--settings` with the same strict reader as a settings file.
 ///
 /// # Errors
 ///
-/// Returns [`CommandError::InvalidSettings`] for text the strict reader
-/// refuses, and [`CommandError::SettingsNotObject`] for a value that is no
-/// object.
-fn parse_settings(value: Option<&str>) -> Result<Option<Vec<(String, Value)>>, CommandError> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
+/// Returns [`CommandError::InvalidSettings`] for invalid JSON and
+/// [`CommandError::SettingsNotObject`] for a non-object value.
+fn parse_settings(value: &str) -> Result<Vec<(String, Value)>, CommandError> {
     match json::strict_loads(value) {
-        Ok(Value::Dict(members)) => Ok(Some(members)),
+        Ok(Value::Dict(members)) => Ok(members),
         Ok(_) => Err(CommandError::SettingsNotObject),
         Err(error) => Err(CommandError::InvalidSettings {
             reason: error.to_string(),
@@ -231,41 +189,33 @@ fn parse_settings(value: Option<&str>) -> Result<Option<Vec<(String, Value)>>, C
     }
 }
 
-/// Says on stderr where `settings`, the object `--settings` gives, is not
-/// what the wiki at `root` holds, as v1's `_echo_unapplied_settings` does:
-/// `init` never changes the settings of a wiki that stands, and exits 0
-/// there, so the line is the one sign that the policy is not in force.
+/// Warns when a successful `init` left different, missing or unreadable settings.
 ///
-/// The two compare as JSON text with sorted keys, so neither the order of
-/// the keys nor the spacing counts, and a file that is missing or does not
-/// read holds something else.
-fn unapplied_settings(
+/// Compare sorted JSON so spacing and key order do not affect the result.
+fn warn_unapplied_settings(
     output: &mut Output,
     root: &Path,
-    settings: Option<&Vec<(String, Value)>>,
+    seed: Option<Vec<(String, Value)>>,
     config: &Config,
 ) -> Result<(), CommandError> {
-    let Some(settings) = settings else {
+    let Some(seed) = seed else {
         return Ok(());
     };
-    let sorted = DumpOptions {
+    let options = DumpOptions {
         sort_keys: true,
         ..DumpOptions::default()
     };
-    let held = if root.join(SETTINGS).is_file() {
-        let held = Settings::new(root.to_path_buf(), config.tzpath.clone());
-        held.file()
-            .ok()
-            .map(|members| json::dumps(&Value::Dict(members.to_vec()), sorted))
-    } else {
-        None
-    };
-    if held != Some(json::dumps(&Value::Dict(settings.clone()), sorted)) {
-        output.warning(&format!(
-            "--settings was not applied: init leaves the settings of the wiki at {} as they \
-            are.",
-            path::diagnostic(root)
-        ))?;
+    let sorted = |members| json::dumps(&Value::Dict(members), options);
+    if root.join(SETTINGS).is_file()
+        && let Ok(current) = config.settings(root.to_path_buf()).file()
+        && sorted(current.to_vec()) == sorted(seed)
+    {
+        return Ok(());
     }
+    output.warning(&format!(
+        "--settings was not applied: init leaves the settings of the wiki at {} as they \
+        are.",
+        path::diagnostic(root)
+    ))?;
     Ok(())
 }

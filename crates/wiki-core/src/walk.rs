@@ -1,23 +1,9 @@
-//! The walk of a wiki's tree: the folders and files it manages, as v1's
-//! `Wiki` finds them (`_walk` and the functions it calls), from one listing
-//! of the tree.
+//! A cached directory listing and the wiki tree selected from it.
 //!
-//! v1 lists a folder each time it asks about it, and lists the whole tree
-//! once more for its gitignore fence. The engine lists each folder once, the
-//! first time it is asked about, and keeps the listing, raw bytes and all,
-//! for every later question: the walk, the fence's candidates and a
-//! planner's view of a folder. So a folder another process changes during a
-//! run is seen as it was first listed, where v1 may see it twice, each time
-//! otherwise.
-//!
-//! The walk then classifies each entry of a folder it reaches in memory, in
-//! v1's order: an index, a name that opens with a dot, a link, an exclude
-//! pattern, and the fence. A name that is not UTF-8 is managed only where
-//! none of these takes it out. Refuse it before writing an invalid name. The
-//! patterns are matched against such a path's folder alone, which is text,
-//! so a name that only a pattern for the name itself would take out is
-//! refused too. The fence reads a path's bytes, so a name under an excluded
-//! folder or one that git ignores is never decoded.
+//! Walks, planners and Git's ignore probe share each folder's first listing,
+//! including errors and raw file names. Only managed paths must be UTF-8.
+//! Exclusion patterns can still match the parent of an undecodable entry,
+//! and Git can ignore the entry by its bytes.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -27,7 +13,6 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::ffi::OsStringExt as _;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str;
@@ -42,9 +27,7 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
 use crate::exclusion::Exclusions;
-use crate::git;
 use crate::git::Git;
-use crate::git::IgnoreProbe;
 use crate::git::InputError;
 use crate::git::IrregularInput;
 use crate::notice::Notice;
@@ -52,29 +35,36 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
+use crate::timing::Stage;
+use crate::walk::index::IndexAlias;
+use crate::walk::index::IndexLookup;
 
-/// The index of every folder of a wiki, as v1's `WIKI_INDEX` names it.
+mod fence;
+mod index;
+
+pub(crate) use crate::walk::index::IndexChecks;
+
+/// The index file name in every wiki folder.
 pub const INDEX: &str = "_index.md";
 
-/// The folders and files a walk reaches, as v1's `_walk` gives them.
+/// The case-sensitive suffix of a Markdown page.
+pub(crate) const PAGE_SUFFIX: &str = ".md";
+
+/// The managed folders and files of a wiki and the entries excluded along the way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tree {
-    /// The folders, in pre-order: each before the folders below it, and the
-    /// folders of one folder in the order Python sorts their names.
+    /// Folders in depth-first order, with parents before children and
+    /// siblings sorted by name.
     pub folders: Vec<Folder>,
-    /// The entries of those folders that the walk takes out, in the order
-    /// it meets them.
+    /// Exclusions in the order the walk encountered them.
     pub excluded: Vec<Excluded>,
 }
 
 impl Tree {
-    /// Returns the files of the tree that a search reads, as v1's
-    /// `_search_files` lists them: each folder's index where it holds one,
-    /// then its pages, the files whose suffix is `.md`, or every file it
-    /// keeps where `all_files` asks, folder by folder in the walk's order.
+    /// Returns each folder's index followed by its pages, in walk order.
     ///
-    /// Each path moves out of the tree as the walk spells it, relative to
-    /// the wiki's root.
+    /// Paths are relative to the wiki root. With `all_files`, the list also
+    /// includes files without the Markdown suffix.
     pub fn search_files(self, all_files: bool) -> Vec<RelativePath> {
         let capacity: usize = self
             .folders
@@ -84,84 +74,67 @@ impl Tree {
         let mut files = Vec::with_capacity(capacity);
         for folder in self.folders {
             if folder.index {
-                files.push(RelativePath::walked(if folder.path.is_root() {
-                    INDEX.to_owned()
-                } else {
-                    format!("{}/{INDEX}", folder.path)
-                }));
+                files.push(RelativePath::walked(index_path(folder.path.as_str())));
             }
             files.extend(
                 folder
                     .files
                     .into_iter()
-                    .filter(|file| all_files || (PurePath::suffix_of(file.as_str()) == ".md")),
+                    .filter(|file| all_files || is_page(file.as_str())),
             );
         }
         files
     }
 
-    /// Returns borrowed references to every Markdown page (excluding
-    /// `_index.md`) in the tree, without cloning paths or constructing index
-    /// paths.
+    /// Returns the Markdown pages in walk order, excluding folder indexes.
     pub(crate) fn markdown_pages(&self) -> Vec<&RelativePath> {
-        let capacity: usize = self.folders.iter().map(|folder| folder.files.len()).sum();
-        let mut pages = Vec::with_capacity(capacity);
-        for folder in &self.folders {
-            pages.extend(
-                folder
-                    .files
-                    .iter()
-                    .filter(|file| PurePath::suffix_of(file.as_str()) == ".md"),
-            );
-        }
-        pages
+        self.folders
+            .iter()
+            .flat_map(|folder| &folder.files)
+            .filter(|file| is_page(file.as_str()))
+            .collect()
     }
 }
 
-/// One folder a walk reaches, with what the walk keeps of its listing.
+/// A folder and its managed entries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
-    /// The folder.
+    /// The folder's path relative to the wiki root.
     pub path: RelativePath,
-    /// Whether the folder holds its index, a file or a link to one. The
-    /// file system may find it under an alternate spelling on a volume
-    /// that folds case or otherwise aliases names.
+    /// Whether the file system finds an index file, possibly through a
+    /// symlink or an alternate spelling on a case-insensitive volume.
     pub index: bool,
-    /// The folders in it that the walk keeps, as v1's `_find_entries` gives
-    /// them: a folder that is gone before the walk lists it is among them,
-    /// and has no entry of its own in the walk.
+    /// Child folders, including any that disappear before their own visit.
     pub folders: Vec<RelativePath>,
-    /// The files in it that the walk keeps, its pages and the files that
-    /// are no page.
+    /// Regular files other than the index, including non-Markdown files.
     pub files: Vec<RelativePath>,
 }
 
-/// An entry of a folder the walk reaches that the walk takes out.
+/// An entry omitted from a folder's managed files and folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Excluded {
-    /// The entry, relative to the wiki's root, as its bytes.
+    /// The path relative to the wiki root, which may contain non-UTF-8 bytes.
     pub path: PathBuf,
-    /// Why the walk takes it out.
+    /// The first matching exclusion rule.
     pub cause: Cause,
 }
 
-/// Why a walk takes an entry out, in the order v1 asks.
+/// Exclusion rules in the order the walk applies them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cause {
-    /// A file named as an index, which belongs to its folder.
+    /// The folder's index, reported separately in [`Folder::index`].
     Index,
-    /// A name that opens with a dot.
+    /// A name starting with a dot.
     Dot,
-    /// A link, which the walk never follows.
+    /// A symlink to a file or folder.
     Link,
-    /// The exclude pattern, as written, that names the entry or a folder
-    /// above it.
+    /// The first configured pattern matching the entry or an ancestor.
     Pattern(String),
-    /// The fence holds the entry or a folder above it.
+    /// Git ignores the entry or an ancestor.
     Gitignore,
 }
 
-/// The failure of [`Listing::walk`] and [`Listing::fence`].
+/// A failure while listing or checking the wiki tree.
 #[derive(Debug, thiserror::Error)]
 pub enum WalkError {
     /// A name the wiki would manage is not valid UTF-8.
@@ -172,11 +145,10 @@ pub enum WalkError {
     NotUtf8 {
         /// The entry, relative to the wiki's root.
         path: PathBuf,
-        /// Where in it the first byte that does not decode is.
+        /// Byte offset of the first decoding error in the path.
         at: usize,
     },
-    /// A folder the walk reaches cannot be listed, as Python's `OSError` of
-    /// the listing words it, with the folder.
+    /// A directory listing failed. The diagnostic follows Python's `OSError`.
     #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
     ListFolder {
         /// The folder.
@@ -184,25 +156,20 @@ pub enum WalkError {
         /// The error of the listing.
         error: io::Error,
     },
-    /// git cannot be run for a reason other than a missing file (see
-    /// [`Git::run`]), or a pipe to it fails.
+    /// Git cannot start (except when missing), or a pipe to it fails.
     #[error(transparent)]
     Git(RunChildError),
-    /// The settings' exclude block fails its check, which the walk meets
-    /// where v1 first reads the patterns.
+    /// The exclude settings fail validation on first use.
     #[error(transparent)]
     Settings(CheckSettingsError),
-    /// A folder's index is no regular file, such as a FIFO, whose read
-    /// would wait for a writer, in the words the settings file is refused
-    /// in.
+    /// An index is a special file, such as a FIFO that would block a read.
     #[error("Cannot read {} (not a regular file).", path::diagnostic(.path))]
     IndexNotFile {
         /// The index, relative to the wiki's root.
         path: PathBuf,
     },
-    /// A folder's index is a link that reaches no file, because its target
-    /// is missing, it loops or its path runs through a file, which a run
-    /// would sweep into a placeholder index.
+    /// An index symlink is broken. Treating it as absent would let a
+    /// placeholder index replace it.
     #[error("Cannot read {} (a broken link).", path::diagnostic(.path))]
     IndexBrokenLink {
         /// The index, relative to the wiki's root.
@@ -221,16 +188,13 @@ pub enum WalkError {
         /// The file, relative to the wiki's root.
         file: PathBuf,
     },
-    /// A folder's index is a symlink to a file the walk does not keep, such
-    /// as one outside the wiki or in `.git`, whose text a run would copy
-    /// into the regular index it writes in the link's place.
+    /// Replacing a symlinked index could copy an unmanaged file into the wiki.
     #[error("Cannot read {} (a symlink).", path::diagnostic(.path))]
     IndexLink {
         /// The index, relative to the wiki's root.
         path: PathBuf,
     },
-    /// An ignore file the fence's probe reads is a FIFO, whose read would
-    /// wait for a writer.
+    /// An ignore file is a FIFO that would block Git.
     #[error(transparent)]
     Input(IrregularInput),
     /// The run was asked to stop.
@@ -238,8 +202,6 @@ pub enum WalkError {
     Interrupted(#[from] Interrupted),
 }
 
-/// An ignore file that is a FIFO becomes this error's own variant, and
-/// a failure of git converts as it does alone.
 impl From<InputError> for WalkError {
     fn from(error: InputError) -> Self {
         match error {
@@ -251,149 +213,73 @@ impl From<InputError> for WalkError {
 
 from_interruptible!(WalkError, RunChildError, Git);
 
-/// The listing of a wiki's tree, each folder read once, and the fence that
-/// git draws from it.
+/// A wiki's directory listings and Git ignore rules, loaded on demand.
 #[derive(Debug)]
 pub struct Listing<'a> {
-    /// The wiki's root, resolved.
     root: PathBuf,
-    /// Where the wiki's exclude patterns are read from.
     patterns: PatternSource<'a>,
-    /// How the run runs git.
     git: &'a Git,
-    /// What each folder listed so far holds, by its path relative to the
-    /// root, as bytes.
+    /// Root-relative paths as bytes, including names that cannot be decoded.
     folders: HashMap<Vec<u8>, Listed>,
-    /// The paths the fence holds, once git is asked, which another listing
-    /// of the same wiki may share.
     fence: Option<Arc<HashSet<Vec<u8>>>>,
-    /// Whether the repository's ignore rules match the root and its index,
-    /// once this listing has asked git for the fence.
+    /// Git matches both the root and its index.
     ignored: bool,
-    /// Whether a question of this listing has asked the fence, drawn or not.
+    /// This listing consulted the fence, even if another listing built it.
     fence_asked: bool,
-    /// Whether a probe has warned about unavailable ignore rules this run.
+    /// The run has already warned that Git's rules are unavailable.
     warned: bool,
 }
 
-/// Where a listing reads a wiki's exclude patterns from.
+/// The source of a wiki's exclusion patterns.
 #[derive(Debug, Clone, Copy)]
 pub enum PatternSource<'a> {
-    /// The settings' exclude block, read and checked when an entry is first
-    /// tested against it, as v1 reads it: a run that tests none reads
-    /// none, and fails on none.
+    /// Read and validate the exclude block only when testing the first path.
     Settings(&'a Settings),
-    /// Patterns already read.
+    /// Use patterns already read.
     Patterns(&'a Exclusions),
 }
 
-/// What the listing of one folder found.
+/// A folder's first listing. Keep failures so a Git probe can skip the
+/// folder and the walk can report the same failure if it reaches it.
 #[derive(Debug)]
 enum Listed {
-    /// Its entries, in the order Python sorts their names.
     Entries(Arc<[Entry]>),
-    /// Nothing: the folder is gone.
     Absent,
-    /// The error of the listing.
-    Failed(io::Error),
+    Failed { path: PathBuf, error: io::Error },
 }
 
-/// An index with a symlink, hard link or alternate spelling that could
-/// name another file in the walk.
+impl Listed {
+    fn entries(&self) -> Result<Option<&Arc<[Entry]>>, WalkError> {
+        match self {
+            Self::Entries(entries) => Ok(Some(entries)),
+            Self::Absent => Ok(None),
+            Self::Failed { path, error } => Err(WalkError::ListFolder {
+                path: path.clone(),
+                // Preserve the OS error number when replaying a failure.
+                error: error.raw_os_error().map_or_else(
+                    || io::Error::new(error.kind(), error.to_string()),
+                    io::Error::from_raw_os_error,
+                ),
+            }),
+        }
+    }
+}
+
+/// A directory entry as listed, before following any symlink.
 #[derive(Debug)]
-struct Aliased {
-    /// The index, relative to the root.
-    path: PathBuf,
-    /// The device of the file it is.
-    device: u64,
-    /// The inode of the file it is.
-    inode: u64,
-    /// Whether it is a symlink.
-    link: bool,
-}
-
-/// Index ownership for callers that visit folders individually. A map may
-/// reach only part of the tree, while a word count visits every folder.
-#[derive(Debug, Default)]
-pub(crate) struct IndexChecks {
-    folders: Vec<RelativePath>,
-    aliased: Vec<Aliased>,
-}
-
-impl IndexChecks {
-    /// Lists one folder, keeping its path and any suspect index for the
-    /// check across all the folders visited.
-    pub(crate) fn visit(
-        &mut self,
-        listing: &mut Listing<'_>,
-        folder: &RelativePath,
-        context: Context<'_>,
-    ) -> Run<Option<Folder>, WalkError> {
-        let run = listing.list_folder(folder, context, &mut self.aliased);
-        if matches!(run.result, Ok(Some(_))) {
-            self.folders.push(folder.clone());
-        }
-        run
-    }
-
-    /// Checks the visited folders for a shared index. Only a possible
-    /// alias needs the file names again, from the cached listings. The
-    /// readers refuse symlinks themselves, even on a count cache hit.
-    pub(crate) fn verify(
-        &self,
-        listing: &mut Listing<'_>,
-        context: Context<'_>,
-    ) -> Result<(), WalkError> {
-        if self.aliased.iter().all(|index| index.link) {
-            return Ok(());
-        }
-        let mut folders = Vec::with_capacity(self.folders.len());
-        for folder in &self.folders {
-            if let Some(found) = listing
-                .list_folder(folder, context, &mut Vec::new())
-                .result?
-            {
-                folders.push(found);
-            }
-        }
-        listing.refuse_shared_index(&folders, &self.aliased)
-    }
-}
-
-/// One entry of a folder, as the listing found it.
-#[derive(Debug, Clone)]
 struct Entry {
-    /// Its name.
     name: OsString,
-    /// What it is, its link not followed.
-    kind: Kind,
+    kind: Option<fs::FileType>,
 }
 
-/// What an entry is, as its folder's listing tells, a link not followed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// A folder.
-    Folder,
-    /// A regular file.
-    File,
-    /// A link.
-    Link,
-    /// Anything else, or what cannot be told.
-    Other,
-}
-
-/// What the walk does with an entry it judges.
 #[derive(Debug)]
 enum Verdict {
-    /// It keeps the entry, at this path.
     Keep(RelativePath),
-    /// It takes the entry out, for this cause.
     Exclude(Cause),
 }
 
 impl<'a> Listing<'a> {
-    /// Returns the listing of the wiki at `root`, a resolved path, under the
-    /// exclude patterns `patterns` holds. Nothing is read yet.
+    /// Creates an empty listing for a resolved wiki root without reading it.
     pub fn new(root: PathBuf, patterns: PatternSource<'a>, git: &'a Git) -> Self {
         Self {
             root,
@@ -407,27 +293,24 @@ impl<'a> Listing<'a> {
         }
     }
 
-    /// Returns the listing with `fence`, the fence an earlier listing of the
-    /// same wiki drew, where there is one, so git is not asked again.
-    pub(crate) fn with_fence(mut self, fence: Option<Arc<HashSet<Vec<u8>>>>) -> Self {
-        self.fence = fence;
-        self
+    /// Creates a listing for the wiki whose settings supply its exclusion patterns.
+    ///
+    /// The exclude block is read only when a path needs to be tested.
+    pub fn from_settings(settings: &'a Settings, git: &'a Git) -> Self {
+        Self::new(
+            settings.root().to_path_buf(),
+            PatternSource::Settings(settings),
+            git,
+        )
     }
 
-    /// Returns a listing of the same wiki that has listed no folder yet, for
-    /// a pass that must find the tree as it stands by then, as v1 lists a
-    /// folder again for each pass. The fence and what it says of the wiki
-    /// are kept, since v1 asks git for them once a run.
+    /// Starts a fresh directory cache while sharing the run's Git probe.
     pub(crate) fn relisted(&self) -> Self {
         Self {
-            root: self.root.clone(),
-            patterns: self.patterns,
-            git: self.git,
-            folders: HashMap::new(),
             fence: self.fence.clone(),
             ignored: self.ignored,
-            fence_asked: false,
             warned: self.warned,
+            ..Self::new(self.root.clone(), self.patterns, self.git)
         }
     }
 
@@ -445,64 +328,74 @@ impl<'a> Listing<'a> {
         &self.root
     }
 
-    /// Returns how the run runs git.
+    /// Returns the Git client for this run.
     pub(crate) fn git(&self) -> &'a Git {
         self.git
     }
 
-    /// Returns the fence, where git has been asked for it, for a later
-    /// listing of the same wiki to share.
-    pub(crate) fn drawn_fence(&self) -> Option<Arc<HashSet<Vec<u8>>>> {
-        self.fence.clone()
+    /// Time a command's walk separately from lookups made during name resolution.
+    pub(crate) fn timed_walk(
+        &mut self,
+        scope: &RelativePath,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<Tree, WalkError> {
+        context
+            .time(|| Stage::Walk, || self.walk(scope, context))
+            .into_result(notices)
     }
 
-    /// Returns whether a question of this listing has asked the fence,
-    /// whether it drew it or a listing it shares it with did.
-    pub(crate) fn fence_asked(&self) -> bool {
-        self.fence_asked
-    }
-
-    /// Walks the tree from the folder `scope`, as v1's `_walk` does: each
-    /// folder the walk reaches, in pre-order, with the folders and files it
-    /// keeps, and the entries it takes out.
+    /// Walks the managed folders below `scope`, visiting parents before children.
     ///
-    /// The fence and the patterns are asked about the paths `scope`
-    /// prefixes, and the listing keeps each folder under its path. A folder
-    /// that is gone before it is listed, the scope among them, is walked as
-    /// absent, with every folder below it. A folder that can be listed but
-    /// not searched is walked as empty, as v1 walks it. git is asked for the
-    /// fence the first time an entry needs it, and a notice says where a
-    /// repository encloses the root and git cannot tell what it ignores.
+    /// All paths, patterns and Git rules are relative to the wiki root.
+    /// Missing folders contribute no subtree. A folder with read permission
+    /// but no search permission appears empty. The first entry needing Git
+    /// triggers a single probe and, if a repository's rules are unavailable,
+    /// a warning. Notices survive a later failure.
     ///
     /// # Errors
     ///
-    /// Returns [`WalkError::NotUtf8`] for the first name in the walk's order
-    /// that the wiki would manage and that is not UTF-8,
-    /// [`WalkError::ListFolder`] for a folder the walk reaches that cannot be
-    /// listed, [`WalkError::Git`] where git cannot be run,
-    /// [`WalkError::Settings`] where the exclude block fails its check, and
-    /// [`WalkError::Interrupted`] where `context` asks the run to stop. The
-    /// notices emitted before the failure stay in the [`Run`].
+    /// Returns [`WalkError::ListFolder`] for a failed listing,
+    /// [`WalkError::NotUtf8`] for an undecodable managed name, or
+    /// [`WalkError::Settings`] for invalid exclude settings. An unsafe index
+    /// returns [`WalkError::IndexNotFile`], [`WalkError::IndexBrokenLink`],
+    /// [`WalkError::IndexNotOwn`] or [`WalkError::IndexLink`]. Also returns
+    /// the errors of [`Self::fence`] and [`WalkError::Interrupted`] on cancellation.
     pub fn walk(&mut self, scope: &RelativePath, context: Context<'_>) -> Run<Tree, WalkError> {
-        let mut notices = Vec::new();
-        let result = self.classify(scope, context, &mut notices);
-        Run { result, notices }
+        Run::collect(|notices| {
+            let mut tree = Tree {
+                folders: Vec::new(),
+                excluded: Vec::new(),
+            };
+            let mut aliases = Vec::new();
+            let mut stack = vec![scope.clone()];
+            while let Some(folder) = stack.pop() {
+                let Some(kept) = self.entries(
+                    folder,
+                    context,
+                    notices,
+                    Some(&mut tree.excluded),
+                    &mut aliases,
+                )?
+                else {
+                    continue;
+                };
+                stack.extend(kept.folders.iter().rev().cloned());
+                tree.folders.push(kept);
+            }
+            index::verify(&self.root, &tree.folders, &aliases)?;
+            Ok(tree)
+        })
     }
 
-    /// Refuses a wiki that the walk of the whole tree refuses for what it
-    /// holds, for a write whose own walk covers one folder, since the
-    /// refresh of the counts would make that walk only after the writes: a
-    /// name that is not UTF-8 anywhere below the root, and an index
-    /// that is no regular file, a link reaching no file, not a file of its
-    /// own or a link. Returns the walk, which the refresh then takes, as v1's
-    /// `_walk_root` returns it, or `None` where the walk fails otherwise.
-    /// The walk is made on this listing, which reads only the folders it has
-    /// not listed yet. Its other failures and its notices are dropped, so
-    /// the run meets them where v1 does; a caller draws the fence first,
-    /// where its notice must be said.
+    /// Checks the whole wiki before a scoped write can change any files.
     ///
-    /// A name made after a folder is listed is met only by the next walk of
-    /// the whole wiki, which may come after the run has written.
+    /// The counts refresh needs a full walk after the write. Reject unsafe
+    /// indexes and undecodable names now and reuse the tree on success.
+    /// Defer unrelated failures to the refresh, preserving error order.
+    /// The caller probes Git first so its warning is not lost here.
+    ///
+    /// A new file in an already listed folder is visible only on a fresh walk.
     ///
     /// # Errors
     ///
@@ -529,347 +422,141 @@ impl<'a> Listing<'a> {
         }
     }
 
-    /// Returns the paths the fence holds, as v1's `_gitignore_fence` does,
-    /// and asks git for them if no walk has.
+    /// Lists one folder's managed entries, or returns `None` if it is gone.
     ///
-    /// A path is relative to the root, as bytes. The fence holds what the
-    /// repository that encloses the root ignores among the entries it
-    /// probes, and nothing where no repository encloses it, where git cannot
-    /// tell, or where the repository ignores the wiki itself.
+    /// Reuses the first listing of the folder. A folder with read permission
+    /// but no search permission appears empty.
     ///
     /// # Errors
     ///
-    /// Returns [`WalkError::Git`] where git cannot be run and
-    /// [`WalkError::Interrupted`] where `context` asks the run to stop.
-    pub fn fence(&mut self, context: Context<'_>) -> Run<&HashSet<Vec<u8>>, WalkError> {
-        let mut notices = Vec::new();
-        let result = self.probed(context, &mut notices);
-        Run { result, notices }
-    }
-
-    /// Returns whether the repository that encloses the root ignores the wiki
-    /// itself, as v1's `_gitignored_wiki` does: its ignore rules match the
-    /// root and its index. git is asked for the fence if no walk has, by the
-    /// one probe that draws both, and the notice of a fence git cannot draw
-    /// is pushed onto `notices`.
-    ///
-    /// A listing given the fence of another asks git nothing, and answers
-    /// `false`: only the listing that draws the fence knows.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WalkError::Settings`] where the exclude block fails its check,
-    /// [`WalkError::Git`] where git cannot be run and
-    /// [`WalkError::Interrupted`] where `context` asks the run to stop.
-    pub fn ignores_wiki(
-        &mut self,
-        context: Context<'_>,
-        notices: &mut Vec<Notice>,
-    ) -> Result<bool, WalkError> {
-        // Lint can ask about merge mappings before the first entry of the
-        // walk loads the patterns that keep excluded trees out of the probe.
-        self.exclusions()?;
-        self.probed(context, notices)?;
-        Ok(self.ignored)
-    }
-
-    /// Lists the folder `folder` below the root as v1's `_find_entries` does:
-    /// the folders and files in it the walk keeps, each judged once, and
-    /// whether it holds its index. `None` for a folder that is gone.
-    ///
-    /// The folder is read from the listing, so a folder a walk of this
-    /// listing has reached is not read again. A folder that can be listed
-    /// but not searched holds nothing, as in v1.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Listing::walk`] for the one folder. The
-    /// notices emitted before the failure stay in the [`Run`].
+    /// Returns the errors of [`Self::walk`] for this folder. A symlink
+    /// to a regular index file is left for the reader to check. Notices
+    /// emitted before the failure stay in the [`Run`].
     pub fn find_entries(
         &mut self,
         folder: &RelativePath,
         context: Context<'_>,
     ) -> Run<Option<Folder>, WalkError> {
-        let mut aliased = Vec::new();
-        let Run { result, notices } = self.list_folder(folder, context, &mut aliased);
-        let result = result.and_then(|found| {
-            if aliased.iter().any(|index| !index.link) {
-                self.refuse_shared_index(found.as_slice(), &aliased)?;
+        Run::collect(|notices| {
+            let mut aliases = Vec::new();
+            let found = self
+                .list_folder(folder, context, &mut aliases)
+                .into_result(notices)?;
+            if aliases.iter().any(|index| !index.link) {
+                index::verify(&self.root, found.as_slice(), &aliases)?;
             }
             Ok(found)
-        });
-        Run { result, notices }
+        })
     }
 
-    /// Lists a folder and records any index to check against the other
-    /// names reached by the caller.
+    /// Single-folder callers need the kept entries and any suspect index,
+    /// but only a full walk reports the excluded paths.
     fn list_folder(
         &mut self,
         folder: &RelativePath,
         context: Context<'_>,
-        aliased: &mut Vec<Aliased>,
+        aliases: &mut Vec<IndexAlias>,
     ) -> Run<Option<Folder>, WalkError> {
-        let mut notices = Vec::new();
-        let result = self.entries(
-            folder.clone(),
-            context,
-            &mut notices,
-            &mut Vec::new(),
-            aliased,
-        );
-        Run { result, notices }
+        Run::collect(|notices| self.entries(folder.clone(), context, notices, None, aliases))
     }
 
-    /// Walks the tree as [`Listing::walk`] does, and pushes each notice onto
-    /// `notices` as it is emitted.
-    fn classify(
-        &mut self,
-        scope: &RelativePath,
-        context: Context<'_>,
-        notices: &mut Vec<Notice>,
-    ) -> Result<Tree, WalkError> {
-        let mut tree = Tree {
-            folders: Vec::new(),
-            excluded: Vec::new(),
-        };
-        let mut aliased = Vec::new();
-        let mut stack = vec![scope.clone()];
-        while let Some(folder) = stack.pop() {
-            let Some(kept) =
-                self.entries(folder, context, notices, &mut tree.excluded, &mut aliased)?
-            else {
-                continue;
-            };
-            stack.extend(kept.folders.iter().rev().cloned());
-            tree.folders.push(kept);
-        }
-        if !aliased.is_empty() {
-            self.refuse_shared_index(&tree.folders, &aliased)?;
-        }
-        Ok(tree)
-    }
-
-    /// Refuses an index that shares its file with another index or with
-    /// a file the walk keeps, then any remaining symlink. Only a tree with
-    /// a possible alias needs to ask the file system about individual pages.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WalkError::IndexNotOwn`] for a shared index, or
-    /// [`WalkError::IndexLink`] for the first other symlink.
-    fn refuse_shared_index(
-        &self,
-        folders: &[Folder],
-        aliased: &[Aliased],
-    ) -> Result<(), WalkError> {
-        let mut indexes = HashMap::new();
-        for index in aliased {
-            let first = *indexes.entry((index.device, index.inode)).or_insert(index);
-            if !index.link && !first.link && first.path != index.path {
-                return Err(WalkError::IndexNotOwn {
-                    index: first.path.clone(),
-                    file: index.path.clone(),
-                });
-            }
-        }
-        for file in folders.iter().flat_map(|folder| &folder.files) {
-            // A file gone since the walk listed it is no file the index is.
-            let shared = fs::metadata(self.root.join(file.as_str()))
-                .ok()
-                .and_then(|metadata| indexes.get(&(metadata.dev(), metadata.ino())));
-            if let Some(index) = shared {
-                return Err(WalkError::IndexNotOwn {
-                    index: index.path.clone(),
-                    file: PathBuf::from(file.as_str()),
-                });
-            }
-        }
-        aliased
-            .iter()
-            .find(|index| index.link)
-            .map_or(Ok(()), |index| {
-                Err(WalkError::IndexLink {
-                    path: index.path.clone(),
-                })
-            })
-    }
-
-    /// Lists the folder `folder` as [`Listing::find_entries`] does, pushes
-    /// each notice onto `notices` as it is emitted, each entry the walk
-    /// takes out onto `excluded`, in the order it meets them, and the index
-    /// onto `aliased` where another name might reach it. An index that is
-    /// neither a file nor a folder, or a link reaching no file, is refused
-    /// before anything reads it.
+    /// Classifies one folder in listing order, then checks its index.
     fn entries(
         &mut self,
         folder: RelativePath,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
-        excluded: &mut Vec<Excluded>,
-        aliased: &mut Vec<Aliased>,
+        mut excluded: Option<&mut Vec<Excluded>>,
+        aliases: &mut Vec<IndexAlias>,
     ) -> Result<Option<Folder>, WalkError> {
         context.check_interrupt()?;
-        let listed = match self.list(folder.as_str().as_bytes()) {
-            Listed::Entries(entries) => Ok(Arc::clone(entries)),
-            Listed::Absent => return Ok(None),
-            Listed::Failed(error) => Err(copied(error)),
+        // A lazy Git probe can list other folders while we classify these
+        // entries, so share the listing independently of the cache borrow.
+        let Some(entries) = self.list(folder.as_str().as_bytes()).entries()?.cloned() else {
+            return Ok(None);
         };
-        let entries = listed.map_err(|error| WalkError::ListFolder {
-            path: self.absolute(folder.as_str().as_bytes()),
-            error,
-        })?;
-        // A folder we can read but cannot search looks empty to v1.
-        // The index lookup checks search permission even without an index.
-        let relative = joined(folder.as_str().as_bytes(), INDEX.as_bytes());
-        let absolute = self.absolute(&relative);
-        let metadata = fs::symlink_metadata(&absolute);
         let mut kept = Folder {
             path: folder,
             index: false,
             folders: Vec::new(),
             files: Vec::new(),
         };
-        if metadata
-            .as_ref()
-            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
-        {
+        let Some(index) = IndexLookup::new(&self.root, &kept.path) else {
             return Ok(Some(kept));
-        }
+        };
         for entry in entries.iter() {
             let relative = joined(kept.path.as_str().as_bytes(), entry.name.as_bytes());
-            // A link is read as what it leads to, as v1's `is_dir` and
-            // `is_file` read it, and an entry that is neither is no part
-            // of the walk.
-            let (is_folder, is_file) = match entry.kind {
-                Kind::Folder => (true, false),
-                Kind::File => (false, true),
-                Kind::Other => (false, false),
-                Kind::Link => fs::metadata(self.absolute(&relative))
-                    .map_or((false, false), |metadata| {
-                        (metadata.is_dir(), metadata.is_file())
-                    }),
+            // A link contributes an exclusion only if its target is a
+            // regular file or directory. Never descend through it.
+            let Some(kind) = entry.target(&self.root, &relative) else {
+                continue;
             };
-            if !(is_folder || is_file) {
+            if !(kind.is_dir() || kind.is_file()) {
                 continue;
             }
-            let index = is_file && (entry.name.as_bytes() == INDEX.as_bytes());
-            kept.index |= index;
-            let verdict = if index {
+            let verdict = if kind.is_file() && entry.name == INDEX {
+                kept.index = true;
                 Verdict::Exclude(Cause::Index)
             } else {
-                self.verdict(entry, &relative, context, notices)?
+                self.verdict(entry, &relative, &kept.path, context, notices)?
             };
             match verdict {
-                Verdict::Exclude(cause) => excluded.push(Excluded {
-                    path: PathBuf::from(OsString::from_vec(relative)),
-                    cause,
-                }),
-                Verdict::Keep(kept_path) if is_folder => kept.folders.push(kept_path),
-                Verdict::Keep(kept_path) => kept.files.push(kept_path),
-            }
-        }
-        // The file system may find the index through a link or under
-        // another spelling, even when the listing had no exact match.
-        let link = metadata
-            .as_ref()
-            .is_ok_and(|metadata| metadata.is_symlink());
-        let metadata = if link {
-            fs::metadata(&absolute)
-        } else {
-            metadata
-        };
-        match metadata {
-            Ok(metadata) => {
-                if !(metadata.is_file() || metadata.is_dir()) {
-                    return Err(WalkError::IndexNotFile {
-                        path: PathBuf::from(OsString::from_vec(relative)),
-                    });
-                }
-                if metadata.is_file() {
-                    if link || metadata.nlink() > 1 || !kept.index {
-                        aliased.push(Aliased {
+                Verdict::Exclude(cause) => {
+                    if let Some(excluded) = &mut excluded {
+                        excluded.push(Excluded {
                             path: PathBuf::from(OsString::from_vec(relative)),
-                            device: metadata.dev(),
-                            inode: metadata.ino(),
-                            link,
+                            cause,
                         });
                     }
-                    kept.index = true;
                 }
+                Verdict::Keep(path) if kind.is_dir() => kept.folders.push(path),
+                Verdict::Keep(path) => kept.files.push(path),
             }
-            Err(error) if link && is_broken_link(&absolute, &error) => {
-                return Err(WalkError::IndexBrokenLink {
-                    path: PathBuf::from(OsString::from_vec(relative)),
-                });
-            }
-            // Any other failure to reach the index is left to the reads.
-            Err(_) => {}
         }
+        index.check(&mut kept, aliases)?;
         Ok(Some(kept))
     }
 
-    /// Judges `entry`, a folder or a file at `relative` that is no index, as
-    /// v1's `_is_excluded_dir` and `_is_excluded_file` do: the walk takes it
-    /// out, for its cause, or keeps it, as its path's text.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WalkError::NotUtf8`] where the walk would keep an entry
-    /// whose path is not UTF-8, and the errors of the fence's probe.
     fn verdict(
         &mut self,
         entry: &Entry,
         relative: &[u8],
+        folder: &RelativePath,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
     ) -> Result<Verdict, WalkError> {
         if entry.name.as_bytes().starts_with(b".") {
             return Ok(Verdict::Exclude(Cause::Dot));
         }
-        if entry.kind == Kind::Link {
+        if entry.is_link() {
             return Ok(Verdict::Exclude(Cause::Link));
         }
-        // NOTE: A path that is not UTF-8 is matched by its folder alone,
-        // which the walk keeps as text: a pattern that takes the folder out
-        // takes the name with it, as v1's does. Where an earlier pattern
-        // would match the name alone, v1 names that one, which shows only in
-        // the probe's answer, never in a command's output.
+        // A pattern can exclude an undecodable name only by its folder.
+        // Git still gets the raw bytes before we report a decoding error.
         let decoded = str::from_utf8(relative);
-        let exclusions = self.exclusions()?;
-        let matched = match decoded {
-            Ok(text) => exclusions.excluded_by(text),
-            Err(_) => str::from_utf8(parent(relative))
-                .ok()
-                .and_then(|folder| exclusions.excluded_by(folder)),
-        };
-        if let Some(pattern) = matched {
+        let tested = decoded.unwrap_or(folder.as_str());
+        if let Some(pattern) = self.exclusions()?.excluded_by(tested) {
             return Ok(Verdict::Exclude(Cause::Pattern(pattern.to_owned())));
         }
         if self.is_gitignored(relative, context, notices)? {
             return Ok(Verdict::Exclude(Cause::Gitignore));
         }
-        match decoded {
-            Ok(text) => Ok(Verdict::Keep(RelativePath::walked(text.to_owned()))),
-            Err(error) => Err(WalkError::NotUtf8 {
-                path: PathBuf::from(OsStr::from_bytes(relative)),
-                at: error.valid_up_to(),
-            }),
-        }
+        let text = decoded.map_err(|error| WalkError::NotUtf8 {
+            path: PathBuf::from(OsStr::from_bytes(relative)),
+            at: error.valid_up_to(),
+        })?;
+        Ok(Verdict::Keep(RelativePath::walked(text.to_owned())))
     }
 
-    /// Returns whether the walk reaches the folder `relative` below the root,
-    /// as v1's `_is_indexed_dir` decides: whether no folder on its path, it
-    /// included, is one the walk takes out. The fence's notices are pushed
-    /// onto `notices`.
+    /// Returns whether the walk can reach `relative` from the root.
     ///
-    /// The walk descends from the root, so a folder below one it takes out
-    /// is never reached, whatever the folder itself is. `relative` is empty
-    /// for the root itself.
+    /// Every ancestor must pass the same exclusions as the folder itself.
+    /// The empty path denotes the root. Git warnings go into `notices`.
     ///
     /// # Errors
     ///
-    /// Returns [`WalkError::Settings`] where the exclude block fails its
-    /// check, and the errors of the fence's probe.
+    /// Returns [`WalkError::Settings`] for invalid exclude settings and
+    /// the errors of [`Self::fence`].
     pub fn is_indexed_dir(
         &mut self,
         relative: &[u8],
@@ -889,15 +576,8 @@ impl<'a> Listing<'a> {
         Ok(true)
     }
 
-    /// Returns whether the walk takes out the folder `relative` below the
-    /// root, as v1's `_is_excluded_dir` decides: by a dot, a link, a pattern
-    /// or the fence, in that order. The fence's notices are pushed onto
-    /// `notices`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WalkError::Settings`] where the exclude block fails its
-    /// check, and the errors of the fence's probe.
+    /// Checks the final name for a dot or symlink, then applies pattern
+    /// and Git rules to the full path.
     pub(crate) fn is_excluded_dir(
         &mut self,
         relative: &[u8],
@@ -917,16 +597,7 @@ impl<'a> Listing<'a> {
         self.is_gitignored(relative, context, notices)
     }
 
-    /// Returns the pattern, as written, that takes out `relative` or a
-    /// folder above it below the root, as v1's `_excluded_by` does.
-    ///
-    /// A path that is not UTF-8 is tested by the nearest folder above it
-    /// that is, as the walk tests such a name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WalkError::Settings`] where the exclude block fails its
-    /// check.
+    /// Tests the longest UTF-8 ancestor when the path cannot be decoded.
     pub(crate) fn excluded_by(&mut self, relative: &[u8]) -> Result<Option<&'a str>, WalkError> {
         let exclusions = self.exclusions()?;
         let mut tested = relative;
@@ -938,110 +609,13 @@ impl<'a> Listing<'a> {
         }
     }
 
-    /// Returns whether the fence holds `relative` or a folder above it below
-    /// the root, as v1's `_is_gitignored` does, and pushes the notice of a
-    /// fence git cannot draw onto `notices`.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of the fence's probe.
-    pub(crate) fn is_gitignored(
+    /// Borrows all names, including excluded entries, for path resolution.
+    pub(crate) fn names(
         &mut self,
         relative: &[u8],
-        context: Context<'_>,
-        notices: &mut Vec<Notice>,
-    ) -> Result<bool, WalkError> {
-        let fence = self.probed(context, notices)?;
-        let mut candidate = relative;
-        while !candidate.is_empty() {
-            if fence.contains(candidate) {
-                return Ok(true);
-            }
-            candidate = parent(candidate);
-        }
-        Ok(false)
-    }
-
-    /// Returns the paths the fence holds, as [`Listing::fence`] does, and
-    /// pushes the notice of a fence git cannot draw onto `notices`.
-    fn probed(
-        &mut self,
-        context: Context<'_>,
-        notices: &mut Vec<Notice>,
-    ) -> Result<&HashSet<Vec<u8>>, WalkError> {
-        self.fence_asked = true;
-        if self.fence.is_none() {
-            let payload = self.candidates_payload(context)?;
-            let probe = git::gitignore_matches(self.git, &self.root, payload, context)?;
-            if probe == IgnoreProbe::Unavailable && !self.warned {
-                notices.push(Notice::GitFenceUnavailable);
-                self.warned = true;
-            }
-            self.ignored = probe.ignores_wiki();
-            self.fence = Some(Arc::new(probe.into_fence()));
-        }
-        let fence: &HashSet<Vec<u8>> = self.fence.get_or_insert_default();
-        Ok(fence)
-    }
-
-    /// Builds the NUL-delimited `./<path>\0` stdin payload for every entry
-    /// below the root with no name on its path that opens with a dot, a link
-    /// to a folder included and nothing below it, as `os.walk` lists them for
-    /// v1's `_gitignore_matches`. Git refuses the whole batch for a path
-    /// beyond a symlinked folder. Skip unreadable folders and trees the
-    /// walk excludes. A direct fence probe must not force settings validation.
-    fn candidates_payload(&mut self, context: Context<'_>) -> Result<Vec<u8>, Interrupted> {
-        let patterns = self.patterns;
-        let mut payload = Vec::with_capacity(64 * 1024);
-        // Probe the root and its index to distinguish an ignored wiki from
-        // individual ignored paths within it.
-        git::push_candidate(&mut payload, b"", b".");
-        git::push_candidate(&mut payload, b"", INDEX.as_bytes());
-        let mut stack = vec![Vec::new()];
-        while let Some(folder) = stack.pop() {
-            context.check_interrupt()?;
-            let Listed::Entries(entries) = self.list(&folder) else {
-                continue;
-            };
-            for entry in entries.iter() {
-                let name = entry.name.as_bytes();
-                if name.starts_with(b".") {
-                    continue;
-                }
-                if entry.kind == Kind::Folder {
-                    let child = joined(&folder, name);
-                    if let PatternSource::Patterns(exclusions) = patterns
-                        && let Ok(path) = str::from_utf8(&child)
-                        && exclusions.excluded_by(path).is_some()
-                    {
-                        continue;
-                    }
-                    stack.push(child);
-                }
-                git::push_candidate(&mut payload, &folder, name);
-            }
-        }
-        Ok(payload)
-    }
-
-    /// Returns the names in the folder `relative`, as `os.listdir` gives
-    /// them, from the listing: none for a folder that is gone.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WalkError::ListFolder`] for a folder that cannot be listed.
-    pub(crate) fn names(&mut self, relative: &[u8]) -> Result<Vec<OsString>, WalkError> {
-        let path = self.absolute(relative);
-        match self.list(relative) {
-            Listed::Entries(entries) => {
-                Ok(entries.iter().map(|entry| entry.name.clone()).collect())
-            }
-            Listed::Absent => Ok(Vec::new()),
-            Listed::Failed(error) => Err(WalkError::ListFolder {
-                path,
-                error: copied(error),
-            }),
-        }
+    ) -> Result<impl Iterator<Item = &[u8]> + Clone, WalkError> {
+        let entries = self.list(relative).entries()?.map_or(&[][..], Arc::as_ref);
+        Ok(entries.iter().map(|entry| entry.name.as_bytes()))
     }
 
     /// Returns what the folder `relative` holds, listing it the first time
@@ -1052,20 +626,14 @@ impl<'a> Listing<'a> {
             let listed = match read(&path) {
                 Ok(entries) => Listed::Entries(entries.into()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Listed::Absent,
-                Err(error) => Listed::Failed(error),
+                Err(error) => Listed::Failed { path, error },
             };
             self.folders.insert(relative.to_vec(), listed);
         }
         &self.folders[relative]
     }
 
-    /// Returns the wiki's exclude patterns, read from the settings the first
-    /// time they are asked for.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WalkError::Settings`] where the exclude block fails its
-    /// check.
+    /// Records successful validation so the Git probe can skip excluded trees.
     fn exclusions(&mut self) -> Result<&'a Exclusions, WalkError> {
         match self.patterns {
             PatternSource::Settings(settings) => {
@@ -1077,8 +645,7 @@ impl<'a> Listing<'a> {
         }
     }
 
-    /// Returns the path of `relative` below the root: the root itself, with
-    /// no separator after it, for the empty path, as Python joins it.
+    /// Keeps the root free of a trailing separator in diagnostics.
     fn absolute(&self, relative: &[u8]) -> PathBuf {
         if relative.is_empty() {
             return self.root.clone();
@@ -1087,41 +654,32 @@ impl<'a> Listing<'a> {
     }
 }
 
-/// Returns a copy of `error`, an error of a listing the walk keeps, for the
-/// error of one walk: its number, or its kind and text where it has none.
-fn copied(error: &io::Error) -> io::Error {
-    error.raw_os_error().map_or_else(
-        || io::Error::new(error.kind(), error.to_string()),
-        io::Error::from_raw_os_error,
-    )
+impl Entry {
+    fn is_link(&self) -> bool {
+        self.kind.is_some_and(|kind| kind.is_symlink())
+    }
+
+    fn target(&self, root: &Path, relative: &[u8]) -> Option<fs::FileType> {
+        if self.is_link() {
+            let path = root.join(OsStr::from_bytes(relative));
+            return fs::metadata(path).ok().map(|metadata| metadata.file_type());
+        }
+        self.kind
+    }
 }
 
-/// Returns the entries of the folder `path`, in the order Python sorts their
-/// names: by the code points of each as `os.fsdecode` decodes it, a byte
-/// that is not UTF-8 read as its surrogate.
+/// Sorts entries by the code points Python sees after `os.fsdecode`.
 fn read(path: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(path)? {
         let entry = entry?;
-        let kind = entry.file_type().map_or(Kind::Other, |kind| {
-            if kind.is_symlink() {
-                Kind::Link
-            } else if kind.is_dir() {
-                Kind::Folder
-            } else if kind.is_file() {
-                Kind::File
-            } else {
-                Kind::Other
-            }
-        });
         entries.push(Entry {
             name: entry.file_name(),
-            kind,
+            kind: entry.file_type().ok(),
         });
     }
-    // NOTE: Python sorts the paths of one folder by their names alone, so
-    // the name's code points are the key, never a path's bytes. For valid
-    // UTF-8 names, raw byte order is identical to Unicode code-point order.
+    // Byte order agrees with code-point order only when every name is
+    // UTF-8. Python maps each undecodable byte to a surrogate.
     let all_utf8 = entries.iter().all(|entry| {
         let bytes = entry.name.as_bytes();
         bytes.is_ascii() || str::from_utf8(bytes).is_ok()
@@ -1137,9 +695,26 @@ fn read(path: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// Returns whether `path`, whose `fs::metadata` failed with `error`, is a
-/// link that reaches no file: its target is missing, it loops, or its path
-/// runs through a file. A link the run may not follow is not one.
+/// Returns the root-relative index path for a folder, including the root.
+pub(crate) fn index_path(folder: &str) -> String {
+    if folder.is_empty() {
+        INDEX.to_owned()
+    } else {
+        format!("{folder}/{INDEX}")
+    }
+}
+
+/// Returns the index name as it appears in a wiki link.
+pub(crate) fn index_stem() -> &'static str {
+    INDEX.strip_suffix(PAGE_SUFFIX).expect("an index is a page")
+}
+
+/// Uses the same suffix rules as Python's `pathlib`, including leading dots.
+pub(crate) fn is_page(path: &str) -> bool {
+    PurePath::suffix_of(path) == PAGE_SUFFIX
+}
+
+/// Distinguishes a broken symlink from a target we lack permission to read.
 pub(crate) fn is_broken_link(path: &Path, error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),

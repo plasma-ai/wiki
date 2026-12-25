@@ -1,10 +1,7 @@
-//! The merge conflict markers a file's text holds, which `update` refuses to
-//! write over, and the hint lines the merge driver plants beside them.
+//! Unresolved merge conflicts and the hints left by the merge driver.
 //!
-//! The scans read the raw text, past the masks of code every other check
-//! reads through: a conflict can land inside a fenced block, and a line
-//! shaped as git's marker is never content a page renders. A page that must
-//! show such lines wraps them in a `no-lint` region.
+//! Git can place markers anywhere, even inside fenced code. Scan the raw
+//! text for markers, but recognize `no-lint` directives only in prose.
 
 pub use wiki_format::conflict_marker_lines;
 pub use wiki_format::patterns::CONFLICT_MARKER;
@@ -12,20 +9,14 @@ use wiki_pytext::path;
 
 use crate::relative::RelativePath;
 
-/// The end of the line the merge driver plants above a conflict's first
-/// marker, v1's `_MERGE_HINT_TAIL`: the line asks to be deleted once the
-/// conflict is resolved.
-pub(crate) const MERGE_HINT_TAIL: &str = "delete this line when resolving -->";
+/// Both repair hints in `merge_index.sh` end with this text.
+const MERGE_HINT_TAIL: &str = "delete this line when resolving -->";
 
-/// Returns the lines of `text`, each counted from 1, that hold the merge
-/// driver's hint, as v1's `_merge_hint_lines` finds them.
+/// Returns the one-based line numbers of the merge driver's repair hints.
 ///
-/// The hint lands above the first marker, most often inside the
-/// frontmatter, where it reads as an authored key that no other check
-/// sees, so a resolution that drops the markers and keeps the hint would
-/// keep it for good.
+/// A hint can survive resolution inside the frontmatter, where other
+/// checks may treat it as an authored field.
 pub fn merge_hint_lines(text: &str) -> Vec<usize> {
-    // A hint line holds the tail, so a text with none has no line to scan.
     if !text.contains(MERGE_HINT_TAIL) {
         return Vec::new();
     }
@@ -36,10 +27,7 @@ pub fn merge_hint_lines(text: &str) -> Vec<usize> {
         .collect()
 }
 
-/// Returns whether `text` holds a merge conflict marker outside the
-/// well-formed `no-lint` regions of its code-masked text, as v1's
-/// `_refuse_conflicted` judges each file: such a file is one `update`
-/// refuses to write over.
+/// Returns whether a conflict marker lies outside a complete `no-lint` region.
 pub fn is_conflicted(text: &str) -> bool {
     let markers = conflict_marker_lines(text);
     if markers.is_empty() {
@@ -50,9 +38,7 @@ pub fn is_conflicted(text: &str) -> bool {
     markers.iter().any(|line| !suppressed.contains(line))
 }
 
-/// The refusal of a run whose files hold merge conflict markers, in v1's
-/// words: a plan would read the markers as authored content and write one
-/// side of each conflict away.
+/// Files that cannot be updated without risking loss of one side of a conflict.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "Merge conflict markers in: {}; resolve them and rerun.",
@@ -63,14 +49,7 @@ pub struct ConflictedError {
     pub files: Vec<String>,
 }
 
-/// Refuses a run where any of `conflicted`, the files whose text holds a
-/// marker outside a `no-lint` region ([`is_conflicted`]), is given, as v1's
-/// `_refuse_conflicted` does: `update` refuses alike whether it writes or
-/// checks.
-///
-/// # Errors
-///
-/// Returns [`ConflictedError`], which names every such file.
+/// Reports every conflicted file on both checks and writes.
 pub(crate) fn refuse_conflicted<'p>(
     conflicted: impl IntoIterator<Item = &'p RelativePath>,
 ) -> Result<(), ConflictedError> {

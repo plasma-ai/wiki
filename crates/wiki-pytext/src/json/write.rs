@@ -1,22 +1,21 @@
-//! The writer of JSON text: what Python's `json.dumps` writes for a value.
+//! Python's `json.dumps` formatting rules.
 
 use std::fmt::Write as _;
+use std::iter;
 
 use crate::float;
+use crate::json::Constant;
 use crate::json::Value;
 
-/// The options of `json.dumps` that v1 passes, each with Python's default.
+/// Formatting options with Python's `json.dumps` defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DumpOptions {
-    /// `indent`: the spaces each level of an array or object is indented
-    /// by, each member on a line of its own; `None` writes the value on one
-    /// line.
+    /// Spaces per level, with each member on its own line. `None` writes
+    /// the entire value on one line.
     pub indent: Option<usize>,
-    /// `sort_keys`: write the keys of an object in the order of their code
-    /// points, not in their own order.
+    /// Sorts object keys by code point instead of preserving insertion order.
     pub sort_keys: bool,
-    /// `ensure_ascii`: escape each character past ASCII, and the DEL, as
-    /// `\uXXXX`.
+    /// Escapes DEL and non-ASCII characters as `\uXXXX` sequences.
     pub ensure_ascii: bool,
 }
 
@@ -30,32 +29,25 @@ impl Default for DumpOptions {
     }
 }
 
-/// Returns the JSON text Python's `json.dumps` writes for `value` under
-/// `options`.
+/// Formats a value like Python's `json.dumps`.
 ///
-/// Members are parted by `, ` on one line and by `,` and a line break under
-/// an indent, and a key from its value by `: `. A float is written as its
-/// `repr`, and its NaN and infinities as `NaN`, `Infinity` and `-Infinity`.
-/// A string escapes `"`, `\` and the control characters, `\b`, `\f`, `\n`,
-/// `\r` and `\t` by their letters and the others as `\u00XX`.
+/// Finite floats use their Python `repr`. Other floats use the spellings
+/// in [`Constant`]. Strings escape quotes, backslashes and control characters.
 pub fn dumps(value: &Value, options: DumpOptions) -> String {
-    let mut text = String::new();
-    Writer {
+    let mut writer = Writer {
         options,
-        text: &mut text,
-    }
-    .write(value, 0);
-    text
+        text: String::new(),
+    };
+    writer.write(value, 0);
+    writer.text
 }
 
-/// The text of one call of [`dumps`] as it is written.
-struct Writer<'w> {
+struct Writer {
     options: DumpOptions,
-    text: &'w mut String,
+    text: String,
 }
 
-impl Writer<'_> {
-    /// Writes `value`, whose array or object opens the level `level`.
+impl Writer {
     fn write(&mut self, value: &Value, level: usize) {
         match value {
             Value::Null => self.text.push_str("null"),
@@ -65,75 +57,66 @@ impl Writer<'_> {
             Value::Float(double) => self.write_float(*double),
             Value::Str(string) => self.write_string(string),
             Value::List(items) => {
-                if items.is_empty() {
-                    self.text.push_str("[]");
-                    return;
-                }
                 self.text.push('[');
                 for (index, item) in items.iter().enumerate() {
                     self.separate(index, level + 1);
                     self.write(item, level + 1);
                 }
-                self.close(level);
+                if !items.is_empty() {
+                    self.newline(level);
+                }
                 self.text.push(']');
             }
             Value::Dict(pairs) => {
-                if pairs.is_empty() {
-                    self.text.push_str("{}");
-                    return;
-                }
-                let mut ordered: Vec<&(String, Value)> = pairs.iter().collect();
-                if self.options.sort_keys {
-                    ordered.sort_by(|left, right| left.0.cmp(&right.0));
-                }
                 self.text.push('{');
-                for (index, (key, item)) in ordered.into_iter().enumerate() {
-                    self.separate(index, level + 1);
-                    self.write_string(key);
-                    self.text.push_str(": ");
-                    self.write(item, level + 1);
+                if self.options.sort_keys {
+                    let mut ordered: Vec<_> = pairs.iter().collect();
+                    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+                    self.write_pairs(ordered.into_iter(), level + 1);
+                } else {
+                    self.write_pairs(pairs.iter(), level + 1);
                 }
-                self.close(level);
+                if !pairs.is_empty() {
+                    self.newline(level);
+                }
                 self.text.push('}');
             }
         }
     }
 
-    /// Writes what comes before the member `index` of an array or object
-    /// whose members sit at the level `level`.
+    fn write_pairs<'a>(&mut self, pairs: impl Iterator<Item = &'a (String, Value)>, level: usize) {
+        for (index, (key, item)) in pairs.enumerate() {
+            self.separate(index, level);
+            self.write_string(key);
+            self.text.push_str(": ");
+            self.write(item, level);
+        }
+    }
+
     fn separate(&mut self, index: usize, level: usize) {
-        match self.options.indent {
-            Some(indent) => {
-                if index > 0 {
-                    self.text.push(',');
-                }
-                self.newline(indent * level);
+        if index > 0 {
+            self.text.push(',');
+            if self.options.indent.is_none() {
+                self.text.push(' ');
             }
-            None if index > 0 => self.text.push_str(", "),
-            None => {}
         }
+        self.newline(level);
     }
 
-    /// Writes what comes before the close of an array or object that opens
-    /// the level `level`.
-    fn close(&mut self, level: usize) {
+    fn newline(&mut self, level: usize) {
         if let Some(indent) = self.options.indent {
-            self.newline(indent * level);
+            self.text.push('\n');
+            self.text.extend(iter::repeat_n(' ', indent * level));
         }
-    }
-
-    fn newline(&mut self, spaces: usize) {
-        self.text.push('\n');
-        self.text.extend(std::iter::repeat_n(' ', spaces));
     }
 
     fn write_float(&mut self, double: f64) {
         if double.is_nan() {
-            self.text.push_str("NaN");
+            self.text.push_str(Constant::NaN.as_str());
         } else if double == f64::INFINITY {
-            self.text.push_str("Infinity");
+            self.text.push_str(Constant::Infinity.as_str());
         } else if double == f64::NEG_INFINITY {
-            self.text.push_str("-Infinity");
+            self.text.push_str(Constant::NegativeInfinity.as_str());
         } else {
             self.text.push_str(&float::py_float_repr(double));
         }
@@ -150,25 +133,18 @@ impl Writer<'_> {
                 '\n' => self.text.push_str("\\n"),
                 '\r' => self.text.push_str("\\r"),
                 '\t' => self.text.push_str("\\t"),
-                '\0'..='\u{1F}' => self.escape(u32::from(c)),
                 ' '..='~' => self.text.push(c),
-                _ if !self.options.ensure_ascii => self.text.push(c),
+                _ if c >= ' ' && !self.options.ensure_ascii => self.text.push(c),
                 _ => {
-                    // A character past the Basic Multilingual Plane is
-                    // written as the escapes of its surrogate pair.
+                    // JSON escapes UTF-16 code units, including both halves
+                    // of a surrogate pair.
                     let mut units = [0; 2];
                     for unit in c.encode_utf16(&mut units) {
-                        self.escape(u32::from(*unit));
+                        let _ = write!(self.text, "\\u{unit:04x}");
                     }
                 }
             }
         }
         self.text.push('"');
-    }
-
-    /// Writes a code unit as `\uXXXX`, in small hex digits.
-    fn escape(&mut self, unit: u32) {
-        // A write to a `String` cannot fail.
-        let _ = write!(self.text, "\\u{unit:04x}");
     }
 }

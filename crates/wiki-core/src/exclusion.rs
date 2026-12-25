@@ -1,4 +1,4 @@
-//! The exclude patterns of a wiki, and the pattern that excludes a path.
+//! Ordered exclusion rules for paths below a wiki root.
 
 use std::collections::HashMap;
 
@@ -6,46 +6,35 @@ use crate::glob;
 use crate::glob::Glob;
 use crate::glob::Segments;
 
-/// The `exclude.patterns` of a wiki's settings, ready to test a path with.
+/// A wiki's `exclude.patterns`, compiled for repeated lookups.
 ///
-/// It holds each pattern in the order the settings list them, as v1's
-/// `_exclude_policy` does, and the three lookups v1's `_exclude_lookup`
-/// builds from them: the anchored patterns that hold no wildcard by their
-/// text, the floating ones by their name, and the patterns that hold a
-/// wildcard with their places in the list and their globs. A text listed
-/// twice keeps its first place. The patterns are taken as given; the settings
-/// check refuses the ones v1 refuses before they reach it.
+/// Literal paths and names are indexed separately. All matches refer back
+/// to positions in the original list so the first rule wins across kinds
+/// and diagnostics preserve its spelling.
 #[derive(Debug, Clone)]
 pub struct Exclusions {
-    /// Each pattern as written, which a message names, in the order of the
-    /// list.
     patterns: Vec<String>,
-    /// The place of each anchored pattern that holds no wildcard, by its
-    /// text.
     anchored: HashMap<String, usize>,
-    /// The place of each floating pattern that holds no wildcard, by its
-    /// name.
     floating: HashMap<String, usize>,
-    /// The place and the glob of each pattern that holds a wildcard, in the
-    /// order of the list.
     wildcards: Vec<(usize, Glob)>,
 }
 
 impl Exclusions {
-    /// Reads `patterns`, a wiki's `exclude.patterns` in their order.
+    /// Compiles the patterns in settings order.
     pub fn new(patterns: Vec<String>) -> Self {
         let mut anchored = HashMap::new();
         let mut floating = HashMap::new();
         let mut wildcards = Vec::new();
-        for (place, pattern) in patterns.iter().enumerate() {
-            match glob::literal(pattern) {
-                None => wildcards.push((place, glob::translate(pattern))),
-                Some(literal) if literal.floating => {
-                    floating.entry(literal.text.to_owned()).or_insert(place);
-                }
-                Some(literal) => {
-                    anchored.entry(literal.text.to_owned()).or_insert(place);
-                }
+        for (index, pattern) in patterns.iter().enumerate() {
+            if let Some(literal) = glob::literal(pattern) {
+                let lookup = if literal.floating {
+                    &mut floating
+                } else {
+                    &mut anchored
+                };
+                lookup.entry(literal.text.to_owned()).or_insert(index);
+            } else {
+                wildcards.push((index, glob::translate(pattern)));
             }
         }
         Self {
@@ -56,46 +45,49 @@ impl Exclusions {
         }
     }
 
-    /// Returns the pattern, as written, that excludes the root-relative path
-    /// `relative`, or `None` where no pattern does.
+    /// Returns the first pattern matching the path or one of its ancestors.
     ///
-    /// A pattern excludes a path it matches, and every path below a folder it
-    /// matches: it is tested on the path and on each ancestor of it below the
-    /// root, and never on the root, whose path is empty. Where several
-    /// patterns match, the first in the list is the one named.
+    /// A matching folder excludes all descendants. The root itself is
+    /// never excluded.
     pub fn excluded_by(&self, relative: &str) -> Option<&str> {
         if self.patterns.is_empty() {
             return None;
         }
-        let mut first = self.patterns.len();
-        let mut candidate = relative;
-        while !candidate.is_empty() {
-            if let Some(&place) = self.anchored.get(candidate) {
-                first = first.min(place);
-            }
-            let (parent, name) = match candidate.rfind('/') {
-                Some(at) => (Some(&candidate[..at]), &candidate[at + 1..]),
-                None => (None, candidate),
-            };
-            // A floating glob matches at the root or below a nonempty parent.
-            if (parent != Some(""))
-                && let Some(&place) = self.floating.get(name)
-            {
-                first = first.min(place);
-            }
-            candidate = parent.unwrap_or("");
-        }
-        // Only a pattern listed before the first one looked up can be named
-        // in its place.
+        let first = self.first_literal(relative);
+        // Only earlier wildcards can beat the first literal. Split the
+        // path on demand and reuse the same buffers for every wildcard.
         let mut segments = None;
-        for (place, glob) in &self.wildcards {
-            if *place >= first {
+        for (index, glob) in &self.wildcards {
+            if *index >= first {
                 break;
             }
             if glob.is_match_within(segments.get_or_insert_with(|| Segments::new(relative))) {
-                return Some(&self.patterns[*place]);
+                return Some(&self.patterns[*index]);
             }
         }
         self.patterns.get(first).map(String::as_str)
+    }
+
+    /// Returns the position of the first matching literal, or the end of
+    /// the list if none matches.
+    fn first_literal(&self, mut path: &str) -> usize {
+        let mut first = self.patterns.len();
+        while !path.is_empty() {
+            if let Some(&index) = self.anchored.get(path) {
+                first = first.min(index);
+            }
+            let (parent, name) = match path.rsplit_once('/') {
+                // A floating glob accepts a bare name or a nonempty prefix
+                // followed by a slash. A leading slash alone cannot match.
+                Some(("", _)) => break,
+                Some(parts) => parts,
+                None => ("", path),
+            };
+            if let Some(&index) = self.floating.get(name) {
+                first = first.min(index);
+            }
+            path = parent;
+        }
+        first
     }
 }

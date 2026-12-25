@@ -40,6 +40,23 @@ integration test binaries use standard library calls to create fixtures and run
 children. Their Clippy exception applies only to those binaries. Production code
 uses the wrappers named in `clippy.toml`.
 
+## Readability
+
+Start with the next likely change. Can a reader find the rule, see what can fail
+and change it in one place?
+
+- Share decisions that must stay in sync. Two caches can share a lock policy and
+  still need independent schema versions.
+- Keep the order of work visible at the entry point. Group details with the data
+  they use. Split a module when its parts change for different reasons.
+- Read names at the call site. Use domain terms and prefer a named choice such
+  as `Create` or `Replace` when a boolean would need a comment.
+- Derive values from inputs and existing defaults. Name limits and tuning values
+  near their owner, include units and explain the constraint or tradeoff. Keep
+  ordinary arithmetic and obvious syntax literal.
+- Explain invariants and surprising behavior once. Check the result through the
+  public workflow, including failure order and any relevant boundaries.
+
 ## Where to change behavior
 
 - [wiki-cli](crates/wiki-cli/src) parses arguments, captures the environment,
@@ -50,8 +67,8 @@ uses the wrappers named in `clippy.toml`.
 - [wiki-core](crates/wiki-core/src) implements commands. Use `root` for root
   discovery, `name` to resolve user input, `walk::Listing` for the shared
   directory view and `RelativePath` for paths below the root. Read settings
-  through `Settings`. Only validate the blocks a command needs, except that lint
-  checks the whole configuration.
+  through `Settings`. Update, new, lint, map, search and match validate the
+  whole file. Read, config and the merge driver load only the blocks they need.
 - [wiki-format](crates/wiki-format/src) handles frontmatter, page text and index
   rows in memory. Keep byte offsets distinct from character counts. Preserve
   line endings, final newlines and untouched text.

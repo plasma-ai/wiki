@@ -1,6 +1,4 @@
-//! How a scalar is quoted, read and resolved, which the probe answers for
-//! under the names the format map states, and the strict reader's resolver
-//! and constructor under names of their own.
+//! Scalar quoting, resolution and construction.
 
 use std::any;
 
@@ -13,8 +11,6 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the format map, and then the two of the
-/// strict reader's loader.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "quote",
@@ -64,8 +60,7 @@ fn is_plain_safe(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
     )))
 }
 
-/// Answers the tag the loader resolves a value to where its text states
-/// none, as `Resolver.resolve` gives it.
+/// Returns the implicit tag of an untagged scalar.
 fn yaml_resolve(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let value = arguments.text("value")?;
     Ok(ProbeOutcome::Returned(Value::from(
@@ -73,8 +68,7 @@ fn yaml_resolve(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     )))
 }
 
-/// Answers the name of the class of the error the loader's safe constructor
-/// raises on a value once it is resolved, or null where it builds a value.
+/// Returns the safe constructor's exception class, or null on success.
 fn yaml_constructs(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let value = arguments.text("value")?;
     let class = ScalarTag::construct(value).err().map(|error| match error {

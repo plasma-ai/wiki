@@ -1,8 +1,6 @@
 //! The `lint` command: the issues of a wiki on stdout, which set the exit
 //! status, and its notes on stderr, which never do.
 
-use std::ffi::c_int;
-
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::Run;
@@ -10,22 +8,19 @@ use wiki_core::lint;
 use wiki_core::lint::Issue;
 use wiki_core::notice::Notice;
 use wiki_core::root::Inside;
-use wiki_core::root::Places;
-use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 
-use crate::app::clock;
 use crate::app::condense;
-use crate::app::condense::Said;
+use crate::app::condense::Summary;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
+use crate::app::output::JSON;
 use crate::app::output::Line;
 use crate::app::output::Output;
+use crate::app::output::plural;
 use crate::app::root;
 use crate::app::root::RootArgs;
 use crate::config::Config;
@@ -43,8 +38,6 @@ use crate::interrupt::Interrupt;
         kind. A command error writes no report."
 )]
 pub(crate) struct LintArgs {
-    // The name is taken as UTF-8, as the resolution reads it, so a name
-    // that is not is a usage error where v1 resolves it.
     #[arg(help = "Restrict scope to named subtree (relative path)")]
     name: Option<String>,
     #[command(flatten)]
@@ -64,24 +57,15 @@ pub(crate) struct LintArgs {
     json: bool,
 }
 
-/// Runs the `lint` command: prints each issue and a closing summary, and
-/// exits 1 where there is an issue, as v1 does.
-///
-/// The options are checked in v1's order, before the wiki is found: an
-/// empty `--path`, `--full` given with `--count`, then `--json` given with
-/// either. The run's notes print on stderr before the issues, a failure
-/// after them: each as it is under `--full`, and otherwise condensed, as v1
-/// condenses them, but under `--count` and `--json`, which print none.
-/// Once a signal has arrived it prints no answer ([`said`]). The notes of
-/// the wiki's resolution, printed
-/// as it resolves, count among the notes of the summary and of the JSON
-/// document, ahead of the run's.
+/// Issues determine the exit status. Root discovery already printed its
+/// notes, but the summary and JSON report must include them too.
 pub(crate) fn run(
     output: &mut Output,
     args: &LintArgs,
     config: &Config,
     interrupt: &Interrupt,
     context: Context<'_>,
+    pinned: Option<i64>,
 ) -> Result<CommandOutcome, CommandError> {
     let path = args.root.checked_path()?;
     if args.full && args.count {
@@ -94,48 +78,41 @@ pub(crate) fn run(
         return Err(CommandError::JsonWithOutputMode);
     }
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
-    let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
-    let mut listing = Listing::new(
-        resolved.root,
-        PatternSource::Settings(&settings),
-        &config.git,
-    );
+    let settings = config.settings(resolved.root);
+    let mut listing = Listing::from_settings(&settings, &config.git);
     let name = args.name.as_deref().unwrap_or_default();
-    let pinned = clock::pinned_now(config)?;
-    let places = Places {
-        cwd: config.cwd.as_deref(),
-        home: config.user_home.as_deref(),
-    };
     let Run { result, notices } = lint::lint(
         &mut listing,
         &settings,
         name,
-        places,
+        config.places(),
         &config.tzpath,
         pinned,
         context,
     );
-    let said = said(&notices, args, interrupt.signal());
-    said.print(output, interrupt)?;
+    condense::print(output, interrupt, || {
+        if args.count || args.json {
+            Vec::new()
+        } else if args.full {
+            notices.iter().map(Line::notice).collect()
+        } else {
+            condense::grouped(&notices, Summary::Lint)
+        }
+    })?;
     let issues = result?;
     let mut notes = resolved.notices;
     notes.extend(notices);
     if args.json {
-        let options = DumpOptions {
-            indent: Some(2),
-            ensure_ascii: false,
-            ..DumpOptions::default()
-        };
-        output.data(&json::dumps(&document(&issues, &notes), options))?;
+        output.data(&json::dumps(&document(&issues, &notes), JSON))?;
         return Ok(outcome(&issues));
     }
     let note_count = notes.len();
-    let note_s = if note_count == 1 { "" } else { "s" };
+    let note_suffix = plural(note_count);
     if issues.is_empty() {
         let summary = if note_count == 0 {
             "No issues found.".to_owned()
         } else {
-            format!("No issues found ({note_count} note{note_s}).")
+            format!("No issues found ({note_count} note{note_suffix}).")
         };
         output.data(&summary)?;
         return Ok(CommandOutcome::Success);
@@ -146,11 +123,11 @@ pub(crate) fn run(
         }
     }
     let issue_count = issues.len();
-    let issue_s = if issue_count == 1 { "" } else { "s" };
+    let issue_suffix = plural(issue_count);
     let summary = if note_count == 0 {
-        format!("{issue_count} issue{issue_s} found.")
+        format!("{issue_count} issue{issue_suffix} found.")
     } else {
-        format!("{issue_count} issue{issue_s}, {note_count} note{note_s}.")
+        format!("{issue_count} issue{issue_suffix}, {note_count} note{note_suffix}.")
     };
     if args.count {
         output.data(&summary)?;
@@ -160,31 +137,7 @@ pub(crate) fn run(
     Ok(CommandOutcome::Negative)
 }
 
-/// Returns what `lint` run with `args` prints on stderr of its run's
-/// `notices`, and whether it ends there, with `signal` the signal that
-/// arrived, if one has.
-///
-/// Under `--full` each note prints as its description says it; under
-/// `--count` or `--json` none prints; and otherwise they are condensed, as
-/// v1 condenses them. A command ends once a signal has arrived
-/// ([`Interrupt::ends`]).
-fn said(notices: &[Notice], args: &LintArgs, signal: Option<c_int>) -> Said {
-    let lines = if args.full {
-        notices.iter().map(Line::notice).collect()
-    } else if args.count || args.json {
-        Vec::new()
-    } else {
-        condense::condense_notes(notices)
-    };
-    Said {
-        lines,
-        ended: Interrupt::ends(signal),
-    }
-}
-
-/// Returns the document `lint --json` writes for `issues` and `notes`, as
-/// v1's `_lint_document` builds it: the row of each issue and each note, in
-/// order, and the count of each.
+/// Keeps issues and notes in report order, followed by their counts.
 fn document(issues: &[Issue], notes: &[Notice]) -> Value {
     let count = |rows: usize| Value::Int(Int::from(rows));
     Value::Dict(vec![

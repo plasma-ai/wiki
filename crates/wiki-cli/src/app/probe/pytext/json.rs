@@ -1,5 +1,4 @@
-//! Python's `json`: v1's strict and bounded readers, the plain reader with
-//! the `repr` of what it reads, and the writer.
+//! Python JSON parsing, rendering and error types.
 
 use std::any;
 
@@ -9,6 +8,7 @@ use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::LoadError;
 use wiki_pytext::json::StrictLoadError;
 
+use crate::app::probe::MAP;
 use crate::app::probe::PatternEntry;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
@@ -18,8 +18,6 @@ use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries: v1's readers in the order of the format map, then Python's
-/// own in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "strict_loads",
@@ -43,17 +41,14 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// The pattern v1's strict reader counts the nesting of a text with, under
-/// the name its row of the format map states, with the one operation v1
-/// calls on it.
+/// The strict reader counts nesting with this pattern.
 pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[gateway!(
     JSON_NESTING_TOKEN,
     wiki_pytext::json::NESTING_TOKEN,
     [Finditer]
 )];
 
-/// Answers the value v1's strict reader reads from `text`, in the form of
-/// an answer: an object as a tagged mapping of its pairs.
+/// Preserves object order by encoding each object as a tagged list of pairs.
 fn strict_loads(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     Ok(match json::strict_loads(text) {
@@ -72,8 +67,7 @@ fn strict_loads(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     })
 }
 
-/// Answers as v1's bounded reader does: a lone surrogate and nesting past
-/// the bound raise the same exception as a syntax error.
+/// The bounded reader treats a lone surrogate or excess nesting as a syntax error.
 fn bounded_loads(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     Ok(match json::loads(text) {
@@ -114,8 +108,7 @@ fn json_dumps(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     })
 }
 
-/// Returns `value` in the form of an answer, as the reference side writes a
-/// value: a `dict` as an object of [`TAG`] and its pairs as `items`.
+/// Encodes each dictionary recursively as an ordered list of key-value pairs.
 pub(in crate::app::probe) fn answered(value: json::Value) -> json::Value {
     match value {
         json::Value::List(items) => json::Value::List(items.into_iter().map(answered).collect()),
@@ -125,7 +118,7 @@ pub(in crate::app::probe) fn answered(value: json::Value) -> json::Value {
                 .map(|(key, item)| json::Value::List(vec![json::Value::Str(key), answered(item)]))
                 .collect();
             json::Value::Dict(vec![
-                (TAG.to_owned(), json::Value::Str("map".to_owned())),
+                (TAG.to_owned(), json::Value::Str(MAP.to_owned())),
                 ("items".to_owned(), json::Value::List(items)),
             ])
         }
@@ -133,9 +126,7 @@ pub(in crate::app::probe) fn answered(value: json::Value) -> json::Value {
     }
 }
 
-/// Returns the answer of a plain read that failed with `error`: the
-/// exception Python raises, or a refusal where the engine's limit stops a
-/// text Python reads.
+/// The plain reader refuses unsupported inputs that Python would accept.
 fn not_loaded(error: &LoadError) -> ProbeOutcome {
     let exception = match error {
         LoadError::Syntax(_) => PythonException::JSONDecodeError,

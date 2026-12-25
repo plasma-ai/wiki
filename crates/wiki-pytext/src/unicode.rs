@@ -1,5 +1,4 @@
-//! What Python makes of one character: the sets and mappings that `str`, `re`
-//! and `unicodedata` read from the Unicode tables of the oracle's interpreter.
+//! Unicode character sets and mappings for Python's `str`, `re` and `unicodedata`.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -34,51 +33,43 @@ pub static ALNUM: CharSet = CharSet::new(tables::ALNUM);
 /// pattern.
 pub static DECIMAL: CharSet = CharSet::new(tables::DECIMAL);
 
-/// The characters `str.isidentifier` accepts at the start of a text, `_`
-/// among them.
+/// Characters that can start a Python identifier, including `_`.
 pub static IDENTIFIER_START: CharSet = CharSet::new(tables::IDENTIFIER_START);
 
-/// The characters `str.isidentifier` accepts after the first.
+/// Characters allowed after the first character of a Python identifier.
 pub static IDENTIFIER_CONTINUE: CharSet = CharSet::new(tables::IDENTIFIER_CONTINUE);
 
-/// The characters `str.lower` and `str.title` read as cased letters: a
-/// capital sigma after one is lowered to the final sigma.
+/// Cased characters used to determine the lowercase form of Greek sigma.
 pub static CASED: CharSet = CharSet::new(tables::CASED);
 
-/// The characters `str.lower` reads past when it looks for a cased letter
-/// before or after a capital sigma.
+/// Characters ignored when looking for a cased letter on either side of sigma.
 pub static CASE_IGNORABLE: CharSet = CharSet::new(tables::CASE_IGNORABLE);
 
-/// What `str.lower` writes for each character it changes, when the character
-/// stands alone.
+/// Lowercase mappings for individual characters outside any context.
 pub static LOWER: CharMap<&str> = CharMap::new(tables::LOWER);
 
-/// What `str.casefold` writes for each character it changes.
+/// Character mappings used by `str.casefold`.
 pub static CASEFOLD: CharMap<&str> = CharMap::new(tables::CASEFOLD);
 
-/// The digit `int` reads each character of [`DECIMAL`] as.
+/// The numeric value of each [`DECIMAL`] digit.
 pub static DECIMAL_VALUE: CharMap<u8> = CharMap::new(tables::DECIMAL_VALUE);
 
-/// The lower case `re` compares a character by under `IGNORECASE`, for each
-/// character it changes.
+/// Lowercase mappings used by `re.IGNORECASE`.
 pub static RE_LOWER: CharMap<char> = CharMap::new(tables::RE_LOWER);
 
-/// The upper case `re` reads for a character under `IGNORECASE`, for each
-/// character it changes. It is the first character of what `str.upper`
-/// writes (`S` for U+00DF, where `str.upper` writes `SS`), so it is no table
-/// for `str.upper`.
+/// Uppercase mappings used by `re.IGNORECASE`.
+///
+/// Each mapping keeps only the first character of `str.upper`, e.g. `S` for
+/// U+00DF where the full uppercase form is `SS`.
 pub static RE_UPPER: CharMap<char> = CharMap::new(tables::RE_UPPER);
 
-/// The other characters a `str` pattern matches under `IGNORECASE` for a
-/// character in lower case, such as the long s for `s`.
+/// Additional matches under `re.IGNORECASE`, such as the long s for `s`.
 pub static RE_CASES: CharMap<&[char]> = CharMap::new(tables::RE_CASES);
 
 /// A set of characters.
 #[derive(Debug)]
 pub struct CharSet {
-    /// The ASCII characters of the set, one bit each. Most text is ASCII, and
-    /// a shift answers for it several times faster than a search of the
-    /// ranges.
+    /// One bit per ASCII character avoids a binary search on the common path.
     ascii: u128,
     ranges: &'static [RangeInclusive<char>],
 }
@@ -91,7 +82,7 @@ impl CharSet {
         while index < ranges.len() {
             // `u32::from` is not const, and a `char` always fits a `u32`.
             let mut point = *ranges[index].start() as u32;
-            while point < 0x80 && point <= *ranges[index].end() as u32 {
+            while point < u128::BITS && point <= *ranges[index].end() as u32 {
                 ascii |= 1 << point;
                 point += 1;
             }
@@ -125,23 +116,21 @@ impl CharSet {
     }
 }
 
-/// A mapping of characters.
+/// A sparse mapping from characters to values.
 ///
-/// It holds only the characters Python maps to something. A case mapping does
-/// not hold a character it leaves as it is.
+/// A case mapping omits characters it leaves unchanged.
 #[derive(Debug)]
 pub struct CharMap<V: 'static> {
     entries: &'static [(char, V)],
 }
 
 impl<V: Copy> CharMap<V> {
-    /// Wraps entries in ascending order of their characters, each character
-    /// once.
+    /// Entries must have unique keys in ascending order.
     const fn new(entries: &'static [(char, V)]) -> Self {
         Self { entries }
     }
 
-    /// Returns what `c` maps to, or `None` when the mapping does not hold it.
+    /// Returns the value for `c`, or `None` if it has no mapping.
     pub fn get(&self, c: char) -> Option<V> {
         let index = self
             .entries
@@ -150,15 +139,13 @@ impl<V: Copy> CharMap<V> {
         Some(self.entries[index].1)
     }
 
-    /// Returns each character the mapping holds with what it maps to, in
-    /// ascending order of the characters.
+    /// Returns all entries in ascending character order.
     pub fn entries(&self) -> &'static [(char, V)] {
         self.entries
     }
 }
 
-/// Returns `text` in Normalization Form C, as `unicodedata.normalize` returns
-/// it for `'NFC'`.
+/// Returns `text` in Normalization Form C like `unicodedata.normalize('NFC', text)`.
 pub fn nfc(text: &str) -> Cow<'_, str> {
     if text.is_ascii() {
         return Cow::Borrowed(text);
@@ -169,8 +156,7 @@ pub fn nfc(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Returns `text` in Normalization Form D, as `unicodedata.normalize` returns
-/// it for `'NFD'`.
+/// Returns `text` in Normalization Form D like `unicodedata.normalize('NFD', text)`.
 pub fn nfd(text: &str) -> Cow<'_, str> {
     if text.is_ascii() {
         return Cow::Borrowed(text);

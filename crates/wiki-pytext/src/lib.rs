@@ -1,5 +1,4 @@
-//! Python's text behavior for `wiki`: the rules of the interpreter whose
-//! output the engine reproduces.
+//! Python-compatible text, path and formatting rules for `wiki`.
 
 #![forbid(unsafe_code)]
 

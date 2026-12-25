@@ -1,8 +1,4 @@
-//! The masks of a Markdown text and its first heading, each function under
-//! the name its row of the format map states.
-//!
-//! An answer is in Python's shape: a heading is v1's tuple of the index of
-//! its line and its text.
+//! Markdown masks and the first heading's line index and text.
 
 use std::any;
 
@@ -13,7 +9,6 @@ use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
 
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "mask_code",

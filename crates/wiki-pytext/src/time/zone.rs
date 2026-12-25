@@ -1,5 +1,4 @@
-//! The zone a timestamp is written in: UTC, or a zone of `zoneinfo`, built
-//! from its file.
+//! UTC and named time zones loaded from the configured search path.
 
 use std::env;
 use std::ffi::OsStr;
@@ -7,21 +6,23 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
+use jiff::Timestamp;
+use jiff::civil;
+use jiff::tz::AmbiguousOffset;
 use jiff::tz::Offset;
 use jiff::tz::TimeZone;
 
 use crate::codec;
+use crate::time::EPOCH;
 use crate::time::tzif;
 use crate::time::tzif::UnusableError;
 use crate::time::tzif::Walls;
 
-/// The search path the oracle's interpreter is built with, `sysconfig`'s
-/// `TZPATH`, which is CPython's default on both hosts it runs on.
+/// CPython's default Unix `TZPATH`.
 const DEFAULT_TZPATH: &str =
     "/usr/share/zoneinfo:/usr/lib/zoneinfo:/usr/share/lib/zoneinfo:/etc/zoneinfo";
 
-/// The zone an aware datetime of v1 is in, the `tzinfo` v1 gives it: UTC, or
-/// a zone of `zoneinfo`.
+/// The time zone of an aware datetime, either UTC or a named zone.
 #[derive(Debug, Clone)]
 pub struct TzInfo {
     zone: TimeZone,
@@ -37,31 +38,22 @@ impl TzInfo {
         tzif: Vec::new(),
     };
 
-    /// Returns the zone of the key `key`, as v1 gives the zone a
-    /// `timestamp.timezone` names: the file of that name in the first folder
-    /// of the search path `tzpath` that holds one, where `zoneinfo.ZoneInfo`
-    /// finds it, judged by [`tzif::refusal`] and then read as the TZif data
-    /// it holds.
+    /// Loads the first zone file named `key` on `tzpath`.
     ///
-    /// A key is a relative path with no empty, `.` or `..` component.
-    ///
-    /// The zone gives each instant the offset `zoneinfo` gives it. That is
-    /// RFC 8536's for data the judge takes, but for data with no transition
-    /// and no rule in its footer, where `zoneinfo` gives the last local time
-    /// type at every instant and RFC 8536 the first. It gives each local
-    /// time the offset `zoneinfo` gives it too, by its table of the
-    /// transitions' wall-clock times.
+    /// The key must be a relative path without empty, `.` or `..` components.
+    /// The file must pass [`tzif::refusal`]. As in Python's `zoneinfo`, a
+    /// zone with no transitions or footer rule uses its last local time
+    /// type, even when it differs from the first type specified by RFC 8536.
     ///
     /// # Errors
     ///
     /// Returns [`ZoneInfoError::InvalidKey`] for an invalid path,
-    /// [`ZoneInfoError::NotFound`] for a key no folder holds a file of,
-    /// [`ZoneInfoError::Unreadable`] for a file that does not read,
-    /// [`ZoneInfoError::Unusable`] for a file whose data cannot write
-    /// stamps, with v1's reason, and [`ZoneInfoError::Unparsed`] for data the
-    /// judge takes and jiff refuses.
+    /// [`ZoneInfoError::NotFound`] if the search finds no file,
+    /// [`ZoneInfoError::Unreadable`] if reading the file fails,
+    /// [`ZoneInfoError::Unusable`] if its data fails validation, or
+    /// [`ZoneInfoError::Unparsed`] if Jiff rejects the validated data.
     pub fn zoneinfo(key: &str, tzpath: &[PathBuf]) -> Result<Self, ZoneInfoError> {
-        if !is_key(key) {
+        if key.split('/').any(|part| matches!(part, "" | "." | "..")) {
             return Err(ZoneInfoError::InvalidKey {
                 key: key.to_owned(),
             });
@@ -76,12 +68,15 @@ impl TzInfo {
             .ok_or_else(not_found)?;
         let data = match fs::read(&path) {
             Ok(data) => data,
-            // NOTE: A folder, or a name too long for a file, holds no zone,
-            // as v1 reads the error of either.
-            Err(source) if is_no_file(&source) => return Err(not_found()),
-            Err(source) => return Err(ZoneInfoError::Unreadable { path, source }),
+            Err(source) => match source.kind() {
+                // A directory or an overlong name counts as an unknown zone.
+                io::ErrorKind::IsADirectory | io::ErrorKind::InvalidFilename => {
+                    return Err(not_found());
+                }
+                _ => return Err(ZoneInfoError::Unreadable { path, source }),
+            },
         };
-        let block = match tzif::judge(&data) {
+        let block = match tzif::parse(&data) {
             Ok(block) => block,
             Err(reason) => return Err(ZoneInfoError::Unusable { path, reason }),
         };
@@ -89,8 +84,6 @@ impl TzInfo {
             Some(offset) => Offset::from_seconds(offset).map(TimeZone::fixed),
             None => TimeZone::tzif(key, &data),
         };
-        // NOTE: jiff's own words for data it refuses are left behind: they
-        // are no part of what v1 says of a zone file.
         let Ok(zone) = zone else {
             return Err(ZoneInfoError::Unparsed { path });
         };
@@ -107,23 +100,26 @@ impl TzInfo {
         &self.tzif
     }
 
-    /// Returns the zone, for the offset from UTC at an instant, and at a
-    /// local time past the last transition.
-    pub(crate) fn zone(&self) -> &TimeZone {
-        &self.zone
+    pub(super) fn offset_at(&self, instant: Timestamp) -> Offset {
+        self.zone.to_offset(instant)
     }
 
-    /// Returns the offset `zoneinfo` gives the local time `local`, in
-    /// seconds since the epoch, with a `fold` of 0, by its table of the
-    /// transitions; `None` past the last, where the zone's rule gives it as
-    /// [`Self::zone`] reads it.
-    pub(crate) fn wall_offset(&self, local: i64) -> Option<i32> {
-        self.walls.offset(local)
+    /// Returns seconds east of UTC for a local time with Python's `fold=0`.
+    /// After the last explicit transition Jiff applies the footer rule.
+    pub(super) fn wall_offset(&self, local: civil::DateTime) -> i32 {
+        let seconds = local.duration_since(EPOCH).as_secs();
+        if let Some(offset) = self.walls.offset(seconds) {
+            return offset;
+        }
+        match self.zone.to_ambiguous_timestamp(local).offset() {
+            AmbiguousOffset::Unambiguous { offset }
+            | AmbiguousOffset::Gap { before: offset, .. }
+            | AmbiguousOffset::Fold { before: offset, .. } => offset.seconds(),
+        }
     }
 }
 
-/// The reason v1 gives no zone for a key: `zoneinfo` finds no zone file for
-/// it, or the file it finds cannot be used.
+/// A failure to locate, read or interpret a named time zone.
 #[derive(Debug, thiserror::Error)]
 pub enum ZoneInfoError {
     /// The key is not a normalized relative path below a zone folder.
@@ -132,35 +128,31 @@ pub enum ZoneInfoError {
         /// The key.
         key: String,
     },
-    /// No folder of the search path holds a file of the key. A folder of
-    /// that name, or a name too long for a file, is no file either.
+    /// No folder on the search path contains the requested zone file.
     #[error("no folder of the search path holds a zone file named {key:?}")]
     NotFound {
         /// The key.
         key: String,
     },
-    /// The file of the key does not read.
+    /// Reading the zone file failed.
     #[error("cannot read the zone file {path:?}")]
     Unreadable {
         /// The file.
         path: PathBuf,
-        /// The error of the read.
+        /// The operating system error.
         #[source]
         source: io::Error,
     },
-    /// The file of the key holds data that cannot write stamps.
+    /// The zone file failed validation.
     #[error("cannot use the zone file {path:?}")]
     Unusable {
         /// The file.
         path: PathBuf,
-        /// Why the data cannot write stamps, in v1's words.
+        /// The first problem with the TZif data.
         #[source]
         reason: UnusableError,
     },
-    /// The file of the key holds data the judge takes and jiff refuses, so
-    /// the engine has no zone to read it as. The judge is a strict reader of
-    /// RFC 8536 within jiff's limits, so no data is known to be such; the
-    /// variant keeps the engine from a panic on data that would be.
+    /// Jiff rejected the file after validation succeeded.
     #[error("cannot read the zone file {path:?} as TZif data")]
     Unparsed {
         /// The file.
@@ -169,12 +161,10 @@ pub enum ZoneInfoError {
 }
 
 impl ZoneInfoError {
-    /// Returns why the zone file of the key cannot be used, as v1's settings
-    /// error words it between its parentheses, or `None` for a key no zone
-    /// file is found for, which v1 calls a zone it does not know.
+    /// Returns the reason to include in a settings error, or `None` for an
+    /// unknown zone.
     ///
-    /// A file that does not read gives `it cannot be read: ` and the
-    /// platform's text for the error, Python's `strerror`.
+    /// Read failures include the platform's `strerror` message.
     pub fn reason(&self) -> Option<String> {
         match self {
             Self::InvalidKey { .. } | Self::NotFound { .. } => None,
@@ -190,27 +180,14 @@ impl ZoneInfoError {
     }
 }
 
-/// Returns the folders the file of a zone is looked for in: the folder
-/// `variable`, the value of `TZDIR`, names, or the interpreter's search path
-/// where it is not set or is empty. A relative folder is read from the
-/// working folder.
+/// Returns the search path for named zones.
+///
+/// A nonempty `TZDIR` names one folder, even if it contains a colon.
+/// Relative paths start at the working directory. An unset or empty value
+/// selects the default system folders.
 pub fn tzpath(variable: Option<&OsStr>) -> Vec<PathBuf> {
     match variable {
         Some(folder) if !folder.is_empty() => vec![PathBuf::from(folder)],
         _ => env::split_paths(DEFAULT_TZPATH).collect(),
     }
-}
-
-/// Checks each component before joining the key to a zone folder.
-fn is_key(key: &str) -> bool {
-    key.split('/').all(|part| !matches!(part, "" | "." | ".."))
-}
-
-/// Returns whether the error `error` of a read is one of a path that holds
-/// no file: a folder, or a name too long for a file.
-fn is_no_file(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::IsADirectory | io::ErrorKind::InvalidFilename
-    )
 }

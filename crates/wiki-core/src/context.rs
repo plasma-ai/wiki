@@ -1,4 +1,4 @@
-//! What an operation takes from the run that calls it.
+//! Cancellation and optional timing shared by operations in one run.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -7,26 +7,17 @@ use std::time::Instant;
 use crate::timing::Stage;
 use crate::timing::Timings;
 
-/// What an operation takes from the run that calls it, rather than from the
-/// wiki: whether the run has been asked to stop, and where the wall time of
-/// each stage is recorded, if anywhere.
-///
-/// An operation checks it between units of work and returns [`Interrupted`]
-/// once it is set, so the run unwinds and every destructor cleans up.
+/// Operations check for interruption between units of work and return
+/// [`Interrupted`] so their destructors can clean up.
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
-    /// Set once the run has been asked to stop.
     interrupted: &'a AtomicBool,
-    /// Where each stage's wall time is recorded, when the run records them.
     timings: Option<&'a Timings>,
-    /// Set once the caller has given up the operation's answer, where it
-    /// may.
     abandoned: Option<&'a AtomicBool>,
 }
 
 impl<'a> Context<'a> {
-    /// Creates the context of a run that `interrupted` marks as asked to stop,
-    /// which records no timings.
+    /// Shares the run's cancellation flag.
     pub fn new(interrupted: &'a AtomicBool) -> Self {
         Self {
             interrupted,
@@ -35,8 +26,7 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Returns this context, recording the wall time of each stage in
-    /// `timings`.
+    /// Records the wall time of each stage.
     #[must_use]
     pub fn with_timings(self, timings: &'a Timings) -> Self {
         Self {
@@ -45,9 +35,8 @@ impl<'a> Context<'a> {
         }
     }
 
-    /// Returns this context, whose answer the caller gives up once
-    /// `abandoned` is set: a child the operation waits for is then stopped
-    /// at once.
+    /// Lets a caller stop a child process whose result it no longer needs,
+    /// without interrupting the whole run.
     #[must_use]
     pub fn with_abandon(self, abandoned: &'a AtomicBool) -> Self {
         Self {
@@ -62,26 +51,24 @@ impl<'a> Context<'a> {
             .is_some_and(|abandoned| abandoned.load(Ordering::Acquire))
     }
 
-    /// Runs `work` as the stage `stage` names, and records its wall time
-    /// where the run records timings; `stage` is called only then.
+    /// Construct the stage descriptor only when recording timings.
     pub fn time<T>(&self, stage: impl FnOnce() -> Stage, work: impl FnOnce() -> T) -> T {
         let Some(timings) = self.timings else {
             return work();
         };
         let started = Instant::now();
-        let done = work();
+        let result = work();
         timings.record(stage(), started.elapsed());
-        done
+        result
     }
 
-    /// Checks whether the run has been asked to stop.
+    /// Checks for cancellation.
     ///
     /// # Errors
     ///
-    /// Returns [`Interrupted`] once it has.
+    /// Returns [`Interrupted`] if the run has been asked to stop.
     pub fn check_interrupt(&self) -> Result<(), Interrupted> {
-        // NOTE: `Acquire` pairs with the store that sets the flag, so what
-        // the run recorded before it, such as the signal's number, is seen.
+        // Acquire makes earlier stores, including the signal number, visible.
         if self.interrupted.load(Ordering::Acquire) {
             Err(Interrupted)
         } else {
@@ -90,7 +77,7 @@ impl<'a> Context<'a> {
     }
 }
 
-/// The failure of an operation that stopped because its run was asked to.
+/// The caller requested cancellation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the run was asked to stop")]
 pub struct Interrupted;
@@ -101,8 +88,6 @@ pub struct Interrupted;
 /// to `UpdateError::Interrupted` and other failures to `UpdateError::Walk`.
 macro_rules! from_interruptible {
     ($outer:ident, $inner:ident, $variant:ident) => {
-        /// An interrupt becomes this error's own variant, so a caller finds it one
-        /// level down.
         impl From<$inner> for $outer {
             fn from(error: $inner) -> Self {
                 match error {

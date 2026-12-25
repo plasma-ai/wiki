@@ -11,40 +11,45 @@ use wiki_core::search::EvidenceReport;
 use wiki_core::search::Found;
 use wiki_core::search::QueryMode;
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 use wiki_pytext::text;
 
 use super::SearchArgs;
 use crate::app::outcome::CommandError;
+use crate::app::output::JSON;
 use crate::app::output::Output;
+use crate::app::output::WriteError;
+use crate::app::output::counted_list;
 
-/// Both search formats use the same indentation and write UTF-8 unchanged.
-const JSON: DumpOptions = DumpOptions {
-    indent: Some(2),
-    ensure_ascii: false,
-    sort_keys: false,
-};
+/// Aligns excerpts with the path after the seven-column score and two spaces.
+const INDENT: &str = "         ";
 
-/// Prints pages with a single matching snippet each. With `--json`, stdout
-/// holds one document even when there are no results.
-pub(super) fn pages(output: &mut Output, found: &[Found], json: bool) -> Result<(), CommandError> {
+/// Prints one snippet per page. JSON always includes the results list.
+pub(super) fn pages(output: &mut Output, found: Vec<Found>, json: bool) -> Result<(), WriteError> {
     if json {
-        output.data(&json::dumps(&document(found), JSON))?;
-    } else {
-        for page in found {
-            output.data(&format!(
-                "{:>7.3}  {}\n         {}",
-                page.score, page.path, page.snippet
-            ))?;
-        }
+        let results = found
+            .into_iter()
+            .map(|page| {
+                Value::Dict(vec![
+                    ("path".to_owned(), Value::Str(page.path)),
+                    ("snippet".to_owned(), Value::Str(page.snippet)),
+                    ("score".to_owned(), Value::Float(page.score)),
+                ])
+            })
+            .collect();
+        return output.data(&json::dumps(&counted_list("results", results), JSON));
+    }
+    for page in found {
+        output.data(&format!(
+            "{:>7.3}  {}\n{INDENT}{}",
+            page.score, page.path, page.snippet
+        ))?;
     }
     Ok(())
 }
 
-/// Measures and prints the same complete response, including the final newline.
-/// Select passages by relevance before applying a requested date order.
+/// Measures the full response, including the final newline, against the byte limit.
 pub(super) fn evidence(
     output: &mut Output,
     args: &SearchArgs,
@@ -57,7 +62,7 @@ pub(super) fn evidence(
             rendered.push('\n');
             rendered
         } else {
-            render_evidence_text(hits, args.with_heading, args.show_meta)
+            evidence_text(args, hits)
         }
     };
     let (mut hits, truncated) = match args.max_bytes {
@@ -70,6 +75,7 @@ pub(super) fn evidence(
             reason: "is too small for the JSON report".to_owned(),
         })?,
     };
+    // Relevance decides which hits fit, even when the reader requests date order.
     retrieval::order_hits(&mut hits, report.order_chronologically);
     output.data_text(&render(&hits, truncated))?;
     if truncated
@@ -81,34 +87,6 @@ pub(super) fn evidence(
     Ok(())
 }
 
-/// Returns the JSON document of the pages `found`, shaped as `lint --json`'s:
-/// the list of results, each with the page's path, its snippet and its
-/// score, and the count of them.
-fn document(found: &[Found]) -> Value {
-    let results = found
-        .iter()
-        .map(|page| {
-            Value::Dict(vec![
-                ("path".to_owned(), Value::Str(page.path.clone())),
-                ("snippet".to_owned(), Value::Str(page.snippet.clone())),
-                ("score".to_owned(), Value::Float(page.score)),
-            ])
-        })
-        .collect();
-    Value::Dict(vec![
-        ("results".to_owned(), Value::List(results)),
-        (
-            "summary".to_owned(),
-            Value::Dict(vec![(
-                "results".to_owned(),
-                Value::Int(Int::from(found.len())),
-            )]),
-        ),
-    ])
-}
-
-/// Returns the enhanced evidence JSON document with metadata, source spans,
-/// passages, and summary fields.
 fn evidence_document(
     args: &SearchArgs,
     hits: &[EvidenceHit],
@@ -153,25 +131,23 @@ fn evidence_document(
     ])
 }
 
-/// Returns the optional metadata of a page.
 fn metadata(meta: &PageMeta) -> Value {
     let mut fields = vec![("title".to_owned(), Value::Str(meta.title.clone()))];
     if let Some(date) = &meta.event_date {
         fields.push(("event_date".to_owned(), Value::Str(date.clone())));
     }
-    if let Some(ts) = meta.event_at {
-        fields.push(("event_at".to_owned(), Value::Int(Int::from(ts))));
-    }
-    if let Some(ts) = meta.created_at {
-        fields.push(("created_at".to_owned(), Value::Int(Int::from(ts))));
-    }
-    if let Some(ts) = meta.updated_at {
-        fields.push(("updated_at".to_owned(), Value::Int(Int::from(ts))));
+    for (key, timestamp) in [
+        ("event_at", meta.event_at),
+        ("created_at", meta.created_at),
+        ("updated_at", meta.updated_at),
+    ] {
+        if let Some(timestamp) = timestamp {
+            fields.push((key.to_owned(), Value::Int(Int::from(timestamp))));
+        }
     }
     Value::Dict(fields)
 }
 
-/// Returns the passage text and the coordinates of its source.
 fn passage_document(passage: &Passage, with_heading: bool) -> Value {
     let mut fields = vec![
         (
@@ -195,18 +171,18 @@ fn passage_document(passage: &Passage, with_heading: bool) -> Value {
         if let Some(heading) = &passage.heading {
             fields.push(("heading".to_owned(), Value::Str(heading.clone())));
         }
-        if let Some(h_line) = passage.heading_line {
-            fields.push(("heading_line".to_owned(), Value::Int(Int::from(h_line))));
+        if let Some(line) = passage.heading_line {
+            fields.push(("heading_line".to_owned(), Value::Int(Int::from(line))));
         }
     }
-    if let Some(date) = &passage.event_date {
-        fields.push(("event_date".to_owned(), Value::Str(date.clone())));
-    }
-    if let Some(field) = &passage.match_field {
-        fields.push(("match_field".to_owned(), Value::Str(field.clone())));
-    }
-    if let Some(role) = &passage.role {
-        fields.push(("role".to_owned(), Value::Str(role.clone())));
+    for (key, value) in [
+        ("event_date", &passage.event_date),
+        ("match_field", &passage.match_field),
+        ("role", &passage.role),
+    ] {
+        if let Some(value) = value {
+            fields.push((key.to_owned(), Value::Str(value.clone())));
+        }
     }
     if !passage.resolved_dates.is_empty() {
         let anchors = passage
@@ -225,12 +201,11 @@ fn passage_document(passage: &Passage, with_heading: bool) -> Value {
     Value::Dict(fields)
 }
 
-/// Renders rich evidence hits in readable plain text.
-fn render_evidence_text(hits: &[EvidenceHit], with_heading: bool, show_meta: bool) -> String {
+fn evidence_text(args: &SearchArgs, hits: &[EvidenceHit]) -> String {
     let mut out = String::new();
     for hit in hits {
         let _ = write!(out, "{:>7.3}  {}", hit.score, hit.path);
-        if show_meta {
+        if args.show_meta {
             if let Some(date) = &hit.meta.event_date {
                 let _ = write!(out, "  [{date}]");
             }
@@ -242,7 +217,7 @@ fn render_evidence_text(hits: &[EvidenceHit], with_heading: bool, show_meta: boo
         for passage in &hit.passages {
             let _ = write!(
                 out,
-                "         L{}-{}",
+                "{INDENT}L{}-{}",
                 passage.span.line_start, passage.span.line_end
             );
             if let Some(field) = &passage.match_field {
@@ -251,19 +226,21 @@ fn render_evidence_text(hits: &[EvidenceHit], with_heading: bool, show_meta: boo
             if let Some(date) = &passage.event_date {
                 let _ = write!(out, " [{date}]");
             }
-            if with_heading && let Some(heading) = &passage.heading {
-                if let Some(h_line) = passage.heading_line {
-                    let _ = write!(out, "  {h_line}: {heading}");
+            if args.with_heading
+                && let Some(heading) = &passage.heading
+            {
+                if let Some(line) = passage.heading_line {
+                    let _ = write!(out, "  {line}: {heading}");
                 } else {
                     let _ = write!(out, "  {heading}");
                 }
             }
             out.push('\n');
             for line in text::split_lines(&passage.text) {
-                let _ = writeln!(out, "         {line}");
+                let _ = writeln!(out, "{INDENT}{line}");
             }
             for anchor in &passage.resolved_dates {
-                let _ = writeln!(out, "         {} = {}", anchor.phrase, anchor.date);
+                let _ = writeln!(out, "{INDENT}{} = {}", anchor.phrase, anchor.date);
             }
         }
     }

@@ -354,6 +354,34 @@ fn transition_limits_are_inclusive() -> TestResult {
     Ok(())
 }
 
+/// Checks that a daylight rule can cross New Year at the transition limits.
+#[test]
+fn the_next_years_rule_respects_the_transition_limits() -> TestResult {
+    // At UTC+04:00, J4 at 02:00 is January 3 at 22:00 UTC, exactly four
+    // days after the latest permitted transition.
+    let standard = (14_400, 0, 0);
+    let rule = "EST-4EDT,J4,J200";
+    for (last, expected) in [
+        (i64::MIN, Some(UnusableError::Early)),
+        (FIRST_TRANSITION, None),
+        (LAST_TRANSITION - 1, None),
+        (LAST_TRANSITION, Some(UnusableError::RuleNear)),
+        (LAST_TRANSITION + 1, Some(UnusableError::Late)),
+        (i64::MAX, Some(UnusableError::Late)),
+    ] {
+        let file = tzif(&[(last, 0)], &[standard], rule);
+        assert_eq!(refusal(&file), expected, "{last}");
+        if expected.is_none() {
+            check_stamp(
+                &zone(&file)?,
+                LAST_SECOND - i64::from(standard.0),
+                "9999-12-31T23:59:59+0400",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Checks that a type stays strictly within one day of UTC.
 #[test]
 fn offsets_stop_one_second_short_of_a_day() -> TestResult {

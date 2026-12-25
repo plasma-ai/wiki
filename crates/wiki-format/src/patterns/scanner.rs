@@ -1,15 +1,9 @@
-//! Hand scanners: the patterns that look around the text they match.
+//! Byte scanners for common Markdown patterns.
 //!
-//! A lookaround or a backreference puts a pattern on the backtracking engine
-//! of the regex gateway, which costs several times what Python's `re` does.
-//! Each of these three runs on every line or every page a command reads, so
-//! it is a scan written by hand, with the operations the engine calls on the
-//! pattern. An operation returns what the operation of `re` of the same name
-//! returns for the pattern's text, on any text: a position is a byte offset.
-//!
-//! Every character a pattern here names is an ASCII one, and no byte of
-//! another character of a UTF-8 text is an ASCII byte. So each scan reads
-//! bytes, and every offset it returns is on a character boundary.
+//! These patterns run on every page or line. Scanning avoids backtracking
+//! for lookarounds and backreferences while preserving Python's `re` matches.
+//! The delimiters are ASCII, so the returned byte offsets always fall on
+//! UTF-8 character boundaries.
 
 use std::ops::Range;
 
@@ -40,23 +34,15 @@ impl EscapedWikilink {
 
     /// Returns the span of the first match in `text`.
     pub fn search(self, text: &str) -> Option<Range<usize>> {
-        let bytes = text.as_bytes();
-        let mut from = 0;
-        while let Some(found) = text[from..].find(r"\[") {
-            let start = from + found;
-            let rest = &bytes[start + 2..];
-            let length = if rest.starts_with(br"\[") {
-                4
-            } else if rest.starts_with(b"[") {
-                3
-            } else {
-                0
-            };
-            let behind = start.checked_sub(1).map(|before| bytes[before]);
-            if (length != 0) && (behind != Some(b'[')) {
-                return Some(start..start + length);
+        for (start, first) in text.match_indices(r"\[") {
+            if text[..start].ends_with('[') {
+                continue;
             }
-            from = start + 1;
+            let rest = &text[start + first.len()..];
+            let second = rest.strip_prefix('\\').unwrap_or(rest);
+            if let Some(after) = second.strip_prefix('[') {
+                return Some(start..text.len() - after.len());
+            }
         }
         None
     }
@@ -72,20 +58,19 @@ impl FenceOpen {
         r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})"
     }
 
-    /// Returns the span of the fence where `text` opens with a match: group 1
-    /// of the pattern. The match itself runs from the start of `text` to the
-    /// end of the fence.
+    /// Returns group 1, the opening fence without its indentation.
     pub fn match_start(self, text: &str) -> Option<Range<usize>> {
         let bytes = text.as_bytes();
-        let indent = run(bytes, 0, b' ');
+        let indent = run(bytes, b' ');
         let mark = *bytes.get(indent)?;
-        if (indent > 3) || !matches!(mark, b'`' | b'~') {
+        if indent > 3 || !matches!(mark, b'`' | b'~') {
             return None;
         }
-        let end = indent + run(bytes, indent, mark);
-        // The lookahead reads to the end of the text, not of the line: `[^`]`
-        // takes a newline, so a backtick on any later line ends the match.
-        if (end - indent < 3) || ((mark == b'`') && bytes[end..].contains(&b'`')) {
+        let width = run(&bytes[indent..], mark);
+        let end = indent + width;
+        // The lookahead accepts newlines, so even a backtick on a later
+        // line rules out a backtick fence when passed multiline text.
+        if width < 3 || (mark == b'`' && bytes[end..].contains(&b'`')) {
             return None;
         }
         Some(indent..end)
@@ -102,9 +87,9 @@ impl CodeSpan {
         r"(?<!`)(`+)(?!`)(?:[^`\n]|\n(?![ \t]*\n)|(?!\1(?!`))`+(?!`))+?\1(?!`)"
     }
 
-    /// Returns the span of every match in `text`, in order, no two of which
-    /// overlap. Group 1 of the pattern is the run of backticks a match opens
-    /// with.
+    /// Returns nonoverlapping spans in source order.
+    ///
+    /// Group 1 is the opening run of backticks.
     pub fn finditer(self, text: &str) -> CodeSpans<'_> {
         CodeSpans {
             bytes: text.as_bytes(),
@@ -118,8 +103,7 @@ impl CodeSpan {
 #[must_use = "an iterator finds nothing until it is read"]
 pub struct CodeSpans<'t> {
     bytes: &'t [u8],
-    /// Where the search for the next match starts: never inside a run of
-    /// backticks.
+    /// The next search always starts outside a run of backticks.
     from: usize,
 }
 
@@ -132,32 +116,23 @@ impl Iterator for CodeSpans<'_> {
                 .iter()
                 .position(|byte| *byte == b'`')?;
             let start = self.from + found;
-            let ticks = run(self.bytes, start, b'`');
-            if let Some(end) = closing(self.bytes, start + ticks, ticks) {
+            let ticks = run(&self.bytes[start..], b'`');
+            self.from = start + ticks;
+            if let Some(end) = closing(self.bytes, self.from, ticks) {
                 self.from = end;
                 return Some(start..end);
             }
-            // The look-behind refuses a match that starts inside the run, so
-            // the next one starts at a later run.
-            self.from = start + ticks;
         }
     }
 }
 
-/// Returns the end of the code span that a run of `ticks` backticks opens
-/// before `from`: the end of the first run of that length after `from`.
-///
-/// The pattern takes what lies between the two runs one item at a time, and
-/// each position has one item at most: a character that is no backtick and no
-/// newline, a newline that no blank line follows, or a whole run of another
-/// length. So the first run of the length closes the span, and the span has
-/// no end where a blank line or the end of the text comes first.
-fn closing(bytes: &[u8], from: usize, ticks: usize) -> Option<usize> {
-    let mut at = from;
+/// Finds the end of the first equally long run before a blank line.
+/// A longer run is indivisible, so its suffix cannot close the span.
+fn closing(bytes: &[u8], mut at: usize, ticks: usize) -> Option<usize> {
     loop {
         match *bytes.get(at)? {
             b'`' => {
-                let length = run(bytes, at, b'`');
+                let length = run(&bytes[at..], b'`');
                 at += length;
                 if length == ticks {
                     return Some(at);
@@ -165,12 +140,10 @@ fn closing(bytes: &[u8], from: usize, ticks: usize) -> Option<usize> {
             }
             b'\n' => {
                 at += 1;
-                let blank = at
-                    + bytes[at..]
-                        .iter()
-                        .take_while(|byte| matches!(**byte, b' ' | b'\t'))
-                        .count();
-                if bytes.get(blank) == Some(&b'\n') {
+                while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+                    at += 1;
+                }
+                if bytes.get(at) == Some(&b'\n') {
                     return None;
                 }
             }
@@ -179,10 +152,6 @@ fn closing(bytes: &[u8], from: usize, ticks: usize) -> Option<usize> {
     }
 }
 
-/// Returns how many bytes equal to `byte` stand in a row from `from` on.
-fn run(bytes: &[u8], from: usize, byte: u8) -> usize {
-    bytes[from..]
-        .iter()
-        .take_while(|other| **other == byte)
-        .count()
+fn run(bytes: &[u8], byte: u8) -> usize {
+    bytes.iter().take_while(|&&other| other == byte).count()
 }

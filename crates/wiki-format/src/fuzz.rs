@@ -1,11 +1,6 @@
-//! The check the crate's fuzz target runs: every public entry point of the
-//! crate on one text.
-//!
-//! The fuzz target's body is one call to [`check`], and a property test of
-//! the crate's own suite calls it too, so the check compiles and runs on the
-//! stable toolchain with every change. It asserts nothing but that no entry
-//! point panics: the function differential holds each function to v1, and a
-//! property joins the check only where v1 holds it too.
+//! Exercise page, frontmatter, index and line parsing on the same text.
+//! The property suite and the fuzz target both check that these entry
+//! points accept arbitrary UTF-8 input without panicking.
 
 use wiki_pytext::text;
 

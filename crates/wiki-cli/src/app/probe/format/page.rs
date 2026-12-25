@@ -1,8 +1,6 @@
-//! The split of a page into its block and its content, each function under
-//! the name its row of the format map states.
+//! Page parsing and rendering.
 //!
-//! An answer is in Python's shape: a page with no block has the empty text
-//! for one, and a file with none has the line number 0 after it.
+//! An absent block has empty text and a next-line number of zero.
 
 use std::any;
 
@@ -16,7 +14,6 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "extract_frontmatter",
@@ -60,8 +57,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers the block and the line after it as Python's tuple, and v1's
-/// empty text and 0 for none.
+/// Returns the block text and the number of the line after it.
 fn extract_frontmatter(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let lines = arguments.texts("lines")?;
     let (frontmatter, line_number) = match wiki_format::extract_frontmatter(&lines) {
@@ -74,7 +70,7 @@ fn extract_frontmatter(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, In
     ])))
 }
 
-/// Answers the block and the content as Python's tuple.
+/// Returns the block text and the page body.
 fn parse_page(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let (frontmatter, content) = wiki_format::parse_page(text);

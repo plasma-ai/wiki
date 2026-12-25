@@ -1,8 +1,7 @@
-//! The globs of a wiki's exclude patterns, and the pattern that excludes a
-//! path, each under the name its row of the format map states.
+//! Exclusion patterns and glob matching.
 //!
-//! A glob is a tree, not the text of a regex, so `translate` answers whether
-//! the glob matches a path: what v1's regex for it gives `re.match`.
+//! A compiled glob is a tree, so `translate` compares its match on a path
+//! with Python's `re.match` on the translated pattern.
 
 use std::any;
 
@@ -18,8 +17,7 @@ use crate::app::probe::format::patterns::gateway;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the format map.
-pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
+pub(super) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "translate",
         home: || any::type_name_of_val(&glob::translate),
@@ -43,14 +41,12 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// The patterns, with the operations v1 calls on each.
-pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[
+pub(super) const PATTERNS: &[PatternEntry] = &[
     gateway!(GLOB_STAR_RUN, wiki_core::glob::STAR_RUN, [Finditer]),
     gateway!(GLOB_SET_OPERATOR, wiki_core::glob::SET_OPERATOR, [Finditer]),
 ];
 
-/// Answers the text of the glob `pattern` and whether it floats, as a tuple,
-/// or `None` for a glob that holds a wildcard.
+/// Returns the literal text and floating flag, or null for a wildcard pattern.
 fn literal(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let literal = glob::literal(arguments.text("pattern")?);
     let answer = literal.map_or(Value::Null, |literal| {
@@ -62,8 +58,7 @@ fn literal(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
     Ok(ProbeOutcome::Returned(answer))
 }
 
-/// Answers the pattern of `patterns`, a wiki's exclude patterns in their
-/// order, that excludes each path of `paths`, or `None` where none does.
+/// Returns the first pattern excluding each path, or null if none applies.
 fn exclusion_verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let patterns = arguments.texts("patterns")?;
     let paths = arguments.texts("paths")?;

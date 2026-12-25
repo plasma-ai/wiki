@@ -1,28 +1,23 @@
-//! What a strict YAML reader makes of a scalar that states no tag.
+//! YAML 1.1 scalar resolution and validation compatible with PyYAML.
 //!
-//! v1 reads a block through PyYAML, a loader of YAML 1.1. Its resolver gives a
-//! scalar with no tag the tag of the first pattern its text matches, or a
-//! string's, and its constructor then builds a value under that tag, or raises.
-//! The engine keeps a scalar as its text and builds nothing:
-//! [`ScalarTag::resolve`] is the resolver, and [`ScalarTag::construct`] answers
-//! whether the constructor would raise.
+//! The reader keeps scalar text and its resolved tag. The writer also checks
+//! whether a safe loader could construct a value from that text, so it can
+//! quote otherwise invalid dates, numbers and reserved keys.
 
 use wiki_pytext::json::INT_MAX_STR_DIGITS;
-use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
-use wiki_pytext::text;
 
 use crate::patterns;
 
-/// The first power of 60 that is no double: `60**174` is past `2**1024`, so
-/// Python raises where it multiplies a float by it.
-const SEXAGESIMAL_FLOAT_LIMIT: usize = 174;
+/// Place n from the right (starting at zero) is multiplied by `60**n`.
+/// Python raises when that integer no longer fits a double. The first such
+/// power is `60**174`, which exceeds `2**1024`.
+const MAX_SEXAGESIMAL_PLACES: usize = 174;
 
-/// The tag a strict YAML reader resolves a scalar to where the text states
-/// none.
+/// The implicit tag of a YAML scalar.
 ///
-/// The variants are the loader's eight implicit resolvers, in its order, and
-/// the tag of every other scalar, a string's.
+/// The loader tries eight implicit resolvers in order. Unmatched scalars
+/// fall back to strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarTag {
     /// A boolean, `tag:yaml.org,2002:bool`.
@@ -48,24 +43,17 @@ pub enum ScalarTag {
 }
 
 impl ScalarTag {
-    /// Resolves the text of a scalar whose tag the loader reads from the text.
+    /// Resolves a plain scalar or a scalar with the non-specific tag `!`.
     ///
-    /// This is `Resolver.resolve` of the loader for a scalar node whose tag
-    /// may be left out where it is written plain: a plain scalar with no
-    /// tag, and a scalar of any style under the non-specific tag `!`. A
-    /// quoted scalar with no tag is a string, and a scalar that states
-    /// another tag has that tag, so neither is resolved.
+    /// Untagged quoted scalars are strings. Explicit tags other than `!`
+    /// bypass resolution. For an implicit tag the first character selects
+    /// candidate patterns in loader order, and the first match wins.
     ///
-    /// The first character of `value` selects the patterns it is put to, in
-    /// the loader's order, and the first one that matches gives the tag.
-    /// Each pattern ends at `$`, so one line break after the text it takes
-    /// still matches: the block scalar `! |` over `12` is an integer.
+    /// Each pattern ends in `$`, so a single final newline still matches.
+    /// For example, a block scalar `! |` containing `12` resolves to an integer.
     pub fn resolve(value: &str) -> Self {
-        // NOTE: No pattern of a resolver takes a line break, and each runs
-        // from `^` to `$` outside the multiline flag, so a text with a line
-        // break before its last character matches none. The gateway runs
-        // such a text on the backtracking engine, whose stack has a bound,
-        // and the text of a block scalar has none.
+        // No resolver matches an internal newline. Reject it before sending
+        // an unbounded block scalar to the bounded backtracking engine.
         if value.strip_suffix('\n').unwrap_or(value).contains('\n') {
             return Self::Str;
         }
@@ -91,28 +79,21 @@ impl ScalarTag {
             .unwrap_or(Self::Str)
     }
 
-    /// Resolves the text of a scalar as [`Self::resolve`] does and checks that
-    /// a strict loader builds a value from it, as the value of a key.
+    /// Resolves a scalar and checks whether a safe loader can construct it.
     ///
-    /// This is what `yaml.safe_load` makes of the scalar once it is scanned:
-    /// the resolver gives it a tag, and the constructor of that tag builds
-    /// an object from the text or raises. The function builds nothing and
-    /// returns the tag. A string is built from any text, and so are a null
-    /// and, on one line, a boolean and a float that is not sexagesimal.
+    /// Returns the tag from [`Self::resolve`] without allocating the converted
+    /// value. This checks the scalar in value position, where tags such as
+    /// the merge key have no constructor.
     ///
     /// # Errors
     ///
-    /// Returns the [`ConstructError`] that names why the loader raises:
-    ///
-    /// - [`ConstructError::NoDigits`] for an integer whose base prefix no
-    ///   digit follows.
+    /// - [`ConstructError::NoDigits`] for an integer with no digits after its prefix.
     /// - [`ConstructError::TooManyDigits`] for a decimal or sexagesimal
     ///   integer with a run of more than 4,300 digits.
     /// - [`ConstructError::FloatOverflow`] for a sexagesimal float of 175
     ///   places or more.
     /// - [`ConstructError::Date`], [`ConstructError::Time`] and
-    ///   [`ConstructError::Offset`] for a timestamp no calendar, clock or
-    ///   time zone holds.
+    ///   [`ConstructError::Offset`] for an invalid date, time or UTC offset.
     /// - [`ConstructError::NoConstructor`] for the merge key, the value key
     ///   and a key of YAML itself.
     /// - [`ConstructError::UnreadBool`] and [`ConstructError::UnreadFloat`]
@@ -120,8 +101,8 @@ impl ScalarTag {
     pub fn construct(value: &str) -> Result<Self, ConstructError> {
         let tag = Self::resolve(value);
         match tag {
-            Self::Null | Self::Str => {}
-            Self::Bool => construct_bool(value)?,
+            Self::Bool if value.ends_with('\n') => return Err(ConstructError::UnreadBool),
+            Self::Bool | Self::Null | Self::Str => {}
             Self::Int => construct_int(value)?,
             Self::Float => construct_float(value)?,
             Self::Timestamp => construct_timestamp(value)?,
@@ -145,9 +126,7 @@ impl ScalarTag {
         }
     }
 
-    /// Returns the pattern of the tag, which the loader asks
-    /// `regexp.match(value)` of; `None` for a string, the tag of what no
-    /// pattern takes.
+    /// Strings are the fallback and have no resolver pattern.
     fn pattern(self) -> Option<&'static Pattern> {
         let pattern = match self {
             Self::Bool => &patterns::IMPLICIT_BOOL,
@@ -177,12 +156,11 @@ pub enum ConstructError {
     /// A decimal integer, or one place of a sexagesimal integer, has more
     /// than 4,300 digits, where Python's `int` raises `ValueError`. An
     /// integer in base 2, 8 or 16 has no limit.
-    #[error("an integer of more than 4300 decimal digits")]
+    #[error("an integer of more than {} decimal digits", INT_MAX_STR_DIGITS)]
     TooManyDigits,
-    /// A sexagesimal float has 175 places or more, so the loader multiplies
-    /// a float by a power of 60 that is no double, and Python raises
-    /// `OverflowError`.
-    #[error("a sexagesimal float of more than 174 places")]
+    /// With 175 or more sexagesimal places, the power of 60 exceeds the
+    /// range of a double and Python raises `OverflowError`.
+    #[error("a sexagesimal float of more than {} places", MAX_SEXAGESIMAL_PLACES)]
     FloatOverflow,
     /// A timestamp names a date no calendar has, such as the year 0, a 13th
     /// month or the 30th of February. `datetime` raises `ValueError`.
@@ -212,120 +190,70 @@ pub enum ConstructError {
     UnreadFloat,
 }
 
-/// Checks a boolean as `construct_yaml_bool` of the loader builds one: it
-/// looks the lowered text up among its six words, which a text with a line
-/// break after the word is not.
-fn construct_bool(value: &str) -> Result<(), ConstructError> {
-    if value.ends_with('\n') {
-        return Err(ConstructError::UnreadBool);
-    }
-    Ok(())
-}
-
-/// Checks an integer as `construct_yaml_int` of the loader builds one, in
-/// its order: the underscores and the sign go, and the form of what is left
-/// selects the base Python's `int` reads it in.
+/// Resolution checks the syntax. Construction ignores signs, underscores
+/// and the optional final newline when counting digits.
 fn construct_int(value: &str) -> Result<(), ConstructError> {
-    let value = value.replace('_', "");
-    let value = value.strip_prefix(['+', '-']).unwrap_or(&value);
-    if value == "0" {
-        Ok(())
-    } else if let Some(digits) = value.strip_prefix("0b") {
-        digit_count(digits).map(drop)
-    } else if let Some(digits) = value.strip_prefix("0x") {
-        digit_count(digits).map(drop)
-    } else if value.starts_with('0') {
-        digit_count(value).map(drop)
-    } else if value.contains(':') {
-        value.split(':').try_for_each(decimal)
-    } else {
-        decimal(value)
+    let value = value.strip_prefix(['+', '-']).unwrap_or(value);
+    if let Some(digits) = value
+        .strip_prefix("0b")
+        .or_else(|| value.strip_prefix("0x"))
+        && digits.bytes().all(|byte| matches!(byte, b'_' | b'\n'))
+    {
+        return Err(ConstructError::NoDigits);
     }
-}
-
-/// Checks a run of decimal digits as Python's `int` reads one: at most
-/// [`INT_MAX_STR_DIGITS`] of them. A base that is a power of two has no
-/// limit.
-fn decimal(digits: &str) -> Result<(), ConstructError> {
-    if digit_count(digits)? > INT_MAX_STR_DIGITS {
+    // A leading zero selects zero itself or a power-of-two base. Python's
+    // digit limit applies only to decimal runs, one per sexagesimal place.
+    if !value.starts_with('0')
+        && value
+            .split(':')
+            .any(|place| place.bytes().filter(u8::is_ascii_digit).count() > INT_MAX_STR_DIGITS)
+    {
         return Err(ConstructError::TooManyDigits);
     }
     Ok(())
 }
 
-/// Counts the digits of a run that Python's `int` reads, which needs one.
-///
-/// `int` passes over white space at either end, and the one such character
-/// a resolved scalar holds is a last line break; every other character of
-/// `digits` is a digit of its base, as the resolver's pattern leaves it.
-fn digit_count(digits: &str) -> Result<usize, ConstructError> {
-    match digits.strip_suffix('\n').unwrap_or(digits).len() {
-        0 => Err(ConstructError::NoDigits),
-        count => Ok(count),
-    }
-}
-
-/// Checks a float as `construct_yaml_float` of the loader builds one, in its
-/// order: the underscores, the case and the sign go, then the two words it
-/// knows, then a sexagesimal number, and Python's `float` reads the rest.
 fn construct_float(value: &str) -> Result<(), ConstructError> {
-    let value = text::lower(&value.replace('_', ""));
-    let value = value.strip_prefix(['+', '-']).unwrap_or(&value);
-    if (value == ".inf") || (value == ".nan") {
-        Ok(())
-    } else if value.contains(':') {
-        // The loader multiplies the place before the n-th colon from the end
-        // by `60**n`, an integer, whatever digits the place holds.
-        if value.matches(':').count() >= SEXAGESIMAL_FLOAT_LIMIT {
-            return Err(ConstructError::FloatOverflow);
+    // The number of colons is the exponent of the leftmost place.
+    if value.matches(':').count() >= MAX_SEXAGESIMAL_PLACES {
+        return Err(ConstructError::FloatOverflow);
+    }
+    // A trailing newline passes the resolver but prevents the loader's
+    // special-case lookup. Python's float parser rejects the leading dot.
+    if let Some(word) = value.strip_suffix('\n') {
+        let word = word.strip_prefix(['+', '-']).unwrap_or(word);
+        if word.eq_ignore_ascii_case(".inf") || word.eq_ignore_ascii_case(".nan") {
+            return Err(ConstructError::UnreadFloat);
         }
-        Ok(())
-    } else if value.starts_with(".inf") || value.starts_with(".nan") {
-        Err(ConstructError::UnreadFloat)
-    } else {
-        Ok(())
-    }
-}
-
-/// Checks a timestamp as `construct_yaml_timestamp` of the loader builds
-/// one, in its order: a date alone is a `date`; a time's offset becomes a
-/// `timezone` first, and the whole a `datetime`, which checks the date
-/// before the time. The fraction is cut to six digits, so it never raises.
-fn construct_timestamp(value: &str) -> Result<(), ConstructError> {
-    let parts = patterns::TIMESTAMP_REGEXP
-        .match_start(value)
-        .expect("a text the resolver takes for a timestamp should hold the parts of one");
-    let year = number(&parts, "year");
-    let month = number(&parts, "month");
-    let day = number(&parts, "day");
-    if parts.name("hour").is_none() {
-        return date(year, month, day);
-    }
-    let hour = number(&parts, "hour");
-    let minute = number(&parts, "minute");
-    let second = number(&parts, "second");
-    if parts.name("tz_sign").is_some() {
-        let minutes = number(&parts, "tz_hour") * 60 + number(&parts, "tz_minute");
-        if minutes >= 24 * 60 {
-            return Err(ConstructError::Offset);
-        }
-    }
-    date(year, month, day)?;
-    if (hour > 23) || (minute > 59) || (second > 59) {
-        return Err(ConstructError::Time);
     }
     Ok(())
 }
 
-/// Returns the number a named group of digits spells, or 0 for a group that
-/// took no part in the match. A group of [`patterns::TIMESTAMP_REGEXP`]
-/// holds at most four digits.
-fn number(parts: &Match<'_, '_>, name: &str) -> u32 {
-    parts
-        .name(name)
-        .unwrap_or_default()
-        .bytes()
-        .fold(0, |number, digit| number * 10 + u32::from(digit - b'0'))
+/// The loader builds the time zone first, then validates the calendar date
+/// before the clock. It truncates fractional seconds to six digits.
+fn construct_timestamp(value: &str) -> Result<(), ConstructError> {
+    let parts = patterns::TIMESTAMP_REGEXP
+        .match_start(value)
+        .expect("a resolved timestamp should match the constructor pattern");
+    let number = |name| {
+        parts.name(name).map_or(0, |digits| {
+            digits
+                .parse::<u32>()
+                .expect("a timestamp component should have at most four digits")
+        })
+    };
+    // The offset is a duration. Check its total, even for values like +23:60.
+    if parts.name("tz_sign").is_some() {
+        let minutes = number("tz_hour") * 60 + number("tz_minute");
+        if minutes >= 24 * 60 {
+            return Err(ConstructError::Offset);
+        }
+    }
+    date(number("year"), number("month"), number("day"))?;
+    if number("hour") >= 24 || number("minute") >= 60 || number("second") >= 60 {
+        return Err(ConstructError::Time);
+    }
+    Ok(())
 }
 
 /// Checks a date as Python's `date` does: a year from 1, a month from 1 to

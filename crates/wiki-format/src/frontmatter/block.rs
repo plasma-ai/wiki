@@ -1,90 +1,48 @@
-//! What a strict YAML reader makes of a frontmatter block.
-//!
-//! v1 composes a block with PyYAML's C loader and reads the node graph itself:
-//! [`Block::compose`] ports that reading, `_compose_block`, step for step, over
-//! the graph the `compose` module builds.
+//! Top-level fields, editable key lines and validation of a YAML graph.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
 use wiki_pytext::repr;
-use wiki_pytext::text;
 use wiki_yaml::EventKind;
 use wiki_yaml::Mark;
 use wiki_yaml::Reader;
 use wiki_yaml::ScalarStyle;
 use wiki_yaml::TagText;
 
+use crate::frontmatter;
 use crate::frontmatter::compose;
-use crate::frontmatter::compose::ComposeError;
 use crate::frontmatter::compose::Content;
 use crate::frontmatter::compose::Graph;
+use crate::frontmatter::compose::NodeId;
+use crate::frontmatter::compose::NodeSet;
+use crate::frontmatter::issue::BlockIssue;
+use crate::frontmatter::issue::IssueCause;
 use crate::frontmatter::resolve::ScalarTag;
-use crate::patterns;
 
-/// The deepest level a collection of a block is read at, as [`nested_too_deep`]
-/// counts the levels: the collection the body is, which holds the fields, is
-/// level 0. The loader v1 reads with composes a collection by a call for each
-/// level, so the tool refuses a block that nests deeper before its composer
-/// reads it.
+/// The nesting limit excludes the root collection, which is at level zero.
 const MAX_NESTING: usize = 100;
+const MAX_OPEN_COLLECTIONS: usize = MAX_NESTING + 1;
 
-/// The characters one of which opens every collection: a flow bracket, the
-/// `-` of a sequence item, and the `?` or the `:` of a key.
+/// Every collection needs a flow bracket, item marker or key indicator.
 const NESTING_CHARS: [char; 5] = ['[', '{', '-', '?', ':'];
 
-/// The line that opens a block and closes it.
-const FENCE: &str = "---";
-
-/// The mark that may open a text to state its encoding.
-const BYTE_ORDER_MARK: &str = "\u{feff}";
-
-/// How the context of a parser error opens where the problem is found past
-/// the construct at fault, in libyaml's words: a simple key that never meets
-/// its colon, and a flow collection that never closes.
-const OPENED_CONTEXTS: [&str; 2] = ["while scanning a simple key", "while parsing a flow"];
-
-/// How the problem of a colon opens that the parser meets where no mapping
-/// value can stand, in libyaml's words.
-const MAPPING_VALUES_PROBLEM: &str = "mapping values are not allowed";
-
-/// How the problem of a backslash escape opens that a double-quoted scalar
-/// cannot decode, in libyaml's words, its spelling included.
-const ESCAPE_PROBLEMS: [&str; 3] = [
-    "found unknown escape character",
-    "did not find expected hexdecimal number",
-    "found invalid Unicode character escape code",
-];
-
-/// The word libyaml misspells in the problem of a `\x` or `\u` escape that
-/// lacks its digits, and the word a finding prints for it.
-const MISSPELT_WORD: &str = "hexdecimal";
-const SPELT_WORD: &str = "hexadecimal";
-
-/// What opens a line that continues no plain scalar: a comment, a sequence
-/// item, and the markers of a document.
-const SCALAR_BREAKS: [&str; 4] = ["#", "-", "---", "..."];
-
-/// A frontmatter block as a strict YAML reader composes it.
+/// The result of composing frontmatter as YAML.
 ///
-/// The node graph is composed and never constructed, so a value is the text
-/// of its scalar: a stamp is no date, and a title that looks like a number is
-/// no number.
+/// Scalars keep their text and YAML tag. A timestamp or number therefore
+/// retains its original spelling instead of becoming a date or number.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
-    /// What the body between the fences is.
+    /// How the YAML reader classified the body between the fences.
     pub kind: BlockKind,
     /// The top-level fields of a mapping, in document order. A key that the
     /// block repeats is listed once, with the value of its first occurrence.
     pub fields: Vec<Field>,
     /// The findings a strict reader raises on the block, in line order.
     pub issues: Vec<BlockIssue>,
-    /// The key lines a byte-level writer can address, in the order of the
-    /// pairs, which is line order in a block that composes a mapping. The
-    /// list is empty unless the root is a block mapping whose keys each open
-    /// a line of their own at column 0; a key that is an alias of the root
-    /// names the root's line.
+    /// Editable key lines in document order. The list stays empty unless
+    /// each key occupies its own line at column zero in a block mapping.
+    /// A key that aliases the root points to the root's line.
     pub keys: Vec<KeyLine>,
     /// Whether the block reaches a node twice, through an alias. An alias
     /// follows its anchor, so the lines of such a block keep their order.
@@ -94,14 +52,11 @@ pub struct Block {
 impl Block {
     /// Composes the text of a frontmatter block.
     ///
-    /// Only the body between the fences reaches the reader: the fences are
-    /// the page format's own, and to YAML they would mark documents. A text
-    /// with no fence is read whole. The engine composes a block through
-    /// [`Frontmatter::block`](crate::Frontmatter::block), which keeps what
-    /// this returns with the text.
+    /// Page fences would mark separate documents in YAML, so the reader
+    /// strips them and reads unfenced text whole. [`crate::Frontmatter::block`]
+    /// caches this result alongside the original text.
     pub fn compose(frontmatter: &str) -> Self {
         let (body, offset) = body_lines(frontmatter);
-        // Nesting past the bound is refused on the line that passes it.
         if let Some(deep) = nested_too_deep(&body) {
             let reason = format!("collections nested deeper than {MAX_NESTING} levels");
             return Self::unread(
@@ -115,13 +70,13 @@ impl Block {
         }
         let graph = match compose::compose(&body) {
             Err(error) => {
-                let issue = parse_issue(&error, &body, offset);
+                let issue = error.into_issue(&body, offset);
                 return Self::unread(BlockKind::Invalid, vec![issue]);
             }
             Ok(None) => return Self::unread(BlockKind::Empty, Vec::new()),
             Ok(Some(graph)) => graph,
         };
-        let Content::Mapping { pairs, flow } = &graph.node(graph.root()).content else {
+        let Content::Mapping { pairs, flow } = &graph.root().content else {
             let issue = BlockIssue {
                 line: 1,
                 reason: "frontmatter is not a mapping".to_owned(),
@@ -129,9 +84,16 @@ impl Block {
             };
             return Self::unread(BlockKind::NonMapping, vec![issue]);
         };
-        // The pairs in order: the first occurrence of a key wins, and a
-        // repeat or a key that is no scalar is a finding.
         let lines = Lines::new(&body, offset);
+        let mut block = Self::mapping(&graph, pairs, *flow, &lines);
+        block.aliased = nested_findings(&graph, &lines, &mut block.issues);
+        // Preserve discovery order for issues on the same file line.
+        block.issues.sort_by_key(|issue| issue.line);
+        block
+    }
+
+    /// Reads key lines in source order, keeping the first value of each key.
+    fn mapping(graph: &Graph, pairs: &[(NodeId, NodeId)], flow: bool, lines: &Lines) -> Self {
         let mut kind = BlockKind::Mapping;
         let mut fields: Vec<Field> = Vec::new();
         let mut issues = Vec::new();
@@ -146,9 +108,8 @@ impl Block {
                 Content::Scalar { value, .. } => Some(value.as_str()),
                 Content::Sequence(_) | Content::Mapping { .. } => None,
             };
-            // An alias key is the anchored node reached again. Its own place
-            // is not the composer's to give, so no writer can address the
-            // block, and the mark of the value names the line.
+            // The alias shares its anchor's mark. Only the value can locate
+            // this pair, so the writer cannot address this mapping by key.
             if reached.contains(key_id) {
                 let alias_line = lines.file_line(value_node.start);
                 let anchor_line = lines.file_line(key_node.start);
@@ -161,20 +122,7 @@ impl Block {
                 addressable = false;
                 continue;
             }
-            // Every node of the pair may be aliased later.
-            let mut subtree = vec![key_id, value_id];
-            while let Some(id) = subtree.pop() {
-                if !reached.insert(id) {
-                    continue;
-                }
-                match &graph.node(id).content {
-                    Content::Scalar { .. } => {}
-                    Content::Sequence(items) => subtree.extend(items),
-                    Content::Mapping { pairs, .. } => {
-                        subtree.extend(pairs.iter().flat_map(|&(key, value)| [key, value]));
-                    }
-                }
-            }
+            mark_pair(graph, &mut reached, key_id, value_id);
             // A merge key folds another mapping in, and two keys on one line
             // share it: neither leaves a key line of its own to address.
             let line = lines.block_line(key_node.start);
@@ -210,27 +158,17 @@ impl Block {
                 continue;
             }
             seen.insert(key, file_line);
-            let value = match &value_node.content {
-                Content::Scalar { value, style, tag } => FieldValue::Scalar(Scalar {
-                    text: value.clone(),
-                    style: *style,
-                    tag: tag.as_str().to_owned(),
-                }),
-                Content::Sequence(_) | Content::Mapping { .. } => FieldValue::Collection,
-            };
             fields.push(Field {
                 key: key.to_owned(),
-                value,
+                value: FieldValue::from_content(&value_node.content),
             });
         }
-        let aliased = nested_findings(&graph, &lines, &mut issues);
-        issues.sort_by_key(|issue| issue.line);
         Self {
             kind,
             fields,
             issues,
             keys: if addressable { keys } else { Vec::new() },
-            aliased,
+            aliased: false,
         }
     }
 
@@ -243,8 +181,16 @@ impl Block {
             .map(|field| &field.value)
     }
 
-    /// Returns a block of `kind` that holds no field and no key line, with
-    /// its `issues`.
+    /// Returns the composer's key lines, or `None` to use the line grammar.
+    /// A valid non-mapping has no keys, even if a list item looks like one.
+    pub(super) fn key_lines(&self) -> Option<&[KeyLine]> {
+        match self.kind {
+            BlockKind::NonMapping => Some(&[]),
+            BlockKind::Mapping if !self.keys.is_empty() => Some(&self.keys),
+            BlockKind::Mapping | BlockKind::Empty | BlockKind::Invalid => None,
+        }
+    }
+
     fn unread(kind: BlockKind, issues: Vec<BlockIssue>) -> Self {
         Self {
             kind,
@@ -256,35 +202,25 @@ impl Block {
     }
 }
 
-/// Returns the content between the fences and its line offset.
+/// Strips either fence independently. A caller can also supply an unfenced
+/// fragment or a block missing its closing fence.
 pub(super) fn body_lines(frontmatter: &str) -> (String, usize) {
-    let lines: Vec<&str> = frontmatter.split('\n').collect();
-    let mut lines = lines.as_slice();
-    let mut offset = 0;
-    if let Some((first, rest)) = lines.split_first()
-        && text::strip(text::lstrip_chars(first, BYTE_ORDER_MARK)) == FENCE
-    {
-        lines = rest;
-        offset = 1;
-    }
-    if let Some((last, rest)) = lines.split_last()
-        && text::rstrip(last) == FENCE
-    {
-        lines = rest;
-    }
-    // A byte order mark that opens a line is no part of the body the
-    // reader is given.
-    let mut joined = lines.join("\n");
-    joined.push('\n');
-    // libyaml excludes a leading byte order mark from its offsets. Strip
-    // the whole prefix in the parsing copy so keys keep their source lines.
-    if let Cow::Owned(unmarked) = patterns::LINE_BOM.sub_with(&joined, |_| "") {
-        joined = unmarked;
-    }
-    (joined, offset)
+    let (first, rest) = frontmatter.split_once('\n').unwrap_or((frontmatter, ""));
+    let fenced = frontmatter::is_opening_fence(first);
+    let body = if fenced { rest } else { frontmatter };
+    let (rest, last) = body.rsplit_once('\n').unwrap_or(("", body));
+    let body = if frontmatter::is_closing_fence(last) {
+        rest
+    } else {
+        body
+    };
+    // libyaml excludes a leading byte order mark from its offsets. Remove
+    // marks only in the parsing copy so edits keep the original bytes.
+    let body = frontmatter::without_line_marks(body);
+    (format!("{body}\n"), usize::from(fenced))
 }
 
-/// What the body of a frontmatter block is to a strict YAML reader.
+/// The YAML reader's classification of the block body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockKind {
     /// A mapping whose keys are all scalars.
@@ -293,7 +229,7 @@ pub enum BlockKind {
     Empty,
     /// Valid YAML that is not a mapping, such as a sentence or a list.
     NonMapping,
-    /// A body the reader rejects, or a mapping with a key that is no scalar.
+    /// A parse failure or a mapping with a non-scalar key.
     Invalid,
 }
 
@@ -316,6 +252,19 @@ pub enum FieldValue {
     Collection,
 }
 
+impl FieldValue {
+    fn from_content(content: &Content) -> Self {
+        match content {
+            Content::Scalar { value, style, tag } => Self::Scalar(Scalar {
+                text: value.clone(),
+                style: *style,
+                tag: tag.as_str().to_owned(),
+            }),
+            Content::Sequence(_) | Content::Mapping { .. } => Self::Collection,
+        }
+    }
+}
+
 /// A scalar value of a frontmatter block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Scalar {
@@ -325,38 +274,9 @@ pub struct Scalar {
     /// How the block spells the scalar.
     pub style: ScalarStyle,
     /// The tag the scalar resolves to, in YAML's spelling, such as
-    /// `tag:yaml.org,2002:str`. It is text, not [`ScalarTag`]: a tag a block
-    /// states is any text, and v1 reads the tag by its text.
+    /// `tag:yaml.org,2002:str`. Explicit tags may be arbitrary text
+    /// outside the set of implicit tags in [`ScalarTag`].
     pub tag: String,
-}
-
-/// One finding a strict YAML reader raises on a frontmatter block.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BlockIssue {
-    /// The line of the file the finding is on, counted from 1. The block
-    /// opens the file, so its first fence is line 1.
-    pub line: usize,
-    /// The reader's problem, or the description of a finding the reader does
-    /// not word.
-    pub reason: String,
-    /// What kind of finding it is.
-    pub cause: IssueCause,
-}
-
-/// The kind of a finding on a frontmatter block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IssueCause {
-    /// The reader rejects the body.
-    Parse,
-    /// A double-quoted scalar holds a backslash escape that decodes to
-    /// nothing.
-    Escape,
-    /// The body is valid YAML and no mapping.
-    NonMapping,
-    /// A key is a sequence or a mapping.
-    NonScalarKey,
-    /// A mapping names a key twice.
-    DuplicateKey,
 }
 
 /// One top-level key of a frontmatter block, with the line that opens it.
@@ -365,38 +285,28 @@ pub struct KeyLine {
     /// The key, as the reader resolves it, or `None` for a key that is a
     /// sequence or a mapping.
     pub key: Option<String>,
-    /// The block line the key opens: a line of the block, counted from 0 at
-    /// its first fence, and no line of the file.
+    /// Zero-based line within the block, starting at its opening fence.
     pub line: usize,
 }
 
-/// The lines of the body of a block, by which a mark of the reader is
-/// placed.
-#[derive(Debug)]
+/// Maps byte offsets in the parsing copy to lines in the original file.
 struct Lines {
-    /// Where each line of the body starts.
     starts: Vec<usize>,
-    /// How many lines of the block come before the body: its opening fence.
     offset: usize,
 }
 
 impl Lines {
-    /// Finds the lines of `body`, which `offset` lines of its block come
-    /// before.
     fn new(body: &str, offset: usize) -> Self {
-        let breaks = body.match_indices('\n').map(|(at, _)| at + 1);
         Self {
-            starts: [0].into_iter().chain(breaks).collect(),
+            starts: frontmatter::line_starts(body).collect(),
             offset,
         }
     }
 
-    /// Returns the block line `mark` is on: a line of the block, counted
-    /// from 0 at its first line.
+    /// Returns the zero-based line within the block, including its opening fence.
     fn block_line(&self, mark: Mark) -> usize {
-        // The line of a mark is counted from its place and never read from
-        // the mark: the reader also breaks a line at U+0085, U+2028 and
-        // U+2029, which break no line of a file.
+        // Count newlines ourselves. YAML also breaks at U+0085, U+2028 and
+        // U+2029, so a parser line number can be too high.
         let through = self.starts.partition_point(|&start| start <= mark.offset);
         through - 1 + self.offset
     }
@@ -407,50 +317,38 @@ impl Lines {
     }
 }
 
-/// Returns the body line where the collections of `body` nest deeper than
-/// the bound of a block, or `None` where none does.
+/// Returns the zero-based body line of the first collection past the depth limit.
 ///
-/// The reader counts the levels: it gives an event where each collection opens
-/// and where it closes, so the count is the depth the composer would build,
-/// whatever spells the collections. The line is the one the collection past the
-/// bound starts on, at its anchor or its tag where it states one. The count
-/// ends where v1's does: at a text the reader rejects before the bound, which
-/// is the composer's to report, and at a tag that is no UTF-8. It goes on past
-/// a tag directive whose prefix is no UTF-8, which the composer reads the
-/// block behind.
+/// The root is level zero. A collection starts at its anchor or tag, if
+/// present. A parser error or an undecodable node tag ends the count so the
+/// composer can report that error first. Unused tag directives do not count
+/// as node tags, even when their prefixes cannot be decoded.
 pub fn nested_too_deep(body: &str) -> Option<usize> {
-    // Each collection opens at a character of its own, so a body with no
-    // more of them than the root and the bound nests no deeper.
-    if body.matches(NESTING_CHARS).count() <= MAX_NESTING + 1 {
+    // Each collection needs at least one indicator. Most pages can skip
+    // the extra pass through the YAML reader.
+    if body.matches(NESTING_CHARS).count() <= MAX_OPEN_COLLECTIONS {
         return None;
     }
-    let mut open: usize = 0;
-    let mut boundary = false;
+    let mut open = 0;
     for event in Reader::new(body) {
         let event = event.ok()?;
-        if !decodes(&event.kind) {
-            // NOTE: v1's loader fails to make only the event whose text is no
-            // UTF-8, and its parser is past it. After the stream's start or a
-            // document's end that event opens a document, whose directives the
-            // composer never decodes, so the count goes on. Any other is a
-            // node whose tag the composer fails on before it nests further.
-            if boundary {
-                boundary = false;
-                continue;
-            }
-            return None;
-        }
-        boundary = matches!(
-            event.kind,
-            EventKind::StreamStart | EventKind::DocumentEnd { .. }
-        );
         match event.kind {
+            EventKind::Scalar {
+                tag: Some(TagText::Undecodable(_)),
+                ..
+            }
+            | EventKind::SequenceStart {
+                tag: Some(TagText::Undecodable(_)),
+                ..
+            }
+            | EventKind::MappingStart {
+                tag: Some(TagText::Undecodable(_)),
+                ..
+            } => return None,
             EventKind::SequenceStart { .. } | EventKind::MappingStart { .. } => {
                 open += 1;
-                // The root is level 0, so the collections open at the bound
-                // are one more than it.
-                if open > MAX_NESTING + 1 {
-                    return Some(newlines(&body[..event.start.offset]));
+                if open > MAX_OPEN_COLLECTIONS {
+                    return Some(body[..event.start.offset].matches('\n').count());
                 }
             }
             EventKind::SequenceEnd | EventKind::MappingEnd => open -= 1,
@@ -465,150 +363,29 @@ pub fn nested_too_deep(body: &str) -> Option<usize> {
     None
 }
 
-/// Returns whether the loader v1 reads with makes an event of `kind` where it
-/// reads the events one by one: it decodes the tag of a node and the prefix of
-/// each tag directive as it makes the event, and fails on one that is no UTF-8.
-/// The parser has read the event all the same, so [`nested_too_deep`] decides
-/// whether its count goes on past it.
-fn decodes(kind: &EventKind) -> bool {
-    let decoded = |text: &TagText| matches!(text, TagText::Text(_));
-    match kind {
-        EventKind::DocumentStart { tags, .. } => tags.iter().all(|tag| decoded(&tag.prefix)),
-        EventKind::Scalar { tag, .. }
-        | EventKind::SequenceStart { tag, .. }
-        | EventKind::MappingStart { tag, .. } => tag.as_ref().is_none_or(decoded),
-        EventKind::StreamStart
-        | EventKind::StreamEnd
-        | EventKind::DocumentEnd { .. }
-        | EventKind::Alias { .. }
-        | EventKind::SequenceEnd
-        | EventKind::MappingEnd => true,
-    }
-}
-
-/// Returns whether a line of a body can only be the inside of a plain
-/// scalar: a blank line, or one that opens no key, item, comment or marker.
-pub fn continues_a_scalar(line: &str) -> bool {
-    if text::strip(line).is_empty() {
-        return true;
-    }
-    if SCALAR_BREAKS
-        .iter()
-        .any(|opening| line.starts_with(opening))
-    {
-        return false;
-    }
-    patterns::KEYED_LINE.match_start(line).is_none()
-}
-
-/// Places and words the error of a body the loader composes nothing from,
-/// as a finding on the lines of the file. `offset` is how many lines of the
-/// block come before the body.
-///
-/// An error at the end of the body, or one found while a simple key or a
-/// flow collection is open, points past the construct at fault, so its
-/// context names the line. An error that names no place is on the line of
-/// the first character YAML forbids, or else on the first line. A backslash
-/// escape that a double-quoted scalar cannot decode is a finding of a cause
-/// of its own, since the value is quoted already.
-fn parse_issue(error: &ComposeError, body: &str, offset: usize) -> BlockIssue {
-    let mut mark = error.problem_mark();
-    let context = error.context();
-    let content_end = text::rstrip_chars(body, "\n").len();
-    if let (Some(problem_mark), Some((context, context_mark))) = (mark, context) {
-        let past_end = problem_mark.offset >= content_end;
-        let opened = OPENED_CONTEXTS
-            .iter()
-            .any(|opening| context.starts_with(opening));
-        if past_end || opened {
-            mark = Some(context_mark);
+/// A later key can alias any node under either half of this pair. Visit
+/// each node once, even when a collection refers back to itself.
+fn mark_pair(graph: &Graph, reached: &mut NodeSet, key: NodeId, value: NodeId) {
+    let mut pending = vec![key, value];
+    while let Some(id) = pending.pop() {
+        if !reached.insert(id) {
+            continue;
         }
-    }
-    let problem = error.problem();
-    let line = if let Some(mark) = mark {
-        // A mark still past the end names the last line that holds content;
-        // one on a last line of white space stays on that line.
-        let index = match mark.offset {
-            index if index < content_end => index,
-            _ => text::rstrip(body).len(),
-        };
-        let mut body_line = newlines(&body[..index]);
-        // A colon the parser finds inside a plain scalar it is still reading
-        // points at the line where the scalar started, a `key:value` slip
-        // above, unless a key on the line of the error opened the scalar.
-        if problem.starts_with(MAPPING_VALUES_PROBLEM) {
-            let lines: Vec<&str> = body.split('\n').collect();
-            let line_start = body[..index].rfind('\n').map_or(0, |at| at + 1);
-            if patterns::KEYED_LINE
-                .match_start(&body[line_start..index])
-                .is_none()
-            {
-                let mut above = body_line;
-                let mut first = body_line;
-                while above > 0 && continues_a_scalar(lines[above - 1]) {
-                    above -= 1;
-                    if !text::strip(lines[above]).is_empty() {
-                        first = above;
-                    }
-                }
-                // A scalar under a key line is that key's value, so the
-                // colon on the line of the error is the fault; one that
-                // opens the body, or follows a comment or an item, is a
-                // slip named on its first line.
-                if above == 0 || patterns::KEYED_LINE.match_start(lines[above - 1]).is_none() {
-                    body_line = first;
-                }
+        match &graph.node(id).content {
+            Content::Scalar { .. } => {}
+            Content::Sequence(items) => pending.extend(items),
+            Content::Mapping { pairs, .. } => {
+                pending.extend(pairs.iter().flat_map(|&(key, value)| [key, value]));
             }
         }
-        body_line + offset + 1
-    } else if let Some(forbidden) = patterns::NON_PRINTABLE.search(body) {
-        newlines(&body[..forbidden.start()]) + offset + 1
-    } else {
-        1
-    };
-    let reason = match (error, context) {
-        // A problem worded as a fragment keeps the context it continues.
-        (ComposeError::SecondDocument { .. }, Some((context, _))) => {
-            format!("{context}, {problem}")
-        }
-        // A duplicate anchor is worded as its context and where the first
-        // is.
-        (ComposeError::DuplicateAnchor { .. }, Some((context, context_mark))) => {
-            let first = newlines(&body[..context_mark.offset]) + offset + 1;
-            let context_head = context.split(';').next().unwrap_or(context);
-            format!("{context_head} (first at line {first})")
-        }
-        (
-            ComposeError::Read(_)
-            | ComposeError::UndefinedAlias { .. }
-            | ComposeError::DuplicateAnchor { .. }
-            | ComposeError::SecondDocument { .. }
-            | ComposeError::Tag(_),
-            _,
-        ) => problem.to_string(),
-    };
-    let escape = ESCAPE_PROBLEMS
-        .iter()
-        .any(|opening| problem.starts_with(opening));
-    BlockIssue {
-        line,
-        reason: reason.replace(MISSPELT_WORD, SPELT_WORD),
-        cause: if escape {
-            IssueCause::Escape
-        } else {
-            IssueCause::Parse
-        },
     }
 }
 
-/// Collects the findings below the top level of `graph` into `issues`, a
-/// key that a nested mapping names twice, and returns whether the graph
-/// reaches a node twice.
-///
-/// An alias composes as the anchored node reached a second time.
+/// Reports duplicate keys in nested mappings and detects aliases anywhere
+/// in the graph. Each anchored subtree contributes its findings only once.
 fn nested_findings(graph: &Graph, lines: &Lines, issues: &mut Vec<BlockIssue>) -> bool {
     let mut visited = graph.node_set();
-    let mut pending = vec![graph.root()];
+    let mut pending = vec![graph.root_id];
     let mut aliased = false;
     while let Some(id) = pending.pop() {
         if !visited.insert(id) {
@@ -626,7 +403,7 @@ fn nested_findings(graph: &Graph, lines: &Lines, issues: &mut Vec<BlockIssue>) -
                     let Content::Scalar { value: key, .. } = &key_node.content else {
                         continue;
                     };
-                    if id != graph.root() && !nested.insert(key.as_str()) {
+                    if id != graph.root_id && !nested.insert(key.as_str()) {
                         let key = repr::py_repr(key);
                         issues.push(BlockIssue {
                             line: lines.file_line(key_node.start),
@@ -639,9 +416,4 @@ fn nested_findings(graph: &Graph, lines: &Lines, issues: &mut Vec<BlockIssue>) -
         }
     }
     aliased
-}
-
-/// Returns how many newlines `text` holds.
-fn newlines(text: &str) -> usize {
-    text.matches('\n').count()
 }

@@ -1,16 +1,11 @@
-//! The stamps of a block as v1 reads them back: the `updated` stamp of a
-//! text, the moment a stamp names under the timestamp policy, the stamps a
-//! merge settles, and whether a file's last write is the write that stamped
-//! it.
+//! Timestamp comparisons for merging pages and detecting edits.
 //!
-//! A stamp is read in the policy's format. One with no offset of its own is
-//! a time on the clock of the policy's zone, as v1's `_stamp_instant` gives
-//! it that zone; Python compares two datetimes that share a zone by their
-//! dates and times of day, so two such stamps, or such a stamp and a file's
-//! time in that zone, compare as the clock reads them. A stamp with an
-//! offset names an instant, and compares as one.
+//! Python compares two datetimes in the same zone by local date and time,
+//! even across a clock change. Stamps with explicit offsets instead compare
+//! by instant.
 
 use std::cmp::Ordering;
+use std::iter;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -20,35 +15,34 @@ use wiki_format::RepairError;
 use wiki_pytext::time::DateTime;
 use wiki_pytext::time::OutOfRangeError;
 
+use crate::clock::MICROS_PER_SECOND;
 use crate::settings::TimestampPolicy;
 
-/// How long after its stamp a file's last write still counts as the write
-/// that stamped it, in microseconds, v1's `_STAMP_GRACE`: a run takes one
-/// stamp as it starts, and its writes land after it.
-const STAMP_GRACE: i64 = 60 * MICROSECONDS;
-
-/// Microseconds in a second.
-const MICROSECONDS: i64 = 1_000_000;
+/// A run takes one timestamp before it writes. Allow up to a minute for
+/// those writes before counting a later modification as an edit.
+const STAMP_GRACE_MICROS: i64 = 60 * MICROS_PER_SECOND;
 
 /// The last microsecond Python's `datetime` holds, 9999-12-31 23:59:59.999999,
 /// counted from midnight of 1970-01-01 on the same clock.
 const LAST_MICROSECOND: i64 = 253_402_300_799_999_999;
 
-/// The moment a stamp names under a timestamp policy, as v1's
-/// `_stamp_instant` gives it.
+const NANOS_PER_SECOND: u32 = 1_000_000_000;
+
+/// Frontmatter in `git merge-file` order (ours, base, theirs).
+pub(crate) type MergeBlocks = [Option<Frontmatter>; 3];
+
+/// A stamp interpreted under the wiki's timestamp policy.
 #[derive(Debug, Clone, Copy)]
 pub enum StampMoment {
-    /// A stamp with no offset: a time on the clock of the policy's zone.
+    /// A local time in the policy's zone.
     Zoned(DateTime),
-    /// A stamp with an offset of its own: the instant it names.
+    /// An instant with an explicit offset.
     Fixed(DateTime),
 }
 
 impl StampMoment {
-    /// Returns what Python compares of the moment with another of the same
-    /// policy, in microseconds: the time on the zone's clock, or the
-    /// instant.
-    fn key(&self) -> i64 {
+    /// Returns the local or UTC microseconds used to compare stamps.
+    fn comparison_micros(self) -> i64 {
         match self {
             Self::Zoned(moment) => moment.naive_micros(),
             Self::Fixed(moment) => moment
@@ -58,12 +52,10 @@ impl StampMoment {
     }
 }
 
-/// Why a stamp's block, or the settling of two, gives no answer where v1
-/// raises.
+/// A failure to read or rewrite a timestamp field.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StampError {
-    /// A reader or a writer of a block met a field whose first line holds
-    /// no colon, where v1 raises `IndexError`, with Python's words.
+    /// The first line of a field has no colon.
     #[error("list index out of range")]
     NoKeyLine {
         /// The key of the field.
@@ -85,27 +77,22 @@ impl From<ReadFieldError> for StampError {
     }
 }
 
-/// Returns the `updated` stamp of the closed frontmatter block of `text`,
-/// where it has one, as v1's `_updated_stamp` does. A text that is not
-/// there has none.
+/// Returns the `updated` stamp, if present in a closed frontmatter block.
 ///
 /// # Errors
 ///
-/// Returns [`StampError::NoKeyLine`] where the read of the field does.
+/// Returns [`StampError::NoKeyLine`] if the field's first line has no colon.
 pub fn updated_stamp(text: Option<&str>) -> Result<Option<String>, StampError> {
-    let Some(text) = text else {
-        return Ok(None);
-    };
-    let (Some(block), _) = wiki_format::parse_page(text) else {
+    let Some(block) = text.and_then(|text| wiki_format::parse_page(text).0) else {
         return Ok(None);
     };
     Ok(block.read_field("updated")?.map(|stamp| stamp.into_owned()))
 }
 
-/// Returns the moment `stamp` names under `policy`, where it reads in the
-/// policy's format, as v1's `_stamp_instant` does. A stamp with no offset
-/// takes the policy's zone, at the offset in force before a change of the
-/// clock that skips or repeats its time.
+/// Parses a stamp in the policy's format.
+///
+/// A stamp without an explicit offset uses the policy's zone. If the clock
+/// skips or repeats that time, the offset before the change applies.
 pub fn stamp_instant(stamp: &str, policy: &TimestampPolicy) -> Option<StampMoment> {
     let moment = DateTime::strptime(stamp, &policy.format).ok()?;
     Some(match moment.offset() {
@@ -116,42 +103,43 @@ pub fn stamp_instant(stamp: &str, policy: &TimestampPolicy) -> Option<StampMomen
 
 /// Returns the two sides of a merge with competing stamps settled.
 ///
-/// Each side takes the later of the two `updated` stamps, and, where the
-/// common ancestor `base` holds no `created` stamp, the earlier of the two
-/// `created` stamps. A tie keeps our value. A key either side lacks, or whose
-/// stamp either side writes in a form the policy does not read, leaves
-/// both sides as they are. A rewrite must leave both blocks valid.
+/// Both sides take the later `updated` stamp. If the common ancestor has
+/// no `created` stamp, both take the earlier creation date. Ties favor
+/// our spelling. A missing or invalid stamp leaves that field alone on
+/// both sides. Each rewrite must leave both blocks valid.
 ///
 /// # Errors
 ///
-/// Returns [`StampError::NoKeyLine`] where a read or a restamp of a field
-/// meets a key line with no colon.
+/// Returns [`StampError::NoKeyLine`] if a field being read or rewritten
+/// has no colon on its first line.
 pub fn settle_stamps(
     base: &str,
     ours: &str,
     theirs: &str,
     policy: &TimestampPolicy,
 ) -> Result<(String, String), StampError> {
-    let block = |text: &str| wiki_format::parse_page(text).0;
-    let (Some(ours_block), Some(theirs_block)) = (block(ours), block(theirs)) else {
+    let blocks = [ours, base, theirs].map(|text| wiki_format::parse_page(text).0);
+    settle_parsed(&blocks, ours, theirs, policy)
+}
+
+/// Reuses the frontmatter the driver checked.
+/// Each block must come from the corresponding text before any rewrites.
+pub(crate) fn settle_parsed(
+    blocks: &MergeBlocks,
+    ours: &str,
+    theirs: &str,
+    policy: &TimestampPolicy,
+) -> Result<(String, String), StampError> {
+    let [Some(ours_block), base, Some(theirs_block)] = blocks else {
         return Ok((ours.to_owned(), theirs.to_owned()));
     };
-    // `updated` takes the later stamp; `created`, churn over a base without
-    // one, the earlier.
-    let mut keys = vec![("updated", Ordering::Greater)];
-    let base_block = block(base);
-    let created = match &base_block {
-        Some(block) => block.read_field("created")?,
-        None => None,
-    };
-    if created.is_none_or(|stamp| stamp.is_empty()) {
-        keys.push(("created", Ordering::Less));
-    }
+    let updated = ("updated", Ordering::Greater);
+    let created = needs_creation_stamp(base.as_ref())?.then_some(("created", Ordering::Less));
     let (mut ours_settled, mut theirs_settled) = (ours_block.clone(), theirs_block.clone());
-    for (key, wins) in keys {
-        let ours_stamp = ours_block.read_field(key)?;
-        let theirs_stamp = theirs_block.read_field(key)?;
-        let (Some(ours_stamp), Some(theirs_stamp)) = (ours_stamp, theirs_stamp) else {
+    for (key, wins) in iter::once(updated).chain(created) {
+        let (Some(ours_stamp), Some(theirs_stamp)) =
+            (ours_block.read_field(key)?, theirs_block.read_field(key)?)
+        else {
             continue;
         };
         if ours_stamp == theirs_stamp {
@@ -159,19 +147,23 @@ pub fn settle_stamps(
             // into a conflict. Leave it to Git unless both spellings changed.
             let ours = ours_block.field_text(key);
             let theirs = theirs_block.field_text(key);
-            let base = base_block.as_ref().and_then(|block| block.field_text(key));
+            let base = base.as_ref().and_then(|block| block.field_text(key));
             if ours == theirs || ours == base || theirs == base {
                 continue;
             }
         }
-        let ours_moment = stamp_instant(&ours_stamp, policy);
-        let theirs_moment = stamp_instant(&theirs_stamp, policy);
-        let (Some(ours_moment), Some(theirs_moment)) = (ours_moment, theirs_moment) else {
+        let (Some(ours_moment), Some(theirs_moment)) = (
+            stamp_instant(&ours_stamp, policy),
+            stamp_instant(&theirs_stamp, policy),
+        ) else {
             continue;
         };
-        // Git compares lines, so a quoted winner must be written the same
-        // way on both sides. Each side keeps its own comments and anchors.
-        let stamp = if theirs_moment.key().cmp(&ours_moment.key()) == wins {
+        // Git compares lines, so even a quoted winner must be written the
+        // same way on both sides. Each side keeps its comments and anchors.
+        let order = theirs_moment
+            .comparison_micros()
+            .cmp(&ours_moment.comparison_micros());
+        let stamp = if order == wins {
             theirs_stamp
         } else {
             ours_stamp
@@ -186,34 +178,44 @@ pub fn settle_stamps(
         }
     }
     Ok((
-        settled(ours, &ours_block, &ours_settled),
-        settled(theirs, &theirs_block, &theirs_settled),
+        settled(ours, ours_block, &ours_settled),
+        settled(theirs, theirs_block, &theirs_settled),
     ))
 }
 
-/// Returns whether a file whose block's `updated` stamp is `stamp`, last
-/// written at `modified`, was last written by the write that stamped it, as
-/// v1's check of a file edited since its stamp judges it: its time in the
-/// policy's zone writes the stamp, as a write within the stamp's period
-/// does (a second for the default format, a day for a format of the date
-/// alone), or it falls within `STAMP_GRACE` after the moment the stamp
-/// names.
+/// Changes to an existing creation date are authored edits. Only a missing
+/// or empty date in the common ancestor allows either merge to generate it.
+pub(crate) fn needs_creation_stamp(base: Option<&Frontmatter>) -> Result<bool, ReadFieldError> {
+    let Some(base) = base else {
+        return Ok(true);
+    };
+    Ok(base
+        .read_field("created")?
+        .is_none_or(|stamp| stamp.is_empty()))
+}
+
+/// Preserves everything after the original closing fence, including its line ending.
+fn settled(text: &str, block: &Frontmatter, settled: &Frontmatter) -> String {
+    let rest = &text[block.as_str().len()..];
+    format!("{}{rest}", settled.as_str())
+}
+
+/// Returns whether the file's last write matches its `updated` stamp.
 ///
-/// `modified` is read as Python's `st_mtime`, a double, and its time as
-/// `datetime.fromtimestamp` reads one, to the microsecond.
+/// A write matches if it formats to the same stamp (a whole day for a
+/// date-only format), or falls in the first minute starting at the stamp.
+/// File times round to microseconds as in Python's `datetime.fromtimestamp`.
 ///
 /// # Errors
 ///
-/// Returns [`OutOfRangeError`] where the time, or the stamp's moment with
-/// the grace after it, falls outside the years Python's `datetime` holds,
-/// where v1 raises.
+/// Returns [`OutOfRangeError`] if the file time or the end of the grace
+/// period falls outside the years Python's `datetime` holds.
 pub fn last_write_stamped(
     stamp: &str,
     modified: SystemTime,
     policy: &TimestampPolicy,
 ) -> Result<bool, OutOfRangeError> {
-    let (seconds, micros) =
-        fromtimestamp_parts(modified_seconds(modified)).ok_or(OutOfRangeError)?;
+    let (seconds, micros) = fromtimestamp_parts(modified_seconds(modified))?;
     let moment = DateTime::fromtimestamp(seconds, &policy.zone)?;
     if moment.strftime(&policy.format) == stamp {
         return Ok(true);
@@ -223,78 +225,65 @@ pub fn last_write_stamped(
     };
     let modified = match start {
         StampMoment::Zoned(_) => moment.naive_micros() + micros,
-        StampMoment::Fixed(_) => seconds * MICROSECONDS + micros,
+        StampMoment::Fixed(_) => seconds * MICROS_PER_SECOND + micros,
     };
-    if start.key() > modified {
+    let start_micros = start.comparison_micros();
+    if modified < start_micros {
         return Ok(false);
     }
-    // Python adds the grace to the stamp's date and time of day, and raises
-    // past the last one it holds.
-    let (StampMoment::Zoned(naive) | StampMoment::Fixed(naive)) = start;
-    if naive.naive_micros() + STAMP_GRACE > LAST_MICROSECOND {
+    // Python adds the grace on the stamp's own clock, even for a fixed
+    // offset. Only a write at or after the stamp reaches this range check.
+    let (StampMoment::Zoned(local) | StampMoment::Fixed(local)) = start;
+    if local.naive_micros() + STAMP_GRACE_MICROS > LAST_MICROSECOND {
         return Err(OutOfRangeError);
     }
-    Ok(modified < start.key() + STAMP_GRACE)
+    Ok(modified < start_micros + STAMP_GRACE_MICROS)
 }
 
-/// Returns `text` with its block `block` written as `settled`.
-fn settled(text: &str, block: &Frontmatter, settled: &Frontmatter) -> String {
-    let rest = &text[block.as_str().len()..];
-    format!("{}{rest}", settled.as_str())
-}
-
-/// Returns the time of `modified` in seconds since the epoch, as Python's
-/// `os.stat` gives it as `st_mtime` ([`st_mtime`]).
+/// Returns Python's floating-point `st_mtime` in seconds since the epoch.
 fn modified_seconds(modified: SystemTime) -> f64 {
+    // Even before the epoch, stat reports a nonnegative fraction of a second.
     let (seconds, nanos) = match modified.duration_since(UNIX_EPOCH) {
         Ok(since) => (since.as_secs() as f64, since.subsec_nanos()),
         Err(before) => {
             let before = before.duration();
             match before.subsec_nanos() {
                 0 => (-(before.as_secs() as f64), 0),
-                nanos => (-(before.as_secs() as f64) - 1.0, 1_000_000_000 - nanos),
+                nanos => (-(before.as_secs() as f64) - 1.0, NANOS_PER_SECOND - nanos),
             }
         }
     };
-    st_mtime(seconds, f64::from(nanos))
-}
 
-/// Returns a time of `seconds` and `nanoseconds` since the epoch as Python's
-/// `os.stat` gives it as `st_mtime`, a double.
-///
-/// CPython computes `sec + nsec * 1e-9` in one statement. The oracle's
-/// build for aarch64 fuses it into one multiply-add, rounded once, and a
-/// build for a target with no such instruction rounds twice; the two differ
-/// for some times with a fraction within about 100 seconds of the epoch.
-pub(crate) fn st_mtime(seconds: f64, nanoseconds: f64) -> f64 {
+    // CPython's aarch64 build fuses the multiply and add, rounding once.
+    // Rounding twice can change the nearest microsecond close to the epoch.
+    let nanos = f64::from(nanos);
+    let seconds_per_nano = 1.0 / f64::from(NANOS_PER_SECOND);
     if cfg!(target_arch = "aarch64") {
-        nanoseconds.mul_add(1e-9, seconds)
+        nanos.mul_add(seconds_per_nano, seconds)
     } else {
-        seconds + nanoseconds * 1e-9
+        seconds + nanos * seconds_per_nano
     }
 }
 
-/// Returns the whole seconds and the microseconds of `timestamp`, as
-/// `datetime.fromtimestamp` splits it: the fraction rounded to the nearest
-/// microsecond, half to even, carried into the seconds where it rounds to a
-/// whole one. `None` past what 64 bits of seconds hold.
+/// Splits a timestamp into seconds and microseconds as `datetime.fromtimestamp`
+/// does, rounding ties to even and carrying whole seconds out of the fraction.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "each value cast is a whole number that 64 bits hold"
 )]
-fn fromtimestamp_parts(timestamp: f64) -> Option<(i64, i64)> {
-    let whole = timestamp.trunc();
-    let mut fraction = ((timestamp - whole) * 1e6).round_ties_even();
-    let mut seconds = whole;
-    if fraction >= 1e6 {
-        fraction -= 1e6;
+fn fromtimestamp_parts(timestamp: f64) -> Result<(i64, i64), OutOfRangeError> {
+    let scale = MICROS_PER_SECOND as f64;
+    let mut seconds = timestamp.trunc();
+    let mut micros = ((timestamp - seconds) * scale).round_ties_even();
+    if micros >= scale {
+        micros -= scale;
         seconds += 1.0;
-    } else if fraction < 0.0 {
-        fraction += 1e6;
+    } else if micros < 0.0 {
+        micros += scale;
         seconds -= 1.0;
     }
     if !(i64::MIN as f64..i64::MAX as f64).contains(&seconds) {
-        return None;
+        return Err(OutOfRangeError);
     }
-    Some((seconds as i64, fraction as i64))
+    Ok((seconds as i64, micros as i64))
 }

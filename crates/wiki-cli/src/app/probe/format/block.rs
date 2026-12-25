@@ -1,9 +1,7 @@
-//! What a strict reader composes from a frontmatter block, each function
-//! under the name its row of the format map states.
+//! Strict frontmatter parsing.
 //!
-//! An answer is in Python's shape: the five parts of a composed block as
-//! v1's tuple, a kind and a cause as v1's words, a style as the indicator
-//! PyYAML gives it, and a key that is no scalar as the empty text.
+//! The reply uses PyYAML's scalar style indicators and an empty string
+//! for a non-scalar key.
 
 use std::any;
 
@@ -21,14 +19,9 @@ use wiki_format::ScalarStyle;
 use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
-use crate::app::probe::TAG;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The mark of a mapping of Python's.
-const MAP: &str = "map";
-
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "is_nonmapping_frontmatter",
@@ -84,9 +77,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers a composed block as v1's tuple of five: the kind, the fields as
-/// a mapping of each key to its text, style and tag or to `None` for a
-/// collection, the findings, the key lines and whether a node is aliased.
+/// Returns the block kind, fields, findings, key lines and alias flag.
 fn compose_block(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let block = Block::compose(arguments.text("frontmatter")?);
     let kind = match block.kind {
@@ -114,8 +105,7 @@ fn compose_block(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidR
     ])))
 }
 
-/// Returns the fields of a block as v1's mapping of each key to the text,
-/// the style and the tag of its scalar, or to `None` for a collection.
+/// Maps each key to its scalar text, style and tag, or null for a collection.
 pub(in crate::app::probe) fn fields(fields: &[Field]) -> Value {
     let items: Vec<Value> = fields
         .iter()
@@ -131,10 +121,10 @@ pub(in crate::app::probe) fn fields(fields: &[Field]) -> Value {
             json!([field.key, value])
         })
         .collect();
-    json!({TAG: MAP, "items": items})
+    probe::mapping(items)
 }
 
-/// Returns a finding as v1's tuple of its line, its reason and its cause.
+/// Returns the line, reason and cause of a finding.
 pub(in crate::app::probe) fn issue(issue: &BlockIssue) -> Value {
     let cause = match issue.cause {
         IssueCause::Parse => "parse",
@@ -150,8 +140,7 @@ pub(in crate::app::probe) fn issue(issue: &BlockIssue) -> Value {
     ])
 }
 
-/// Returns a style as v1 holds it: the quote or the indicator of the
-/// scalar, or `None` for a plain one.
+/// A plain scalar has no style indicator.
 fn style(style: ScalarStyle) -> Value {
     match style {
         ScalarStyle::Plain => Value::Null,

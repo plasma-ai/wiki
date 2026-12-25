@@ -1,8 +1,9 @@
-//! What a command returns: its own answer, or the failure the binary reports.
+//! Command outcomes, errors and remedies.
 
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 
 use wiki_core::Interrupted;
 use wiki_core::child::RunChildError;
@@ -34,7 +35,7 @@ use crate::app::output::WriteError;
 use crate::app::probe::ReadStdinError;
 use crate::app::threads::ThreadsError;
 
-/// A command's own answer, which the exit status reports.
+/// A command's answer before conversion to an exit status.
 #[derive(Debug)]
 #[must_use]
 pub(crate) enum CommandOutcome {
@@ -46,11 +47,13 @@ pub(crate) enum CommandOutcome {
     Exit(u8),
 }
 
-/// Every failure the binary reports, one variant per kind.
+/// Failures reported by the CLI.
+///
+/// Argument checks performed after parsing retain the `Invalid value:`
+/// wording and option order of the Python CLI.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CommandError {
-    /// The command line is not one the parser takes, or names no command;
-    /// the parser's own message reports it.
+    /// Clap renders its own usage errors.
     #[error(transparent)]
     Usage(clap::Error),
     /// A write to stdout failed.
@@ -63,137 +66,88 @@ pub(crate) enum CommandError {
     /// The bundled skills could not be installed.
     #[error(transparent)]
     InstallSkills(#[from] InstallSkillsError),
-    /// The skills of the development clone could not be linked.
+    /// Linking the skills from the development checkout failed.
     #[error(transparent)]
     LinkSkills(#[from] LinkSkillsError),
-    /// A project install would write the skill through a symlink git tracks,
-    /// or one git cannot tell of.
+    /// The project skill directories could not be resolved or verified.
     #[error(transparent)]
     ProjectLink(ProjectLinkError),
-    /// `--path` is given an empty value, which v1 refuses as a value its
-    /// parser takes and its command does not, in its parser's words.
     #[error("Invalid value: --path must not be empty.")]
     EmptyPath,
-    /// Two options that exclude each other are given together, which v1
-    /// refuses in its parser's words.
     #[error("Invalid value: {first} and {second} are mutually exclusive.")]
     ExclusiveOptions {
-        /// The option v1 checks first.
         first: &'static str,
-        /// The other.
         second: &'static str,
     },
-    /// `--json` is given with `--full` or `--count`, which v1 refuses in its
-    /// parser's words.
     #[error("Invalid value: --json cannot combine with --full/--count.")]
     JsonWithOutputMode,
-    /// A slice option is given a value that is no slice, which v1 refuses in
-    /// its parser's words.
     #[error(
         "Invalid value: Invalid slice format: {} (expected n:m, n:, or :m).",
         repr::py_repr_code_points(codec::decode_surrogateescape(.value.as_bytes()))
     )]
-    InvalidSlice {
-        /// The value, as given.
-        value: OsString,
-    },
-    /// A number option is given a value below the least it takes, which v1
-    /// refuses in its parser's words.
+    InvalidSlice { value: OsString },
     #[error("Invalid value: {option} must be >= {bound}.")]
-    BelowBound {
-        /// The option.
-        option: &'static str,
-        /// The least value it takes.
-        bound: i64,
-    },
-    /// An option received an invalid value (such as an out-of-range score,
-    /// invalid range syntax, or missing target).
+    BelowBound { option: &'static str, bound: i64 },
     #[error("Invalid value: {option} {reason}.")]
     InvalidOptionValue {
-        /// The option name.
         option: &'static str,
-        /// Why the value is invalid.
         reason: String,
     },
     /// A temporal filter could not parse its date or timestamp.
     #[error(transparent)]
     InvalidDate(#[from] ParseDateError),
-    /// The wiki a command runs on is not found, or is refused.
+    /// Discovery or validation of an existing wiki failed.
     #[error(transparent)]
     ResolveWiki(ResolveWikiError),
-    /// The root `init` is given cannot be resolved.
+    /// The requested root or working directory could not be resolved.
     #[error(transparent)]
     ResolveRoot(ResolveRootError),
-    /// `init` is given a root inside a wiki, or the home directory.
+    /// The requested root overlaps another wiki or the user's configuration.
     #[error(transparent)]
     RefuseInit(#[from] RefuseInitError),
-    /// `--settings` is no JSON a settings file may hold, which v1 refuses in
-    /// its parser's words.
     #[error("Invalid value: --settings must be valid JSON ({reason}).")]
-    InvalidSettings {
-        /// Why the strict reader refuses it.
-        reason: String,
-    },
-    /// `--settings` is JSON that is no object, which v1 refuses in its
-    /// parser's words.
+    InvalidSettings { reason: String },
     #[error("Invalid value: --settings must be a JSON object.")]
     SettingsNotObject,
-    /// The wiki `init` makes cannot be made.
+    /// Wiki initialization failed.
     #[error(transparent)]
     Init(InitError),
     /// The Obsidian config cannot be installed.
     #[error(transparent)]
     Config(ConfigError),
-    /// A command that writes in the wiki would write through a symlink git
-    /// tracks, or one git cannot tell of.
+    /// The route to a wiki write target could not be verified.
     #[error(transparent)]
     LinkedWiki(LinkedWikiError),
-    /// git's merge driver cannot be wired.
+    /// Git merge driver setup failed.
     #[error(transparent)]
     MergeDriver(MergeDriverError),
-    /// The entry `read` is given is not found, or cannot be read.
     #[error(transparent)]
     ReadEntry(ReadEntryError),
-    /// The lines `match` searches cannot be searched.
     #[error(transparent)]
     Match(MatchError),
-    /// The tree `map` draws cannot be drawn.
     #[error(transparent)]
     Map(MapError),
-    /// The files `update` would change cannot be found.
     #[error(transparent)]
     Update(UpdateError),
-    /// The issues `lint` reports cannot be found.
     #[error(transparent)]
     Lint(LintError),
-    /// The pages `search` ranks cannot be found.
     #[error(transparent)]
     Search(SearchError),
-    /// An argument that lands in a file is not UTF-8, which v1 refuses as a
-    /// value its parser takes and its command does not, in its parser's
-    /// words.
     #[error("Invalid value: {option} is not valid UTF-8.")]
-    NotUtf8 {
-        /// The argument, as v1 names it.
-        option: &'static str,
-    },
-    /// The index `new` writes cannot be written, or its sweep fails.
+    NotUtf8 { option: &'static str },
     #[error(transparent)]
     New(NewError),
-    /// Neither `HOME` nor the user database names a home directory, or
-    /// `HOME` is `~`, as `pathlib` words it.
+    /// No home directory was found, or `HOME` names an empty path or `~`.
     #[error("Could not determine home directory.")]
     NoHomeDirectory,
-    /// The merge the merge driver runs cannot be started or run.
+    /// The merge subprocess failed to run.
     #[error(transparent)]
     Merge(RunChildError),
-    /// `WIKI_FREEZE_TIME` holds no instant v1 takes.
     #[error(transparent)]
     PinnedClock(#[from] PinnedClockError),
     /// The engine's thread pool could not be built.
     #[error(transparent)]
     Threads(#[from] ThreadsError),
-    /// The signals that stop a run could not be watched.
     #[error("cannot watch for signals")]
     WatchSignals(#[source] io::Error),
     /// A signal asked the run to stop.
@@ -201,90 +155,61 @@ pub(crate) enum CommandError {
     Interrupted,
 }
 
-impl CommandError {
-    /// Returns whether v1 reports this failure too, so its message, its own
-    /// and each cause's after it, prints whole on its line, as v1 prints it.
-    /// A failure only the binary has gives each cause a line of its own.
-    pub(crate) fn reported_by_v1(&self) -> bool {
-        match self {
-            #[cfg(feature = "probe")]
-            Self::Stdin(_) => false,
-            Self::Threads(_) | Self::WatchSignals(_) => false,
-            Self::Usage(_)
-            | Self::Write(_)
-            | Self::InstallSkills(_)
-            | Self::LinkSkills(_)
-            | Self::ProjectLink(_)
-            | Self::EmptyPath
-            | Self::ExclusiveOptions { .. }
-            | Self::JsonWithOutputMode
-            | Self::InvalidSlice { .. }
-            | Self::BelowBound { .. }
-            | Self::InvalidOptionValue { .. }
-            | Self::InvalidDate(_)
-            | Self::ResolveWiki(_)
-            | Self::ResolveRoot(_)
-            | Self::RefuseInit(_)
-            | Self::InvalidSettings { .. }
-            | Self::SettingsNotObject
-            | Self::Init(_)
-            | Self::Config(_)
-            | Self::LinkedWiki(_)
-            | Self::MergeDriver(_)
-            | Self::ReadEntry(_)
-            | Self::Match(_)
-            | Self::Map(_)
-            | Self::Update(_)
-            | Self::Lint(_)
-            | Self::Search(_)
-            | Self::NotUtf8 { .. }
-            | Self::New(_)
-            | Self::NoHomeDirectory
-            | Self::Merge(_)
-            | Self::PinnedClock(_)
-            | Self::Interrupted => true,
-        }
-    }
+/// How to present a failure after the top-level message.
+#[derive(Debug)]
+pub(crate) struct Diagnostic {
+    /// Keep the Python CLI's single-line diagnostics for commands that share its format.
+    pub(crate) inline_causes: bool,
+    pub(crate) hint: Option<String>,
+}
 
-    /// Returns the remedies the command line knows for this failure, which
-    /// print after it, each on a `hint:` line. The remedy for a link git
-    /// tracks on the path that names the wiki names where the link leads, as
-    /// a clone's committed link leads where the clone chose, and shows it as
-    /// Python's `repr` does, as the clone chose its text too.
-    pub(crate) fn hints(&self) -> Vec<String> {
-        let fixed: &[&str] = match self {
-            Self::NoHomeDirectory => &["pass `--project` to install into the current directory"],
-            Self::LinkSkills(LinkSkillsError::ReadSource(_)) => &[
-                "`--link` works only for a binary built in a development clone; run `install` without it to copy the skill",
-            ],
+impl CommandError {
+    pub(crate) fn diagnostic(&self) -> Diagnostic {
+        const SEPARATE_CAUSES: Diagnostic = Diagnostic {
+            inline_causes: false,
+            hint: None,
+        };
+
+        let with_hint = |text| Diagnostic {
+            inline_causes: true,
+            hint: Some(text),
+        };
+        // A repository can supply a link target containing control characters.
+        let link_hint = |target: &Path, action: &str| {
+            with_hint(format!(
+                "this link leads to {}; if you made it, {action}",
+                path::py_repr(target)
+            ))
+        };
+        match self {
+            Self::NoHomeDirectory => {
+                with_hint("pass `--project` to install into the current directory".to_owned())
+            }
+            Self::LinkSkills(LinkSkillsError::ReadSource(_)) => with_hint(
+                "`--link` works only for a binary built in a development clone; run `install` \
+                without it to copy the skill"
+                    .to_owned(),
+            ),
             Self::Config(ConfigError::TrackedLink { .. }) => {
-                &["share a folder or file through a symlink git does not track"]
+                with_hint("share a folder or file through a symlink git does not track".to_owned())
             }
             Self::ProjectLink(ProjectLinkError::TrackedPathLink { target, .. }) => {
-                return vec![format!(
-                    "this link leads to {}; if you made it, enter its folder with `cd -P`",
-                    path::py_repr(target)
-                )];
+                link_hint(target, "enter its folder with `cd -P`")
             }
-            Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => {
-                return vec![format!(
-                    "this link leads to {}; if you made it, share the folder through a symlink \
-                    git does not track",
-                    path::py_repr(target)
-                )];
-            }
-            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => {
-                return vec![format!(
-                    "this link leads to {}; if you made it, name the wiki by its real path, or \
-                    enter its folder with `cd -P`",
-                    path::py_repr(target)
-                )];
-            }
+            Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => link_hint(
+                target,
+                "share the folder through a symlink git does not track",
+            ),
+            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => link_hint(
+                target,
+                "name the wiki by its real path, or enter its folder with `cd -P`",
+            ),
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
-                &["share a folder through a symlink git does not track"]
+                with_hint("share a folder through a symlink git does not track".to_owned())
             }
             #[cfg(feature = "probe")]
-            Self::Stdin(_) => &[],
+            Self::Stdin(_) => SEPARATE_CAUSES,
+            Self::Threads(_) | Self::WatchSignals(_) => SEPARATE_CAUSES,
             Self::Usage(_)
             | Self::Write(_)
             | Self::InstallSkills(_)
@@ -316,11 +241,11 @@ impl CommandError {
             | Self::New(_)
             | Self::Merge(_)
             | Self::PinnedClock(_)
-            | Self::Threads(_)
-            | Self::WatchSignals(_)
-            | Self::Interrupted => &[],
-        };
-        fixed.iter().map(|&hint| hint.to_owned()).collect()
+            | Self::Interrupted => Diagnostic {
+                inline_causes: true,
+                hint: None,
+            },
+        }
     }
 }
 

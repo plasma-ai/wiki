@@ -1,47 +1,22 @@
-//! The reads of a wiki's files, as v1's `Wiki` reads them (`_read_text`,
-//! `_has_crlf` and `_current_text`): text as UTF-8 with every line end
-//! written as `\n`, and raw bytes for checking line endings and recording
-//! source offsets. The `read` operation returns a whole entry or a slice of
-//! its body. A batch may also request physical line ranges.
+//! Reads whole entries, body slices and physical line ranges.
 //!
-//! A file is named by its path below the wiki's root, as v1's walk spells
-//! it. A message names the file so, and a plan's staged text is found under
-//! that spelling.
-//!
-//! Every read uses `READ_FLAGS` and passes the open handle to
-//! `ReadBuffer::read_regular`, which refuses a file that is not regular,
-//! such as a FIFO standing as an index or raced into a page's place.
+//! Text reads normalize CRLF and lone CR to LF. Plans and search also
+//! need the original bytes for line endings and source offsets.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
-use std::io::Read as _;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::ops::RangeInclusive;
-use std::os::fd::AsFd as _;
-use std::os::fd::BorrowedFd;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::str;
 use std::sync::LazyLock;
 
-use rustix::fs::AtFlags;
-use rustix::fs::CWD;
-use rustix::fs::FileType;
-use rustix::fs::Mode;
-use rustix::fs::OFlags;
-use rustix::fs::open;
-use rustix::fs::openat;
-use rustix::fs::statat;
-use rustix::io::Errno;
 use wiki_pytext::codec;
+use wiki_pytext::codec::UnicodeDecodeError;
 use wiki_pytext::path;
-use wiki_pytext::path::PurePath;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
@@ -54,43 +29,44 @@ use crate::name::ResolveNameError;
 use crate::plan::Source;
 use crate::relative::RelativePath;
 use crate::run::Run;
-use crate::walk::INDEX;
+use crate::walk;
 use crate::walk::Listing;
 
-/// Opening a FIFO must not wait for a writer. The flag does not affect
-/// reads from a regular file.
-const READ_FLAGS: OFlags = OFlags::RDONLY
-    .union(OFlags::NONBLOCK)
-    .union(OFlags::CLOEXEC);
+mod file;
 
-/// A word of a page's body, as `read` slices the body by words: a run of
-/// characters that are not white space.
+pub(crate) use crate::read::file::ReadBuffer;
+pub(crate) use crate::read::file::open_folder;
+pub(crate) use crate::read::file::open_parent;
+pub(crate) use crate::read::file::read_bytes;
+pub(crate) use crate::read::file::read_regular;
+
+/// A word in a body slice, a run of non-whitespace characters.
 pub static WORD: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(r"\S+", Flags::default()).expect("the gateway should compile the word")
+    Pattern::new(r"\S+", Flags::default()).expect("the word pattern should compile")
 });
 
-/// What `read` slices the body of an entry by, as v1's `on` names it.
+/// The unit counted by a body slice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
     /// Lines, each ended by `\n` alone.
     Lines,
-    /// Words, each a match of [`WORD`]; the text between the first word
-    /// and the last keeps its white space.
+    /// Matches of [`WORD`], preserving the whitespace between them.
     Words,
     /// Characters, each a code point.
     Chars,
 }
 
-/// The part of an entry's body `read` returns: the units from `start` up to
-/// `stop`, as a slice of Python's takes them, a negative bound counted from
-/// the end and a bound past either end taken at that end.
+/// A zero-based, half-open range in the body of an entry.
+///
+/// As in Python, negative bounds count from the end and bounds outside
+/// the body clamp to the nearest end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slice {
     /// What the bounds count.
     pub unit: Unit,
-    /// The first unit, or the first of the body where `None`.
+    /// First unit to include. Defaults to the start of the body.
     pub start: Option<i64>,
-    /// The unit after the last, or the end of the body where `None`.
+    /// First unit to exclude. Defaults to the end of the body.
     pub stop: Option<i64>,
 }
 
@@ -102,6 +78,16 @@ pub struct SourceLines {
     pub first: NonZeroUsize,
     /// Last 1-based physical line (inclusive, `>= first`).
     pub last: NonZeroUsize,
+}
+
+impl SourceLines {
+    fn select(self, content: &str) -> (&str, RangeInclusive<usize>) {
+        let first = self.first.get();
+        let (text, count) = select_lines(content, first - 1..self.last.get());
+        // A range past the end of the file ends just before its first line.
+        let last = first - 1 + count;
+        (text, first..=last)
+    }
 }
 
 /// One entry in a batched [`read_many`] call.
@@ -124,7 +110,7 @@ pub struct ReadResult {
     pub lines: Option<RangeInclusive<usize>>,
 }
 
-/// The failure of [`read`].
+/// A failure to resolve or read an entry.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadEntryError {
     /// The name resolves to no file.
@@ -133,10 +119,8 @@ pub enum ReadEntryError {
     /// The file cannot be read, or its bytes are not UTF-8.
     #[error(transparent)]
     Read(#[from] ReadError),
-    /// The file, whose path below the root is not UTF-8, holds bytes that
-    /// are not UTF-8, as v1's `PageDecodeError` words it: the path is shown
-    /// as Python shows the surrogate escape of each byte that does not
-    /// decode.
+    /// Both the resolved path and the content contain invalid UTF-8.
+    /// The diagnostic uses Python's surrogate escapes for the path.
     #[error(
         "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
         path::diagnostic(.path)
@@ -144,7 +128,7 @@ pub enum ReadEntryError {
     UndecodedName {
         /// The file, below the root.
         path: PathBuf,
-        /// Where in the file the first byte that does not decode is.
+        /// Byte offset of the first invalid sequence on disk.
         start: usize,
     },
     /// The run was asked to stop.
@@ -154,11 +138,10 @@ pub enum ReadEntryError {
 
 from_interruptible!(ReadEntryError, ResolveNameError, Resolve);
 
-/// The failure of a read of a wiki's file.
+/// A failure to open, read or decode a file.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
-    /// The file holds bytes that are not UTF-8, as v1's `PageDecodeError`
-    /// words it.
+    /// The file contains invalid UTF-8.
     #[error(
         "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
         path::diagnostic(.path.as_str())
@@ -166,21 +149,18 @@ pub enum ReadError {
     Decode {
         /// The file.
         path: RelativePath,
-        /// Where in the file the first byte that does not decode is.
+        /// Byte offset of the first invalid sequence on disk.
         start: usize,
     },
-    /// The file cannot be read, as Python's `OSError` of the read words it,
-    /// with the file.
+    /// The operating system failed to open or read the file.
     #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
     Os {
         /// The file.
         path: PathBuf,
-        /// The error of the read.
+        /// The underlying I/O error.
         error: io::Error,
     },
-    /// The file is not a regular file, such as a FIFO, whose read would wait
-    /// for a writer, or a folder, in the words the settings file is refused
-    /// in.
+    /// The path names a directory, FIFO or other non-regular file.
     #[error("Cannot read {} (not a regular file).", path::diagnostic(.path))]
     NotFile {
         /// The file, below the wiki's root.
@@ -194,54 +174,46 @@ pub enum ReadError {
     },
 }
 
-/// Reads the file `relative` below the wiki's root `root` as v1's
-/// `_read_text` does: as UTF-8, with each `\r\n` and each other `\r` written
-/// as `\n`.
-///
-/// # Errors
-///
-/// Returns [`ReadError::Decode`], which names the file, for bytes that are
-/// not UTF-8, [`ReadError::NotFile`] for a file that is not regular,
-/// [`ReadError::IndexLink`] for a symlink at a managed index, and
-/// [`ReadError::Os`] where the file cannot be read, a file that is gone
-/// among them.
-pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
-    let bytes = read_bytes(root, relative)?;
-    codec::read_text_owned(bytes).map_err(|error| ReadError::Decode {
-        path: relative.clone(),
-        start: error.start(),
-    })
-}
-
-/// Returns whether the file `relative` below the wiki's root `root` holds a
-/// carriage return, as v1's `_has_crlf` does: a read as text writes each
-/// line end as `\n`, so only the bytes show one. A file that is gone holds
-/// none.
-///
-/// # Errors
-///
-/// Returns [`ReadError::NotFile`] for a file that is not regular,
-/// [`ReadError::IndexLink`] for a symlink at a managed index, and
-/// [`ReadError::Os`] where the file is there and cannot be read.
-pub fn has_crlf(root: &Path, relative: &RelativePath) -> Result<bool, ReadError> {
-    match read_bytes(root, relative) {
-        Ok(bytes) => Ok(bytes.contains(&b'\r')),
-        Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+impl ReadError {
+    fn decode(path: &RelativePath, error: &UnicodeDecodeError) -> Self {
+        Self::Decode {
+            path: path.clone(),
+            start: error.start(),
+        }
     }
 }
 
-/// Returns the text of the file `relative` below the wiki's root `root`, as
-/// v1's `_current_text` does: the text `overlay` holds for it, where a plan
-/// has staged one, or else the text [`read_text`] reads, or `None` for a
-/// file that is gone.
-///
-/// The file is read, not first asked whether it is there, so a file that
-/// is gone before the read reads as gone.
+/// Reads a file below `root` as UTF-8 with CRLF and lone CR normalized to LF.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`read_text`], but for a file that is gone.
+/// Returns [`ReadError::Decode`] for invalid UTF-8, [`ReadError::NotFile`]
+/// for a non-regular file, [`ReadError::IndexLink`] for a symlink at a
+/// managed index and [`ReadError::Os`] for other I/O errors.
+pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
+    let bytes = read_bytes(root, relative)?;
+    codec::read_text_owned(bytes).map_err(|error| ReadError::decode(relative, &error))
+}
+
+/// Checks for any carriage return in the original bytes, including a lone CR.
+///
+/// A missing file returns `false`. This check does not require valid UTF-8.
+///
+/// # Errors
+///
+/// Returns [`ReadError::NotFile`] for a non-regular file, [`ReadError::IndexLink`]
+/// for a symlink at a managed index and [`ReadError::Os`] for other I/O errors.
+pub fn has_crlf(root: &Path, relative: &RelativePath) -> Result<bool, ReadError> {
+    let bytes = if_present(read_bytes(root, relative))?;
+    Ok(bytes.is_some_and(|bytes| bytes.contains(&b'\r')))
+}
+
+/// Returns the plan's staged text when available, otherwise the text on disk.
+///
+/// # Errors
+///
+/// Returns the errors of [`read_text`], except that a missing file returns
+/// `Ok(None)`.
 pub fn current_text(
     root: &Path,
     relative: &RelativePath,
@@ -250,96 +222,87 @@ pub fn current_text(
     if let Some(staged) = overlay.and_then(|overlay| overlay.get(relative)) {
         return Ok(Some(staged.clone()));
     }
-    match read_text(root, relative) {
-        Ok(text) => Ok(Some(text)),
+    if_present(read_text(root, relative))
+}
+
+/// Treats a missing file as absent at the time of the read. A separate
+/// existence check could race with a removal.
+fn if_present<T>(read: Result<T, ReadError>) -> Result<Option<T>, ReadError> {
+    match read {
+        Ok(value) => Ok(Some(value)),
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
 
-/// Reads the file `relative` below the wiki's root `root` once, as a plan
-/// and a write read one: its text, as [`read_text`] reads it, or `None` for
-/// a file that is gone, and whether its bytes hold a carriage return, which
-/// v1's `_has_crlf` reads the file again to tell.
-///
-/// # Errors
-///
-/// Returns [`ReadError::Decode`] for bytes that are not UTF-8,
-/// [`ReadError::NotFile`] for a file that is not regular,
-/// [`ReadError::IndexLink`] for a symlink at a managed index, and
-/// [`ReadError::Os`] for a file there that cannot be read.
+/// Reads a plan's baseline text and line endings from the same bytes.
 pub(crate) fn read_source(root: &Path, relative: &RelativePath) -> Result<Source, ReadError> {
     source(relative, read_bytes(root, relative))
 }
 
-/// Reads the source through the folder the caller will write into.
+/// Reads the baseline through the folder the caller will write into.
 pub(crate) fn read_source_at(
     root: &Path,
     relative: &RelativePath,
     parent: &OwnedFd,
 ) -> Result<Source, ReadError> {
-    let mut buffer = ReadBuffer::default();
-    let path = Path::new(relative.as_str());
-    let read = buffer.read_regular(root, path, open_page_at(parent, path));
-    source(relative, read.map(|()| buffer.bytes))
+    let bytes = file::read_page_at(root, Path::new(relative.as_str()), parent);
+    source(relative, bytes)
 }
 
-/// Decodes the baseline for a plan or a write, keeping a missing file distinct from an empty one.
 fn source(relative: &RelativePath, read: Result<Vec<u8>, ReadError>) -> Result<Source, ReadError> {
-    let bytes = match read {
-        Ok(bytes) => bytes,
-        Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Source {
-                text: None,
-                crlf: false,
-            });
-        }
-        Err(error) => return Err(error),
+    let Some(bytes) = if_present(read)? else {
+        return Ok(Source {
+            text: None,
+            crlf: false,
+        });
     };
-    let (text, crlf) = codec::read_text_with_crlf(bytes).map_err(|error| ReadError::Decode {
-        path: relative.clone(),
-        start: error.start(),
-    })?;
+    let (text, crlf) =
+        codec::read_text_with_crlf(bytes).map_err(|error| ReadError::decode(relative, &error))?;
     Ok(Source {
         text: Some(text),
         crlf,
     })
 }
 
-/// Returns the text of the entry `name` names in the wiki `listing` lists,
-/// as v1's `Wiki.read` does: the file [`name::resolve_path`] resolves the
-/// name to, read as [`read_text`] reads it, whole, or the part of its body
-/// `slice` names.
+/// Resolves an entry and reads it whole or returns a slice of its body.
 ///
-/// A slice keeps a Markdown file's frontmatter: the block, an empty line and
-/// the slice, then a line break. The body is cut out of the text without
-/// the white space around it, so the bounds count from its first unit. A
-/// slice with neither bound returns the file whole, as no slice does.
+/// A bounded slice strips whitespace from the edges of the body before
+/// counting units. It keeps Markdown frontmatter and appends a newline.
+/// A slice with neither bound returns the whole file unchanged apart from
+/// newline normalization.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`name::resolve_path`] and of [`read_text`]. A
-/// resolved file whose path below the root is not UTF-8, which a link
-/// leads to, is read by its bytes, and fails as
-/// [`ReadEntryError::UndecodedName`] where its own bytes are not UTF-8;
-/// [`ReadEntryError::Interrupted`] is returned where `context` asks the run
-/// to stop before the text is sliced. The notices of the resolution stay in
-/// the [`Run`].
+/// Returns [`ReadEntryError::Resolve`] if [`name::resolve_path`] fails,
+/// [`ReadEntryError::Read`] for a file error and [`ReadEntryError::UndecodedName`]
+/// when both a link target's path and its content contain invalid UTF-8.
+/// A stop during resolution or before slicing returns [`ReadEntryError::Interrupted`].
+/// The [`Run`] keeps notices from resolution even on failure.
 pub fn read(
     listing: &mut Listing<'_>,
     name: &str,
     slice: Option<Slice>,
     context: Context<'_>,
 ) -> Run<String, ReadEntryError> {
-    let Run { result, notices } = name::resolve_path(listing, name, context);
-    let result = result
-        .map_err(ReadEntryError::from)
-        .and_then(|path| read_entry(listing.root(), &path, slice, context));
-    Run { result, notices }
+    Run::collect(|notices| {
+        let path = name::resolve_path(listing, name, context).into_result(notices)?;
+        let root = listing.root();
+        let relative = Path::new(name::relpath(root, &path));
+        let content = read_entry(root, relative)?;
+        let Some(slice) = slice.filter(|slice| slice.start.is_some() || slice.stop.is_some())
+        else {
+            return Ok(content);
+        };
+        context.check_interrupt()?;
+        Ok(slice.apply(&path::py_display(relative), &content))
+    })
 }
 
-/// Reads entries in request order, sharing one listing and reading each
-/// resolved file once. A physical line range includes frontmatter.
+/// Reads entries in request order, reading each resolved file once.
+///
+/// A physical line range includes frontmatter and stops at the end of
+/// the file. It does not include the last selected line's terminator.
 ///
 /// # Errors
 ///
@@ -350,376 +313,164 @@ pub fn read_many(
     requests: &[ReadRequest<'_>],
     context: Context<'_>,
 ) -> Run<Vec<ReadResult>, ReadEntryError> {
-    // Keep a file's text only until its last request, even when several
-    // names resolve to it. A batch taking one excerpt from each page
-    // only needs to hold one whole page at a time.
+    // Different names can resolve to the same file. Find its last use so
+    // a batch of excerpts need not hold every whole page in memory.
     let mut files = HashMap::new();
     let mut plan = Vec::with_capacity(requests.len());
     for (index, request) in requests.iter().enumerate() {
         let run = name::resolve_path(listing, request.name, context);
         let failed = run.result.is_err();
         if let Ok(path) = &run.result {
-            files.insert(path.clone(), (index, None));
+            files.insert(
+                path.clone(),
+                BatchFile {
+                    last_request: index,
+                    text: None,
+                },
+            );
         }
         plan.push((run, request.range));
         if failed || context.check_interrupt().is_err() {
             break;
         }
     }
-    // Deliver each resolution's warnings and errors in order with its read.
-    let mut notices = Vec::new();
-    let result = plan
-        .into_iter()
-        .enumerate()
-        .map(|(index, (run, range))| {
+
+    // An earlier read failure takes precedence over a later resolution
+    // failure and suppresses that resolution's notices.
+    Run::collect(|notices| {
+        let root = listing.root();
+        let mut results = Vec::with_capacity(plan.len());
+        for (index, (run, range)) in plan.into_iter().enumerate() {
             context.check_interrupt()?;
-            notices.extend(run.notices);
-            let path = run.result?;
-            let relative = name::relpath(listing.root(), &path);
-            let shown = path::py_display(Path::new(relative));
-            let (last, cached) = files
+            let path = run.into_result(notices)?;
+            let relative = Path::new(name::relpath(root, &path));
+            let file = files
                 .get_mut(&path)
                 .expect("the plan should include every resolved file");
-            let content = match cached.take() {
-                Some(content) => content,
-                None => read_entry(listing.root(), &path, None, context)?,
-            };
-            let content = if index == *last {
-                Cow::Owned(content)
-            } else {
-                Cow::Borrowed(cached.insert(content).as_str())
-            };
+            let content = file.read(root, relative, index)?;
             let (text, lines) = match range {
                 Some(range) => {
-                    let (text, lines) = slice_physical_lines(&content, range);
-                    (text, Some(lines))
+                    let (text, lines) = range.select(&content);
+                    (text.to_owned(), Some(lines))
                 }
                 None => (content.into_owned(), None),
             };
-            Ok(ReadResult {
-                path: shown,
+            results.push(ReadResult {
+                path: path::py_display(relative),
                 text,
                 lines,
-            })
-        })
-        .collect();
-    Run { result, notices }
-}
-
-/// Takes physical lines without a trailing line terminator, stopping at
-/// the requested end or the last line of the file, whichever comes first.
-fn slice_physical_lines(content: &str, range: SourceLines) -> (String, RangeInclusive<usize>) {
-    let first = range.first.get();
-    let mut last = first - 1;
-    let mut text = String::new();
-    for line in text::split_lines(content)
-        .take(range.last.get())
-        .skip(first - 1)
-    {
-        if last >= first {
-            text.push('\n');
-        }
-        text.push_str(line);
-        last += 1;
-    }
-    (text, first..=last)
-}
-
-/// Reads the resolved file `path` below the wiki's root `root`, and slices
-/// it as [`read`] does.
-fn read_entry(
-    root: &Path,
-    path: &Path,
-    slice: Option<Slice>,
-    context: Context<'_>,
-) -> Result<String, ReadEntryError> {
-    let spelled = name::relpath(root, path);
-    // A name that leads through a link to a file whose path is not UTF-8,
-    // which a managed name cannot be, is read by its bytes, as v1
-    // reads any file the link leads to.
-    let content = match str::from_utf8(spelled.as_bytes()) {
-        // The path is spelled from a resolved file inside the root, so it
-        // has no empty name, `.` or `..`.
-        Ok(text) => read_text(
-            root,
-            &RelativePath::new(text)
-                .expect("a resolved file inside the root should be a path below it"),
-        )?,
-        Err(_) => read_undecoded_name(root, Path::new(&spelled))?,
-    };
-    let Some(slice) = slice.filter(|slice| slice.start.is_some() || slice.stop.is_some()) else {
-        return Ok(content);
-    };
-    context.check_interrupt()?;
-    let shown = path::py_display(Path::new(&spelled));
-    Ok(sliced(&content, &shown, slice))
-}
-
-/// Reads the file `relative` below the wiki's root `root`, whose path is
-/// not UTF-8, as [`read_text`] reads a file.
-///
-/// # Errors
-///
-/// Returns [`ReadEntryError::UndecodedName`] for bytes that are not UTF-8,
-/// [`ReadError::NotFile`] for a file that is not regular, and
-/// [`ReadError::Os`] where the file cannot be read.
-fn read_undecoded_name(root: &Path, relative: &Path) -> Result<String, ReadEntryError> {
-    let bytes = read_page(root, relative)?;
-    codec::read_text(&bytes)
-        .map(|text| text.into_owned())
-        .map_err(|error| ReadEntryError::UndecodedName {
-            path: relative.to_path_buf(),
-            start: error.start(),
-        })
-}
-
-/// Opens the parent of a validated file path below the resolved wiki root.
-/// Each step holds the folder until the next open, so replacing a folder
-/// with a symlink cannot redirect the remaining steps.
-///
-/// # Errors
-///
-/// Returns the first error opening the root or a folder below it.
-pub(crate) fn open_parent(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
-    let mut folder = open_folder(CWD, root.as_os_str())?;
-    let parent = relative
-        .parent()
-        .expect("a file below the root should have a parent");
-    for part in parent {
-        folder = open_folder(folder.as_fd(), part)?;
-    }
-    Ok(folder)
-}
-
-/// Opens the resolved root or one component below an already open folder.
-pub(crate) fn open_folder(at: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<OwnedFd> {
-    // Traversal needs search permission alone where the platform supports it.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let access = OFlags::PATH;
-    #[cfg(target_vendor = "apple")]
-    let access = OFlags::from_bits_retain(libc::O_SEARCH.cast_unsigned());
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-    let access = OFlags::RDONLY;
-    let flags = access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match openat(at, name, flags, Mode::empty()) {
-        // Some systems report ENOTDIR where O_NOFOLLOW met a link.
-        // A writer skips a link but must still report a regular file.
-        Err(Errno::NOTDIR)
-            if statat(at, name, AtFlags::SYMLINK_NOFOLLOW)
-                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink) =>
-        {
-            Err(Errno::LOOP)
-        }
-        result => result,
-    }
-}
-
-/// Opens a managed file through a directory already checked for links.
-fn open_page_at(parent: &OwnedFd, relative: &Path) -> rustix::io::Result<OwnedFd> {
-    let name = relative
-        .file_name()
-        .expect("a file below the root should have a name");
-    openat(parent, name, READ_FLAGS | OFlags::NOFOLLOW, Mode::empty())
-}
-
-/// Reads the original bytes of a managed file, preserving line endings for
-/// callers that report byte offsets into the source.
-pub(crate) fn read_bytes(root: &Path, relative: &RelativePath) -> Result<Vec<u8>, ReadError> {
-    read_page(root, Path::new(relative.as_str()))
-}
-
-/// Reads a walked file or the resolved target of an explicit read.
-fn read_page(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
-    let mut buffer = ReadBuffer::default();
-    buffer.read_page(root, relative)?;
-    Ok(buffer.bytes)
-}
-
-/// The path and bytes a worker reuses across reads.
-#[derive(Debug, Default)]
-pub(crate) struct ReadBuffer {
-    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
-    path: PathBuf,
-    bytes: Vec<u8>,
-}
-
-impl ReadBuffer {
-    /// Reads a file as [`read_text`] does, borrowing its text until the next
-    /// read unless its line ends need normalizing.
-    pub(crate) fn read_text(
-        &mut self,
-        root: &Path,
-        relative: &RelativePath,
-    ) -> Result<Cow<'_, str>, ReadError> {
-        self.read_page(root, Path::new(relative.as_str()))?;
-        codec::read_text(&self.bytes).map_err(|error| ReadError::Decode {
-            path: relative.clone(),
-            start: error.start(),
-        })
-    }
-
-    /// Explicit reads resolve aliases before coming here. A link anywhere
-    /// on a managed path now belongs to a different entry.
-    fn read_page(&mut self, root: &Path, relative: &Path) -> Result<(), ReadError> {
-        if relative.as_os_str().is_empty() {
-            return Err(ReadError::NotFile {
-                path: relative.to_path_buf(),
             });
         }
-        // Let the kernel check every component in one open. Holding a parent
-        // between reads could keep reading a folder after its replacement.
-        // Intel Macs can run systems older than macOS 11's O_NOFOLLOW_ANY.
-        #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
-        {
-            self.path.clear();
-            self.path.push(root);
-            self.path.push(relative);
-            #[cfg(target_os = "linux")]
-            let opened = rustix::fs::openat2(
-                CWD,
-                &self.path,
-                READ_FLAGS,
-                Mode::empty(),
-                rustix::fs::ResolveFlags::NO_SYMLINKS,
-            );
-            #[cfg(target_os = "macos")]
-            let opened = open(&self.path, READ_FLAGS | OFlags::NOFOLLOW_ANY, Mode::empty());
-            match opened {
-                // Walk by hand on older or restricted kernels, for long paths
-                // and to distinguish a linked index from a linked ancestor.
-                Err(Errno::NOSYS | Errno::PERM | Errno::NAMETOOLONG | Errno::LOOP) => {}
-                file => return self.read_regular(root, relative, file),
-            }
-        }
-        let parent = open_parent(root, relative).map_err(|error| ReadError::Os {
-            path: root.join(relative),
-            error,
-        })?;
-        self.read_regular(root, relative, open_page_at(&parent, relative))
-    }
+        Ok(results)
+    })
+}
 
-    /// Checks and reads the same open handle, which no later swap of the
-    /// file's name changes.
-    fn read_regular(
+struct BatchFile {
+    last_request: usize,
+    text: Option<String>,
+}
+
+impl BatchFile {
+    /// Lets the last request take ownership of the complete text.
+    fn read(
         &mut self,
         root: &Path,
         relative: &Path,
-        opened: rustix::io::Result<OwnedFd>,
-    ) -> Result<(), ReadError> {
-        // A single large file should not set the buffer size for the rest
-        // of the walk.
-        const MAX_REUSED_BYTES: usize = 256 * 1024;
-        if self.bytes.capacity() > MAX_REUSED_BYTES {
-            self.bytes = Vec::new();
-        } else {
-            self.bytes.clear();
-        }
-        let read = || -> io::Result<bool> {
-            let mut file = File::from(opened?);
-            if !file.metadata()?.is_file() {
-                return Ok(false);
-            }
-            // The read reserves the file's size with a reservation that can
-            // fail, so a size past what memory holds fails the read, not the
-            // process.
-            file.read_to_end(&mut self.bytes)?;
-            Ok(true)
+        index: usize,
+    ) -> Result<Cow<'_, str>, ReadEntryError> {
+        let text = match self.text.take() {
+            Some(text) => text,
+            None => read_entry(root, relative)?,
         };
-        match read() {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(ReadError::NotFile {
-                path: relative.to_path_buf(),
-            }),
-            Err(error)
-                if relative.ends_with(INDEX) && error.raw_os_error() == Some(libc::ELOOP) =>
-            {
-                Err(ReadError::IndexLink {
-                    path: relative.to_path_buf(),
-                })
-            }
-            Err(error) => Err(ReadError::Os {
-                path: root.join(relative),
-                error,
-            }),
+        if index == self.last_request {
+            Ok(Cow::Owned(text))
+        } else {
+            Ok(Cow::Borrowed(self.text.insert(text)))
         }
     }
 }
 
-/// Reads settings, a cache file or a merge input, where links are allowed.
-///
-/// # Errors
-///
-/// Returns [`ReadError::NotFile`] for a file that is not regular,
-/// [`ReadError::IndexLink`] for a symlink at a managed index, and
-/// [`ReadError::Os`] where the file cannot be opened or read, a file that
-/// is gone and one larger than memory holds among them.
-pub(crate) fn read_regular(root: &Path, relative: &Path) -> Result<Vec<u8>, ReadError> {
-    let mut buffer = ReadBuffer::default();
-    let mut flags = READ_FLAGS;
-    if relative.ends_with(INDEX) {
-        flags |= OFlags::NOFOLLOW;
+fn read_entry(root: &Path, relative: &Path) -> Result<String, ReadEntryError> {
+    if let Some(name) = relative.to_str() {
+        let path = RelativePath::new(name)
+            .expect("a resolved file inside the root should be a path below it");
+        return Ok(read_text(root, &path)?);
     }
-    let opened = open(root.join(relative), flags, Mode::empty());
-    buffer.read_regular(root, relative, opened)?;
-    Ok(buffer.bytes)
+    // An explicit alias can reach a non-UTF-8 path that a walk cannot list.
+    let bytes = file::read_page(root, relative)?;
+    codec::read_text_owned(bytes).map_err(|error| ReadEntryError::UndecodedName {
+        path: relative.to_path_buf(),
+        start: error.start(),
+    })
 }
 
-/// Returns the part of `content`, the text of the file `path`, that `slice`
-/// names, as v1's `_slice` does.
-fn sliced(content: &str, path: &str, slice: Slice) -> String {
-    // A Markdown file's frontmatter is lifted off, so the slice is put back
-    // below it as a valid page.
-    let (frontmatter, body) = if PurePath::new(path).suffix() == ".md" {
-        let (frontmatter, body) = wiki_format::parse_page(content);
-        (frontmatter.map(|block| block.as_str().to_owned()), body)
-    } else {
-        (None, content)
-    };
-    let body = text::strip(body);
-    let result = match slice.unit {
-        Unit::Lines => {
-            let lines: Vec<&str> = text::split_lines(body).collect();
-            lines[bounds(lines.len(), slice)].join("\n")
+impl Slice {
+    fn apply(self, path: &str, content: &str) -> String {
+        let (frontmatter, body) = if walk::is_page(path) {
+            wiki_format::split_page(content)
+        } else {
+            (None, content)
+        };
+        let selected = self.select(text::strip(body));
+        match frontmatter {
+            Some((block, _)) if selected.is_empty() => format!("{block}\n"),
+            Some((block, _)) => format!("{block}\n\n{selected}\n"),
+            None => format!("{selected}\n"),
         }
-        Unit::Words => {
-            // The text from the first chosen word to the last keeps its
-            // spacing.
-            let words: Vec<Range<usize>> = WORD.finditer(body).map(|word| word.range()).collect();
-            let chosen = &words[bounds(words.len(), slice)];
-            match (chosen.first(), chosen.last()) {
-                (Some(first), Some(last)) => body[first.start..last.end].to_owned(),
-                _ => String::new(),
+    }
+
+    fn select(self, body: &str) -> &str {
+        match self.unit {
+            Unit::Lines => {
+                let range = self.bounds(text::split_lines(body).count());
+                select_lines(body, range).0
+            }
+            Unit::Words => {
+                // Keep the original spacing between the selected words.
+                let words: Vec<_> = WORD.finditer(body).map(|word| word.range()).collect();
+                let chosen = &words[self.bounds(words.len())];
+                match (chosen.first(), chosen.last()) {
+                    (Some(first), Some(last)) => &body[first.start..last.end],
+                    _ => "",
+                }
+            }
+            Unit::Chars => {
+                let chosen = self.bounds(text::len(body));
+                &body[text::offset(body, chosen.start)..text::offset(body, chosen.end)]
             }
         }
-        Unit::Chars => {
-            let chosen = bounds(text::len(body), slice);
-            let start = text::offset(body, chosen.start);
-            let end = text::offset(body, chosen.end);
-            body[start..end].to_owned()
-        }
-    };
-    let parts: Vec<&str> = [frontmatter.as_deref().unwrap_or_default(), result.as_str()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect();
-    parts.join("\n\n") + "\n"
+    }
+
+    fn bounds(self, len: usize) -> Range<usize> {
+        let clamp = |bound: i64| {
+            let distance = usize::try_from(bound.unsigned_abs()).unwrap_or(usize::MAX);
+            if bound < 0 {
+                len.saturating_sub(distance)
+            } else {
+                distance.min(len)
+            }
+        };
+        let start = self.start.map_or(0, clamp);
+        let stop = self.stop.map_or(len, clamp);
+        start..stop.max(start)
+    }
 }
 
-/// Returns the indices of a sequence of `len` items that `slice` takes, as
-/// a slice of Python's with a step of 1 does: a negative bound counts from
-/// the end, a bound outside the sequence is taken at its nearer end, and a
-/// stop before the start takes nothing.
-fn bounds(len: usize, slice: Slice) -> Range<usize> {
-    let clamp = |bound: i64| -> usize {
-        let len = i64::try_from(len).expect("a sequence in memory should be shorter than i64::MAX");
-        let index = if bound < 0 {
-            (bound + len).max(0)
-        } else {
-            bound.min(len)
-        };
-        usize::try_from(index).expect("a clamped bound should be an index of the sequence")
+/// Returns the text and actual line count for a zero-based half-open range.
+/// A single empty line and a range past the end both have empty text.
+fn select_lines(content: &str, range: Range<usize>) -> (&str, usize) {
+    let mut lines = text::split_lines(content).take(range.end).skip(range.start);
+    let Some(first) = lines.next() else {
+        return ("", 0);
     };
-    let start = slice.start.map_or(0, clamp);
-    let stop = slice.stop.map_or(len, clamp);
-    start..stop.max(start)
+    let mut bytes = content
+        .substr_range(first)
+        .expect("the first line comes from the file");
+    let mut count = 1;
+    for line in lines {
+        // Newlines have already been normalized to a single LF.
+        bytes.end += 1 + line.len();
+        count += 1;
+    }
+    (&content[bytes.start..bytes.end], count)
 }

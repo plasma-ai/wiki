@@ -1,10 +1,7 @@
-//! Python's `re`: the operations of a compiled pattern, and `escape`; and
-//! what v1 makes of a pattern a user wrote.
+//! Python regex operations and user pattern validation.
 //!
-//! An operation takes the pattern, the letters of its flags and the text,
-//! as the reference side's functions of the same names do. A pattern that
-//! does not compile is answered as Python raises, or as a refusal where the
-//! gateway does not run it.
+//! An invalid pattern raises Python's exception. A pattern that the Rust
+//! engine cannot support is a refusal.
 
 use std::any;
 
@@ -26,7 +23,6 @@ use crate::app::probe::PythonException;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "re_search",
@@ -103,8 +99,7 @@ fn finditer(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReques
     })
 }
 
-/// Answers Python's list: the flat list of the gateway where the pattern has
-/// at most one group, and a tuple of the groups of each match otherwise.
+/// Python groups captures into tuples only when the pattern has multiple groups.
 fn findall(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     on_pattern(arguments, |pattern, text| {
         let found = pattern.findall(text);
@@ -123,8 +118,7 @@ fn split(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestEr
     on_pattern(arguments, |pattern, text| json!(pattern.split(text)))
 }
 
-/// Answers as Python's `sub` does, which reads the pattern before the
-/// replacement.
+/// Python compiles the pattern before checking the replacement.
 fn sub(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
@@ -160,14 +154,11 @@ fn escape(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestE
     )))
 }
 
-/// Answers what v1 makes of a pattern a user wrote: the lines `wiki match`
-/// prints for its hints, then for each text whether the pattern compiled
-/// under the flags finds it, asked once of the pattern and once through the
-/// line filter, as `match` asks of a line, and whether it matches the whole
-/// text, as `naming.pattern` asks of a name. Where Python does not compile
-/// the pattern there are no such verdicts, and its error is not part of the
-/// answer: the words are the library's. The `ValueError` of a number longer
-/// than Python's `int` reads is the answer, as v1 lets it through.
+/// Returns `wiki match` hints and three verdicts per input. Search runs both
+/// directly and through the line filter. Name validation uses a full match.
+///
+/// Invalid patterns give null verdicts because the error wording depends on
+/// the regex library. Exceeding Python's integer digit limit raises `ValueError`.
 fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let source = arguments.text("pattern")?;
     let flags = flags(arguments)?;
@@ -203,9 +194,7 @@ fn verdict(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequest
     Ok(ProbeOutcome::Returned(json!([hints, verdicts])))
 }
 
-/// Answers with what `operate` makes of the pattern of a request, compiled
-/// under its flags, and of its text: or as Python does where the pattern
-/// does not compile.
+/// Compiles the request's pattern and runs one operation on its text.
 fn on_pattern(
     arguments: &mut Arguments<'_>,
     operate: impl FnOnce(&Pattern, &str) -> Value,
@@ -219,8 +208,6 @@ fn on_pattern(
     })
 }
 
-/// Returns the flags the letters of the argument `flags` name: `i`, `m`,
-/// `s` and `x`.
 fn flags(arguments: &mut Arguments<'_>) -> Result<Flags, InvalidRequestError> {
     let mut flags = Flags::default();
     for letter in arguments.text("flags")?.chars() {
@@ -240,9 +227,6 @@ fn flags(arguments: &mut Arguments<'_>) -> Result<Flags, InvalidRequestError> {
     Ok(flags)
 }
 
-/// Returns the answer for a pattern that does not compile: Python's error
-/// where Python does not compile it either, and a refusal where the gateway
-/// does not run it.
 fn uncompiled(error: &CompileError) -> ProbeOutcome {
     match error {
         CompileError::Invalid { .. } => ProbeOutcome::Raised {
