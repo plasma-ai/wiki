@@ -72,6 +72,26 @@ fn empty_comments_leave_the_next_link_visible(empty: &str) {
     assert_eq!(mask_comments(&text), "\nSee [[tea]].\n");
 }
 
+/// Checks that a fence opens only outside a comment and a comment only outside a fence.
+#[test_case("~~~text")]
+#[test_case("```")]
+fn the_outer_block_decides_which_delimiter_closes_it(fence: &str) {
+    let text = format!("   <!--\n{fence}\n-->\nSee [[tea]].\n~~~\n<!--\n~~~\nSee [[cake]].");
+    let code = mask_code(&text);
+    assert_eq!(
+        mask_comments(&code),
+        "   \n\n\nSee [[tea]].\n\n\n\nSee [[cake]]."
+    );
+}
+
+/// Checks that an unmatched opener leaves later fenced examples masked.
+#[test]
+fn an_unfinished_comment_cannot_expose_a_code_sample() {
+    let text = "<!-- note -->\n<!-- open\n~~~\n[[sample]]\n~~~\nSee [[tea]].";
+    let code = mask_code(text);
+    assert_eq!(mask_comments(&code), "\n<!-- open\n\n\n\nSee [[tea]].");
+}
+
 /// Checks that a four-column indentation after a blank line starts code only outside a list.
 #[test]
 fn indented_list_and_paragraph_continuations_remain_visible() {

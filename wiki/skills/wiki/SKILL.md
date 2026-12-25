@@ -45,9 +45,11 @@ For longer pages, check `wiki search --help` for passage support. Try
 `--max-bytes`, check `summary.truncated` before treating the results as
 complete.
 
-Use `wiki read --range first 10:15` to verify physical lines 10 through 15 from
-a match or a passage. Repeat `--range` to check several excerpts in one call.
-For whole files use `wiki read --batch first second --json`.
+Check `wiki read --help` for `--range` and `--batch`. If available, use
+`wiki read --range first 10:15` to verify physical lines 10 through 15 from a
+match or a passage. Repeat `--range` to check several excerpts in one call. For
+whole files use `wiki read --batch first second --json`. On older versions, read
+one file at a time with `wiki read first`.
 
 For both `search` and `match`, exit 0 means a hit, 1 means none, and 2 means the
 command failed. Inspect warnings about skipped pages before concluding that

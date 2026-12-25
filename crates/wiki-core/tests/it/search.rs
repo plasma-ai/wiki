@@ -102,7 +102,7 @@ impl Wiki {
 
 /// Checks that rebuilding a partial index restores unchanged pages once and later edits replace them.
 #[test_case("DROP TABLE notes_fts"; "full text")]
-#[test_case("UPDATE meta SET value = '7'; UPDATE notes_fts SET body = ''"; "old text extraction")]
+#[test_case("UPDATE meta SET value = '8'; UPDATE notes_fts SET body = ''"; "old text extraction")]
 #[test_case("UPDATE meta SET value = '7'; DROP TABLE notes_fts"; "prior schema without postings")]
 #[test_case("DROP TABLE files"; "signatures")]
 #[test_case("DELETE FROM files"; "missing signature row")]
@@ -632,6 +632,28 @@ fn search_never_replaces_an_obstructed_cache() -> TestResult {
         Err(SearchError::NotFile { .. })
     ));
     assert!(wiki.database.is_dir());
+    Ok(())
+}
+
+/// Checks that evidence search recovers a broken full-text reference before the page changes.
+#[test]
+fn evidence_search_recovers_a_broken_reference() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Connection::open(&wiki.database)?.execute("UPDATE files SET fts_rowid = fts_rowid + 1", ())?;
+    let report = search::search_evidence(
+        &mut wiki.listing(),
+        &wiki.settings,
+        &WALRUS,
+        "",
+        None,
+        &search::SearchOptions::default(),
+        support::running(),
+    )
+    .result?;
+    assert_eq!(report.hits.len(), 1);
+    assert_eq!(report.hits[0].path, "ice.md");
+    assert_eq!(report.hits[0].passages[0].text, "walrus");
     Ok(())
 }
 

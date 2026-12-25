@@ -177,6 +177,53 @@ fn query_modes_select_only_matching_pages(args: &[&str], expected: &[&str]) -> T
     Ok(())
 }
 
+/// Checks that a phrase spanning several lines keeps its last word and source bytes.
+#[test_case(r#"body:"ferry service schedule""#; "phrase alone")]
+#[test_case(r#"body:cafe AND body:"ferry service schedule""#; "overlapping excerpts")]
+fn a_multiline_phrase_keeps_its_full_source_span(query: &str) -> TestResult {
+    let header = "---\r\ntitle: Café\r\n---\r\n";
+    let body = "At the café we checked the\r\nferry\r\nservice\r\nschedule.";
+    let page = format!("{header}{body}\r\n## Other routes\r\n");
+    let sandbox = wiki(&[("log.md", &page)])?;
+    let report = document(
+        &sandbox,
+        &[
+            "search",
+            "--raw",
+            query,
+            "--snippet-tokens",
+            "3",
+            "--passages",
+            "1",
+        ],
+    )?;
+    let hit = &report["results"][0]["passages"][0];
+    assert_eq!(hit["line_start"], 4);
+    assert_eq!(hit["line_end"], 7);
+    assert_eq!(hit["byte_start"], header.len());
+    assert_eq!(hit["byte_end"], header.len() + body.len());
+    let read = document(&sandbox, &["read", "--range", "log.md", "4:7"])?;
+    assert_eq!(hit["text"], read["results"][0]["text"]);
+    Ok(())
+}
+
+/// Checks that a title hit cites both matching fields in their original order.
+#[test_case("name: \"caf\\u00e9\"\r\ntags: [trip]\r\ntitle: Ferry", "cafe ferry"; "separate terms")]
+#[test_case("title: Ferry\r\ntags: [trip]\r\nname: \"caf\\u00e9\"", r#"title:"cafe ferry""#; "one phrase")]
+fn a_title_hit_covers_both_name_and_title(fields: &str, query: &str) -> TestResult {
+    let page = format!("---\r\n{fields}\r\ndesc: A crossing.\r\n---\r\n");
+    let sandbox = wiki(&[("log.md", &page)])?;
+    let report = document(&sandbox, &["search", "--raw", query, "--passages", "1"])?;
+    let hit = &report["results"][0]["passages"][0];
+    assert_eq!(hit["match_field"], "title");
+    assert_eq!(hit["line_start"], 2);
+    assert_eq!(hit["line_end"], 4);
+    let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
+    let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
+    assert_eq!(&page[start..end], fields);
+    Ok(())
+}
+
 /// Checks that a tag cannot close an unbalanced raw query or filter only one branch.
 #[test]
 fn a_tag_cannot_repair_invalid_raw_syntax() -> TestResult {

@@ -44,6 +44,20 @@ fn repeated_speakers_are_distinct_from_field_labels() -> TestResult {
     Ok(())
 }
 
+/// Checks that a named participant cannot absorb an explicit assistant reply.
+#[test_case("Alice: Which pier?\nassistant: Pier 12.\nAlice: Thanks."; "one reply")]
+#[test_case("Alice: Ready?\nassistant: Yes.\nAlice: Which pier?\nassistant: Pier 12."; "two replies")]
+fn a_named_speaker_keeps_the_assistants_role(log: &str) -> TestResult {
+    let hits = passages(log, &["pier", "--focused"])?;
+    let text = hits[0]["text"].as_str().expect("exchange");
+    assert!(
+        text.contains("Alice: Which pier?\nassistant: Pier 12."),
+        "{text}"
+    );
+    assert_eq!(hits[0]["role"], "mixed");
+    Ok(())
+}
+
 /// Checks that only the newline between speakers counts against the budget.
 #[test_case(""; "no final newline")]
 #[test_case("\n"; "final newline")]
@@ -69,6 +83,38 @@ fn a_focused_question_keeps_its_answer_without_content_words() -> TestResult {
     let exchange = "user: Who are you?\nassistant: I am the librarian.";
     let hits = passages(exchange, &["who are you", "--focused"])?;
     assert_eq!(hits[0]["text"], exchange);
+    Ok(())
+}
+
+/// Checks that a small budget keeps the answer at the start of a long reply.
+#[test]
+fn a_short_excerpt_can_include_part_of_the_reply() -> TestResult {
+    let answer = "user: Ferry?\nassistant: Board at Pier 12.";
+    let log = format!("{answer} {}", "Bring ID. ".repeat(20));
+    let hits = passages(&log, &["ferry", "--focused", "--turn-budget", "150"])?;
+    let text = hits[0]["text"].as_str().expect("exchange");
+    assert!(text.starts_with(answer), "{text}");
+    assert!(text.chars().count() <= 150);
+    assert_eq!(hits[0]["role"], "mixed");
+
+    let tiny = passages(&log, &["ferry", "--focused", "--turn-budget", "25"])?;
+    assert_eq!(tiny[0]["text"], "user: Ferry?");
+    Ok(())
+}
+
+/// Checks that space reserved for context cannot cut a matching identifier.
+#[test]
+fn a_long_question_keeps_the_whole_identifier() -> TestResult {
+    let identifier = "Abcdefg".repeat(40);
+    let log = format!(
+        "user: {} {identifier}?\nassistant: Yes.",
+        "Notes. ".repeat(30)
+    );
+    let hits = passages(&log, &[&identifier, "--focused", "--turn-budget", "300"])?;
+    let text = hits[0]["text"].as_str().expect("exchange");
+    assert!(text.contains(&identifier), "{text}");
+    assert!(text.contains("assistant: Yes."), "{text}");
+    assert!(text.chars().count() <= 300);
     Ok(())
 }
 
@@ -438,6 +484,96 @@ fn a_matching_exchange_keeps_the_policy_in_another_section() -> TestResult {
     );
     assert_eq!(hits[1]["text"], "## Terms\nFerry refunds close Friday.");
     assert!(hits[1].get("role").is_none());
+    Ok(())
+}
+
+/// Checks that the indexed copy of a second exchange costs no extra space.
+#[test_case(&[]; "matching chunks")]
+#[test_case(&["--neighbors", "1"]; "with context")]
+fn repeated_exchanges_leave_room_for_a_policy(options: &[&str]) -> TestResult {
+    let exchange = "user: Ferry?\nassistant: Ferry.";
+    let policy = "## Tickets\nThe ferry costs $20.";
+    let log = format!("{exchange}\n## More\n{exchange}\n{policy}");
+    let args = ["ferry", "--focused", "--passages", "3"];
+    let hits = passages(&log, &[&args[..], options].concat())?;
+    assert_eq!(hits[0]["text"], exchange);
+    assert_eq!(hits[1]["text"], exchange);
+    assert_eq!(hits[2]["text"], policy, "{hits}");
+    Ok(())
+}
+
+/// A following speaker should not cost a policy its preceding context.
+#[test_case(""; "last section")]
+#[test_case("\nuser: Lunch?\nassistant: Noon."; "another speaker follows")]
+fn a_policy_keeps_its_previous_neighbor(follow_up: &str) -> TestResult {
+    let exchange = "user: Ferry?\nassistant: Ferry.";
+    let policy = "## Terms\nBicycles included.\n## Tickets\nThe ferry costs $20.";
+    let log = format!("{exchange}\n{policy}{follow_up}");
+    let hits = passages(
+        &log,
+        &["ferry", "--focused", "--passages", "3", "--neighbors", "1"],
+    )?;
+    assert_eq!(hits[1]["text"], policy, "{hits}");
+    Ok(())
+}
+
+/// Checks that a further match uses the space left after the exchange.
+#[test_case("", "", false; "one policy")]
+#[test_case("## Hours\nFerry until noon.\n", "", false; "two policies")]
+#[test_case("", "\nuser: Lunch?\nassistant: Noon.", false; "another speaker follows")]
+#[test_case("", "\nuser: Lunch?\nassistant: Noon.", true; "the price is near the end")]
+fn a_long_policy_keeps_the_matched_price(hours: &str, follow_up: &str, late: bool) -> TestResult {
+    let exchange = "user: Ferry?\nassistant: Ferry.";
+    let notes = "Bring ID. ".repeat(10);
+    let policy = if late {
+        format!("{notes}The ferry costs $20.")
+    } else {
+        format!("The ferry costs $20. {notes}")
+    };
+    let log = format!("{exchange}\n{hours}## Tickets\n{policy}{follow_up}");
+    let budget = 80 + hours.len();
+    let hits = passages(
+        &log,
+        &[
+            "ferry",
+            "--focused",
+            "--turn-budget",
+            &budget.to_string(),
+            "--passages",
+            "3",
+        ],
+    )?;
+    assert_eq!(hits[0]["text"], exchange);
+    let hit = hits.as_array().expect("passages").last().expect("policy");
+    let text = hit["text"].as_str().expect("text");
+    assert!(text.contains("The ferry costs $20."), "{text}");
+    assert!(exchange.len() + 1 + hours.len() + text.chars().count() <= budget);
+    assert!(hit.get("role").is_none());
+    Ok(())
+}
+
+/// Checks that a speaker after the matching policy stays outside its citation.
+#[test]
+fn a_later_exchange_leaves_the_policy_intact() -> TestResult {
+    let exchange = "user: Ferry?\r\nassistant: Ferry.";
+    let policy = "## 2025-03-11 Tickets\r\nThe ferry cost €20 yesterday.";
+    let log = format!("{exchange}\r\n{policy}\r\nuser: Lunch today?\r\nassistant: Noon.");
+    let hits = passages(
+        &log,
+        &["ferry", "--focused", "--passages", "2", "--resolve-dates"],
+    )?;
+    assert_eq!(hits[0]["text"], exchange.replace("\r\n", "\n"));
+    let hit = &hits[1];
+    assert_eq!(hit["text"], policy.replace("\r\n", "\n"));
+    assert!(hit.get("role").is_none());
+    assert_eq!(hit["line_start"], 3);
+    assert_eq!(hit["line_end"], 4);
+    assert_eq!(hit["byte_start"], exchange.len() + 2);
+    assert_eq!(hit["byte_end"], exchange.len() + 2 + policy.len());
+    assert_eq!(
+        hit["resolved_dates"],
+        json!([{"phrase": "yesterday", "date": "2025-03-10"}])
+    );
     Ok(())
 }
 

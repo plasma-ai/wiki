@@ -223,6 +223,20 @@ fn links_skip_examples_and_keep_table_aliases() -> TestResult {
     Ok(())
 }
 
+/// Checks that a fence in a comment cannot start a transcript or hide the next link.
+#[test]
+fn commented_fences_leave_the_next_link_visible() -> TestResult {
+    let page = "  <!--\n~~~text\nINC-123\n-->\nFerry [[schedule]]\n~~~text\nINC-456\n~~~\n";
+    let sandbox = wiki(&[("trip.md", page), ("schedule.md", "Depart at noon.\n")])?;
+    let map = document(&sandbox, &["map", "--entity", "INC-"])?;
+    let entities = map["entities"].as_array().expect("entities");
+    assert_eq!(entities.len(), 1, "{map}");
+    assert_eq!(entities[0]["normalized"], "inc-456");
+    let result = document(&sandbox, &["search", "ferry", "--hops", "1"])?;
+    assert_eq!(paths(&result), ["trip.md", "schedule.md"]);
+    Ok(())
+}
+
 /// Checks that a quoted comma in an ID cannot retire a different page.
 #[test]
 fn current_only_follows_whole_revision_ids() -> TestResult {
