@@ -737,8 +737,18 @@ fn vault_texts(
                 reason: error.to_string(),
             }
         })?;
-        let target = vault.join(&name);
-        if !exists(&target)? {
+        // Plan a staged file and its defaults under one name when both
+        // spellings address the same vault entry, even on a first install.
+        let mut target = vault.join(&name);
+        for managed in ["community-plugins.json", "app.json"] {
+            if name != managed
+                && name.as_bytes().eq_ignore_ascii_case(managed.as_bytes())
+                && vault_folds_case(root, &vault)
+            {
+                target = vault.join(managed);
+            }
+        }
+        if !exists(&target)? && !is_planned(&texts, &target) {
             plan_text(&mut texts, target, text.into_owned().into_bytes());
             continue;
         }
@@ -777,6 +787,30 @@ fn vault_texts(
         plan_text(&mut texts, target, json_text(&merged));
     }
     Ok(texts)
+}
+
+/// Check a real entry on the destination volume without writing a probe.
+/// Before installation a linked vault may still be empty. Use its resolved
+/// name in that case, or the wiki marker when the vault does not yet exist.
+fn vault_folds_case(root: &Path, vault: &Path) -> bool {
+    let resolved = path::realpath(vault, root).unwrap_or_else(|_| vault.to_owned());
+    for entry in [vault.join("plugins"), resolved, root.join(WIKI_DIR)] {
+        let Some(name) = entry.file_name() else {
+            continue;
+        };
+        let Ok(original) = fs::symlink_metadata(&entry) else {
+            continue;
+        };
+        let mut alias = name.to_ascii_uppercase();
+        if alias == name {
+            alias.make_ascii_lowercase();
+        }
+        if alias != name {
+            return fs::symlink_metadata(entry.with_file_name(alias))
+                .is_ok_and(|other| (other.dev(), other.ino()) == (original.dev(), original.ino()));
+        }
+    }
+    false
 }
 
 /// Downloads the assets of the plugin `pinned` from its release into its

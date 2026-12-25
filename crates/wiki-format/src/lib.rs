@@ -74,6 +74,7 @@ pub use crate::index::parse_index;
 pub use crate::index::parse_index_with;
 pub use crate::index::reclaim_link_run;
 pub use crate::index::render_index;
+pub use crate::markdown::CommentBlock;
 pub use crate::markdown::Heading;
 pub use crate::markdown::find_heading;
 pub use crate::markdown::mask_code;

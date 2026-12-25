@@ -1086,11 +1086,13 @@ fn rank_pages<'a>(
             pages.len() - 1
         });
         let page = &mut pages[*index];
+        // Only the leading chunks count toward facet coverage. Keep the
+        // rest so repeated citations of one heading cannot displace other hits.
         if page.chunks.len() < per_page {
-            page.chunks.push(chunk);
             page.facets |= candidate.facets;
             facets |= candidate.facets;
         }
+        page.chunks.push(chunk);
     }
     if facets == 0 {
         pages.truncate(limit);
@@ -1289,8 +1291,10 @@ fn search_passages_inner(
         }
         context.check_interrupt()?;
         let mut bucket = page.chunks;
-        if focused_conversation && bucket.len() > anchor_cap {
-            select_diverse_ordinal_anchors(&mut bucket, anchor_cap);
+        let mut anchors = bucket.len().min(bucket_collect_cap);
+        if focused_conversation && anchors > anchor_cap {
+            select_diverse_ordinal_anchors(&mut bucket[..anchors], anchor_cap);
+            anchors = anchor_cap;
         }
         let first_row = bucket[0].row;
         let meta = PageMeta {
@@ -1309,23 +1313,29 @@ fn search_passages_inner(
             }
         };
         let matches = highlights(first_row)?;
-        let indexed = || {
-            indexed_passages(
-                &search,
-                &bucket,
-                max_passages,
-                options,
-                budget,
-                &matches,
-                highlights,
-            )
+        let indexed = |supplement: Option<(usize, &[SourceSpan])>| {
+            let (rows, limit, budget, source) = match supplement {
+                Some((remaining, prose)) => (
+                    &bucket[1..anchors],
+                    max_passages - 1,
+                    remaining,
+                    IndexedSource::Prose(prose),
+                ),
+                None => (
+                    &bucket[..],
+                    max_passages,
+                    budget,
+                    IndexedSource::Full(&matches),
+                ),
+            };
+            indexed_passages(&search, rows, limit, options, budget, source, highlights)
         };
         let passages = if let Some(conversation) = &conversation
             && first_row.match_field.is_none()
         {
-            conversation.passages(&bucket, &meta, budget, &matches, indexed)?
+            conversation.passages(&bucket[..anchors], &meta, budget, &matches, indexed)?
         } else {
-            indexed()?
+            indexed(None)?
         };
 
         hits.push(EvidenceHit {
@@ -1371,19 +1381,19 @@ impl Conversation<'_> {
         meta: &PageMeta,
         budget: usize,
         highlights: &Highlights,
-        indexed: impl FnOnce() -> Result<Vec<Passage>, SearchError>,
+        indexed: impl FnOnce(Option<(usize, &[SourceSpan])>) -> Result<Vec<Passage>, SearchError>,
     ) -> Result<Vec<Passage>, SearchError> {
         let matches = match highlights {
             Highlights::Text(spans) if !spans.is_empty() => spans.as_slice(),
             Highlights::Heading(..) if self.options.focused => &[],
-            _ => return indexed(),
+            _ => return indexed(None),
         };
         let first = bucket[0].row;
         let Ok(relative) = RelativePath::new(first.path.as_str()) else {
             return Err(SearchError::MissingDocument);
         };
         let Ok(raw) = read::read_bytes(self.root, &relative) else {
-            return indexed();
+            return indexed(None);
         };
         let digest: Vec<u8> = self.connection.query_row(
             "SELECT digest FROM pages WHERE id = ?",
@@ -1392,7 +1402,7 @@ impl Conversation<'_> {
         )?;
         let actual: [u8; 32] = Sha256::digest(&raw).into();
         if digest != actual {
-            return indexed();
+            return indexed(None);
         }
 
         let scored_spans: Vec<_> = bucket
@@ -1406,7 +1416,7 @@ impl Conversation<'_> {
             scored_spans: &scored_spans,
         };
         let Ok(map) = LineMap::from_raw_bytes(&raw) else {
-            return indexed();
+            return indexed(None);
         };
         let terms = self
             .weights
@@ -1597,16 +1607,23 @@ fn map_chunk_row(row: &rusqlite::Row<'_>) -> Result<ChunkRow, rusqlite::Error> {
     })
 }
 
+/// A full search reuses the first hit. A supplement can cite only text
+/// outside the speaker turns already considered for the page.
+#[derive(Clone, Copy)]
+enum IndexedSource<'a> {
+    Full(&'a Highlights),
+    Prose(&'a [SourceSpan]),
+}
+
 /// A neighbor range must stop at the first excluded chunk. Merging
 /// across a gap would advertise a source span containing ineligible text.
-/// The first chunk already has highlights from the dialogue check.
 fn indexed_passages(
     search: &PassageQuery<'_>,
     bucket: &[ScoredChunk<'_>],
     max_passages: usize,
     options: &PassageSearchOptions,
     mut budget: usize,
-    first: &Highlights,
+    source: IndexedSource<'_>,
     match_in: impl Fn(&ChunkRow) -> Result<Highlights, SearchError>,
 ) -> Result<Vec<Passage>, SearchError> {
     let mut passages = Vec::new();
@@ -1634,15 +1651,58 @@ fn indexed_passages(
             break;
         }
         let anchor = hit.row;
-        let matches = if i == 0 { first } else { &match_in(anchor)? };
+        let mut matches = if i == 0
+            && let IndexedSource::Full(first) = source
+        {
+            first
+        } else {
+            &match_in(anchor)?
+        };
         if let Highlights::Heading(span, _) = matches
             && !headings.insert(span.line_start)
         {
             continue;
         }
+        let mut scope = None;
+        let mut prefix = None;
+        let clipped;
+        if let IndexedSource::Prose(ranges) = source
+            && anchor.match_field.is_none()
+            && let Highlights::Text(spans) = matches
+        {
+            let index = ranges.partition_point(|range| range.byte_end <= anchor.byte_start);
+            let Some(range) = ranges
+                .get(index)
+                .filter(|range| range.byte_start <= anchor.byte_start)
+            else {
+                continue;
+            };
+            // A section can open with matching prose before its first speaker.
+            // Cut at that line before clipping around the match or resolving dates.
+            if range.byte_end < anchor.byte_end {
+                let (end, _) = anchor
+                    .text
+                    .match_indices('\n')
+                    .nth(range.line_end - anchor.line_start)
+                    .expect("a speaker follows the prose in this chunk");
+                let count = spans.partition_point(|&(_, stop)| stop <= end);
+                if count == 0 {
+                    continue;
+                }
+                let mut row = anchor.clone();
+                row.text.truncate(end);
+                row.line_end = range.line_end;
+                row.byte_end = range.byte_end;
+                prefix = Some(row);
+                clipped = Highlights::Text(spans[..count].to_vec());
+                matches = &clipped;
+            }
+            scope = Some(range);
+        }
         // A field or heading stands alone, even when the user requests neighbors.
         let body = anchor.match_field.is_none() && matches!(matches, Highlights::Text(_));
         let Some(statement) = statement.as_mut().filter(|_| body) else {
+            let anchor = prefix.as_ref().unwrap_or(anchor);
             passages.push(merge_neighbor_chunks(
                 std::slice::from_ref(anchor),
                 anchor,
@@ -1660,17 +1720,29 @@ fn indexed_passages(
             Value::Integer(anchor.ordinal.saturating_sub(radius)),
             Value::Integer(anchor.ordinal.saturating_add(radius)),
         ];
-        let rows = statement
+        let mut rows = statement
             .query_map(
                 params_from_iter(range.iter().chain(&filters)),
                 map_chunk_row,
             )?
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some(prefix) = prefix {
+            let row = rows
+                .iter_mut()
+                .find(|row| row.ordinal == anchor.ordinal)
+                .ok_or(SearchError::MissingDocument)?;
+            *row = prefix;
+        }
         let run = rows
             .chunk_by(|a, b| {
                 a.ordinal.checked_add(1) == Some(b.ordinal)
                     && !covered.contains(&a.ordinal)
                     && !covered.contains(&b.ordinal)
+                    && scope.is_none_or(|s| {
+                        s.byte_start <= a.byte_start
+                            && a.byte_end <= s.byte_end
+                            && b.byte_end <= s.byte_end
+                    })
             })
             .find(|group| group.iter().any(|row| row.ordinal == anchor.ordinal))
             .ok_or(SearchError::MissingDocument)?;
@@ -1766,7 +1838,8 @@ fn merge_neighbor_chunks(
             }
             *budget = 0;
         } else {
-            *budget -= merged_text.chars().count();
+            // Reserve the separator before any further excerpt.
+            *budget = budget.saturating_sub(merged_text.chars().count() + 1);
         }
     }
     let mut resolved_dates = Vec::new();
@@ -1832,13 +1905,13 @@ fn query_calendar_chunks(
 
 /// Keep the two strongest anchors, then favor hits farther from those
 /// already selected. The caller supplies more hits than the cap.
-fn select_diverse_ordinal_anchors(bucket: &mut Vec<ScoredChunk<'_>>, cap: usize) {
-    let mut remaining = bucket.split_off(2);
-    while bucket.len() < cap {
+fn select_diverse_ordinal_anchors(bucket: &mut [ScoredChunk<'_>], cap: usize) {
+    for index in 2..cap {
+        let (selected, remaining) = bucket.split_at_mut(index);
         let mut best_pos = 0_usize;
         let mut best_val = f64::NEG_INFINITY;
         for (pos, cand) in remaining.iter().enumerate() {
-            let min_dist = bucket
+            let min_dist = selected
                 .iter()
                 .map(|c| c.row.ordinal.abs_diff(cand.row.ordinal))
                 .min()
@@ -1851,7 +1924,7 @@ fn select_diverse_ordinal_anchors(bucket: &mut Vec<ScoredChunk<'_>>, cap: usize)
                 best_pos = pos;
             }
         }
-        bucket.push(remaining.remove(best_pos));
+        remaining[..=best_pos].rotate_right(1);
     }
 }
 

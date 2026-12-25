@@ -550,7 +550,7 @@ fn is_deadline(words: &[&str]) -> bool {
 /// A date or ordinal may be followed by sentence punctuation.
 fn date_word(word: &str) -> &str {
     word.trim_start_matches(['(', '[', '"'])
-        .trim_end_matches(['.', ',', '?', '!', ';', ')', ']', '"'])
+        .trim_end_matches(['.', ',', '?', '!', ':', ';', ')', ']', '"'])
 }
 
 /// A bare "before" excludes the entire named day or month. An inclusive

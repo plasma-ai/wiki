@@ -130,8 +130,7 @@ pub(super) fn extract(
     } else {
         plan.primary.clone()
     };
-    let mut signatures =
-        connection.prepare(&format!("{SELECT_FILES} WHERE path = ? AND fts_rowid = ?"))?;
+    let mut signatures = connection.prepare(&format!("{SELECT_FILES} WHERE path = ?"))?;
     let mut candidates = Candidates {
         connection,
         scope,
@@ -466,14 +465,17 @@ impl CandidateRow {
         root: &Path,
         signatures: &mut Statement<'_>,
     ) -> Result<Option<Vec<u8>>, SearchError> {
-        let Some(signature) = signatures
-            .query_row((&self.path, self.rowid), |record| {
-                file_row(record).map(|(_, signature, _)| signature)
+        let Some((signature, rowid)) = signatures
+            .query_row([&self.path], |record| {
+                file_row(record).map(|(_, signature, rowid)| (signature, rowid))
             })
             .optional()?
         else {
             return Ok(None);
         };
+        if rowid != Some(self.rowid) {
+            return Err(SearchError::MissingDocument);
+        }
         let Ok(relative) = RelativePath::new(&self.path) else {
             return Ok(None);
         };
@@ -789,25 +791,26 @@ impl<'a> Page<'a> {
 }
 
 /// The title column joins the filename stem, name and title. Only the last
-/// two can point to lines in the page.
+/// two can point to lines in the page. A match in both spans the two fields
+/// in whichever order they appear in the frontmatter.
 fn field_source(
     block: &wiki_format::Frontmatter,
     field: &str,
     stem: &str,
     matches: &[(usize, usize)],
 ) -> Option<std::ops::Range<usize>> {
-    let key = if field == "title" {
-        let title = indexed_title(stem, block).ok()?;
-        let (key, _) = [("title", title.title), ("name", title.name)]
-            .into_iter()
-            .find(|(_, part)| {
-                matches
-                    .iter()
-                    .any(|&(start, end)| start < part.end && part.start < end)
-            })?;
-        key
-    } else {
-        field
-    };
-    Some(block.field_span(key).unwrap_or(0..block.as_str().len()))
+    let span = |key| block.field_span(key).unwrap_or(0..block.as_str().len());
+    if field != "title" {
+        return Some(span(field));
+    }
+    let title = indexed_title(stem, block).ok()?;
+    [("title", title.title), ("name", title.name)]
+        .into_iter()
+        .filter(|(_, part)| {
+            matches
+                .iter()
+                .any(|&(start, end)| start < part.end && part.start < end)
+        })
+        .map(|(key, _)| span(key))
+        .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
 }

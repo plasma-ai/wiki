@@ -6,6 +6,7 @@
 //! line of the page.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -20,6 +21,45 @@ pub struct Heading<'t> {
     pub line: usize,
     /// Its text, after the `# ` that opens it.
     pub title: &'t str,
+}
+
+/// An HTML comment block encountered while reading Markdown line by line.
+#[derive(Debug, Default)]
+pub struct CommentBlock {
+    open: bool,
+}
+
+impl CommentBlock {
+    /// Checks unfenced lines by zero-based index, ignoring unfinished
+    /// comments just as [`mask_comments`] does.
+    pub fn for_mask(text: &str) -> impl FnMut(usize, &str) -> bool {
+        // Only a block spanning several lines needs a look ahead.
+        let last_close = LazyCell::new(move || {
+            text.rfind("-->")
+                .map_or(0, |at| text[..at].matches('\n').count())
+        });
+        let mut comment = Self::default();
+        move |index, line| comment.visit(line) && (!comment.is_open() || index < *last_close)
+    }
+
+    /// Returns whether the comment continues onto the next line.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Reads one unfenced line and returns whether it belongs to a comment
+    /// block, including its opening and closing lines.
+    pub fn visit(&mut self, line: &str) -> bool {
+        if !self.open {
+            let start = text::lstrip_chars(line, " ");
+            if line.len() - start.len() > 3 || !start.starts_with("<!--") {
+                return false;
+            }
+        }
+        // In <!--> and <!---> the opener and closer share dashes.
+        self.open = !line.contains("-->");
+        true
+    }
 }
 
 /// Blanks the fenced code blocks and the inline code spans of `text`.
@@ -44,10 +84,11 @@ pub fn mask_code(text: &str) -> Cow<'_, str> {
 }
 
 fn mask_fences(text: &str) -> String {
-    // Blank the fenced blocks. Only find_heading skips fences inside comments.
+    // Keep comments intact for region directives and the comment mask.
     let mut lines = Vec::new();
     let mut fence: Option<&str> = None;
-    for line in text.split('\n') {
+    let mut in_comment = CommentBlock::for_mask(text);
+    for (index, line) in text.split('\n').enumerate() {
         if let Some(opened) = fence {
             lines.push("");
             if closes(line, opened) {
@@ -55,7 +96,9 @@ fn mask_fences(text: &str) -> String {
             }
             continue;
         }
-        if let Some(span) = patterns::FENCE_OPEN.match_start(line) {
+        if !in_comment(index, line)
+            && let Some(span) = patterns::FENCE_OPEN.match_start(line)
+        {
             fence = Some(&line[span]);
             lines.push("");
             continue;
@@ -184,7 +227,7 @@ pub fn mask_indented_code(text: &str) -> Cow<'_, str> {
 /// blanked, so a heading whose text is a code span is one.
 pub fn find_heading(text: &str) -> Option<Heading<'_>> {
     let mut fence: Option<&str> = None;
-    let mut comment = false;
+    let mut comment = CommentBlock::default();
     for (index, line) in text.split('\n').enumerate() {
         if let Some(opened) = fence {
             if closes(line, opened) {
@@ -193,14 +236,7 @@ pub fn find_heading(text: &str) -> Option<Heading<'_>> {
             continue;
         }
         // A fence inside a comment is text, as is a comment inside a fence.
-        if comment {
-            comment = !line.contains("-->");
-            continue;
-        }
-        let start = text::lstrip_chars(line, " ");
-        if line.len() - start.len() <= 3 && start.starts_with("<!--") {
-            // In <!--> and <!---> the opener and closer share dashes.
-            comment = !start.contains("-->");
+        if comment.visit(line) {
             continue;
         }
         if let Some(span) = patterns::FENCE_OPEN.match_start(line) {

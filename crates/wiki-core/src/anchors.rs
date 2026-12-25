@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::LazyLock;
 
+use wiki_format::CommentBlock;
 use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
 use wiki_format::ScalarStyle;
@@ -344,6 +345,7 @@ pub(crate) fn extract_anchors(
     let mut anchors = Vec::new();
     let mut wikilinks = Vec::new();
     let mut fence: Option<(u8, usize, bool)> = None;
+    let mut in_comment = CommentBlock::for_mask(body);
 
     let (masked, suppressed) = lint::link_prose(body);
     let columns = LazyCell::new(|| wiki_format::prose_columns(body));
@@ -360,7 +362,9 @@ pub(crate) fn extract_anchors(
             if !is_transcript {
                 continue;
             }
-        } else if let Some((fence_char, fence_len)) = opening_fence(line) {
+        } else if !in_comment(offset, line)
+            && let Some((fence_char, fence_len)) = opening_fence(line)
+        {
             let trimmed = line.trim_start_matches(' ');
             let info = text::lower(text::strip(&trimmed[fence_len..]));
             let is_transcript = fence_char == b'~' && (info == "text" || info.is_empty());

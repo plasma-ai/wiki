@@ -260,18 +260,26 @@ database, it leaves the files in place. Stop all searches and move
 to a backup folder. The next search builds a fresh index.
 
 Passage search, topic maps and entity maps share a separate index at
-``.wiki/cache/retrieval.v8.db``. A read-only database or unreadable header
+``.wiki/cache/retrieval.v9.db``. A read-only database or unreadable header
 can cause a query to use a temporary index. Wiki prints a warning when
 this happens. An explicit rebuild needs write access. Wiki refuses to
 replace an unrecognized database.
 For recovery, stop all users of the cache, move the database and its
 journals aside together and run ``wiki update --rebuild-retrieval``.
 
+The first query after an index format change builds the new passage
+index alongside the old one. Allow space for both. A live passage
+query waits up to 30 seconds for a refresh or rebuild to finish.
+If Wiki reports that the index is busy, retry after the other command
+finishes. Page searches and searches of saved snapshots use separate
+files and can continue during the rebuild.
+
 ``wiki update --snapshot`` saves a read-only copy of the passage index
-under ``.wiki/cache/snapshots/<id>.v8.db``. The ID identifies the indexed source
-paths, their contents and the indexing settings. A snapshot belongs to
-the version of the index format that created it. To query a snapshot from
-a different format, use the matching Wiki build. To save the current
+under ``.wiki/cache/snapshots/<id>.v9.db``. The ID identifies the indexed source
+paths, their contents and the indexing settings. Each distinct ID takes
+space for a full copy. Wiki reuses an existing copy for the same ID.
+A snapshot belongs to the index format that created it. To query a
+snapshot from a different format, use the matching Wiki build. To save the current
 pages in the new format, run ``wiki update --snapshot`` again.
 A snapshot can retain text you have since edited or deleted. Protect it
 like the original pages. Deleting it can make saved queries impossible

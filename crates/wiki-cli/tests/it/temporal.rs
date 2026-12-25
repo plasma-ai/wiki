@@ -13,6 +13,7 @@ use crate::support::retrieval::wiki;
 #[test_case("before 2024-03-01 between January and March 2024"; "strict cutoff and range")]
 #[test_case("on March 1, 2024 prior to March 1, 2024"; "ranking day at the cutoff")]
 #[test_case("as of 2024-04-01 before 2024-03-01"; "earlier strict cutoff")]
+#[test_case("as of 2024-02-01: between January and March 2024"; "colon after cutoff")]
 fn historical_cutoffs_apply_across_the_whole_query(cues: &str) -> TestResult {
     let sandbox = wiki(&[
         (
@@ -277,6 +278,7 @@ fn relative_cutoffs_use_the_reference_day(cue: &str, expected: &[&str]) -> TestR
 #[test_case("avalanche yesterday"; "relative day")]
 #[test_case("between February 1, 2024 and February 29, 2024 avalanche"; "range")]
 #[test_case("avalanche as of February 29,2024"; "cutoff")]
+#[test_case("as of 2024-02-29: avalanche"; "colon before subject")]
 fn dates_in_headings_do_not_count_as_content_matches(query: &str) -> TestResult {
     let sandbox = wiki(&[
         ("start.md", "## 2024-02-29\nBudget proposed yesterday.\n"),

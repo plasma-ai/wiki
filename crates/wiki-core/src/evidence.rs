@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use wiki_format::CommentBlock;
 use wiki_format::patterns;
 use wiki_pytext::codec;
 use wiki_pytext::text;
@@ -118,7 +119,7 @@ pub(crate) struct HeadingRecord {
 #[derive(Debug, Default)]
 pub(crate) struct HeadingTracker {
     fence: Option<(u8, usize)>,
-    comment: bool,
+    comment: CommentBlock,
     /// Dated ancestors, from the outermost to the innermost heading.
     dates: Vec<(u8, String, i64)>,
 }
@@ -134,13 +135,7 @@ impl HeadingTracker {
         }
         // As in wiki_format::find_heading, a fence inside a comment is
         // text, and so is a comment inside a fence.
-        if self.comment {
-            self.comment = !line.contains("-->");
-            return None;
-        }
-        let start = text::lstrip_chars(line, " ");
-        if line.len() - start.len() <= 3 && start.starts_with("<!--") {
-            self.comment = !start.contains("-->");
+        if self.comment.visit(line) {
             return None;
         }
         if let Some(opened) = opening_fence(line) {
@@ -219,7 +214,7 @@ impl<'a> LineMap<'a> {
         for (idx, line) in text::split_lines(&text).enumerate() {
             let raw_end = raw_start + line.len();
             let decoded_end = decoded_start + line.len();
-            let prose = idx >= skip && tracker.fence.is_none() && !tracker.comment;
+            let prose = idx >= skip && tracker.fence.is_none() && !tracker.comment.is_open();
             if idx >= skip
                 && let Some(heading) = tracker.visit(idx + 1, line)
             {
@@ -232,7 +227,7 @@ impl<'a> LineMap<'a> {
                 raw_start: raw_start as u64,
                 raw_end: raw_end as u64,
                 enclosing_heading: headings.len().checked_sub(1),
-                prose: prose && tracker.fence.is_none() && !tracker.comment,
+                prose: prose && tracker.fence.is_none() && !tracker.comment.is_open(),
             });
 
             // Only CRLF consumes two raw bytes for one decoded newline.
@@ -505,9 +500,18 @@ pub(crate) fn extract_body_passages(
 
     // Rank by distinct terms, then total hits, then the first line.
     let mut scored = Vec::with_capacity(windows.len());
-    for (start, end) in windows {
+    for (start, mut end) in windows {
         let first = hits.partition_point(|hit| hit.line < start);
         let after = hits.partition_point(|hit| hit.line <= end);
+        // FTS5 highlights a phrase once, even across line breaks. Keep the
+        // rest of the last match counted here within its section.
+        let last = hits[after - 1].span.end;
+        while let Some(next) = line_map.lines.get(end + 1)
+            && next.decoded_start < last
+            && next.enclosing_heading == line_map.lines[end].enclosing_heading
+        {
+            end += 1;
+        }
         let distinct: BTreeSet<_> = hits[first..after].iter().map(|hit| &hit.term).collect();
         scored.push((
             distinct.len(),

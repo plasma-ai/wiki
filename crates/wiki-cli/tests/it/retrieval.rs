@@ -41,6 +41,22 @@ fn relaxed_search_preserves_strict_results_and_filters() -> TestResult {
     Ok(())
 }
 
+/// Checks that punctuation on a stopword adds neither a hit nor a term to cover.
+#[test_case("Which ferry is it?", "--any"; "trailing punctuation")]
+#[test_case("“Who” booked the ferry?", "--relaxed"; "quoted word")]
+fn punctuation_does_not_turn_a_stopword_into_a_search_term(query: &str, mode: &str) -> TestResult {
+    let sandbox = wiki(&[
+        ("trip.md", "Booked the ferry.\n"),
+        ("other.md", "Who is it?\n"),
+    ])?;
+    let args = ["search", query, mode];
+    let result = document(&sandbox, &args)?;
+    assert_eq!(paths(&result), ["trip.md"]);
+    let filtered = document(&sandbox, &[&args[..], &["--min-score", "1"]].concat())?;
+    assert_eq!(filtered, result);
+    Ok(())
+}
+
 /// Checks that raw passage queries can target a heading and require a tag in the same search.
 #[test]
 fn raw_passage_search_combines_heading_and_tag() -> TestResult {
@@ -701,19 +717,19 @@ fn unreadable_database_header_survives_a_search() -> TestResult {
     let sandbox = wiki(&[("a.md", "We are purchasing chairs.\n")])?;
     let cache = sandbox.work().join(".wiki/cache");
     fs::create_dir_all(&cache)?;
-    let database = cache.join("retrieval.v8.db");
+    let database = cache.join("retrieval.v9.db");
     fs::write(&database, "unrecognized database")?;
     let output = sandbox.run(&["search", "purchasing", "--unit", "passage", "--json"])?;
     assert!(output.status.success(), "{output}");
     assert_eq!(
         output.stderr,
-        "warning: Using a temporary passage index because .wiki/cache/retrieval.v8.db has an \
+        "warning: Using a temporary passage index because .wiki/cache/retrieval.v9.db has an \
          unreadable header. Stop searches and move the database and its journals aside to rebuild it.\n"
     );
     assert_eq!(paths(&serde_json::from_str(&output.stdout)?), ["a.md"]);
     sandbox.assert_refused(
         sandbox.command(&["update", "--rebuild-retrieval"]),
-        &["retrieval.v8.db", "unreadable header"],
+        &["retrieval.v9.db", "unreadable header"],
     )?;
     assert_eq!(fs::read(database)?, b"unrecognized database");
     Ok(())

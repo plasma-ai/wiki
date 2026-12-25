@@ -21,6 +21,8 @@ use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::git::Git;
 use wiki_core::notice::Notice;
+use wiki_core::retrieval;
+use wiki_core::retrieval_index::RETRIEVAL_SCHEMA_VERSION;
 use wiki_core::search;
 use wiki_core::search::Query;
 use wiki_core::search::SearchError;
@@ -102,7 +104,7 @@ impl Wiki {
 
 /// Checks that rebuilding a partial index restores unchanged pages once and later edits replace them.
 #[test_case("DROP TABLE notes_fts"; "full text")]
-#[test_case("UPDATE meta SET value = '7'; UPDATE notes_fts SET body = ''"; "old text extraction")]
+#[test_case("UPDATE meta SET value = '8'; UPDATE notes_fts SET body = ''"; "old text extraction")]
 #[test_case("UPDATE meta SET value = '7'; DROP TABLE notes_fts"; "prior schema without postings")]
 #[test_case("DROP TABLE files"; "signatures")]
 #[test_case("DELETE FROM files"; "missing signature row")]
@@ -632,6 +634,64 @@ fn search_never_replaces_an_obstructed_cache() -> TestResult {
         Err(SearchError::NotFile { .. })
     ));
     assert!(wiki.database.is_dir());
+    Ok(())
+}
+
+/// Checks that evidence search recovers a broken full-text reference before the page changes.
+#[test]
+fn evidence_search_recovers_a_broken_reference() -> TestResult {
+    let wiki = Wiki::new()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    Connection::open(&wiki.database)?.execute("UPDATE files SET fts_rowid = fts_rowid + 1", ())?;
+    let report = search::search_evidence(
+        &mut wiki.listing(),
+        &wiki.settings,
+        &WALRUS,
+        "",
+        None,
+        &search::SearchOptions::default(),
+        support::running(),
+    )
+    .result?;
+    assert_eq!(report.hits.len(), 1);
+    assert_eq!(report.hits[0].path, "ice.md");
+    assert_eq!(report.hits[0].passages[0].text, "walrus");
+    Ok(())
+}
+
+/// A digest mismatch means the indexed offsets may belong to another
+/// revision. Keep the stored evidence without attributing live turns to it.
+#[test]
+fn a_mismatched_page_keeps_the_indexed_passage() -> TestResult {
+    let wiki = Wiki::new()?;
+    let log = "user: Where is the walrus?\nassistant: On the ice.";
+    fs::write(wiki.root.join("ice.md"), log)?;
+    let search = || {
+        retrieval::search_passages(
+            &mut wiki.listing(),
+            &wiki.settings,
+            &WALRUS,
+            "",
+            None,
+            &retrieval::PassageSearchOptions {
+                conversation: true,
+                ..Default::default()
+            },
+            support::running(),
+        )
+        .result
+    };
+    let live = search()?;
+    assert_eq!(live.hits[0].passages[0].role.as_deref(), Some("mixed"));
+
+    let database = format!(".wiki/cache/retrieval.v{RETRIEVAL_SCHEMA_VERSION}.db");
+    Connection::open(wiki.root.join(database))?
+        .execute("UPDATE pages SET digest = zeroblob(32)", ())?;
+    let cached = search()?;
+    let passage = &cached.hits[0].passages[0];
+    assert!(passage.role.is_none());
+    assert_eq!(passage.text, log);
+    assert_eq!(passage.span, live.hits[0].passages[0].span);
     Ok(())
 }
 

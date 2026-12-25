@@ -22,6 +22,9 @@ use crate::temporal::resolve_relative_dates;
 /// A focused reply or outline entry shares the page with other evidence.
 const CONTEXT_CHARS: usize = 480;
 
+/// Room for a leading and a trailing ellipsis with their spaces.
+const ELLIPSES: usize = 8;
+
 /// One parsed speaker turn inside a conversational Markdown document.
 #[derive(Debug, Clone)]
 struct ConversationTurn<'a> {
@@ -61,9 +64,15 @@ impl ConversationTurn<'_> {
     }
 
     /// Preserve the complete indexed word whenever the caller's limit permits.
-    fn reply_limit(&self, budget: usize, reply_budget: usize) -> usize {
+    fn excerpt_limit(&self, budget: usize, cap: usize) -> usize {
         let matched = self.text[self.anchor.clone()].chars().count();
-        budget.min(reply_budget.max(matched))
+        budget.min(cap.max(matched))
+    }
+
+    /// The speaker can occupy a line of its own.
+    fn speaker(&self) -> &str {
+        let colon = self.text.find(':').expect("every turn has a speaker");
+        &self.text[..(colon + 2).min(self.text.len())]
     }
 
     fn whole(&self) -> Excerpt {
@@ -134,7 +143,7 @@ pub(crate) struct ConversationOptions<'a> {
 pub(crate) fn build_conversation_passages(
     line_map: &LineMap<'_>,
     evidence: &ConversationEvidence<'_>,
-    indexed: impl FnOnce() -> Result<Vec<Passage>, SearchError>,
+    indexed: impl FnOnce(Option<(usize, &[SourceSpan])>) -> Result<Vec<Passage>, SearchError>,
     meta: &PageMeta,
     max_chars: usize,
     opts: &ConversationOptions<'_>,
@@ -142,7 +151,7 @@ pub(crate) fn build_conversation_passages(
 ) -> Result<Vec<Passage>, SearchError> {
     let mut turns = parse_conversation_turns(line_map, eligible);
     if turns.is_empty() || max_chars == 0 {
-        return indexed();
+        return indexed(None);
     }
 
     let limit = opts.max_passages.map_or(usize::MAX, NonZeroUsize::get);
@@ -170,28 +179,34 @@ pub(crate) fn build_conversation_passages(
             return Ok(result);
         }
 
-        // A separate section can also match. Keep the exchange first and
-        // only add passages that fit without displacing a speaker.
-        let mut budget = remaining(&result);
+        // Exclude dialogue before the index spends space on another passage.
+        let budget = remaining(&result);
         if budget > 0 {
-            for passage in indexed()?.into_iter().skip(1) {
-                let size = passage.text.chars().count();
-                if size > budget || turns.iter().any(|turn| turn.overlaps(&passage.span)) {
-                    continue;
+            let mut prose = Vec::new();
+            let mut start = 0;
+            for turn in &turns {
+                let mut end = turn.span.line_start - 1;
+                while end > start && text::strip(line_map.slice_lines(end - 1, end - 1)).is_empty()
+                {
+                    end -= 1;
                 }
-                result.push(passage);
-                budget = budget.saturating_sub(size + 1);
-                if result.len() == limit || budget == 0 {
-                    break;
+                if start < end {
+                    prose.push(line_map.span_for_lines(start, end - 1));
                 }
+                start = turn.span.line_end;
             }
+            if start < line_map.lines.len() {
+                prose.push(line_map.span_for_lines(start, line_map.lines.len() - 1));
+            }
+            result.extend(indexed(Some((budget, &prose)))?);
+            result.truncate(limit);
         }
         return Ok(result);
     }
 
     // A heading or introduction supplied part of the match. Reserve the
     // indexed passages first and never quote their contents twice.
-    let mut result = indexed()?;
+    let mut result = indexed(None)?;
     if !opts.focused || result.len() >= limit {
         return Ok(result);
     }
@@ -370,13 +385,13 @@ fn select_turns(
     let turn = &turns[first];
     let len = turn.text.chars().count();
     let cap = if turn.role == "assistant" && len > reply_budget {
-        turn.reply_limit(budget, reply_budget)
+        reply_budget
     } else if len <= budget {
         budget
     } else {
-        (budget.saturating_mul(65) / 100).max(256).min(budget)
+        (budget.saturating_mul(65) / 100).max(256)
     };
-    let excerpt = clip_turn(turn, terms, cap, opts);
+    let excerpt = clip_turn(turn, terms, turn.excerpt_limit(budget, cap), opts);
     // Each additional turn needs one separator before its text.
     let mut used = excerpt.text.chars().count();
     let mut selected = BTreeMap::from([(first, excerpt)]);
@@ -465,7 +480,7 @@ fn add_context(
     }
 
     // Use any spare space for one oversized turn, including its separator.
-    if remaining > 256
+    if remaining > 1
         && let Some(i) = order
             .into_iter()
             .filter(|&i| !selected.contains_key(&i) && relevant(i, selected))
@@ -476,12 +491,22 @@ fn add_context(
             })
         && paired_score(i, selected) > 0.0
     {
-        let cap = if turns[i].role == "assistant" {
-            turns[i].reply_limit(remaining - 1, reply_budget)
+        let turn = &turns[i];
+        let cap = if turn.role == "assistant" {
+            turn.excerpt_limit(remaining - 1, reply_budget)
         } else {
             remaining - 1
         };
-        selected.insert(i, clip_turn(&turns[i], terms, cap, opts));
+        // Even a short reply can complete a question. Leave room for its text.
+        let reply = opts.focused
+            && turn.role == "assistant"
+            && i > 0
+            && turns[i - 1].role == "user"
+            && turn.follows(&turns[i - 1])
+            && selected.contains_key(&(i - 1));
+        if remaining > 256 || (reply && cap > turn.speaker().chars().count() + ELLIPSES) {
+            selected.insert(i, clip_turn(turn, terms, cap, opts));
+        }
     }
 }
 
@@ -665,11 +690,17 @@ fn parse_conversation_turns<'a>(
             names.push((i, "user"));
         }
     }
-    if starts.len() < 2 {
-        if !repeated {
-            return Vec::new();
-        }
-        starts = names;
+    // A transcript can name its user and label only the replies.
+    // A label that first appears inside a reply is not that user.
+    let named_user = speakers.len() == 1
+        && starts
+            .iter()
+            .all(|&(i, role)| role == "assistant" && names[0].0 < i);
+    if repeated && (starts.len() < 2 || named_user) {
+        starts.extend(names);
+        starts.sort_unstable();
+    } else if starts.len() < 2 {
+        return Vec::new();
     }
 
     let mut turns = Vec::new();
@@ -823,11 +854,10 @@ fn clip_turn(
     if source.chars().nth(max_chars).is_none() {
         return turn.whole();
     }
-    // The speaker can occupy a line of its own.
-    let colon = source.find(':').expect("every turn has a speaker");
-    let (prefix, body) = source.split_at((colon + 2).min(source.len()));
+    let prefix = turn.speaker();
+    let body = &source[prefix.len()..];
     // Reserve room for a leading and a trailing ellipsis.
-    let budget = max_chars.saturating_sub(prefix.chars().count() + 8);
+    let budget = max_chars.saturating_sub(prefix.chars().count() + ELLIPSES);
 
     // A lexical score can favor a substring, or miss a folded accent.
     // Keep the actual indexed match even then, using its source offset.
@@ -1071,91 +1101,4 @@ fn novelty_tokens(lower: &str) -> impl Iterator<Item = &str> {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|token| token.len() >= 5)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::num::NonZeroUsize;
-
-    use super::ConversationEvidence;
-    use super::ConversationOptions;
-    use super::build_conversation_passages;
-    use crate::evidence::LineMap;
-    use crate::evidence::PageMeta;
-    use crate::temporal::parse_bound;
-
-    /// Checks that an undated subheading inherits its session date and
-    /// apparent headings or speakers inside a code block stay in the turn.
-    #[test]
-    fn a_turn_ends_at_the_next_session() {
-        let source = "## [2024-03-10] Visit\r\n### Notes\r\n\
-            user: The ferry booking is saved here.\r\n\
-            ~~~\r\n## [2025-06-07]\r\nassistant: example\r\n~~~\r\n\
-            ## [2024-03-12] Return\r\nuser: The ferry was late.\r\n";
-        let before = parse_bound("2024-03-12").expect("valid cutoff");
-        let at = source.replace("\r\n", "\n").find("ferry").expect("match");
-        let passages = build_conversation_passages(
-            &LineMap::from_raw_bytes(source.as_bytes()).expect("valid text"),
-            &ConversationEvidence {
-                query_terms: &["ferry".to_owned()],
-                chunk_start: 0,
-                matches: &[(at, at + "ferry".len())],
-                scored_spans: &[(0, source.len() as u64, 1.0)],
-            },
-            || Ok(Vec::new()),
-            &PageMeta::default(),
-            source.len(),
-            &ConversationOptions::default(),
-            |date| date.is_some_and(|time| time < before),
-        )
-        .expect("conversation passages");
-        assert_eq!(passages.len(), 1);
-        let turn = &passages[0];
-        assert_eq!(turn.role.as_deref(), Some("user"));
-        assert_eq!(turn.heading.as_deref(), Some("### Notes"));
-        assert_eq!(turn.event_date.as_deref(), Some("2024-03-10"));
-        assert_eq!(turn.span.line_end, 7);
-        assert!(turn.text.ends_with("assistant: example\n~~~"));
-    }
-
-    /// Checks that a limit keeps whole exchanges and gives priority
-    /// to the strongest match at the end of a transcript.
-    #[test]
-    fn a_passage_limit_prioritizes_the_best_exchange() {
-        let source = "# Plan\nuser: Take the ferry.\n\
-            # Booking\nuser: Where is the ferry ticket?\nassistant: In your inbox.\n\
-            # Departure\nuser: Is the ferry schedule on the ticket?\nassistant: Yes.\n";
-        let terms = ["ferry", "schedule", "ticket"].map(str::to_owned);
-        let start = source.find("schedule").expect("match");
-        for (count, expected) in [
-            (1, &["# Departure"][..]),
-            (2, &["# Departure", "# Booking"][..]),
-        ] {
-            let options = ConversationOptions {
-                max_passages: NonZeroUsize::new(count),
-                ..ConversationOptions::default()
-            };
-            let passages = build_conversation_passages(
-                &LineMap::from_raw_bytes(source.as_bytes()).expect("valid text"),
-                &ConversationEvidence {
-                    query_terms: &terms,
-                    chunk_start: 0,
-                    matches: &[(start, start + "schedule".len())],
-                    scored_spans: &[(0, source.len() as u64, 1.0)],
-                },
-                || Ok(Vec::new()),
-                &PageMeta::default(),
-                source.len(),
-                &options,
-                |_| true,
-            )
-            .expect("conversation passages");
-            let headings: Vec<_> = passages
-                .iter()
-                .filter_map(|p| p.heading.as_deref())
-                .collect();
-            assert_eq!(headings, expected);
-            assert!(passages.iter().all(|p| p.role.as_deref() == Some("mixed")));
-        }
-    }
 }

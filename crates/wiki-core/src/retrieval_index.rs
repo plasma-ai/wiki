@@ -39,7 +39,7 @@ use crate::settings::WIKI_DIR;
 pub(crate) const SNAPSHOTS_DIR: &str = "snapshots";
 
 /// Version of the passage tables and the data extracted into them.
-pub const RETRIEVAL_SCHEMA_VERSION: &str = "8";
+pub const RETRIEVAL_SCHEMA_VERSION: &str = "9";
 
 /// A larger page is extracted alone. Limit the file count too, in case
 /// many files are empty.

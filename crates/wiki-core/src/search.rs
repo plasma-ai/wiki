@@ -98,7 +98,7 @@ pub(crate) const DATABASE: &str = "search.v2.db";
 /// The version of the index's tables and of what fills them. A change to the
 /// columns, the tokenizer or the fields of a page changes it, so an index of
 /// another version is dropped and filled again on the next search.
-const SCHEMA_VERSION: &str = "8";
+const SCHEMA_VERSION: &str = "9";
 
 /// The signatures before version 4 did not hold the rowid.
 const FILES_V3: &str = "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, \
@@ -878,7 +878,13 @@ fn any_terms(query: &Query<'_>) -> rusqlite::Result<Vec<String>> {
         if !has_tokens {
             continue;
         }
-        let is_stopword = !is_prefix_term && OR_STOPWORDS.binary_search(&lower.as_str()).is_ok();
+        // Strip ASCII separators and quotation marks only for the stopword
+        // check. A phrase like "what-if" and a final prefix stay intact.
+        let word = lower.trim_matches(|ch: char| {
+            ch.is_ascii() && !ch.is_ascii_alphanumeric()
+                || matches!(ch, '\u{00ab}' | '\u{00bb}' | '\u{2018}'..='\u{201f}')
+        });
+        let is_stopword = !is_prefix_term && OR_STOPWORDS.binary_search(&word).is_ok();
         ordered.push((term.to_owned(), is_prefix_term, is_stopword));
     }
 
@@ -1381,7 +1387,7 @@ fn schema(connection: &Transaction<'_>) -> Result<Schema, SearchError> {
             (legacy.as_deref(), version),
             (Some(FILES_V3), Some("3"))
                 | (Some(FILES_V4), Some("4" | "5" | "6"))
-                | (None, Some("7" | SCHEMA_VERSION))
+                | (None, Some("7" | "8" | SCHEMA_VERSION))
         );
         if !tables.contains("files") || !known {
             return Err(SearchError::UnknownDatabase);

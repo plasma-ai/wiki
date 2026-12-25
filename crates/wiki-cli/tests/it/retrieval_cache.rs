@@ -70,7 +70,7 @@ fn a_tracked_link_cannot_redirect_a_retrieval_write(args: &[&str], suffix: &str)
     let root = sandbox.work();
     sandbox.git(&root, &["init", "-q"])?;
     fs::create_dir(root.join(".wiki/cache"))?;
-    let file = format!(".wiki/cache/retrieval.v8.db{suffix}");
+    let file = format!(".wiki/cache/retrieval.v9.db{suffix}");
     let target = sandbox.home().join("data");
     fs::write(&target, "private")?;
     unix::fs::symlink(target, root.join(&file))?;
@@ -116,7 +116,7 @@ fn a_saved_snapshot_cannot_point_outside_its_directory() -> TestResult {
     let saved = sandbox.run(&["update", "--snapshot"])?;
     assert!(saved.status.success(), "{saved}");
     let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
-    let file = cache.join(format!("snapshots/{id}.v8.db"));
+    let file = cache.join(format!("snapshots/{id}.v9.db"));
     let target = sandbox.home().join("data");
     fs::rename(&file, &target)?;
     unix::fs::symlink(target, file)?;
@@ -141,7 +141,7 @@ fn snapshots_cannot_be_published_through_a_directory_link() -> TestResult {
 }
 
 /// Building a new cache cannot consume a stranded journal or replace a file.
-#[test_case("retrieval.v8.db-wal", "unexpected SQLite journal"; "orphaned log")]
+#[test_case("retrieval.v9.db-wal", "unexpected SQLite journal"; "orphaned log")]
 #[test_case("snapshots", "not a directory"; "file in place of snapshot directory")]
 fn a_snapshot_preserves_unrelated_files(name: &str, reason: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
@@ -160,10 +160,10 @@ fn a_retrieval_rebuild_cannot_claim_the_page_index(journals: bool) -> TestResult
     let page = sandbox.run(&["search", "walrus"])?;
     assert!(page.status.success(), "{page}");
     let cache = sandbox.work().join(".wiki/cache");
-    fs::rename(cache.join("search.v2.db"), cache.join("retrieval.v8.db"))?;
+    fs::rename(cache.join("search.v2.db"), cache.join("retrieval.v9.db"))?;
     if journals {
-        fs::write(cache.join("retrieval.v8.db-wal"), [])?;
-        fs::write(cache.join("retrieval.v8.db-shm"), vec![b'x'; 32 * 1024])?;
+        fs::write(cache.join("retrieval.v9.db-wal"), [])?;
+        fs::write(cache.join("retrieval.v9.db-shm"), vec![b'x'; 32 * 1024])?;
     }
     sandbox.assert_refused(
         sandbox.command(&["update", "--rebuild-retrieval"]),
@@ -182,7 +182,7 @@ fn a_passage_query_preserves_unrelated_journals(suffix: &str) -> TestResult {
     let built = sandbox.run(&["update", "--rebuild-retrieval"])?;
     assert!(built.status.success(), "{built}");
     fs::write(
-        cache.join(format!("retrieval.v8.db{suffix}")),
+        cache.join(format!("retrieval.v9.db{suffix}")),
         "An unrelated document stored alongside the index.\n",
     )?;
     sandbox.assert_refused(
@@ -199,7 +199,7 @@ fn a_retrieval_rebuild_cannot_unlink_a_shared_database() -> TestResult {
     fs::create_dir(&cache)?;
     let target = sandbox.home().join("data");
     fs::write(&target, "private")?;
-    fs::hard_link(target, cache.join("retrieval.v8.db"))?;
+    fs::hard_link(target, cache.join("retrieval.v9.db"))?;
     sandbox.assert_refused(
         sandbox.command(&["update", "--rebuild-retrieval"]),
         &["linked"],
@@ -212,7 +212,7 @@ fn a_fifo_at_the_retrieval_journal_is_refused() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let cache = sandbox.work().join(".wiki/cache");
     fs::create_dir(&cache)?;
-    let journal = cache.join("retrieval.v8.db-journal");
+    let journal = cache.join("retrieval.v9.db-journal");
     let made = Command::new("mkfifo").arg(&journal).status()?;
     anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
     sandbox.assert_refused(
@@ -233,7 +233,7 @@ fn a_replacement_does_not_reuse_the_old_snapshot() -> TestResult {
     assert!(first.status.success(), "{first}");
     let id = first.stdout.strip_suffix('\n').expect("snapshot ID");
     let snapshots = sandbox.work().join(".wiki/cache/snapshots");
-    let file = snapshots.join(format!("{id}.v8.db"));
+    let file = snapshots.join(format!("{id}.v9.db"));
     assert!(fs::metadata(&file)?.permissions().readonly());
 
     let replacement = sandbox.work().join("replacement");
@@ -259,7 +259,7 @@ fn a_replacement_does_not_reuse_the_old_snapshot() -> TestResult {
 
     // A file restored under the wrong name must not silently change an old query.
     let new_id = second.stdout.strip_suffix('\n').expect("snapshot ID");
-    fs::rename(snapshots.join(format!("{new_id}.v8.db")), file)?;
+    fs::rename(snapshots.join(format!("{new_id}.v9.db")), file)?;
     sandbox.assert_refused(
         sandbox.command(&["search", "beluga", "--snapshot", id]),
         &["different ID"],
@@ -308,7 +308,7 @@ fn a_read_only_cache_can_search_but_cannot_rebuild(folder: bool) -> TestResult {
     let built = sandbox.run(&["update", "--rebuild-retrieval"])?;
     assert!(built.status.success(), "{built}");
     let cache = sandbox.work().join(".wiki/cache");
-    let database = cache.join("retrieval.v8.db");
+    let database = cache.join("retrieval.v9.db");
     let before = fs::read(&database)?;
     let (path, mode) = if folder {
         (&cache, 0o555)
@@ -323,7 +323,7 @@ fn a_read_only_cache_can_search_but_cannot_rebuild(folder: bool) -> TestResult {
     assert!(live.stdout.contains("sea.md"), "{live}");
     assert_eq!(
         live.stderr,
-        "warning: Using a temporary passage index because .wiki/cache/retrieval.v8.db is \
+        "warning: Using a temporary passage index because .wiki/cache/retrieval.v9.db is \
          read-only. Restore write access to reuse the index.\n"
     );
     assert_eq!(fs::read(&database)?, before);

@@ -536,6 +536,24 @@ fn an_excluded_index_still_merges_whole_rows() -> TestResult {
     Ok(())
 }
 
+/// Checks that converting a CRLF index to LF on both branches cannot hide
+/// an asset description edit or bring back a deleted page.
+#[test]
+fn line_ending_changes_preserve_row_edits_and_deletions() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let index = "# w\n\n[[map.png|map.png]]: Northern\nsector.\n\n[[old|old]]: ...\n\n***\n";
+    let base = index.replace('\n', "\r\n");
+    let replaced = index.replace("old", "new");
+    let edited = index.replace("sector.", "district.");
+    for [ours, theirs] in [[&replaced, &edited], [&edited, &replaced]] {
+        assert_eq!(
+            merge(&sandbox, "_index.md", [&base, ours, theirs], 0)?,
+            "# w\n\n[[map.png|map.png]]: Northern\ndistrict.\n\n[[new|new]]: ...\n\n***\n"
+        );
+    }
+    Ok(())
+}
+
 /// Checks that escaping a row leaves the author's backslashes alone and
 /// cannot hide an asset description edit on the other branch.
 #[test_case("Use a\\_b.", "Use a\\_b."; "authored escape")]
@@ -876,16 +894,24 @@ fn an_empty_index_requires_resolution(ours_empty: bool) -> TestResult {
 
 /// Checks that a formatter's thematic break cannot turn authored content
 /// before a later prose delimiter into a generated row's description.
-#[test_case("[[a|a]]: A.\n\n", ""; "existing row")]
-#[test_case("", ""; "no rows")]
-#[test_case("[[a|a]]: A.\n\n", "[[a|Read A]]\n\n"; "link in the introduction")]
-#[test_case("[[a|a]]: A.\n\n", "[[sample|sample]]: Example.\n\n"; "example in the introduction")]
-fn a_prose_break_cannot_replace_a_damaged_delimiter(rows: &str, link: &str) -> TestResult {
+#[test_case("[[a|a]]: A.\n\n", "---", ""; "existing row")]
+#[test_case("[[a|a]]: A.\n\n", "- - -", ""; "spaced rule")]
+#[test_case("", "---", ""; "no rows")]
+#[test_case("[[a|a]]: A.\n\n", "---", "[[a|Read A]]\n\n"; "link in the introduction")]
+#[test_case("[[a|a]]: A.\n\n", "---", "[[sample|sample]]: Example.\n\n"; "example in the introduction")]
+fn a_prose_break_cannot_replace_a_damaged_delimiter(
+    rows: &str,
+    rule: &str,
+    link: &str,
+) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let prose = format!("***\n\nIntroduction.\n\n{link}***\n\nNotes.\n");
     let base = format!("# w\n\n{rows}{prose}");
     let ours = format!("# w\n\n[[a|a]]: Our description.\n\n{prose}");
-    let theirs = base.replace("***\n\nIntroduction.", "---\n\nTheir introduction.");
+    let theirs = base.replace(
+        "***\n\nIntroduction.",
+        &format!("{rule}\n\nTheir introduction."),
+    );
     let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 1)?;
     assert!(result.contains("restore the *** line"), "{result}");
     assert!(result.contains("Their introduction."), "{result}");

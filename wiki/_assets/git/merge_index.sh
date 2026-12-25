@@ -364,12 +364,15 @@ if [[ -s "$WORK/ours_separator" ]]; then
             while (s ~ /\r?\n[[:blank:]]*\r?\n$/) sub(/[[:blank:]]*\r?\n$/, "", s)
             return s
         }
-        # Ignore new description escapes only when the link itself gained
-        # escapes since base. Match every byte of base, including authored
-        # backslashes, and leave the text to be printed alone.
+        # wiki update converts CRLF to LF. Compare the two alike without
+        # changing the text to be printed. Ignore new description escapes
+        # only when the link itself gained escapes since base, and match
+        # every authored backslash.
         function same(side, base,   repaired, repaired_base, i, j, c) {
             side = body(side)
             base = body(base)
+            gsub(/\r\n/, "\n", side)
+            gsub(/\r\n/, "\n", base)
             repaired = repair(side)
             repaired_base = repair(base)
             if (repaired == repaired_base) return 1

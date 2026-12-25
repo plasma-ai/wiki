@@ -361,6 +361,35 @@ fn a_heading_match_cites_its_own_line_across_chunks() -> TestResult {
     ])
 }
 
+/// Checks that a heading repeated across chunks takes only one passage slot.
+#[test]
+fn repeated_heading_matches_leave_room_for_another_session() -> TestResult {
+    let notes = "Meeting minutes. ".repeat(100);
+    let log =
+        format!("## 2024-02-01 Budget\n{notes}\n\nApproved.\n## 2024-01-01 Budget\n{notes}\n");
+    let sandbox = wiki(&[("log.md", &log)])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "budget",
+            "--as-of",
+            "2024-03-01",
+            "--order",
+            "chronological",
+            "--passages",
+            "2",
+        ],
+    )?;
+    let hits = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert_eq!(hits[0]["text"], "## 2024-01-01 Budget");
+    assert_eq!(hits[1]["text"], "## 2024-02-01 Budget");
+    Ok(())
+}
+
 /// Checks that each cited heading carries only its own text, date and range.
 #[test]
 fn raw_heading_hits_keep_distinct_sources() -> TestResult {

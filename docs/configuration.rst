@@ -700,13 +700,15 @@ Environment variables
 ---------------------
 
 ``OFFLINE_MODE``
-   ``true`` or ``false`` (case-insensitive), unset meaning ``false``. When
-   ``true``, ``wiki init`` and ``wiki config`` skip the Front Matter Title
-   plugin download with a warning ("Re-run ``wiki config`` online to finish
-   setup"); the bundled Wiki Root Links plugin is copied from the package
-   and needs no network. Any other value is rejected before any filesystem
-   change — e.g. ``OFFLINE_MODE=1`` fails ``wiki init`` outright. See
-   :doc:`/guide/obsidian`.
+   ``true`` or ``false``. Wiki ignores case and surrounding whitespace.
+   An unset or blank value means ``false``. Wiki rejects other values
+   before writing anything. For example, ``OFFLINE_MODE=1`` fails
+   ``wiki init`` outright.
+
+   With ``OFFLINE_MODE=true``, ``wiki init`` and ``wiki config`` skip the
+   Front Matter Title plugin download with a warning ("Re-run ``wiki config``
+   online to finish setup"). The bundled Wiki Root Links plugin is copied
+   from the package and needs no network. See :doc:`/guide/obsidian`.
 
 ``TZDIR``
    Path. The folder a named ``timestamp.timezone`` is read from, in place of
@@ -767,7 +769,7 @@ it holds:
    as a unit. To reset the index, stop all searches and move the database
    and its journals aside together. See :doc:`/guide/structure` for recovery.
 
-``.wiki/cache/retrieval.v8.db``
+``.wiki/cache/retrieval.v9.db``
    The separate SQLite index for passage search and entity and topic maps.
    Wiki refreshes it on demand. Keep its journals with it as for the page
    index.
