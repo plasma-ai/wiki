@@ -42,10 +42,6 @@ use crate::support;
 use crate::support::TestResult;
 use crate::support::files;
 
-/// Midnight on January 1 and 2, 2026, in UTC.
-const CREATED: u64 = 1_767_225_600;
-const NOW: i64 = 1_767_312_000;
-
 /// A change to the policy invalidates the whole sweep.
 const SETTINGS_CHANGED: &str =
     ".wiki/settings.json changed during the run. Check or restore it before rerunning.";
@@ -161,7 +157,7 @@ impl Wiki {
             &mut self.listing(&settings),
             &settings,
             "",
-            Some(NOW),
+            Some(support::JAN_2_2026),
             support::running(),
         )
     }
@@ -182,7 +178,7 @@ impl Wiki {
             &mut self.listing(settings),
             settings,
             scope,
-            Some(NOW),
+            Some(support::JAN_2_2026),
             context,
         )
     }
@@ -211,10 +207,9 @@ impl Wiki {
 /// Writes an edit a fixed number of seconds after the page's original stamp.
 fn edit(path: &Path, text: &str, seconds: u64) -> TestResult {
     fs::write(path, text)?;
-    fs::File::options()
-        .write(true)
-        .open(path)?
-        .set_modified(UNIX_EPOCH + Duration::from_secs(CREATED + seconds))?;
+    fs::File::options().write(true).open(path)?.set_modified(
+        UNIX_EPOCH + Duration::from_secs(support::JAN_1_2026.unsigned_abs() + seconds),
+    )?;
     Ok(())
 }
 

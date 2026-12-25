@@ -357,7 +357,7 @@ fn calendar_candidate_limits_keep_the_top_results() -> TestResult {
         ("alpha.md", &log),
         ("beta.md", "## 2024-12-31\nLate.\n"),
         ("gamma.md", "## 2024-12-31\nLate.\n"),
-        ("old.md", "## 2024-06-01\nEarlier.\n"),
+        ("aardvark.md", "## 2024-06-01\nEarlier.\n"),
     ])?;
     let args = [
         "search",
@@ -368,10 +368,11 @@ fn calendar_candidate_limits_keep_the_top_results() -> TestResult {
         "--passages",
         "1",
     ];
-    for result in [
-        document(&sandbox, &args)?,
-        document(&sandbox, &[&args[..], &["--candidates", "2"]].concat())?,
-    ] {
+    let all = document(&sandbox, &args)?;
+    let capped = document(&sandbox, &[&args[..], &["--candidates", "2"]].concat())?;
+    assert!(all["summary"]["candidates"].as_u64().is_some_and(|n| n > 2));
+    assert_eq!(capped["summary"]["candidates"], 2);
+    for result in [all, capped] {
         assert_eq!(paths(&result), ["alpha.md", "beta.md"]);
         assert_eq!(
             result["results"][0]["passages"][0]["event_date"],

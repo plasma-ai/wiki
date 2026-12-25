@@ -224,19 +224,33 @@ fn a_clarification_keeps_the_users_answer(
 /// slightly below the sum of the page limits.
 #[test]
 fn a_generous_context_budget_keeps_long_replies() -> TestResult {
+    // Use enough pages to reach lower-ranked replies. Every reply fits
+    // even if its share of the overall budget is one character short.
+    const PAGES: usize = 12;
+    const TURN_CHARS: usize = 4_000;
     let sandbox = Sandbox::wiki()?;
-    let exchange = format!("user: Ferry report?\nassistant: {}", "clear ".repeat(640));
-    for page in 1..=12 {
+    let header = "user: Ferry report?\nassistant: ";
+    let exchange = format!("{header}{}", "x".repeat(TURN_CHARS - header.len() - 1));
+    for page in 1..=PAGES {
         fs::write(sandbox.work().join(format!("log{page}.md")), &exchange)?;
     }
-    let args = ["search", "ferry", "--limit", "12", "--turn-budget", "4000"];
-    for budget in ["48000", "47999"] {
+    let total = PAGES * TURN_CHARS;
+    for budget in [total, total - 1] {
         let result = document(
             &sandbox,
-            &[&args[..], &["--context-budget", budget]].concat(),
+            &[
+                "search",
+                "ferry",
+                "--limit",
+                &PAGES.to_string(),
+                "--turn-budget",
+                &TURN_CHARS.to_string(),
+                "--context-budget",
+                &budget.to_string(),
+            ],
         )?;
         let hits = result["results"].as_array().expect("results");
-        assert_eq!(hits.len(), 12);
+        assert_eq!(hits.len(), PAGES);
         for hit in hits {
             assert_eq!(hit["passages"][0]["text"], exchange);
         }
@@ -537,17 +551,38 @@ fn limits_prioritize_the_best_exchange() -> TestResult {
     let log = format!(
         "## 2025-01-01\nuser: Take the ferry.\n## 2025-02-01\n{booking}\n## 2025-03-01\n{departure}\n"
     );
-    let args = ["ferry schedule ticket", "--any", "--conversation"];
-    for (limit, expected) in [
-        (&["--passages", "1"][..], &[departure][..]),
-        (&["--passages", "2"], &[booking, departure]),
-        (
-            &["--order", "chronological", "--max-bytes", "550"],
-            &[departure],
-        ),
+    let sandbox = wiki(&[("log.md", &log)])?;
+    let args = [
+        "search",
+        "ferry schedule ticket",
+        "--any",
+        "--conversation",
+        "--json",
+    ];
+    let search = |options: &[&str]| -> TestResult<(Value, usize)> {
+        let output = sandbox.run(&[&args[..], options].concat())?;
+        assert!(output.status.success(), "{output}");
+        assert_eq!(output.stderr, "");
+        Ok((serde_json::from_str(&output.stdout)?, output.stdout.len()))
+    };
+
+    let (one, budget) = search(&["--passages", "1"])?;
+    let (two, _) = search(&["--passages", "2"])?;
+    let (limited, bytes) = search(&[
+        "--order",
+        "chronological",
+        "--max-bytes",
+        &budget.to_string(),
+    ])?;
+    assert!(bytes <= budget);
+    assert_eq!(limited["summary"]["truncated"], true);
+    for (report, expected) in [
+        (one, &[departure][..]),
+        (two, &[booking, departure]),
+        (limited, &[departure]),
     ] {
-        let hits = passages(&log, &[&args[..], limit].concat())?;
-        assert_eq!(texts(&hits), expected, "{limit:?}");
+        let hits = &report["results"][0]["passages"];
+        assert_eq!(texts(hits), expected);
         assert!(
             hits.as_array()
                 .expect("passages")

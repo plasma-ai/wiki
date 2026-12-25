@@ -292,7 +292,10 @@ fn unicode_aliases_follow_the_spelling_on_disk(listed: &str, target: &str) -> Te
 fn a_unicode_alias_yields_to_a_later_exact_row() -> TestResult {
     let wiki = Wiki::new(&[
         (".wiki/settings.json", "{}"),
-        ("_index.md", "[[K|alias]]\n[[K|exact]]\n[[SK|other]]\n***\n"),
+        (
+            "_index.md",
+            "[[\u{212a}|alias]]\n[[K|exact]]\n[[S\u{212a}|other]]\n***\n",
+        ),
         ("K.md", "one\n"),
         ("SK.md", "two words\n"),
     ])?;
@@ -431,19 +434,29 @@ fn description_limits_use_the_configured_ellipsis(
     Ok(())
 }
 
-/// Checks that impossible counts are repaired and a warm read leaves the cache alone.
-#[test_case(-1; "negative count")]
-#[test_case(9; "more words than bytes")]
-fn invalid_word_counts_are_recomputed(words: i64) -> TestResult {
+/// Checks that a damaged or obsolete cache is repaired once and reused on a warm read.
+#[test]
+fn damaged_word_counts_are_recomputed() -> TestResult {
     let wiki = wiki()?;
     let expected = wiki.counts()?;
     let cache = wiki.root.join(CACHE);
     let original = fs::read(&cache)?;
     let mut entries: Value = serde_json::from_slice(&original)?;
-    entries["notes/live.md"]["words"] = Value::from(words);
-    fs::write(&cache, serde_json::to_vec(&entries)?)?;
-    assert_eq!(wiki.counts()?, expected);
-    assert_eq!(fs::read(&cache)?, original);
+    let bytes = i64::try_from(fs::metadata(wiki.root.join("notes/live.md"))?.len())?;
+    let mut corrupt = vec![
+        br#"{"notes/live.md":{"mtime":100,"size":8,"words":3}}"#.to_vec(),
+        b"{".to_vec(),
+        vec![0xff],
+    ];
+    for words in [-1, bytes + 1] {
+        entries["notes/live.md"]["words"] = Value::from(words);
+        corrupt.push(serde_json::to_vec(&entries)?);
+    }
+    for content in corrupt {
+        fs::write(&cache, &content)?;
+        assert_eq!(wiki.counts()?, expected, "{content:?}");
+        assert_eq!(fs::read(&cache)?, original);
+    }
 
     let repaired = fs::File::open(&cache)?;
     assert_eq!(wiki.counts()?, expected);
@@ -457,6 +470,7 @@ fn a_failed_save_never_leaves_partial_counts() -> TestResult {
     let wiki = wiki()?;
     wiki.counts()?;
     let cache = wiki.root.join(".wiki/cache");
+    let entries = fs::read_dir(&cache)?.count();
     let original = fs::read(wiki.root.join(CACHE))?;
     fs::write(wiki.root.join("keep.md"), "new text\n")?;
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o555))?;
@@ -477,8 +491,14 @@ fn a_failed_save_never_leaves_partial_counts() -> TestResult {
     let stopped = AtomicBool::new(true);
     let context = Context::new(&stopped);
     assert!(counts::store(&wiki.root, &counted, context).is_err());
+    let options = MapOptions {
+        words: true,
+        ..MapOptions::default()
+    };
+    let interrupted = map::map(&mut wiki.listing(), &wiki.settings, "", &options, context);
+    assert!(matches!(interrupted.result, Err(MapError::Interrupted(_))));
     assert_eq!(fs::read(wiki.root.join(CACHE))?, original);
-    assert_eq!(fs::read_dir(&cache)?.count(), 2);
+    assert_eq!(fs::read_dir(&cache)?.count(), entries);
     Ok(())
 }
 

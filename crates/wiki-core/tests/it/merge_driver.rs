@@ -177,7 +177,10 @@ fn an_irregular_attributes_file_is_named_from_the_future_root(socket: bool) -> T
     let repo = Repository::new()?;
     let path = repo.top.join(".gitattributes");
     if socket {
-        UnixListener::bind(path)?;
+        // The full attributes path can exceed the Unix socket address limit.
+        let short = repo.top.join("s");
+        UnixListener::bind(&short)?;
+        fs::rename(short, path)?;
     } else {
         fs::create_dir(path)?;
     }

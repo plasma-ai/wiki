@@ -222,11 +222,12 @@ fn links_stay_relative_to_the_root_after_a_rename() -> TestResult {
         ("schedule.md", "Depart at dawn. See [[roster]].\n"),
         ("roster.md", "Call the captain.\n"),
     ])?;
-    let search = || document(&sandbox, &["search", "ferry", "--hops", "1"]);
+    let query = ["search", "ferry", "--entities", "--hops", "1"];
+    let search = || document(&sandbox, &query);
     let first = search()?;
     assert_eq!(paths(&first), ["south/trip.md", "schedule.md"]);
-    let crew = document(&sandbox, &["search", "ferry", "--hops", "2", "--entities"])?;
-    assert!(paths(&crew).contains(&"roster.md"), "{crew}");
+    let crew = document(&sandbox, &["search", "ferry", "--entities", "--hops", "2"])?;
+    assert_eq!(paths(&crew), ["south/trip.md", "schedule.md", "roster.md"]);
 
     let root = sandbox.work();
     fs::rename(root.join("schedule.md"), root.join("timetable.md"))?;
@@ -239,10 +240,7 @@ fn links_stay_relative_to_the_root_after_a_rename() -> TestResult {
     fs::rename(root.join("timetable.md"), root.join("schedule.md"))?;
     assert_eq!(search()?, first);
     let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
-    let snapshot = document(
-        &sandbox,
-        &["search", "ferry", "--hops", "1", "--snapshot", id],
-    )?;
+    let snapshot = document(&sandbox, &[&query[..], &["--snapshot", id]].concat())?;
     assert_eq!(snapshot, stale);
     Ok(())
 }

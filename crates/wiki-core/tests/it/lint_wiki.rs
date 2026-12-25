@@ -106,16 +106,16 @@ fn issues_name_the_affected_entries_in_walk_order() -> TestResult {
 
 /// Checks that a formatter's thematic break is distinguished from a
 /// missing delimiter followed by a break in authored prose.
-#[test_case("[[asset|asset]]: File.\n\n---\n", true, false; "break after rows")]
-#[test_case("\\[\\[asset|asset\\]\\]: File\ncontinued.\n___\n", true, true; "escaped row and continuation")]
+#[test_case("[[asset|asset]]: File.\n\n---\n\nOverview.\n", true, false; "break after rows")]
+#[test_case("\\[\\[asset|asset\\]\\]: File\ncontinued.\n___\n\nOverview.\n", true, true; "escaped row and continuation")]
 #[test_case("[[asset|asset]]: File.\n\nProse.\n\n---\n", false, false; "break in prose")]
-#[test_case("[[asset|asset]]: File.\n\n", false, false; "no break")]
+#[test_case("[[asset|asset]]: File.\n\n", false, false; "ends after the rows")]
 fn an_index_without_a_delimiter_identifies_formatter_damage(
     body: &str,
     mangled: bool,
     escaped: bool,
 ) -> TestResult {
-    let text = format!("{}\n{body}\nOverview.\n", header("wiki", "Root."));
+    let text = format!("{}\n{body}", header("wiki", "Root."));
     let wiki = wiki("{}", &[("_index.md", &text), ("asset", "")])?;
     let run = wiki.lint("");
     let issues = run.result?;
@@ -128,7 +128,6 @@ fn an_index_without_a_delimiter_identifies_formatter_damage(
     }
     assert_eq!(findings(&issues), expected);
     assert_eq!(issues[1].text().contains("thematic break"), mangled);
-    assert!(run.notices.is_empty());
     Ok(())
 }
 

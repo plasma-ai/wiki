@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+use std::time::UNIX_EPOCH;
 
 use rusqlite::Connection;
 use rustix::fs::Access;
@@ -30,6 +31,9 @@ use crate::support;
 use crate::support::TestResult;
 use crate::support::Wiki;
 use crate::support::running;
+
+/// A minimum-size SQLite page with no valid header.
+const CORRUPT_PAGE: [u8; 512] = [0xff; 512];
 
 const WALRUS: Query<'static> = Query {
     text: "walrus",
@@ -126,24 +130,44 @@ fn incomplete_indexes_are_rebuilt_as_a_whole(damage: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that known legacy signatures identify a recoverable index even without postings.
-#[test_case("3"; "before row IDs")]
-#[test_case("4"; "first row IDs")]
-#[test_case("5"; "version five")]
-#[test_case("6"; "last modification-time-only signatures")]
-fn a_legacy_page_index_is_rebuilt(version: &str) -> TestResult {
+/// Checks that upgrading signatures rebuilds missing or outdated postings
+/// even when the size and modification time still match the page.
+#[test_case("3", false; "before row IDs")]
+#[test_case("4", true; "first row IDs")]
+#[test_case("5", false; "missing postings")]
+#[test_case("6", true; "stale postings")]
+fn a_legacy_page_index_is_rebuilt(version: &str, postings: bool) -> TestResult {
     let wiki = wiki()?;
+    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
     let index = Connection::open(wiki.database())?;
     index.execute_batch(
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        "DROP TABLE files;
          CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);",
     )?;
+    let page = fs::metadata(wiki.root.join("ice.md"))?;
+    let nanos = page.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
+    index.execute(
+        "INSERT INTO files VALUES ('ice.md', ?, ?)",
+        (i64::try_from(nanos)?, i64::try_from(page.len())?),
+    )?;
     if version != "3" {
-        index.execute_batch("ALTER TABLE files ADD COLUMN fts_rowid INTEGER")?;
+        index.execute_batch(
+            "ALTER TABLE files ADD COLUMN fts_rowid INTEGER;
+             UPDATE files SET fts_rowid = (SELECT rowid FROM notes_fts);",
+        )?;
     }
-    index.execute("INSERT INTO meta VALUES ('schema_version', ?)", [version])?;
+    if postings {
+        index.execute_batch("UPDATE notes_fts SET body = 'narwhal'")?;
+    } else {
+        index.execute_batch("DROP TABLE notes_fts")?;
+    }
+    index.execute(
+        "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+        [version],
+    )?;
     drop(index);
     assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
+    assert!(wiki.paths("narwhal")?.is_empty());
     Ok(())
 }
 
@@ -158,7 +182,7 @@ fn only_identifiable_damage_allows_replacement(header: bool) -> TestResult {
         Connection::open(&database)?.query_row("PRAGMA page_size", (), |row| row.get(0))?;
     let mut bytes = fs::read(&database)?;
     if header {
-        bytes[..16].fill(0xff);
+        bytes[..b"SQLite format 3\0".len()].fill(0xff);
     } else {
         bytes[usize::try_from(size)?..].fill(0xff);
     }
@@ -174,8 +198,7 @@ fn only_identifiable_damage_allows_replacement(header: bool) -> TestResult {
 fn a_damaged_read_only_index_is_rebuilt_privately() -> TestResult {
     let wiki = wiki()?;
     let database = wiki.database();
-    let damaged = [0xff; 512];
-    fs::write(&database, damaged)?;
+    fs::write(&database, CORRUPT_PAGE)?;
     fs::set_permissions(&database, fs::Permissions::from_mode(0o444))?;
     if access(&database, Access::WRITE_OK).is_ok() {
         return Ok(());
@@ -183,7 +206,7 @@ fn a_damaged_read_only_index_is_rebuilt_privately() -> TestResult {
     let inode = fs::metadata(&database)?.ino();
     assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
     assert_eq!(fs::metadata(&database)?.ino(), inode);
-    assert_eq!(fs::read(&database)?, damaged);
+    assert_eq!(fs::read(&database)?, CORRUPT_PAGE);
     Ok(())
 }
 
@@ -192,7 +215,7 @@ fn a_damaged_read_only_index_is_rebuilt_privately() -> TestResult {
 fn recovery_keeps_a_rollback_journal_with_its_database() -> TestResult {
     let wiki = wiki()?;
     let journal = wiki.database().with_extension("db-journal");
-    fs::write(wiki.database(), [0xff; 512])?;
+    fs::write(wiki.database(), CORRUPT_PAGE)?;
     fs::write(&journal, b"\0keep")?;
     wiki.assert_preserved()?;
     assert_eq!(fs::read(journal)?, b"\0keep");
@@ -305,7 +328,7 @@ fn a_locked_refresh_is_interruptible(warm: bool, damaged: bool) -> TestResult {
     let wiki = wiki()?;
     let cache = fs::File::open(wiki.root.join(".wiki/cache"))?;
     let writer = if damaged {
-        fs::write(wiki.database(), [0xff; 512])?;
+        fs::write(wiki.database(), CORRUPT_PAGE)?;
         cache.lock_shared()?;
         None
     } else if warm {
@@ -352,7 +375,7 @@ fn a_locked_refresh_is_interruptible(warm: bool, damaged: bool) -> TestResult {
     );
     assert_eq!(wiki.database().try_exists()?, warm);
     if damaged {
-        assert_eq!(fs::read(wiki.database())?, [0xff; 512]);
+        assert_eq!(fs::read(wiki.database())?, CORRUPT_PAGE);
     }
     assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
     Ok(())

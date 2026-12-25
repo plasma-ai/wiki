@@ -414,9 +414,11 @@ fn concurrent_searches_publish_one_complete_index() -> TestResult {
     for path in &pages {
         fs::write(sandbox.work().join(path), "walrus\n")?;
     }
-    let mut limited = sandbox
-        .shell("ulimit -S -n 20 && WIKI_THREADS=256 exec \"$0\" search walrus --limit 500 --json");
-    let mut ordinary = sandbox.command(&["search", "walrus", "--limit", "500", "--json"]);
+    let limit = pages.len().to_string();
+    let mut limited = sandbox.shell(&format!(
+        "ulimit -S -n 20 && WIKI_THREADS=256 exec \"$0\" search walrus --limit {limit} --json"
+    ));
+    let mut ordinary = sandbox.command(&["search", "walrus", "--limit", &limit, "--json"]);
     for command in [&mut limited, &mut ordinary] {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
@@ -485,12 +487,12 @@ fn a_fifo_at_the_rollback_journal_is_refused(name: &str, args: &[&str], warm: bo
 /// Checks that search accepts a modification time beyond signed 64-bit nanoseconds.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_page_modified_after_2262_is_searchable() -> TestResult {
+fn search_accepts_a_time_beyond_signed_nanoseconds() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let path = sandbox.work().join("future.md");
     fs::write(&path, "walrus\n")?;
     let page = fs::File::options().write(true).open(path)?;
-    let late = SystemTime::UNIX_EPOCH + Duration::from_secs(10_413_792_000);
+    let late = SystemTime::UNIX_EPOCH + Duration::from_nanos(i64::MAX.unsigned_abs() + 1);
     page.set_modified(late)?;
     // Some filesystems clamp a modification time to 2038.
     if page.metadata()?.modified()? == late {

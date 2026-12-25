@@ -19,6 +19,7 @@ use crate::support::TestResult;
 use crate::support::Wiki;
 
 /// Stamps on files whose generated fields are current.
+const STAMP_SECONDS: i64 = 1_767_323_045;
 const STAMPS: &str = "created: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z";
 
 /// Creates a wiki with a literal settings file and a private Git configuration.
@@ -55,7 +56,7 @@ impl Wiki {
             scope,
             self.places(),
             &[],
-            Some(1_767_323_045),
+            Some(STAMP_SECONDS),
             context,
         )
     }

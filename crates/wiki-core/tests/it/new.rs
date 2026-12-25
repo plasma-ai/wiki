@@ -31,9 +31,6 @@ const DRAFT: &str = "---\nname: notes/raw\ndesc: Notes.\ntags: []\nsources: []\n
     created: 2026-01-01T00:00:00Z\nupdated: 2026-01-01T00:00:00Z\n\
     ---\n\n# notes/raw\n\n***\n\nOverview.\n";
 
-/// The start of 2026 in Unix seconds.
-const PINNED: Option<i64> = Some(1_767_225_600);
-
 /// Checks that a later sweep dates the new rows and keeps the draft's creation stamp.
 #[test]
 fn a_draft_retains_its_creation_time_when_the_sweep_adds_rows() -> TestResult {
@@ -48,7 +45,7 @@ fn a_draft_retains_its_creation_time_when_the_sweep_adds_rows() -> TestResult {
         &wiki.settings,
         &draft,
         None,
-        Some(1_767_312_000),
+        Some(support::JAN_2_2026),
         support::running(),
     )
     .result?;
@@ -78,7 +75,7 @@ fn a_replaced_parent_cannot_widen_the_sweep() -> TestResult {
         &wiki.settings,
         &draft,
         None,
-        PINNED,
+        Some(support::JAN_1_2026),
         support::running(),
     );
     assert_eq!(fs::read(unrelated)?, b"Unrelated.\n");
@@ -483,7 +480,7 @@ impl Wiki {
             "notes/raw",
             "Notes.",
             "Overview.",
-            PINNED,
+            Some(support::JAN_1_2026),
             support::running(),
         )
         .result
@@ -497,7 +494,7 @@ impl Wiki {
             name,
             "Notes.",
             "Overview.",
-            PINNED,
+            Some(support::JAN_1_2026),
             support::running(),
         )
     }

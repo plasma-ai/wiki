@@ -196,7 +196,7 @@ fn initialize(git: &Git, root: &Path, seed: Option<&str>) -> TestResult<Run<(), 
         seed,
         offline: Some(OsStr::new("true")),
         tzpath: Vec::new(),
-        pinned: Some(1_767_225_600),
+        pinned: Some(support::JAN_1_2026),
     };
     Ok(init::init(git, root, options, support::running()))
 }

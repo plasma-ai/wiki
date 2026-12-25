@@ -792,30 +792,44 @@ mod tests {
         copy_skills(destinations, checkout, |_| Ok(()))
     }
 
-    /// Checks that a binary can always copy the bundled skill when its
-    /// build checkout is absent or inaccessible, but cannot link it.
-    #[test_case(None ; "packaged binary")]
-    #[test_case(Some(0o700) ; "removed checkout")]
-    #[test_case(Some(0o000) ; "private home")]
-    fn an_unavailable_checkout_still_allows_a_copy(mode: Option<u32>) -> anyhow::Result<()> {
+    #[derive(Clone, Copy)]
+    enum Checkout {
+        Packaged,
+        Removed,
+        Inaccessible,
+    }
+
+    /// An unavailable build checkout prevents linking but still allows
+    /// installation from the bundled files.
+    #[test_case(Checkout::Packaged ; "packaged binary")]
+    #[test_case(Checkout::Removed ; "removed checkout")]
+    #[test_case(Checkout::Inaccessible ; "private home")]
+    fn an_unavailable_checkout_still_allows_a_copy(source: Checkout) -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let builder = tempfile::tempdir()?;
-        let checkout = if let Some(mode) = mode {
-            fs::set_permissions(builder.path(), Permissions::from_mode(mode))?;
-            builder.path().join("checkout")
-        } else {
-            PathBuf::new()
+        let permissions = fs::metadata(builder.path())?.permissions();
+        let checkout = match source {
+            Checkout::Packaged => PathBuf::new(),
+            Checkout::Removed => builder.path().join("checkout"),
+            Checkout::Inaccessible => {
+                fs::set_permissions(builder.path(), Permissions::from_mode(0o000))?;
+                if rustix::fs::access(builder.path(), rustix::fs::Access::EXEC_OK).is_ok() {
+                    fs::set_permissions(builder.path(), permissions)?;
+                    return Ok(());
+                }
+                builder.path().join("checkout")
+            }
         };
         let destinations = Destinations::home(root.path())?;
         let linked = link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
-        if mode.is_none() {
+        if matches!(source, Checkout::Packaged) {
             assert!(matches!(linked, Err(LinkSkillsError::NoCheckout)));
         } else {
             assert!(matches!(linked, Err(LinkSkillsError::ReadSource(_))));
         }
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
         let result = copy(&checkout, &destinations);
-        fs::set_permissions(builder.path(), Permissions::from_mode(0o700))?;
+        fs::set_permissions(builder.path(), permissions)?;
         result?;
         for agent in [".claude/skills/wiki", ".agents/skills/wiki"] {
             let installed = root.path().join(agent);

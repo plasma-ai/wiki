@@ -71,6 +71,10 @@ fn mappings_match_python_for_every_scalar<V: Copy>(
 /// Checks that NFC preserves unchanged scalars and reproduces every canonical replacement.
 #[test]
 fn nfc_matches_python_for_every_scalar() -> TestResult {
+    // A newer normalizer can add compositions between existing scalars.
+    let (major, minor, patch) = unicode_normalization::UNICODE_VERSION;
+    assert_eq!(unicode::VERSION, format!("{major}.{minor}.{patch}"));
+
     let mut expected = mappings("NFC")?.into_iter().peekable();
     for c in '\0'..=char::MAX {
         let mut bytes = [0; 4];

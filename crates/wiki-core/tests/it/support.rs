@@ -31,6 +31,10 @@ pub(crate) use git::vars;
 /// The result a fallible test returns.
 pub(crate) type TestResult<T = ()> = anyhow::Result<T>;
 
+/// Midnight UTC in Unix seconds, for fixtures created on January 1 and edited the next day.
+pub(crate) const JAN_1_2026: i64 = 1_767_225_600;
+pub(crate) const JAN_2_2026: i64 = JAN_1_2026 + 24 * 60 * 60;
+
 /// Writes a fixture tree of relative paths and their literal contents.
 pub(crate) fn files(root: &Path, files: &[(&str, &str)]) -> TestResult {
     for (name, text) in files {

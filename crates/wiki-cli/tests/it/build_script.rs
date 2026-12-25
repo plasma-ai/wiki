@@ -47,13 +47,16 @@ fn a_new_commit_shadows_the_packed_branch() -> TestResult {
     let branch = root.join(".git/refs/heads/topic/deep");
     assert!(!branch.exists());
 
+    let head = root.join(".git/HEAD");
     let script = sandbox.run_build_script(&root)?;
+    assert!(script.watched.contains(&head));
     assert_eq!(script.build_id, packed);
     assert!(script.watched.contains(&root.join(".git/packed-refs")));
     assert!(script.watched.iter().any(|path| branch.starts_with(path)));
 
     let later = commit(&sandbox, &root)?;
     let script = sandbox.run_build_script(&root)?;
+    assert!(script.watched.contains(&head));
     assert_eq!(script.build_id, later);
     assert!(script.watched.contains(&branch));
     Ok(())

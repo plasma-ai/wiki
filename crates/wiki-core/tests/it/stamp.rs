@@ -211,15 +211,17 @@ fn competing_stamps_merge_despite_different_quotes(
     theirs: &str,
     expected: &str,
 ) -> TestResult {
-    let page = |stamp: &str| {
+    let page = |prefix: &str, stamp: &str| {
         format!(
-            "---\n\u{feff}\u{feff}\u{feff}\nname: page\ndesc: Keep \u{feff}this.\n\
+            "---\n{prefix}name: page\ndesc: Keep \u{feff}this.\n\
              updated: &day {stamp} # keep\nwhen: *day\n---\n"
         )
     };
-    let (left, right) = stamp::settle_stamps("", &page(ours), &page(theirs), &utc("%Y-%m-%d")?)?;
-    assert_eq!(left, page(expected));
-    assert_eq!(right, page(expected));
+    let marks = "\u{feff}\u{feff}\u{feff}\n";
+    let (left, right) =
+        stamp::settle_stamps("", &page(marks, ours), &page("", theirs), &utc("%Y-%m-%d")?)?;
+    assert_eq!(left, page(marks, expected));
+    assert_eq!(right, page("", expected));
     Ok(())
 }
 

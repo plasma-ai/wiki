@@ -61,8 +61,9 @@ fn changes(plan: &Plan) -> Vec<(&str, &str)> {
 }
 
 /// Checks that conflicts in both changed and skipped files survive planning in order.
-#[test]
-fn a_conflict_in_a_skipped_index_still_reaches_the_plan() -> TestResult {
+#[test_case(1 ; "one worker")]
+#[test_case(4 ; "four workers")]
+fn changes_notices_and_skipped_conflicts_follow_plan_order(threads: usize) -> TestResult {
     let wiki = Wiki::new(&[
         ("intro.md", "# Intro\n"),
         (
@@ -75,7 +76,11 @@ fn a_conflict_in_a_skipped_index_still_reaches_the_plan() -> TestResult {
             "---\nname: book\ntitle: Home\ndesc: Welcome.\ncreated: c\nupdated: u\n---\n\n# Old\n\n***\n\nKeep.\n",
         ),
     ])?;
-    let plan = wiki.plan_at(wiki.tree()?, NOW, true)?;
+    let tree = wiki.tree()?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    let plan = pool.install(|| wiki.plan_at(tree, NOW, true))?;
     let intro = format!(
         "---\nname: intro\ntitle: Intro\ndesc: ...\ntags: []\nsources: []\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# Intro\n"
     );

@@ -122,6 +122,7 @@ fn search_uses_the_walked_tree() -> TestResult {
     wiki.repository("build/\n*.tmp\n*.log\n")?;
     let root = &wiki.root;
     unix::fs::symlink("a", root.join(".alias"))?;
+    unix::fs::symlink("a", root.join("alias"))?;
     unix::fs::symlink("../a", root.join("a-b/_index.md"))?;
     unix::fs::symlink("a/p.md", root.join("file.link"))?;
     unix::fs::symlink("gone", root.join("dangling"))?;
@@ -136,6 +137,7 @@ fn search_uses_the_walked_tree() -> TestResult {
             excluded(".alias", Cause::Dot),
             excluded(".hidden", Cause::Dot),
             excluded("_index.md", Cause::Index),
+            excluded("alias", Cause::Link),
             excluded("both.tmp", Cause::Pattern("*.tmp".to_owned())),
             excluded("build", Cause::Gitignore),
             excluded("file.link", Cause::Link),

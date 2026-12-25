@@ -362,9 +362,13 @@ fn only_managed_pages_settle_stamps(
     sandbox.git(&root, &["init", "-q"])?;
     fs::write(root.join(".wiki/settings.json"), POLICY)?;
     fs::write(root.join(file), contents)?;
-    let base = "---\nupdated: 2026-01-01T07:00:00+00:00\n---\n\n# Notes\n\nOriginal.\n";
-    let ours = "---\nupdated: 2026-01-01T10:00:00+02:00\n---\n\n# Notes\n\nOur text.\n";
-    let theirs = "---\nupdated: 2026-01-01T09:00:00+00:00\n---\n\n# Notes\n\nTheir text.\n";
+    // Leave enough context to keep the stamp and prose conflicts separate.
+    let page = |stamp: &str, text: &str| {
+        format!("---\n{stamp}\n---\n\n# Notes\n\nOverview.\n\n## Details\n\n{text}\n")
+    };
+    let base = page("updated: 2026-01-01T07:00:00+00:00", "Original.");
+    let ours = page("updated: 2026-01-01T10:00:00+02:00", "Our text.");
+    let theirs = page("updated: 2026-01-01T09:00:00+00:00", "Their text.");
     let (code, stamp) = if managed {
         (1, "updated: 2026-01-01T09:00:00+00:00")
     } else {
@@ -374,14 +378,9 @@ fn only_managed_pages_settle_stamps(
              updated: 2026-01-01T09:00:00+00:00\n>>>>>>>>>>> theirs",
         )
     };
-    let result = merge(&sandbox, path, [base, ours, theirs], code)?;
-    assert_eq!(
-        result,
-        format!(
-            "---\n{stamp}\n---\n\n# Notes\n\n\
-             <<<<<<<<<<< ours\nOur text.\n===========\nTheir text.\n>>>>>>>>>>> theirs\n"
-        )
-    );
+    let result = merge(&sandbox, path, [&base, &ours, &theirs], code)?;
+    let conflict = "<<<<<<<<<<< ours\nOur text.\n===========\nTheir text.\n>>>>>>>>>>> theirs";
+    assert_eq!(result, page(stamp, conflict));
     Ok(())
 }
 
