@@ -1,47 +1,21 @@
-//! The `search` operation, v1's `Wiki.search` with `wiki.core._search`: the
-//! pages of a wiki that a full-text query finds, ranked, from an index kept
-//! in the SQLite built into the binary.
+//! Full-text page search over a cached SQLite FTS5 index.
 //!
-//! The index is a cache in the wiki's cache folder. Each search first brings
-//! it level with the pages on disk using the same file signatures as the
-//! counts cache, then ranks the pages the query matches by weighted BM25, with a
-//! snippet of each one's body. The ranking and the snippets are FTS5's own,
-//! so the index holds the same rows v1's does: the same fields of each page,
-//! under the same tokenizer.
-//!
-//! The index is a file of 2.0's own, beside v1's `search.db`. The engine
-//! never opens v1's index or the files of its write-ahead log, and v1 never
-//! opens this one, so a search by either version leaves the other's index
-//! as it was.
+//! Every search refreshes the whole wiki, then ranks only pages in scope.
+//! The page index is separate from the passage index and from the 1.x
+//! database and its journals.
 
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::fs;
 use std::io;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::sync::OnceLock;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
-use std::time::Instant;
 
 use rusqlite::Connection;
-use rusqlite::ErrorCode;
-use rusqlite::OpenFlags;
-use rusqlite::OptionalExtension as _;
-use rusqlite::Transaction;
-use rusqlite::TransactionBehavior;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
-use rustix::fs::Access;
-use rustix::fs::access;
-use rustix::io::Errno;
+use wiki_format::Frontmatter;
 use wiki_format::ReadFieldError;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
@@ -50,30 +24,23 @@ use wiki_pytext::re::Pattern;
 use wiki_pytext::repr;
 use wiki_pytext::text;
 
-use crate::cache::Signature;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
 use crate::counts::CACHE;
-use crate::counts::GITIGNORE;
 use crate::evidence::EvidenceHit;
 use crate::evidence::PageMeta;
-use crate::evidence::fts_text;
-use crate::filesystem;
 use crate::filesystem::WriteAtomicError;
 use crate::name;
 use crate::name::ResolveNameError;
-use crate::notice::Notice;
-use crate::parallel;
-use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::retrieval_index::RetrievalFileError;
+use crate::retrieval_index::SNAPSHOT_ID_LEN;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 use crate::settings::TimestampPolicy;
-use crate::temporal::PageDates;
 use crate::temporal::TimeFilter;
 use crate::temporal::extract_page_dates;
 use crate::timing::Stage;
@@ -81,10 +48,23 @@ use crate::walk::Listing;
 use crate::walk::WalkError;
 
 mod passages;
+mod query;
+mod refresh;
+mod schema;
+mod store;
 
-/// The most pages a search returns where no limit is given, v1's
-/// `DEFAULT_SEARCH_LIMIT`.
-pub const DEFAULT_LIMIT: NonZeroU64 = NonZeroU64::new(10).expect("ten should not be zero");
+pub(crate) use crate::search::query::MatchPlan;
+pub(crate) use crate::search::query::append_scope_filter;
+pub(crate) use crate::search::query::map_passage_query_error;
+pub(crate) use crate::search::query::quoted;
+pub(crate) use crate::search::store::BUSY_POLL;
+pub(crate) use crate::search::store::BUSY_TIMEOUT;
+pub(crate) use crate::search::store::begin_write;
+pub(crate) use crate::search::store::lock_index;
+
+/// The maximum number of results when the caller omits the limit.
+pub const DEFAULT_LIMIT: NonZeroU64 =
+    NonZeroU64::new(10).expect("the default search limit must be positive");
 
 /// The default number of tokens a snippet shows.
 pub const DEFAULT_SNIPPET_TOKENS: u32 = 12;
@@ -92,82 +72,14 @@ pub const DEFAULT_SNIPPET_TOKENS: u32 = 12;
 /// The maximum number of tokens SQLite FTS5's native `snippet()` accepts.
 pub const MAX_SNIPPET_TOKENS: u32 = 64;
 
-/// The file of the index, in the cache folder.
+/// The page database in the cache directory.
 pub(crate) const DATABASE: &str = "search.v2.db";
 
-/// The version of the index's tables and of what fills them. A change to the
-/// columns, the tokenizer or the fields of a page changes it, so an index of
-/// another version is dropped and filled again on the next search.
-const SCHEMA_VERSION: &str = "9";
-
-/// The signatures before version 4 did not hold the rowid.
-const FILES_V3: &str = "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, \
-    size INTEGER NOT NULL)";
-
-/// Versions 4 through 6 recorded only modification time and size.
-const FILES_V4: &str = "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, \
-    size INTEGER NOT NULL, fts_rowid INTEGER)";
-
-/// The schema objects an application declared, excluding automatic indexes.
-const OBJECTS: &str = "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL";
-
-/// The tables of the index. SQLite adds the backing tables of `notes_fts`.
-const CREATE_TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-    CREATE TABLE files (
-        path TEXT PRIMARY KEY,
-        mtime_sec INTEGER NOT NULL, mtime_nsec INTEGER NOT NULL,
-        ctime_sec INTEGER NOT NULL, ctime_nsec INTEGER NOT NULL,
-        size INTEGER NOT NULL, dev INTEGER NOT NULL, ino INTEGER NOT NULL, fts_rowid INTEGER
-    );
-    CREATE VIRTUAL TABLE notes_fts USING fts5(
-        title, desc, headings, tags, body, path UNINDEXED, folder UNINDEXED,
-        tokenize=\"unicode61 remove_diacritics 2\", prefix=\"2 3\"
-    );";
-
-/// The same columns feed the warm check and the refresh under the write lock.
-const SELECT_FILES: &str = "SELECT path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, \
-    size, dev, ino, fts_rowid FROM files";
-
-/// The weights BM25 gives the fields, in the order of the table's columns:
-/// title, desc, headings, tags and body. A page's name and description name
-/// it, so each field outweighs the body's prose.
+/// BM25 weights in FTS5 column order. Title, description, headings and
+/// tags each outweigh the body.
 const BM25_WEIGHTS: &str = "10.0, 8.0, 4.0, 6.0, 1.0";
 
-/// The marks a snippet puts around each term it matches.
-const SNIPPET_START: &str = ">>";
-
-/// See [`SNIPPET_START`].
-const SNIPPET_END: &str = "<<";
-
-/// The mark of the text a snippet leaves out.
-const SNIPPET_ELLIPSIS: &str = "...";
-
-/// Common English function words omitted from relaxed/disjunctive OR queries
-/// whenever content terms remain. Negations (`not`, `no`, `never`, `without`)
-/// and temporal prepositions (`before`, `after`, `since`, `until`, `between`)
-/// are intentionally preserved.
-const OR_STOPWORDS: &[&str] = &[
-    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "could", "did", "do",
-    "does", "for", "from", "had", "has", "have", "he", "her", "him", "his", "how", "i", "if", "in",
-    "into", "is", "it", "its", "me", "my", "of", "on", "or", "our", "she", "should", "so", "that",
-    "the", "their", "them", "then", "there", "these", "they", "this", "to", "us", "was", "we",
-    "were", "what", "when", "where", "which", "who", "why", "will", "with", "would", "you", "your",
-];
-
-/// How long a search waits for another's write lock on the index. A refill
-/// after a change of version can hold the lock long, so a second search
-/// waits for it rather than fail.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The suffixes of the index's own file and of its write-ahead log's.
-const DATABASE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
-
-/// SQLite's generic error code, which FTS5 gives a query it cannot parse
-/// and a column the table does not have.
-const SQLITE_ERROR: i32 = 1;
-
-/// A heading of any level, with its text as group 1: the headings of a
-/// body fill the field of the headings. v1 runs it on a page's body.
+/// A Markdown heading of any level. Group 1 captures the indexed text.
 pub static HEADING: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(
         r"^#{1,6}\s+(.*)$",
@@ -176,10 +88,10 @@ pub static HEADING: LazyLock<Pattern> = LazyLock::new(|| {
             ..Flags::default()
         },
     )
-    .expect("the gateway should compile the pattern of a heading")
+    .expect("the heading pattern should compile")
 });
 
-/// What a search asks for.
+/// A full-text query and its optional tag filter.
 #[derive(Debug, Clone, Copy)]
 pub struct Query<'a> {
     /// The terms, or an FTS5 expression where `raw` is set.
@@ -197,24 +109,23 @@ pub struct Query<'a> {
 pub struct Found {
     /// The page below the wiki's root, as spelled on disk.
     pub path: String,
-    /// The part of the body that best shows the match, each run of white
-    /// space one space, with each term found between `>>` and `<<`.
+    /// A body excerpt with whitespace collapsed and matching terms
+    /// between `>>` and `<<`.
     pub snippet: String,
-    /// How well the page matches: the higher, the better. It compares the
-    /// pages of one search alone.
+    /// Relevance within this search. Higher scores rank first.
     pub score: f64,
 }
 
 /// How multi-term non-raw search queries are combined.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum QueryMode {
-    /// Existing v1/v2 default: every term must match (implicit FTS5 AND).
+    /// Require every term (implicit FTS5 AND).
     #[default]
     All,
-    /// Try strict AND first; on zero hits, retry with stopword-filtered OR on
-    /// the same already-refreshed index connection.
+    /// Try [`Self::All`] first. If no hits qualify, retry with [`Self::Any`]
+    /// on the same snapshot.
     Relaxed,
-    /// Immediately run stopword-filtered OR across query terms.
+    /// Match any term, omitting common words when other terms remain.
     Any,
 }
 
@@ -230,13 +141,12 @@ impl QueryMode {
     }
 }
 
-/// Additional retrieval options for [`search_with_options`] and
-/// [`search_evidence`], leaving [`Query`] and [`search`] unchanged.
+/// Retrieval options for [`search_with_options`] and [`search_evidence`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SearchOptions {
     /// Query term combination mode.
     pub mode: QueryMode,
-    /// Tokens requested per FTS5 snippet / target passage window (`1..=64`).
+    /// Target tokens per snippet or passage, from one to [`MAX_SNIPPET_TOKENS`].
     pub snippet_tokens: u32,
     /// Internal BM25 candidate pool size before filtering and final limiting.
     pub candidates: Option<NonZeroU64>,
@@ -264,8 +174,7 @@ impl Default for SearchOptions {
     }
 }
 
-/// The result of [`search_evidence`], carrying ranked evidence hits and
-/// execution metadata for structured JSON and text rendering.
+/// Ranked evidence and execution details for [`search_evidence`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct EvidenceReport {
     /// Ranked pages carrying metadata and extracted evidence passages.
@@ -280,23 +189,22 @@ pub struct EvidenceReport {
     pub order_chronologically: bool,
 }
 
-/// The failure of [`search`].
+/// A page or passage search failure.
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
-    /// A block of the settings fails its check.
+    /// A settings block is invalid.
     #[error(transparent)]
     Settings(CheckSettingsError),
-    /// The scope names no folder a search can read.
+    /// The scope does not resolve to a readable folder.
     #[error(transparent)]
     Scope(ResolveNameError),
-    /// The walk of the wiki fails.
+    /// The directory walk failed.
     #[error(transparent)]
     Walk(WalkError),
-    /// The query holds no term, in v1's words.
+    /// The query contains no terms.
     #[error("Please provide a non-empty query.")]
     EmptyQuery,
-    /// FTS5 cannot run the query's expression, in v1's words, with SQLite's
-    /// message.
+    /// FTS5 rejects the expression.
     #[error("Invalid FTS5 query {}: {}", repr::py_repr(.expression), path::diagnostic(.message))]
     InvalidQuery {
         /// The expression.
@@ -305,13 +213,15 @@ pub enum SearchError {
         message: String,
     },
     /// A snapshot identifier must name a published retrieval index.
-    #[error("Invalid snapshot ID {}. Expected 64 lowercase hexadecimal digits.", repr::py_repr(.0))]
+    #[error(
+        "Invalid snapshot ID {}. Expected {SNAPSHOT_ID_LEN} lowercase hexadecimal digits.",
+        repr::py_repr(.0)
+    )]
     InvalidSnapshotId(String),
     /// A snapshot scope must be a relative folder path below the wiki root.
     #[error("Invalid snapshot scope {}. Expected a relative folder path.", repr::py_repr(.0))]
     InvalidSnapshotScope(String),
-    /// A page is larger than memory holds, which v1 fails on as Python's
-    /// `MemoryError`; any other page that cannot be read keeps its row.
+    /// Reading a page exhausted memory.
     #[error(transparent)]
     Read(ReadError),
     /// A field of a page's frontmatter cannot be read.
@@ -323,8 +233,7 @@ pub enum SearchError {
         #[source]
         error: ReadFieldError,
     },
-    /// The cache folder cannot be made, or a file of the index cannot be
-    /// removed.
+    /// Preparing, locking or removing a cache file failed.
     #[error("cannot prepare the search index at {}", path::diagnostic(.path))]
     Cache {
         /// The folder or the file.
@@ -357,7 +266,7 @@ pub enum SearchError {
         /// The suffix of the file beside the database, empty for the database.
         suffix: &'static str,
     },
-    /// The database at the cache path belongs to another application.
+    /// The database cannot be identified as a wiki index.
     #[error(
         "Refusing to modify an unrecognized search database at {CACHE}/{DATABASE}. \
          Stop searches and move the database and its journals aside to rebuild."
@@ -368,7 +277,7 @@ pub enum SearchError {
     MissingDocument,
     /// SQLite fails on the index.
     #[error("cannot use the search index")]
-    Index(#[source] rusqlite::Error),
+    Index(#[from] rusqlite::Error),
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -377,35 +286,29 @@ pub enum SearchError {
 from_interruptible!(SearchError, ResolveNameError, Scope);
 from_interruptible!(SearchError, WalkError, Walk);
 
-impl From<rusqlite::Error> for SearchError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Index(error)
-    }
-}
-
-/// Returns the pages of the wiki `listing` lists that `query` finds, best
-/// first, as v1's `search` does: at most `limit` of them, 10 where it is
-/// `None`, and of pages that score the same, the first by path.
+/// Returns up to `limit` matching pages, best first, breaking ties by path.
 ///
-/// The settings are checked first, every block, and the scope `name`
-/// resolves next, the whole wiki where it is empty. The index then takes
-/// in every page of the wiki, whatever the scope, less the index pages,
-/// whose rows of links repeat their children's names and descriptions. A
-/// page whose file signature differs from what the index holds
-/// is read again, and one that cannot be read keeps the row it had, with a
-/// read-skip notice, unless it is larger than memory holds. Search rebuilds
-/// a corrupt index once and uses a temporary index for a read-only cache file.
+/// The default limit is [`DEFAULT_LIMIT`]. Search validates all settings
+/// before resolving `name`, which scopes the results to a folder or to the
+/// whole wiki when empty. Index pages are omitted because their link rows
+/// repeat the names and descriptions of their children.
+///
+/// Search rereads pages whose signatures changed. A failed read keeps the
+/// last indexed text and emits a notice unless the page is too large for
+/// memory. Search retries a corrupt index once and builds a private temporary
+/// index when the database is read-only.
 ///
 /// # Errors
 ///
-/// Returns [`SearchError::Settings`] for a block that fails its check, the
-/// errors of the scope and of the walk, [`SearchError::EmptyQuery`] for a
-/// query with no term, [`SearchError::InvalidQuery`] for an expression FTS5
-/// cannot run, [`SearchError::Read`] for a page larger than memory holds,
-/// [`SearchError::ReadField`] for a block whose field cannot be read,
-/// the errors of the cache folder and of the index, and
-/// [`SearchError::Interrupted`] where `context` asks the run to stop. The
-/// notices before the failure stay in the [`Run`].
+/// Invalid settings, scope and walk failures return [`SearchError::Settings`],
+/// [`SearchError::Scope`] and [`SearchError::Walk`] respectively. A blank
+/// query returns [`SearchError::EmptyQuery`] before opening the index. An
+/// invalid FTS5 expression returns [`SearchError::InvalidQuery`] after refresh.
+///
+/// An oversized page returns [`SearchError::Read`] and an unreadable field
+/// returns [`SearchError::ReadField`]. Cache and SQLite errors propagate.
+/// Cancellation returns [`SearchError::Interrupted`]. Earlier notices remain
+/// in the [`Run`] on failure.
 pub fn search(
     listing: &mut Listing<'_>,
     settings: &Settings,
@@ -425,12 +328,10 @@ pub fn search(
     )
 }
 
-/// Runs a full-text search as [`search`] does while applying opt-in retrieval
-/// [`SearchOptions`] (`--relaxed`, `--any`, `--snippet-tokens`, `--candidates`,
-/// `--min-score`, `--after`, `--before`).
+/// Runs [`search`] with the supplied [`SearchOptions`].
 ///
-/// When `options` equals [`SearchOptions::default()`], this produces identical
-/// results to [`search`].
+/// With a date filter, the snippet comes from a matching passage in the
+/// requested time range. A date in an unrelated section cannot qualify it.
 ///
 /// # Errors
 ///
@@ -444,7 +345,6 @@ pub fn search_with_options(
     options: &SearchOptions,
     context: Context<'_>,
 ) -> Run<Vec<Found>, SearchError> {
-    let limit = limit.unwrap_or(DEFAULT_LIMIT);
     with_search(
         listing,
         settings,
@@ -452,59 +352,35 @@ pub fn search_with_options(
         name,
         context,
         |connection, root, scope| {
-            if !options.time.is_empty() {
-                // A match and an eligible date in unrelated sections do not
-                // establish a dated hit. Use the same windows as evidence mode.
-                let report = passages::extract(
-                    connection,
-                    root,
-                    settings.timestamp().map_err(SearchError::Settings)?,
-                    scope,
-                    query,
-                    limit,
-                    options,
-                    context,
-                )?;
-                return Ok(report
-                    .hits
-                    .into_iter()
-                    .filter_map(|hit| {
-                        let passage = hit.passages.first()?;
-                        Some(Found {
-                            path: hit.path,
-                            score: hit.score,
-                            snippet: text::split(&passage.text).collect::<Vec<_>>().join(" "),
-                        })
-                    })
-                    .collect());
-            }
-            let rows = if options.min_score.is_some() {
-                passages::filtered_snippets(connection, scope, query, options, limit, context)?
-            } else {
-                let plan = match_expressions(query, options.mode, CREATE_TABLES)?;
-                let tokens = options.snippet_tokens.clamp(1, MAX_SNIPPET_TOKENS);
-                let candidates = limit.min(options.candidates.unwrap_or(limit));
-                plan.execute(|expression, _| {
-                    rank(connection, expression, scope, candidates, tokens)
-                })?
+            let candidates = Candidates {
+                connection,
+                scope,
+                limit: limit.unwrap_or(DEFAULT_LIMIT),
+                options,
+                context,
             };
-            let mut found = Vec::with_capacity(rows.len());
-            for row in rows {
-                context.check_interrupt()?;
-                let snippet = text::split(&row.snippet).collect::<Vec<_>>().join(" ");
-                found.push(Found {
-                    path: row.path,
-                    snippet,
-                    score: -row.rank,
-                });
+            if options.time.is_empty() {
+                return candidates.snippets(query);
             }
-            Ok(found)
+            let policy = settings.timestamp().map_err(SearchError::Settings)?;
+            let report = candidates.extract(root, policy, query)?;
+            Ok(report
+                .hits
+                .into_iter()
+                .filter_map(|hit| {
+                    let passage = hit.passages.first()?;
+                    Some(Found {
+                        path: hit.path,
+                        score: hit.score,
+                        snippet: snippet_text(&passage.text),
+                    })
+                })
+                .collect())
         },
     )
 }
 
-/// Runs a full-text search and extracts rich, dated, multi-passage evidence
-/// with original-file byte and physical-line coordinates.
+/// Returns ranked evidence with byte and line coordinates in each source file.
 ///
 /// # Errors
 ///
@@ -525,40 +401,27 @@ pub fn search_evidence(
         name,
         context,
         |connection, root, scope| {
-            passages::extract(
+            let policy = settings.timestamp().map_err(SearchError::Settings)?;
+            Candidates {
                 connection,
-                root,
-                settings.timestamp().map_err(SearchError::Settings)?,
                 scope,
-                query,
-                limit.unwrap_or(DEFAULT_LIMIT),
+                limit: limit.unwrap_or(DEFAULT_LIMIT),
                 options,
                 context,
-            )
+            }
+            .extract(root, policy, query)
         },
     )
 }
 
-/// Combines the score relative to the best hit with the share of query terms found.
-fn normalized_score(score: f64, best: f64, coverage: f64) -> f64 {
-    let relative = if best > 0.0 { score / best } else { 0.0 };
-    (0.75 * relative + 0.25 * coverage).clamp(0.0, 1.0)
-}
-
-/// Checks that the SQLite built into the binary has FTS5, the full-text
-/// module the search index is built on.
-///
-/// The check makes a full-text table in an in-memory database and matches the
-/// one row it holds, so it runs the module and does not only read a compile
-/// option of the library.
+/// Checks FTS5 by matching a row in an in-memory database.
 ///
 /// # Errors
 ///
-/// Returns [`CheckFullTextError::OpenDatabase`] when the in-memory database
-/// cannot be opened, [`CheckFullTextError::BuildTable`] when the table cannot
-/// be made or filled, which is the failure of a library built without the
-/// module, and [`CheckFullTextError::MatchRow`] when the query fails or
-/// matches no row.
+/// Returns [`CheckFullTextError::OpenDatabase`] if the database cannot be
+/// opened, [`CheckFullTextError::BuildTable`] if the table cannot be created
+/// or filled, and [`CheckFullTextError::MatchRow`] if the query fails or
+/// finds no rows.
 pub fn check_full_text() -> Result<(), CheckFullTextError> {
     let connection = Connection::open_in_memory().map_err(CheckFullTextError::OpenDatabase)?;
     connection
@@ -588,103 +451,6 @@ pub enum CheckFullTextError {
     MatchRow(#[source] rusqlite::Error),
 }
 
-// ------ helper classes
-
-/// A row the ranking returns.
-struct Ranked {
-    /// The page below the wiki's root, as spelled on disk.
-    path: String,
-    /// FTS5's snippet of its body.
-    snippet: String,
-    /// Its weighted BM25, the lower the better.
-    rank: f64,
-}
-
-/// A page's signature on disk or in the search index.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stat {
-    /// The signature to compare against the index.
-    Present(Signature),
-    /// The page has gone since the walk or has no entry in the index.
-    Gone,
-    /// The page may still be present. Keep its row and try again next time.
-    Failed,
-}
-
-/// A page present on disk, paired with its database reconciliation state
-/// during [`refresh`].
-#[derive(Debug, Clone, Copy)]
-struct Present<'a> {
-    /// The walked path relative to the wiki root.
-    file: &'a RelativePath,
-    /// Its current signature on disk.
-    signature: Signature,
-    /// Whether the `files` row already matches `signature`.
-    unchanged: bool,
-    /// The existing `notes_fts` rowid, where a read has succeeded.
-    fts_rowid: Option<i64>,
-}
-
-/// The fields of a page, the columns of its row.
-struct Fields {
-    /// Its stem, and its frontmatter's name and title where each differs
-    /// from those before it.
-    title: String,
-    /// Its frontmatter's description.
-    desc: String,
-    /// The text of each of its body's headings.
-    headings: String,
-    /// Its frontmatter's `tags` field, as written.
-    tags: String,
-    /// Full decoded page text, sliced at `body_start` to avoid a second full
-    /// body copy during FTS5 ingestion.
-    source: String,
-    /// Byte offset where the body begins inside `source`.
-    body_start: usize,
-}
-
-impl Fields {
-    /// Returns the page's body slice.
-    fn body(&self) -> &str {
-        &self.source[self.body_start..]
-    }
-}
-
-/// What a read of a page found.
-enum Read {
-    /// The page's fields.
-    Fields(Fields),
-    /// Nothing: the page is not UTF-8 or not a regular file, which it stays
-    /// until it changes.
-    Unreadable,
-    /// Nothing, for now: the read failed, such as for a permission or a
-    /// limit of open files, which can pass with no change to the page.
-    Failed,
-}
-
-/// Whether the search index can serve a query.
-#[derive(PartialEq, Eq)]
-enum Schema {
-    /// Every table is present and of the running version.
-    Current,
-    /// The database is empty or holds an incomplete or stale index.
-    Rebuild,
-    /// FTS5 needs its format version even to drop the index.
-    MissingConfig,
-}
-
-/// The files SQLite would open at the cache path.
-struct IndexFiles {
-    /// The device and inode of the database, if it exists.
-    database: Option<(u64, u64)>,
-    /// Whether a journal holds changes that SQLite could apply.
-    pending: bool,
-    /// Whether the rollback journal holds data that must stay with the database.
-    rollback: bool,
-    /// Whether the database or its write-ahead log is read-only.
-    readonly: bool,
-}
-
 /// Runs every page query in the same snapshot as its refresh, including
 /// relaxed retries and queries that need extra highlights.
 fn with_search<T>(
@@ -695,297 +461,135 @@ fn with_search<T>(
     context: Context<'_>,
     select: impl Fn(&Connection, &Path, &RelativePath) -> Result<T, SearchError>,
 ) -> Run<T, SearchError> {
-    let mut notices = Vec::new();
-    let result = (|| {
+    Run::collect(|notices| {
         settings.validate().map_err(SearchError::Settings)?;
         let scope = if name.is_empty() {
             RelativePath::root()
         } else {
-            let Run {
-                result,
-                notices: resolved,
-            } = name::resolve_folder(listing, name, context);
-            notices.extend(resolved);
-            result?
+            name::resolve_folder(listing, name, context).into_result(notices)?
         };
-        let Run {
-            result,
-            notices: walked,
-        } = context.time(
-            || Stage::Walk,
-            || listing.walk(&RelativePath::root(), context),
-        );
-        notices.extend(walked);
-        let tree = result?;
+        let tree = context
+            .time(
+                || Stage::Walk,
+                || listing.walk(&RelativePath::root(), context),
+            )
+            .into_result(notices)?;
         let files = tree.markdown_pages();
         if text::strip(query.text).is_empty() {
             return Err(SearchError::EmptyQuery);
         }
         let root = listing.root();
-        with_index(root, &files, context, &mut notices, |snapshot| {
+        store::with_index(root, &files, context, notices, |snapshot| {
             select(snapshot, root, &scope)
         })
-    })();
-    Run { result, notices }
+    })
 }
 
-/// Holds the shared cache lock through ranking and takes exclusive access
-/// only for initial creation or a single recovery attempt.
-fn with_index<T>(
-    root: &Path,
-    files: &[&RelativePath],
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-    select: impl Fn(&Connection) -> Result<T, SearchError>,
-) -> Result<T, SearchError> {
-    let cache = root.join(CACHE);
-    fs::create_dir_all(&cache).map_err(|error| SearchError::Cache {
-        path: cache.clone(),
-        error,
-    })?;
-    let shared = lock_index(&cache, context, fs::File::try_lock_shared)?;
-    let original = fs::symlink_metadata(cache.join(DATABASE)).ok();
-    // Two first searches switching SQLite to WAL can both hold read locks.
-    // SQLite then fails the upgrade without waiting. Serialize creation,
-    // before a peer can see a journal beside an empty file.
-    let lock = if original.as_ref().is_some_and(|file| file.len() > 0) {
-        shared
-    } else {
-        drop(shared);
-        lock_index(&cache, context, fs::File::try_lock)?
-    };
-    let mut run = || {
-        let mut connection = open(&cache, context)?;
-        refresh(&mut connection, root, files, context, notices, &select)
-    };
-    match run() {
-        // Retry corruption once. A lock or a permissions failure never
-        // justifies unlinking a database another search may be using.
-        Err(error) if is_curable(&error) => {
-            drop(lock);
-            let _recovery = lock_index(&cache, context, fs::File::try_lock)?;
-            if let Some(original) = original {
-                discard(&cache, &original)?;
-            }
-            run()
-        }
-        result => result,
-    }
+/// The same ranked rows feed snippet and evidence selection.
+struct Candidates<'a> {
+    connection: &'a Connection,
+    scope: &'a RelativePath,
+    limit: NonZeroU64,
+    options: &'a SearchOptions,
+    context: Context<'a>,
 }
 
-/// Primary and optional fallback FTS5 query expressions for a [`QueryMode`].
-pub(crate) struct MatchPlan {
-    /// Primary FTS5 expression.
-    pub(crate) primary: String,
-    /// Mode label for `primary`.
-    pub(crate) primary_mode: QueryMode,
-    /// Optional fallback OR expression (populated only for [`QueryMode::Relaxed`]).
-    pub(crate) fallback: Option<String>,
-    /// Disjuncts used to score coverage, without the tag filter.
-    any_terms: Vec<String>,
-}
-
-/// Builds the primary expression, its mode, and an optional fallback OR
-/// expression for `query` under `mode` (shared with [`crate::retrieval`]).
-pub(crate) fn passage_plan(query: &Query<'_>, mode: QueryMode) -> Result<MatchPlan, SearchError> {
-    match_expressions(query, mode, PASSAGE_PROBE)
-}
-
-/// Builds the FTS5 expression plan for `query` under `mode`.
-fn match_expressions(
-    query: &Query<'_>,
-    mode: QueryMode,
-    schema: &str,
-) -> Result<MatchPlan, SearchError> {
-    if text::strip(query.text).is_empty() {
-        return Err(SearchError::EmptyQuery);
-    }
-    let mode = if query.raw { QueryMode::All } else { mode };
-    let any_terms = if mode == QueryMode::All {
-        Vec::new()
-    } else {
-        any_terms(query)?
-    };
-    let primary = match mode {
-        QueryMode::Any => match_or_expression(query, &any_terms),
-        QueryMode::All | QueryMode::Relaxed => match_expression(query, schema)?,
-    };
-    let fallback = (mode == QueryMode::Relaxed)
-        .then(|| match_or_expression(query, &any_terms))
-        .filter(|expression| expression != &primary);
-    Ok(MatchPlan {
-        primary,
-        primary_mode: if mode == QueryMode::Any {
-            QueryMode::Any
+impl Candidates<'_> {
+    fn snippets(&self, query: &Query<'_>) -> Result<Vec<Found>, SearchError> {
+        let plan = MatchPlan::new(query, self.options.mode)?;
+        let mut hits = if self.options.min_score.is_some() {
+            self.filtered_snippets(query, &plan)?
         } else {
-            QueryMode::All
-        },
-        fallback,
-        any_terms,
-    })
-}
-
-/// Builds a stopword-filtered disjunctive (`OR`) FTS5 expression for `query`,
-/// keeping deduplicated terms in first-occurrence order, preserving negations,
-/// numbers, identifiers, and starred prefix terms, and applying `--tag` outside
-/// the parenthesized OR group.
-fn match_or_expression(query: &Query<'_>, terms: &[String]) -> String {
-    // An empty phrase matches nothing. An empty expression is a syntax error.
-    let mut expression = if terms.is_empty() {
-        quoted("")
-    } else {
-        terms.join(" OR ")
-    };
-    if let Some(tag) = query.tag {
-        expression = format!("({expression}) AND tags:{}", quoted(tag));
-    }
-    expression
-}
-
-/// Quotes a literal term for FTS5.
-fn quoted(term: &str) -> String {
-    format!("\"{}\"", term.replace('"', "\"\""))
-}
-
-/// Each disjunct is also a term to check for coverage, without the tag filter.
-fn any_terms(query: &Query<'_>) -> rusqlite::Result<Vec<String>> {
-    let terms: Vec<&str> = text::split(query.text).collect();
-    // An ASCII letter or digit always makes a token. For other terms let
-    // unicode61 decide by matching the term against the query itself.
-    let probe;
-    let mut tokenized = if query.text.is_ascii() {
-        None
-    } else {
-        probe = Connection::open_in_memory()?;
-        probe.execute_batch(CREATE_TABLES)?;
-        probe.execute("INSERT INTO notes_fts(body) VALUES (?)", [query.text])?;
-        Some(probe.prepare("SELECT EXISTS(SELECT 1 FROM notes_fts WHERE notes_fts MATCH ?)")?)
-    };
-    // Collect deduplicated entries preserving first-occurrence order, marking
-    // whether each term is a stopword (the starred prefix term is always kept).
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut ordered: Vec<(String, bool, bool)> = Vec::with_capacity(terms.len());
-    for (idx, &term) in terms.iter().enumerate() {
-        let is_prefix_term = query.prefix && idx + 1 == terms.len();
-        let lower = text::lower(term);
-        if !is_prefix_term && !seen.insert(lower.clone()) {
-            continue;
-        }
-        let has_tokens = match &mut tokenized {
-            Some(statement) => statement.query_row([quoted(term)], |row| row.get(0))?,
-            None => term.bytes().any(|b| b.is_ascii_alphanumeric()),
+            let limit = self
+                .limit
+                .min(self.options.candidates.unwrap_or(self.limit));
+            plan.execute(|expression, _| {
+                rank(
+                    self.connection,
+                    expression,
+                    self.scope,
+                    limit,
+                    self.options.snippet_tokens,
+                )
+            })?
         };
-        if !has_tokens {
-            continue;
+        for hit in &mut hits {
+            self.context.check_interrupt()?;
+            hit.snippet = snippet_text(&hit.snippet);
         }
-        // Strip ASCII separators and quotation marks only for the stopword
-        // check. A phrase like "what-if" and a final prefix stay intact.
-        let word = lower.trim_matches(|ch: char| {
-            ch.is_ascii() && !ch.is_ascii_alphanumeric()
-                || matches!(ch, '\u{00ab}' | '\u{00bb}' | '\u{2018}'..='\u{201f}')
-        });
-        let is_stopword = !is_prefix_term && OR_STOPWORDS.binary_search(&word).is_ok();
-        ordered.push((term.to_owned(), is_prefix_term, is_stopword));
-    }
-
-    let has_content = ordered.iter().any(|(_, _, is_stop)| !is_stop);
-    Ok(ordered
-        .into_iter()
-        .filter(|(_, _, is_stop)| !has_content || !is_stop)
-        .map(|(term, is_prefix_term, _)| {
-            if is_prefix_term {
-                quoted(&term) + "*"
-            } else {
-                quoted(&term)
-            }
-        })
-        .collect())
-}
-
-impl MatchPlan {
-    /// Retry only when the strict expression ran successfully and found no rows.
-    fn execute<T>(
-        &self,
-        mut select: impl FnMut(&str, QueryMode) -> Result<Vec<T>, SearchError>,
-    ) -> Result<Vec<T>, SearchError> {
-        let rows = select(&self.primary, self.primary_mode)?;
-        if rows.is_empty()
-            && let Some(fallback) = &self.fallback
-        {
-            return select(fallback, QueryMode::Any);
-        }
-        Ok(rows)
+        Ok(hits)
     }
 }
 
-/// Appends the optional folder-prefix scope predicate to a SQL query.
-pub(crate) fn append_scope_filter(
-    sql: &mut String,
-    parameters: &mut Vec<Value>,
+fn snippet_text(snippet: &str) -> String {
+    text::split(snippet).collect::<Vec<_>>().join(" ")
+}
+
+/// FTS5 numbers columns from zero. Column 4 is the page body.
+fn snippet_sql(tokens: u32) -> String {
+    let tokens = tokens.clamp(1, MAX_SNIPPET_TOKENS);
+    format!("snippet(notes_fts, 4, '>>', '<<', '...', {tokens})")
+}
+
+/// Returns the best matches in scope, breaking ties by path.
+fn rank(
+    connection: &Connection,
+    expression: &str,
     scope: &RelativePath,
-) {
-    if !scope.is_root() {
-        let folder = scope.as_str();
-        let prefix = format!("{folder}/");
-        sql.push_str(" AND (folder = ? OR substr(folder, 1, ?) = ?)");
-        let length = i64::try_from(text::len(&prefix))
-            .expect("the length of a folder's path should fit an i64");
-        parameters.extend([
-            Value::Text(folder.to_owned()),
-            Value::Integer(length),
-            Value::Text(prefix),
-        ]);
-    }
-}
-
-/// Validate raw passage expressions against the same columns as the passage index.
-const PASSAGE_PROBE: &str =
-    "CREATE VIRTUAL TABLE notes_fts USING fts5(title, heading, tags, body, desc)";
-
-/// Check a failed passage query against its own set of searchable columns.
-pub(crate) fn map_passage_query_error<T>(
-    result: rusqlite::Result<T>,
-    expression: &str,
-) -> Result<T, SearchError> {
-    map_fts_query_error(result, expression, PASSAGE_PROBE)
-}
-
-/// SQLite also reports a broken index as SQLITE_ERROR. Blame the
-/// expression only when FTS5 rejects it on a fresh index too.
-fn map_fts_query_error<T>(
-    result: rusqlite::Result<T>,
-    expression: &str,
-    schema: &str,
-) -> Result<T, SearchError> {
-    result.or_else(|error| {
-        if error.sqlite_extended_error_code() == Some(SQLITE_ERROR) {
-            check_expression(expression, schema)?;
-        }
-        Err(SearchError::Index(error))
-    })
+    limit: NonZeroU64,
+    snippet_tokens: u32,
+) -> Result<Vec<Found>, SearchError> {
+    // Rank rowids first. Computing snippets during the sort would build
+    // them for pages that fall out of the top results.
+    let mut ranked = "SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?1".to_owned();
+    let mut parameters = vec![Value::Text(expression.to_owned())];
+    append_scope_filter(&mut ranked, &mut parameters, scope);
+    // SQLite ranks lower BM25 values first. Resolve ties by path before
+    // the limit, and reverse the sign only when reading the results.
+    let order = format!(" ORDER BY bm25(notes_fts, {BM25_WEIGHTS}), path");
+    ranked.push_str(&format!("{order} LIMIT ?"));
+    parameters.push(Value::Integer(
+        i64::try_from(limit.get()).unwrap_or(i64::MAX),
+    ));
+    // Unary `+` keeps the rowid test a filter on one scan. A lookup by
+    // rowid would run the match again for every selected row.
+    let snippet = snippet_sql(snippet_tokens);
+    let sql = format!(
+        "SELECT path, {snippet}, bm25(notes_fts, {BM25_WEIGHTS}) \
+        FROM notes_fts WHERE notes_fts MATCH ?1 AND +rowid IN ({ranked}){order}"
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement
+        .query_map(params_from_iter(parameters), |row| {
+            Ok(Found {
+                path: row.get(0)?,
+                snippet: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                score: -row.get::<_, f64>(2)?,
+            })
+        })
+        .and_then(Iterator::collect);
+    query::map_fts_query_error(rows, expression, schema::CREATE_TABLES)
 }
 
 /// Derives the same page metadata for search passages and match context.
 pub(crate) fn page_meta(
     path: &str,
-    frontmatter: Option<&wiki_format::Frontmatter>,
+    frontmatter: Option<&Frontmatter>,
     policy: &TimestampPolicy,
-) -> (PageMeta, PageDates) {
+) -> PageMeta {
     let title = resolve_display_title(path, frontmatter);
     let page_dates = extract_page_dates(frontmatter, &title, policy);
-    let meta = PageMeta {
+    PageMeta {
         title,
-        event_date: page_dates.event_date.clone(),
+        event_date: page_dates.event_date,
         event_at: page_dates.event_at,
         created_at: page_dates.created_at,
         updated_at: page_dates.updated_at,
-    };
-
-    (meta, page_dates)
+    }
 }
 
 /// Resolves a page's display title from frontmatter `title`/`name` or stem.
-fn resolve_display_title(path: &str, frontmatter: Option<&wiki_format::Frontmatter>) -> String {
+fn resolve_display_title(path: &str, frontmatter: Option<&Frontmatter>) -> String {
     if let Some(fm) = frontmatter {
         if let Ok(title) = fm.title()
             && !title.is_empty()
@@ -1001,899 +605,6 @@ fn resolve_display_title(path: &str, frontmatter: Option<&wiki_format::Frontmatt
     PurePath::stem_of(path).to_owned()
 }
 
-/// Returns the FTS5 expression of `query`, as v1's `_build_match_expression`
-/// builds it: each term quoted, so FTS5 reads it as a word and no operator,
-/// and the last starred under `prefix`; a raw query as written, less the
-/// white space around it; and either one with the tag after an `AND`.
-///
-/// # Errors
-///
-/// Returns [`SearchError::InvalidQuery`] for a malformed raw query paired
-/// with a tag, or [`SearchError::Index`] if the check itself fails.
-fn match_expression(query: &Query<'_>, schema: &str) -> Result<String, SearchError> {
-    let mut expression = if query.raw {
-        let expression = text::strip(query.text);
-        // Check the raw expression on its own. Wrapping `a) OR (b` would
-        // balance its parentheses and leave `a` outside the tag filter.
-        if query.tag.is_some() {
-            check_expression(expression, schema)?;
-        }
-        expression.to_owned()
-    } else {
-        let terms: Vec<&str> = text::split(query.text).collect();
-        let (last, rest) = terms
-            .split_last()
-            .expect("a non-blank query should hold a term");
-        // The terms are all required, so a term given twice is kept once,
-        // where first given; a starred last term is wider than its twin, so
-        // it is kept beside it.
-        let kept = if query.prefix { rest } else { &terms[..] };
-        let mut seen = BTreeSet::new();
-        let mut quoted_terms: Vec<String> = kept
-            .iter()
-            .filter(|term| seen.insert(**term))
-            .map(|term| quoted(term))
-            .collect();
-        if query.prefix {
-            quoted_terms.push(quoted(last) + "*");
-        }
-        quoted_terms.join(" ")
-    };
-    if let Some(tag) = query.tag {
-        expression = format!("({expression}) AND tags:{}", quoted(tag));
-    }
-    Ok(expression)
-}
-
-/// A missing full-text row referenced by a signature is damage too.
-/// A lock or a disk fault leaves the index in place.
-fn is_curable(error: &SearchError) -> bool {
-    match error {
-        SearchError::MissingDocument => true,
-        SearchError::Index(error) => matches!(
-            error.sqlite_error_code(),
-            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
-        ),
-        _ => false,
-    }
-}
-
-/// Returns the best matches in scope, breaking ties by path.
-fn rank(
-    connection: &Connection,
-    expression: &str,
-    scope: &RelativePath,
-    limit: NonZeroU64,
-    snippet_tokens: u32,
-) -> Result<Vec<Ranked>, SearchError> {
-    // The ranking selects rowids alone: SQLite builds a result column for
-    // each row that enters the best set as it scans, so a snippet chosen
-    // there would be built for rows that drop out of it.
-    let mut ranked = "SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?1".to_owned();
-    let mut parameters = vec![Value::Text(expression.to_owned())];
-    append_scope_filter(&mut ranked, &mut parameters, scope);
-    // Pages that score the same are ordered by path, so a limit cuts the
-    // same pages whatever order the index stored them in.
-    let order = format!(" ORDER BY bm25(notes_fts, {BM25_WEIGHTS}), path");
-    ranked.push_str(&format!("{order} LIMIT ?"));
-    parameters.push(Value::Integer(
-        i64::try_from(limit.get()).unwrap_or(i64::MAX),
-    ));
-    // The unary `+` keeps the test of the rowid a filter of one scan of the
-    // match, where a lookup by rowid would run the match once per row.
-    let sql = format!(
-        "SELECT path, snippet(notes_fts, 4, '{SNIPPET_START}', '{SNIPPET_END}', \
-        '{SNIPPET_ELLIPSIS}', {snippet_tokens}), bm25(notes_fts, {BM25_WEIGHTS}) \
-        FROM notes_fts WHERE notes_fts MATCH ?1 AND +rowid IN ({ranked}){order}"
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let rows = (|| {
-        let rows = statement.query_map(params_from_iter(parameters), |row| {
-            Ok(Ranked {
-                path: row.get(0)?,
-                snippet: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                rank: row.get(2)?,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()
-    })();
-    map_fts_query_error(rows, expression, CREATE_TABLES)
-}
-
-/// Checks the syntax against the same columns in an empty index, so FTS5
-/// parses the expression without searching the wiki again.
-fn check_expression(expression: &str, schema: &str) -> Result<(), SearchError> {
-    let probe = Connection::open_in_memory()?;
-    probe.execute_batch(schema)?;
-    match probe.query_row(
-        "SELECT EXISTS(SELECT 1 FROM notes_fts WHERE notes_fts MATCH ?)",
-        (expression,),
-        |_| Ok(()),
-    ) {
-        Err(rusqlite::Error::SqliteFailure(failure, message))
-            if failure.extended_code == SQLITE_ERROR =>
-        {
-            Err(SearchError::InvalidQuery {
-                expression: expression.to_owned(),
-                message: message.unwrap_or_else(|| failure.to_string()),
-            })
-        }
-        result => result.map_err(SearchError::Index),
-    }
-}
-
-/// Lock the directory that coordinates access to this index. Page searches
-/// share the cache lock. Passage refreshes take a separate exclusive lock.
-pub(crate) fn lock_index(
-    path: &Path,
-    context: Context<'_>,
-    acquire: fn(&fs::File) -> Result<(), fs::TryLockError>,
-) -> Result<fs::File, SearchError> {
-    let failure = |error| SearchError::Cache {
-        path: path.to_path_buf(),
-        error,
-    };
-    let directory = fs::File::open(path).map_err(failure)?;
-    let deadline = Instant::now() + BUSY_TIMEOUT;
-    loop {
-        context.check_interrupt()?;
-        match acquire(&directory) {
-            Ok(()) => return Ok(directory),
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(failure(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the index is busy, retry after the other operation finishes",
-                )));
-            }
-            Err(error) => return Err(failure(error.into())),
-        }
-    }
-}
-
-/// Opens the index in `cache`, writing the cache folder's
-/// `.gitignore` where it is missing.
-///
-/// A read-only log may still have a live writer. Use a private temporary
-/// database for this query rather than unlinking the index.
-fn open(cache: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
-    let files = check_files(cache)?;
-    if files.pending || (files.readonly && files.database.is_some()) {
-        // Closing the last writable handle can copy a pending log back
-        // into the database, even if our only statements were reads.
-        let mut connection =
-            Connection::open_with_flags(cache.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        connection.busy_timeout(BUSY_TIMEOUT)?;
-        if files.readonly {
-            // A damaged local header need not prevent a temporary rebuild.
-            // The directory may be writable even when the index is not.
-            check_recovery(cache, &mut connection)?;
-        } else {
-            schema(&connection.transaction()?)?;
-        }
-    }
-    let gitignore = cache.join(".gitignore");
-    if !gitignore.exists() {
-        filesystem::write_atomic(&gitignore, GITIGNORE.as_bytes(), context).map_err(|error| {
-            match error {
-                WriteAtomicError::Interrupted(interrupted) => SearchError::Interrupted(interrupted),
-                error => SearchError::Gitignore(error),
-            }
-        })?;
-    }
-    if files.readonly {
-        return Ok(Connection::open("")?);
-    }
-    connect(&cache.join(DATABASE))
-}
-
-/// Refuses links to individual files: SQLite writes the database and its
-/// journals as one unit, deriving the journal paths from the database's.
-/// Opening an empty database can delete an orphan journal, so refuse any
-/// data in a companion file without a database to identify it.
-fn check_files(cache: &Path) -> Result<IndexFiles, SearchError> {
-    let mut database = None;
-    let mut empty = true;
-    let mut pending = false;
-    let mut rollback = false;
-    let mut companion = false;
-    let mut readonly = false;
-    // Sample the database last. A peer creating it can publish a journal
-    // between probes of an absent database and its companions.
-    for suffix in DATABASE_SUFFIXES.into_iter().chain(["-journal"]).rev() {
-        let path = cache.join(format!("{DATABASE}{suffix}"));
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(SearchError::Cache { path, error }),
-        };
-        if metadata.is_symlink() || metadata.is_file() && metadata.nlink() > 1 {
-            return Err(SearchError::LinkedDatabase);
-        }
-        if !metadata.is_file() {
-            return Err(SearchError::NotFile { suffix });
-        }
-        // Mode bits alone cannot tell whether this user may write. A
-        // separate open and close could release SQLite's process locks.
-        readonly |= suffix != "-journal"
-            && matches!(
-                access(&path, Access::WRITE_OK),
-                Err(Errno::ACCESS | Errno::ROFS)
-            );
-        if suffix.is_empty() {
-            database = Some((metadata.dev(), metadata.ino()));
-            empty = metadata.len() == 0;
-        } else if metadata.len() != 0 {
-            companion = true;
-            pending |= suffix != "-shm";
-            rollback |= suffix == "-journal";
-        }
-    }
-    if empty && companion {
-        return Err(SearchError::UnknownDatabase);
-    }
-    Ok(IndexFiles {
-        database,
-        pending,
-        rollback,
-        readonly,
-    })
-}
-
-/// Checks that the database belongs to the wiki or has an unreadable
-/// header at the wiki's own cache path. A corrupt catalog cannot identify
-/// our index, so leave the files in place if the catalog is unreadable.
-fn check_recovery(cache: &Path, connection: &mut Connection) -> Result<(), SearchError> {
-    match schema(&connection.transaction()?) {
-        Err(SearchError::Index(error))
-            if error.sqlite_error_code() == Some(ErrorCode::NotADatabase)
-                && !cache.is_symlink()
-                && !cache.parent().is_some_and(Path::is_symlink) =>
-        {
-            Ok(())
-        }
-        Err(error) if is_curable(&error) => Err(SearchError::UnknownDatabase),
-        result => result.map(|_| ()),
-    }
-}
-
-/// Removes the index in the cache folder `cache`, with the files of its
-/// write-ahead log. Never leave a rollback journal without its database.
-fn discard(cache: &Path, original: &fs::Metadata) -> Result<(), SearchError> {
-    // A peer may already have rebuilt the database we failed to read.
-    let before = Some((original.dev(), original.ino()));
-    if check_files(cache)?.database != before {
-        return Ok(());
-    }
-    {
-        let path = cache.join(DATABASE);
-        let mut connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        connection.busy_timeout(BUSY_TIMEOUT)?;
-        check_recovery(cache, &mut connection)?;
-    }
-    let files = check_files(cache)?;
-    if files.database != before || files.readonly || files.rollback {
-        return Err(SearchError::UnknownDatabase);
-    }
-    for suffix in DATABASE_SUFFIXES.into_iter().rev() {
-        let path = cache.join(format!("{DATABASE}{suffix}"));
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(SearchError::Cache { path, error });
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// Opens the index at `path` in write-ahead logging, waiting out another
-/// search's lock. Changing the journal mode writes the database header,
-/// so check the schema first even before the refresh transaction.
-fn connect(path: &Path) -> Result<Connection, SearchError> {
-    let mut connection = Connection::open(path)?;
-    connection.busy_timeout(BUSY_TIMEOUT)?;
-    let mode: String = connection.query_row("PRAGMA journal_mode", (), |row| row.get(0))?;
-    if mode != "wal" {
-        schema(&connection.transaction()?)?;
-        connection.execute_batch("PRAGMA page_size=8192;")?;
-        connection.query_row("PRAGMA journal_mode=WAL", (), |_| Ok(()))?;
-    }
-    connection.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;")?;
-    Ok(connection)
-}
-
-/// Returns the table definitions SQLite itself records, including the
-/// backing tables FTS5 creates and drops along with `notes_fts`.
-fn index_tables() -> Result<&'static HashMap<String, String>, rusqlite::Error> {
-    static TABLES: OnceLock<HashMap<String, String>> = OnceLock::new();
-    if let Some(tables) = TABLES.get() {
-        return Ok(tables);
-    }
-    let connection = Connection::open_in_memory()?;
-    connection.execute_batch(CREATE_TABLES)?;
-    let mut statement = connection.prepare(OBJECTS)?;
-    let tables = statement
-        .query_map((), |row| {
-            Ok((row.get(0)?, definition(&row.get::<_, String>(1)?)))
-        })?
-        .collect::<Result<_, _>>()?;
-    Ok(TABLES.get_or_init(|| tables))
-}
-
-/// Ignores the line breaks and indentation of the table definitions.
-fn definition(sql: &str) -> String {
-    sql.split([' ', '\n'])
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace("( ", "(")
-        .replace(" )", ")")
-}
-
-/// Identifies the index before any write. A version or a table name alone
-/// can belong to another application. Require our full-text table or our
-/// versioned signatures, and refuse any objects the index does not own.
-fn schema(connection: &Transaction<'_>) -> Result<Schema, SearchError> {
-    let marked: bool = connection.query_row(
-        "SELECT application_id != 0 OR user_version != 0 \
-        FROM pragma_application_id, pragma_user_version",
-        (),
-        |row| row.get(0),
-    )?;
-    if marked {
-        return Err(SearchError::UnknownDatabase);
-    }
-    let expected = index_tables()?;
-    let mut tables = BTreeSet::new();
-    let mut legacy = None;
-    let mut statement = connection.prepare(OBJECTS)?;
-    let mut rows = statement.query(())?;
-    while let Some(row) = rows.next()? {
-        let name: String = row.get(0)?;
-        let sql = definition(&row.get::<_, String>(1)?);
-        if name == "files" && matches!(sql.as_str(), FILES_V3 | FILES_V4) {
-            legacy = Some(sql);
-        } else if expected.get(&name) != Some(&sql) {
-            return Err(SearchError::UnknownDatabase);
-        }
-        tables.insert(name);
-    }
-    if tables.is_empty() {
-        return Ok(Schema::Rebuild);
-    }
-    let version = if tables.contains("meta") {
-        match connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM meta WHERE key IS NOT 'schema_version'), \
-            (SELECT value FROM meta WHERE key = 'schema_version')",
-            (),
-            |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?)),
-        ) {
-            Ok((true, _)) => return Err(SearchError::UnknownDatabase),
-            Ok((false, version)) => version,
-            // A damaged page may leave the catalog intact but `meta`
-            // unreadable. The full-text table can still identify the index.
-            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt) => None,
-            Err(error) => return Err(error.into()),
-        }
-    } else {
-        None
-    };
-    let version = version.as_deref();
-    if !tables.contains("notes_fts") {
-        let known = matches!(
-            (legacy.as_deref(), version),
-            (Some(FILES_V3), Some("3"))
-                | (Some(FILES_V4), Some("4" | "5" | "6"))
-                | (None, Some("7" | "8" | SCHEMA_VERSION))
-        );
-        if !tables.contains("files") || !known {
-            return Err(SearchError::UnknownDatabase);
-        }
-    } else if !tables.contains("notes_fts_config") {
-        return Ok(Schema::MissingConfig);
-    } else {
-        // SQLite decides which versions it can read. Only repair an
-        // absent row, matching its key as FTS5 does.
-        match connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM notes_fts_config WHERE k = 'version' COLLATE NOCASE)",
-            (),
-            |row| row.get(0),
-        ) {
-            Ok(false) => return Ok(Schema::MissingConfig),
-            Ok(true) => {}
-            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseCorrupt) => {
-                return Ok(Schema::Rebuild);
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    if tables.len() == expected.len() && legacy.is_none() && version == Some(SCHEMA_VERSION) {
-        Ok(Schema::Current)
-    } else {
-        Ok(Schema::Rebuild)
-    }
-}
-
-/// Reads one row of [`SELECT_FILES`]. SQLite integers are signed, so keep
-/// the bits of unsigned file metadata intact in both directions.
-fn file_row<'a>(row: &'a rusqlite::Row<'_>) -> rusqlite::Result<(&'a str, Signature, Option<i64>)> {
-    let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-    let signature = Signature {
-        mtime: (row.get(1)?, row.get(2)?),
-        ctime: (row.get(3)?, row.get(4)?),
-        size: row.get::<_, i64>(5)?.cast_unsigned(),
-        dev: row.get::<_, i64>(6)?.cast_unsigned(),
-        ino: row.get::<_, i64>(7)?.cast_unsigned(),
-    };
-    Ok((path, signature, row.get(8)?))
-}
-
-/// Loads the cached signatures in walk order. A broken index or a path
-/// outside the walk needs a refresh regardless of the signatures.
-fn cached_signatures(
-    connection: &Transaction<'_>,
-    files: &[&RelativePath],
-    context: Context<'_>,
-) -> Result<Option<Vec<Stat>>, SearchError> {
-    context.check_interrupt()?;
-    if schema(connection)? != Schema::Current {
-        return Ok(None);
-    }
-    let positions: HashMap<_, _> = files
-        .iter()
-        .enumerate()
-        .map(|(i, file)| (file.as_str(), i))
-        .collect();
-    let mut cached = vec![Stat::Gone; files.len()];
-    let mut statement = connection.prepare(SELECT_FILES)?;
-    let mut rows = statement.query(())?;
-    let mut documents = 0;
-    while let Some(row) = rows.next()? {
-        context.check_interrupt()?;
-        let (path, signature, rowid) = file_row(row)?;
-        let Some(&i) = positions.get(path) else {
-            return Ok(None);
-        };
-        cached[i] = Stat::Present(signature);
-        documents += i64::from(rowid.is_some());
-    }
-    Ok((documents == document_count(connection)?).then_some(cached))
-}
-
-/// FTS5 keeps one document size per searchable page. A lost signature
-/// would leave a duplicate on refresh, and a lost document a silent miss.
-fn document_count(connection: &Connection) -> rusqlite::Result<i64> {
-    connection.query_row("SELECT count(*) FROM notes_fts_docsize", (), |row| {
-        row.get(0)
-    })
-}
-
-/// Brings the index level with `files` below the wiki's root `root` and
-/// runs `query` in the same transaction. The rows of pages gone are dropped,
-/// and each page whose signature changed is read again, in path order.
-///
-/// Warm queries whose files match the index return after a read-only check
-/// without taking a write lock. Otherwise the write lock is taken first, so
-/// two searches that refresh at once take turns. A page that cannot be read
-/// keeps the row it had, with a read-skip notice. One never indexed that is
-/// not UTF-8 or not a regular file is recorded with no row, so it is not
-/// read again until it changes; one whose read failed otherwise is not
-/// recorded, so the next search reads it again, since a read can fail
-/// transiently without a change to the file. A page larger than memory
-/// holds fails the refresh.
-fn refresh<T>(
-    connection: &mut Connection,
-    root: &Path,
-    files: &[&RelativePath],
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-    query: impl FnOnce(&Connection) -> Result<T, SearchError>,
-) -> Result<T, SearchError> {
-    let inspect = |path: &mut PathBuf, file: &&RelativePath| {
-        path.clear();
-        path.push(root);
-        path.push(file.as_str());
-        let stat = match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.is_file() => {
-                Stat::Present(Signature::from_metadata(&metadata))
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Stat::Gone,
-            Ok(_) | Err(_) => Stat::Failed,
-        };
-        Ok::<_, Interrupted>(stat)
-    };
-    // Read the signatures from one snapshot while the workers stat the
-    // same paths. Only the calling thread touches the SQLite connection.
-    let snapshot = connection.transaction()?;
-    let mut stats = Vec::new();
-    let cached = rayon::in_place_scope(|scope| {
-        scope.spawn(|_| {
-            stats = parallel::map_with_scratch(files, context, PathBuf::new, inspect);
-        });
-        cached_signatures(&snapshot, files, context)
-    });
-    let stats = stats.into_iter().collect::<Result<Vec<_>, _>>()?;
-    let mut skipped = BTreeSet::new();
-    for (file, stat) in files.iter().zip(&stats) {
-        if *stat == Stat::Failed {
-            skipped.insert(file.as_str());
-        }
-    }
-    // The writer would also keep the previous entry after a failed stat.
-    let current = cached?.is_some_and(|cached| {
-        cached
-            .into_iter()
-            .zip(&stats)
-            .all(|(old, &new)| new == Stat::Failed || old == new)
-    });
-    let transaction = if current {
-        snapshot
-    } else {
-        drop(snapshot);
-        // Keep the walk's spelling. Two paths of one name in NFC may name
-        // distinct pages or even belong to distinct scopes.
-        let mut present = HashMap::with_capacity(stats.len());
-        for (&file, stat) in files.iter().zip(stats) {
-            if let Stat::Present(signature) = stat {
-                present.insert(
-                    file.as_str(),
-                    Present {
-                        file,
-                        signature,
-                        unchanged: false,
-                        fts_rowid: None,
-                    },
-                );
-            }
-        }
-        // A writer may hold the lock for an entire rebuild. Give SQLite short
-        // waits so an interrupt can stop the refresh before the full timeout.
-        let deadline = Instant::now() + BUSY_TIMEOUT;
-        connection.busy_timeout(Duration::from_millis(50))?;
-        let transaction = loop {
-            context.check_interrupt()?;
-            match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
-                Err(error)
-                    if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
-                        && Instant::now() < deadline =>
-                {
-                    continue;
-                }
-                result => break result?,
-            }
-        };
-        transaction.busy_timeout(BUSY_TIMEOUT)?;
-        refresh_changes(&transaction, root, &mut present, context, &mut skipped)?;
-        transaction
-    };
-    // Another writer may have an older walk. Keep this snapshot through
-    // ranking, and commit a successful refresh even for an invalid query.
-    let result = query(&transaction);
-    transaction.commit()?;
-    notices.extend(skipped.into_iter().map(|path| Notice::ReadSkip {
-        path: path.to_owned(),
-    }));
-    result
-}
-
-/// Rechecks the index under its write lock and applies all changes together.
-fn refresh_changes<'a>(
-    transaction: &Transaction<'_>,
-    root: &Path,
-    present: &mut HashMap<&'a str, Present<'a>>,
-    context: Context<'_>,
-    skipped: &mut BTreeSet<&'a str>,
-) -> Result<(), SearchError> {
-    ensure_schema(transaction)?;
-    let mut removed: Vec<(String, Option<i64>)> = Vec::new();
-    let mut existing_rows = 0_usize;
-    {
-        let mut statement = transaction.prepare(SELECT_FILES)?;
-        let mut rows = statement.query(())?;
-        while let Some(row) = rows.next()? {
-            context.check_interrupt()?;
-            existing_rows += 1;
-            let (path, signature, fts_rowid) = file_row(row)?;
-            if let Some(entry) = present.get_mut(path) {
-                entry.fts_rowid = fts_rowid;
-                if entry.signature == signature {
-                    entry.unchanged = true;
-                }
-            } else if !skipped.contains(path) {
-                removed.push((path.to_owned(), fts_rowid));
-            }
-        }
-    }
-    let mut changed: Vec<&str> = present
-        .iter()
-        .filter(|(_, entry)| !entry.unchanged)
-        .map(|(&path, _)| path)
-        .collect();
-    changed.sort_unstable();
-
-    let changed_bytes = changed.iter().fold(0_u64, |acc, path| {
-        acc.saturating_add(present[*path].signature.size)
-    });
-    let (cache_kib, hashsize_bytes, batch_size, queue_depth) = if changed_bytes >= 128 * 1024 * 1024
-    {
-        (Some(32_768_u32), Some(33_554_432_u32), 512_usize, 2_usize)
-    } else if changed_bytes >= 32 * 1024 * 1024 {
-        (Some(16_384_u32), Some(16_777_216_u32), 512_usize, 2_usize)
-    } else if changed_bytes >= 8 * 1024 * 1024 {
-        (Some(4_096_u32), Some(4_194_304_u32), 256_usize, 1_usize)
-    } else {
-        (None, None, 256_usize, 1_usize)
-    };
-    if let Some(kib) = cache_kib {
-        transaction.execute_batch(&format!("PRAGMA cache_size=-{kib};"))?;
-    }
-    let hashsize = hashsize_bytes.unwrap_or(1_048_576);
-
-    if !removed.is_empty() {
-        removed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        let mut delete_fts =
-            transaction.prepare("DELETE FROM notes_fts WHERE rowid = ? AND path = ?")?;
-        let mut delete_file = transaction.prepare("DELETE FROM files WHERE path = ?")?;
-        for (path, rowid) in &removed {
-            context.check_interrupt()?;
-            if let Some(rowid) = rowid
-                && delete_fts.execute((*rowid, path))? == 0
-            {
-                return Err(SearchError::MissingDocument);
-            }
-            delete_file.execute((path.as_str(),))?;
-        }
-    }
-
-    // The pages are read in parallel, and their rows written in path order,
-    // so the rows and the notices come out the same on every run. For large
-    // refreshes, pipeline bounded batches from Rayon into the single SQLite
-    // writer to cap peak RSS and overlap extraction with FTS5 indexing.
-    let read_one = |path: &&str| -> Result<Read, SearchError> {
-        let entry = present[*path];
-        match read::read_text(root, entry.file) {
-            Ok(text) => {
-                fields(entry.file, text)
-                    .map(Read::Fields)
-                    .map_err(|error| SearchError::ReadField {
-                        path: entry.file.clone(),
-                        error,
-                    })
-            }
-            Err(ReadError::Os { path, error }) if error.kind() == io::ErrorKind::OutOfMemory => {
-                Err(SearchError::Read(ReadError::Os { path, error }))
-            }
-            Err(
-                ReadError::Decode { .. } | ReadError::NotFile { .. } | ReadError::IndexLink { .. },
-            ) => Ok(Read::Unreadable),
-            Err(ReadError::Os { .. }) => Ok(Read::Failed),
-        }
-    };
-
-    if !changed.is_empty() {
-        let configure = (existing_rows == 0 || hashsize_bytes.is_some()).then_some(hashsize);
-        let mut statements = WriteStatements::prepare(transaction, configure)?;
-        let read = |paths: &[&str]| {
-            context.time(|| Stage::Read, || parallel::map(paths, context, read_one))
-        };
-        let mut write = |paths: &[&'a str], reads| {
-            context.check_interrupt()?;
-            write_batch_stmts(transaction, &mut statements, present, paths, reads, skipped)
-        };
-        // Give each batch the same source-byte budget as the FTS5 hash.
-        // Read a larger page alone, without queuing other large pages.
-        let (batches, oversized) = page_batches(&changed, present, batch_size, u64::from(hashsize));
-        // The writer must never block a pool worker waiting for another
-        // worker in the same pool. A single batch needs no channel either.
-        if oversized || batches.len() == 1 || rayon::current_thread_index().is_some() {
-            for paths in batches {
-                write(paths, read(paths)?)?;
-            }
-        } else {
-            rayon::in_place_scope(|scope| {
-                let (sender, receiver) = mpsc::sync_channel(queue_depth);
-                scope.spawn(move |_| {
-                    for paths in batches {
-                        let reads = read(paths);
-                        let failed = reads.is_err();
-                        if sender.send((paths, reads)).is_err() || failed {
-                            break;
-                        }
-                    }
-                });
-                // Returning drops the receiver before the scope joins the
-                // reader, so a failed write wakes a reader blocked in send.
-                for (paths, reads) in receiver {
-                    write(paths, reads?)?;
-                }
-                Ok::<_, SearchError>(())
-            })?;
-        }
-    }
-
-    Ok(())
-}
-
-/// Splits changed pages in path order at either the page or the byte
-/// limit. Returns whether a single page exceeds the budget.
-fn page_batches<'p, 'a>(
-    changed: &'p [&'a str],
-    present: &HashMap<&str, Present<'_>>,
-    pages: usize,
-    bytes: u64,
-) -> (Vec<&'p [&'a str]>, bool) {
-    let mut batches = Vec::new();
-    let mut start = 0;
-    let mut used = 0_u64;
-    let mut oversized = false;
-    for (end, &path) in changed.iter().enumerate() {
-        let size = present[path].signature.size;
-        if end > start && (end - start == pages || used.saturating_add(size) > bytes) {
-            batches.push(&changed[start..end]);
-            start = end;
-            used = 0;
-        }
-        oversized |= size > bytes;
-        used += size;
-    }
-    if start < changed.len() {
-        batches.push(&changed[start..]);
-    }
-    (batches, oversized)
-}
-
-/// Prepared SQLite statements reused across batched FTS5 writes.
-struct WriteStatements<'tx> {
-    /// Set the hash budget only if the refresh writes full-text rows.
-    hashsize: Option<u32>,
-    /// Checks all the columns of an existing full-text row.
-    same_fts: rusqlite::Statement<'tx>,
-    /// Inserts or updates a row in `files`.
-    upsert_file: rusqlite::Statement<'tx>,
-    /// Reuses a page's rowid, or lets SQLite choose one for a new page.
-    replace_fts: rusqlite::Statement<'tx>,
-}
-
-impl<'tx> WriteStatements<'tx> {
-    /// Prepares the SQLite statements needed to write page batches.
-    fn prepare(
-        transaction: &'tx Transaction<'_>,
-        hashsize: Option<u32>,
-    ) -> Result<Self, rusqlite::Error> {
-        Ok(Self {
-            hashsize,
-            same_fts: transaction.prepare(
-                "SELECT title IS ? AND desc IS ? AND headings IS ? AND tags IS ? \
-                AND body IS ? AND folder IS ? FROM notes_fts WHERE path = ? AND rowid = ?",
-            )?,
-            upsert_file: transaction.prepare(
-                "INSERT INTO files(path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
-                    size, dev, ino, fts_rowid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(path) DO UPDATE SET
-                    mtime_sec=excluded.mtime_sec, mtime_nsec=excluded.mtime_nsec,
-                    ctime_sec=excluded.ctime_sec, ctime_nsec=excluded.ctime_nsec,
-                    size=excluded.size, dev=excluded.dev, ino=excluded.ino,
-                    fts_rowid=excluded.fts_rowid",
-            )?,
-            replace_fts: transaction.prepare(
-                "INSERT OR REPLACE INTO notes_fts(title, desc, headings, tags, body, folder, path, rowid) \
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            )?,
-        })
-    }
-}
-
-/// Inserts or updates a batch of read pages using already-prepared SQLite
-/// statements.
-fn write_batch_stmts<'a>(
-    transaction: &Transaction<'_>,
-    statements: &mut WriteStatements<'_>,
-    present: &HashMap<&str, Present<'_>>,
-    paths: &[&'a str],
-    reads: Vec<Read>,
-    skipped: &mut BTreeSet<&'a str>,
-) -> Result<(), SearchError> {
-    for (&path, read) in paths.iter().zip(reads) {
-        let entry = present[path];
-        let fts_rowid = match read {
-            Read::Fields(fields) => {
-                let headings = fts_text(&fields.headings);
-                let body = fts_text(fields.body());
-                let row = (
-                    &fields.title,
-                    &fields.desc,
-                    &headings,
-                    &fields.tags,
-                    &body,
-                    PurePath::parent_of(path),
-                    path,
-                    entry.fts_rowid,
-                );
-                // Both chmod and an edit that restores mtime change ctime.
-                // Reread either way, but only retokenize changed text.
-                if entry.fts_rowid.is_some()
-                    && statements
-                        .same_fts
-                        .query_row(row, |row| row.get(0))
-                        .optional()?
-                        .ok_or(SearchError::MissingDocument)?
-                {
-                    entry.fts_rowid
-                } else {
-                    if let Some(bytes) = statements.hashsize.take() {
-                        transaction.execute(
-                            "INSERT INTO notes_fts(notes_fts, rank) VALUES('hashsize', ?)",
-                            (i64::from(bytes),),
-                        )?;
-                    }
-                    statements.replace_fts.execute(row)?;
-                    Some(transaction.last_insert_rowid())
-                }
-            }
-            Read::Unreadable | Read::Failed => {
-                skipped.insert(path);
-                if entry.fts_rowid.is_some() || matches!(read, Read::Failed) {
-                    continue;
-                }
-                None
-            }
-        };
-        let signature = entry.signature;
-        statements.upsert_file.execute((
-            path,
-            signature.mtime.0,
-            signature.mtime.1,
-            signature.ctime.0,
-            signature.ctime.1,
-            signature.size.cast_signed(),
-            signature.dev.cast_signed(),
-            signature.ino.cast_signed(),
-            fts_rowid,
-        ))?;
-    }
-    Ok(())
-}
-
-/// Rebuilds all the index tables together if one is missing or their
-/// version differs.
-fn ensure_schema(transaction: &Transaction<'_>) -> Result<(), SearchError> {
-    match schema(transaction)? {
-        Schema::Current => {
-            let documents: i64 =
-                transaction
-                    .query_row("SELECT count(fts_rowid) FROM files", (), |row| row.get(0))?;
-            if documents == document_count(transaction)? {
-                return Ok(());
-            }
-        }
-        Schema::Rebuild => {}
-        Schema::MissingConfig => {
-            // FTS5 reads its format version when connecting to the table,
-            // even for DROP. Take that row from a fresh table of its own.
-            transaction.execute_batch(
-                "CREATE VIRTUAL TABLE temp.fresh USING fts5(body);
-                CREATE TABLE IF NOT EXISTS notes_fts_config (k, v);
-                INSERT INTO notes_fts_config SELECT * FROM temp.fresh_config WHERE k = 'version';
-                DROP TABLE temp.fresh;",
-            )?;
-        }
-    }
-    transaction.execute_batch(
-        "DROP TABLE IF EXISTS notes_fts;
-        DROP TABLE IF EXISTS files;
-        DROP TABLE IF EXISTS meta;",
-    )?;
-    transaction.execute_batch(CREATE_TABLES)?;
-    transaction.execute(
-        "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
-        (SCHEMA_VERSION,),
-    )?;
-    Ok(())
-}
-
 /// Byte ranges in the joined title point to the indexed components even
 /// when a name also occurs inside a longer title.
 struct IndexedTitle {
@@ -1903,10 +614,7 @@ struct IndexedTitle {
 }
 
 /// Joins the stem, name and title once each. Equal fields share a range.
-fn indexed_title(
-    stem: &str,
-    block: &wiki_format::Frontmatter,
-) -> Result<IndexedTitle, ReadFieldError> {
+fn indexed_title(stem: &str, block: &Frontmatter) -> Result<IndexedTitle, ReadFieldError> {
     let name = block.name()?.unwrap_or_default();
     let title = block.title()?;
     let mut text = stem.to_owned();
@@ -1932,42 +640,15 @@ fn indexed_title(
     })
 }
 
-/// Returns the fields of the page `path` whose text is `text`, as v1's
-/// `_read_fields` reads them: the title is the page's stem, then its name
-/// and its title where each is set and differs from those before it.
-fn fields(path: &RelativePath, text: String) -> Result<Fields, ReadFieldError> {
-    let (frontmatter, body) = wiki_format::parse_page(&text);
-    let body_start = text.len() - body.len();
-    debug_assert_eq!(&text[body_start..], body);
-    let stem = PurePath::stem_of(path.as_str());
-    let (title, desc, tags) = match frontmatter {
-        Some(frontmatter) => {
-            let title = indexed_title(stem, &frontmatter)?.text;
-            let desc = frontmatter.desc()?.unwrap_or_default().into_owned();
-            let tags = frontmatter
-                .read_field("tags")?
-                .unwrap_or_default()
-                .into_owned();
-            (title, desc, tags)
-        }
-        None => (stem.to_owned(), String::new(), String::new()),
-    };
-    let headings = HEADING.findall(body).join(" ");
-    Ok(Fields {
-        title,
-        desc,
-        headings,
-        tags,
-        source: text,
-        body_start,
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::sync::atomic::AtomicBool;
 
     use super::*;
+    use crate::notice::Notice;
+    use crate::search::refresh::run as refresh;
+    use crate::search::store::connect;
 
     /// Query the reader's own snapshot without refreshing it again.
     fn paths(snapshot: &Connection, expression: &str) -> Result<Vec<String>, SearchError> {

@@ -1,19 +1,15 @@
-//! Deterministic entity, wikilink, revision, and topic extraction for
-//! structural retrieval and derived-cache maps.
+//! Entity mentions, wikilinks, revisions and topics for passage search and maps.
 
 use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::sync::LazyLock;
 
 use wiki_format::CommentBlock;
 use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
 use wiki_format::ScalarStyle;
 use wiki_format::ScalarTag;
-use wiki_pytext::re::Flags;
-use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
 use wiki_pytext::unicode;
 
@@ -22,7 +18,12 @@ use crate::evidence::is_closing_fence;
 use crate::evidence::opening_fence;
 use crate::lint;
 
-/// Structural entity category extracted deterministically from page text.
+mod mentions;
+mod topics;
+
+pub(crate) use crate::anchors::topics::extract_topic_terms;
+
+/// Entity categories in the order used to sort mentions on a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum AnchorKind {
     /// Explicit Markdown wikilink (`[[target]]` or `[[target|alias]]`).
@@ -54,7 +55,7 @@ impl AnchorKind {
     }
 }
 
-/// One entity anchor mention found on a 1-based physical line of a page.
+/// All occurrences of one entity on a physical line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExtractedAnchor {
     /// Entity category.
@@ -87,218 +88,21 @@ pub(crate) struct RevisionSpec {
     pub(crate) supersedes: Vec<String>,
 }
 
-/// Email address matcher.
-static EMAIL_RE: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(
-        r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
-        Flags::default(),
-    )
-    .expect("email regex should compile")
-});
-
-/// Handle matcher (`@username`, preceded by start-of-line or whitespace/punctuation).
-static HANDLE_RE: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(
-        r"(?:^|[\s(\[,;:])(@[A-Za-z][A-Za-z0-9_-]{2,31})\b",
-        Flags::default(),
-    )
-    .expect("handle regex should compile")
-});
-
-/// Ticket / project code matcher (`PROJ-123`, `INC-902`, `PR-249`).
-static TICKET_RE: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(r"\b[A-Z]{2,8}-[0-9]{1,6}\b", Flags::default())
-        .expect("ticket regex should compile")
-});
-
-/// Hyphenated/underscored technical identifier (`service-router`, `api_v2`).
-static IDENTIFIER_RE: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(r"\b[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+\b", Flags::default())
-        .expect("identifier regex should compile")
-});
-
-/// Multi-word Title-Case proper name sequence (`Sarah Chen`, `Project Phoenix`).
-static PROPER_RE: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(
-        r"\b[A-Z][a-z]{2,}(?: [A-Z][a-z]{2,}){1,2}\b",
-        Flags::default(),
-    )
-    .expect("proper-name regex should compile")
-});
-
-/// Common sentence-initial capitalized words excluded from proper-name anchors.
-const PROPER_STOP_LEADING: &[&str] = &[
-    "after", "all", "also", "and", "any", "are", "because", "before", "between", "both", "but",
-    "can", "could", "did", "does", "during", "each", "for", "from", "had", "has", "have", "here",
-    "how", "however", "into", "just", "last", "many", "may", "might", "more", "most", "must",
-    "never", "next", "not", "now", "one", "only", "other", "our", "over", "please", "same",
-    "should", "since", "some", "still", "such", "than", "that", "the", "their", "them", "then",
-    "there", "these", "they", "this", "those", "through", "two", "under", "until", "very", "was",
-    "were", "what", "when", "where", "which", "while", "who", "why", "will", "with", "would",
-    "yes", "you", "your",
-];
-
-/// Topic stopwords excluded from `wiki map --topics` scoring.
-const TOPIC_STOPWORDS: &[&str] = &[
-    "about",
-    "after",
-    "again",
-    "against",
-    "all",
-    "also",
-    "and",
-    "any",
-    "are",
-    "around",
-    "because",
-    "been",
-    "before",
-    "being",
-    "below",
-    "between",
-    "both",
-    "but",
-    "can",
-    "could",
-    "did",
-    "does",
-    "doing",
-    "done",
-    "down",
-    "during",
-    "each",
-    "even",
-    "every",
-    "few",
-    "for",
-    "from",
-    "further",
-    "get",
-    "got",
-    "had",
-    "has",
-    "have",
-    "having",
-    "her",
-    "here",
-    "hers",
-    "herself",
-    "him",
-    "himself",
-    "his",
-    "how",
-    "into",
-    "its",
-    "itself",
-    "just",
-    "know",
-    "like",
-    "make",
-    "many",
-    "may",
-    "might",
-    "more",
-    "most",
-    "much",
-    "must",
-    "need",
-    "new",
-    "not",
-    "now",
-    "off",
-    "once",
-    "one",
-    "only",
-    "other",
-    "our",
-    "ours",
-    "out",
-    "over",
-    "own",
-    "please",
-    "really",
-    "right",
-    "said",
-    "same",
-    "see",
-    "she",
-    "should",
-    "since",
-    "some",
-    "still",
-    "such",
-    "sure",
-    "take",
-    "than",
-    "thanks",
-    "that",
-    "the",
-    "their",
-    "theirs",
-    "them",
-    "themselves",
-    "then",
-    "there",
-    "these",
-    "they",
-    "thing",
-    "things",
-    "think",
-    "this",
-    "those",
-    "through",
-    "time",
-    "today",
-    "too",
-    "two",
-    "under",
-    "until",
-    "use",
-    "used",
-    "using",
-    "very",
-    "want",
-    "was",
-    "way",
-    "well",
-    "were",
-    "what",
-    "when",
-    "where",
-    "which",
-    "while",
-    "who",
-    "whom",
-    "why",
-    "will",
-    "with",
-    "without",
-    "work",
-    "would",
-    "yeah",
-    "yes",
-    "you",
-    "your",
-    "yours",
-];
-
-/// Normalizes an entity name through Unicode NFC and Python-compatible
-/// lowercasing while collapsing surrounding whitespace.
+/// Trims surrounding whitespace, normalizes to NFC and lowercases the result.
 #[must_use]
 pub(crate) fn normalize_entity_name(value: &str) -> String {
     let nfc = unicode::nfc(text::strip(value));
     text::lower(&nfc)
 }
 
-/// Extracts explicit revision metadata (`memory_id`, `supersedes`)
-/// from frontmatter.
+/// Reads a page's revision ID and the IDs it supersedes.
 #[must_use]
 pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> RevisionSpec {
-    let Some(fm) = frontmatter else {
+    let Some(frontmatter) = frontmatter else {
         return RevisionSpec::default();
     };
     // A quoted or explicitly string-tagged "null" is still a valid ID.
-    let field = |key| match fm.block().field(key) {
+    let field = |key| match frontmatter.block().field(key) {
         Some(FieldValue::Scalar(value)) if value.tag == ScalarTag::Null.as_str() => None,
         field => field,
     };
@@ -310,32 +114,39 @@ pub(crate) fn extract_revision_spec(frontmatter: Option<&Frontmatter>) -> Revisi
     .map(str::to_owned);
     // Only a plain scalar is shorthand for comma-separated IDs. Quoted
     // scalars and sequence items can contain commas of their own.
-    let ids = match field("supersedes") {
+    let supersedes = match field("supersedes") {
         Some(FieldValue::Scalar(value)) if value.style == ScalarStyle::Plain => {
-            value.text.split(',').map(str::to_owned).collect()
+            revision_ids(value.text.split(','))
         }
-        Some(FieldValue::Scalar(value)) => vec![value.text.clone()],
-        Some(FieldValue::Collection) => fm.scalar_sequence("supersedes").unwrap_or_default(),
+        Some(FieldValue::Scalar(value)) => revision_ids([value.text.as_str()]),
+        Some(FieldValue::Collection) => {
+            let ids = frontmatter
+                .scalar_sequence("supersedes")
+                .unwrap_or_default();
+            revision_ids(ids.iter().map(String::as_str))
+        }
         None => Vec::new(),
     };
-    let mut seen = BTreeSet::new();
-    let supersedes = ids
-        .iter()
-        .map(|id| text::strip(id))
-        .filter(|id| !id.is_empty() && seen.insert(*id))
-        .map(str::to_owned)
-        .collect();
     RevisionSpec {
         memory_id,
         supersedes,
     }
 }
 
-/// Extracts deterministic entity anchors and wikilinks from a page's body
-/// lines with their original source locations.
+/// Keeps each nonempty ID once in its original order.
+fn revision_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    ids.into_iter()
+        .map(text::strip)
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Extracts one mention per entity per line and one edge per page link.
 ///
-/// Respects normal Markdown code fences (` ``` `) while keeping `~~~~text` /
-/// `~~~text` transcript containers searchable so archived logs yield anchors.
+/// Transcript fences (bare tildes or `~~~text`) still yield tickets and names.
+/// Only prose contributes wikilinks.
 #[must_use]
 pub(crate) fn extract_anchors(
     body: &str,
@@ -350,123 +161,68 @@ pub(crate) fn extract_anchors(
     let (masked, suppressed) = lint::link_prose(body);
     let columns = LazyCell::new(|| wiki_format::prose_columns(body));
     let lines = text::split_lines(body).zip(masked.split('\n'));
-    for (offset, (line, prose)) in lines.enumerate() {
+    for (offset, (raw, prose)) in lines.enumerate() {
         let source = &records[offset];
-        // Transcript containers still yield tickets and names. Only prose
-        // contributes wikilinks, even inside an archived conversation.
-        if let Some((fence_char, fence_len, is_transcript)) = fence {
-            if is_closing_fence(line, fence_char, fence_len) {
+        let line = if let Some((marker, length, transcript)) = fence {
+            if is_closing_fence(raw, marker, length) {
                 fence = None;
                 continue;
             }
-            if !is_transcript {
+            if !transcript {
                 continue;
             }
-        } else if !in_comment(offset, line)
-            && let Some((fence_char, fence_len)) = opening_fence(line)
+            raw
+        } else if !in_comment(offset, raw)
+            && let Some((marker, length)) = opening_fence(raw)
         {
-            let trimmed = line.trim_start_matches(' ');
-            let info = text::lower(text::strip(&trimmed[fence_len..]));
-            let is_transcript = fence_char == b'~' && (info == "text" || info.is_empty());
-            fence = Some((fence_char, fence_len, is_transcript));
+            let trimmed = raw.trim_start_matches(' ');
+            let info = text::lower(text::strip(&trimmed[length..]));
+            let transcript = marker == b'~' && (info == "text" || info.is_empty());
+            fence = Some((marker, length, transcript));
             continue;
-        }
-
-        let split = line.len() > max_bytes;
-        let line = if fence.is_some() { line } else { prose };
-        // Examples in no-lint regions contribute neither mentions nor links.
+        } else {
+            prose
+        };
+        // A no-lint region can contain either end of a fence.
         if suppressed.contains(&(offset + 1)) {
             continue;
         }
 
-        // Only a hard split can place parts of a line in different chunks.
-        // Inline code and comments shorten the prose we search.
-        let bytes = |range: Range<usize>| {
-            if !split {
-                return source.raw_start..source.raw_end;
-            }
-            let byte = |column| {
-                let column = if line.len() == source.decoded_end - source.decoded_start {
-                    column
-                } else {
-                    columns(offset, column)
-                };
-                source.raw_start + column as u64
+        let split = raw.len() > max_bytes;
+        let source_byte = |column| {
+            let column = if raw.len() == line.len() {
+                column
+            } else {
+                columns(offset, column)
             };
-            byte(range.start)..byte(range.end - 1) + 1
+            source.raw_start + column as u64
         };
-
-        // Keep the first spelling of each entity on this line. The map
-        // orders mentions by kind and name regardless of encounter order.
-        let mut mentions = BTreeMap::new();
-        let mut record = |kind, display: &str, range| {
-            let (_, occurrences) = mentions
-                .entry((kind, normalize_entity_name(display)))
-                .or_insert_with(|| (display.to_owned(), Vec::with_capacity(1)));
-            if split || occurrences.is_empty() {
-                occurrences.push(range);
-            }
-        };
-
-        for matched in lint::WIKILINK.finditer(prose) {
-            // Lint diagnoses unfinished links too. Only follow closed ones.
-            if !prose[matched.end()..].starts_with("]]") {
-                continue;
-            }
-            let written = matched.get(1).expect("a wikilink should have a target");
-            let (_, page_target, anchor) = lint::wikilink_parts(written);
-            if page_target.contains('[') || page_target.is_empty() && anchor.is_empty() {
-                continue;
-            }
-            let display = matched
-                .get(2)
-                .map(text::strip)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(if page_target.is_empty() {
-                    anchor
-                } else {
-                    page_target
-                });
-            let range = bytes(matched.start()..matched.end() + 2);
-            if !page_target.is_empty() {
+        // Keep the first spelling on this line and sort by kind and name.
+        let mut by_name = BTreeMap::new();
+        for mention in mentions::wikilinks(prose).chain(mentions::entities(line)) {
+            // A split line can span chunks. Map the last included byte so
+            // a hidden comment just after the match stays outside its span.
+            let bytes = if split {
+                source_byte(mention.bytes.start)..source_byte(mention.bytes.end - 1) + 1
+            } else {
+                source.raw_start..source.raw_end
+            };
+            if let Some(target) = mention.page_target {
                 wikilinks.push(ExtractedWikilink {
-                    page_target: page_target.to_owned(),
-                    bytes: range.clone(),
+                    page_target: target.to_owned(),
+                    bytes: bytes.clone(),
                 });
             }
-            record(AnchorKind::Wikilink, display, range);
-        }
 
-        // Word boundaries can require backtracking on Unicode input. When
-        // a line exhausts the engine's stack, keep the mentions found so far.
-        for (kind, pattern) in [
-            (AnchorKind::Email, &*EMAIL_RE),
-            (AnchorKind::Handle, &*HANDLE_RE),
-            (AnchorKind::Ticket, &*TICKET_RE),
-            (AnchorKind::Identifier, &*IDENTIFIER_RE),
-            (AnchorKind::Proper, &*PROPER_RE),
-        ] {
-            for matched in pattern.try_finditer(line).map_while(Result::ok) {
-                // Only the handle pattern captures a group, to omit the
-                // preceding delimiter from the displayed name.
-                let range = matched.span(1).unwrap_or_else(|| matched.range());
-                let display = &line[range.clone()];
-                if kind == AnchorKind::Identifier && display.len() < 4 {
-                    continue;
-                }
-                if kind == AnchorKind::Proper {
-                    let first = display.split(' ').next().unwrap_or_default();
-                    if PROPER_STOP_LEADING
-                        .binary_search(&text::lower(first).as_str())
-                        .is_ok()
-                    {
-                        continue;
-                    }
-                }
-                record(kind, display, bytes(range));
+            let key = (mention.kind, normalize_entity_name(mention.display));
+            let (_, occurrences) = by_name
+                .entry(key)
+                .or_insert_with(|| (mention.display.to_owned(), Vec::with_capacity(1)));
+            if split || occurrences.is_empty() {
+                occurrences.push(bytes);
             }
         }
-        for ((kind, normalized), (display, occurrences)) in mentions {
+        for ((kind, normalized), (display, occurrences)) in by_name {
             anchors.push(ExtractedAnchor {
                 kind,
                 normalized,
@@ -477,21 +233,4 @@ pub(crate) fn extract_anchors(
         }
     }
     (anchors, wikilinks)
-}
-
-/// Tokenizes content keywords from `source` for corpus-weighted topic maps.
-#[must_use]
-pub(crate) fn extract_topic_terms(source: &str) -> Vec<String> {
-    let mut terms = Vec::new();
-    for raw in text::split(source) {
-        let cleaned = text::lower(raw.trim_matches(|ch: char| !unicode::ALNUM.contains(ch)));
-        if text::len(&cleaned) < 3 || cleaned.chars().all(|ch| ch.is_ascii_digit()) {
-            continue;
-        }
-        if TOPIC_STOPWORDS.binary_search(&cleaned.as_str()).is_ok() {
-            continue;
-        }
-        terms.push(cleaned);
-    }
-    terms
 }

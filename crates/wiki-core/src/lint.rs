@@ -1,23 +1,9 @@
-//! What `lint` reports of a wiki: its issues, each as v1's `Issue`, and
-//! what the checks of one file read.
+//! Read-only checks of a wiki and the issues reported by `lint`.
 //!
-//! The check of one file is made of parts, v1's helpers, each taking what
-//! it reads of a [`CheckedFile`], of the caller's mask of its text or of
-//! the wiki's settings. The check that composes them, [`Checks`], returns
-//! the file's [`Findings`]: its issues in the order v1 emits them, what it
-//! noticed, and the failure that ended it, where one did.
-//! The check runs in the stage of the plan that holds the file's text, a
-//! page's in the stage that plans the page and an index's in the stage
-//! that builds its rows, so `lint` reads no file a second time, and it
-//! reads the block the planner read, so it composes no text again.
-//! A wiki's fence, the host's or a guest's, is drawn once a run, and v1
-//! notices one git cannot draw at the first file that asks it, so a check
-//! keeps what it noticed as a [`Noticed`](crate::link::Noticed), which
-//! [`pass`] places in v1's order of files. A fence is keyed by its wiki,
-//! as v1 holds one wiki for the host and one for each guest folder; a
-//! guest whose settings fail fails each file that needs it, so the first
-//! in v1's order ends the run.
-//! The command line renders the issues: an engine operation prints nothing.
+//! Workers run [`Checks`] while the planner still has each file's text and
+//! parsed frontmatter. [`pass`] collects their [`Findings`] in walk order
+//! after the plan succeeds. This keeps failures and the first warning about
+//! each wiki's Git ignore rules independent of worker scheduling.
 
 use wiki_format::Frontmatter;
 use wiki_pytext::json::Int;
@@ -52,26 +38,17 @@ pub use crate::lint::links::WIKILINK;
 pub(crate) use crate::lint::links::link_prose;
 pub(crate) use crate::lint::links::wikilink_parts;
 
-/// One issue of `lint`: the line v1 prints for it, with its kind and the
-/// fields a reader of `lint --json` branches on.
-///
-/// The file or folder at fault is always the first field, `path`, and the
-/// others follow in the order v1 gives them.
+/// A lint issue with its display text and ordered fields for `lint --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issue {
-    /// The kind.
     kind: IssueKind,
-    /// The file or folder at fault, as v1 names it.
     path: String,
-    /// The fields after the path, by their names, in v1's order.
     fields: Vec<(&'static str, IssueValue)>,
-    /// The line v1 prints.
     text: String,
 }
 
 impl Issue {
-    /// Returns the issue of kind `kind` on `path`, which `lint` prints as
-    /// `text`.
+    /// Creates an issue on a file or folder.
     pub fn new(kind: IssueKind, path: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             kind,
@@ -81,46 +58,43 @@ impl Issue {
         }
     }
 
-    /// Returns the issue with the field `name` after the fields it holds.
+    /// Appends a field to the JSON row.
     ///
-    /// A field takes none of the names a row holds besides the fields
-    /// (`severity`, `kind`, `path` and `text`), as no field of v1's does.
+    /// The names `severity`, `kind`, `path` and `text` belong to the row itself.
     #[must_use]
     pub fn with(mut self, name: &'static str, value: impl Into<IssueValue>) -> Self {
         self.fields.push((name, value.into()));
         self
     }
 
-    /// Returns the kind of the issue.
+    /// Returns the issue kind.
     pub fn kind(&self) -> IssueKind {
         self.kind
     }
 
-    /// Returns the file or folder at fault, as v1 names it.
+    /// Returns the file or folder at fault.
     pub fn path(&self) -> &str {
         &self.path
     }
 
-    /// Returns the fields after the path, by their names, in v1's order.
+    /// Returns the extra fields in the order they appear after `path`.
     pub fn fields(&self) -> &[(&'static str, IssueValue)] {
         &self.fields
     }
 
-    /// Returns the line `lint` prints for the issue.
+    /// Returns the text `lint` prints for the issue.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Returns the row `lint --json` writes for the issue: its severity and
-    /// its kind, its path and its other fields in order, and its line as
-    /// `text`.
+    /// Returns the row `lint --json` writes for the issue.
     pub fn row(&self) -> Value {
         let mut row = vec![
             ("severity".to_owned(), Value::Str("issue".to_owned())),
             ("kind".to_owned(), Value::Str(self.kind.name().to_owned())),
             ("path".to_owned(), Value::Str(self.path.clone())),
         ];
-        row.extend(self.fields.iter().map(|(name, value)| {
+        for (name, value) in &self.fields {
             let value = match value {
                 IssueValue::Text(text) => Value::Str(text.clone()),
                 IssueValue::Number(number) => Value::Int(Int::from(*number)),
@@ -128,21 +102,21 @@ impl Issue {
                     Value::List(texts.iter().cloned().map(Value::Str).collect())
                 }
             };
-            ((*name).to_owned(), value)
-        }));
+            row.push(((*name).to_owned(), value));
+        }
         row.push(("text".to_owned(), Value::Str(self.text.clone())));
         Value::Dict(row)
     }
 }
 
-/// What a field of an issue holds.
+/// A field value in a lint issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IssueValue {
-    /// A text.
+    /// A string.
     Text(String),
-    /// A number, such as a line of the file.
+    /// An unsigned integer, such as a line number.
     Number(usize),
-    /// A list of texts.
+    /// A list of strings.
     Texts(Vec<String>),
 }
 
@@ -170,178 +144,118 @@ impl From<Vec<String>> for IssueValue {
     }
 }
 
-/// The kind of an issue, each of v1's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum IssueKind {
-    /// A link whose absolute target lands inside the wiki.
-    AbsoluteLink,
-    /// A page with no frontmatter, which `update` will adopt.
-    BarePage,
-    /// An index row whose target is gone.
-    BrokenLink,
-    /// A merge conflict marker.
-    ConflictMarkers,
-    /// A control character in a double-quoted text field.
-    ControlCharacter,
-    /// A link that names a folder, not the folder's index.
-    DirectoryLink,
-    /// A wikilink a formatter escaped.
-    EscapedWikilinks,
-    /// An index row whose target an exclude pattern takes out.
-    ExcludedLinkTarget,
-    /// An index row whose target the repository ignores.
-    GitignoredLinkTarget,
-    /// A line break inside a hyphenated word.
-    HyphenDangle,
-    /// A folder whose name the naming policy refuses.
-    InvalidFolderName,
-    /// A page whose name the naming policy refuses.
-    InvalidPageName,
-    /// A wiki whose `name:` the naming policy refuses.
-    InvalidWikiName,
-    /// A block a strict YAML reader rejects.
-    InvalidYaml,
-    /// A stale link, under `lint.strict`.
-    LinkStale,
-    /// A block the planner keeps as it is written.
-    MalformedFrontmatter,
-    /// A hint line the merge driver left for a hand resolution.
-    MergeHint,
-    /// An index with no `***` delimiter.
-    MissingDelimiter,
-    /// A folder with no index.
-    MissingIndex,
-    /// A desc that does not end in a period.
-    MissingPeriod,
-    /// A file with no authored title, under `titles.required`.
-    MissingTitle,
-    /// A folder that declares a wiki of its own.
-    NestedWikiRoot,
-    /// A text field that holds a mapping or a list.
-    NonscalarField,
-    /// A link that leaves the wiki outside every `links.external` folder.
-    OutsideLink,
-    /// A `no-lint` marker that opens or closes no region.
-    RegionMarker,
-    /// A link whose `.` or `..` segment lands inside the wiki.
-    RelativeLink,
-    /// A file `update` would rewrite.
-    RequiresUpdate,
-    /// A page a folder of its name hides.
-    ShadowedPage,
-    /// An index row whose target is a symlink.
-    SymlinkLinkTarget,
-    /// An index with no closed frontmatter.
-    TruncatedIndex,
-    /// A key of the settings file that no setting has.
-    UnknownSettingsKey,
-    /// A stamp the timestamp format does not read.
-    UnparseableStamp,
-    /// A line that opens with a list marker in the middle of a sentence.
-    WrappedMarker,
-}
-
-impl IssueKind {
-    /// Every kind, in the order of their names.
-    pub const ALL: [Self; 33] = [
-        Self::AbsoluteLink,
-        Self::BarePage,
-        Self::BrokenLink,
-        Self::ConflictMarkers,
-        Self::ControlCharacter,
-        Self::DirectoryLink,
-        Self::EscapedWikilinks,
-        Self::ExcludedLinkTarget,
-        Self::GitignoredLinkTarget,
-        Self::HyphenDangle,
-        Self::InvalidFolderName,
-        Self::InvalidPageName,
-        Self::InvalidWikiName,
-        Self::InvalidYaml,
-        Self::LinkStale,
-        Self::MalformedFrontmatter,
-        Self::MergeHint,
-        Self::MissingDelimiter,
-        Self::MissingIndex,
-        Self::MissingPeriod,
-        Self::MissingTitle,
-        Self::NestedWikiRoot,
-        Self::NonscalarField,
-        Self::OutsideLink,
-        Self::RegionMarker,
-        Self::RelativeLink,
-        Self::RequiresUpdate,
-        Self::ShadowedPage,
-        Self::SymlinkLinkTarget,
-        Self::TruncatedIndex,
-        Self::UnknownSettingsKey,
-        Self::UnparseableStamp,
-        Self::WrappedMarker,
-    ];
-
-    /// Returns the name of the kind, as `lint --json` writes it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::AbsoluteLink => "absolute_link",
-            Self::BarePage => "bare_page",
-            Self::BrokenLink => "broken_link",
-            Self::ConflictMarkers => "conflict_markers",
-            Self::ControlCharacter => "control_character",
-            Self::DirectoryLink => "directory_link",
-            Self::EscapedWikilinks => "escaped_wikilinks",
-            Self::ExcludedLinkTarget => "excluded_link_target",
-            Self::GitignoredLinkTarget => "gitignored_link_target",
-            Self::HyphenDangle => "hyphen_dangle",
-            Self::InvalidFolderName => "invalid_folder_name",
-            Self::InvalidPageName => "invalid_page_name",
-            Self::InvalidWikiName => "invalid_wiki_name",
-            Self::InvalidYaml => "invalid_yaml",
-            Self::LinkStale => "link_stale",
-            Self::MalformedFrontmatter => "malformed_frontmatter",
-            Self::MergeHint => "merge_hint",
-            Self::MissingDelimiter => "missing_delimiter",
-            Self::MissingIndex => "missing_index",
-            Self::MissingPeriod => "missing_period",
-            Self::MissingTitle => "missing_title",
-            Self::NestedWikiRoot => "nested_wiki_root",
-            Self::NonscalarField => "nonscalar_field",
-            Self::OutsideLink => "outside_link",
-            Self::RegionMarker => "region_marker",
-            Self::RelativeLink => "relative_link",
-            Self::RequiresUpdate => "requires_update",
-            Self::ShadowedPage => "shadowed_page",
-            Self::SymlinkLinkTarget => "symlink_link_target",
-            Self::TruncatedIndex => "truncated_index",
-            Self::UnknownSettingsKey => "unknown_settings_key",
-            Self::UnparseableStamp => "unparseable_stamp",
-            Self::WrappedMarker => "wrapped_marker",
+/// Keeps the public list of kinds and their JSON names in sync with the enum.
+macro_rules! issue_kinds {
+    ($($(#[$doc:meta])+ $kind:ident => $name:literal,)+) => {
+        /// A category of lint issue.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum IssueKind {
+            $($(#[$doc])+ $kind,)+
         }
-    }
+
+        impl IssueKind {
+            /// Every kind in order of its JSON name.
+            pub const ALL: [Self; [$($name),+].len()] = [$(Self::$kind),+];
+
+            /// Returns the kind as `lint --json` writes it.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $name,)+
+                }
+            }
+        }
+    };
 }
 
-/// What the checks of one file read: the file as the plan read it, and what
-/// the plan made of it.
+issue_kinds! {
+    /// A link whose absolute target lands inside the wiki.
+    AbsoluteLink => "absolute_link",
+    /// A page with no frontmatter, which `update` will adopt.
+    BarePage => "bare_page",
+    /// An index row whose target is gone.
+    BrokenLink => "broken_link",
+    /// A merge conflict marker.
+    ConflictMarkers => "conflict_markers",
+    /// A control character in a double-quoted text field.
+    ControlCharacter => "control_character",
+    /// A link to a folder instead of its index.
+    DirectoryLink => "directory_link",
+    /// A wikilink a formatter escaped.
+    EscapedWikilinks => "escaped_wikilinks",
+    /// An index row whose target matches an exclude pattern.
+    ExcludedLinkTarget => "excluded_link_target",
+    /// An index row whose target the repository ignores.
+    GitignoredLinkTarget => "gitignored_link_target",
+    /// A line break inside a hyphenated word.
+    HyphenDangle => "hyphen_dangle",
+    /// A folder whose name the naming policy refuses.
+    InvalidFolderName => "invalid_folder_name",
+    /// A page whose name the naming policy refuses.
+    InvalidPageName => "invalid_page_name",
+    /// A wiki whose `name:` the naming policy refuses.
+    InvalidWikiName => "invalid_wiki_name",
+    /// A block a strict YAML reader rejects.
+    InvalidYaml => "invalid_yaml",
+    /// A stale link, under `lint.strict`.
+    LinkStale => "link_stale",
+    /// An unclosed block or one the planner cannot repair.
+    MalformedFrontmatter => "malformed_frontmatter",
+    /// A merge repair hint left in the file.
+    MergeHint => "merge_hint",
+    /// An index with no `***` delimiter.
+    MissingDelimiter => "missing_delimiter",
+    /// A folder with no index.
+    MissingIndex => "missing_index",
+    /// A description without a final period.
+    MissingPeriod => "missing_period",
+    /// A file with no authored title, under `titles.required`.
+    MissingTitle => "missing_title",
+    /// A folder that declares a wiki of its own.
+    NestedWikiRoot => "nested_wiki_root",
+    /// A text field that holds a mapping or a list.
+    NonscalarField => "nonscalar_field",
+    /// A link that leaves the wiki outside every `links.external` folder.
+    OutsideLink => "outside_link",
+    /// A `no-lint` marker that opens or closes no region.
+    RegionMarker => "region_marker",
+    /// A link whose `.` or `..` segment lands inside the wiki.
+    RelativeLink => "relative_link",
+    /// A file `update` would rewrite.
+    RequiresUpdate => "requires_update",
+    /// A page hidden by a folder of the same name.
+    ShadowedPage => "shadowed_page",
+    /// An index row whose target is a symlink.
+    SymlinkLinkTarget => "symlink_link_target",
+    /// An index with no closed frontmatter.
+    TruncatedIndex => "truncated_index",
+    /// An unknown settings key.
+    UnknownSettingsKey => "unknown_settings_key",
+    /// A stamp that does not match the configured format.
+    UnparseableStamp => "unparseable_stamp",
+    /// A line that opens with a list marker in the middle of a sentence.
+    WrappedMarker => "wrapped_marker",
+}
+
+/// The source and proposed text of one file, borrowed from the planner.
 #[derive(Debug, Clone, Copy)]
 pub struct CheckedFile<'a> {
     /// Whether the file is a page or an index.
     pub kind: FileKind,
-    /// The file, relative to the wiki's root.
+    /// The path relative to the wiki root.
     pub path: &'a RelativePath,
-    /// The text of the file, as the plan read it.
+    /// The source text with normalized newlines.
     pub text: &'a str,
-    /// Whether the bytes of the file hold a carriage return.
+    /// Whether the source bytes contain a carriage return.
     pub crlf: bool,
-    /// The frontmatter block of the text, where it holds a closed one: the
-    /// value the planner read, with what was composed from it.
+    /// The parsed frontmatter, if the source has a closed block.
     pub block: Option<&'a Frontmatter>,
-    /// The text `update` would write to the file.
+    /// The text `update` would write.
     pub planned: &'a str,
-    /// The reason the planner keeps the block as it is written, where it
-    /// does: the reason of the plan's `frontmatter_malformed` notice.
+    /// The planner's reason for leaving the source untouched, if any.
     pub refusal: Option<&'a str>,
 }
 
-/// Which of a wiki's two kinds of file a file is.
+/// The kind of file being checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     /// A page.

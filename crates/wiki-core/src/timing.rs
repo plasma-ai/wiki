@@ -1,12 +1,9 @@
-//! The wall time of each stage of a run, which a test seam writes out.
+//! Wall times for `WIKI_TIMINGS`, recorded in completion order.
 
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// A stage of a run whose wall time is recorded.
-///
-/// A stage may hold another: the walk waits for the git child that draws
-/// its fence, so the child's time is also the walk's.
+/// Stage durations can overlap. The walk includes the time it waits for Git.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stage {
     /// The walk of the tree, from the listing of its folders to the fence.
@@ -16,12 +13,11 @@ pub enum Stage {
         /// The arguments after `git -C <folder>`.
         args: Vec<String>,
     },
-    /// The reads of the files a run reads, and the parse of each.
+    /// Reading and parsing files.
     Read,
-    /// The rules a run applies to what it read.
+    /// Evaluating rules on the parsed files.
     Rules,
-    /// The writes of a run: the files of its plan, and its caches, such as
-    /// the word counts.
+    /// Writing planned files and refreshing caches.
     Output,
 }
 
@@ -34,13 +30,9 @@ pub struct Timing {
     pub wall: Duration,
 }
 
-/// The stages of one run, each recorded once it ends.
-///
-/// The stages of a run may end on several threads, a git child's beside the
-/// walk, so the record is shared behind a lock.
+/// Workers record stages as they finish, which can happen concurrently.
 #[derive(Debug, Default)]
 pub struct Timings {
-    /// What is recorded so far, in the order the stages ended.
     recorded: Mutex<Vec<Timing>>,
 }
 
@@ -53,7 +45,7 @@ impl Timings {
             .push(Timing { stage, wall });
     }
 
-    /// Returns what is recorded, in the order the stages ended.
+    /// Returns the recorded stages in completion order.
     pub fn into_timings(self) -> Vec<Timing> {
         self.recorded
             .into_inner()

@@ -1,12 +1,6 @@
-//! The clock of a run, as v1's `_now` and `_utc_now` read it: one instant,
-//! the one `WIKI_FREEZE_TIME` pins where it is set, written as a stamp in the
-//! wiki's timestamp policy.
-//!
-//! Every read of the wall clock is [`now`]'s, so the pinned instant governs
-//! each one; `clippy.toml` disallows the clock's other readers. A run reads
-//! the clock where v1 does, up to steps that take no stamp: `update` once,
-//! after its walk and before it waits on git, where v1 reads it after the
-//! walk and the settings restore; every file it stamps carries that stamp.
+//! Time for page stamps. `WIKI_FREEZE_TIME` pins the run to one second.
+//! An update samples the clock once after the walk and before waiting on
+//! Git, so every page in the plan gets the same timestamp.
 
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -16,31 +10,30 @@ use wiki_pytext::time::TzInfo;
 
 use crate::settings::TimestampPolicy;
 
-/// Returns the current instant in `zone`, as v1's `_now` does: the instant
-/// `pinned` names, in seconds since the epoch, where `WIKI_FREEZE_TIME` pins
-/// the clock, and else the clock's, to the second.
-///
-/// A stamp writes no fraction of a second, so the second the instant falls
-/// in is all of it a stamp reads.
+/// Microseconds in one second, for converting Unix timestamps.
+pub const MICROS_PER_SECOND: i64 = 1_000_000;
+/// Length of a UTC day for date arithmetic, independent of local clock changes.
+pub(crate) const MICROS_PER_DAY: i64 = 24 * 60 * 60 * MICROS_PER_SECOND;
+
+/// Returns the current time in `zone`, rounded down to the second.
+/// A pinned Unix timestamp replaces the wall clock.
 ///
 /// # Panics
 ///
-/// Panics where the instant falls outside the years Python's `datetime`
-/// holds, in UTC or in `zone`. The command line pins no instant outside the
-/// years 1001 to 9998, so a zone's offset of less than a day leaves it
-/// inside.
+/// Panics if the instant is out of range for Python's `datetime` in UTC
+/// or in `zone`. The CLI limits pinned years to 1001–9998 to allow for
+/// any time zone offset.
 pub fn now(pinned: Option<i64>, zone: &TzInfo) -> DateTime {
     let instant = pinned.unwrap_or_else(clock_seconds);
     DateTime::fromtimestamp(instant, zone)
         .expect("the instant of a run should fall in the years Python's datetime holds")
 }
 
-/// Returns the stamp of the current instant, as v1's `_utc_now` does: the
-/// instant [`now`] gives in the zone of `policy`, written in its format.
+/// Formats the current instant in the wiki's time zone.
 ///
 /// # Panics
 ///
-/// Panics where [`now`] does.
+/// Panics if [`now`] does.
 pub fn utc_now(policy: &TimestampPolicy, pinned: Option<i64>) -> String {
     now(pinned, &policy.zone).strftime(&policy.format)
 }
@@ -55,8 +48,7 @@ fn clock_seconds() -> i64 {
     whole_seconds(read)
 }
 
-/// Returns `time` in whole seconds since the epoch: the second it falls in,
-/// which for a time before the epoch is the one before it.
+/// Rounds down across the epoch, so one tick before it falls in second -1.
 fn whole_seconds(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),

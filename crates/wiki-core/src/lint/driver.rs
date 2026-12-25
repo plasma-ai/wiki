@@ -1,30 +1,13 @@
-//! The `lint` operation, v1's `Wiki.lint`: the issues of a wiki, with every
-//! note of the run, and nothing written.
+//! Lint orchestration and ordered collection of parallel checks.
 //!
-//! The run keeps v1's order. The settings are checked and their warnings
-//! said, and a link folder an alias leads back into the wiki is refused; the
-//! scope resolves; the run refuses a scope inside a wiki of its own, a wiki
-//! of the legacy layout and a settings file git still holds; the merge
-//! driver's wiring is noted where it is half done; inside a repository the
-//! scope is walked and the untrackable check runs; each link folder that
-//! names no folder on this machine is noted; the clock is read; then the
-//! plan is made, as `update` would make it, and the checks run.
-//!
-//! The checks run inside the stages of the plan, each while the text it
-//! reads is in hand: a page's in the stage that plans the page, and a
-//! folder's with its index's in the stage that builds the index's rows. A
-//! failure of the plan ends the run before any check's, as in v1, where the
-//! plan comes first. One pass then takes the findings in v1's order, folder
-//! by folder in the walk's order: the folder's own and its index's, then
-//! each file's name and, for a page, its own. The plan's notices are no
-//! notes of `lint`, which reads the plan only for what `update` would
-//! write.
+//! Planning errors take precedence over all file checks. Once the plan
+//! succeeds, [`pass`] visits each folder before its children, reversing the
+//! order in which the planner builds indexes.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
-use wiki_pytext::path::PurePath;
 use wiki_pytext::text;
 
 use crate::child::RunChildError;
@@ -67,63 +50,53 @@ use crate::sweep;
 use crate::sweep::Asked;
 use crate::sweep::SweepError;
 use crate::timing::Stage;
+use crate::walk;
 use crate::walk::INDEX;
 use crate::walk::Listing;
 use crate::walk::PatternSource;
 use crate::walk::Tree;
 use crate::walk::WalkError;
 
-/// The page the probe of the merge attributes asks about beside the root's
-/// index, v1's `_PAGE_PROBE`: a name in the root that a pattern for the
-/// wiki's pages maps.
+/// An ordinary page name for testing Git's merge attributes at the root.
 const PAGE_PROBE: &str = "page.md";
 
-/// The suffix of a page.
-const PAGE_SUFFIX: &str = ".md";
-
-/// The failure of [`lint`], where v1 raises.
+/// A failure of [`lint`].
 #[derive(Debug, thiserror::Error)]
 pub enum LintError {
-    /// A block of the settings fails its check, or a link folder resolves
-    /// inside the wiki through an alias.
+    /// Settings are invalid or an external link folder aliases the wiki.
     #[error(transparent)]
     Settings(CheckSettingsError),
-    /// The scope names no folder the run can check.
+    /// The requested scope cannot be resolved.
     #[error(transparent)]
     Scope(ResolveNameError),
-    /// The scope lies inside a wiki of its own.
+    /// The scope lies inside a nested wiki.
     #[error(transparent)]
     Nested(#[from] RefuseNestedWikiError),
-    /// The wiki is of the legacy layout, or has lost a settings file git
-    /// still holds, or git cannot be asked which; or the untrackable check
-    /// fails.
+    /// The layout, tracked settings or untrackable rows failed a sweep check.
     #[error(transparent)]
     Sweep(SweepError),
-    /// git cannot be run, for a reason other than a missing file (see
-    /// [`Git::run`](crate::git::Git::run)), to read the merge driver's wiring.
+    /// Git could not run a merge driver probe.
     #[error(transparent)]
     Git(RunChildError),
-    /// An attributes file git reads for the root is a FIFO, or git cannot
-    /// be run to find them.
+    /// A Git attributes file is a FIFO or the probe for it failed.
     #[error(transparent)]
     Attributes(MergeDriverError),
-    /// The walk of the scope fails, or the cause of a row's target cannot
-    /// be asked.
+    /// The walk failed or could not classify a skipped target.
     #[error(transparent)]
     Walk(WalkError),
     /// The plan fails.
     #[error(transparent)]
     Plan(PlanError),
-    /// A reader of a block meets a field whose first line holds no colon.
+    /// A frontmatter field lacks a key line.
     #[error(transparent)]
     File(#[from] CheckFileError),
-    /// A question a link's verdict needs fails.
+    /// Checking a link failed.
     #[error(transparent)]
     Links(LinkWikiError),
     /// The naming policy cannot judge a name.
     #[error(transparent)]
     Name(#[from] ValidateNameError),
-    /// The page a row names cannot be read.
+    /// An index row's page cannot be read.
     #[error(transparent)]
     Read(#[from] ReadError),
     /// The run was asked to stop.
@@ -139,27 +112,25 @@ from_interruptible!(LintError, WalkError, Walk);
 from_interruptible!(LintError, PlanError, Plan);
 from_interruptible!(LintError, LinkWikiError, Links);
 
-/// Returns the issues of the scope `name` of the wiki `listing` lists, in
-/// v1's order, as v1's `lint` does: nothing is written. An empty name is the
-/// whole wiki. `places` are the homes the run reads and `tzpath` the search
-/// path of a zone, which a guest wiki of `links.external` reads, and
-/// `pinned` is the instant `WIKI_FREEZE_TIME` pins, in seconds since the
-/// epoch, where it pins one.
+/// Checks a folder without writing to the wiki.
 ///
-/// The run keeps v1's order of steps: the settings, the refusals, the
-/// notes of the merge driver's wiring, the untrackable check and the link
-/// folders, then the plan, with each file's checks run in the stage that
-/// reads it, and the pass that takes their findings in v1's order
-/// ([`pass`]). A settings key no setting has is an issue, ahead of the
-/// pages', where the run finishes, and a warning among the notices where it
-/// fails.
+/// An empty `name` checks the whole wiki. External wikis use `places` for
+/// root discovery and `tzpath` for time zone data. A `pinned` Unix timestamp
+/// in seconds replaces the wall clock.
+///
+/// Unknown settings keys precede all file issues on success. If a later
+/// check fails after validation, the keys appear in the settings warnings.
 ///
 /// # Errors
 ///
-/// Returns the failure v1 raises first, each described at [`LintError`]:
-/// a failure of the plan before a failure of any check, and a check's at
-/// the first file in v1's order whose check fails. The notices emitted
-/// before it stay in the [`Run`].
+/// Returns the first [`LintError`] from settings validation, scope resolution,
+/// sweep checks, Git probes, the walk or planning. If those succeed, [`pass`]
+/// returns the first check failure in walk order. Earlier notices stay in the
+/// [`Run`].
+///
+/// # Panics
+///
+/// Panics if `pinned` falls outside the range of [`clock::now`].
 pub fn lint(
     listing: &mut Listing<'_>,
     settings: &Settings,
@@ -169,95 +140,77 @@ pub fn lint(
     pinned: Option<i64>,
     context: Context<'_>,
 ) -> Run<Vec<Issue>, LintError> {
-    let mut notices = Vec::new();
-    let result = (|| {
+    Run::collect(|notices| {
         settings.validate().map_err(LintError::Settings)?;
-        // NOTE: A failed run keeps every settings warning ahead of the
-        // error. A successful run promotes unknown keys to issues.
-        let mut issues = match linted(
-            listing,
-            settings,
-            name,
-            places,
-            tzpath,
-            pinned,
-            context,
-            &mut notices,
-        ) {
-            Ok(issues) => issues,
+        let root = listing.root().to_path_buf();
+        let folders = settings.links().map_err(LintError::Settings)?;
+        let links = Links::new(&root, folders, places, tzpath, listing.git());
+        match check_scope(listing, settings, name, &links, pinned, context, notices) {
+            Ok(mut issues) => {
+                let (unknown, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
+                notices.splice(..0, warnings);
+                issues.splice(..0, unknown);
+                Ok(issues)
+            }
             Err(error) => {
                 notices.splice(..0, settings.warnings().map_err(LintError::Settings)?);
-                return Err(error);
+                Err(error)
             }
-        };
-        let (unknown, warnings) = settings.lint_warnings().map_err(LintError::Settings)?;
-        notices.splice(..0, warnings);
-        issues.splice(..0, unknown);
-        Ok(issues)
-    })();
-    Run { result, notices }
+        }
+    })
 }
 
-/// Lints the scope as [`lint`] does, and pushes each notice onto `notices`
-/// as it is emitted.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the inputs of `lint` and the notices it pushes onto"
-)]
-fn linted(
+fn check_scope(
     listing: &mut Listing<'_>,
     settings: &Settings,
     name: &str,
-    places: Places<'_>,
-    tzpath: &[PathBuf],
+    links: &Links<'_>,
     pinned: Option<i64>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Vec<Issue>, LintError> {
-    // Check the one rule of links.external that follows a path on disk.
-    let root = listing.root().to_path_buf();
-    let folders = settings.links().map_err(LintError::Settings)?;
-    link::refuse_aliased_link_folders(&root, folders).map_err(LintError::Settings)?;
+    let root = links.root();
+    let git = links.git();
+    link::refuse_aliased_link_folders(root, links.folders()).map_err(LintError::Settings)?;
     let scope = if name.is_empty() {
         RelativePath::root()
     } else {
-        let Run {
-            result,
-            notices: resolved,
-        } = name::resolve_folder(listing, name, context);
-        notices.extend(resolved);
-        result?
+        name::resolve_folder(listing, name, context).into_result(notices)?
     };
-    let git = listing.git();
-    name::refuse_enclosing_wiki(&root, &scope)?;
-    sweep::refuse_legacy_layout(&root)?;
-    sweep::refuse_lost_settings(git, &root, Asked::NotYet, context)?;
+    name::refuse_enclosing_wiki(root, &scope)?;
+    sweep::refuse_legacy_layout(root)?;
+    sweep::refuse_lost_settings(git, root, Asked::NotYet, context)?;
     warn_merge_wiring(listing, context, notices)?;
-    // Inside a repository the untrackable check walks the scope, and the
-    // plan reads that walk; outside one the walk comes with the plan.
-    let mut walked = None;
-    if git::in_repository(git, &root) {
-        let tree = walk(listing, &scope, context, notices)?;
-        sweep::untrackable_rows(git, &root, &tree, context, notices)?;
-        walked = Some(tree);
-    }
-    notices.extend(link::missing_link_folders(folders));
+
+    // A repository needs the walk before the untrackable-row check. Elsewhere
+    // the walk follows the link folder warnings and the clock read.
+    let mut walk = |notices: &mut Vec<Notice>| {
+        context
+            .time(|| Stage::Walk, || listing.walk(&scope, context))
+            .into_result(notices)
+    };
+    let walked = if git::in_repository(git, root) {
+        let tree = walk(notices)?;
+        sweep::untrackable_rows(git, root, &tree, context, notices)?;
+        Some(tree)
+    } else {
+        None
+    };
+    notices.extend(link::missing_link_folders(links.folders()));
     let policy = settings.timestamp().map_err(LintError::Settings)?;
     let titles_required = settings.titles_required().map_err(LintError::Settings)?;
     let strict = settings.lint_strict().map_err(LintError::Settings)?;
     let now = clock::utc_now(policy, pinned);
     let tree = match walked {
         Some(tree) => tree,
-        None => walk(listing, &scope, context, notices)?,
+        None => walk(notices)?,
     };
-    // Plan the scope under one stamp, and check each file in the stage that
-    // reads it.
-    let tree = plan::judge(&root, tree);
-    let links = Links::new(&root, folders, places, tzpath, git);
+
+    let tree = plan::judge(root, tree);
     let fence = SharedFence::of(listing);
-    let link_check = LinkCheck::new(&links, PatternSource::Settings(settings), &fence, strict);
+    let link_check = LinkCheck::new(links, PatternSource::Settings(settings), &fence, strict);
     let checks = Checks::new(
-        &root,
+        root,
         settings,
         titles_required,
         policy,
@@ -265,105 +218,46 @@ fn linted(
         &link_check,
         context,
     );
-    let Staged {
-        pages,
-        page_findings,
-        indexes,
-        folder_findings,
-    } = context.time(
+    let (pages, page_findings, indexes, folder_findings) = context.time(
         || Stage::Read,
         || {
-            staged(
-                &root,
-                &tree,
-                &now,
-                settings,
-                titles_required,
-                &checks,
-                context,
-            )
+            let (pages, page_findings) =
+                check_pages(root, &tree, &now, titles_required, &checks, context)?;
+            let drafts = plan::stage_index_blocks(root, &tree, &now, titles_required, context)?;
+            let (indexes, folder_findings) = check_folders(
+                root, &tree, &pages, drafts, &now, settings, &checks, context,
+            )?;
+            Ok::<_, LintError>((pages, page_findings, indexes, folder_findings))
         },
     )?;
-    let Run {
-        result,
-        notices: finished,
-    } = plan::finish(listing, now, pages, indexes, context);
-    // NOTE: A fence the plan noticed git cannot draw is noticed once a run,
-    // there, though the checks shared it before the plan drew it.
+
+    // Only the planner's Git fence warning belongs to lint. If the planner
+    // reported it, suppress the copy from the first file to query the fence.
+    let finished = plan::finish(listing, now, pages, indexes, context);
     let mut placed = HashSet::new();
-    if finished.contains(&Notice::GitFenceUnavailable) {
+    if finished.notices.contains(&Notice::GitFenceUnavailable) {
         placed.insert(FenceOwner::Host);
     }
-    notices.extend(finished);
-    result?;
+    finished.into_result(notices)?;
     context.time(
         || Stage::Rules,
         || pass(&tree, page_findings, folder_findings, &mut placed, notices),
     )
 }
 
-/// What the stages of the plan hand on, with what the checks found.
-struct Staged {
-    /// Each page's record, in the order of the pages.
-    pages: Vec<Option<PageStage>>,
-    /// Each page's findings, in the same order.
-    page_findings: Vec<Option<Findings>>,
-    /// Each index's record, deepest folder first.
-    indexes: Vec<IndexStage>,
-    /// The findings of each index's folder, in the same order.
-    folder_findings: Vec<Option<FolderFindings>>,
-}
-
-/// What stage A hands on, with what the checks found: each page's record
-/// and findings, in the order of the pages, `None` for a page found gone.
 type CheckedPages = (Vec<Option<PageStage>>, Vec<Option<Findings>>);
-
-/// What stage B hands on for the indexes, with what the checks found: each
-/// index's record and its folder's findings, deepest folder first.
 type CheckedFolders = (Vec<IndexStage>, Vec<Option<FolderFindings>>);
 
-/// Runs the stages of the plan of `tree`, the judged walk of the wiki at
-/// `root`, under the stamp `now`, with `checks` run in each: the pages
-/// ([`check_pages`]), the blocks of the indexes, and the rows of the
-/// indexes ([`check_folders`]).
+/// Plans and checks each page of the judged tree in walk order.
+///
+/// Both lists contain `None` for a page that disappeared after the walk.
+/// Indexes need each surviving page's fields, so the worker keeps those
+/// and releases the page text after the check.
 ///
 /// # Errors
 ///
-/// Returns the failure of the first page in the walk's order whose plan
-/// failed, and [`LintError::Interrupted`] where `context` asks the run to
-/// stop. An index's failure is kept with its record, for the plan's pass.
-fn staged(
-    root: &Path,
-    tree: &Tree,
-    now: &str,
-    settings: &Settings,
-    titles_required: bool,
-    checks: &Checks<'_>,
-    context: Context<'_>,
-) -> Result<Staged, LintError> {
-    let (pages, page_findings) = check_pages(root, tree, now, titles_required, checks, context)?;
-    let drafts = plan::stage_index_blocks(root, tree, now, titles_required, context)?;
-    let (indexes, folder_findings) =
-        check_folders(root, tree, &pages, drafts, now, settings, checks, context)?;
-    Ok(Staged {
-        pages,
-        page_findings,
-        indexes,
-        folder_findings,
-    })
-}
-
-/// Runs stage A of the plan of `tree`, the judged walk of the wiki at
-/// `root`, under the stamp `now`, with `checks` run on each page: each
-/// page's record and its findings, in the order of the pages, `None` for a
-/// page found gone. The first step of [`lint`]'s stages, which a test runs
-/// in turn with the others.
-///
-/// # Errors
-///
-/// Returns the failure of the first page in the walk's order whose plan
-/// failed, and [`LintError::Interrupted`] where `context` asks the run to
-/// stop.
+/// Returns [`LintError::Plan`] for the first page whose plan fails, or
+/// [`LintError::Interrupted`] if the run stops.
 pub fn check_pages(
     root: &Path,
     tree: &Tree,
@@ -372,7 +266,6 @@ pub fn check_pages(
     checks: &Checks<'_>,
     context: Context<'_>,
 ) -> Result<CheckedPages, LintError> {
-    // NOTE: The index needs each page's fields, but no later step needs its text.
     let staged = plan::stage_checked_pages(
         root,
         tree,
@@ -382,26 +275,18 @@ pub fn check_pages(
         &|file| checks.page(file),
         context,
     )?;
-    Ok(staged
-        .into_iter()
-        .map(|stage| match stage {
-            Some((stage, found)) => (Some(stage), Some(found)),
-            None => (None, None),
-        })
-        .unzip())
+    Ok(staged.into_iter().map(Option::unzip).unzip())
 }
 
-/// Runs stage B for the indexes of the plan of `tree`, the judged walk of
-/// the wiki at `root`, from `pages`, stage A's records, and `drafts`, the
-/// indexes' blocks, under the stamp `now`, with `checks` run on each
-/// folder: each index's record and its folder's findings, deepest folder
-/// first. The last step of [`lint`]'s stages, which a test runs in turn
-/// with the others.
+/// Builds index rows and checks each folder and its index, deepest first.
+///
+/// `pages` comes from [`check_pages`] and `drafts` from
+/// [`plan::stage_index_blocks`]. An index planning failure stays with its
+/// record for [`plan::finish`] to report in order.
 ///
 /// # Errors
 ///
-/// Returns [`LintError::Interrupted`] where `context` asks the run to stop.
-/// An index's failure is kept with its record, for the plan's pass.
+/// Returns [`LintError::Interrupted`] if the run stops.
 #[expect(
     clippy::too_many_arguments,
     reason = "each is an input of the stage: the walk, stage A's records and the indexes' blocks, \
@@ -417,7 +302,6 @@ pub fn check_folders(
     checks: &Checks<'_>,
     context: Context<'_>,
 ) -> Result<CheckedFolders, LintError> {
-    // NOTE: The final pass checks the pruned rows without the index texts.
     let staged = plan::stage_checked_index_rows(
         root,
         tree,
@@ -432,27 +316,21 @@ pub fn check_folders(
     Ok(staged.into_iter().unzip())
 }
 
-/// Takes the findings of the checks in v1's order, folder by folder in the
-/// walk's order of `tree`, the judged walk the plan was made from: the
-/// folder's own and its index's, then each file's name and, for a page, its
-/// own. Each finding's notices are pushed onto `notices`, with a fence git
-/// cannot draw noticed at the first file that asked it that `placed` does
-/// not hold, which then holds it.
+/// Collects the findings of a successful plan in walk order.
 ///
-/// `page_findings` are stage A's, in the order of the tree's pages, `None`
-/// for a page stage A found gone, which the pass passes by, and
-/// `folder_findings` are stage B's, deepest folder first, one for every
-/// folder of a plan that did not fail. The pass is the last step of
-/// [`lint`], and a test runs the stages and the pass in turn.
+/// Each folder and its index come first, followed by each file's name and
+/// any page findings. Pass the lists from [`check_pages`] and [`check_folders`]
+/// in their original orders. Each unavailable Git fence is reported at its
+/// first use unless already in `placed`.
 ///
 /// # Errors
 ///
-/// Returns the failure of the first finding in that order that holds one.
+/// Returns the first check failure in that order. Earlier notices remain
+/// in `notices` and reported fences in `placed`.
 ///
 /// # Panics
 ///
-/// Panics where a folder has no findings, or the findings do not answer
-/// for each page of the tree and each file of a folder.
+/// Panics if the findings omit a folder, a page slot or a listed file name.
 pub fn pass(
     tree: &Tree,
     page_findings: Vec<Option<Findings>>,
@@ -467,80 +345,50 @@ pub fn pass(
         found.failure.map_or(Ok(()), Err)
     };
     let mut pages = page_findings.into_iter();
-    for (number, folder) in tree.folders.iter().enumerate() {
-        let found = folder_findings[tree.folders.len() - 1 - number]
-            .take()
-            .expect("a plan that did not fail should have checked every folder");
+    for folder in &tree.folders {
+        let found = folder_findings
+            .pop()
+            .flatten()
+            .expect("a successful plan should have checked every folder");
         take(found.folder)?;
         let mut names = found.files.into_iter();
         for file in &folder.files {
-            let page = (PurePath::suffix_of(file.as_str()) == PAGE_SUFFIX).then(|| {
-                pages
-                    .next()
-                    .expect("stage A should answer for every page of the walk")
-            });
-            // A page gone since the walk is no file of the folder's listing.
-            if let Some(None) = page {
-                continue;
-            }
+            let page = if walk::is_page(file.as_str()) {
+                // A vanished page still has a page slot but no name check.
+                let Some(page) = pages.next().expect("every page should have a slot") else {
+                    continue;
+                };
+                Some(page)
+            } else {
+                None
+            };
             take(
                 names
                     .next()
-                    .expect("the folder's check should judge the name of every file it lists"),
+                    .expect("every listed file should have a name check"),
             )?;
-            if let Some(Some(found)) = page {
-                take(found)?;
+            if let Some(page) = page {
+                take(page)?;
             }
         }
     }
     Ok(issues)
 }
 
-/// Walks the scope `scope`, and pushes each notice onto `notices` as it is
-/// emitted.
-fn walk(
-    listing: &mut Listing<'_>,
-    scope: &RelativePath,
-    context: Context<'_>,
-    notices: &mut Vec<Notice>,
-) -> Result<Tree, LintError> {
-    let Run {
-        result,
-        notices: walked,
-    } = context.time(|| Stage::Walk, || listing.walk(scope, context));
-    notices.extend(walked);
-    Ok(result?)
-}
-
-/// Notes a merge driver half wired for the wiki the listing is of, as v1's
-/// `_warn_merge_wiring` does: `.gitattributes` maps the indexes to
-/// `merge=wiki` and git holds no driver of that name, or it maps the
-/// indexes and not the pages.
+/// Warns about a missing driver or page mapping only when indexes opt in.
 ///
-/// The attributes are read once for the root's index and a page in the
-/// root. A wiki with no mapping at all is unwired by choice, and one its
-/// repository ignores merges nothing, so neither draws a note: whether it
-/// is ignored is the probe that draws the fence, so its notice, where git
-/// cannot draw it, is pushed onto `notices` here. An attributes file git
-/// would read for the root that is a FIFO is refused first
-/// ([`merge_driver::refuse_irregular_attributes`]).
-///
-/// # Errors
-///
-/// Returns [`LintError::Attributes`] for that file, [`LintError::Git`]
-/// where git cannot be run for a reason other than a missing file (see
-/// [`Git::run`](crate::git::Git::run)), and the errors of the fence's
-/// probe.
+/// An ignored wiki needs no page mapping. Asking whether Git ignores it
+/// can itself emit the first fence warning.
 fn warn_merge_wiring(
     listing: &mut Listing<'_>,
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<(), LintError> {
-    let root = listing.root().to_path_buf();
+    let root = listing.root();
     let git = listing.git();
     // An attributes file that is a FIFO would hold check-attr until a
     // writer came.
-    merge_driver::refuse_irregular_attributes(git, &root, context)?;
+    merge_driver::refuse_irregular_attributes(git, root, context)?;
     let args = [
         "--no-optional-locks",
         "check-attr",
@@ -549,7 +397,7 @@ fn warn_merge_wiring(
         INDEX,
         PAGE_PROBE,
     ];
-    let Some(attributes) = git.read(&root, &args, context)? else {
+    let Some(attributes) = git.read(root, &args, context)? else {
         return Ok(());
     };
     // git answers one `<path>: merge: <value>` line for each path.
@@ -559,7 +407,7 @@ fn warn_merge_wiring(
     if !mapped(INDEX) {
         return Ok(());
     }
-    let driver = git.read(&root, &["config", "--get", "merge.wiki.driver"], context)?;
+    let driver = git.read(root, &["config", "--get", "merge.wiki.driver"], context)?;
     if driver.is_none_or(|driver| driver.is_empty()) {
         notices.push(Notice::MergeDriverUnconfigured);
     }

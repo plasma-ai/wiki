@@ -1,16 +1,6 @@
-//! The checks of `lint` that read one file alone: what `update` would
-//! rewrite, the `no-lint` regions, the block's fields, the hand-wrap
-//! mangles and the control characters of the content, each as v1's helper
-//! of the same name makes it.
-//!
-//! These are the parts of a file's check, v1's helpers: each takes what it
-//! reads of the [`CheckedFile`] the plan hands on, or of the caller's mask
-//! of its text, so it reads no file and composes no block. The checks keep
-//! v1's order inside each helper; the check that runs them in v1's order
-//! of a file, [`Checks`](crate::lint::Checks), places the checks of other
-//! modules between them and returns the file's
-//! [`Findings`](crate::lint::Findings).
+//! Diagnostics computed from a file's source, parsed fields and planned text.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use wiki_format::Frontmatter;
@@ -34,26 +24,15 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::TimestampPolicy;
 
-/// The fields whose value is text the generated surfaces copy, the heading
-/// and the parent's row, v1's `_TEXT_FIELDS`.
+/// Text copied into headings and index rows, in diagnostic order.
 const TEXT_FIELDS: [&str; 4] = ["name", "title", "desc", "category"];
-
-/// The fields of a file's stamps, in the order v1 checks them.
 const STAMP_FIELDS: [&str; 2] = ["created", "updated"];
-
-/// The directive of a region whose lines the positional checks pass by.
 const NO_LINT: &str = "no-lint";
 
-/// The desc a new file is seeded with, which `lint` notes and does not
-/// judge.
-const PLACEHOLDER_DESC: &str = "...";
-
-/// The remedy for a backslash a double-quoted scalar reads as an escape,
-/// v1's `_ESCAPE_ADVICE`.
 const ESCAPE_ADVICE: &str = "a backslash starts an escape inside double quotes, so write LaTeX in \
                              single quotes or a block scalar, or double each backslash";
 
-/// The failure of a check of one file, where v1's helper raises.
+/// A frontmatter read failure during a file check.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CheckFileError {
     /// A frontmatter field has no key line.
@@ -71,16 +50,11 @@ impl From<ReadFieldError> for CheckFileError {
     }
 }
 
-/// Returns the `requires_update` issue of `file`, the diff of the text
-/// `update` would write against the text read, or `None` where the two are
-/// equal, as v1's `_diff` does.
+/// Returns the diff that `update` would apply, if the text changes.
 ///
-/// The texts are compared as read, through universal newlines, so a file
-/// whose only change is its carriage returns draws no diff: its
-/// `crlf_notice` names it. A change the split into lines cannot see, of the
-/// final newline, is named as such. The diff's lines are indented under
-/// the header line, but for blank lines, which stay empty, and blank lines
-/// at its end, which go.
+/// The planner normalizes line endings before comparison. A change of
+/// carriage returns alone gets a separate notice. A final newline change
+/// needs an explicit message because splitting into lines hides it.
 pub fn diff(file: &CheckedFile<'_>) -> Option<Issue> {
     if file.text == file.planned {
         return None;
@@ -89,38 +63,28 @@ pub fn diff(file: &CheckedFile<'_>) -> Option<Issue> {
     let current: Vec<&str> = text::split_lines(file.text).collect();
     let corrected: Vec<&str> = text::split_lines(file.planned).collect();
     let lines = difflib::unified_diff(&current, &corrected);
-    // The two header lines name no file: the issue's own header line names it.
-    let mut body = lines.get(2..).unwrap_or_default();
-    if body.is_empty() {
+    // The issue already names the file, so omit the two file headers.
+    let [_, _, body @ ..] = lines.as_slice() else {
         let line = format!("{path}: Requires update (final newline differs)");
         return Some(Issue::new(IssueKind::RequiresUpdate, path, line));
+    };
+    let mut message = format!("{path}: Requires update");
+    for line in body {
+        message.push('\n');
+        if !text::strip(line).is_empty() {
+            message.push_str("    ");
+            message.push_str(line);
+        }
     }
-    while let Some((last, rest)) = body.split_last()
-        && text::strip(last).is_empty()
-    {
-        body = rest;
-    }
-    let indented: Vec<String> = body
-        .iter()
-        .map(|line| {
-            if text::strip(line).is_empty() {
-                String::new()
-            } else {
-                format!("    {line}")
-            }
-        })
-        .collect();
-    let line = format!("{path}: Requires update\n{}", indented.join("\n"));
-    Some(Issue::new(IssueKind::RequiresUpdate, path, line))
+    // Empty context lines inside a hunk count, trailing ones do not.
+    message.truncate(message.trim_end_matches('\n').len());
+    Some(Issue::new(IssueKind::RequiresUpdate, path, message))
 }
 
-/// Returns the lines of `masked`, the file's text as
-/// [`wiki_format::mask_code`] masks it, that the well-formed `no-lint`
-/// regions hold, each from 1, with the `region_marker` issue of each
-/// directive out of its place, as v1's `_lint_regions` does.
+/// Returns the one-based lines suppressed by `no-lint` and any marker errors.
 ///
-/// A region a nested start spoils holds no line. Each directive must
-/// stand alone in the original `text`.
+/// Use [`wiki_format::mask_code`] for `masked`. A directive must stand alone
+/// in the source. A nested start invalidates the entire region.
 pub fn lint_regions(
     path: &RelativePath,
     masked: &str,
@@ -140,14 +104,10 @@ pub fn lint_regions(
     (suppressed, issues)
 }
 
-/// Returns the `malformed_frontmatter` issue of a file whose block the
-/// planner keeps as it is written, for a mapping whose keys no writer can
-/// reach or a block its repair would break, as v1's `_lint_unrepairable`
-/// does.
+/// Reports a block the planner cannot safely edit.
 ///
-/// The verdict is the planner's, so `lint` and `update` judge one pass over
-/// the block. A block that is no mapping is the strict reader's finding,
-/// which [`lint_block`] reports.
+/// The planner supplies the refusal so this check uses the same verdict
+/// as `update`. [`lint_block`] handles YAML that is not a mapping.
 pub fn lint_unrepairable(file: &CheckedFile<'_>) -> Option<Issue> {
     let reason = file.refusal.filter(|&reason| {
         matches!(
@@ -160,46 +120,42 @@ pub fn lint_unrepairable(file: &CheckedFile<'_>) -> Option<Issue> {
     Some(Issue::new(IssueKind::MalformedFrontmatter, path, line))
 }
 
-/// Runs the six checks of the block of `file` in v1's order: its desc, its
-/// title under `titles_required`, its stamps under `timestamp`, the strict
-/// reader's findings, the control characters of its quoted text fields and
-/// its text fields that hold a mapping or a list.
+/// Checks descriptions, required titles, stamps, YAML and text fields.
 ///
-/// A file with no closed block draws nothing. The notices are those of the
-/// desc, a placeholder or a desc past 500 code points, and a failure keeps
-/// those emitted before it.
+/// A file without closed frontmatter has no fields to check. Placeholder
+/// and long descriptions produce notices that survive a later failure.
 ///
 /// # Errors
 ///
-/// Returns [`CheckFileError::NoKeyLine`] where a reader of the desc, the
-/// title or a stamp meets a field whose first line holds no colon, as v1
-/// raises `IndexError` and ends the command.
+/// Returns [`CheckFileError::NoKeyLine`] if a description, title or stamp
+/// has no readable key line.
 pub fn lint_block(
     file: &CheckedFile<'_>,
     titles_required: bool,
     timestamp: &TimestampPolicy,
 ) -> Run<Vec<Issue>, CheckFileError> {
-    let mut notices = Vec::new();
-    let result = file.block.map_or(Ok(Vec::new()), |block| {
-        lint_fields(
-            file.path.as_str(),
-            block,
-            titles_required,
-            timestamp,
-            &mut notices,
-        )
-    });
-    Run { result, notices }
+    Run::collect(|notices| {
+        let Some(block) = file.block else {
+            return Ok(Vec::new());
+        };
+        let path = file.path.as_str();
+        let mut issues = Vec::new();
+        issues.extend(lint_desc(path, block, notices)?);
+        if titles_required && block.title()?.is_empty() {
+            let line = format!("{path}: Missing title (author a value)");
+            issues.push(Issue::new(IssueKind::MissingTitle, path, line));
+        }
+        issues.extend(lint_timestamps(path, block, timestamp)?);
+        issues.extend(lint_frontmatter_yaml(path, block));
+        lint_text_fields(path, block, &mut issues);
+        Ok(issues)
+    })
 }
 
-/// Returns the `missing_period` issue of the row of an index that links
-/// `target` as `label` with the description `link_desc`, where the
-/// description ends in no period, as v1's `_lint_link_desc` does.
+/// Checks the final period of an authored index row description.
 ///
-/// The caller asks only of a row whose description is authored: where the
-/// child holds a real desc, `update` writes it into the row, and the diff
-/// shows any drift. An empty description and the placeholder are not
-/// judged.
+/// The caller skips rows whose descriptions come from their child pages.
+/// Empty descriptions and placeholders need no period.
 pub fn lint_link_desc(
     path: &RelativePath,
     target: &str,
@@ -207,7 +163,7 @@ pub fn lint_link_desc(
     link_desc: &str,
 ) -> Option<Issue> {
     let joined = wiki_format::join_lines(link_desc);
-    if joined.is_empty() || (joined == PLACEHOLDER_DESC) || joined.ends_with('.') {
+    if !wiki_format::is_authored(&joined) || joined.ends_with('.') {
         return None;
     }
     let path = path.as_str();
@@ -218,17 +174,12 @@ pub fn lint_link_desc(
     Some(issue)
 }
 
-/// Returns the hand-wrap mangles of `file`, as v1's `_lint_wrap_mangles`
-/// finds them: each `hyphen_dangle`, a line break inside a hyphenated word,
-/// and then each `wrapped_marker`, a list marker that opens a line in the
-/// middle of a sentence or right under a paragraph's line.
+/// Reports split hyphenated words first, then misplaced list markers.
 ///
-/// `masked` is the text as [`wiki_format::mask_code`] masks it, and
-/// `suppressed` the lines the `no-lint` regions hold. The scan covers the
-/// lines below the block, less `suppressed`, and the lines of the block's
-/// `desc` field, whose wrap a folded read of the field cannot see; the rest
-/// of the block never wraps. A finding needs the line it pairs with in
-/// scope too, the next line for a dangle and the line above for a marker.
+/// Both lines of a pair must be in scope. This includes unsuppressed lines
+/// below the block and the original `desc` lines, since YAML folding hides
+/// line breaks. Use [`wiki_format::mask_code`] for `masked` and the line
+/// numbers from [`lint_regions`] for `suppressed`.
 pub fn lint_wrap_mangles(
     file: &CheckedFile<'_>,
     masked: &str,
@@ -239,19 +190,20 @@ pub fn lint_wrap_mangles(
     if dangles.is_empty() && markers.is_empty() {
         return Vec::new();
     }
-    // Bound the scope: the desc's lines and the unsuppressed lines below
-    // the block.
     let lines: Vec<&str> = masked.split('\n').collect();
-    let mut in_scope = file
+    let desc = file
         .block
         .map(|block| block.field_line_ranges(&lines, &["desc"]))
         .unwrap_or_default();
     let block_end = file.block.map_or(0, block_lines);
-    in_scope.extend((block_end + 1..=lines.len()).filter(|line| !suppressed.contains(line)));
+    let in_scope = |line| {
+        desc.contains(&line)
+            || (line > block_end && line <= lines.len() && !suppressed.contains(&line))
+    };
     let path = file.path.as_str();
     let mut issues = Vec::new();
     for line in dangles {
-        if in_scope.contains(&line) && in_scope.contains(&(line + 1)) {
+        if in_scope(line) && in_scope(line + 1) {
             let text = format!(
                 "{path}: Hyphen dangle (line {line}): the line break splits a hyphenated word; \
                  rejoin the wrapped line"
@@ -260,7 +212,7 @@ pub fn lint_wrap_mangles(
         }
     }
     for line in markers {
-        if in_scope.contains(&line) && in_scope.contains(&(line - 1)) {
+        if in_scope(line) && in_scope(line - 1) {
             let text = format!(
                 "{path}: Wrapped list marker (line {line}): the line reads as a list item; rejoin \
                  the wrapped line or open a real list after a blank line"
@@ -271,16 +223,11 @@ pub fn lint_wrap_mangles(
     issues
 }
 
-/// Returns the `content_control_character` notice of `file`, which names
-/// the first control character of its authored content and counts the
-/// rest, or `None` where the content holds none, as v1's
-/// `_lint_content_controls` does.
+/// Reports the first control character and total count in authored content.
 ///
-/// Authored content is a page's body less its first heading, and an
-/// index's text below its delimiter: the heading and the rows are written
-/// from the block's fields, so a control character there is the field's
-/// finding. `suppressed` holds the lines the `no-lint` regions hold, which
-/// are passed by.
+/// Skip suppressed lines, the generated page heading and everything up to
+/// and including the index delimiter. Fields copied into generated text
+/// are checked at their source.
 pub fn lint_content_controls(
     file: &CheckedFile<'_>,
     suppressed: &BTreeSet<usize>,
@@ -289,24 +236,29 @@ pub fn lint_content_controls(
     if found.is_empty() {
         return None;
     }
-    // Bound the authored lines: below an index's delimiter, or below a
-    // page's block but its first heading.
-    let lines: Vec<&str> = file.text.split('\n').collect();
-    let mut start = file.block.map_or(0, block_lines);
-    let mut generated = None;
-    match file.kind {
+    let block_end = file.block.map_or(0, block_lines);
+    let (start, generated) = match file.kind {
         FileKind::Index => {
-            start = (start..lines.len())
-                .find(|&index| text::rstrip(lines[index]) == marker::DELIMITER)
-                .map_or(lines.len(), |index| index + 1);
+            let (delimiter, _) = file
+                .text
+                .split('\n')
+                .enumerate()
+                .skip(block_end)
+                .find(|(_, line)| text::rstrip(line) == marker::DELIMITER)?;
+            (delimiter + 1, None)
         }
         FileKind::Page => {
-            let below = lines.get(start..).unwrap_or_default().join("\n");
-            if let Some(heading) = wiki_format::find_heading(&below) {
-                generated = Some(start + heading.line + 1);
-            }
+            let body = file
+                .text
+                .splitn(block_end + 1, '\n')
+                .nth(block_end)
+                .unwrap_or_default();
+            // Headings count from zero in the body, controls from one in the file.
+            let heading =
+                wiki_format::find_heading(body).map(|heading| block_end + heading.line + 1);
+            (block_end, heading)
         }
-    }
+    };
     let mut authored = found.iter().filter(|control| {
         (control.line > start)
             && (Some(control.line) != generated)
@@ -321,32 +273,7 @@ pub fn lint_content_controls(
     })
 }
 
-/// Runs the six checks of `block`, the block of the file `path`, in v1's
-/// order, and pushes the desc's notices on `notices`.
-fn lint_fields(
-    path: &str,
-    block: &Frontmatter,
-    titles_required: bool,
-    timestamp: &TimestampPolicy,
-    notices: &mut Vec<Notice>,
-) -> Result<Vec<Issue>, CheckFileError> {
-    let mut issues = Vec::new();
-    issues.extend(lint_desc(path, block, notices)?);
-    issues.extend(lint_title(path, block, titles_required)?);
-    issues.extend(lint_timestamps(path, block, timestamp)?);
-    issues.extend(lint_frontmatter_yaml(path, block));
-    issues.extend(lint_field_controls(path, block));
-    issues.extend(lint_field_types(path, block));
-    Ok(issues)
-}
-
-/// Checks that the desc of `block` ends in a period, as v1's `_lint_desc`
-/// does, and notes a placeholder desc and one past 500 code points on
-/// `notices`.
-///
-/// An absent or empty desc is the repair's to fill. A plain desc that ends
-/// in no period and holds ` #` lost its tail to a YAML comment, which the
-/// issue's hint names.
+/// A plain YAML comment can hide the final period that the author typed.
 fn lint_desc(
     path: &str,
     block: &Frontmatter,
@@ -356,7 +283,7 @@ fn lint_desc(
         return Ok(None);
     };
     let mut issue = None;
-    if desc == PLACEHOLDER_DESC {
+    if desc == wiki_format::PLACEHOLDER {
         notices.push(Notice::DescMissing {
             path: path.to_owned(),
         });
@@ -369,7 +296,6 @@ fn lint_desc(
         let line = format!("{path}: Missing period in desc{hint}");
         issue = Some(Issue::new(IssueKind::MissingPeriod, path, line));
     }
-    // A desc's length is the author's judgment, so a long one draws a note.
     let length = text::len(&wiki_format::join_lines(&desc));
     if length > notice::DESC_NOTE_CHARS {
         notices.push(Notice::DescLong {
@@ -380,28 +306,7 @@ fn lint_desc(
     Ok(issue)
 }
 
-/// Checks that `block` holds an authored title where `titles_required`
-/// asks for one, as v1's `_lint_title` does: a title that is absent, blank
-/// or the placeholder `null` is missing.
-fn lint_title(
-    path: &str,
-    block: &Frontmatter,
-    titles_required: bool,
-) -> Result<Option<Issue>, CheckFileError> {
-    if !titles_required || !block.title()?.is_empty() {
-        return Ok(None);
-    }
-    let line = format!("{path}: Missing title (author a value)");
-    Ok(Some(Issue::new(IssueKind::MissingTitle, path, line)))
-}
-
-/// Checks that the `created` and `updated` stamps of `block` read in the
-/// format of `timestamp`, as v1's `_lint_timestamps` does.
-///
-/// The stamps are the tool's, so a stamp that reads is never judged
-/// against a clock. A missing or blank stamp is the repair's to fill. A
-/// sequence or a mapping under the key reads in no format, and is spelled
-/// by its lines below the key, or else by its key line's text.
+/// Checks the format of existing stamps. `update` fills in missing ones.
 fn lint_timestamps(
     path: &str,
     block: &Frontmatter,
@@ -409,31 +314,10 @@ fn lint_timestamps(
 ) -> Result<Vec<Issue>, CheckFileError> {
     let mut issues = Vec::new();
     for field in STAMP_FIELDS {
-        let mut value = block.read_field(field)?.unwrap_or_default().into_owned();
-        if block.is_collection_field(field) {
-            // A key line the line grammar cannot place, of a mapping
-            // indented as a whole, is the unrepairable check's finding.
-            let Some(field_text) = block.field_text(field) else {
-                continue;
-            };
-            let (key_line, body) = field_text.split_once('\n').unwrap_or((field_text, ""));
-            value = text::strip(body).to_owned();
-            if value.is_empty() {
-                let (_, after) =
-                    key_line
-                        .split_once(':')
-                        .ok_or_else(|| CheckFileError::NoKeyLine {
-                            key: field.to_owned(),
-                        })?;
-                value = text::strip(after).to_owned();
-            }
-        }
-        if value.is_empty() {
+        let Some(value) = stamp_text(block, field)? else {
             continue;
-        }
-        // The settings refuse a format whose pattern does not compile, so a
-        // stamp that fails is one the format does not read.
-        if DateTime::strptime(&value, &timestamp.format).is_ok() {
+        };
+        if value.is_empty() || DateTime::strptime(&value, &timestamp.format).is_ok() {
             continue;
         }
         let line = format!(
@@ -444,15 +328,38 @@ fn lint_timestamps(
         );
         let issue = Issue::new(IssueKind::UnparseableStamp, path, line)
             .with("field", field)
-            .with("value", value);
+            .with("value", value.into_owned());
         issues.push(issue);
     }
     Ok(issues)
 }
 
-/// Returns an `invalid_yaml` issue for each finding a strict YAML reader
-/// raises on `block`, with the remedy for its cause, as v1's
-/// `_lint_frontmatter_yaml` does.
+/// A collection is diagnosed as written, before folding and comment removal.
+/// Prefer the body when present, then the value on the key line.
+fn stamp_text<'a>(
+    block: &'a Frontmatter,
+    field: &str,
+) -> Result<Option<Cow<'a, str>>, CheckFileError> {
+    let value = block.read_field(field)?;
+    if !block.is_collection_field(field) {
+        return Ok(value);
+    }
+    let Some(source) = block.field_text(field) else {
+        return Ok(None);
+    };
+    let (key_line, body) = source.split_once('\n').unwrap_or((source, ""));
+    let body = text::strip(body);
+    if !body.is_empty() {
+        return Ok(Some(Cow::Borrowed(body)));
+    }
+    let (_, after) = key_line
+        .split_once(':')
+        .ok_or_else(|| CheckFileError::NoKeyLine {
+            key: field.to_owned(),
+        })?;
+    Ok(Some(Cow::Borrowed(text::strip(after))))
+}
+
 fn lint_frontmatter_yaml(path: &str, block: &Frontmatter) -> Vec<Issue> {
     block
         .issues()
@@ -481,38 +388,45 @@ fn lint_frontmatter_yaml(path: &str, block: &Frontmatter) -> Vec<Issue> {
         .collect()
 }
 
-/// Returns a `control_character` issue for each text field of `block`
-/// whose double-quoted value holds a control character, as v1's
-/// `_lint_field_controls` does.
-///
-/// A backslash escape decodes where LaTeX was typed, `\theta` to a tab and
-/// `\frac` to a form feed, and `update` copies the field into the heading
-/// and the parent's row, which are never scanned, so the finding stands
-/// once, on the file that holds the field. Each character is named by its
-/// code point, with the escape that spells it where one letter does.
-fn lint_field_controls(path: &str, block: &Frontmatter) -> Vec<Issue> {
-    let mut issues = Vec::new();
+/// Control characters precede every collection error in the report, even
+/// when the offending fields appear in the opposite order.
+fn lint_text_fields(path: &str, block: &Frontmatter, issues: &mut Vec<Issue>) {
+    let mut collections = Vec::new();
     for field in TEXT_FIELDS {
         let controls = block.quoted_controls(field);
-        if controls.is_empty() {
+        let collection = block.is_collection_field(field);
+        if controls.is_empty() && !collection {
             continue;
         }
-        // A key line the line grammar cannot place, of a mapping indented
-        // as a whole, is the unrepairable check's finding.
+        // Only the block refusal applies to a field the line grammar cannot locate.
         let Some(line) = block.field_line(field) else {
             continue;
         };
-        let named: Vec<String> = controls
-            .iter()
-            .map(|&control| match wiki_format::short_escape(control) {
-                Some(letter) => format!("{} (\\{letter})", code_point(control)),
-                None => code_point(control),
+        if collection {
+            let text = format!(
+                "{path}: Mapping or list in {field} (line {line}): a strict reader finds no text \
+                 there, so quote the value or write it as a >- block"
+            );
+            let issue = Issue::new(IssueKind::NonscalarField, path, text)
+                .with("field", field)
+                .with("line", line);
+            collections.push(issue);
+            continue;
+        }
+
+        // In double quotes, LaTeX such as `\theta` decodes to a tab.
+        // JSON keeps just the code points. The message also names the escapes.
+        let (characters, named): (Vec<_>, Vec<_>) = controls
+            .into_iter()
+            .map(|control| {
+                let point = code_point(control);
+                let name = match wiki_format::short_escape(control) {
+                    Some(letter) => format!("{point} (\\{letter})"),
+                    None => point.clone(),
+                };
+                (point, name)
             })
-            .collect();
-        let characters: Vec<String> = controls
-            .iter()
-            .map(|&control| code_point(control))
-            .collect();
+            .unzip();
         let text = format!(
             "{path}: Control character in {field} (line {line}): {}; {ESCAPE_ADVICE}",
             named.join(", "),
@@ -523,45 +437,15 @@ fn lint_field_controls(path: &str, block: &Frontmatter) -> Vec<Issue> {
             .with("characters", characters);
         issues.push(issue);
     }
-    issues
+    issues.extend(collections);
 }
 
-/// Returns a `nonscalar_field` issue for each text field of `block` that
-/// holds a mapping or a list, as v1's `_lint_field_types` does.
-///
-/// `update` writes the field's lines, joined, into the heading and the
-/// parent's row, while a strict reader hands its caller a collection; the
-/// block is valid YAML, so no other check names it.
-fn lint_field_types(path: &str, block: &Frontmatter) -> Vec<Issue> {
-    let mut issues = Vec::new();
-    for field in TEXT_FIELDS {
-        if !block.is_collection_field(field) {
-            continue;
-        }
-        // A key line the line grammar cannot place, of a mapping indented
-        // as a whole, is the unrepairable check's finding.
-        let Some(line) = block.field_line(field) else {
-            continue;
-        };
-        let text = format!(
-            "{path}: Mapping or list in {field} (line {line}): a strict reader finds no text \
-             there, so quote the value or write it as a >- block"
-        );
-        let issue = Issue::new(IssueKind::NonscalarField, path, text)
-            .with("field", field)
-            .with("line", line);
-        issues.push(issue);
-    }
-    issues
-}
-
-/// Returns how many lines of the file `block` spans, its fences included.
+/// Counts both fences in the block's line span.
 fn block_lines(block: &Frontmatter) -> usize {
     block.as_str().split('\n').count()
 }
 
-/// Returns the name v1 gives `character`: `U+` and its code point in four
-/// or more uppercase hexadecimal digits.
+/// Formats a Unicode code point with at least four uppercase hex digits.
 fn code_point(character: char) -> String {
     format!("U+{:04X}", u32::from(character))
 }

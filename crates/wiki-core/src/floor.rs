@@ -1,10 +1,4 @@
-//! The floor of a run: the walk of a wiki's tree, and a read and a split of
-//! every file a search reads, which every command but `read` pays before any
-//! work of its own.
-//!
-//! It is what the engine's own work is measured against, on trees of any
-//! size, so it runs the paths a command runs: the walk with its fence, and
-//! the reads in parallel through [`parallel::map`].
+//! A performance baseline for walking a wiki and parsing its searchable files.
 
 use std::path::Path;
 
@@ -22,16 +16,16 @@ use crate::walk::Listing;
 use crate::walk::PatternSource;
 use crate::walk::WalkError;
 
-/// What the floor found.
+/// Counts from a baseline walk and read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Floor {
-    /// The folders the walk reaches.
+    /// Folders reached by the walk.
     pub folders: usize,
-    /// The files a search reads: each folder's index and its pages.
+    /// Indexes and pages, including unreadable files.
     pub files: usize,
-    /// Those of the files read that open with a frontmatter block.
+    /// Files that open with a frontmatter block.
     pub blocks: usize,
-    /// Those of the files that cannot be read as text.
+    /// Files that could not be read as text.
     pub unread: usize,
 }
 
@@ -48,31 +42,18 @@ pub enum FloorError {
 
 from_interruptible!(FloorError, WalkError, Walk);
 
-/// What the read of one file found.
-enum Read {
-    /// Its text opens with a frontmatter block.
-    Block,
-    /// Its text has no block.
-    Bare,
-    /// It cannot be read as text.
-    Unread,
-}
-
-/// Walks the wiki at `root`, a resolved path, under `exclusions` from the
-/// folder `scope`, as [`Listing::walk`] does, and reads and splits each file
-/// a search reads there ([`Tree::search_files`](crate::walk::Tree::search_files)) with
-/// [`wiki_format::parse_page`], on the ambient pool.
+/// Walks `scope` under `root` and parses searchable files in parallel.
 ///
-/// A file that is gone or does not decode counts as unread, and its text is
-/// dropped once it is split, so the floor holds no file's text past its
-/// read. Where `context` records timings, the walk and the reads are each a
-/// stage.
+/// [`Listing::walk`] applies exclusions and git checks under the resolved
+/// root. [`Tree::search_files`](crate::walk::Tree::search_files) selects files.
+/// Each worker discards the file text after [`wiki_format::parse_page`].
+/// Missing or undecodable files count as unread. Timings record the walk and
+/// the reads separately.
 ///
 /// # Errors
 ///
-/// Returns the errors of the walk, and [`FloorError::Interrupted`] where
-/// `context` asks the run to stop. The notices of the walk stay in the
-/// [`Run`].
+/// Returns [`FloorError::Walk`] on a failed walk or [`FloorError::Interrupted`]
+/// on cancellation. Walk notices stay in the [`Run`].
 pub fn floor(
     root: &Path,
     scope: &RelativePath,
@@ -80,35 +61,49 @@ pub fn floor(
     git: &Git,
     context: Context<'_>,
 ) -> Run<Floor, FloorError> {
-    let mut listing = Listing::new(root.to_path_buf(), PatternSource::Patterns(exclusions), git);
-    let Run { result, notices } = context.time(|| Stage::Walk, || listing.walk(scope, context));
-    let result = result.map_err(FloorError::from).and_then(|tree| {
+    Run::collect(|notices| {
+        let mut listing =
+            Listing::new(root.to_path_buf(), PatternSource::Patterns(exclusions), git);
+        let tree = context
+            .time(|| Stage::Walk, || listing.walk(scope, context))
+            .into_result(notices)?;
         let folders = tree.folders.len();
         let files = tree.search_files(false);
         let reads = context.time(
             || Stage::Read,
             || {
                 parallel::map(&files, context, |relative| {
-                    Ok::<_, FloorError>(match read::read_text(root, relative) {
-                        Ok(text) if wiki_format::parse_page(&text).0.is_some() => Read::Block,
-                        Ok(_) => Read::Bare,
-                        Err(_) => Read::Unread,
-                    })
+                    Ok::<_, Interrupted>(read_page(root, relative))
                 })
             },
         )?;
-        Ok(Floor {
+        let mut counts = Floor {
             folders,
-            files: files.len(),
-            blocks: reads
-                .iter()
-                .filter(|read| matches!(read, Read::Block))
-                .count(),
-            unread: reads
-                .iter()
-                .filter(|read| matches!(read, Read::Unread))
-                .count(),
-        })
-    });
-    Run { result, notices }
+            files: reads.len(),
+            blocks: 0,
+            unread: 0,
+        };
+        for page in reads {
+            match page {
+                Page::WithBlock => counts.blocks += 1,
+                Page::Bare => {}
+                Page::Unread => counts.unread += 1,
+            }
+        }
+        Ok(counts)
+    })
+}
+
+enum Page {
+    WithBlock,
+    Bare,
+    Unread,
+}
+
+fn read_page(root: &Path, path: &RelativePath) -> Page {
+    match read::read_text(root, path) {
+        Ok(text) if wiki_format::parse_page(&text).0.is_some() => Page::WithBlock,
+        Ok(_) => Page::Bare,
+        Err(_) => Page::Unread,
+    }
 }

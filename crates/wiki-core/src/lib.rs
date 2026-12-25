@@ -1,9 +1,7 @@
 //! Domain library for `wiki`.
 
-// The three unsafe items, each under its own `#[expect]`: two run Python's
-// search of the `PATH` in a child process (`child::search_in_child` and
-// `child::Exec::search`), and one closes a written file and reports the
-// close's failure (`filesystem::close`).
+// Unsafe operations are confined to child process setup and checking
+// whether the OS accepted the final close of a written file.
 #![deny(unsafe_code)]
 
 mod anchors;

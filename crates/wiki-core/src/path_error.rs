@@ -1,16 +1,16 @@
-//! The path context of the skill installer's filesystem errors.
+//! Filesystem errors with the affected path.
 
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// A failed filesystem call, with the path it was given.
+/// A filesystem error and the path passed to the operation.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot access {path:?}")]
 pub struct PathError {
-    /// The path the call was given.
+    /// The path passed to the filesystem.
     pub path: PathBuf,
-    /// The error the call returned.
+    /// The underlying I/O error.
     pub source: io::Error,
 }
 
