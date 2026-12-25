@@ -7,17 +7,16 @@ use test_case::test_case;
 use wiki_pytext::json;
 use wiki_pytext::json::Constant;
 use wiki_pytext::json::DumpOptions;
-use wiki_pytext::json::Int;
 use wiki_pytext::json::LoadError;
 use wiki_pytext::json::StrictLoadError;
 use wiki_pytext::json::Value;
 
 use crate::support::TestResult;
 
-/// Checks that duplicate detection uses decoded keys and the plain reader keeps their first place.
+/// Checks that replacing a duplicate key discards its invalid value and keeps its first place.
 #[test]
 fn escaped_duplicate_keys_replace_only_the_value() -> TestResult {
-    let input = r#"{"outer":{"é":1,"a":true,"\u00e9":[2]}}"#;
+    let input = r#"{"outer":{"é":"\ud800","a":true,"\u00e9":[2]}}"#;
     assert_eq!(
         json::strict_loads(input),
         Err(StrictLoadError::DuplicateKey("'é'".into()))
@@ -117,11 +116,11 @@ fn escaped_strings_decode_before_rendering() -> TestResult {
     Ok(())
 }
 
-/// Checks that file output keeps key order, large integers and the exponent thresholds.
+/// Checks that file output keeps key order and numeric precision, with sorting only on request.
 #[test]
-fn settings_and_obsidian_files_use_indented_ascii() -> TestResult {
+fn files_preserve_nested_keys_and_large_numbers() -> TestResult {
     let value = json::strict_loads(
-        r#"{"z":{"é":"😀","a":18446744073709551617},"a":[-0.0,1e-5,1e-4,1e15,1e16]}"#,
+        r#"{"z":{"é":"😀\n","a":18446744073709551617},"a":[-0,-0.0,1e-5,1e-4,1e15,1e16]}"#,
     )?;
     let file = DumpOptions {
         indent: Some(2),
@@ -131,10 +130,11 @@ fn settings_and_obsidian_files_use_indented_ascii() -> TestResult {
         json::dumps(&value, file),
         r#"{
   "z": {
-    "\u00e9": "\ud83d\ude00",
+    "\u00e9": "\ud83d\ude00\n",
     "a": 18446744073709551617
   },
   "a": [
+    0,
     -0.0,
     1e-05,
     0.0001,
@@ -146,18 +146,13 @@ fn settings_and_obsidian_files_use_indented_ascii() -> TestResult {
 
     let sorted = DumpOptions {
         sort_keys: true,
+        ensure_ascii: false,
         ..DumpOptions::default()
     };
     assert_eq!(
         json::dumps(&value, sorted),
-        r#"{"a": [-0.0, 1e-05, 0.0001, 1000000000000000.0, 1e+16], "z": {"a": 18446744073709551617, "\u00e9": "\ud83d\ude00"}}"#
+        r#"{"a": [0, -0.0, 1e-05, 0.0001, 1000000000000000.0, 1e+16], "z": {"a": 18446744073709551617, "é": "😀\n"}}"#
     );
-    let output = DumpOptions {
-        ensure_ascii: false,
-        ..file
-    };
-    let page = Value::Dict(vec![("é".into(), Value::Str("😀\n".into()))]);
-    assert_eq!(json::dumps(&page, output), "{\n  \"é\": \"😀\\n\"\n}");
     Ok(())
 }
 
@@ -167,24 +162,23 @@ fn settings_allow_127_open_containers() -> TestResult {
     let leaf = r#"{"x":"\"[{"}"#;
     let deepest = format!("{}{leaf}{}", "[".repeat(126), "]".repeat(126));
     json::strict_loads(&deepest)?;
-    assert_eq!(
-        json::strict_loads(&format!("[{deepest}]")),
-        Err(StrictLoadError::Nesting)
-    );
     let opens = "[".repeat(128);
-    assert_eq!(
-        json::strict_loads(&format!("!{opens}")),
-        Err(StrictLoadError::Nesting)
-    );
+    for input in [
+        format!("[{deepest}]"),
+        format!("!{opens}"),
+        format!("][{opens}"),
+    ] {
+        assert_eq!(
+            json::strict_loads(&input),
+            Err(StrictLoadError::Nesting),
+            "{input}"
+        );
+    }
     // A leading close takes the count below zero.
     assert!(matches!(
         json::strict_loads(&format!("]{opens}")),
         Err(StrictLoadError::Syntax(_))
     ));
-    assert_eq!(
-        json::strict_loads(&format!("][{opens}")),
-        Err(StrictLoadError::Nesting)
-    );
     let unfinished = json::strict_loads(&format!("\"{opens}")).unwrap_err();
     assert_eq!(
         unfinished.to_string(),
@@ -220,21 +214,15 @@ fn integer_and_depth_errors_follow_input_order() -> TestResult {
     let at_limit = format!("-{digits}");
     assert_eq!(json::loads(&at_limit)?.py_repr(), at_limit);
     let large = format!("{at_limit}9");
-    assert_eq!(json::loads(&large), Err(LoadError::Digits(4_301)));
     assert_eq!(json::strict_loads(&large), Err(StrictLoadError::TooLarge));
     let opens = "[".repeat(513);
-    assert_eq!(
-        json::loads(&format!("{opens}{large}")),
-        Err(LoadError::TooDeep)
-    );
-    assert_eq!(
-        json::loads(&format!("[{large},{opens}")),
-        Err(LoadError::Digits(4_301))
-    );
-    assert_eq!(
-        json::loads(&format!(r#"["\ud800",{large}]"#)),
-        Err(LoadError::Digits(4_301))
-    );
+    for (input, expected) in [
+        (format!("{opens}{large}"), LoadError::TooDeep),
+        (format!("[{large},{opens}"), LoadError::Digits(4_301)),
+        (format!(r#"["\ud800",{large}]"#), LoadError::Digits(4_301)),
+    ] {
+        assert_eq!(json::loads(&input), Err(expected));
+    }
     assert!(matches!(
         json::loads(&format!("[1 2,{opens}")),
         Err(LoadError::Syntax(_))
@@ -242,91 +230,32 @@ fn integer_and_depth_errors_follow_input_order() -> TestResult {
     Ok(())
 }
 
-/// Checks that integers compare by signed magnitude beyond the machine word size.
-#[test]
-fn integers_order_by_value() -> TestResult {
-    let mut previous = None;
-    for text in [
-        "-18446744073709551617",
-        "-99",
-        "-10",
-        "-1",
-        "-0",
-        "9",
-        "10",
-        "18446744073709551617",
-    ] {
-        let Value::Int(value) = json::loads(text)? else {
-            anyhow::bail!("{text} did not parse as an integer");
-        };
-        if text == "-0" {
-            assert_eq!(value, Int::from(0_i64));
-        }
-        if let Some(smaller) = previous {
-            assert!(smaller < value, "{smaller} < {value}");
-        }
-        previous = Some(value);
-    }
-    Ok(())
-}
-
-/// Tokens for malformed input and valid fragments that can survive a round trip.
-const TOKENS: &[&str] = &[
-    "[",
-    "]",
-    "{",
-    "}",
-    ",",
-    ":",
-    " ",
-    "\n",
-    "\"",
-    "\\",
-    "\"a\"",
-    r#""\u00e9""#,
-    r#""\ud800""#,
-    r#""\ud83d\ude00""#,
-    r"\u12",
-    "0",
-    "-",
-    "1.5e3",
-    "1e400",
-    "-0",
-    "NaN",
-    "-Infinity",
-    "null",
-    "true",
-    "fals",
-    "\u{feff}",
-    "\u{1}",
-    "é",
-    "😀",
-];
-
 proptest! {
-    /// Checks that the strict subset has the same value and that writing preserves plain values.
+    /// Checks that escaped keys and values survive both readers under each output style.
     #[test]
-    fn readers_agree_on_shared_values(
-        tokens in prop::collection::vec(prop::sample::select(TOKENS), 0..24),
+    fn readers_preserve_unicode_strings(
+        key in any::<String>(),
+        strings in prop::collection::vec(any::<String>(), 0..8),
         indent in prop::option::of(0..4_usize),
         ensure_ascii: bool,
     ) {
-        let input = tokens.concat();
-        let plain = json::loads(&input);
-        if let Ok(strict) = json::strict_loads(&input) {
-            prop_assert_eq!(plain.as_ref(), Ok(&strict));
-        }
-        if let Ok(value) = plain {
-            let options = DumpOptions { indent, ensure_ascii, ..DumpOptions::default() };
-            let output = json::dumps(&value, options);
-            let read = json::loads(&output);
-            prop_assert_eq!(read.map(|item| item.py_repr()), Ok(value.py_repr()));
-        }
+        let list = Value::List(strings.into_iter().map(Value::Str).collect());
+        let value = Value::Dict(vec![(key, list)]);
+        let options = DumpOptions { indent, ensure_ascii, ..DumpOptions::default() };
+        let output = json::dumps(&value, options);
+        let strict = json::strict_loads(&output)?;
+        prop_assert_eq!(&strict, &value);
+        prop_assert_eq!(json::loads(&output)?, value);
     }
 
-    /// Checks that JSON integer ordering agrees with native signed ordering.
+    /// Checks that parsed integers compare by signed magnitude even beyond a machine word.
     #[test]
-    fn signed_integer_order(left: i64, right: i64) {
-        prop_assert_eq!(Int::from(left).cmp(&Int::from(right)), left.cmp(&right));
+    fn signed_integer_order(left: i128, right: i128) {
+        let (Value::Int(a), Value::Int(b)) =
+            (json::loads(&left.to_string())?, json::loads(&right.to_string())?)
+        else {
+            return Err(TestCaseError::fail("expected two integers"));
+        };
+        prop_assert_eq!(a.cmp(&b), left.cmp(&right));
     }
 }

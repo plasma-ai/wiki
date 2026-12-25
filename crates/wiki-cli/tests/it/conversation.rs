@@ -19,6 +19,24 @@ fn passages(source: &str, args: &[&str]) -> TestResult<Value> {
     Ok(document["results"][0]["passages"].take())
 }
 
+/// Selects focused passages under a per-page character limit.
+fn focused(source: &str, query: &str, chars: usize) -> TestResult<Value> {
+    passages(
+        source,
+        &[query, "--focused", "--turn-budget", &chars.to_string()],
+    )
+}
+
+/// Returns the quoted text in display order.
+fn texts(passages: &Value) -> Vec<&str> {
+    passages
+        .as_array()
+        .expect("passages")
+        .iter()
+        .map(|passage| passage["text"].as_str().expect("text"))
+        .collect()
+}
+
 /// Checks that a repeated name identifies a transcript while prose labels do not.
 #[test]
 fn repeated_speakers_are_distinct_from_field_labels() -> TestResult {
@@ -58,96 +76,87 @@ fn a_named_speaker_keeps_the_assistants_role(log: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that only the newline between speakers counts against the budget.
-#[test_case(""; "no final newline")]
-#[test_case("\n"; "final newline")]
-fn an_exact_fit_keeps_the_reply(ending: &str) -> TestResult {
-    let exchange = "user: How much is the ferry?\nassistant: It costs $85 per person.";
+/// Checks that an exact fit keeps both speakers, even when the question
+/// consists entirely of common words.
+#[test_case("who are you", "--focused", ""; "common words")]
+#[test_case("librarian", "--focused", "\n"; "matching reply")]
+#[test_case("who are you", "--conversation", "\n"; "final newline")]
+fn an_exact_fit_keeps_the_reply(query: &str, mode: &str, ending: &str) -> TestResult {
+    let exchange = "user: Who are you?\nassistant: I am the café librarian.";
+    let budget = exchange.chars().count().to_string();
     let page = format!("{exchange}{ending}");
-    let budget = exchange.len().to_string();
-    for options in [
-        &["ferry", "--conversation"][..],
-        &["ferry", "--turn-budget", &budget],
-        &["costs", "--focused", "--turn-budget", &budget],
-    ] {
-        let hits = passages(&page, options)?;
-        assert_eq!(hits[0]["text"], exchange);
-        assert_eq!(hits[0]["role"], "mixed");
-    }
+    let hits = passages(&page, &[query, mode, "--turn-budget", &budget])?;
+    assert_eq!(texts(&hits), [exchange]);
+    assert_eq!(hits[0]["role"], "mixed");
     Ok(())
 }
 
-/// Checks that a question made up of common words still gets a reply.
-#[test]
-fn a_focused_question_keeps_its_answer_without_content_words() -> TestResult {
-    let exchange = "user: Who are you?\nassistant: I am the librarian.";
-    let hits = passages(exchange, &["who are you", "--focused"])?;
-    assert_eq!(hits[0]["text"], exchange);
-    Ok(())
-}
-
-/// Checks that a small budget keeps the answer at the start of a long reply.
+/// Checks that a short reply excerpt keeps the answer, including the
+/// punctuation in a price and a URL. A speaker label alone is no answer.
 #[test]
 fn a_short_excerpt_can_include_part_of_the_reply() -> TestResult {
-    let answer = "user: Ferry?\nassistant: Board at Pier 12.";
-    let log = format!("{answer} {}", "Bring ID. ".repeat(20));
-    let hits = passages(&log, &["ferry", "--focused", "--turn-budget", "150"])?;
-    let text = hits[0]["text"].as_str().expect("exchange");
-    assert!(text.starts_with(answer), "{text}");
+    let question = "user: Ferry?";
+    let answer = "assistant: Tickets cost $12.50.  Book on boats.example.com.";
+    let log = format!("{question}\n{answer} {}", "Bring ID. ".repeat(500));
+    let tiny = focused(&log, "ferry", 25)?;
+    assert_eq!(texts(&tiny), [question]);
+    let short = focused(&log, "ferry", 150)?;
+    assert_eq!(short[0]["role"], "mixed");
+    let text = short[0]["text"].as_str().expect("exchange");
+    assert!(text.starts_with(&format!("{question}\n{answer}")), "{text}");
     assert!(text.chars().count() <= 150);
-    assert_eq!(hits[0]["role"], "mixed");
-
-    let tiny = passages(&log, &["ferry", "--focused", "--turn-budget", "25"])?;
-    assert_eq!(tiny[0]["text"], "user: Ferry?");
+    let hits = passages(&log, &["tickets", "--conversation"])?;
+    let text = hits[0]["text"].as_str().expect("reply");
+    assert!(text.contains(answer) && text.ends_with("..."), "{text}");
     Ok(())
 }
 
-/// Checks that space reserved for context cannot cut a matching identifier.
+/// Checks that an identifier takes priority over context. When even
+/// the word is too long, the reader gets a prefix of the match.
 #[test]
-fn a_long_question_keeps_the_whole_identifier() -> TestResult {
+fn a_long_identifier_keeps_as_much_of_the_match_as_fits() -> TestResult {
     let identifier = "Abcdefg".repeat(40);
     let log = format!(
         "user: {} {identifier}?\nassistant: Yes.",
         "Notes. ".repeat(30)
     );
-    let hits = passages(&log, &[&identifier, "--focused", "--turn-budget", "300"])?;
+    let hits = focused(&log, &identifier, 300)?;
     let text = hits[0]["text"].as_str().expect("exchange");
     assert!(text.contains(&identifier), "{text}");
     assert!(text.contains("assistant: Yes."), "{text}");
     assert!(text.chars().count() <= 300);
+
+    let hits = passages(&log, &[&identifier, "--max-bytes", "512"])?;
+    let prefix = hits[0]["text"].as_str().expect("excerpt");
+    assert!(
+        !prefix.is_empty() && identifier.starts_with(prefix),
+        "{prefix}"
+    );
+    assert!(prefix.len() < identifier.len());
     Ok(())
 }
 
-/// Checks that a separate topic does not cut a date out of an exchange that fits.
-#[test_case("submitted"; "matched question")]
-#[test_case("thesis"; "matched reply")]
-fn unrelated_dialogue_leaves_room_for_a_complete_exchange(query: &str) -> TestResult {
+/// Checks that unrelated dialogue cannot displace a complete exchange
+/// even when the questions have several words in common.
+#[test_case("submitted", "## Transport\n"; "matched question")]
+#[test_case("thesis", "## Transport\n"; "matched reply")]
+#[test_case("Tell me about the paper", ""; "shared question prefix")]
+fn unrelated_dialogue_leaves_room_for_a_complete_exchange(
+    query: &str,
+    heading: &str,
+) -> TestResult {
     let exchange = format!(
-        "user: I submitted it today.\nassistant: Your defense is June 9. {}Your thesis was approved.",
+        "user: Tell me about the paper I submitted today.\n\
+         assistant: Your defense is June 9. {}Your thesis was approved.",
         "Read the instructions. ".repeat(64)
     );
     let log = format!(
-        "{exchange}\n## Transport\nuser: Is the train on time?\nassistant: {}",
+        "{exchange}\n{heading}user: Tell me about the trains.\nassistant: {}",
         "Ticket sales are open. ".repeat(140)
     );
-    let hits = passages(&log, &[query, "--focused"])?;
-    assert_eq!(hits[0]["text"], exchange);
-    Ok(())
-}
-
-/// Checks that a shared question prefix does not displace the first answer.
-#[test]
-fn a_shared_question_prefix_leaves_room_for_the_answer() -> TestResult {
-    let exchange = format!(
-        "user: Tell me about the ferry.\nassistant: {}Board at Pier 12.",
-        "Identification required. ".repeat(53)
-    );
-    let log = format!(
-        "{exchange}\nuser: Tell me about the trains.\nassistant: {}",
-        "See the timetable. ".repeat(180)
-    );
-    let hits = passages(&log, &["Tell me about the ferry", "--any", "--focused"])?;
-    assert!(hits[0]["text"].as_str().expect("text").contains(&exchange));
+    let hits = passages(&log, &[query, "--any", "--focused"])?;
+    let text = hits[0]["text"].as_str().expect("exchange");
+    assert!(text.contains(&exchange), "{text}");
     Ok(())
 }
 
@@ -181,9 +190,8 @@ fn an_answer_to_a_clarification_cannot_clip_a_policy() -> TestResult {
     let exchange = "user: Is the ferry running?\nassistant: Which day?";
     let policy = "## Terms\nFerry service is available on weekdays during the summer. It ends this Thursday.";
     let log = format!("{exchange}\nuser: Friday with a bicycle.\n{policy}");
-    let budget = (exchange.len() + 1 + policy.len()).to_string();
-    let hits = passages(&log, &["ferry", "--focused", "--turn-budget", &budget])?;
-    assert_eq!(hits[1]["text"], policy);
+    let hits = focused(&log, "ferry", exchange.len() + 1 + policy.len())?;
+    assert_eq!(texts(&hits), [exchange, policy]);
     Ok(())
 }
 
@@ -201,98 +209,122 @@ fn a_clarification_keeps_the_users_answer(
     let exchange = format!("user: Could we move my piano lesson?\nassistant: {reply}");
     let answer = "user: Friday after the matinée.";
     let log = format!("{exchange}\n{heading}{answer}\nassistant: Great.\nuser: How is traffic?");
-    let budget = (exchange.chars().count() + 1 + answer.chars().count() - shortfall).to_string();
-    let hits = passages(&log, &["piano", "--focused", "--turn-budget", &budget])?;
+    let budget = exchange.chars().count() + 1 + answer.chars().count() - shortfall;
+    let hits = focused(&log, "piano", budget)?;
     let expected = if keep {
         format!("{exchange}\n{answer}")
     } else {
         exchange
     };
-    assert_eq!(hits.as_array().expect("passages").len(), 1);
-    assert_eq!(hits[0]["text"], expected);
+    assert_eq!(texts(&hits), [expected]);
     Ok(())
 }
 
-/// Checks that rank weighting leaves room for every reply when the
-/// shared budget covers the text, even just below the sum of the caps.
-#[test_case(48_000; "full allowance")]
-#[test_case(47_999; "one character short")]
-fn a_generous_context_budget_keeps_long_replies(budget: usize) -> TestResult {
+/// Checks that long replies survive even when the overall budget is
+/// slightly below the sum of the page limits.
+#[test]
+fn a_generous_context_budget_keeps_long_replies() -> TestResult {
+    // Use enough pages to reach lower-ranked replies. Every reply fits
+    // even if its share of the overall budget is one character short.
+    const PAGES: usize = 12;
+    const TURN_CHARS: usize = 4_000;
     let sandbox = Sandbox::wiki()?;
-    let exchange = format!("user: Ferry report?\nassistant: {}", "clear ".repeat(640));
-    for page in 1..=12 {
+    let header = "user: Ferry report?\nassistant: ";
+    let exchange = format!("{header}{}", "x".repeat(TURN_CHARS - header.len() - 1));
+    for page in 1..=PAGES {
         fs::write(sandbox.work().join(format!("log{page}.md")), &exchange)?;
     }
-    let result = document(
-        &sandbox,
-        &[
-            "search",
-            "ferry",
-            "--limit",
-            "12",
-            "--turn-budget",
-            "4000",
-            "--context-budget",
-            &budget.to_string(),
-        ],
-    )?;
-    let hits = result["results"].as_array().expect("results");
-    assert_eq!(hits.len(), 12);
-    for hit in hits {
-        assert_eq!(hit["passages"][0]["text"], exchange);
+    let total = PAGES * TURN_CHARS;
+    for budget in [total, total - 1] {
+        let result = document(
+            &sandbox,
+            &[
+                "search",
+                "ferry",
+                "--limit",
+                &PAGES.to_string(),
+                "--turn-budget",
+                &TURN_CHARS.to_string(),
+                "--context-budget",
+                &budget.to_string(),
+            ],
+        )?;
+        let hits = result["results"].as_array().expect("results");
+        assert_eq!(hits.len(), PAGES);
+        for hit in hits {
+            assert_eq!(hit["passages"][0]["text"], exchange);
+        }
     }
     Ok(())
 }
 
-/// A long reply should leave room for the event that prompted it.
+/// Checks that conversations and unlabelled prose share one character budget.
+#[test]
+fn context_budget_counts_passages_across_pages() -> TestResult {
+    const BUDGET: usize = 400;
+    let details = "雪".repeat(BUDGET);
+    let sandbox = wiki(&[
+        (
+            "chat.md",
+            &format!("user: What is the forecast?\nassistant: {details}\n"),
+        ),
+        ("notes.md", &format!("Forecast: {details}\n")),
+    ])?;
+    let args = [
+        "search",
+        "forecast",
+        "--context-budget",
+        &BUDGET.to_string(),
+    ];
+    let report = document(&sandbox, &args)?;
+    let hits = report["results"].as_array().expect("results");
+    assert_eq!(hits.len(), 2);
+    let mut characters = 0;
+    for hit in hits {
+        let text = texts(&hit["passages"]).join("\n");
+        assert!(text.to_lowercase().contains("forecast"), "{hit}");
+        characters += text.chars().count();
+    }
+    assert!(characters <= BUDGET, "{report}");
+    Ok(())
+}
+
+/// Checks that a clipped reply keeps the original event ahead of an unrelated follow-up.
 #[test]
 fn a_focused_reply_keeps_the_original_event() -> TestResult {
     let event = "user: I submitted it today.";
-    let chat = format!(
+    let exchange = format!(
         "{event}\nAI:\n{} Congratulations on your thesis defense!",
-        "Remember to keep in touch. ".repeat(30)
-    );
-    let budget = (chat.len() - 1).to_string();
-    let turns = passages(
-        &chat,
-        &["thesis defense", "--focused", "--turn-budget", &budget],
-    )?;
-    let text = turns[0]["text"].as_str().expect("exchange");
-    assert!(text.starts_with(&format!("{event}\nAI:\n")), "{text}");
-    assert!(text.contains("thesis defense"), "{text}");
-
-    let complete = passages(&chat, &["thesis defense", "--focused"])?;
-    assert_eq!(complete[0]["text"], chat);
-    Ok(())
-}
-
-/// Only the question or the follow-up can fit alongside this reply.
-#[test]
-fn the_question_precedes_an_unrelated_follow_up() -> TestResult {
-    let chat = format!(
-        "user: I submitted it today.\nassistant: {} Your thesis was approved.\n\
-         user: Is the train on time?",
         "x".repeat(600)
     );
-    let turns = passages(&chat, &["thesis", "--focused", "--turn-budget", "520"])?;
-    let text = turns[0]["text"].as_str().expect("exchange");
-    assert!(text.contains("submitted it today"), "{text}");
-    assert!(text.contains("thesis"), "{text}");
-    assert!(!text.contains("train"), "{text}");
+    let complete = passages(&exchange, &["thesis defense", "--focused"])?;
+    assert_eq!(texts(&complete), [exchange.as_str()]);
+
+    let follow_up = format!("{exchange}\nuser: Is the train on time?");
+    for (page, budget) in [(&exchange, exchange.len() - 1), (&follow_up, 520)] {
+        let hits = focused(page, "thesis defense", budget)?;
+        let text = texts(&hits).join("\n");
+        assert!(text.starts_with(&format!("{event}\nAI:\n")), "{text}");
+        assert!(text.contains("thesis defense"), "{text}");
+        assert!(!text.contains("train"), "{text}");
+        assert!(text.chars().count() <= budget, "{text}");
+    }
     Ok(())
 }
 
 /// More room for a reply should not cut off an answer that already fit.
 #[test]
 fn a_larger_budget_keeps_the_answer() -> TestResult {
+    // Both budgets fit the question and the key sentence, but neither
+    // fits the entire reply. The answer comes after a long introduction.
     let chat = format!(
         "user: Ferry timetable? {}\nassistant: {} Boarding starts at noon. {}",
-        "x".repeat(2730),
+        "x".repeat(2_730),
         "y".repeat(750),
         "z".repeat(800)
     );
-    for budget in ["3900", "4000"] {
-        let turns = passages(&chat, &["ferry", "--focused", "--turn-budget", budget])?;
+    for budget in [3_900, 4_000] {
+        let turns = focused(&chat, "ferry", budget)?;
         let text = turns[0]["text"].as_str().expect("exchange");
         assert!(text.contains("Boarding starts at noon"), "{text}");
     }
@@ -314,16 +346,14 @@ fn recalling_a_recommendation_clips_the_assistant_reply(
          {} I recommended the Torx screwdriver in 2023. 工具箱\n",
         "雪".repeat(700)
     );
-    let turns = passages(
-        &chat,
-        &[
-            query,
-            "--blend",
-            "--focused",
-            "--turn-budget",
-            &cap.to_string(),
-        ],
-    )?;
+    let args = [
+        query,
+        "--blend",
+        "--focused",
+        "--turn-budget",
+        &cap.to_string(),
+    ];
+    let turns = passages(&chat, &args)?;
     assert_eq!(turns[0]["role"], "assistant");
     let text = turns[0]["text"].as_str().expect("reply");
     assert!(text.contains(expected), "{text}");
@@ -347,16 +377,38 @@ fn nearby_hits_share_one_excerpt() -> TestResult {
     Ok(())
 }
 
-/// Checks that a date in a neighboring section uses its own heading.
+/// Checks that extra context respects both date bounds and that dates in
+/// a neighboring section resolve against its own heading.
 #[test]
-fn a_neighbor_keeps_its_own_reference_date() -> TestResult {
-    let page = "## 2024-03-10\nI booked yesterday.\n## 2024-03-11\nThe ferry departed.\n";
-    let hits = passages(page, &["ferry", "--neighbors", "1", "--resolve-dates"])?;
+fn extra_context_stays_within_the_date_range() -> TestResult {
+    let booking = "## 2024-03-10\nuser: I reserved two seats yesterday.";
+    let exchange = "user: When does the ferry leave?\nassistant: At noon.";
+    let trip = format!(
+        "---\nevent_date: 2024-03-10\n---\n## 2024-03-09\nuser: The bus is unavailable.\n\
+         {booking}\n## 2024-03-11\n{exchange}\n## 2024-03-12\nuser: We left at midnight.\n"
+    );
+    let args = ["ferry", "--after", "2024-03-10"];
+    let neighbors = [
+        "--neighbors",
+        "2",
+        "--before",
+        "2024-03-12",
+        "--resolve-dates",
+    ];
+    let hits = passages(&trip, &[&args[..], &neighbors].concat())?;
+    assert_eq!(
+        texts(&hits),
+        [format!("{booking}\n## 2024-03-11\n{exchange}")]
+    );
     assert_eq!(hits[0]["event_date"], "2024-03-11");
     assert_eq!(
         hits[0]["resolved_dates"],
         json!([{"phrase": "yesterday", "date": "2024-03-09"}])
     );
+
+    let dialogue = ["--conversation", "--as-of", "2024-03-11"];
+    let hits = passages(&trip, &[&args[..], &dialogue].concat())?;
+    assert_eq!(texts(&hits), [exchange]);
     Ok(())
 }
 
@@ -387,69 +439,60 @@ fn clipped_dates_must_be_complete(option: &str, budget: &str, reply: &str) -> Te
 fn a_partial_word_is_not_a_date() -> TestResult {
     let prefix = "## 2024-03-10\nFerry service starts today";
     let log = format!("{prefix}ish.");
+    let budget = prefix.len().to_string();
     let hits = passages(
         &log,
-        &[
-            "ferry",
-            "--turn-budget",
-            &prefix.len().to_string(),
-            "--resolve-dates",
-        ],
+        &["ferry", "--turn-budget", &budget, "--resolve-dates"],
     )?;
     assert_eq!(hits[0]["text"], prefix);
     assert!(hits[0].get("resolved_dates").is_none());
     Ok(())
 }
 
-/// Checks that derived dates yield to the source text under a byte limit.
-#[test_case(true; "full exchange")]
-#[test_case(false; "clipped excerpt")]
-fn the_source_exchange_takes_priority_over_derived_dates(whole: bool) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
+/// Checks that the byte limit drops derived dates before clipping the source text.
+#[test]
+fn the_source_exchange_takes_priority_over_derived_dates() -> TestResult {
     let exchange = "user: I bought ferry tickets yesterday.\nassistant: Thanks!";
-    fs::write(
-        sandbox.work().join("log.md"),
-        format!("## [2024-03-11] Booking\n{exchange}\n"),
-    )?;
+    let log = format!("## [2024-03-11] Booking\n{exchange}\n");
+    let sandbox = wiki(&[("log.md", &log)])?;
     let args = ["search", "ferry", "--conversation", "--json"];
     let plain = sandbox.run(&args)?;
     assert!(plain.status.success(), "{plain}");
-    let mut budget = plain.stdout.len();
-    if !whole {
-        budget -= exchange.len() - "ferry".len();
-    }
-    let mut command = sandbox.command(&args);
-    command.args(["--resolve-dates", "--max-bytes", &budget.to_string()]);
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{output}");
-    assert!(output.stdout.len() <= budget);
-    let document: Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(document["summary"]["truncated"], true);
-    let hit = &document["results"][0]["passages"][0];
-    assert!(hit.get("resolved_dates").is_none());
-    if whole {
-        assert_eq!(hit["text"], exchange);
-    } else {
-        let excerpt = hit["text"].as_str().expect("excerpt");
-        assert!(
-            excerpt.contains("ferry") && !excerpt.contains("yesterday"),
-            "{excerpt}"
-        );
-    }
+    let overhead = plain.stdout.len() - exchange.len();
+    let limited = |room: usize| -> TestResult<Value> {
+        let budget = overhead + room;
+        let options = ["--resolve-dates", "--max-bytes", &budget.to_string()];
+        let output = sandbox.run(&[&args[..], &options].concat())?;
+        assert!(output.status.success(), "{output}");
+        assert!(output.stdout.len() <= budget);
+        let mut report: Value = serde_json::from_str(&output.stdout)?;
+        assert_eq!(report["summary"]["truncated"], true);
+        let hit = &mut report["results"][0]["passages"][0];
+        assert!(hit.get("resolved_dates").is_none());
+        Ok(hit["text"].take())
+    };
+    assert_eq!(limited(exchange.len())?, exchange);
+    let clipped = limited("ferry".len())?;
+    let text = clipped.as_str().expect("excerpt");
+    assert!(
+        text.contains("ferry") && !text.contains("yesterday"),
+        "{text}"
+    );
     Ok(())
 }
 
-/// Checks that the excluded term in a raw expression cannot select a turn.
-#[test_case("--conversation")]
-#[test_case("--focused")]
-fn raw_expressions_keep_the_matching_chunk(mode: &str) -> TestResult {
-    let active = "## Active\nuser: The ferry is running.\nassistant: OK.";
+/// Checks that dialogue cannot replace the source of a match in an
+/// introduction or pull in a section excluded by a raw query.
+#[test_case(&["tickets", "--conversation"]; "introduction only")]
+#[test_case(&["tickets ferry", "--conversation"]; "introduction and turn")]
+#[test_case(&["ferry NOT cancelled", "--raw", "--focused"]; "excluded term")]
+fn conversation_keeps_the_matching_section(args: &[&str]) -> TestResult {
+    let active = "## Active\nTickets cost $4.\nuser: The ferry is running.\nassistant: OK.";
     let log = format!(
         "{active}\n## Archived\nuser: The ferry is not running, cancelled.\nassistant: Fine.\n"
     );
-    let hits = passages(&log, &["ferry NOT cancelled", "--raw", mode])?;
-    assert_eq!(hits.as_array().expect("passages").len(), 1);
-    assert_eq!(hits[0]["text"], active);
+    let hits = passages(&log, args)?;
+    assert_eq!(texts(&hits), [active]);
     assert!(hits[0].get("role").is_none());
     Ok(())
 }
@@ -468,18 +511,6 @@ fn a_stemmed_heading_keeps_the_exact_reply() -> TestResult {
     let excerpt = hits[0]["text"].as_str().expect("excerpt");
     assert!(excerpt.contains("Deploy today."), "{hits}");
     assert_eq!(hits[0]["line_start"], 2);
-    Ok(())
-}
-
-/// Checks that a match in the introduction stays visible when the same
-/// chunk contains a conversation about something else.
-#[test_case("ferry")]
-#[test_case("ferry lunch")]
-fn an_introduction_cannot_be_replaced_by_dialogue(query: &str) -> TestResult {
-    let log = "The ferry costs $4.\nuser: What time is lunch?\nassistant: Noon.";
-    let hits = passages(log, &[query, "--conversation"])?;
-    assert_eq!(hits[0]["text"], log);
-    assert!(hits[0].get("role").is_none());
     Ok(())
 }
 
@@ -502,62 +533,82 @@ fn a_turn_ends_at_the_next_session() -> TestResult {
             "--show-meta",
         ],
     )?;
-    let hits = hits.as_array().expect("passages");
-    assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["role"], "user");
     assert_eq!(hits[0]["heading"], "### Notes");
     assert_eq!(hits[0]["event_date"], "2024-03-10");
     assert_eq!(hits[0]["line_end"], 7);
     assert_eq!(
-        hits[0]["text"],
-        "user: The ferry booking is saved here.\n~~~\n## [2025-06-07]\nassistant: example\n~~~"
+        texts(&hits),
+        ["user: The ferry booking is saved here.\n~~~\n## [2025-06-07]\nassistant: example\n~~~"]
     );
     Ok(())
 }
 
-/// Checks that a limit keeps whole exchanges and gives priority
-/// to the strongest match at the end of a transcript.
+/// Checks that passage and byte limits keep the strongest exchange
+/// even if another exchange comes first in the requested order.
 #[test]
-fn a_passage_limit_prioritizes_the_best_exchange() -> TestResult {
+fn limits_prioritize_the_best_exchange() -> TestResult {
     let booking = "user: Where is the ferry ticket?\nassistant: In your inbox.";
     let departure = "user: Is the ferry schedule on the ticket?\nassistant: Yes.";
-    let source =
-        format!("# Plan\nuser: Take the ferry.\n# Booking\n{booking}\n# Departure\n{departure}\n");
-    for (count, expected) in [("1", &[departure][..]), ("2", &[booking, departure][..])] {
-        let hits = passages(
-            &source,
-            &[
-                "ferry schedule ticket",
-                "--any",
-                "--conversation",
-                "--passages",
-                count,
-            ],
-        )?;
-        let hits = hits.as_array().expect("passages");
-        let text: Vec<_> = hits
-            .iter()
-            .map(|hit| hit["text"].as_str().expect("exchange"))
-            .collect();
-        assert_eq!(text, expected);
-        assert!(hits.iter().all(|hit| hit["role"] == "mixed"));
+    let log = format!(
+        "## 2025-01-01\nuser: Take the ferry.\n## 2025-02-01\n{booking}\n## 2025-03-01\n{departure}\n"
+    );
+    let sandbox = wiki(&[("log.md", &log)])?;
+    let args = [
+        "search",
+        "ferry schedule ticket",
+        "--any",
+        "--conversation",
+        "--json",
+    ];
+    let search = |options: &[&str]| -> TestResult<(Value, usize)> {
+        let output = sandbox.run(&[&args[..], options].concat())?;
+        assert!(output.status.success(), "{output}");
+        assert_eq!(output.stderr, "");
+        Ok((serde_json::from_str(&output.stdout)?, output.stdout.len()))
+    };
+
+    let (one, budget) = search(&["--passages", "1"])?;
+    let (two, _) = search(&["--passages", "2"])?;
+    let (limited, bytes) = search(&[
+        "--order",
+        "chronological",
+        "--max-bytes",
+        &budget.to_string(),
+    ])?;
+    assert!(bytes <= budget);
+    assert_eq!(limited["summary"]["truncated"], true);
+    for (report, expected) in [
+        (one, &[departure][..]),
+        (two, &[booking, departure]),
+        (limited, &[departure]),
+    ] {
+        let hits = &report["results"][0]["passages"];
+        assert_eq!(texts(hits), expected);
+        assert!(
+            hits.as_array()
+                .expect("passages")
+                .iter()
+                .all(|hit| hit["role"] == "mixed")
+        );
     }
     Ok(())
 }
 
 /// Checks that a policy under its own heading stays separate from the
-/// related exchange and never picks up a later revision.
+/// related exchange. Comments and later revisions cannot supply turns.
 #[test]
 fn focused_search_keeps_the_match_and_the_related_exchange() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
     let exchange = "user: I paid $20 for the ferry.\nassistant: Here are the terms.";
     let policy = "### Terms\nThe ferry refund takes three days.";
     let log = format!(
-        "## 2024-03-11\n{exchange}\n{policy}\n\
+        "## 2024-03-11\n{exchange}\n### Notes\n\
+         <!--\nuser: I paid $50 for the ferry.\nassistant: Noted.\n-->\n{policy}\n\
          ## 2024-03-12\nuser: My ferry refund took a week.\n"
     );
-    fs::write(sandbox.work().join("log.md"), log)?;
+    let sandbox = wiki(&[("log.md", &log)])?;
     let saved = sandbox.run(&["update", "--snapshot"])?;
+    assert!(saved.status.success(), "{saved}");
     let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
     let args = [
         "search",
@@ -569,13 +620,9 @@ fn focused_search_keeps_the_match_and_the_related_exchange() -> TestResult {
         "chronological",
     ];
     let result = document(&sandbox, &args)?;
-    let hits = result["results"][0]["passages"]
-        .as_array()
-        .expect("passages");
-    assert_eq!(hits.len(), 2, "{hits:?}");
-    assert_eq!(hits[0]["text"], exchange);
+    let hits = &result["results"][0]["passages"];
+    assert_eq!(texts(hits), [exchange, policy]);
     assert_eq!(hits[0]["role"], "mixed");
-    assert_eq!(hits[1]["text"], policy);
     assert!(hits[1].get("role").is_none());
 
     // The policy alone matches both terms in the index.
@@ -590,110 +637,74 @@ fn focused_search_keeps_the_match_and_the_related_exchange() -> TestResult {
     Ok(())
 }
 
-/// A quoted speaker and a separate policy can both answer the question.
-#[test]
-fn a_matching_exchange_keeps_the_policy_in_another_section() -> TestResult {
-    let page = "---\ndesc: Island ferry\n---\n## Questions\n\
-        user: Island ferry tickets were expensive. Can I get my money back?\n\
-        assistant: Let me check.\n## Terms\nFerry refunds close Friday.";
-    let hits = passages(page, &["ferry", "--focused", "--passages", "3"])?;
-    let hits = hits.as_array().expect("passages");
-    assert_eq!(hits.len(), 2, "{hits:?}");
-    assert_eq!(hits[0]["role"], "mixed");
-    assert!(
-        hits[0]["text"]
-            .as_str()
-            .expect("text")
-            .contains("Island ferry")
-    );
-    assert_eq!(hits[1]["text"], "## Terms\nFerry refunds close Friday.");
-    assert!(hits[1].get("role").is_none());
-    Ok(())
-}
-
-/// Checks that the indexed copy of a second exchange costs no extra space.
-#[test_case(&[]; "matching chunks")]
-#[test_case(&["--neighbors", "1"]; "with context")]
-fn repeated_exchanges_leave_room_for_a_policy(options: &[&str]) -> TestResult {
-    let exchange = "user: Ferry?\nassistant: Ferry.";
-    let policy = "## Tickets\nThe ferry costs $20.";
-    let log = format!("{exchange}\n## More\n{exchange}\n{policy}");
-    let args = ["ferry", "--focused", "--passages", "3"];
-    let hits = passages(&log, &[&args[..], options].concat())?;
-    assert_eq!(hits[0]["text"], exchange);
-    assert_eq!(hits[1]["text"], exchange);
-    assert_eq!(hits[2]["text"], policy, "{hits}");
-    Ok(())
-}
-
-/// A following speaker should not cost a policy its preceding context.
+/// Checks that listing the same exchange twice leaves room for a policy.
+/// A following speaker must not cost the policy its preceding context.
 #[test_case(""; "last section")]
 #[test_case("\n\nuser: Lunch?\nassistant: Noon."; "another speaker follows")]
-fn a_policy_keeps_its_previous_neighbor(follow_up: &str) -> TestResult {
+fn repeated_exchanges_leave_room_for_a_policy(follow_up: &str) -> TestResult {
     let exchange = "user: Ferry?\nassistant: Ferry.";
-    let policy = "## Terms\nBicycles included.\n## Tickets\nThe ferry costs $20.";
-    let log = format!("{exchange}\n{policy}{follow_up}");
-    let hits = passages(
-        &log,
-        &["ferry", "--focused", "--passages", "3", "--neighbors", "1"],
-    )?;
-    assert_eq!(hits[1]["text"], policy, "{hits}");
+    let policy = "## Tickets\nThe ferry costs $20.";
+    let terms = format!("## Terms\nBicycles included.\n{policy}");
+    let log = format!("{exchange}\n## More\n{exchange}\n{terms}{follow_up}");
+    let args = ["ferry", "--focused", "--passages", "3"];
+    let hits = passages(&log, &args)?;
+    assert_eq!(texts(&hits), [exchange, exchange, policy]);
+    let hits = passages(&log, &[&args[..], &["--neighbors", "1"]].concat())?;
+    assert_eq!(texts(&hits), [exchange, exchange, &terms]);
     Ok(())
 }
 
-/// Checks that a further match uses the space left after the exchange.
-#[test_case("", "", false; "one policy")]
-#[test_case("## Hours\nFerry until noon.\n", "", false; "two policies")]
-#[test_case("", "\nuser: Lunch?\nassistant: Noon.", false; "another speaker follows")]
-#[test_case("", "\nuser: Lunch?\nassistant: Noon.", true; "the price is near the end")]
-fn a_long_policy_keeps_the_matched_price(hours: &str, follow_up: &str, late: bool) -> TestResult {
+/// Checks that the remaining space after a conversation can still quote
+/// the price from a long policy, even if another speaker follows it.
+#[test_case("## Hours\nFerry until noon.\n", ""; "two policies")]
+#[test_case("", "\nuser: Lunch?\nassistant: Noon."; "another speaker follows")]
+fn a_long_policy_keeps_the_matched_price(hours: &str, follow_up: &str) -> TestResult {
     let exchange = "user: Ferry?\nassistant: Ferry.";
+    let price = "The ferry costs $20.";
     let notes = "Bring ID. ".repeat(10);
-    let policy = if late {
-        format!("{notes}The ferry costs $20.")
-    } else {
-        format!("The ferry costs $20. {notes}")
-    };
-    let log = format!("{exchange}\n{hours}## Tickets\n{policy}{follow_up}");
     let budget = 80 + hours.len();
-    let hits = passages(
-        &log,
-        &[
-            "ferry",
-            "--focused",
-            "--turn-budget",
-            &budget.to_string(),
-            "--passages",
-            "3",
-        ],
-    )?;
-    assert_eq!(hits[0]["text"], exchange);
-    let hit = hits.as_array().expect("passages").last().expect("policy");
-    let text = hit["text"].as_str().expect("text");
-    assert!(text.contains("The ferry costs $20."), "{text}");
-    assert!(exchange.len() + 1 + hours.len() + text.chars().count() <= budget);
-    assert!(hit.get("role").is_none());
+    let args = [
+        "ferry",
+        "--focused",
+        "--turn-budget",
+        &budget.to_string(),
+        "--passages",
+        "3",
+    ];
+    for policy in [format!("{price} {notes}"), format!("{notes}{price}")] {
+        let log = format!("{exchange}\n{hours}## Tickets\n{policy}{follow_up}");
+        let hits = passages(&log, &args)?;
+        let excerpts = texts(&hits);
+        assert_eq!(excerpts[0], exchange);
+        assert!(excerpts.last().expect("policy").contains(price), "{hits}");
+        assert!(excerpts.join("\n").chars().count() <= budget, "{hits}");
+    }
     Ok(())
 }
 
 /// Checks that a speaker after the matching policy stays outside its citation.
 #[test]
 fn a_later_exchange_leaves_the_policy_intact() -> TestResult {
-    let exchange = "user: Ferry?\r\nassistant: Ferry.";
+    let header = "---\r\ndesc: Island ferry\r\n---\r\n## Questions\r\n";
+    let exchange = "user: Island ferry tickets were expensive.\r\nassistant: Let me check.";
     let policy = "## 2025-03-11 Tickets\r\nThe ferry cost €20 yesterday.";
-    let log = format!("{exchange}\r\n{policy}\r\nuser: Lunch today?\r\nassistant: Noon.");
+    let log = format!("{header}{exchange}\r\n{policy}\r\nuser: Lunch today?\r\nassistant: Noon.");
     let hits = passages(
         &log,
-        &["ferry", "--focused", "--passages", "2", "--resolve-dates"],
+        &["ferry", "--focused", "--passages", "3", "--resolve-dates"],
     )?;
-    assert_eq!(hits[0]["text"], exchange.replace("\r\n", "\n"));
+    assert_eq!(
+        texts(&hits),
+        [exchange.replace("\r\n", "\n"), policy.replace("\r\n", "\n")]
+    );
+    assert_eq!(hits[0]["role"], "mixed");
     let hit = &hits[1];
-    assert_eq!(hit["text"], policy.replace("\r\n", "\n"));
     assert!(hit.get("role").is_none());
-    assert_eq!(hit["line_start"], 3);
-    assert_eq!(hit["line_end"], 4);
-    assert_eq!(hit["byte_start"], exchange.len() + 2);
-    assert_eq!(hit["byte_end"], exchange.len() + 2 + policy.len());
+    assert_eq!(hit["line_start"], 7);
+    assert_eq!(hit["line_end"], 8);
+    let start = log.find(policy).expect("policy");
+    assert_eq!(hit["byte_start"], start);
+    assert_eq!(hit["byte_end"], start + policy.len());
     assert_eq!(
         hit["resolved_dates"],
         json!([{"phrase": "yesterday", "date": "2025-03-10"}])
@@ -701,28 +712,35 @@ fn a_later_exchange_leaves_the_policy_intact() -> TestResult {
     Ok(())
 }
 
-/// Speaker labels in a comment do not turn notes into dialogue.
-#[test]
-fn comments_do_not_supply_related_turns() -> TestResult {
-    let page = "## Notes\n<!--\nuser: I paid $50 for the ferry.\nassistant: Noted.\n-->\n\
-        ## Terms\nFerry refunds close Friday.";
-    let hits = passages(page, &["ferry refunds", "--focused"])?;
-    assert_eq!(hits.as_array().expect("passages").len(), 1, "{hits}");
-    assert_eq!(hits[0]["text"], "## Terms\nFerry refunds close Friday.");
-    Ok(())
-}
-
-/// Checks that an outline preserves the full trip when it fits.
+/// Checks that a short outline still reaches the final stop and that an
+/// allowance for the entire voyage preserves every turn.
 #[test_case("--conversation")]
 #[test_case("--focused")]
-fn an_outline_keeps_short_conversations_whole(mode: &str) -> TestResult {
+fn an_outline_uses_the_whole_trip(mode: &str) -> TestResult {
+    let details = "The crew took readings of the wind and tides. ".repeat(8);
+    let crossing = format!("user: We kept sailing south. {details}\nassistant: Duly noted.\n");
     let log = format!(
-        "user: Our voyage began in Lisbon.\nassistant: Noted.\n\
-         user: {}Our voyage ended in Madeira.\nassistant: Great.",
-        "We sailed west. ".repeat(44)
+        "user: Our voyage began in Lisbon.\nassistant: Safe travels.\n\
+         {}user: We finally arrived in Dakar. {details}\nassistant: Welcome ashore.",
+        crossing.repeat(8)
     );
-    let hits = passages(&log, &["Summarize our voyage", "--any", "--outline", mode])?;
-    assert_eq!(hits[0]["text"], log);
+    let args = [
+        "Summarize our voyage",
+        "--blend",
+        "--outline",
+        mode,
+        "--turn-budget",
+    ];
+    let full = passages(&log, &[&args[..], &[&log.len().to_string()]].concat())?;
+    assert_eq!(texts(&full), [log.as_str()]);
+    let short = passages(&log, &[&args[..], &["600"]].concat())?;
+    let outline = texts(&short).join("\n");
+    assert!(outline.chars().count() <= 600, "{outline}");
+    let (_, later) = outline.split_once("Lisbon").expect("departure");
+    assert!(
+        later.contains("user: We finally arrived in Dakar."),
+        "{outline}"
+    );
     Ok(())
 }
 
@@ -735,22 +753,14 @@ fn an_outline_keeps_both_policies(question: &str, related: bool) -> TestResult {
          ## Deadline\nFerry refunds close Friday.\n\
          ## Questions\n{question}\nassistant: Let me check."
     );
-    let hits = passages(
-        &page,
-        &[
-            "Summarize ferry refunds",
-            "--blend",
-            "--focused",
-            "--outline",
-        ],
-    )?;
-    let text = hits
-        .as_array()
-        .expect("passages")
-        .iter()
-        .map(|p| p["text"].as_str().expect("text"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let args = [
+        "Summarize ferry refunds",
+        "--blend",
+        "--focused",
+        "--outline",
+    ];
+    let hits = passages(&page, &args)?;
+    let text = texts(&hits).join("\n");
     assert!(
         text.contains("three days") && text.contains("Friday"),
         "{text}"
@@ -759,48 +769,8 @@ fn an_outline_keeps_both_policies(question: &str, related: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that byte selection keeps the qualifying exchange ahead of
-/// earlier context, even when the output is requested in date order.
-#[test]
-fn a_byte_budget_favors_the_complete_match() -> TestResult {
-    let approval = "user: Ticket refund for the ferry?\nassistant: Approved.";
-    let log = format!(
-        "## 2025-01-01\nuser: About the ferry.\nassistant: Maybe.\n## 2025-05-01\n{approval}\n"
-    );
-    let hits = passages(
-        &log,
-        &[
-            "ferry ticket refund",
-            "--conversation",
-            "--order",
-            "chronological",
-            "--max-bytes",
-            "550",
-        ],
-    )?;
-    assert_eq!(hits[0]["text"], approval);
-    assert_eq!(hits[0]["line_start"], 5);
-    Ok(())
-}
-
-/// Checks that sentence clipping preserves punctuation and spacing.
-#[test_case("--conversation")]
-#[test_case("--focused")]
-fn a_price_and_a_url_survive_sentence_clipping(mode: &str) -> TestResult {
-    let quote = "The ferry costs $12.50.  Book on boats.example.com.";
-    let log = format!(
-        "user: How much?\nassistant: {quote} {}\n",
-        "Details from the ticket counter. ".repeat(140)
-    );
-    let hits = passages(&log, &["ferry", mode])?;
-    let text = hits[0]["text"].as_str().expect("excerpt");
-    assert!(text.contains(quote), "{text}");
-    assert!(text.ends_with("..."), "{text}");
-    Ok(())
-}
-
 /// Checks that dated exchanges within a single page run earliest first.
-#[test_case(&["ferry bus", "--any", "--conversation", "--order", "chronological"])]
+#[test_case(&["ferry bus", "--any", "--conversation", "--order", "chronological", "--max-bytes", "4096"])]
 #[test_case(&["Summarize ferry bus", "--any", "--outline"])]
 fn dated_turns_follow_the_timeline(args: &[&str]) -> TestResult {
     let log = "## 2025-03-01\nuser: Tell me about it.\nassistant: The ferry costs $12.50.\n\
@@ -808,8 +778,6 @@ fn dated_turns_follow_the_timeline(args: &[&str]) -> TestResult {
     let hits = passages(log, args)?;
     assert_eq!(hits[0]["event_date"], "2025-01-01");
     assert_eq!(hits[1]["event_date"], "2025-03-01");
-    let bounded = [args, &["--max-bytes", "4096"]].concat();
-    assert_eq!(passages(log, &bounded)?, hits);
     Ok(())
 }
 
@@ -824,9 +792,7 @@ fn a_clipped_passage_stays_centered_on_the_match(options: &[&str]) -> TestResult
         "{}The café is open.",
         "These are earlier notes. ".repeat(200)
     );
-    let mut args = vec!["cafe"];
-    args.extend(options);
-    let hits = passages(&line, &args)?;
+    let hits = passages(&line, &[&["cafe"][..], options].concat())?;
     let text = hits[0]["text"].as_str().expect("excerpt");
     assert!(text.contains("café"), "{text}");
     Ok(())
@@ -854,17 +820,6 @@ fn a_heading_match_does_not_hide_the_stemmed_body_match() -> TestResult {
     )?;
     let text = hits[0]["text"].as_str().expect("excerpt");
     assert!(text.contains("deployed"), "{text}");
-    Ok(())
-}
-
-/// A single identifier can be wider than the available text budget.
-#[test]
-fn a_long_identifier_keeps_a_citable_prefix() -> TestResult {
-    let identifier = "Abcdefg".repeat(100);
-    let hits = passages(&identifier, &[&identifier, "--max-bytes", "512"])?;
-    let text = hits[0]["text"].as_str().expect("excerpt");
-    assert!(!text.is_empty() && identifier.starts_with(text), "{text}");
-    assert!(text.len() < identifier.len());
     Ok(())
 }
 

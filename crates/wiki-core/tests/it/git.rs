@@ -2,9 +2,11 @@
 
 use std::collections::HashSet;
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,13 +47,12 @@ fn candidate(root: &Path, folder: &str, contents: &str, mode: u32) -> TestResult
 fn a_stopped_run_never_starts_git() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
-    candidate(root, "bin", "#!/bin/sh\n: > \"$HOME/started\"\n", 0o755)?;
-    let git = Git::new(support::vars(root, root.join("bin").into_os_string()));
+    let git = Git::new(support::vars(root, support::path()));
     let stop = AtomicBool::new(true);
     for context in [Context::new(&stop), support::running().with_abandon(&stop)] {
-        let result = git.run(root, &["config", "key", "value"], None, context);
+        let result = git.run(root, &["init", "-q"], None, context);
         assert!(matches!(result, Err(RunChildError::Interrupted(_))));
-        assert!(!root.join("started").try_exists()?);
+        assert!(!root.join(".git").try_exists()?);
     }
     Ok(())
 }
@@ -176,13 +177,16 @@ fn lookup_reports_the_relevant_failure(entries: &[&str], errno: Option<i32>) -> 
     unix::fs::symlink("git", root.join("loop/git"))?;
     let path = env::join_paths(entries.iter().map(|name| root.join(name)))?;
 
-    let git = support::git_on(&path);
-    let result = git.run(root, &["status"], None, support::running());
-    match (result, errno) {
+    let raw = OsStr::from_bytes(b"caf\xe9");
+    let git = Git::new([("PATH".into(), path), ("LABEL".into(), raw.to_owned())]);
+    let result = git.run(root, &[raw], None, support::running());
+    match (result.as_ref(), errno) {
         (Ok(None), None) => {}
-        (Err(RunChildError::Spawn { program, error }), Some(expected)) => {
-            assert_eq!(program, "git");
+        (Err(failure @ RunChildError::Spawn { error, .. }), Some(expected)) => {
             assert_eq!(error.raw_os_error(), Some(expected));
+            if expected == libc::EACCES {
+                assert_eq!(failure.to_string(), "[Errno 13] Permission denied: 'git'");
+            }
         }
         (result, _) => anyhow::bail!("{entries:?}: {result:?}"),
     }
@@ -202,33 +206,27 @@ fn a_nul_byte_prevents_execution(path: &str, arg: &str, value: &str) {
     ));
 }
 
-/// Checks that only successful reads return a value, stripping Unicode
-/// whitespace at the edges while preserving undecodable bytes.
-#[test_case(r"%s \377", 0, Some(b"x \xff"); "success")]
-#[test_case("   ", 0, Some(b""); "blank success")]
-#[test_case("%s", 1, None; "command failure")]
-fn a_read_preserves_the_bytes_inside_the_value(
-    value: &str,
-    code: i32,
-    expected: Option<&[u8]>,
-) -> TestResult {
+/// Checks that reading Git config trims Unicode whitespace, preserves
+/// undecodable bytes and distinguishes an empty setting from a missing one.
+#[test]
+fn a_read_preserves_the_bytes_inside_the_value() -> TestResult {
     let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = temp.path();
-    let script = format!(
-        "#!/bin/sh\nprintf '\\302\\205{value}\\343\\200\\200\\n' \"$VALUE\"\nexit {code}\n"
-    );
-    candidate(root, "bin", &script, 0o755)?;
-    let git = Git::new([
-        ("PATH".into(), root.join("bin").into_os_string()),
-        ("VALUE".into(), "x".into()),
-        ("VALUE".into(), "second".into()),
-    ]);
-    let read = git.read(
-        root,
-        &["config", "--get", "merge.wiki.driver"],
-        support::running(),
+    let git = Git::new(support::vars(root, support::path()));
+    fs::write(
+        root.join("rules"),
+        b"[merge \"wiki\"]\ndriver = \xc2\x85x \xff\xe3\x80\x80\nname = \"   \"\n",
     )?;
-    assert_eq!(read.as_deref(), expected);
+    let read = |key| {
+        git.read(
+            root,
+            &["config", "--file", "rules", "--get", key],
+            support::running(),
+        )
+    };
+    assert_eq!(read("merge.wiki.driver")?, Some(b"x \xff".to_vec()));
+    assert_eq!(read("merge.wiki.name")?, Some(Vec::new()));
+    assert_eq!(read("merge.wiki.recursive")?, None);
     Ok(())
 }
 
@@ -254,6 +252,7 @@ fn a_lock_free_read_leaves_the_index_untouched() -> TestResult {
     let before = fs::read(&index)?;
     let locked = Git::new(vars.into_iter().chain([
         ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+        ("GIT_OPTIONAL_LOCKS".into(), "1".into()),
         ("GIT_INDEX_FILE".into(), root.join("other").into_os_string()),
     ]));
     let status = ["status", "--porcelain"];
@@ -267,45 +266,31 @@ fn a_lock_free_read_leaves_the_index_untouched() -> TestResult {
     Ok(())
 }
 
-/// Checks that raw paths reach git literally, including pathspec syntax,
-/// line breaks and bytes that are not UTF-8.
+/// Checks that repository rules match literal names even when tracked,
+/// while a personal ignore file cannot hide a page.
 #[test]
 fn ignore_matches_round_trip_raw_names() -> TestResult {
     let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let root = temp.path();
     let git = Git::new(support::vars(root, support::path()));
-    assert!(
-        git.read(root, &["init", "-q"], support::running())?
-            .is_some()
-    );
-    fs::write(root.join(".gitignore"), ":*.md\ncaf*.md\n")?;
+    let context = support::running();
+    assert!(git.read(root, &["init", "-q"], context)?.is_some());
+    fs::write(root.join("caf\ne.md"), "tracked")?;
+    assert!(git.read(root, &["add", "caf\ne.md"], context)?.is_some());
+    support::files(
+        root,
+        &[
+            (".gitignore", ":*.md\ncaf*.md\n"),
+            ("git/ignore", "page.md\n"),
+        ],
+    )?;
     let ignored: [&[u8]; 3] = [b":(glob)*.md", b"caf\xe9.md", b"caf\ne.md"];
     let candidates = ignored.into_iter().chain([b"page.md".as_slice()]);
-    let probe = git::check_ignore(&git, root, candidates, support::running())?;
+    let probe = git::check_ignore(&git, root, candidates, context)?;
     assert_eq!(
         probe,
         IgnoreProbe::Matched(HashSet::from(ignored.map(<[u8]>::to_vec)))
     );
-    Ok(())
-}
-
-/// Checks that a direct probe of a missing folder respects directory rules
-/// and ignores no children when the repository excludes the whole wiki.
-#[test_case("scratch/\n", "scratch", true; "a directory rule")]
-#[test_case("draft/_index.md\n", "draft", true; "the future index")]
-#[test_case("*\n", "scratch", false; "the whole wiki")]
-fn a_missing_folder_is_judged_by_its_index(rules: &str, folder: &str, fenced: bool) -> TestResult {
-    let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-    let root = temp.path();
-    let git = Git::new(support::vars(root, support::path()));
-    assert!(
-        git.read(root, &["init", "-q"], support::running())?
-            .is_some()
-    );
-    fs::write(root.join(".gitignore"), rules)?;
-    let probe = git::probe_gitignore_fence(&git, root, folder.as_bytes(), support::running())?;
-    assert_eq!(probe.fenced, fenced);
-    assert!(!probe.unavailable);
     Ok(())
 }
 

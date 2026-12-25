@@ -1969,6 +1969,18 @@ mod tests {
 
     use super::*;
 
+    /// Query the reader's own snapshot without refreshing it again.
+    fn paths(snapshot: &Connection, expression: &str) -> Result<Vec<String>, SearchError> {
+        let hits = rank(
+            snapshot,
+            expression,
+            &RelativePath::root(),
+            NonZeroU64::MAX,
+            DEFAULT_SNIPPET_TOKENS,
+        )?;
+        Ok(hits.into_iter().map(|hit| hit.path).collect())
+    }
+
     /// Checks that an older walk committing during a warm search cannot change its results.
     #[test]
     #[expect(
@@ -1997,23 +2009,11 @@ mod tests {
             |snapshot| {
                 // The other search walked the wiki before new.md appeared.
                 refresh(&mut writer, root, &[], context, &mut Vec::new(), |_| Ok(()))?;
-                let query = Query {
-                    text: "walrus",
-                    tag: None,
-                    prefix: false,
-                    raw: false,
-                };
-                rank(
-                    snapshot,
-                    &match_expression(&query, CREATE_TABLES)?,
-                    &RelativePath::root(),
-                    DEFAULT_LIMIT,
-                    DEFAULT_SNIPPET_TOKENS,
-                )
+                paths(snapshot, "walrus")
             },
         )?;
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].path, "new.md");
+        assert_eq!(hits, ["new.md"]);
+        assert!(paths(&writer, "walrus")?.is_empty());
         Ok(())
     }
 
@@ -2050,13 +2050,7 @@ mod tests {
             pages.push(RelativePath::new(path)?);
         }
         let files: Vec<_> = pages.iter().collect();
-        let matches = |connection: &Connection, term: &str| {
-            connection.query_row(
-                "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH ?",
-                (term,),
-                |row| row.get::<_, i64>(0),
-            )
-        };
+        let query = "walrus OR beluga";
         for path in ["p000.md", "p769.md"] {
             connection.execute_batch(&format!(
                 "CREATE TEMP TRIGGER refuse BEFORE INSERT ON files WHEN NEW.path = '{path}'
@@ -2067,16 +2061,15 @@ mod tests {
             });
             assert!(matches!(failed, Err(SearchError::Index(_))), "{failed:?}");
             assert!(notices.is_empty(), "{notices:?}");
-            assert_eq!(matches(&connection, "walrus")?, 1);
-            assert_eq!(matches(&connection, "beluga")?, 0);
+            assert_eq!(paths(&connection, query)?, ["old.md"]);
             connection.execute_batch("DROP TRIGGER refuse")?;
         }
 
         refresh(&mut connection, root, &files, context, &mut notices, |_| {
             Ok(())
         })?;
-        assert_eq!(matches(&connection, "walrus")?, 0);
-        assert_eq!(matches(&connection, "beluga")?, 770);
+        let readable: Vec<_> = pages[1..].iter().map(RelativePath::as_str).collect();
+        assert_eq!(paths(&connection, query)?, readable);
         assert!(matches!(notices.as_slice(), [Notice::ReadSkip { path }] if path == "bad.md"));
         Ok(())
     }

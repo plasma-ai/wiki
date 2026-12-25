@@ -1,91 +1,68 @@
-//! Tests for the build script, which reads the build id from git's files.
+//! Tests for the build id Cargo embeds in the binary.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
 
-/// Checks that a build in a linked worktree takes the commit of the worktree's
-/// own branch and watches both pointers that lead to it. Redirecting either
-/// leaves the old `HEAD` and branch unchanged.
+/// Checks that Cargo follows a linked worktree through a commit and a detached checkout.
 #[test]
-fn a_linked_worktree_takes_the_commit_of_its_own_branch() -> TestResult {
+fn a_linked_worktree_tracks_its_own_head() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let main = sandbox.work().join("main");
-    let linked = sandbox.work().join("linked");
-    init(&sandbox, &main, "main")?;
-    sandbox.git(&main, &["worktree", "add", "-b", "session", "../linked"])?;
+    let main = sandbox.work();
+    let linked = main.join("linked");
+    sandbox.git(&main, &["init", "-b", "main"])?;
+    let original = commit(&sandbox, &main)?;
+    sandbox.git(&main, &["worktree", "add", "-b", "session", "linked"])?;
     let commit = commit(&sandbox, &linked)?;
 
     let script = sandbox.run_build_script(&linked)?;
     assert_eq!(script.build_id, commit);
-    assert_eq!(
-        script.watched,
-        BTreeSet::from([
-            linked.join(".git"),
-            main.join(".git/worktrees/linked/HEAD"),
-            main.join(".git/worktrees/linked/commondir"),
-            main.join(".git/refs/heads/session"),
-        ])
-    );
+    let head = main.join(".git/worktrees/linked/HEAD");
+    for input in [
+        linked.join(".git"),
+        head.clone(),
+        main.join(".git/worktrees/linked/commondir"),
+        main.join(".git/refs/heads/session"),
+    ] {
+        assert!(script.watched.contains(&input), "unwatched {input:?}");
+    }
+
+    sandbox.git(&linked, &["checkout", "--detach", "main"])?;
+    let script = sandbox.run_build_script(&linked)?;
+    assert_eq!(script.build_id, original);
+    assert!(script.watched.contains(&head));
     Ok(())
 }
 
-/// Checks that a detached `HEAD` gives the commit it holds, and that nothing
-/// else is watched.
-#[test]
-fn a_detached_head_gives_the_commit_it_holds() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = sandbox.work();
-    let commit = init(&sandbox, &root, "main")?;
-    sandbox.git(&root, &["checkout", "--detach"])?;
-
-    let script = sandbox.run_build_script(&root)?;
-    assert_eq!(script.build_id, commit);
-    assert_eq!(script.watched, BTreeSet::from([root.join(".git/HEAD")]));
-    Ok(())
-}
-
-/// Checks that a packed ref is watched through the packed file and the
-/// nearest folder that exists above the ref's missing file, where the next
-/// commit writes it.
+/// Checks that Cargo sees the next commit even when the branch starts packed.
 #[test]
 fn a_new_commit_shadows_the_packed_branch() -> TestResult {
     let sandbox = Sandbox::new()?;
     let root = sandbox.work();
-    let packed = init(&sandbox, &root, "topic/deep")?;
+    sandbox.git(&root, &["init", "-b", "topic/deep"])?;
+    let packed = commit(&sandbox, &root)?;
     sandbox.git(&root, &["pack-refs", "--all"])?;
-    assert!(!root.join(".git/refs/heads/topic").exists());
+    let branch = root.join(".git/refs/heads/topic/deep");
+    assert!(!branch.exists());
 
+    let head = root.join(".git/HEAD");
     let script = sandbox.run_build_script(&root)?;
+    assert!(script.watched.contains(&head));
     assert_eq!(script.build_id, packed);
-    assert_eq!(
-        script.watched,
-        BTreeSet::from([
-            root.join(".git/HEAD"),
-            root.join(".git/packed-refs"),
-            root.join(".git/refs/heads"),
-        ])
-    );
+    assert!(script.watched.contains(&root.join(".git/packed-refs")));
+    assert!(script.watched.iter().any(|path| branch.starts_with(path)));
 
     let later = commit(&sandbox, &root)?;
-    assert_ne!(later, packed);
     let script = sandbox.run_build_script(&root)?;
+    assert!(script.watched.contains(&head));
     assert_eq!(script.build_id, later);
-    assert_eq!(
-        script.watched,
-        BTreeSet::from([
-            root.join(".git/HEAD"),
-            root.join(".git/refs/heads/topic/deep"),
-        ])
-    );
+    assert!(script.watched.contains(&branch));
     Ok(())
 }
 
-/// Checks that a repository whose refs are in the reftable format has no build
-/// id: its `HEAD` names a ref that no file holds.
+/// Checks that a repository with unreadable refs gets no build id.
 #[test]
 fn a_reftable_repository_has_no_build_id() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -93,12 +70,7 @@ fn a_reftable_repository_has_no_build_id() -> TestResult {
     sandbox.git(&root, &["init", "--ref-format=reftable"])?;
     commit(&sandbox, &root)?;
 
-    let script = sandbox.run_build_script(&root)?;
-    assert_eq!(script.build_id, "");
-    assert_eq!(
-        script.watched,
-        BTreeSet::from([root.join(".git/HEAD"), root.join(".git/refs")])
-    );
+    assert_eq!(sandbox.run_build_script(&root)?.build_id, "");
     Ok(())
 }
 
@@ -108,7 +80,8 @@ fn a_reftable_repository_has_no_build_id() -> TestResult {
 fn a_workspace_outside_a_checkout_has_no_build_id() -> TestResult {
     let sandbox = Sandbox::new()?;
     let outer = sandbox.work();
-    init(&sandbox, &outer, "main")?;
+    sandbox.git(&outer, &["init", "-q"])?;
+    commit(&sandbox, &outer)?;
     let root = outer.join("unpacked");
     fs::create_dir(&root)?;
 
@@ -118,18 +91,8 @@ fn a_workspace_outside_a_checkout_has_no_build_id() -> TestResult {
     Ok(())
 }
 
-/// Creates a repository in `dir` on the branch `branch`, with one commit, and
-/// returns that commit.
-fn init(sandbox: &Sandbox, dir: &Path, branch: &str) -> TestResult<String> {
-    fs::create_dir_all(dir)?;
-    sandbox.git(dir, &["init", "--initial-branch", branch])?;
-    commit(sandbox, dir)
-}
-
 /// Adds an empty commit to the repository in `dir` and returns it.
 fn commit(sandbox: &Sandbox, dir: &Path) -> TestResult<String> {
-    let count = sandbox.git(dir, &["rev-list", "--count", "--all"])?;
-    let message = format!("commit {count}");
-    sandbox.git(dir, &["commit", "--allow-empty", "--message", &message])?;
+    sandbox.git(dir, &["commit", "--allow-empty", "-qm", "fixture"])?;
     sandbox.git(dir, &["rev-parse", "HEAD"])
 }

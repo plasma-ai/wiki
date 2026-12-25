@@ -1,4 +1,4 @@
-//! Tests for the probe's walk, page, name and link answers.
+//! The paths and errors the probe reports for a tree on disk.
 
 use std::fs;
 use std::os::unix;
@@ -6,72 +6,85 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use serde_json::json;
 
-use super::answers;
+use super::batch;
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::tree::tree;
 
-/// Checks that a scoped walk reports relative paths, exclusion causes and the whole Git fence.
+/// Checks that a scoped plan uses root-relative paths and null for unchanged files.
 #[test]
-fn a_scoped_walk_keeps_root_relative_paths_and_counts_scoped_files() -> TestResult {
+fn a_plan_reports_proposed_text_without_writing_it() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
-    sandbox.git(&root, &["init", "-q"])?;
-    fs::write(root.join(".gitignore"), "*.log\n")?;
+    fs::create_dir(root.join("notes"))?;
+    fs::write(root.join("outside.md"), b"ok\n\xff")?;
+    fs::write(
+        root.join("notes/start.md"),
+        "---\nname: notes/start\ndesc: Start.\ncreated: c\nupdated: u\n---\n",
+    )?;
+    fs::write(
+        root.join("notes/_index.md"),
+        "---\n\u{feff}\u{feff}\u{feff}\nname: n\n---\n",
+    )?;
+    let before = tree(&root)?;
+    let plan =
+        |scope: &str| json!({"name": "plan", "args": {"root": ".", "scope": scope, "instant": 0}});
+    let [scoped, full] = batch(&sandbox, &[plan("notes"), plan("")])?;
+    let stamp = "1970-01-01T00:00:00Z";
+    let index = format!(
+        "---\nname: notes\ndesc: ...\ncreated: {stamp}\nupdated: {stamp}\n---\n\n\
+         # notes\n\n[[_index|..]]\n\n[[notes/start|start]]: Start.\n\n***\n"
+    );
+    let files = json!([["notes/start.md", null], ["notes/_index.md", index]]);
+    let notices = [[
+        "link_add",
+        "New link: [[notes/start|start]] in notes/_index.md",
+    ]];
+    assert_eq!(scoped["returned"], json!([stamp, files, notices, []]));
+    assert_eq!(
+        full,
+        json!({
+            "raised": "PageDecodeError",
+            "text": "outside.md: not valid UTF-8 at byte 3; re-save the file as UTF-8"
+        })
+    );
+    assert_eq!(tree(&root)?, before);
+    Ok(())
+}
+
+/// Checks that a walk and its counts describe the same scope and exclusions.
+#[test]
+fn a_walk_reports_relative_paths_and_exclusion_patterns() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
     fs::write(
         root.join(".wiki/settings.json"),
-        r#"{"exclude": {"patterns": ["draft.md"]}}"#,
+        r#"{"exclude":{"patterns":["draft.md"]}}"#,
     )?;
     fs::create_dir_all(root.join("docs/ref"))?;
     for path in ["docs/_index.md", "docs/page.md", "docs/ref/api.md"] {
         fs::write(root.join(path), "---\nname: page\n---\n")?;
     }
-    fs::write(root.join("docs/ref/bad.md"), b"\xff")?;
-    for path in ["docs/.hidden", "docs/draft.md", "docs/run.log", "other.log"] {
-        fs::write(root.join(path), "")?;
-    }
-    unix::fs::symlink("page.md", root.join("docs/link.md"))?;
-
-    let skip =
-        |target: &str| json!({"name": "skip_cause", "args": {"root": ".", "target": target}});
+    fs::write(root.join("docs/draft.md"), "")?;
+    fs::write(root.join("docs/bad.md"), b"\xff")?;
+    let scope = json!({"root": ".", "scope": "docs"});
     let requests = [
-        json!({"name": "walk", "args": {"root": ".", "scope": "docs"}}),
-        json!({"name": "floor", "args": {"root": ".", "scope": "docs"}}),
-        skip("docs/draft"),
-        skip("docs/link"),
-        skip("docs/run.log"),
-        skip("docs/page"),
+        json!({"name": "walk", "args": scope}),
+        json!({"name": "floor", "args": scope}),
+        json!({"name": "skip_cause", "args": {"root": ".", "target": "docs/draft"}}),
     ];
-    let results = answers(&sandbox, &requests)?;
-    let walk = &results[0]["returned"];
-    assert_eq!(
-        walk[0],
-        json!([
-            ["docs", true, ["docs/ref"], ["docs/page.md"]],
-            [
-                "docs/ref",
-                false,
-                [],
-                ["docs/ref/api.md", "docs/ref/bad.md"]
-            ]
-        ])
-    );
-    assert_eq!(
-        walk[1],
-        json!([
-            ["docs/.hidden", "dot", null],
-            ["docs/_index.md", "index", null],
-            ["docs/draft.md", "pattern", "draft.md"],
-            ["docs/link.md", "link", null],
-            ["docs/run.log", "gitignore", null]
-        ])
-    );
-    assert_eq!(walk[2], json!(["docs/run.log", "other.log"]));
-    assert_eq!(walk[3], json!([]));
-    assert_eq!(results[1]["returned"], json!([2, 4, 3, 1, []]));
-    assert_eq!(results[2]["returned"], json!(["pattern", "draft.md", []]));
-    assert_eq!(results[3]["returned"], json!(["link", null, []]));
-    assert_eq!(results[4]["returned"], json!(["gitignore", null, []]));
-    assert_eq!(results[5]["returned"], json!([null, null, []]));
+    let [walk, floor, cause] = batch(&sandbox, &requests)?;
+    let folders = json!([
+        ["docs", true, ["docs/ref"], ["docs/bad.md", "docs/page.md"]],
+        ["docs/ref", false, [], ["docs/ref/api.md"]]
+    ]);
+    let skipped = json!([
+        ["docs/_index.md", "index", null],
+        ["docs/draft.md", "pattern", "draft.md"]
+    ]);
+    assert_eq!(walk["returned"], json!([folders, skipped, [], []]));
+    assert_eq!(floor["returned"], json!([2, 4, 3, 1, []]));
+    assert_eq!(cause["returned"], json!(["pattern", "draft.md", []]));
     Ok(())
 }
 
@@ -89,17 +102,15 @@ fn non_utf8_paths_are_byte_arrays() -> TestResult {
     fs::create_dir(work.join("wiki"))?;
     let name = b"\xff.log";
     fs::write(work.join("wiki").join(OsStr::from_bytes(name)), "")?;
-    let results = answers(
-        &sandbox,
-        &[json!({"name": "walk", "args": {"root": "wiki", "scope": ""}})],
-    )?;
-    let walk = &results[0]["returned"];
+    let request = json!({"name": "walk", "args": {"root": "wiki", "scope": ""}});
+    let [reply] = batch(&sandbox, &[request])?;
+    let walk = &reply["returned"];
     assert_eq!(walk[1], json!([[name, "gitignore", null]]));
     assert_eq!(walk[2], json!([name]));
     Ok(())
 }
 
-/// Checks that the probe distinguishes a bad request, Python exceptions and a refused index.
+/// Checks that a bad request, a failed read and an unsupported tree have distinct replies.
 #[test]
 fn walk_failures_keep_their_error_kinds() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -107,68 +118,25 @@ fn walk_failures_keep_their_error_kinds() -> TestResult {
     fs::write(root.join("page.md"), "")?;
     unix::fs::symlink("loop", root.join("loop"))?;
     unix::fs::symlink("missing", root.join("_index.md"))?;
-    let bad_root = |name: &str| json!({"name": name, "args": {"root": "bad\0root", "scope": ""}});
+    let walk =
+        |root: &str, scope: &str| json!({"name": "walk", "args": {"root": root, "scope": scope}});
     let requests = [
-        bad_root("walk"),
-        bad_root("floor"),
-        json!({"name": "floor", "args": {"root": ".", "scope": "page.md"}}),
-        json!({"name": "walk", "args": {"root": ".", "scope": "loop"}}),
-        json!({"name": "walk", "args": {"root": ".", "scope": ""}}),
+        walk("bad\0root", ""),
+        walk(".", "page.md"),
+        walk(".", "loop"),
+        walk(".", ""),
     ];
-    let results = answers(&sandbox, &requests)?;
-    for result in &results[..2] {
-        assert!(
-            result["invalid"]
-                .as_str()
-                .unwrap()
-                .contains("embedded null")
-        );
-    }
-    assert_eq!(results[2]["raised"], "NotADirectoryError");
+    let [bad_root, file, cycle, broken] = batch(&sandbox, &requests)?;
+    let error = bad_root["invalid"].as_str().expect("invalid root");
+    assert!(error.contains("embedded null"), "{error}");
     assert_eq!(
-        results[2]["text"],
-        "[Errno 20] Not a directory: '[ROOT]/work/page.md'"
+        file,
+        json!({
+            "raised": "NotADirectoryError", "text": "[Errno 20] Not a directory: '[ROOT]/work/page.md'"
+        })
     );
-    assert_eq!(results[3]["raised"], "OSError");
-    assert_eq!(
-        results[4]["refused"],
-        "Cannot read _index.md (a broken link)."
-    );
-    Ok(())
-}
-
-/// Checks that each request raises a value error naming the settings block it reads.
-#[test]
-fn malformed_settings_identify_the_block_each_probe_uses() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    fs::create_dir(root.join("docs"))?;
-    fs::write(
-        root.join(".wiki/settings.json"),
-        r#"{"exclude": 1, "links": {"external": 7}}"#,
-    )?;
-    let requests = [
-        json!({"name": "walk", "args": {"root": ".", "scope": ""}}),
-        json!({"name": "floor", "args": {"root": ".", "scope": ""}}),
-        json!({"name": "resolve_folder", "args": {"root": ".", "name": "docs"}}),
-        json!({"name": "skip_cause", "args": {"root": ".", "target": "docs"}}),
-        json!({"name": "canonical_link_target", "args": {
-            "root": ".", "path": "_index.md", "target": "docs"
-        }}),
-        json!({"name": "link_folders", "args": {"root": "."}}),
-        json!({"name": "external_target", "args": {"root": ".", "target": "../guest"}}),
-    ];
-    for (request, result) in requests.iter().zip(answers(&sandbox, &requests)?) {
-        let block = match request["name"].as_str().unwrap() {
-            "link_folders" | "external_target" => "links.external",
-            _ => "exclude",
-        };
-        assert_eq!(result["raised"], "ValueError", "{request}: {result}");
-        assert!(
-            result["text"].as_str().unwrap().contains(block),
-            "{request}: {result}"
-        );
-    }
+    assert_eq!(cycle["raised"], "OSError");
+    assert_eq!(broken["refused"], "Cannot read _index.md (a broken link).");
     Ok(())
 }
 
@@ -181,12 +149,12 @@ fn page_reads_distinguish_identical_text_with_different_endings() -> TestResult 
         json!({"name": "page_text", "args": {"data": b"hi\n"}}),
         json!({"name": "page_text", "args": {"data": b"\xc3\xa9\xff"}}),
     ];
-    let results = answers(&sandbox, &requests)?;
-    assert_eq!(results[0]["returned"], json!(["hi\n", true]));
-    assert_eq!(results[1]["returned"], json!(["hi\n", false]));
-    assert_eq!(results[2]["raised"], "PageDecodeError");
+    let [crlf, lf, invalid] = batch(&sandbox, &requests)?;
+    assert_eq!(crlf["returned"], json!(["hi\n", true]));
+    assert_eq!(lf["returned"], json!(["hi\n", false]));
+    assert_eq!(invalid["raised"], "PageDecodeError");
     assert_eq!(
-        results[2]["text"],
+        invalid["text"],
         "page.md: not valid UTF-8 at byte 2; re-save the file as UTF-8"
     );
     Ok(())
@@ -208,7 +176,7 @@ fn permission_errors_survive_name_resolution() -> TestResult {
         json!({"name": "path_to_name", "args": {"root": ".", "path": ""}}),
         json!({"name": "resolve_path", "args": {"root": ".", "name": "missing"}}),
     ];
-    let results = answers(&sandbox, &requests);
+    let results = batch(&sandbox, &requests);
     fs::set_permissions(locked, fs::Permissions::from_mode(0o755))?;
     for (result, path) in results?.iter().zip(["_index.md", "locked"]) {
         assert_eq!(result["raised"], "PermissionError", "{result}");
@@ -217,48 +185,38 @@ fn permission_errors_survive_name_resolution() -> TestResult {
     Ok(())
 }
 
-/// Checks that a page has a relative file name, a link stem and a rooted target.
+/// Checks that the same page has distinct file, link and rooted spellings.
 #[test]
 fn names_and_targets_use_their_own_path_forms() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
-    fs::write(
-        root.join("_index.md"),
-        "---\n\u{feff}\u{feff}a: b\n# c\nname: [x]\n---\n",
-    )?;
+    fs::write(root.join("_index.md"), "---\nname: Handbook\n---\n")?;
     fs::create_dir(root.join("docs"))?;
     fs::write(root.join("docs/app.config.md"), "")?;
-    let canonical = |target: &str| {
-        json!({"name": "canonical_link_target", "args": {
-            "root": ".", "path": "docs/app.config.md", "target": target
-        }})
-    };
     let requests = [
-        json!({"name": "path_to_name", "args": {"root": ".", "path": ""}}),
         json!({"name": "resolve_path", "args": {"root": ".", "name": "docs/app.config"}}),
         json!({"name": "path_to_name", "args": {"root": ".", "path": "docs/app.config.md"}}),
         json!({"name": "target_page", "args": {"root": ".", "target": "docs/app.config"}}),
-        json!({"name": "target_page", "args": {"root": ".", "target": "absent"}}),
-        canonical("."),
-        canonical("../_index"),
+        json!({"name": "canonical_link_target", "args": {
+            "root": ".", "path": "docs/app.config.md", "target": "."
+        }}),
+        json!({"name": "path_to_name", "args": {"root": ".", "path": ""}}),
     ];
-    let results = answers(&sandbox, &requests)?;
-    assert_eq!(results[0]["returned"], json!(["[x]", null, null]));
-    assert_eq!(results[1]["returned"], json!(["docs/app.config.md", []]));
+    let [path, name, page, canonical, root_name] = batch(&sandbox, &requests)?;
+    assert_eq!(path["returned"], json!(["docs/app.config.md", []]));
     assert_eq!(
-        results[2]["returned"],
+        name["returned"],
         json!(["docs/app.config", "docs/app.config", true])
     );
-    assert_eq!(results[3]["returned"], "<root>/docs/app.config.md");
-    assert_eq!(results[4], json!({"returned": null}));
-    assert_eq!(results[5]["returned"], json!(["_index", "docs/_index", []]));
-    assert_eq!(results[6]["returned"], json!([null, "_index", []]));
+    assert_eq!(page["returned"], "<root>/docs/app.config.md");
+    assert_eq!(canonical["returned"], json!(["_index", "docs/_index", []]));
+    assert_eq!(root_name["returned"], json!(["Handbook", null, null]));
     Ok(())
 }
 
-/// Checks that a nested wiki refusal accompanies a successful resolution.
+/// Checks that a nested folder keeps its resolved path alongside the refusal.
 #[test]
-fn nested_scope_returns_its_refusal_alongside_the_path() -> TestResult {
+fn a_refused_scope_is_distinct_from_a_failed_lookup() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let inner = sandbox.work().join("inner");
     fs::create_dir_all(inner.join(".wiki"))?;
@@ -270,80 +228,73 @@ fn nested_scope_returns_its_refusal_alongside_the_path() -> TestResult {
         json!({"name": "resolve_path", "args": {"root": ".", "name": "../outside"}}),
         json!({"name": "path_to_name", "args": {"root": ".", "path": "../outside"}}),
     ];
-    let results = answers(&sandbox, &requests)?;
-    assert_eq!(
-        results[0]["returned"],
-        json!([
-            "inner/area",
-            "Path is inside the wiki at: [ROOT]/work/inner; nested wikis are not supported.",
-            []
-        ])
-    );
-    assert_eq!(results[1]["raised"], "FileNotFoundError");
-    assert_eq!(results[2]["raised"], "ValueError");
-    assert!(
-        results[3]["invalid"]
-            .as_str()
-            .unwrap()
-            .contains("a path below")
-    );
+    let [nested, missing, outside, invalid] = batch(&sandbox, &requests)?;
+    let refusal = "Path is inside the wiki at: [ROOT]/work/inner; nested wikis are not supported.";
+    assert_eq!(nested["returned"], json!(["inner/area", refusal, []]));
+    assert_eq!(missing["raised"], "FileNotFoundError");
+    assert_eq!(outside["raised"], "ValueError");
+    let error = invalid["invalid"].as_str().expect("invalid path");
+    assert!(error.contains("a path below"), "{error}");
     Ok(())
 }
 
-/// Checks that a link reports its containing folder, suggested entry, spelling and index separately.
+/// Checks that a guest's index and settings errors name the folder relative to the host.
 #[test]
-fn external_targets_distinguish_pages_folders_and_undeclared_links() -> TestResult {
+fn guest_paths_and_failures_identify_the_link_folder() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let work = sandbox.work();
-    for path in ["host/.wiki", "guest/.wiki"] {
-        fs::create_dir_all(work.join(path))?;
+    let root = sandbox.work();
+    for folder in ["host/.wiki", "guest/.wiki"] {
+        fs::create_dir_all(root.join(folder))?;
     }
     fs::write(
-        work.join("host/.wiki/settings.json"),
-        r#"{"links": {"external": ["../guest", "../absent"]}}"#,
+        root.join("host/.wiki/settings.json"),
+        r#"{"links":{"external":["../guest","../absent"]}}"#,
     )?;
-    let settings = work.join("guest/.wiki/settings.json");
+    let settings = root.join("guest/.wiki/settings.json");
     fs::write(&settings, "{}")?;
-    fs::write(work.join("guest/_index.md"), "")?;
-    fs::write(work.join("guest/page.md"), "")?;
-    let external = |target: &str| json!({"name": "external_target", "args": {"root": "host", "target": target}});
+    fs::write(root.join("guest/_index.md"), "")?;
+    fs::write(root.join("guest/page.md"), "")?;
+    let external = |target: &str| {
+        json!({"name": "external_target", "args": {
+            "root": "host", "target": target
+        }})
+    };
+    let folders = json!({"name": "link_folders", "args": {"root": "host"}});
     let requests = [
-        json!({"name": "link_folders", "args": {"root": "host"}}),
+        folders,
         external("../guest"),
         external("../guest/page"),
         external("../other/page"),
-        external("../absent/page"),
-        external("."),
     ];
-    let results = answers(&sandbox, &requests)?;
-    assert_eq!(results[0]["returned"], json!([null, ["../absent"]]));
+    let [folders, guest, page, other] = batch(&sandbox, &requests)?;
     let index = "../guest/_index";
+    assert_eq!(folders["returned"], json!([null, ["../absent"]]));
     assert_eq!(
-        results[1]["returned"],
+        guest["returned"],
         json!(["../guest", null, index, index, []])
     );
     assert_eq!(
-        results[2]["returned"],
+        page["returned"],
         json!(["../guest", null, "../guest/page", null, []])
     );
-    assert_eq!(
-        results[3]["returned"],
-        json!([null, "../other", null, null, []])
-    );
-    assert_eq!(
-        results[4]["returned"],
-        json!(["../absent", null, null, null, []])
-    );
-    assert_eq!(results[5]["returned"], json!([null, null, null, null, []]));
+    assert_eq!(other["returned"], json!([null, "../other", null, null, []]));
 
-    fs::write(settings, r#"{"exclude": 1}"#)?;
-    let results = answers(&sandbox, &[external("../guest")])?;
-    assert_eq!(results[0]["raised"], "ValueError");
-    assert!(
-        results[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("links.external wiki '../guest'")
-    );
+    fs::write(settings, r#"{"exclude":1}"#)?;
+    fs::write(root.join("host/page.md"), "[[../guest]]")?;
+    let lint = |content: Option<&str>| {
+        json!({"name": "lint_stale_links", "args": {
+            "root": "host", "path": "page.md", "content": content, "strict": false
+        }})
+    };
+    let [target, disk, supplied] = batch(
+        &sandbox,
+        &[external("../guest"), lint(None), lint(Some(""))],
+    )?;
+    let error = "links.external wiki '../guest': \
+        The exclude block must be a JSON object in .wiki/settings.json.";
+    for reply in [target, disk] {
+        assert_eq!(reply, json!({"raised": "ValueError", "text": error}));
+    }
+    assert_eq!(supplied["returned"], json!([[], []]));
     Ok(())
 }

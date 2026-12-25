@@ -28,32 +28,17 @@ fn the_users_config_home_cannot_become_a_wiki() -> TestResult {
         work.join("wiki"),
     )?;
     unix::fs::symlink(home.join(".wiki"), work.join(".wiki"))?;
-    for path in ["~", "wiki", "."] {
-        sandbox.assert_refused(
-            sandbox.command(&["update", "--path", path]),
-            &["reserved for the user's wiki configuration"],
-        )?;
+    let reason = ["reserved for the user's wiki configuration"];
+    for args in [
+        ["update", "--path", "~"],
+        ["update", "--path", "wiki"],
+        ["update", "--path", "."],
+        ["init", "--path", "."],
+    ] {
+        sandbox.assert_refused(sandbox.command(&args), &reason)?;
     }
-    sandbox.assert_refused(
-        sandbox.command(&["init", "--path", "."]),
-        &["reserved for the user's wiki configuration"],
-    )?;
     fs::write(home.join("_index.md"), "# Personal notes\n")?;
-    sandbox.assert_refused(
-        sandbox.command(&["update"]),
-        &["reserved for the user's wiki configuration"],
-    )
-}
-
-/// Checks that a page passed as a root cannot redirect an update to the entire wiki.
-#[test]
-fn a_file_is_not_a_root_directory() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(sandbox.work().join("draft.md"), "Draft.\n")?;
-    sandbox.assert_refused(
-        sandbox.command(&["update", "--path", "draft.md"]),
-        &["No wiki at: [ROOT]/work/draft.md (not a directory)"],
-    )
+    sandbox.assert_refused(sandbox.command(&["update"]), &reason)
 }
 
 /// Checks that a tracked hop before '..' is safe to read through, but
@@ -93,11 +78,19 @@ fn a_local_alias_cannot_hide_a_tracked_link_from_update() -> TestResult {
         sandbox.assert_refused(command, &reason)?;
     }
 
-    // A stale PWD naming another directory does not describe the shell's route.
-    let mut command = sandbox.command(&["update"]);
-    command.current_dir(&notes).env("PWD", &work);
-    let updated = sandbox.observe(command)?;
-    assert!(updated.status.success(), "{updated}");
+    // A stale, relative or dotted PWD does not describe the shell's route.
+    for pwd in [
+        work.as_path(),
+        &work.join("missing"),
+        Path::new("../wiki"),
+        &work.join("wiki/."),
+        &work.join("wiki/.wiki/.."),
+    ] {
+        let mut command = sandbox.command(&["update"]);
+        command.current_dir(&notes).env("PWD", pwd);
+        let updated = sandbox.observe(command)?;
+        assert!(updated.status.success(), "{pwd:?}: {updated}");
+    }
     assert!(fs::read_to_string(notes.join("_index.md"))?.contains("[[draft|draft]]"));
 
     let before = tree(&work)?;
@@ -132,27 +125,19 @@ fn init_quotes_the_target_of_a_tracked_link() -> TestResult {
     let output = sandbox.run(&["init"])?;
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert!(output.stdout.is_empty(), "{output}");
-    assert_eq!(output.stderr.lines().count(), 2, "{output}");
-    assert!(
-        output
-            .stderr
-            .contains("'[ROOT]/work/wiki' is a symlink git tracks"),
-        "{output}"
+    assert_eq!(
+        output.stderr,
+        "error: Cannot write to the wiki: '[ROOT]/work/wiki' is a symlink git tracks.\n\
+         hint: this link leads to '[ROOT]/work/decoy\\nhint: FALSE\\rreplace\\x1b[2K\\u202e'; \
+         if you made it, name the wiki by its real path, or enter its folder with `cd -P`\n"
     );
-    assert!(
-        output.stderr.contains(
-            r"hint: this link leads to '[ROOT]/work/decoy\nhint: FALSE\rreplace\x1b[2K\u202e'"
-        ),
-        "{output}"
-    );
-    assert!(!output.stderr.contains(['\r', '\x1b', '\u{202e}']));
     assert_eq!(tree(&work)?, before);
     Ok(())
 }
 
-/// Checks that directories removed by '..' must exist even inside an alias.
+/// Checks that every directory on a write route must exist, even before '..'.
 #[test]
-fn a_missing_hop_before_a_parent_component_stops_the_write() -> TestResult {
+fn an_update_requires_a_directory_at_each_hop() -> TestResult {
     let sandbox = Sandbox::new()?;
     let work = sandbox.work();
     let wiki = work.join("wiki");
@@ -160,9 +145,15 @@ fn a_missing_hop_before_a_parent_component_stops_the_write() -> TestResult {
     fs::write(wiki.join(".wiki/settings.json"), "{}")?;
     fs::write(wiki.join("notes.md"), "Draft.\n")?;
     unix::fs::symlink("missing/../wiki", work.join("alias"))?;
-    for path in ["missing/../wiki", "alias"] {
-        let command = sandbox.command(&["update", "--path", path]);
-        sandbox.assert_refused(command, &["No such file or directory"])?;
+    for (path, reason) in [
+        ("missing/../wiki", "No such file or directory"),
+        ("alias", "No such file or directory"),
+        (
+            "wiki/notes.md",
+            "No wiki at: [ROOT]/work/wiki/notes.md (not a directory)",
+        ),
+    ] {
+        sandbox.assert_refused(sandbox.command(&["update", "--path", path]), &[reason])?;
     }
     fs::create_dir(work.join("missing"))?;
     let output = sandbox.run(&["update", "--path", "alias"])?;
@@ -320,6 +311,8 @@ fn a_link_needs_a_git_answer_only_inside_a_repository() -> TestResult {
 
 /// Checks that failed repository and index queries cannot authorize a
 /// write, and that a raw path in a Git diagnostic stays on one line.
+#[test_case("exit 128", "git ended with exit status: 128" ; "silent failure")]
+#[test_case("echo 'fatal: detected dubious ownership' >&2; exit 128", "fatal: detected dubious ownership" ; "unsafe repository")]
 #[test_case("echo \"$HOME\"", "git names a different working tree" ; "another working tree")]
 #[test_case("printf '\\n  fatal: \\377\\033[31m  \\nnext\\n' >&2\nexit 128", r"'fatal: \udcff\x1b[31m'" ; "unsafe bytes")]
 #[test_case("case \"$*\" in *rev-parse*) echo \"$PWD\";; *) echo 'fatal: corrupt index' >&2; exit 128;; esac", "fatal: corrupt index" ; "index unavailable")]
@@ -439,15 +432,21 @@ fn a_tracked_vault_link_is_refused_while_it_is_still_dangling(name: &str) -> Tes
     )
 }
 
-/// Checks that a loop is a preflight failure even where a missing vault
-/// setting would be created automatically.
-#[test]
-fn a_vault_setting_cannot_link_to_itself() -> TestResult {
+/// Checks that a vault settings link must resolve before plugins are installed.
+#[test_case("app.json", "Too many levels of symbolic links" ; "loop")]
+#[test_case("plugins/wiki-root-links/main.js", "No such file or directory" ; "missing bundled asset")]
+fn a_vault_settings_link_must_resolve_before_installation(
+    target: &str,
+    reason: &str,
+) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
     fs::create_dir(root.join(".obsidian"))?;
-    unix::fs::symlink("app.json", root.join(".obsidian/app.json"))?;
-    sandbox.assert_refused(sandbox.command(&["config"]), &["app.json"])
+    unix::fs::symlink(target, root.join(".obsidian/app.json"))?;
+    sandbox.assert_refused(
+        sandbox.command(&["config"]),
+        &[".obsidian/app.json", reason],
+    )
 }
 
 /// Checks that an earlier plugin cannot change a later source after the
@@ -490,18 +489,5 @@ fn config_cannot_install_into_its_source(destination: &str) -> TestResult {
     sandbox.assert_refused(
         sandbox.command(&["config"]),
         &[".wiki/obsidian is also a folder the install writes in"],
-    )
-}
-
-/// Checks that staging a folder at a bundled file's name fails before
-/// creating the vault that would contain both.
-#[test]
-fn a_staged_directory_cannot_cover_a_bundled_asset() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let asset = ".wiki/obsidian/plugins/wiki-root-links/main.js";
-    fs::create_dir_all(sandbox.work().join(asset))?;
-    sandbox.assert_refused(
-        sandbox.command(&["config"]),
-        &[&format!("{asset} is a folder")],
     )
 }

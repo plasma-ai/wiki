@@ -14,29 +14,24 @@ use wiki_core::read::ReadEntryError;
 use wiki_core::read::ReadError;
 use wiki_core::read::Slice;
 use wiki_core::read::Unit;
-use wiki_core::settings::Settings;
-use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 
 use crate::support;
 use crate::support::TestResult;
+use crate::support::Wiki;
 
-/// Checks that staged text wins for both new and edited pages.
+/// Checks that staged text wins over missing or undecodable pages without hiding other files.
 #[test]
 fn a_plan_sees_its_staged_pages_and_the_rest_of_the_tree() -> TestResult {
-    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-    let root = guard.path();
-    let edited = RelativePath::new("edited.md")?;
+    let wiki = Wiki::new(&[("other.md", "one\r\ntwo\rthree\n")])?;
+    let root = &wiki.root;
+    let edited = RelativePath::new("price.md")?;
     let new = RelativePath::new("new.md")?;
     let other = RelativePath::new("other.md")?;
+    fs::write(root.join("price.md"), b"\xe2\x82\xac\r\n\xff")?;
     let staged = HashMap::from([
         (edited.clone(), "planned".to_owned()),
         (new.clone(), "new".to_owned()),
     ]);
-    support::files(
-        root,
-        &[("edited.md", "edited"), ("other.md", "one\r\ntwo\rthree\n")],
-    )?;
 
     for (path, expected) in [
         (&edited, "planned"),
@@ -46,8 +41,13 @@ fn a_plan_sees_its_staged_pages_and_the_rest_of_the_tree() -> TestResult {
         let current = read::current_text(root, path, Some(&staged))?;
         assert_eq!(current.as_deref(), Some(expected), "{path}");
     }
-    assert!(!read::has_crlf(root, &edited)?);
-    assert!(read::has_crlf(root, &other)?);
+    // Without the plan, offsets count bytes on disk before line endings are normalized.
+    let error = read::read_text(root, &edited).expect_err("the last byte is invalid");
+    assert_eq!(
+        error.to_string(),
+        "price.md: not valid UTF-8 at byte 5; re-save the file as UTF-8"
+    );
+    assert!(read::has_crlf(root, &edited)?);
     assert_eq!(read::current_text(root, &new, None)?, None);
     assert!(!read::has_crlf(root, &new)?);
     assert!(matches!(
@@ -57,27 +57,11 @@ fn a_plan_sees_its_staged_pages_and_the_rest_of_the_tree() -> TestResult {
     Ok(())
 }
 
-/// Checks that decode errors count bytes on disk and a raw scan needs no decoding.
-#[test]
-fn a_bad_sequence_is_reported_at_its_disk_offset() -> TestResult {
-    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-    let root = guard.path();
-    let path = RelativePath::new("price.md")?;
-    fs::write(root.join("price.md"), b"\xe2\x82\xac\r\n\xff")?;
-    let error = read::read_text(root, &path).expect_err("the last byte is invalid");
-    assert_eq!(
-        error.to_string(),
-        "price.md: not valid UTF-8 at byte 5; re-save the file as UTF-8"
-    );
-    assert!(read::has_crlf(root, &path)?);
-    Ok(())
-}
-
 /// Checks that a read refuses a directory and a FIFO without waiting for a writer.
 #[test]
 fn only_regular_files_can_supply_page_text_or_line_endings() -> TestResult {
-    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-    let root = guard.path();
+    let wiki = Wiki::new(&[])?;
+    let root = &wiki.root;
     fs::create_dir(root.join("folder"))?;
     support::fifo(&root.join("pipe.md"))?;
     for name in ["", "folder", "pipe.md"] {
@@ -102,18 +86,17 @@ fn only_regular_files_can_supply_page_text_or_line_endings() -> TestResult {
 #[test_case("wiki/notes"; "ancestor")]
 #[test_case("wiki"; "root")]
 fn a_link_cannot_redirect_a_resolved_page(replaced: &str) -> TestResult {
-    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-    let root = guard.path().join("wiki");
     let path = RelativePath::new("notes/sub/page.md")?;
-    support::files(&root, &[(path.as_str(), "body\r\n")])?;
-    let outside = guard.path().join("outside");
-    let replaced = guard.path().join(replaced);
+    let wiki = Wiki::new(&[(path.as_str(), "body\r\n")])?;
+    let root = &wiki.root;
+    let outside = root.with_file_name("outside");
+    let replaced = wiki.dir.path().join(replaced);
     fs::rename(&replaced, &outside)?;
     symlink(outside, replaced)?;
     for result in [
-        read::read_text(&root, &path).map(drop),
-        read::has_crlf(&root, &path).map(drop),
-        read::current_text(&root, &path, None).map(drop),
+        read::read_text(root, &path).map(drop),
+        read::has_crlf(root, &path).map(drop),
+        read::current_text(root, &path, None).map(drop),
     ] {
         assert!(matches!(
             result,
@@ -127,12 +110,8 @@ fn a_link_cannot_redirect_a_resolved_page(replaced: &str) -> TestResult {
 /// Checks that cancellation takes precedence over returning a slice or suggesting a missing entry.
 #[test]
 fn cancellation_stops_both_slicing_and_suggestions() -> TestResult {
-    let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-    let root = guard.path().canonicalize()?;
-    support::files(&root, &[("notes/page.md", "one\ntwo\n")])?;
-    let settings = Settings::new(root.clone(), Vec::new());
-    let git = support::git();
-    let mut listing = Listing::new(root, PatternSource::Settings(&settings), &git);
+    let wiki = Wiki::new(&[("notes/page.md", "one\ntwo\n")])?;
+    let mut listing = wiki.listing();
     let stop = AtomicBool::new(true);
     let first = Slice {
         unit: Unit::Lines,

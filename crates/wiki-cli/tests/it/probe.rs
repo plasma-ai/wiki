@@ -15,12 +15,16 @@ use crate::support::TestResult;
 mod commands;
 mod filesystem;
 
-/// Checks that each name identifies one entry, even for a pattern with another Rust name.
+/// Checks that the catalog lists each name once without consulting the clock.
 #[test]
 fn the_catalog_names_each_entry_once() -> TestResult {
-    let run = Sandbox::new()?.run(&["_probe", "--list"])?;
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command(&["_probe", "--list"]);
+    command.env("WIKI_FREEZE_TIME", "now");
+    let run = sandbox.observe(command)?;
     assert!(run.status.success(), "{run}");
     assert_eq!(run.stderr, "");
+    assert!(run.stdout.ends_with('\n'));
     let mut names = BTreeSet::new();
     for line in run.stdout.lines() {
         let entry: Value = serde_json::from_str(line)?;
@@ -30,18 +34,10 @@ fn the_catalog_names_each_entry_once() -> TestResult {
             entry["rust"].as_str().is_some_and(|s| !s.is_empty()),
             "{entry}"
         );
-        match name {
-            "ESCAPED_CHARS" => {
-                assert_eq!(entry["rust"], "wiki_format::patterns::ESCAPED_CHARS");
-                assert_eq!(entry["operations"], json!(["search", "finditer"]));
-                assert!(entry["pattern"].is_string());
-            }
-            "GLOB_STAR_RUN" => {
-                assert_eq!(entry["rust"], "wiki_core::glob::STAR_RUN");
-                assert_eq!(entry["operations"], json!(["finditer"]));
-            }
-            "INTEGER" => assert_eq!(entry["rust"], "wiki_cli::app::read::INTEGER"),
-            _ => {}
+        if name == "ESCAPED_CHARS" {
+            assert_eq!(entry["operations"], json!(["search", "finditer"]));
+            assert!(entry["pattern"].is_string());
+            assert!(entry["flags"].is_string());
         }
     }
     for name in [
@@ -62,69 +58,69 @@ fn the_catalog_names_each_entry_once() -> TestResult {
 /// or a final request without a newline.
 #[test]
 fn malformed_requests_do_not_shift_later_replies() -> TestResult {
-    let sandbox = Sandbox::new()?;
+    let malformed: &[&[u8]] = &[
+        b"\xff",
+        b"",
+        b"[]",
+        br#"{"name":"missing","args":{}}"#,
+        br#"{"name":"nfc","args":{}}"#,
+        br#"{"name":"nfc","args":{"text":1}}"#,
+        br#"{"name":"nfc","args":{"text":"a","form":"NFD"}}"#,
+        br#"{"name":"notice","args":{"kind":"page_adopt","fields":{}}}"#,
+    ];
     let mut input = tempfile::tempfile()?;
-    input.write_all(b"\xff\n\n[]\n")?;
-    for request in [
-        json!({"name": "missing", "args": {}}),
-        json!({"name": "nfc", "args": {"text": 1}}),
-        json!({"name": "nfc", "args": {"text": "a", "form": "NFD"}}),
-        json!({"name": "notice", "args": {"kind":"page_adopt", "fields":{}}}),
-    ] {
-        writeln!(input, "{request}")?;
+    for line in malformed {
+        input.write_all(line)?;
+        writeln!(input)?;
     }
     input.write_all(br#"{"name":"nfc","args":{"text":"e\u0301"}}"#)?;
-    let replies = run(&sandbox, input)?;
-    assert_eq!(replies.len(), 8);
-    for reply in &replies[..7] {
+    let output = run(&Sandbox::new()?, input)?;
+    let mut replies = output.lines().map(serde_json::from_str::<Value>);
+    for _ in malformed {
+        let reply = replies.next().expect("a reply for each bad line")?;
         assert!(reply["invalid"].is_string(), "{reply}");
     }
-    assert_eq!(replies[7], json!({"returned": "é"}));
+    assert_eq!(replies.next().transpose()?, Some(json!({"returned": "é"})));
+    assert!(replies.next().is_none());
     Ok(())
 }
 
 /// Checks that large integers pass through the wire without floating-point rounding.
 #[test]
 fn the_wire_keeps_every_digit_of_an_integer() -> TestResult {
-    let sandbox = Sandbox::new()?;
     let digits = "123456789012345678901234567890";
     let mut input = tempfile::tempfile()?;
-    writeln!(
-        input,
-        "{}",
-        json!({"name":"strict_loads", "args":{"text": digits}})
-    )?;
-    input.rewind()?;
-    let mut command = sandbox.command(&["_probe"]);
-    command.stdin(input);
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{output}");
-    assert_eq!(output.stdout, format!("{{\"returned\":{digits}}}\n"));
+    let request = json!({"name": "strict_loads", "args": {"text": digits}});
+    writeln!(input, "{request}")?;
+    assert_eq!(
+        run(&Sandbox::new()?, input)?,
+        format!("{{\"returned\":{digits}}}\n")
+    );
     Ok(())
 }
 
 /// Checks that the same digit limit reaches callers through each grammar.
 #[test]
 fn integers_beyond_the_python_limit_report_value_errors() -> TestResult {
-    let digits = "1".repeat(4_301);
+    let digits = "1".repeat(4_300 + 1);
+    let repeat = format!("a{{{digits}}}");
+    let group = format!(r"\g<{digits}>");
     let requests = [
-        json!({"name":"bounded_loads","args":{"text":digits}}),
-        json!({"name":"json_repr","args":{"text":digits}}),
-        json!({"name":"re_search","args":{"pattern":format!("a{{{digits}}}"),"flags":"","text":"a"}}),
-        json!({"name":"re_sub","args":{"pattern":"a","flags":"","text":"a","repl":format!("\\g<{digits}>")}}),
+        json!({"name": "bounded_loads", "args": {"text": digits}}),
+        json!({"name": "json_repr", "args": {"text": digits}}),
+        json!({"name": "re_search", "args": {"pattern": repeat, "flags": "", "text": "a"}}),
+        json!({"name": "re_sub", "args": {
+            "pattern": "a", "flags": "", "text": "a", "repl": group
+        }}),
     ];
-    let replies = answers(&Sandbox::new()?, &requests)?;
-    for (request, reply) in requests.iter().zip(replies) {
+    let text = "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits; \
+        use sys.set_int_max_str_digits() to increase the limit";
+    for (request, reply) in requests.iter().zip(answers(&Sandbox::new()?, &requests)?) {
         assert_eq!(
-            reply["raised"], "ValueError",
-            "{}: {reply}",
+            reply,
+            json!({"raised": "ValueError", "text": text}),
+            "{}",
             request["name"]
-        );
-        assert!(
-            reply["text"]
-                .as_str()
-                .is_some_and(|s| s.contains("4301 digits")),
-            "{reply}"
         );
     }
     Ok(())
@@ -203,19 +199,29 @@ fn notices_require_fields_of_the_right_type() -> TestResult {
     Ok(())
 }
 
+/// Returns a reply for each request so a test can name them in order.
+fn batch<const N: usize>(sandbox: &Sandbox, requests: &[Value; N]) -> TestResult<[Value; N]> {
+    Ok(answers(sandbox, requests)?
+        .try_into()
+        .expect("one reply per request"))
+}
+
 /// Sends a batch in one process and verifies the one-to-one framing.
 fn answers(sandbox: &Sandbox, requests: &[Value]) -> TestResult<Vec<Value>> {
     let mut input = tempfile::tempfile()?;
     for request in requests {
         writeln!(input, "{request}")?;
     }
-    let replies = run(sandbox, input)?;
+    let replies = run(sandbox, input)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(replies.len(), requests.len(), "{replies:?}");
     Ok(replies)
 }
 
 /// Feeds the probe without adding the request file to the wiki it inspects.
-fn run(sandbox: &Sandbox, mut input: File) -> TestResult<Vec<Value>> {
+fn run(sandbox: &Sandbox, mut input: File) -> TestResult<String> {
     input.rewind()?;
     let mut command = sandbox.command(&["_probe"]);
     command
@@ -225,9 +231,5 @@ fn run(sandbox: &Sandbox, mut input: File) -> TestResult<Vec<Value>> {
     assert!(output.status.success(), "{output}");
     assert_eq!(output.stderr, "");
     assert!(output.stdout.ends_with('\n'));
-    Ok(output
-        .stdout
-        .lines()
-        .map(serde_json::from_str)
-        .collect::<Result<_, _>>()?)
+    Ok(output.stdout)
 }

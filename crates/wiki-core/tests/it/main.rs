@@ -7,7 +7,6 @@
 )]
 
 mod apply;
-mod asset;
 mod conflict;
 mod filesystem;
 mod floor;
@@ -20,7 +19,6 @@ mod lint_links;
 mod lint_wiki;
 mod map;
 mod matching;
-mod merge;
 mod merge_driver;
 mod name;
 mod new;

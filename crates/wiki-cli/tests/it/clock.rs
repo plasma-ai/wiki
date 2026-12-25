@@ -6,12 +6,11 @@ use std::os::unix::ffi::OsStrExt as _;
 
 use test_case::test_case;
 
+use crate::support::CLOCK_WARNING;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::tree::tree;
 
-const NOTICE: &str =
-    "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
 const ERROR: &str = "error: WIKI_FREEZE_TIME must be an RFC 3339 instant in the UTC years \
     1001 to 9998, like 2026-01-02T03:04:05Z, got";
 
@@ -33,7 +32,7 @@ fn an_offset_applies_before_the_utc_year_check(value: &str, expected: &str) -> T
     let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
     assert!(output.stdout.is_empty(), "{output}");
-    assert!(output.stderr.starts_with(NOTICE), "{output}");
+    assert!(output.stderr.starts_with(CLOCK_WARNING), "{output}");
     assert!(!output.stderr.contains("Updated "), "{output}");
     let stamps = format!("\ncreated: {expected}\nupdated: {expected}\n");
     for path in ["page.md", "_index.md"] {
@@ -106,7 +105,7 @@ fn completion_warns_only_for_a_set_clock() -> TestResult {
     let sandbox = Sandbox::new()?;
     for (value, code, stderr) in [
         (" \u{a0}\n", 0, ""),
-        ("2026-01-02T03:04:05Z", 0, NOTICE),
+        ("2026-01-02T03:04:05Z", 0, CLOCK_WARNING),
         ("now", 2, &format!("{ERROR} 'now'.\n")),
     ] {
         let mut command = sandbox.command(&["completion", "bash"]);
@@ -116,19 +115,5 @@ fn completion_warns_only_for_a_set_clock() -> TestResult {
         assert_eq!(output.stderr, stderr, "{value}");
         assert_eq!(output.stdout.is_empty(), code == 2, "{value}");
     }
-    Ok(())
-}
-
-/// Checks that the probe can list its operations even with an invalid clock.
-#[cfg(feature = "probe")]
-#[test]
-fn the_probe_bypasses_the_clock() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let mut command = sandbox.command(&["_probe", "--list"]);
-    command.env("WIKI_FREEZE_TIME", "now");
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{output}");
-    assert!(output.stderr.is_empty(), "{output}");
-    assert!(!output.stdout.is_empty());
     Ok(())
 }

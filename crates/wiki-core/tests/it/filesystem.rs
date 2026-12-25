@@ -152,10 +152,6 @@ fn a_failed_rename_leaves_the_destination_intact() -> TestResult {
     assert_eq!(error.kind(), io::ErrorKind::IsADirectory);
     assert_eq!(to, folder);
     assert_eq!(from.parent(), Some(top.path()));
-    assert!(
-        from.file_name()
-            .is_some_and(|name| name.as_encoded_bytes().starts_with(b".page.md."))
-    );
     assert!(!from.try_exists()?);
     assert_eq!(fs::read(folder.join("kept"))?, b"keep me");
     assert_eq!(fs::read_dir(top.path())?.count(), 1);

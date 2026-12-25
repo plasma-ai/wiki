@@ -65,41 +65,58 @@ fn an_unpinned_run_uses_the_current_second() -> TestResult {
     Ok(())
 }
 
-/// Checks that only a closed frontmatter block supplies the last update.
+/// Checks that only a closed frontmatter block can supply or receive a stamp.
 #[test]
 fn a_stamp_in_prose_or_an_unclosed_block_is_ignored() -> TestResult {
-    for text in [None, Some("updated: body\n"), Some("---\nupdated: open\n")] {
-        assert_eq!(stamp::updated_stamp(text)?, None, "{text:?}");
+    let page = "---\nupdated: '2026-01-01' # note\n---\nupdated: body\n";
+    assert_eq!(
+        stamp::updated_stamp(Some(page))?.as_deref(),
+        Some("2026-01-01")
+    );
+    assert_eq!(stamp::updated_stamp(None)?, None);
+    for text in ["updated: 2026-02-01\n", "---\nupdated: 2026-02-01\n"] {
+        assert_eq!(stamp::updated_stamp(Some(text))?, None, "{text:?}");
+        let (left, right) = stamp::settle_stamps("", text, page, &utc("%Y-%m-%d")?)?;
+        assert_eq!(left, text);
+        assert_eq!(right, page);
     }
-    let page = "---\nupdated: 'stored' # note\n---\nupdated: body\n";
-    assert_eq!(stamp::updated_stamp(Some(page))?.as_deref(), Some("stored"));
     Ok(())
 }
 
-/// Checks that the grace starts at the stamped instant and excludes its sixtieth second.
+/// Checks that the grace period includes its start and excludes its end after rounding.
 #[test]
 fn write_grace_is_half_open_after_microsecond_rounding() -> TestResult {
     let policy = utc(OFFSET)?;
     let stamp = "1970-01-01T01:00:00+0100";
     let end = UNIX_EPOCH + Duration::from_secs(60);
-    for (time, stamped) in [
-        (UNIX_EPOCH - Duration::from_micros(1), false),
-        (UNIX_EPOCH, true),
-        (end - Duration::from_micros(1), true),
-        (end - Duration::from_nanos(400), false),
-        (end, false),
+    let tick = Duration::from_micros(1);
+    // A fractional offset puts the start of grace exactly 2 or 3 microseconds
+    // after the epoch. The half-way writes at 1.5 and 2.5 both round to 2.
+    let first = UNIX_EPOCH + Duration::from_nanos(1_500);
+    let second = UNIX_EPOCH + Duration::from_nanos(2_500);
+    for (stamp, time, stamped) in [
+        (stamp, UNIX_EPOCH - tick, false),
+        (stamp, UNIX_EPOCH, true),
+        (stamp, end - tick, true),
+        (stamp, end - Duration::from_nanos(400), false),
+        (stamp, end, false),
+        ("1970-01-01T00:00:00-00:00:00.000002", first, true),
+        ("1970-01-01T00:00:00-00:00:00.000003", second, false),
+        ("yesterday", UNIX_EPOCH, false),
     ] {
         assert_eq!(
             stamp::last_write_stamped(stamp, time, &policy)?,
             stamped,
-            "{time:?}"
+            "{stamp} at {time:?}"
         );
     }
-    assert!(!stamp::last_write_stamped(
-        "yesterday",
-        UNIX_EPOCH,
-        &policy
-    )?);
+    // CPython's fused multiply-add on aarch64 rounds this write up to
+    // the start of grace. Two separate roundings put it one microsecond early.
+    let before = UNIX_EPOCH - Duration::new(1, 500);
+    assert_eq!(
+        stamp::last_write_stamped("1969-12-31T23:59:59Z", before, &policy)?,
+        cfg!(target_arch = "aarch64")
+    );
     Ok(())
 }
 
@@ -184,7 +201,7 @@ fn offsets_can_reverse_the_order_on_the_clock() -> TestResult {
     Ok(())
 }
 
-/// Checks that competing stamps agree byte for byte without losing anchors or comments.
+/// Checks that a merge changes only the stamp, preserving marks, anchors and comments.
 #[test_case("2026-01-01", "'2026-01-02'", "2026-01-02"; "theirs later")]
 #[test_case("'2026-01-02'", "2026-01-01", "2026-01-02"; "ours later")]
 #[test_case("'2026-01-02'", "2026-01-02", "2026-01-02"; "same date")]
@@ -194,10 +211,17 @@ fn competing_stamps_merge_despite_different_quotes(
     theirs: &str,
     expected: &str,
 ) -> TestResult {
-    let page = |stamp: &str| format!("---\nupdated: &day {stamp} # keep\nwhen: *day\n---\n");
-    let (left, right) = stamp::settle_stamps("", &page(ours), &page(theirs), &utc("%Y-%m-%d")?)?;
-    assert_eq!(left, page(expected));
-    assert_eq!(right, page(expected));
+    let page = |prefix: &str, stamp: &str| {
+        format!(
+            "---\n{prefix}name: page\ndesc: Keep \u{feff}this.\n\
+             updated: &day {stamp} # keep\nwhen: *day\n---\n"
+        )
+    };
+    let marks = "\u{feff}\u{feff}\u{feff}\n";
+    let (left, right) =
+        stamp::settle_stamps("", &page(marks, ours), &page("", theirs), &utc("%Y-%m-%d")?)?;
+    assert_eq!(left, page(marks, expected));
+    assert_eq!(right, page("", expected));
     Ok(())
 }
 
@@ -235,17 +259,6 @@ fn one_bad_stamp_does_not_block_the_other(update: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that a page without a block neither gains nor donates stamps.
-#[test]
-fn prose_alone_cannot_settle_a_stamp() -> TestResult {
-    let ours = "updated: 2026-02-01\n";
-    let theirs = "---\nupdated: 2026-01-01\n---\nRight";
-    let (left, right) = stamp::settle_stamps("", ours, theirs, &utc("%Y-%m-%d")?)?;
-    assert_eq!(left, ours);
-    assert_eq!(right, theirs);
-    Ok(())
-}
-
 /// Checks that local stamps compare by wall time even across a skipped hour.
 #[test]
 fn a_later_local_time_can_be_an_earlier_instant() -> TestResult {
@@ -260,19 +273,5 @@ fn a_later_local_time_can_be_an_earlier_instant() -> TestResult {
     let (left, right) = stamp::settle_stamps("", ours, &theirs, &policy)?;
     assert_eq!(left, ours);
     assert_eq!(right, "---\nupdated: 2020-03-08T03:10:00\n---\nRight");
-    Ok(())
-}
-
-/// Checks that byte order marks cannot move the edit onto the preceding field.
-#[test_case("\u{feff}"; "one mark")]
-#[test_case("\u{feff}\u{feff}"; "two marks")]
-#[test_case("\u{feff}\u{feff}\u{feff}"; "three marks")]
-fn a_restamp_preserves_marks_in_the_source_and_description(marks: &str) -> TestResult {
-    let prefix = format!("---\n{marks}\nname: page\ndesc: Keep \u{feff}this.\n");
-    let ours = format!("{prefix}updated: 2026-01-01\n---\n");
-    let theirs = "---\nupdated: 2026-01-02\n---\n";
-    let (left, right) = stamp::settle_stamps("", &ours, theirs, &utc("%Y-%m-%d")?)?;
-    assert_eq!(left, format!("{prefix}updated: 2026-01-02\n---\n"));
-    assert_eq!(right, theirs);
     Ok(())
 }

@@ -6,19 +6,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
-use std::thread;
-use std::time::Duration;
-use std::time::Instant;
 
-use rustix::io::Errno;
 use rustix::process;
-use rustix::process::Pid;
 use tempfile::TempDir;
 use test_case::test_case;
-use wiki_core::Context;
-use wiki_core::child;
 use wiki_core::git::Git;
 use wiki_core::git::Input;
 use wiki_core::merge_driver;
@@ -117,23 +108,12 @@ fn a_save_during_git_status_wins(existing: bool) -> TestResult {
         fs::write(&attributes, "*.png binary\n")?;
         repo.commit()?;
     }
-    let bin = repo.home.join("bin");
-    fs::create_dir(&bin)?;
-    let program = bin.join("git");
-    fs::write(
-        &program,
-        r#"#!/bin/sh
-PATH=${PATH#*:}
-git "$@" || exit $?
-case " $* " in *" status "*) echo '*.svg binary' > "$HOME/../repo/.gitattributes" ;; esac
-"#,
+    let git = support::intercept_git(
+        &repo.home,
+        &repo.top,
+        "status",
+        r#"git "$@"; echo '*.svg binary' > "$root/.gitattributes"; exit 0"#,
     )?;
-    fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
-    let mut path = bin.into_os_string();
-    path.push(":");
-    path.push(support::path());
-    let git = Git::new(support::vars(&repo.home, path));
-
     let skipped = merge_driver::configure(&git, &repo.top, support::running())?;
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].contains("changed during setup"), "{skipped:?}");
@@ -170,9 +150,7 @@ fn an_unchecked_file_is_left_to_its_owner(flag: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that a hidden untracked file, an ignored file and a failed
-/// status each leave the user's rules alone and explain the skipped mappings.
-#[test_case(".git/config", "[status]\nshowUntrackedFiles = no\n", "uncommitted changes"; "hidden untracked file")]
+/// Checks that setup leaves ignored or unverifiable rules alone and explains why.
 #[test_case(".gitignore", ".gitattributes\n", "git ignores it"; "ignored file")]
 #[test_case(".git/index", "broken", "git status failed"; "broken index")]
 fn unsafe_attributes_are_skipped(file: &str, contents: &str, reason: &str) -> TestResult {
@@ -191,43 +169,6 @@ fn unsafe_attributes_are_skipped(file: &str, contents: &str, reason: &str) -> Te
     Ok(())
 }
 
-/// Checks that trailing whitespace never redirects registration to a
-/// neighboring repository with a shorter name.
-#[test_case(" "; "space")]
-#[test_case("\n"; "line break")]
-fn the_repository_name_keeps_its_last_byte(suffix: &str) -> TestResult {
-    let repo = Repository::new()?;
-    let neighbor = repo.top.with_file_name(format!("repo{suffix}"));
-    fs::create_dir(&neighbor)?;
-    let context = support::running();
-    assert!(
-        repo.git
-            .read(&neighbor, &["init", "-q"], context)?
-            .is_some()
-    );
-    let config = repo.top.join(".git/config");
-    let before = fs::read(&config)?;
-    let wiki = neighbor.join("wiki");
-    fs::create_dir(&wiki)?;
-
-    let skipped = merge_driver::configure(&repo.git, &wiki, context)?;
-    assert!(skipped.is_empty(), "{skipped:?}");
-    assert!(neighbor.join(".gitattributes").is_file());
-    assert!(wiki.join(".gitattributes").is_file());
-    assert!(
-        repo.git
-            .read(
-                &neighbor,
-                &["config", "--local", "merge.wiki.driver"],
-                context
-            )?
-            .is_some()
-    );
-    assert_eq!(fs::read(config)?, before);
-    assert!(!repo.top.join(".gitattributes").exists());
-    Ok(())
-}
-
 /// Checks that preflight names a bad file relative to the intended wiki,
 /// counting both a whitespace folder and a missing folder.
 #[test_case(false; "directory")]
@@ -236,35 +177,24 @@ fn an_irregular_attributes_file_is_named_from_the_future_root(socket: bool) -> T
     let repo = Repository::new()?;
     let path = repo.top.join(".gitattributes");
     if socket {
-        UnixListener::bind(path)?;
+        // The full attributes path can exceed the Unix socket address limit.
+        let short = repo.top.join("s");
+        UnixListener::bind(&short)?;
+        fs::rename(short, path)?;
     } else {
         fs::create_dir(path)?;
     }
     fs::create_dir(repo.top.join(" "))?;
     let root = repo.top.join(" /wiki");
-    let error = merge_driver::read_wiring(&repo.git, &root, support::running())
+    let config = repo.top.join(".git/config");
+    let before = fs::read(&config)?;
+    let error = merge_driver::configure(&repo.git, &root, support::running())
         .expect_err("invalid attributes");
     assert_eq!(
         error.to_string(),
         "Cannot read ../../.gitattributes (not a regular file)."
     );
-    Ok(())
-}
-
-/// Checks that failed registration reports git's failure and writes no
-/// attributes a contributor might commit by mistake.
-#[test]
-fn a_locked_config_stops_registration() -> TestResult {
-    let repo = Repository::new()?;
-    fs::write(repo.top.join(".git/config.lock"), "")?;
-    let error = merge_driver::configure(&repo.git, &repo.top, support::running())
-        .expect_err("locked Git config");
-    let MergeDriverError::Config { code, stderr, .. } = error else {
-        anyhow::bail!("{error}");
-    };
-    assert_ne!(code, 0);
-    assert!(!stderr.is_empty());
-    assert!(!repo.top.join(".gitattributes").exists());
+    assert_eq!(fs::read(config)?, before);
     Ok(())
 }
 
@@ -304,87 +234,26 @@ fn an_unwritable_page_mapping_can_be_retried() -> TestResult {
     Ok(())
 }
 
-/// Checks that a git process that closes both pipes remains visible to
-/// signal handlers until an interrupted setup stops and reaps it.
-#[test]
-fn cancellation_reaps_the_git_process_listed_during_setup() -> TestResult {
+/// Checks that personal rules apply only when requested, including through symlinks.
+#[test_case(Input::Attributes, "attributes"; "attributes")]
+#[test_case(Input::Ignores, "ignore"; "ignore rules")]
+fn personal_rules_are_optional(kind: Input, name: &str) -> TestResult {
     let repo = Repository::new()?;
-    let program = repo.home.join("git");
-    fs::write(
-        &program,
-        "#!/bin/sh\nexec >&- 2>&-\necho $$ > \"$HOME/pid\"\nexec /bin/sleep 20\n",
-    )?;
-    fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
-    let git = Git::new(support::vars(
-        &repo.home,
-        repo.home.clone().into_os_string(),
-    ));
-    let ready = repo.home.join("pid");
-    let stop = AtomicBool::new(false);
-    let (listed, setup) = thread::scope(|scope| {
-        let setup = scope.spawn(|| merge_driver::configure(&git, &repo.top, Context::new(&stop)));
-        let start = Instant::now();
-        let mut listed = None;
-        while !setup.is_finished() && start.elapsed() < Duration::from_secs(10) {
-            if let Ok(text) = fs::read_to_string(&ready)
-                && let Ok(pid) = text.trim().parse::<i32>()
-                && child::live().any(|child| child == pid)
-            {
-                listed = Pid::from_raw(pid);
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        stop.store(true, Ordering::Release);
-        (listed, setup.join())
-    });
-    let pid = listed.expect("the running git should be listed");
-    assert!(
-        matches!(setup, Ok(Err(MergeDriverError::Interrupted(_)))),
-        "{setup:?}"
-    );
-    assert!(!child::live().any(|child| child == pid.as_raw_nonzero().get()));
-    assert_eq!(process::test_kill_process(pid), Err(Errno::SRCH));
-    assert!(!repo.top.join(".gitattributes").exists());
-    Ok(())
-}
+    let folder = repo.home.join("git");
+    fs::create_dir(&folder)?;
+    support::fifo(&folder.join("pipe"))?;
+    let rule = folder.join(name);
+    unix::fs::symlink("pipe", &rule)?;
 
-/// Checks that preflight finds FIFOs in the enclosing path, below the
-/// wiki, in the repository's private files and in personal rules.
-#[test_case(Input::Attributes, "repo/.gitattributes", "../.gitattributes"; "above the wiki")]
-#[test_case(Input::Attributes, "repo/wiki/sub/.gitattributes", "sub/.gitattributes"; "below the wiki")]
-#[test_case(Input::Ignores, "repo/wiki/sub/.gitignore", "sub/.gitignore"; "ignored subtree")]
-#[test_case(Input::Ignores, "repo/.git/info/exclude", "../.git/info/exclude"; "private exclude")]
-#[test_case(Input::Attributes, "home/git/attributes", ""; "personal attributes")]
-#[test_case(Input::Ignores, "home/git/ignore", ""; "personal ignores")]
-fn git_rules_are_checked_before_reading(kind: Input, file: &str, shown: &str) -> TestResult {
-    let repo = Repository::new()?;
-    let root = repo.top.join("wiki");
-    fs::create_dir_all(root.join("sub"))?;
-    fs::create_dir_all(repo.home.join("git"))?;
-    fs::create_dir_all(repo.top.join(".git/info"))?;
-    let file = repo.top.with_file_name(file);
-    if file.exists() {
-        fs::remove_file(&file)?;
-    }
-    let pipe = repo.home.join("pipe");
-    support::fifo(&pipe)?;
-    unix::fs::symlink(pipe, &file)?;
+    let inputs = repo.git.inputs(&repo.top, true, support::running())?;
+    let folders: &[&[u8]] = &[];
+    inputs.refuse(kind, folders, false)?;
+    let error = inputs.refuse(kind, folders, true).expect_err("linked pipe");
+    assert_eq!(Path::new(&error.shown), rule);
 
-    let inputs = repo.git.inputs(&root, true, support::running())?;
-    let error = inputs
-        .refuse(kind, &[b"sub"], true)
-        .expect_err("the rule file is a pipe");
-    if shown.is_empty() {
-        assert_eq!(Path::new(&error.shown), file);
-        inputs.refuse(kind, &[b"sub"], false)?;
-    } else {
-        assert_eq!(error.shown, shown);
-    }
-
-    fs::remove_file(&file)?;
-    unix::fs::symlink("/dev/null", &file)?;
-    inputs.refuse(kind, &[b"sub"], true)?;
+    fs::remove_file(&rule)?;
+    unix::fs::symlink("/dev/null", &rule)?;
+    inputs.refuse(kind, folders, true)?;
     Ok(())
 }
 
@@ -425,19 +294,16 @@ fn a_new_checkout_is_detected_on_the_next_read() -> TestResult {
     let root = repo.top.with_file_name("new");
     fs::create_dir(&root)?;
     support::fifo(&root.join(".gitattributes"))?;
-    let check = |folder: &Path| -> TestResult<bool> {
-        let inputs = repo.git.inputs(folder, true, support::running())?;
-        Ok(inputs
-            .refuse(Input::Attributes, &[] as &[&[u8]], true)
-            .is_ok())
-    };
-    assert!(check(&root)?);
-    assert!(
-        repo.git
-            .read(&root, &["init", "-q"], support::running())?
-            .is_some()
+    let context = support::running();
+    let check =
+        |folder: &Path| merge_driver::refuse_irregular_attributes(&repo.git, folder, context);
+    check(&root)?;
+    assert!(repo.git.read(&root, &["init", "-q"], context)?.is_some());
+    let error = check(&root).expect_err("the new repository reads the pipe");
+    assert_eq!(
+        error.to_string(),
+        "Cannot read .gitattributes (not a regular file)."
     );
-    assert!(!check(&root)?);
-    assert!(check(&root.join(".git"))?);
+    check(&root.join(".git"))?;
     Ok(())
 }

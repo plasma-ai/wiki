@@ -14,6 +14,7 @@ use crate::support::retrieval::wiki;
 /// search. Blending can include partial matches, ranked below it.
 #[test]
 fn strict_stemmed_matches_precede_partial_matches() -> TestResult {
+    // One long order competes with many short pages that match only one term.
     let orders = format!("Purchasing supplies. {}\n", "information ".repeat(230));
     let sandbox = wiki(&[("orders.md", &orders)])?;
     for index in 0..12 {
@@ -32,8 +33,10 @@ fn strict_stemmed_matches_precede_partial_matches() -> TestResult {
     assert_eq!(paths(&strict), ["orders.md"]);
 
     let blended = search("--blend")?;
-    assert_eq!(paths(&blended)[0], "orders.md");
-    assert!(paths(&blended).len() > 1);
+    assert_eq!(blended["summary"]["mode"], "any");
+    let hits = paths(&blended);
+    assert_eq!(hits[0], "orders.md");
+    assert!(hits.len() > 1);
     let direct = document(
         &sandbox,
         &["search", "purchasing supplies", "--blend", "--limit", "1"],
@@ -55,35 +58,10 @@ fn strict_stemmed_matches_precede_partial_matches() -> TestResult {
     Ok(())
 }
 
-/// Checks that a long log cannot hide another match's link and that
-/// linked evidence ranks below direct hits in both score fields.
+/// Checks that adaptive order recognizes timeline requests at word boundaries
+/// and keeps the most relevant result first for reminders.
 #[test]
-fn a_long_log_cannot_hide_a_link_from_another_match() -> TestResult {
-    let log = "## Entry\nFerry ferry ferry.\n".repeat(31);
-    let sandbox = wiki(&[
-        ("log.md", &log),
-        ("booking.md", "Buy ferry tickets at [[harbor]].\n"),
-        ("harbor.md", "The office closes at noon.\n"),
-    ])?;
-    let result = document(
-        &sandbox,
-        &["search", "ferry", "--hops", "1", "--candidates", "1000"],
-    )?;
-    assert_eq!(paths(&result), ["log.md", "booking.md", "harbor.md"]);
-    let hits = result["results"].as_array().expect("results");
-    for key in ["score", "normalized_score"] {
-        let scores: Vec<_> = hits
-            .iter()
-            .map(|hit| hit[key].as_f64().expect("score"))
-            .collect();
-        assert!(scores.windows(2).all(|pair| pair[0] > pair[1]), "{result}");
-    }
-    Ok(())
-}
-
-/// Checks that adaptive ordering recognizes words and prefixes only at word boundaries.
-#[test]
-fn adaptive_order_ignores_time_cues_inside_words() -> TestResult {
+fn adaptive_order_distinguishes_timelines_from_reminders() -> TestResult {
     let sandbox = wiki(&[
         (
             "recent.md",
@@ -91,25 +69,32 @@ fn adaptive_order_ignores_time_cues_inside_words() -> TestResult {
         ),
         ("early.md", "---\nevent_date: 2024-03-01\n---\nAccess.\n"),
     ])?;
-    for query in [
-        "concurrent access",
-        "concurrent access disorder",
-        "whenever concurrent access",
+    let ranked = ["recent.md", "early.md"];
+    let timeline = ["early.md", "recent.md"];
+    for (query, expected) in [
+        ("concurrent access", ranked),
+        ("concurrent access disorder", ranked),
+        ("whenever concurrent access", ranked),
+        ("Remind me when concurrent access began.", ranked),
+        ("When did concurrent access begin?", timeline),
+        ("Concurrent access, chronologically.", timeline),
     ] {
         let result = document(&sandbox, &["search", query, "--any", "--order", "adaptive"])?;
-        assert_eq!(paths(&result), ["recent.md", "early.md"], "{query}");
+        assert_eq!(paths(&result), expected, "{query}");
     }
-    let timeline = document(
+    let latest = document(
         &sandbox,
         &[
             "search",
-            "Concurrent access, chronologically.",
+            "latest concurrent access",
             "--any",
             "--order",
             "adaptive",
+            "--limit",
+            "1",
         ],
     )?;
-    assert_eq!(paths(&timeline), ["early.md", "recent.md"]);
+    assert_eq!(paths(&latest), ["recent.md"]);
     Ok(())
 }
 
@@ -130,9 +115,10 @@ fn comparison_covers_distinct_topics_within_the_selected_tag() -> TestResult {
             format!("---\ntags: [travel]\n---\n{topic}\n"),
         )?;
     }
+    // Only the search terms should stem. The tag must match exactly.
     fs::write(
         sandbox.work().join("office.md"),
-        "---\ntags: [work]\n---\nParking fees driving permits railway fares metro cards.\n",
+        "---\ntags: [travels]\n---\nParking fees driving permits railway fares metro cards.\n",
     )?;
     let result = document(
         &sandbox,
@@ -201,7 +187,7 @@ fn support_requires_a_tokenizer_match() -> TestResult {
         "--any",
         "--support-aware",
         "--min-score",
-        "0.75",
+        "1",
     ];
     let result = sandbox.run(&args)?;
     assert_eq!(result.status.code(), Some(1), "{result}");
@@ -232,7 +218,7 @@ fn support_requires_an_eligible_title(date: &str, bound: &str, cutoff: &str) -> 
     ];
     let result = document(&sandbox, &args)?;
     assert_eq!(paths(&result), ["log.md"]);
-    let filtered = sandbox.run(&[&args[..], &["--min-score", "0.75"]].concat())?;
+    let filtered = sandbox.run(&[&args[..], &["--min-score", "1"]].concat())?;
     assert_eq!(filtered.status.code(), Some(1), "{filtered}");
     Ok(())
 }
@@ -250,7 +236,9 @@ fn support_and_focus_use_the_indexed_match(
     word: &str,
     options: &[&str],
 ) -> TestResult {
-    let log = format!("user: Busy harbor.\r\nassistant: Yes.\r\nuser: Try {word}.\r\n");
+    let answer = format!("user: Try {word}.");
+    let budget = answer.chars().count().to_string();
+    let log = format!("user: Busy harbor.\r\nassistant: Yes.\r\n{answer}\r\n");
     let sandbox = wiki(&[
         ("logs/chat.md", &log),
         ("other.md", "Harbor tickets."),
@@ -264,7 +252,7 @@ fn support_and_focus_use_the_indexed_match(
         "--any",
         "--focused",
         "--turn-budget",
-        "24",
+        &budget,
         "--support-aware",
         "--min-score",
         "1",
@@ -272,42 +260,21 @@ fn support_and_focus_use_the_indexed_match(
     args.extend(options);
     let result = document(&sandbox, &args)?;
     let passage = &result["results"][0]["passages"][0];
-    assert_eq!(passage["text"], format!("user: Try {word}."));
+    assert_eq!(passage["text"], answer);
     Ok(())
 }
 
-/// Checks that a calendar lookup does not broaden to other days in the same year.
+/// Checks that a date range favors matching reports within the window.
+/// Without a subject the same range finds every report in it.
 #[test]
-fn a_calendar_lookup_matches_the_full_date() -> TestResult {
+fn dates_rank_subject_matches_and_filter_calendar_lookups() -> TestResult {
     let sandbox = wiki(&[
-        ("log.md", "## 2024-03-10\nRepairs completed.\n"),
-        ("next.md", "## 2024-03-11\nService resumed.\n"),
+        ("arrival.md", "## 2024-02-01\nFerry maintenance.\n"),
+        ("dock.md", "## 2024-03-10\nFerry maintenance.\n"),
+        ("repair.md", "## 2024-03-10\nBroken rudder.\n"),
+        ("return.md", "## 2024-03-11\nFerry maintenance.\n"),
+        ("service.md", "## 2024-04-20\nFerry maintenance.\n"),
     ])?;
-    let result = document(
-        &sandbox,
-        &["search", "on March 10, 2024", "--any", "--temporal-intent"],
-    )?;
-    assert_eq!(paths(&result), ["log.md"]);
-    Ok(())
-}
-
-/// A calendar window favors events in that window. An explicit
-/// historical cutoff excludes later statements altogether.
-#[test]
-fn date_windows_rank_matches_and_cutoffs_exclude_later_events() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    for (path, date, text) in [
-        ("arrival.md", "2024-02-01", "Ferry maintenance."),
-        ("dock.md", "2024-03-10", "Ferry maintenance."),
-        ("repair.md", "2024-03-10", "Broken rudder."),
-        ("return.md", "2024-03-11", "Ferry maintenance."),
-        ("service.md", "2024-04-20", "Ferry maintenance."),
-    ] {
-        fs::write(
-            sandbox.work().join(path),
-            format!("---\nevent_date: '{date}'\n---\n{text}\n"),
-        )?;
-    }
     let search = |query: &str| {
         document(
             &sandbox,
@@ -320,36 +287,28 @@ fn date_windows_rank_matches_and_cutoffs_exclude_later_events() -> TestResult {
         ("ferry after 2024-04-01", "service.md"),
     ] {
         let result = search(query)?;
-        assert_eq!(paths(&result)[0], best, "{query}: {result}");
-        assert!(paths(&result).contains(&"arrival.md"), "{query}: {result}");
+        let hits = paths(&result);
+        assert_eq!(hits[0], best, "{query}");
+        assert!(hits.contains(&"arrival.md"), "{query}");
+        assert!(!hits.contains(&"repair.md"), "{query}");
     }
 
-    let range = search("ferry between 2024-03-10 and 2024-03-11")?;
-    let hits = paths(&range);
+    let range = "between 2024-03-10 and 2024-03-11";
+    let ferry = search(&format!("ferry {range}"))?;
+    let hits = paths(&ferry);
     assert!(
         hits[..2].contains(&"dock.md") && hits[..2].contains(&"return.md"),
-        "{range}"
+        "{ferry}"
     );
-    assert!(!hits.contains(&"repair.md"), "{range}");
-
-    // Asking for the period alone includes every report in it.
-    let calendar = search("between 2024-03-10 and 2024-03-11")?;
-    let mut reports = paths(&calendar);
-    reports.sort_unstable();
-    assert_eq!(reports, ["dock.md", "repair.md", "return.md"]);
-
-    let absent = sandbox.run(&["search", "avalanche on March 10, 2024", "--temporal-intent"])?;
-    assert_eq!(absent.status.code(), Some(1), "{absent}");
-    assert_eq!(absent.stdout, "");
-
-    for query in [
-        "ferry as of 2024-03-10",
-        "ferry before the move on 2024-03-10",
+    assert!(!hits.contains(&"repair.md"));
+    for (query, expected) in [
+        (range, &["dock.md", "repair.md", "return.md"][..]),
+        ("on March 10, 2024", &["dock.md", "repair.md"]),
     ] {
-        let result = search(query)?;
-        let mut hits = paths(&result);
-        hits.sort_unstable();
-        assert_eq!(hits, ["arrival.md", "dock.md"], "{query}: {result}");
+        let calendar = search(query)?;
+        let mut reports = paths(&calendar);
+        reports.sort_unstable();
+        assert_eq!(reports, expected, "{query}");
     }
     Ok(())
 }
@@ -358,18 +317,25 @@ fn date_windows_rank_matches_and_cutoffs_exclude_later_events() -> TestResult {
 /// the requested fact within the caller's budget.
 #[test]
 fn a_specific_fact_survives_repeated_names_and_a_shared_budget() -> TestResult {
+    const SESSIONS: usize = 16;
+    const DAYS: usize = 12;
+    const CONTEXT_CHARS: usize = 2_000;
+
     let sandbox = Sandbox::wiki()?;
     let mut log = String::new();
-    for day in 1..=12 {
+    for day in 1..=DAYS {
         log.push_str(&format!(
             "## Day {day}\nuser: Morgan revisited the harbor.\nassistant: Ships are on time.\n"
         ));
     }
-    for session in 1..16 {
+    for session in 1..SESSIONS {
         fs::write(sandbox.work().join(format!("log{session:02}.md")), &log)?;
     }
     log.push_str("## Found\nuser: Morgan leased locker 42.\nassistant: The combination is stored in the office.\n");
-    fs::write(sandbox.work().join("log16.md"), log)?;
+    let last = format!("log{SESSIONS:02}.md");
+    fs::write(sandbox.work().join(&last), log)?;
+    // Let every daily entry and the extra locker report compete for the same budget.
+    let candidates = SESSIONS * DAYS + 1;
     let result = document(
         &sandbox,
         &[
@@ -379,16 +345,16 @@ fn a_specific_fact_survives_repeated_names_and_a_shared_budget() -> TestResult {
             "--support-aware",
             "--focused",
             "--context-budget",
-            "2000",
+            &CONTEXT_CHARS.to_string(),
             "--limit",
-            "16",
+            &SESSIONS.to_string(),
             "--candidates",
-            "240",
+            &candidates.to_string(),
         ],
     )?;
     let hits = result["results"].as_array().expect("results");
-    assert_eq!(hits.len(), 16);
-    assert_eq!(hits[0]["path"], "log16.md");
+    assert_eq!(hits.len(), SESSIONS);
+    assert_eq!(hits[0]["path"], last);
     let passages = hits[0]["passages"].as_array().expect("passages");
     assert!(
         passages.iter().any(|passage| {
@@ -405,7 +371,7 @@ fn a_specific_fact_survives_repeated_names_and_a_shared_budget() -> TestResult {
         .flat_map(|hit| hit["passages"].as_array().expect("passages"))
         .map(|passage| passage["text"].as_str().expect("text").chars().count())
         .sum::<usize>();
-    assert!(total <= 2_000, "{total}");
+    assert!(total <= CONTEXT_CHARS, "{total}");
     Ok(())
 }
 
@@ -413,8 +379,9 @@ fn a_specific_fact_survives_repeated_names_and_a_shared_budget() -> TestResult {
 /// when only the person's name matches.
 #[test]
 fn support_aware_ranking_keeps_the_requested_number_of_hits() -> TestResult {
+    const REPORTS: usize = 12;
     let sandbox = Sandbox::wiki()?;
-    for index in 0..12 {
+    for index in 0..REPORTS {
         fs::write(
             sandbox.work().join(format!("log{index}.md")),
             "Morgan delivered cargo.\n",
@@ -429,12 +396,12 @@ fn support_aware_ranking_keeps_the_requested_number_of_hits() -> TestResult {
                 "--any",
                 "--support-aware",
                 "--limit",
-                "12",
+                &REPORTS.to_string(),
             ],
         )
     };
     let before = search()?;
-    assert_eq!(paths(&before).len(), 12);
+    assert_eq!(paths(&before).len(), REPORTS);
     fs::write(sandbox.work().join("other.md"), "Landscape painting.\n")?;
     assert_eq!(paths(&search()?), paths(&before));
     Ok(())

@@ -14,7 +14,7 @@ use wiki_pytext::path::RealpathError;
 
 use crate::support::TestResult;
 
-/// Checks that resolution follows links before applying `..` and keeps unreadable components.
+/// Checks that resolution follows links before applying `..` and keeps typed names otherwise.
 #[test]
 fn realpath_resolves_the_existing_prefix_and_keeps_the_tail() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -28,8 +28,15 @@ fn realpath_resolves_the_existing_prefix_and_keeps_the_tail() -> TestResult {
     symlink("first", root.join("second"))?;
     symlink("self", root.join("self"))?;
 
+    let target = if root.join("Latest").exists() {
+        "notes/drafts/x"
+    } else {
+        "Latest/x"
+    };
     for (input, expected) in [
         ("", ""),
+        ("Notes", "Notes"),
+        ("Latest/x", target),
         ("latest/../page.md", "notes/page.md"),
         ("latest/new/../more", "notes/drafts/more"),
         ("latest/../../latest/x", "notes/drafts/x"),
@@ -52,29 +59,6 @@ fn realpath_resolves_the_existing_prefix_and_keeps_the_tail() -> TestResult {
         path::realpath(Path::new("missing/a\0b/.."), &root),
         Err(RealpathError::EmbeddedNull)
     ));
-    Ok(())
-}
-
-/// Checks that ordinary names keep their spelling while link lookup uses the volume's case rules.
-#[test]
-fn realpath_preserves_typed_case() -> TestResult {
-    let folder = tempfile::tempdir()?;
-    let root = folder.path().canonicalize()?;
-    fs::create_dir(root.join("Notes"))?;
-    symlink("Notes", root.join("Latest"))?;
-    let target = if root.join("notes").exists() {
-        "Notes/x"
-    } else {
-        "latest/x"
-    };
-    assert_eq!(
-        path::realpath(&root.join("notes"), Path::new("/"))?,
-        root.join("notes")
-    );
-    assert_eq!(
-        path::realpath(Path::new("latest/x"), &root)?,
-        root.join(target)
-    );
     Ok(())
 }
 
@@ -173,17 +157,15 @@ fn renames_require_a_name_and_a_valid_suffix() {
 }
 
 proptest! {
-    /// Checks that borrowed slices of normalized relative names agree with parsed paths.
+    /// Checks that a relative page can be reconstructed from its directory, stem and suffix.
     #[test]
     fn relative_name_slices_keep_multibyte_characters(input in "[/. aé中😀]{0,24}") {
         let path = PurePath::new(&input);
         let normalized = path.as_str();
-        prop_assert_eq!(&PurePath::new(normalized), &path);
         if !path.is_absolute() && !path.name().is_empty() {
-            prop_assert_eq!(PurePath::name_of(normalized), path.name());
-            prop_assert_eq!(PurePath::stem_of(normalized), path.stem());
-            prop_assert_eq!(PurePath::suffix_of(normalized), path.suffix());
-            prop_assert_eq!(PurePath::parent_of(normalized), path.parent().to_string());
+            let parent = PurePath::new(PurePath::parent_of(normalized));
+            let name = format!("{}{}", PurePath::stem_of(normalized), PurePath::suffix_of(normalized));
+            prop_assert_eq!(parent.joinpath(&name), path);
         }
     }
 }

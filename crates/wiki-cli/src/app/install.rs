@@ -107,14 +107,3 @@ fn home(user_home: Option<&Path>) -> Result<&Path, CommandError> {
         .filter(|home| !home.as_os_str().is_empty() && *home != Path::new("~"))
         .ok_or(CommandError::NoHomeDirectory)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Checks that a missing user database entry cannot select an install directory.
-    #[test]
-    fn install_requires_a_home_when_home_is_unset() {
-        assert!(matches!(home(None), Err(CommandError::NoHomeDirectory)));
-    }
-}

@@ -6,26 +6,23 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::Command;
-use std::process::Stdio;
-use std::thread;
-use std::time::Instant;
 
 use serde_json::Value;
 use serde_json::json;
 use test_case::test_case;
 
+use crate::support::CLOCK_WARNING;
+use crate::support::NOW;
 use crate::support::Sandbox;
 use crate::support::TestResult;
-use crate::support::git;
 use crate::support::signal;
-use crate::support::spawned::Spawned;
 use crate::support::tree::tree;
 
 /// The stamps of the starting wiki.
 const STAMPS: &str = "created: 2025-01-01T00:00:00Z\nupdated: 2025-01-02T00:00:00Z";
 
-/// The instant the section is created.
-const NOW: &str = "2026-03-04T05:06:07Z";
+/// The warning from the unrecognized setting.
+const EXTRA: &str = "warning: .wiki/settings.json: unknown key 'extra' (ignored)\n";
 
 /// Checks that a moved page keeps its authored content and only its prose links need repair.
 #[test]
@@ -68,17 +65,12 @@ fn a_page_becomes_a_section() -> TestResult {
     let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
     assert_eq!(output.stdout, "");
-    assert!(
-        output
-            .stderr
-            .starts_with("warning: WIKI_FREEZE_TIME is set:"),
-        "{output}"
-    );
-    assert!(output.stderr.contains("Added 2 new links\n"), "{output}");
-    assert!(output.stderr.contains("Pruned 1 broken link\n"), "{output}");
-    assert!(
-        output.stderr.ends_with("Created topics/tools/_index.md.\n"),
-        "{output}"
+    assert_eq!(
+        output.stderr,
+        format!(
+            "{CLOCK_WARNING}Added 2 new links\nPruned 1 broken link\n\
+             Recreated .wiki/cache/ (derived counts cache)\nCreated topics/tools/_index.md.\n"
+        )
     );
 
     let changed = format!("created: 2025-01-01T00:00:00Z\nupdated: {NOW}");
@@ -151,14 +143,12 @@ fn creation_sweeps_the_parent_once() -> TestResult {
     let output = sandbox.observe(request(&sandbox, "topics/raw data", "-d", "--c"))?;
     assert!(output.status.success(), "{output}");
     assert_eq!(output.stdout, "");
-    let warning = "warning: .wiki/settings.json: unknown key 'extra' (ignored)\n";
-    assert!(output.stderr.starts_with(warning), "{output}");
-    assert_eq!(output.stderr.matches(warning).count(), 1, "{output}");
-    assert!(
-        output
-            .stderr
-            .contains("Adopted 1 bare page (frontmatter added)\n"),
-        "{output}"
+    assert_eq!(
+        output.stderr,
+        format!(
+            "{EXTRA}Adopted 1 bare page (frontmatter added)\nAdded 3 new links\n\
+             Recreated .wiki/cache/ (derived counts cache)\nCreated topics/raw data/_index.md.\n"
+        )
     );
     let index = fs::read_to_string(folder.join("_index.md"))?;
     assert!(index.contains("\ndesc: -d\n"), "{index}");
@@ -194,7 +184,7 @@ fn creation_sweeps_the_parent_once() -> TestResult {
     assert_eq!(
         repeat.stderr,
         format!(
-            "{warning}error: Index already exists: topics/raw data/_index.md (edit it; the generator never overwrites).\n"
+            "{EXTRA}error: Index already exists: topics/raw data/_index.md (edit it; the generator never overwrites).\n"
         )
     );
     assert_eq!(tree(&root)?, before);
@@ -202,35 +192,24 @@ fn creation_sweeps_the_parent_once() -> TestResult {
 }
 
 /// Checks that quiet creation retains warnings and omits both the hint and completion.
-#[test_case(false ; "normal output")]
-#[test_case(true ; "quiet output")]
-fn repeated_skips_point_to_the_preview_unless_quiet(quiet: bool) -> TestResult {
+#[test_case(&[], "hint: Run `wiki update --check --full` to list each line.\nCreated topics/tools/_index.md.\n" ; "normal output")]
+#[test_case(&["--quiet"], "" ; "quiet output")]
+fn repeated_skips_point_to_the_preview_unless_quiet(args: &[&str], ending: &str) -> TestResult {
     let sandbox = wiki()?;
-    for name in ["a|b.md", "c|d.md"] {
-        fs::write(sandbox.work().join("wiki/topics").join(name), "Bare.")?;
+    for name in ["a|b.txt", "c|d.txt"] {
+        fs::write(sandbox.work().join("wiki/topics").join(name), "Data.")?;
     }
     let mut command = section(&sandbox, "topics/tools");
-    if quiet {
-        command.arg("--quiet");
-    }
+    command.args(args);
     let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
     assert_eq!(output.stdout, "");
-    assert!(
-        output.stderr.contains("warning: Skipped 2 invalid names\n"),
-        "{output}"
-    );
     assert_eq!(
-        output
-            .stderr
-            .contains("hint: Run `wiki update --check --full` to list each line.\n"),
-        !quiet,
-        "{output}"
-    );
-    assert_eq!(
-        output.stderr.contains("Created topics/tools/_index.md."),
-        !quiet,
-        "{output}"
+        output.stderr,
+        format!(
+            "warning: Skipped 2 invalid names\nAdded 1 new link\n\
+             Recreated .wiki/cache/ (derived counts cache)\n{ending}"
+        )
     );
     Ok(())
 }
@@ -274,19 +253,20 @@ fn an_unfinished_request_cannot_create_a_stub(
 ) -> TestResult {
     let sandbox = wiki()?;
     let command = request(&sandbox, "../outside", desc, content);
-    refused(&sandbox, command, cause)
+    sandbox.assert_refused(command, &[&format!("error: {cause}")])
 }
 
 /// Checks that a marker cannot enter either the new index or the propagated parent row.
 #[test_case("Tools.", "Overview.\n<<<<<<< HEAD" ; "section content")]
 #[test_case("Tools.\n<<<<<<< HEAD", "Overview." ; "description continuation")]
+#[test_case("Tools.", "Intro\r<<<<<<< HEAD\rTail" ; "carriage return in content")]
+#[test_case("Tools.\r\n>>>>>>>\r\nTail", "Overview." ; "CRLF in description")]
 fn authored_conflicts_are_refused_before_the_sweep(desc: &str, content: &str) -> TestResult {
     let sandbox = wiki()?;
     let command = request(&sandbox, "topics/tools", desc, content);
-    refused(
-        &sandbox,
+    sandbox.assert_refused(
         command,
-        "Merge conflict markers in the authored input",
+        &["error: Merge conflict markers in the authored input"],
     )
 }
 
@@ -308,7 +288,7 @@ fn an_invalid_target_or_sweep_never_changes_the_tree(name: &str, cause: &str) ->
     fs::create_dir(topics.join("raw"))?;
     fs::write(topics.join("pending.md"), "Pending.")?;
     fs::write(topics.join("z.md"), "<<<<<<< HEAD\n")?;
-    refused(&sandbox, section(&sandbox, name), cause)
+    refused(&sandbox, name, cause)
 }
 
 /// Checks that a parent path cannot be used as an alternate root.
@@ -325,10 +305,9 @@ fn an_interior_path_requires_a_root_relative_name() -> TestResult {
         "--content",
         "C.",
     ]);
-    refused(
-        &sandbox,
+    sandbox.assert_refused(
         command,
-        "Path is inside the wiki at: [ROOT]/work/wiki; pass --path [ROOT]/work/wiki",
+        &["error: Path is inside the wiki at: [ROOT]/work/wiki; pass --path [ROOT]/work/wiki"],
     )
 }
 
@@ -342,21 +321,17 @@ fn nested_wikis_stop_the_sweep_before_conflict_checks() -> TestResult {
     fs::write(root.join("topics/z.md"), "<<<<<<< HEAD\n")?;
     refused(
         &sandbox,
-        section(&sandbox, "topics/inner/bad#"),
+        "topics/inner/bad#",
         "Path is inside the wiki at: [ROOT]/work/wiki/topics/inner",
     )?;
     refused(
         &sandbox,
-        section(&sandbox, "topics/tools"),
+        "topics/tools",
         "Path encloses the wiki at: [ROOT]/work/wiki/topics/inner",
     )?;
     fs::create_dir(root.join("_config"))?;
     fs::write(root.join("_config/settings.json"), "{}")?;
-    refused(
-        &sandbox,
-        section(&sandbox, "topics/tools"),
-        "Legacy wiki layout",
-    )
+    refused(&sandbox, "topics/tools", "Legacy wiki layout")
 }
 
 /// Checks that a symlink is identified even if the same path is also excluded.
@@ -372,16 +347,71 @@ fn a_link_or_an_excluded_ancestor_blocks_creation() -> TestResult {
     symlink("../../outside", &hidden)?;
     refused(
         &sandbox,
-        section(&sandbox, "topics/hidden/sub"),
+        "topics/hidden/sub",
         "Path crosses a symlink at: 'topics/hidden'",
     )?;
     fs::remove_file(&hidden)?;
     fs::create_dir(&hidden)?;
     refused(
         &sandbox,
-        section(&sandbox, "topics/hidden/sub"),
+        "topics/hidden/sub",
         "Folder is excluded from indexing (exclude.patterns 'topics/hidden')",
     )
+}
+
+/// Checks that the parent's spelling on disk governs exclusion, publication and the report.
+#[test]
+fn a_case_folding_volume_uses_the_parent_spelling_on_disk() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    if !root.join("TOPICS").try_exists()? {
+        eprintln!("skipped: the temporary volume does not fold case");
+        return Ok(());
+    }
+    let marker = root.join(".wiki/settings.json");
+    fs::write(&marker, r#"{"exclude":{"patterns":["topics"]}}"#)?;
+    refused(
+        &sandbox,
+        "TOPICS/fresh",
+        "Folder is excluded from indexing (exclude.patterns 'topics')",
+    )?;
+    fs::write(marker, "{}\n")?;
+    let output = sandbox.observe(section(&sandbox, "TOPICS/fresh"))?;
+    assert!(output.status.success(), "{output}");
+    assert!(
+        output.stderr.ends_with("Created topics/fresh/_index.md.\n"),
+        "{output}"
+    );
+    let index = fs::read_to_string(root.join("topics/fresh/_index.md"))?;
+    assert!(index.starts_with("---\nname: topics/fresh\n"), "{index}");
+    Ok(())
+}
+
+/// Checks that normalization cannot hide a missing or linked directory.
+#[test]
+fn two_dots_cannot_hide_a_missing_folder_or_link() -> TestResult {
+    let sandbox = wiki()?;
+    let root = sandbox.work().join("wiki");
+    let jump = root.join("topics/jump");
+    let name = "topics/jump/../fresh";
+    refused(
+        &sandbox,
+        name,
+        "Parent folder does not exist: 'topics/jump/..'",
+    )?;
+
+    let outside = sandbox.work().join("outside/deep");
+    fs::create_dir(&outside)?;
+    symlink(outside, &jump)?;
+    refused(&sandbox, name, "Path crosses a symlink at: 'topics/jump'")?;
+
+    fs::remove_file(&jump)?;
+    fs::create_dir(&jump)?;
+    let output = sandbox.observe(section(&sandbox, name))?;
+    assert!(output.status.success(), "{output}");
+    assert!(root.join("topics/fresh/_index.md").is_file());
+    assert!(jump.join("_index.md").is_file());
+    Ok(())
 }
 
 /// Checks that a broken index is never treated as an available name.
@@ -398,7 +428,7 @@ fn a_broken_index_blocks_creation(path: &str, target: &str, name: &str) -> TestR
     symlink(target, root.join(path))?;
     refused(
         &sandbox,
-        section(&sandbox, name),
+        name,
         &format!("Cannot read {path} (a broken link)"),
     )
 }
@@ -410,13 +440,16 @@ fn git_can_admit_a_future_directory_but_ignore_its_index() -> TestResult {
     let root = sandbox.work().join("wiki");
     sandbox.git(&root, &["init", "-q"])?;
     let rules = root.join(".gitignore");
-    fs::write(&rules, "*\n!*/\n!*.md\ntopics/tools/_index.md\n")?;
-    refused(
-        &sandbox,
-        section(&sandbox, "topics/tools"),
-        "Folder is gitignored, or its _index.md is",
-    )?;
-    fs::write(&rules, "*\n!*/\n!*.md\n")?;
+    let allowed = "*\n!*/\n!*.md\n";
+    for ignored in ["topics/tools/", "topics/tools/_index.md"] {
+        fs::write(&rules, format!("{allowed}{ignored}\n"))?;
+        refused(
+            &sandbox,
+            "topics/tools",
+            "Folder is gitignored, or its _index.md is",
+        )?;
+    }
+    fs::write(&rules, allowed)?;
     let output = sandbox.observe(section(&sandbox, "topics/tools"))?;
     assert!(output.status.success(), "{output}");
     assert_eq!(output.stdout, "");
@@ -439,7 +472,7 @@ fn an_invalid_name_outside_the_scope_is_refused_first() -> TestResult {
     fs::write(root.join(OsStr::from_bytes(b"other/\xff.md")), "Text.")?;
     refused(
         &sandbox,
-        section(&sandbox, "topics/tools"),
+        "topics/tools",
         r"'other/\udcff.md': name is not valid UTF-8 at byte 6",
     )
 }
@@ -487,25 +520,16 @@ fn preflight_rejects_blocking_inputs(path: &str, shown: &str) -> TestResult {
     }
     let made = Command::new("mkfifo").arg(&fifo).status()?;
     anyhow::ensure!(made.success(), "mkfifo failed for {path}");
-    let before = tree(&top)?;
-    let mut command = section(&sandbox, "topics/raw/tools");
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let output = Spawned::new(command)?.finish()?;
-    let stderr = String::from_utf8(output.stderr)?;
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(output.stdout.is_empty());
-    assert!(
-        stderr.contains(&format!("{shown} (not a regular file)")),
-        "{stderr}"
-    );
-    assert_eq!(tree(&top)?, before);
-    Ok(())
+    sandbox.assert_refused(
+        section(&sandbox, "topics/raw/tools"),
+        &[&format!("{shown} (not a regular file)")],
+    )
 }
 
 /// Checks that cancellation before and after publication leaves only complete files.
-#[test_case("check-ignore", "INT", signal::SIGINT ; "interrupted preflight")]
-#[test_case("status", "INT", signal::SIGINT ; "interrupted sweep")]
-#[test_case("status", "TERM", signal::SIGTERM ; "terminated sweep")]
+#[test_case("check-ignore", "INT", libc::SIGINT ; "interrupted preflight")]
+#[test_case("status", "INT", libc::SIGINT ; "interrupted sweep")]
+#[test_case("status", "TERM", libc::SIGTERM ; "terminated sweep")]
 fn a_signal_leaves_only_the_published_index(stage: &str, name: &str, signal: i32) -> TestResult {
     let sandbox = wiki()?;
     let root = sandbox.work().join("wiki");
@@ -513,38 +537,16 @@ fn a_signal_leaves_only_the_published_index(stage: &str, name: &str, signal: i32
     fs::write(root.join("topics/pending.md"), "Pending.")?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
     let before = tree(&root)?;
-    let bin = sandbox.home().join("bin");
-    let started = sandbox.home().join("started");
-    git::stand_in(&bin, &git::real_git()?, &started, stage)?;
-    let mut search = bin.into_os_string();
-    search.push(":/usr/bin:/bin");
     let mut command = section(&sandbox, "topics/tools");
-    command
-        .env("PATH", search)
-        .env("WIKI_FREEZE_TIME", NOW)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut run = Spawned::new(command)?;
-    let begun = Instant::now();
-    while !started.exists() {
-        anyhow::ensure!(
-            begun.elapsed() < signal::DEADLINE,
-            "git {stage} did not start"
-        );
-        thread::sleep(signal::POLL);
-    }
+    command.env("WIKI_FREEZE_TIME", NOW);
+    let (mut run, _) = sandbox.pause_at_git(command, stage)?;
     signal::send(run.child(), name)?;
     let output = run.finish()?;
     assert_eq!(output.status.signal(), Some(signal));
     assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(
-        stderr.ends_with("warning: .wiki/settings.json: unknown key 'extra' (ignored)\n"),
-        "{stderr}"
-    );
-    assert!(
-        !stderr.contains("Created ") && !stderr.contains("Adopted "),
-        "{stderr}"
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        format!("{CLOCK_WARNING}{EXTRA}")
     );
     let mut after = tree(&root)?;
     if stage == "status" {
@@ -607,6 +609,6 @@ fn request(sandbox: &Sandbox, name: &str, desc: &str, content: &str) -> Command 
 }
 
 /// Checks that the command reports the cause without touching any files.
-fn refused(sandbox: &Sandbox, command: Command, cause: &str) -> TestResult {
-    sandbox.assert_refused(command, &[&format!("error: {cause}")])
+fn refused(sandbox: &Sandbox, name: &str, cause: &str) -> TestResult {
+    sandbox.assert_refused(section(sandbox, name), &[&format!("error: {cause}")])
 }

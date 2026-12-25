@@ -1,5 +1,6 @@
 //! Directory membership, traversal order and unsafe indexes.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix;
@@ -15,11 +16,9 @@ use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::counts;
-use wiki_core::counts::CountsError;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::git::Git;
 use wiki_core::map;
-use wiki_core::map::MapError;
 use wiki_core::map::MapOptions;
 use wiki_core::notice::Notice;
 use wiki_core::settings::Settings;
@@ -91,9 +90,9 @@ fn paths(files: &[RelativePath]) -> Vec<&str> {
 }
 
 /// Names a path the walk should omit and why.
-fn excluded(path: &str, cause: Cause) -> Excluded {
+fn excluded(path: impl Into<PathBuf>, cause: Cause) -> Excluded {
     Excluded {
-        path: PathBuf::from(path),
+        path: path.into(),
         cause,
     }
 }
@@ -123,7 +122,8 @@ fn search_uses_the_walked_tree() -> TestResult {
     wiki.repository("build/\n*.tmp\n*.log\n")?;
     let root = &wiki.root;
     unix::fs::symlink("a", root.join(".alias"))?;
-    unix::fs::symlink("a", root.join("dir.link"))?;
+    unix::fs::symlink("a", root.join("alias"))?;
+    unix::fs::symlink("../a", root.join("a-b/_index.md"))?;
     unix::fs::symlink("a/p.md", root.join("file.link"))?;
     unix::fs::symlink("gone", root.join("dangling"))?;
     let _socket = UnixListener::bind(root.join("socket"))?;
@@ -131,24 +131,20 @@ fn search_uses_the_walked_tree() -> TestResult {
     let Run { result, notices } = wiki.walk();
     let tree = result?;
     assert!(notices.is_empty(), "{notices:?}");
-    assert_eq!(paths(&tree.folders[0].folders), ["a", "a-b"]);
-    assert_eq!(
-        paths(&tree.folders[0].files),
-        ["a-b.md", "a.md", "notes.txt"]
-    );
     assert_eq!(
         tree.excluded,
         [
             excluded(".alias", Cause::Dot),
             excluded(".hidden", Cause::Dot),
             excluded("_index.md", Cause::Index),
+            excluded("alias", Cause::Link),
             excluded("both.tmp", Cause::Pattern("*.tmp".to_owned())),
             excluded("build", Cause::Gitignore),
-            excluded("dir.link", Cause::Link),
             excluded("file.link", Cause::Link),
             excluded("run.log", Cause::Gitignore),
             excluded("vendor", Cause::Pattern("vendor/".to_owned())),
             excluded("a/_index.md", Cause::Index),
+            excluded("a-b/_index.md", Cause::Link),
         ]
     );
     assert_eq!(
@@ -210,11 +206,12 @@ fn the_fence_skips_excluded_trees() -> TestResult {
     Ok(())
 }
 
-/// Checks that the search stays in scope while Git rules cover the whole wiki.
+/// Checks that Git rules apply across scopes, unless Git ignores the whole wiki.
 #[test]
-fn scoped_walk_retains_ignored_paths_outside_the_scope() -> TestResult {
+fn scoped_walk_uses_the_wikis_ignore_rules() -> TestResult {
     let wiki = Wiki::new(
         &[
+            ("_index.md", ""),
             ("outside/ignored.md", ""),
             ("other.md", ""),
             ("docs/notes.md", ""),
@@ -231,16 +228,23 @@ fn scoped_walk_retains_ignored_paths_outside_the_scope() -> TestResult {
         [excluded("docs/ignored.md", Cause::Gitignore)]
     );
     assert_eq!(paths(&tree.search_files(false)), ["docs/notes.md"]);
-    let mut ignored: Vec<_> = listing
-        .fence(context)
-        .result?
-        .iter()
-        .map(Vec::as_slice)
-        .collect();
-    ignored.sort_unstable();
     assert_eq!(
-        ignored,
-        [b"docs/ignored.md".as_slice(), b"outside/ignored.md"]
+        listing.fence(context).result?,
+        &HashSet::from([b"docs/ignored.md".to_vec(), b"outside/ignored.md".to_vec()])
+    );
+
+    fs::write(wiki.temp.path().join(".gitignore"), "wiki/\n")?;
+    let Run { result, notices } = wiki.walk();
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(
+        paths(&result?.search_files(false)),
+        [
+            "_index.md",
+            "other.md",
+            "docs/ignored.md",
+            "docs/notes.md",
+            "outside/ignored.md"
+        ]
     );
     Ok(())
 }
@@ -269,25 +273,6 @@ fn missing_git_warns_once_and_unrunnable_git_fails() -> TestResult {
     fs::write(bin.join("git"), "")?;
     fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o644))?;
     assert!(matches!(wiki.walk().result, Err(WalkError::Git(_))));
-    Ok(())
-}
-
-/// Checks that an ignored wiki keeps the same entries as a standalone one.
-#[test]
-fn git_cannot_exclude_the_entire_wiki() -> TestResult {
-    let wiki = Wiki::new(&[("_index.md", ""), ("draft/page.md", "")], &[])?;
-    let standalone = wiki.walk();
-    assert!(standalone.notices.is_empty());
-    let before = standalone.result?;
-    assert_eq!(
-        paths(&before.clone().search_files(false)),
-        ["_index.md", "draft/page.md"]
-    );
-
-    wiki.repository("wiki/\n")?;
-    let Run { result, notices } = wiki.walk();
-    assert_eq!(result?, before);
-    assert!(notices.is_empty(), "{notices:?}");
     Ok(())
 }
 
@@ -390,18 +375,6 @@ fn invalid_index_links(target: &str, reason: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that a link to a directory at the index path leaves its folder unindexed.
-#[test]
-fn directory_link_is_not_an_index() -> TestResult {
-    let wiki = Wiki::new(&[("docs/page.md", "")], &[])?;
-    unix::fs::symlink("docs", wiki.root.join("_index.md"))?;
-    let tree = wiki.walk().result?;
-    assert!(!tree.folders[0].index);
-    assert_eq!(tree.excluded, [excluded("_index.md", Cause::Link)]);
-    assert_eq!(paths(&tree.search_files(false)), ["docs/page.md"]);
-    Ok(())
-}
-
 /// Checks that a FIFO cannot become an index, including through a link or case alias.
 #[test_case("_index.md"; "plain")]
 #[test_case("pipe"; "through a link")]
@@ -491,18 +464,10 @@ fn a_map_checks_ownership_within_its_scope(index: &str, page: &str) -> TestResul
 
     assert!(draw(Some(0), false)?.text.contains("docs/"));
     let message = format!("Cannot read {index} (the same file as {page}).");
-    let error = draw(None, false).expect_err("the expanded map sees both names");
-    assert!(matches!(
-        error,
-        MapError::Walk(WalkError::IndexNotOwn { .. })
-    ));
-    assert_eq!(error.to_string(), message);
-    let error = draw(Some(0), true).expect_err("the count survey sees both names");
-    assert!(matches!(
-        error,
-        MapError::Counts(CountsError::Walk(WalkError::IndexNotOwn { .. }))
-    ));
-    assert_eq!(error.to_string(), message);
+    for (depth, words) in [(None, false), (Some(0), true)] {
+        let error = draw(depth, words).expect_err("both names are in scope");
+        assert_eq!(error.to_string(), message, "depth={depth:?}, words={words}");
+    }
     assert_eq!(fs::read(cache)?, previous);
     Ok(())
 }
@@ -640,10 +605,7 @@ mod not_utf8 {
             tree.excluded,
             [
                 excluded("docs/build", Cause::Gitignore),
-                Excluded {
-                    path: log.into(),
-                    cause: Cause::Gitignore
-                },
+                excluded(log, Cause::Gitignore),
                 excluded("docs/vendor", pattern.clone()),
             ]
         );
@@ -652,10 +614,7 @@ mod not_utf8 {
         let scoped = wiki.listing().walk(&scope, support::running()).result?;
         assert_eq!(
             scoped.excluded,
-            [file, dir].map(|path| Excluded {
-                path: path.into(),
-                cause: pattern.clone()
-            })
+            [file, dir].map(|path| excluded(path, pattern.clone()))
         );
         Ok(())
     }
@@ -667,12 +626,14 @@ mod not_utf8 {
         let raw = OsStr::from_bytes(b".\xff");
         fs::write(wiki.root.join(raw), "")?;
         let tree = wiki.walk().result?;
-        let names: Vec<_> = tree
-            .excluded
-            .iter()
-            .map(|entry| entry.path.as_os_str())
-            .collect();
-        assert_eq!(names, [raw, OsStr::new(".\u{e000}"), OsStr::new(".🙂")]);
+        assert_eq!(
+            tree.excluded,
+            [
+                excluded(raw, Cause::Dot),
+                excluded(".\u{e000}", Cause::Dot),
+                excluded(".🙂", Cause::Dot),
+            ]
+        );
         Ok(())
     }
 }

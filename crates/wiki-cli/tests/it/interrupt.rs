@@ -50,7 +50,7 @@ fn sigterm_while_reporting_an_error() -> TestResult {
     assert_eq!(&prefix, b"error:");
     signal::send(run.child(), "TERM")?;
     let output = run.finish()?;
-    assert_eq!(output.status.signal(), Some(signal::SIGTERM), "{output:?}");
+    assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{output:?}");
     Ok(())
 }
 
@@ -92,7 +92,7 @@ fn sigterm_during_config_reaps_curl_without_reporting_success() -> TestResult {
     assert!(signal::alive(pid.trim())?);
     signal::send(run.child(), "TERM")?;
     let output = run.finish()?;
-    assert_eq!(output.status.signal(), Some(signal::SIGTERM), "{output:?}");
+    assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{output:?}");
     assert!(!signal::alive(pid.trim())?, "curl {pid} survived config");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
@@ -132,10 +132,10 @@ mod probe {
     }
 
     /// Checks that a pending signal stops the next request without answering it.
-    #[test_case("INT", signal::SIGINT ; "interrupt")]
-    #[test_case("TERM", signal::SIGTERM ; "termination")]
-    #[test_case("HUP", signal::SIGHUP ; "hangup")]
-    #[test_case("QUIT", signal::SIGQUIT ; "quit")]
+    #[test_case("INT", libc::SIGINT ; "interrupt")]
+    #[test_case("TERM", libc::SIGTERM ; "termination")]
+    #[test_case("HUP", libc::SIGHUP ; "hangup")]
+    #[test_case("QUIT", libc::SIGQUIT ; "quit")]
     fn a_signal_cancels_the_next_request(name: &str, number: i32) -> TestResult {
         let sandbox = Sandbox::new()?;
         let (mut run, mut reader) = ready(sandbox.command(&["_probe"]))?;
@@ -160,7 +160,7 @@ mod probe {
         signal::send(run.child(), "INT")?;
         signal::send(run.child(), "TERM")?;
         let output = run.finish()?;
-        assert_eq!(output.status.signal(), Some(signal::SIGTERM), "{output:?}");
+        assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{output:?}");
         Ok(())
     }
 

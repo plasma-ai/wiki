@@ -6,19 +6,17 @@ use std::os::unix;
 
 use test_case::test_case;
 use wiki_core::RelativePath;
-use wiki_core::link::LinkWikiError;
 use wiki_core::link::Links;
 use wiki_core::link::SharedFence;
 use wiki_core::lint::LinkCheck;
-use wiki_core::lint::LintError;
 use wiki_core::notice::Notice;
-use wiki_core::settings::Settings;
 use wiki_core::walk::PatternSource;
 
-use crate::lint::STAMPS;
-use crate::lint::Wiki;
 use crate::lint::findings;
+use crate::lint::header;
 use crate::lint::index;
+use crate::lint::wiki;
+use crate::lint_wiki::section;
 use crate::support;
 use crate::support::TestResult;
 
@@ -30,7 +28,7 @@ fn an_unfinished_sample_stops_at_the_end_of_its_region(sample: &str) -> TestResu
         "[[./before]]\n<!-- start: no-lint -->\n[[./hidden]] {sample}\n<!-- end: no-lint -->\n\
          [[../other/file]] [[./before]]"
     );
-    let wiki = Wiki::new("{}", &[("_index.md", &index("", &prose))])?;
+    let wiki = wiki("{}", &[("_index.md", &index("", &prose))])?;
     let run = wiki.lint("");
     let issues = run.result?;
     assert_eq!(
@@ -51,37 +49,21 @@ fn an_unfinished_sample_stops_at_the_end_of_its_region(sample: &str) -> TestResu
     Ok(())
 }
 
+/// Returns the second page of the indexed section with the given prose.
+fn page(body: &str) -> String {
+    format!("{}\n{body}\n", header("notes/b", "Other."))
+}
+
 /// Checks that links in a scoped page still resolve from the wiki root
 /// and that the suggested spellings make the same scope clean.
 #[test]
 fn scoped_fixes_preserve_anchors_and_table_aliases() -> TestResult {
-    let wiki = Wiki::new(
-        "{}",
-        &[
-            ("_index.md", &index("", "[[outside_the_scope]]")),
-            ("root.md", "# Outside the scope\n"),
-            (
-                "notes/_index.md",
-                &format!(
-                    "---\nname: notes\ndesc: Notes.\n{STAMPS}\n---\n\n# notes\n\n[[_index|..]]\n\n\
-                     [[notes/peer|peer]]: Peer.\n\n[[notes/sample|sample]]: Sample.\n\n***\n\n[[root]]\n"
-                ),
-            ),
-            (
-                "notes/peer.md",
-                &format!("---\nname: notes/peer\ndesc: Peer.\n{STAMPS}\n---\n\n# notes/peer\n"),
-            ),
-        ],
-    )?;
-    let path = "notes/sample.md";
-    let page = |body: &str| {
-        format!(
-            "---\nname: notes/sample\ndesc: Sample.\n{STAMPS}\n---\n\n# notes/sample\n\n{body}\n"
-        )
-    };
+    let wiki = section("{}")?;
+    fs::write(wiki.root.join("root.md"), "# Outside the scope\n")?;
+    let path = "notes/b.md";
     let absolute = wiki.root.join("root").display().to_string();
     let prose = format!(
-        "[[peer#steps\\|Peer]] [[peer#steps|repeat]] [[./peer]] [[./peer|again]] \
+        "[[a#steps\\|Peer]] [[a#steps|repeat]] [[./a]] [[./a|again]] \
          [[{absolute}]] [[{absolute}|again]] [[notes#top\\|T]] [[notes#top|repeat]]"
     );
     fs::write(wiki.root.join(path), page(&prose))?;
@@ -96,7 +78,7 @@ fn scoped_fixes_preserve_anchors_and_table_aliases() -> TestResult {
         ]
     );
     for (issue, (target, canonical)) in issues.iter().zip([
-        ("./peer", "notes/peer"),
+        ("./a", "notes/a"),
         (absolute.as_str(), "root"),
         ("notes#top", "notes/_index#top"),
     ]) {
@@ -110,13 +92,12 @@ fn scoped_fixes_preserve_anchors_and_table_aliases() -> TestResult {
         run.notices,
         [Notice::LinkStale {
             path: path.to_owned(),
-            target: r"peer#steps\|Peer".to_owned(),
-            canonical: Some(r"notes/peer#steps\|Peer".to_owned()),
+            target: r"a#steps\|Peer".to_owned(),
+            canonical: Some(r"notes/a#steps\|Peer".to_owned()),
         }]
     );
 
-    let fixed =
-        r"[[notes/peer#steps\|Peer]] [[notes/peer]] [[root]] [[notes/_index#top\|T]] [[#local]]";
+    let fixed = r"[[notes/a#steps\|Peer]] [[notes/a]] [[root]] [[notes/_index#top\|T]] [[#local]]";
     fs::write(wiki.root.join(path), page(fixed))?;
     let clean = wiki.lint("notes");
     assert_eq!(clean.result?, []);
@@ -125,136 +106,79 @@ fn scoped_fixes_preserve_anchors_and_table_aliases() -> TestResult {
 }
 
 /// Checks that a live external target wins over a match relative
-/// to the page's folder.
+/// to the page's folder, and ambiguous misses offer only usable fixes.
 #[test]
 fn link_repairs_depend_on_which_reading_reaches_a_target() -> TestResult {
-    let wiki = Wiki::new(
-        r#"{"links":{"external":["../manual"]}}"#,
+    let wiki = section(r#"{"links":{"external":["../manual"]},"lint":{"strict":true}}"#)?;
+    support::files(
+        &wiki.root,
         &[
             ("guide.md", ""),
             ("manual/page.md", ""),
             ("manual/local.md", ""),
+            ("../manual/.wiki/settings.json", "{}"),
             ("../manual/page.md", ""),
             ("../manual/picture.png", ""),
         ],
     )?;
-    let settings = Settings::new(wiki.root.clone(), Vec::new());
-    let links = Links::new(&wiki.root, settings.links()?, wiki.places(), &[], &wiki.git);
-    let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, true);
-    let path = RelativePath::new("notes/page.md")?;
     unix::fs::symlink(&wiki.root, wiki.root.join("../alias"))?;
-    let absolute = wiki
-        .root
-        .join("../manual/picture.png")
-        .canonicalize()?
-        .display()
-        .to_string();
+    let picture = wiki.root.with_file_name("manual").join("picture.png");
+    let absolute = format!("{}#front|pic", picture.display());
     let prose = format!(
         "[[../manual/page]] [[../manual/local]] [[../guide|G]] [[../guide|again]] \
-         [[./absent]] [[a/../guide]] [[{absolute}#front|pic]] [[a[b]] [[a[b|again]] \
+         [[./absent]] [[a/../guide]] [[{absolute}]] [[a[b]] [[a[b|again]] \
          [[../manual/page.md]] [[..]] [[../alias/missing]]"
     );
-    let run = check
-        .lint_stale_links(&path, &prose, support::running())
-        .place(&mut HashSet::new());
+    fs::write(wiki.root.join("notes/b.md"), page(&prose))?;
+    let run = wiki.lint("notes");
     let issues = run.result?;
     assert!(run.notices.is_empty());
+    let expected = [
+        (
+            "relative_link",
+            vec![("target", "../manual/local"), ("canonical", "manual/local")],
+        ),
+        (
+            "outside_link",
+            vec![
+                ("target", "../guide"),
+                ("folder", ".."),
+                ("canonical", "guide"),
+            ],
+        ),
+        ("relative_link", vec![("target", "./absent")]),
+        (
+            "relative_link",
+            vec![("target", "a/../guide"), ("canonical", "guide")],
+        ),
+        (
+            "link_stale",
+            vec![
+                ("target", &absolute),
+                ("canonical", "../manual/picture.png#front|pic"),
+            ],
+        ),
+        ("link_stale", vec![("target", "a[b")]),
+        ("outside_link", vec![("target", ".."), ("folder", "..")]),
+        ("outside_link", vec![("target", "../alias/missing")]),
+    ];
+    assert_eq!(issues.len(), expected.len(), "{issues:?}");
+    for (issue, (kind, fields)) in issues.iter().zip(expected) {
+        assert_eq!((issue.kind().name(), issue.path()), (kind, "notes/b.md"));
+        let fields: Vec<_> = fields
+            .into_iter()
+            .map(|(name, value)| (name, value.into()))
+            .collect();
+        assert_eq!(issue.fields(), fields);
+    }
     assert_eq!(
-        findings(&issues),
-        [
-            ("relative_link", "notes/page.md"),
-            ("outside_link", "notes/page.md"),
-            ("relative_link", "notes/page.md"),
-            ("relative_link", "notes/page.md"),
-            ("link_stale", "notes/page.md"),
-            ("link_stale", "notes/page.md"),
-            ("outside_link", "notes/page.md"),
-            ("outside_link", "notes/page.md"),
-        ]
+        issues[1].text(),
+        "notes/b.md: Link [[../guide|G]] points outside every links.external folder \
+         (add '..' to links.external in .wiki/settings.json to allow it, or use [[guide|G]])"
     );
     assert_eq!(
-        issues[0].fields(),
-        [
-            ("target", "../manual/local".into()),
-            ("canonical", "manual/local".into())
-        ]
-    );
-    assert_eq!(
-        issues[1].fields(),
-        [
-            ("target", "../guide".into()),
-            ("folder", "..".into()),
-            ("canonical", "guide".into()),
-        ]
-    );
-    assert!(issues[1].text().contains("use [[guide|G]]"));
-    assert_eq!(issues[2].fields(), [("target", "./absent".into())]);
-    assert_eq!(
-        issues[3].fields(),
-        [
-            ("target", "a/../guide".into()),
-            ("canonical", "guide".into())
-        ]
-    );
-    assert_eq!(
-        issues[4].fields(),
-        [
-            ("target", format!("{absolute}#front|pic").into()),
-            ("canonical", "../manual/picture.png#front|pic".into()),
-        ]
-    );
-    assert_eq!(issues[5].fields(), [("target", "a[b".into())]);
-    assert_eq!(
-        issues[6].fields(),
-        [("target", "..".into()), ("folder", "..".into())]
-    );
-    assert_eq!(issues[7].fields(), [("target", "../alias/missing".into())]);
-    assert!(
-        issues[7]
-            .text()
-            .ends_with("outside every links.external folder")
-    );
-    Ok(())
-}
-
-/// Checks that a guest error stops the report at the first failing
-/// file, retaining only notes up through the failing link.
-#[test_case(1; "one worker")]
-#[test_case(4; "four workers")]
-fn guest_errors_and_notes_follow_document_order(threads: usize) -> TestResult {
-    let wiki = Wiki::new(
-        r#"{"links":{"external":["../first","../second"]}}"#,
-        &[
-            ("_index.md", &index("", "See [[early]].")),
-            ("a.md", "[[before]] [[../first/miss]] [[after]]"),
-            ("b.md", "[[later]] [[../second/miss]]"),
-            ("../first/.wiki/settings.json", r#"{"exclude":1}"#),
-            ("../second/.wiki/settings.json", "{"),
-        ],
-    )?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()?;
-    let run = pool.install(|| wiki.lint(""));
-    let Err(LintError::Links(LinkWikiError::Settings { folder, .. })) = run.result else {
-        anyhow::bail!("expected a guest settings error, got {:?}", run.result);
-    };
-    assert_eq!(folder, "../first");
-    assert_eq!(
-        run.notices,
-        [
-            Notice::LinkStale {
-                path: "_index.md".to_owned(),
-                target: "early".to_owned(),
-                canonical: None
-            },
-            Notice::LinkStale {
-                path: "a.md".to_owned(),
-                target: "before".to_owned(),
-                canonical: None
-            },
-        ]
+        issues[7].text(),
+        "notes/b.md: Link [[../alias/missing]] points outside every links.external folder"
     );
     Ok(())
 }
@@ -263,7 +187,7 @@ fn guest_errors_and_notes_follow_document_order(threads: usize) -> TestResult {
 /// fence is noted at its earliest use, once per guest spelling.
 #[test]
 fn guest_fence_warnings_follow_the_first_link_in_reading_order() -> TestResult {
-    let wiki = Wiki::new(
+    let wiki = wiki(
         r#"{"links":{"external":["../manual","../mirror"]}}"#,
         &[
             ("../manual/.wiki/settings.json", "{}"),
@@ -272,11 +196,11 @@ fn guest_fence_warnings_follow_the_first_link_in_reading_order() -> TestResult {
     )?;
     wiki.git(&["init", "-q", ".."])?;
     unix::fs::symlink("manual", wiki.root.join("../mirror"))?;
-    let git = support::git_on(wiki.home.as_os_str());
-    let settings = Settings::new(wiki.root.clone(), Vec::new());
+    let git = support::git_on(wiki.dir.path().as_os_str());
+    let settings = &wiki.settings;
     let links = Links::new(&wiki.root, settings.links()?, wiki.places(), &[], &git);
     let fence = SharedFence::default();
-    let check = LinkCheck::new(&links, PatternSource::Settings(&settings), &fence, false);
+    let check = LinkCheck::new(&links, PatternSource::Settings(settings), &fence, false);
     let later = check.lint_stale_links(
         &RelativePath::new("b.md")?,
         "[[../manual/guides]] [[../manual/guides|again]] [[../mirror/guides]]",

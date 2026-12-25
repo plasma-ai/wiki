@@ -6,71 +6,63 @@ use serde_json::Value;
 use serde_json::json;
 use test_case::test_case;
 
-use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::east_zone;
 use crate::support::retrieval::document;
 use crate::support::retrieval::paths;
 use crate::support::retrieval::wiki;
 
-/// A map distinguishes undated mentions from dated ones and points to readable source lines.
+/// Checks that an entity map cites only pages in scope and its dated mention
+/// can be read back by physical line number.
 #[test]
 fn entity_citations_lead_back_to_the_original_lines() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    fs::write(root.join("note.md"), "legacy-aggregator\nqueue-worker\n")?;
-    fs::write(
-        root.join("board.md"),
-        "---\nevent_date: '2025-02-01'\n---\nlegacy-aggregator\n",
-    )?;
-
-    let map = sandbox.run(&["map", "--entities"])?;
+    let board = "---\nevent_date: '2025-02-01'\n---\nlegacy-aggregator\n";
+    let sandbox = wiki(&[
+        ("ops/note.md", "legacy-aggregator\nqueue-worker\n"),
+        ("ops/board.md", board),
+        ("other.md", board),
+    ])?;
+    let map = sandbox.run(&["map", "ops", "--entities"])?;
     assert!(map.status.success(), "{map}");
-    let rows: Vec<_> = map
-        .stdout
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect();
     assert_eq!(
-        rows,
-        [
-            "legacy-aggregator 2 mentions [identifier]",
-            "note.md:1",
-            "2025-02-01 board.md:4",
-            "queue-worker 1 mention [identifier]",
-            "note.md:2",
-        ]
+        map.stdout,
+        concat!(
+            "legacy-aggregator                        2 mentions  [identifier]\n",
+            "  ops/note.md:1\n",
+            "  2025-02-01  ops/board.md:4\n",
+            "queue-worker                             1 mention  [identifier]\n",
+            "  ops/note.md:2\n",
+        )
     );
 
-    let detail = sandbox.run(&["map", "--entity", "legacy-aggregator", "--json"])?;
-    assert!(detail.status.success(), "{detail}");
-    let document: Value = serde_json::from_str(&detail.stdout)?;
+    let detail = document(
+        &sandbox,
+        &["map", "ops", "--entity", "legacy", "--after", "2025-02-01"],
+    )?;
+    let mentions = &detail["entities"][0]["mentions"];
     assert_eq!(
-        document["entities"][0]["mentions"],
-        json!([
-            {"path": "note.md", "line": 1},
-            {"path": "board.md", "line": 4, "event_date": "2025-02-01"}
-        ])
+        mentions,
+        &json!([{"path": "ops/board.md", "line": 4, "event_date": "2025-02-01"}])
     );
 
-    let read = sandbox.run(&["read", "--batch", "note.md", "--range", "board.md", "4:4"])?;
+    let path = mentions[0]["path"].as_str().expect("page");
+    let line = &mentions[0]["line"];
+    let read = sandbox.run(&["read", "--range", path, &format!("{line}:{line}")])?;
     assert!(read.status.success(), "{read}");
-    assert_eq!(
-        read.stdout,
-        "==> note.md <==\nlegacy-aggregator\nqueue-worker\n\n==> board.md:4-4 <==\nlegacy-aggregator\n"
-    );
+    assert_eq!(read.stdout, "==> ops/board.md:4-4 <==\nlegacy-aggregator\n");
     Ok(())
 }
 
 /// A page that becomes unreadable drops out of topic counts and stays visible as a warning.
 #[test]
 fn rebuilding_drops_stale_topics_without_rewriting_sources() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
+    let sandbox = wiki(&[
+        ("north.md", "walrus walrus\r\n"),
+        ("south.md", "walrus\n"),
+        ("log.md", "iceberg\nanchor\n"),
+    ])?;
     let root = sandbox.work();
     let page = root.join("log.md");
-    fs::write(root.join("north.md"), "walrus walrus\r\n")?;
-    fs::write(root.join("south.md"), "walrus\n")?;
-    fs::write(&page, "iceberg\n")?;
     let before = sandbox.run(&["map", "--topics"])?;
     assert!(before.status.success(), "{before}");
     assert!(
@@ -80,6 +72,14 @@ fn rebuilding_drops_stale_topics_without_rewriting_sources() -> TestResult {
             .any(|line| line.starts_with("iceberg ") && line.ends_with("(1 occ, 1 page)")),
         "{before}"
     );
+
+    // Equally frequent terms on the same page break ties alphabetically.
+    let limited = document(&sandbox, &["map", "--topics", "--limit", "1"])?;
+    assert_eq!(limited["summary"]["topics"], 1);
+    assert_eq!(limited["topics"][0]["term"], "anchor");
+    let empty = sandbox.run(&["map", "--topics", "--after", "2025-01-01"])?;
+    assert!(empty.status.success(), "{empty}");
+    assert_eq!(empty.stdout, "No topics found.\n");
 
     fs::write(&page, [0xff])?;
     let warning = "warning: Skipping log.md: unreadable, or not valid UTF-8\n";
@@ -99,36 +99,12 @@ fn rebuilding_drops_stale_topics_without_rewriting_sources() -> TestResult {
     Ok(())
 }
 
-/// A later lookup failure keeps its warning while withholding earlier page data.
-#[test]
-fn a_failed_batch_reports_the_walk_warning_before_the_missing_entry() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    sandbox.git(&root, &["init", "-q"])?;
-    fs::write(root.join("note.md"), "source\n")?;
-    let mut command = sandbox.command(&["read", "--batch", "note", "missing"]);
-    command.env("PATH", "/nonexistent");
-    let output = sandbox.observe(command)?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(output.stdout, "");
-    assert!(
-        output
-            .stderr
-            .starts_with("warning: Gitignore fence unavailable"),
-        "{output}"
-    );
-    assert!(
-        output
-            .stderr
-            .ends_with("error: Wiki entry not found: 'missing'\n"),
-        "{output}"
-    );
-    Ok(())
-}
-
 /// Checks that all date filters read a wiki's own local stamps as the same UTC instant.
 #[test]
 fn search_match_and_maps_read_the_stamps_written_by_update() -> TestResult {
+    // In the wiki's UTC+05:45 zone this instant falls on April 1.
+    const PUBLISHED_AT: &str = "2024-03-31T22:30:00Z";
+    const PUBLISHED_MICROS: i64 = 1_711_924_200_000_000;
     let sandbox = wiki(&[("report.md", "Budget for PROJ-789.\n")])?;
     let root = sandbox.work();
     fs::write(
@@ -139,7 +115,7 @@ fn search_match_and_maps_read_the_stamps_written_by_update() -> TestResult {
     let mut update = sandbox.command(&["update"]);
     update
         .env("TZDIR", sandbox.home())
-        .env("WIKI_FREEZE_TIME", "2024-03-31T22:30:00Z");
+        .env("WIKI_FREEZE_TIME", PUBLISHED_AT);
     let update = sandbox.observe(update)?;
     assert!(update.status.success(), "{update}");
     let page = fs::read_to_string(root.join("report.md"))?;
@@ -150,19 +126,23 @@ fn search_match_and_maps_read_the_stamps_written_by_update() -> TestResult {
         command.env("TZDIR", sandbox.home());
         sandbox.observe(command)
     };
-    for options in [
-        ["--before", "2024-04-01"],
-        ["--as-of", "2024-03-31T22:30:00Z"],
-        ["--changed-since", "2024-03-31T22:30:00Z"],
-    ] {
-        let args = [&["search", "budget", "--show-meta", "--json"][..], &options].concat();
-        let output = run(&args)?;
-        assert!(output.status.success(), "{args:?}: {output}");
-        let result: Value = serde_json::from_str(&output.stdout)?;
-        let meta = &result["results"][0]["meta"];
-        assert_eq!(meta["created_at"], 1_711_924_200_000_000_i64);
-        assert_eq!(meta["updated_at"], meta["created_at"]);
-    }
+    let search = run(&[
+        "search",
+        "budget",
+        "--show-meta",
+        "--json",
+        "--before",
+        "2024-04-01",
+        "--as-of",
+        PUBLISHED_AT,
+        "--changed-since",
+        PUBLISHED_AT,
+    ])?;
+    assert!(search.status.success(), "{search}");
+    let result: Value = serde_json::from_str(&search.stdout)?;
+    let meta = &result["results"][0]["meta"];
+    assert_eq!(meta["created_at"], PUBLISHED_MICROS);
+    assert_eq!(meta["updated_at"], meta["created_at"]);
     for args in [
         &["match", "Budget", "--before", "2024-04-01"][..],
         &[

@@ -7,59 +7,21 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
-use wiki_core::git::Git;
 use wiki_core::name;
 use wiki_core::name::ReadRootNameError;
 use wiki_core::name::RefuseNestedWikiError;
 use wiki_core::name::ResolveNameError;
 use wiki_core::read::ReadError;
-use wiki_core::settings::Block;
-use wiki_core::settings::CheckSettingsError;
-use wiki_core::settings::Settings;
-use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 use wiki_core::walk::WalkError;
 
 use crate::support;
 use crate::support::TestResult;
-
-/// A wiki with a known folder name and a fresh listing for each lookup.
-struct Wiki {
-    _temp: TempDir,
-    root: PathBuf,
-    settings: Settings,
-    git: Git,
-}
+use crate::support::Wiki;
 
 impl Wiki {
-    /// Makes a wiki named notes, with its settings read on demand.
-    fn new(files: &[(&str, &str)]) -> TestResult<Self> {
-        let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let root = temp.path().canonicalize()?.join("notes");
-        fs::create_dir(&root)?;
-        support::files(&root, files)?;
-        let settings = Settings::new(root.clone(), Vec::new());
-        Ok(Self {
-            _temp: temp,
-            root,
-            settings,
-            git: support::git(),
-        })
-    }
-
-    /// Returns a new view of the files under the wiki's own policy.
-    fn listing(&self) -> Listing<'_> {
-        Listing::new(
-            self.root.clone(),
-            PatternSource::Settings(&self.settings),
-            &self.git,
-        )
-    }
-
     /// Resolves a read key to its absolute target.
     fn page(&self, name: &str) -> Result<PathBuf, ResolveNameError> {
         name::resolve_path(&mut self.listing(), name, support::running()).result
@@ -85,16 +47,20 @@ fn broken_link_does_not_shadow_a_page(target: &str, repaired: &str) -> TestResul
 }
 
 /// Checks that an escaping page link gives the same refusal with either read key.
-#[test_case("page"; "implicit suffix")]
-#[test_case("page.md"; "explicit suffix")]
-fn page_links_cannot_leave_the_wiki(key: &str) -> TestResult {
+#[test]
+fn page_links_cannot_leave_the_wiki() -> TestResult {
     let wiki = Wiki::new(&[])?;
     fs::write(wiki.root.with_file_name("outside.md"), "Outside.")?;
     unix::fs::symlink("../outside.md", wiki.root.join("page.md"))?;
-    assert!(matches!(
-        wiki.page(key),
-        Err(ResolveNameError::OutsideRoot { name }) if name == key
-    ));
+    for key in ["page", "page.md"] {
+        assert!(
+            matches!(
+                wiki.page(key),
+                Err(ResolveNameError::OutsideRoot { name }) if name == key
+            ),
+            "{key}"
+        );
+    }
     Ok(())
 }
 
@@ -123,13 +89,16 @@ fn broken_index_leaves_the_key_to_the_page() -> TestResult {
 /// page beside it, while a literal file takes the stem away from a page.
 #[test]
 fn row_targets_distinguish_files_and_directory_aliases() -> TestResult {
-    let wiki = Wiki::new(&[
-        ("topic/_index.md", ""),
-        ("alias.md", ""),
-        ("tool", ""),
-        ("tool.md", ""),
-        ("app.config.md", ""),
-    ])?;
+    let wiki = Wiki::named(
+        "notes",
+        &[
+            ("topic/_index.md", ""),
+            ("alias.md", ""),
+            ("tool", ""),
+            ("tool.md", ""),
+            ("app.config.md", ""),
+        ],
+    )?;
     let root = &wiki.root;
     unix::fs::symlink("topic", root.join("alias"))?;
     assert_eq!(wiki.page("alias")?, root.join("topic/_index.md"));
@@ -153,24 +122,32 @@ fn row_targets_distinguish_files_and_directory_aliases() -> TestResult {
     Ok(())
 }
 
-/// Checks that a miss suggests the only visible matching stem and loses the
-/// suggestion when a second page with that stem appears.
+/// Checks that a suggested key reads the unique visible page, even when
+/// an attachment or folder takes its stem or the spelling is decomposed.
 #[test]
-fn read_suggests_only_a_unique_visible_page() -> TestResult {
+fn read_suggests_only_a_unique_readable_key() -> TestResult {
     let wiki = Wiki::new(&[
         (
             ".wiki/settings.json",
             r#"{"exclude":{"patterns":["vendor/"]}}"#,
         ),
-        ("api/guide.md", ""),
+        ("api/guide.md", "Guide."),
         ("vendor/guide.md", ""),
         (".drafts/guide.md", ""),
+        ("api/tool", "Attachment."),
+        ("api/tool.md", "Tool."),
+        ("cafe\u{301}/menu.md", "Menu."),
     ])?;
     let miss = |key| match wiki.page(key).unwrap_err() {
         ResolveNameError::EntryNotFound { suggestion, .. } => suggestion,
         error => panic!("{key}: {error}"),
     };
     assert_eq!(miss("old/guide/").as_deref(), Some("api/guide"));
+    support::files(&wiki.root, &[("api/guide/_index.md", "Folder.")])?;
+    for (key, expected) in [("guide", "Guide."), ("tool", "Tool."), ("menu", "Menu.")] {
+        let hint = miss(key).expect("one page has this stem");
+        assert_eq!(fs::read_to_string(wiki.page(&hint)?)?, expected, "{hint}");
+    }
     assert_eq!(miss("guide.md"), None);
     assert_eq!(miss(" "), None);
     support::files(&wiki.root, &[("sdk/guide.md", "")])?;
@@ -178,42 +155,21 @@ fn read_suggests_only_a_unique_visible_page() -> TestResult {
     Ok(())
 }
 
-/// Checks that each suggested key reads the matching page under its on-disk spelling.
-#[test]
-fn read_hints_survive_collisions_and_decomposed_names() -> TestResult {
-    let wiki = Wiki::new(&[
-        ("api/tool", "Attachment."),
-        ("api/tool.md", "Page."),
-        ("api/guide/_index.md", "Folder."),
-        ("api/guide.md", "Page."),
-        ("cafe\u{301}/menu.md", "Page."),
-    ])?;
-    for key in ["tool", "guide", "menu"] {
-        let error = wiki.page(key).unwrap_err();
-        let ResolveNameError::EntryNotFound {
-            suggestion: Some(hint),
-            ..
-        } = error
-        else {
-            panic!("{key}: {error}");
-        };
-        assert_eq!(fs::read_to_string(wiki.page(&hint)?)?, "Page.", "{hint}");
-    }
-    Ok(())
-}
-
 /// Checks that a scope hint points only to a usable folder.
 #[test]
 fn scope_hints_omit_excluded_folders_and_missing_paths() -> TestResult {
-    let wiki = Wiki::new(&[
-        (
-            ".wiki/settings.json",
-            r#"{"exclude":{"patterns":["drafts/"]}}"#,
-        ),
-        ("intro.md", ""),
-        ("docs/api.md", ""),
-        ("drafts/api.md", ""),
-    ])?;
+    let wiki = Wiki::named(
+        "notes",
+        &[
+            (
+                ".wiki/settings.json",
+                r#"{"exclude":{"patterns":["drafts/"]}}"#,
+            ),
+            ("intro.md", ""),
+            ("docs/api.md", ""),
+            ("drafts/api.md", ""),
+        ],
+    )?;
     for (key, expected) in [
         (
             "intro.md",
@@ -260,28 +216,24 @@ fn invalid_exclusions_fail_only_when_needed() -> TestResult {
         wiki.page("missing").unwrap_err(),
         wiki.scope("docs").unwrap_err(),
     ] {
-        assert!(
-            matches!(
-                error,
-                ResolveNameError::Walk(WalkError::Settings(CheckSettingsError::Block(
-                    Block::Exclude
-                )))
-            ),
-            "{error}"
+        assert_eq!(
+            error.to_string(),
+            "The exclude block must be a JSON object in .wiki/settings.json."
         );
     }
     Ok(())
 }
 
-/// Checks that a scope cannot escape its root or enter an excluded tree through an alias.
+/// Checks that scopes and walks honor exclusions through aliases and newlines,
+/// while a direct read can still reach an excluded page.
 #[test]
 fn scope_uses_the_destination_of_a_link() -> TestResult {
     let wiki = Wiki::new(&[
         (
             ".wiki/settings.json",
-            r#"{"exclude":{"patterns":["drafts/"]}}"#,
+            r#"{"exclude":{"patterns":["drafts/**"]}}"#,
         ),
-        ("drafts/api/notes.md", ""),
+        ("drafts/a\nb/notes.md", ""),
         (".private/notes.md", ""),
         ("public/api/notes.md", ""),
     ])?;
@@ -301,37 +253,23 @@ fn scope_uses_the_destination_of_a_link() -> TestResult {
         wiki.scope("hidden"),
         Err(ResolveNameError::Excluded { .. })
     ));
-    assert!(
-        matches!(wiki.scope("draft/api"), Err(ResolveNameError::ExcludedByPattern { name, pattern })
-        if name == "draft/api" && pattern == "drafts/")
-    );
-    assert_eq!(wiki.scope("docs/api")?.as_str(), "public/api");
-    Ok(())
-}
-
-/// Checks that a newline cannot expose an excluded subtree to a scope or walk.
-#[test]
-fn exclusions_cover_newlines_in_scopes_and_walks() -> TestResult {
-    let wiki = Wiki::new(&[
-        (
-            ".wiki/settings.json",
-            r#"{"exclude":{"patterns":["vendor/**"]}}"#,
-        ),
-        ("vendor/a\nb/.wiki/settings.json", "{}"),
-        ("vendor/a\nb/page.md", ""),
-    ])?;
     assert!(matches!(
-        wiki.scope("vendor/a\nb"),
-        Err(ResolveNameError::ExcludedByPattern { pattern, .. }) if pattern == "vendor/**"
+        wiki.scope("draft/a\nb"),
+        Err(ResolveNameError::ExcludedByPattern { name, pattern })
+        if name == "draft/a\nb" && pattern == "drafts/**"
     ));
+    assert_eq!(wiki.scope("docs/api")?.as_str(), "public/api");
     let tree = wiki
         .listing()
         .walk(&RelativePath::root(), support::running())
         .result?;
-    name::refuse_enclosed_wiki(&wiki.root, &tree)?;
     assert_eq!(
-        wiki.page("vendor/a\nb/page")?,
-        wiki.root.join("vendor/a\nb/page.md")
+        tree.search_files(false),
+        [RelativePath::new("public/api/notes.md")?]
+    );
+    assert_eq!(
+        wiki.page("draft/a\nb/notes")?,
+        wiki.root.join("drafts/a\nb/notes.md")
     );
     Ok(())
 }
@@ -341,11 +279,15 @@ fn exclusions_cover_newlines_in_scopes_and_walks() -> TestResult {
 #[test]
 fn nested_wiki_boundaries_apply_in_both_directions() -> TestResult {
     let wiki = Wiki::new(&[
-        (".wiki/settings.json", "{}"),
+        (
+            ".wiki/settings.json",
+            r#"{"exclude":{"patterns":["b/vendor/**"]}}"#,
+        ),
         ("a/.wiki/settings.json", "{}"),
         ("a/guest/.wiki/settings.json", "{}"),
         ("a/guest/docs/new/page.md", ""),
         ("b/page.md", ""),
+        ("b/vendor/a\nb/.wiki/settings.json", "{}"),
     ])?;
     let root = &wiki.root;
     let scope = wiki.scope("a/guest/docs/new")?;
@@ -437,7 +379,7 @@ fn managed_paths_require_plain_relative_names() -> TestResult {
 /// Checks that a missing name falls back to the folder while a damaged index fails.
 #[test]
 fn root_name_prefers_the_index() -> TestResult {
-    let wiki = Wiki::new(&[])?;
+    let wiki = Wiki::named("notes", &[])?;
     let index = wiki.root.join("_index.md");
     let root = RelativePath::root();
     let name = || name::path_to_name(&wiki.root, &root);

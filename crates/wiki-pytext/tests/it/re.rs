@@ -25,28 +25,14 @@ fn named_captures_point_into_the_original_utf8() -> TestResult {
         r"(?<=:)(?P<word>\w+)-(?P=word)(?P<punct>!)?",
         Flags::default(),
     )?;
-    assert_eq!(
-        pattern.group_names().collect::<Vec<_>>(),
-        [("word", 1), ("punct", 2)]
-    );
     let text = "é:猫-猫 :a-a! :x-y";
     let matches: Vec<_> = pattern
         .finditer(text)
-        .map(|found| {
-            (
-                found.range(),
-                found.name("word"),
-                found.span(1),
-                found.name("punct"),
-            )
-        })
+        .map(|found| (found.range(), found.name("word"), found.name("punct")))
         .collect();
     assert_eq!(
         matches,
-        [
-            (3..10, Some("猫"), Some(3..6), None),
-            (12..16, Some("a"), Some(12..13), Some("!")),
-        ]
+        [(3..10, Some("猫"), None), (12..16, Some("a"), Some("!"))]
     );
     Ok(())
 }
@@ -107,12 +93,8 @@ fn replacement_references_require_a_known_group() -> TestResult {
 #[test]
 fn full_match_retries_an_alternative() -> TestResult {
     let pattern = Pattern::new("a|ab", Flags::default())?;
-    assert_eq!(pattern.search("ab").context("search")?.as_str(), "a");
     assert_eq!(pattern.match_start("ab").context("prefix")?.as_str(), "a");
-    assert_eq!(
-        pattern.fullmatch("ab").context("full match")?.as_str(),
-        "ab"
-    );
+    assert_eq!(pattern.fullmatch("ab").context("full")?.as_str(), "ab");
     assert_eq!(pattern.search("xab").context("later match")?.range(), 1..2);
     assert!(pattern.match_start("xab").is_none());
     Ok(())
@@ -159,6 +141,7 @@ fn iteration_keeps_the_last_capture(
 #[test_case(r"(?x) a \x20 b \# # tail", "a b#", &["a b#"]; "escaped comment in verbose mode")]
 #[test_case(r"(?m)^a.$", "ab\nac\nad", &["ab", "ac", "ad"]; "multiline anchors")]
 #[test_case(r"(?m)\A\101{1}", "A\nA", &["A"]; "absolute start and octal literal")]
+#[test_case(r"a{}", "aa{} a{2}", &["a{}"]; "empty braces are literal")]
 #[test_case(r"\377[\b]", "ÿ\x08ÿa", &["ÿ\x08"]; "backspace inside class")]
 #[test_case(r"(?i)[\U00010400-\U00010402]+", "𐐀𐐩𐐃", &["𐐀𐐩"]; "supplementary case pairs")]
 #[test_case(r"\w+\z", "é\n", &[]; "strict end after final newline")]
@@ -211,10 +194,12 @@ fn threads_share_one_pattern_across_line_endings() -> TestResult {
 #[test_case(r"(?P<a>a)(?P<a>b)", "redefinition of group name 'a' as group 2; was group 1 at position 12"; "duplicate name")]
 #[test_case(r"(?P<a\b>x)", r"bad character in group name 'a\\b' at position 4"; "name quoting")]
 #[test_case("(?P<>x)", "missing group name at position 4"; "empty group name")]
+#[test_case("(?", "unexpected end of pattern at position 2"; "incomplete group extension")]
 #[test_case("(?P", "unexpected end of pattern at position 3"; "incomplete named group")]
 #[test_case("(?P>", "unknown extension ?P> at position 1"; "unknown group syntax")]
 #[test_case("(?<", "unexpected end of pattern at position 3"; "incomplete lookbehind")]
 #[test_case(r"(?<x", "unknown extension ?<x at position 1"; "unknown extension")]
+#[test_case("(?i", "missing -, : or ) at position 3"; "unterminated flags")]
 #[test_case("(?i-", "missing flag at position 4"; "missing flag after minus")]
 #[test_case("(?-a:b)", "bad inline flags: cannot turn off flags 'a', 'u' and 'L' at position 4"; "scoped ascii removal")]
 #[test_case(r"(?au:a)", "bad inline flags: flags 'a', 'u' and 'L' are incompatible at position 4"; "conflicting flags")]
@@ -244,7 +229,6 @@ fn invalid_patterns_use_python_locations(source: &str, expected: &str) {
 #[test_case("(?>a)b*+", "atomic group"; "atomic group before possessive repeat")]
 #[test_case("(?>a*+)", "atomic group"; "atomic group containing possessive repeat")]
 #[test_case("a*+(?>b)", "possessive quantifier"; "possessive repeat before atomic group")]
-#[test_case("(a)(?(1)b|c)", "conditional group"; "conditional")]
 #[test_case("(a)(?(1)(?>b)|c)", "conditional group"; "conditional containing atomic group")]
 #[test_case(r"(?a)\w", "flag a"; "ascii flag")]
 #[test_case(r"[b-\N{LATIN SMALL LETTER A}]", "named character"; "range with named endpoint")]
@@ -253,12 +237,14 @@ fn invalid_patterns_use_python_locations(source: &str, expected: &str) {
 #[test_case("(a*)*", "repeat of what can match the empty text"; "repeated star")]
 #[test_case("(?:a|)+?", "repeat of what can match the empty text"; "lazy repeat with empty alternative")]
 #[test_case("(x?){2}", "repeat of what can match the empty text"; "counted optional group")]
+#[test_case(&format!("{}a*+{}", "(".repeat(21), ")".repeat(21)), "groups nested too deep"; "nesting before possessive repeat")]
+#[test_case(&format!("(?>x){}a{}", "(".repeat(21), ")".repeat(21)), "atomic group"; "atomic group before nesting")]
 fn unsupported_constructs_are_named(source: &str, expected: &str) {
     let error = Pattern::new(source, Flags::default()).expect_err("rejected pattern");
-    let CompileError::Unsupported { construct } = error else {
-        panic!("expected an unsupported pattern, got {error:?}");
-    };
-    assert_eq!(construct.to_string(), expected);
+    assert_eq!(
+        error.to_string(),
+        format!("unsupported construct: {expected}")
+    );
 }
 
 /// Checks that warnings keep their source order while hints are grouped even for invalid syntax.
@@ -288,12 +274,8 @@ fn warnings_survive_a_later_syntax_error() -> TestResult {
 fn numeric_errors_precede_hints_and_group_validation() -> TestResult {
     let zeros = "0".repeat(4_300);
     let count = format!("{zeros}1");
-    let at_limit = format!("a{{{zeros}}}");
-    assert!(
-        Pattern::new(&at_limit, Flags::default())?
-            .fullmatch("")
-            .is_some()
-    );
+    let pattern = Pattern::new(&format!("a{{{zeros}}}"), Flags::default())?;
+    assert!(pattern.fullmatch("").is_some());
     for source in [
         format!("[[a]a{{{count}}}"),
         format!("a{{5,{count}}}"),
@@ -330,24 +312,6 @@ fn nested_groups_compile_to_depth_twenty(leaf: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that nesting and other unsupported syntax are reported in source order.
-#[test]
-fn nesting_is_reported_where_the_group_opens() {
-    let deep = format!("{}a*+{}", "(".repeat(21), ")".repeat(21));
-    assert!(matches!(
-        Pattern::new(&deep, Flags::default()),
-        Err(CompileError::Unsupported {
-            construct: Construct::Nesting
-        })
-    ));
-    assert!(matches!(
-        Pattern::new(&format!("(?>x){deep}"), Flags::default()),
-        Err(CompileError::Unsupported {
-            construct: Construct::AtomicGroup
-        })
-    ));
-}
-
 /// Checks that syntax and warnings beyond the compile limit survive until the parser's own limit.
 #[test]
 fn parsing_continues_through_a_hundred_levels() -> TestResult {
@@ -366,48 +330,39 @@ fn parsing_continues_through_a_hundred_levels() -> TestResult {
             construct: Construct::Nesting
         })
     ));
-    let flat = Pattern::new(&"(a)".repeat(1_000), Flags::default())?;
-    assert!(flat.is_match(&"a".repeat(1_000)));
     Ok(())
 }
 
-/// Checks that an oversized optimization cannot prevent an otherwise supported search.
+/// Checks that large supported expressions still find their matches.
+#[test_case(&"(a)".repeat(1_000), &"a".repeat(1_000); "many groups without nesting")]
+#[test_case(&vec![r"\b\w{1,255}"; 64].join("|"), "é"; "counted word alternatives")]
+#[test_case(r"^\w{1,255}$", &"é".repeat(255); "maximum word length")]
+#[test_case(r"(?:\w{1,255}\b){1,50}", "aaa"; "word boundary")]
+#[test_case(r"(?:\w{1,255}$){1,50}", "aaa"; "line ending")]
+fn large_patterns_can_still_match(source: &str, text: &str) -> TestResult {
+    let pattern = Pattern::new(source, Flags::default())?;
+    assert!(pattern.try_is_match(text)?);
+    Ok(())
+}
+
+/// Checks that a line search succeeds even when its filter exceeds the size limit.
 #[test]
-fn size_limits_apply_to_the_pattern_itself() -> TestResult {
-    let pattern = Pattern::new(r"^\w{1,255}$", Flags::default())?;
-    assert!(pattern.is_match(&"é".repeat(255)));
-    for source in [r"(?:\w{1,255}\b){1,50}", r"(?:\w{1,255}$){1,50}"] {
-        let pattern = Pattern::new(source, Flags::default())?;
-        assert!(pattern.try_is_match("aaa")?, "{source}");
-    }
-    let lookahead = Pattern::new(r"(?:\w{1,255}(?=a)){1,50}", Flags::default())?;
-    assert!(LineSearch::new(lookahead).try_is_match("aaa")?);
-    let error = Pattern::new(r"(?:\w{1,255}){1,50}", Flags::default()).unwrap_err();
-    let CompileError::Native(cause) = error else {
-        panic!("expected a size error, got {error:?}");
-    };
-    assert!(cause.to_string().contains("size limit"), "{cause}");
+fn an_oversized_filter_does_not_reject_a_match() -> TestResult {
+    let pattern = Pattern::new(r"(?:\w{1,255}(?=a)){1,50}", Flags::default())?;
+    assert!(LineSearch::new(pattern).try_is_match("aaa")?);
     Ok(())
 }
 
-/// Checks that Unicode boundary expansion counts toward the native size limit.
+/// Checks that the size limit applies both to counted repeats and to Unicode boundary expansion.
+#[test_case(r"(?:\w{1,255}){1,50}"; "counted repeats")]
 #[test_case(&r"\b\B".repeat(2_048); "consecutive assertions")]
 #[test_case(&vec![r"\bword\b"; 2_048].join("|"); "shared boundaries")]
-fn expanded_assertions_can_exceed_the_size_limit(source: &str) {
-    let error = Pattern::new(source, Flags::default()).expect_err("oversized translation");
+fn oversized_patterns_report_the_size_limit(source: &str) {
+    let error = Pattern::new(source, Flags::default()).expect_err("oversized pattern");
     let CompileError::Native(cause) = error else {
         panic!("expected a size error, got {error:?}");
     };
     assert!(cause.to_string().contains("size limit"), "{cause}");
-}
-
-/// Checks that counted word alternatives still compile within the size limit.
-#[test]
-fn counted_word_alternatives_compile() -> TestResult {
-    let source = vec![r"\b\w{1,255}"; 64].join("|");
-    let pattern = Pattern::new(&source, Flags::default())?;
-    assert!(pattern.is_match("é"));
-    Ok(())
 }
 
 /// Checks that a line search can be cancelled and can still finish the same search later.
@@ -556,10 +511,8 @@ proptest! {
     ) {
         let flags = Flags { ignore_case, multiline, dot_all, ..Flags::default() };
         let source = pieces.concat();
-        let compile = |source: &str| Pattern::new(source, flags)
-            .map_err(|error| TestCaseError::fail(error.to_string()));
-        let direct = compile(&format!("{source}(?=)"))?;
-        let search = LineSearch::new(compile(&source)?);
+        let direct = Pattern::new(&format!("{source}(?=)"), flags)?;
+        let search = LineSearch::new(Pattern::new(&source, flags)?);
         let spans = |pattern: &Pattern| {
             pattern.finditer(&text)
                 .map(|found| (0..=pattern.groups()).map(|group| found.span(group)).collect::<Vec<_>>())

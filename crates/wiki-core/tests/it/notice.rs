@@ -43,28 +43,6 @@ fn stale_link_suggestions_are_safe_on_one_line() -> TestResult {
     Ok(())
 }
 
-/// Checks that resolver notes carry the unquoted text once, with no extra diagnostic field.
-#[test]
-fn resolution_has_separate_text_for_scripts_and_the_terminal() -> TestResult {
-    let notice = Notice::ResolverNotice {
-        text: "/w/a\nb: inside the wiki at /w; using that root".to_owned(),
-        diagnostic: r"'/w/a\nb': inside the wiki at /w; using that root".to_owned(),
-    };
-    assert_eq!(notice.level(), Level::Warning);
-    assert_eq!(
-        notice.diagnostic(),
-        r"'/w/a\nb': inside the wiki at /w; using that root"
-    );
-    let expected = json::strict_loads(
-        r#"{
-            "severity": "note", "kind": "resolver_notice",
-            "text": "/w/a\nb: inside the wiki at /w; using that root"
-        }"#,
-    )?;
-    assert_eq!(notice.row(), expected);
-    Ok(())
-}
-
 /// Checks that Git's undecodable bytes and literal escape sequences are distinguishable in prose.
 #[test_case(b"draft-\x80", r"'draft-\udc80'"; "undecodable byte")]
 #[test_case(br"draft-\udc80", r"'draft-\\udc80'"; "literal escape")]

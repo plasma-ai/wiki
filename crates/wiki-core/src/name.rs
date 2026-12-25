@@ -771,40 +771,15 @@ mod tests {
     use crate::git::Git;
     use crate::walk::PatternSource;
 
-    /// Checks that a scope recovers each unique on-disk spelling even on a
+    /// Checks that a scope takes only a unique spelling, including on a
     /// volume where the typed path itself cannot be opened.
     #[test]
-    fn scope_spelling_folds_case_and_composition() -> anyhow::Result<()> {
+    fn scope_spelling_uses_only_unique_matches() -> anyhow::Result<()> {
         static RUNNING: AtomicBool = AtomicBool::new(false);
         let temp = tempfile::tempdir()?;
         let stored = "team/Cafe\u{301}/Straße";
         fs::create_dir_all(temp.path().join(stored))?;
-        let exclusions = Exclusions::new(Vec::new());
-        let git = Git::new([]);
-        let mut listing = Listing::new(
-            temp.path().to_path_buf(),
-            PatternSource::Patterns(&exclusions),
-            &git,
-        );
-        for (typed, expected) in [
-            ("", ""),
-            (stored, stored),
-            ("TEAM/CAFÉ/STRASSE", stored),
-            ("TEAM/Missing/Next", "team/Missing/Next"),
-        ] {
-            let found = true_case(&mut listing, typed.as_bytes(), Context::new(&RUNNING))?;
-            assert_eq!(found, expected.as_bytes(), "{typed}");
-        }
-        Ok(())
-    }
-
-    /// Checks that matching ignores case around invalid bytes but preserves
-    /// each byte and never guesses between two matching entries.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn ambiguous_or_undecodable_names_keep_their_bytes() -> anyhow::Result<()> {
-        static RUNNING: AtomicBool = AtomicBool::new(false);
-        let temp = tempfile::tempdir()?;
+        #[cfg(target_os = "linux")]
         for name in [b"Twin".as_slice(), b"twin", b"A\xff"] {
             fs::create_dir(temp.path().join(OsStr::from_bytes(name)))?;
         }
@@ -816,9 +791,14 @@ mod tests {
             &git,
         );
         let mut lookup = |name: &[u8]| true_case(&mut listing, name, Context::new(&RUNNING));
-        assert_eq!(lookup(b"TWIN")?, b"TWIN");
-        assert_eq!(lookup(b"a\xff")?, b"A\xff");
-        assert_eq!(lookup(b"a\xfe")?, b"a\xfe");
+        assert_eq!(lookup("TEAM/CAFÉ/STRASSE".as_bytes())?, stored.as_bytes());
+        assert_eq!(lookup(b"TEAM/Missing/Next")?, b"team/Missing/Next");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(lookup(b"TWIN")?, b"TWIN");
+            assert_eq!(lookup(b"a\xff")?, b"A\xff");
+            assert_eq!(lookup(b"a\xfe")?, b"a\xfe");
+        }
         Ok(())
     }
 }

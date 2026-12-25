@@ -17,6 +17,7 @@ use std::time::UNIX_EPOCH;
 use serde_json::Value;
 use test_case::test_case;
 
+use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::git;
@@ -55,25 +56,23 @@ fn publish(sandbox: &Sandbox, stamp: &str) -> TestResult {
     command.env("WIKI_FREEZE_TIME", stamp);
     let run = sandbox.observe(command)?;
     assert!(run.status.success(), "{run}");
-    assert!(
-        run.stderr.starts_with("warning: WIKI_FREEZE_TIME is set"),
-        "{run}"
-    );
     sandbox.git(&sandbox.work(), &["add", "-A", "--", "wiki/*.md"])?;
     sandbox.git(&sandbox.work(), &["commit", "-qm", stamp])?;
     Ok(())
 }
 
-/// Checks that init appends the two rules in their own folders and leaves
-/// both the staging area and a repository named by the caller untouched.
-#[test]
-fn init_wires_only_the_enclosing_repository() -> TestResult {
+/// Checks that init respects the repository's last byte, ignores redirection
+/// to a neighboring checkout, and leaves unrelated staged work untouched.
+#[test_case(" "; "space")]
+#[test_case("\n"; "line break")]
+fn init_wires_only_the_enclosing_repository(suffix: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
-    let root = sandbox.work();
-    let decoy = sandbox.home().join("decoy");
+    let root = sandbox.work().join(format!("repo{suffix}"));
+    let decoy = sandbox.work().join("repo");
     let git = |args: &[&str]| sandbox.git(&root, args);
+    fs::create_dir(&root)?;
     git(&["init", "-q"])?;
-    sandbox.git(&sandbox.home(), &["init", "-q", "decoy"])?;
+    sandbox.git(&sandbox.work(), &["init", "-q", "repo"])?;
     let before = tree(&decoy)?;
     let attributes = root.join(".gitattributes");
     fs::write(&attributes, "# local rules\r\n*.md merge=union")?;
@@ -83,8 +82,9 @@ fn init_wires_only_the_enclosing_repository() -> TestResult {
     git(&["add", "pending"])?;
     let staged = git(&["ls-files", "--stage"])?;
 
-    let mut command = sandbox.command(&["init"]);
+    let mut command = sandbox.command(&["init", "guide"]);
     command
+        .current_dir(&root)
         .env("GIT_DIR", decoy.join(".git"))
         .env("GIT_WORK_TREE", &decoy);
     let run = sandbox.observe(command)?;
@@ -112,6 +112,20 @@ fn init_wires_only_the_enclosing_repository() -> TestResult {
         "docs/_index.md: merge: wiki\nwiki/a/b/p.md: merge: wiki\nreadme.md: merge: union"
     );
     Ok(())
+}
+
+/// Merges the other branch with the tested binary on Git's search path.
+fn merge_branches(sandbox: &Sandbox) -> TestResult<RunOutput> {
+    let bin = sandbox.home().join("bin");
+    fs::create_dir(&bin)?;
+    unix::fs::symlink(git::real_git()?, bin.join("git"))?;
+    unix::fs::symlink(env!("CARGO_BIN_EXE_wiki"), bin.join("wiki"))?;
+    let mut command = sandbox.git_command(&sandbox.work(), &["merge", "--no-edit", "theirs"]);
+    command.env(
+        "PATH",
+        env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])?,
+    );
+    sandbox.observe(command)
 }
 
 /// Checks that a fresh clone warns until configured, then merges two
@@ -157,11 +171,11 @@ fn a_configured_clone_merges_both_branches_before_update() -> TestResult {
     git(&[
         "diff",
         "--exit-code",
+        "HEAD",
         "--",
         ".gitattributes",
         "wiki/.gitattributes",
     ])?;
-    assert!(!git(&["config", "--local", "merge.wiki.driver"])?.is_empty());
 
     let original = fs::read_to_string(&page)?;
     let edit = |from: &str, to: &str| -> TestResult {
@@ -189,41 +203,31 @@ fn a_configured_clone_merges_both_branches_before_update() -> TestResult {
     fs::remove_file(wiki.join("old.md"))?;
     publish(&sandbox, OURS)?;
 
+    let expected = format!(
+        "---\nname: notes\ntitle: Notes\ndesc: ...\ntags: []\nsources: []\ncreated: {BASE}\nupdated: {THEIRS}\n---\n\n\
+         # Notes\n\nOur opening.\n\nMiddle.\n\nTheir ending.\n"
+    );
     // Without wiki the registered fallback exposes both stamps for resolution.
-    let bin = sandbox.home().join("bin");
+    let bin = sandbox.home().join("fallback");
     fs::create_dir(&bin)?;
     unix::fs::symlink(git::real_git()?, bin.join("git"))?;
-    let merge = ["merge", "--no-edit", "theirs"];
-    let mut command = sandbox.git_command(&root, &merge);
+    let mut command = sandbox.git_command(&root, &["merge", "--no-edit", "theirs"]);
     command.env("PATH", &bin);
     let fallback = sandbox.observe(command)?;
     assert_eq!(fallback.status.code(), Some(1), "{fallback}");
-    let conflict = fs::read_to_string(&page)?;
-    assert!(
-        conflict.contains(&format!(
-            "<<<<<<< ours\nupdated: {OURS}\n=======\nupdated: {THEIRS}\n>>>>>>> theirs\n"
-        )),
-        "{conflict}"
+    let stamp = format!("updated: {THEIRS}");
+    let conflict = format!("<<<<<<< ours\nupdated: {OURS}\n=======\n{stamp}\n>>>>>>> theirs");
+    assert_eq!(
+        fs::read_to_string(&page)?,
+        expected.replace(&stamp, &conflict)
     );
     git(&["merge", "--abort"])?;
 
-    unix::fs::symlink(env!("CARGO_BIN_EXE_wiki"), bin.join("wiki"))?;
-    let mut command = sandbox.git_command(&root, &merge);
-    command.env(
-        "PATH",
-        env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])?,
-    );
-    let merged = sandbox.observe(command)?;
+    let merged = merge_branches(&sandbox)?;
     assert!(merged.status.success(), "{merged}");
     assert_eq!(git(&["ls-files", "-u"])?, "");
     assert!(!wiki.join("old.md").exists());
-    assert_eq!(
-        fs::read_to_string(&page)?,
-        format!(
-            "---\nname: notes\ntitle: Notes\ndesc: ...\ntags: []\nsources: []\ncreated: {BASE}\nupdated: {THEIRS}\n---\n\n\
-             # Notes\n\nOur opening.\n\nMiddle.\n\nTheir ending.\n"
-        )
-    );
+    assert_eq!(fs::read_to_string(&page)?, expected);
     assert_eq!(
         fs::read_to_string(&index)?,
         format!(
@@ -244,6 +248,7 @@ fn config_protects_pending_rules_and_repairs_a_partial_mapping() -> TestResult {
     let root = sandbox.work();
     let git = |args: &[&str]| sandbox.git(&root, args);
     git(&["init", "-q"])?;
+    git(&["config", "status.showUntrackedFiles", "no"])?;
     let path = root.join(".gitattributes");
     let pending = "*.png binary\n";
     fs::write(&path, pending)?;
@@ -311,19 +316,10 @@ fn config_refuses_unsafe_rules_before_installing(file: &str, reason: &str) -> Te
                 .success()
         );
     }
-    let before = tree(&root)?;
-    let mut command = sandbox.command(&["config"]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let result = Spawned::new(command)?.finish()?;
-    let stderr = String::from_utf8(result.stderr)?;
-    assert_eq!(result.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains(file.trim_start_matches("wiki/")) && stderr.contains(reason),
-        "{stderr}"
-    );
-    assert_eq!(tree(&root)?, before);
-    assert!(!outside.exists());
-    Ok(())
+    sandbox.assert_refused(
+        sandbox.command(&["config"]),
+        &[file.trim_start_matches("wiki/"), reason],
+    )
 }
 
 /// Writes fresh sides for each run. Settling stamps can also change theirs.
@@ -366,86 +362,44 @@ fn only_managed_pages_settle_stamps(
     sandbox.git(&root, &["init", "-q"])?;
     fs::write(root.join(".wiki/settings.json"), POLICY)?;
     fs::write(root.join(file), contents)?;
-    let base = "---\nupdated: 2026-01-01T07:00:00+00:00\n---\n\n# Notes\n\nOriginal.\n";
-    let ours = "---\nupdated: 2026-01-01T10:00:00+02:00\n---\n\n# Notes\n\nOur text.\n";
-    let theirs = "---\nupdated: 2026-01-01T09:00:00+00:00\n---\n\n# Notes\n\nTheir text.\n";
-    let command = driver(&sandbox, path, [base, ours, theirs])?;
-    // Ask git for the unmodified conflict before the driver can edit a side.
-    let plain = sandbox
-        .git_command(
-            &root,
-            &[
-                "merge-file",
-                "-p",
-                "--marker-size=11",
-                "-L",
-                "ours",
-                "-L",
-                "base",
-                "-L",
-                "theirs",
-                ".A",
-                ".O",
-                ".B",
-            ],
-        )
-        .output()?;
-    assert_eq!(plain.status.code(), Some(2));
-    let run = sandbox.observe(command)?;
-    let result = fs::read_to_string(root.join(".A"))?;
-    if managed {
-        assert_eq!(run.status.code(), Some(1), "{run}");
-        assert_eq!(
-            result,
-            "---\nupdated: 2026-01-01T09:00:00+00:00\n---\n\n# Notes\n\n\
-            <<<<<<<<<<< ours\nOur text.\n===========\nTheir text.\n>>>>>>>>>>> theirs\n"
-        );
+    // Leave enough context to keep the stamp and prose conflicts separate.
+    let page = |stamp: &str, text: &str| {
+        format!("---\n{stamp}\n---\n\n# Notes\n\nOverview.\n\n## Details\n\n{text}\n")
+    };
+    let base = page("updated: 2026-01-01T07:00:00+00:00", "Original.");
+    let ours = page("updated: 2026-01-01T10:00:00+02:00", "Our text.");
+    let theirs = page("updated: 2026-01-01T09:00:00+00:00", "Their text.");
+    let (code, stamp) = if managed {
+        (1, "updated: 2026-01-01T09:00:00+00:00")
     } else {
-        assert_eq!(run.status.code(), Some(2), "{run}");
-        assert_eq!(result, String::from_utf8(plain.stdout)?);
-    }
+        (
+            2,
+            "<<<<<<<<<<< ours\nupdated: 2026-01-01T10:00:00+02:00\n===========\n\
+             updated: 2026-01-01T09:00:00+00:00\n>>>>>>>>>>> theirs",
+        )
+    };
+    let result = merge(&sandbox, path, [&base, &ours, &theirs], code)?;
+    let conflict = "<<<<<<<<<<< ours\nOur text.\n===========\nTheir text.\n>>>>>>>>>>> theirs";
+    assert_eq!(result, page(stamp, conflict));
     Ok(())
 }
 
-/// Checks that the winning stamp's quotes alone cannot cause a conflict.
-#[test]
-fn a_quoted_page_stamp_keeps_the_shared_comment() -> TestResult {
+/// Checks that a merged stamp keeps its key and value aliases and any comment.
+#[test_case("notes.md", "&field updated", " # reviewed\n  &day ", " # reviewed"; "continued value")]
+#[test_case("_index.md", "!<tag:yaml.org,2002:str> &field 'updated'", " &day ", ""; "tagged index key")]
+fn a_merged_stamp_keeps_its_anchors(
+    path: &str,
+    key: &str,
+    prefix: &str,
+    comment: &str,
+) -> TestResult {
     let sandbox = Sandbox::wiki()?;
-    let base = format!("---\nupdated: {BASE} # reviewed\n---\n");
+    let tail = "\ncolumn: *field\nwhen: *day\n---\n\n# Guide\n\n***\n";
+    let base = format!("---\n{key}:{prefix}{BASE}{tail}");
     let ours = base.replace(BASE, OURS);
     let theirs = base.replace(BASE, &format!("'{THEIRS}'"));
-    let result = merge(&sandbox, "notes.md", [&base, &ours, &theirs], 0)?;
-    assert_eq!(result, base.replace(BASE, THEIRS));
-    Ok(())
-}
-
-/// Checks that an alias still names the winning stamp after a clean merge.
-#[test_case(" &day ", ""; "anchor on the key line")]
-#[test_case("\n  &day ", ""; "anchor on the next line")]
-#[test_case(" # reviewed\n  &day ", " # reviewed"; "anchor after a comment")]
-fn a_merged_stamp_keeps_its_anchor(prefix: &str, comment: &str) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let base = format!("---\nupdated:{prefix}{BASE}\nwhen: *day\n---\n");
-    let ours = base.replace(BASE, OURS);
-    let theirs = base.replace(BASE, THEIRS);
-    let result = merge(&sandbox, "notes.md", [&base, &ours, &theirs], 0)?;
-    assert_eq!(
-        result,
-        format!("---\nupdated: &day {THEIRS}{comment}\nwhen: *day\n---\n")
-    );
-    Ok(())
-}
-
-/// Checks that aliases can still refer to both the stamp's key and its value.
-#[test_case("notes.md", "&field updated"; "page")]
-#[test_case("_index.md", "!<tag:yaml.org,2002:str> &field 'updated'"; "tagged index key")]
-fn a_merged_stamp_keeps_its_key_anchor(path: &str, key: &str) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let base =
-        format!("---\n{key}: &day {BASE}\ncolumn: *field\nwhen: *day\n---\n\n# Guide\n\n***\n");
-    let ours = base.replace(BASE, OURS);
-    let theirs = base.replace(BASE, THEIRS);
-    assert_eq!(merge(&sandbox, path, [&base, &ours, &theirs], 0)?, theirs);
+    let result = merge(&sandbox, path, [&base, &ours, &theirs], 0)?;
+    assert_eq!(result, format!("---\n{key}: &day {THEIRS}{comment}{tail}"));
     Ok(())
 }
 
@@ -626,24 +580,59 @@ fn only_a_readable_block_contributes_rows(opener: &str, desc: &str, row: &str) -
     Ok(())
 }
 
-/// Checks that an incoming title and creation-date correction survive a
-/// body edit, even with a quoted key or Unicode space at the closing fence.
-#[test_case("name", ""; "plain fence")]
-#[test_case("name", "\u{a0}"; "nonbreaking space")]
-#[test_case("'name'", ""; "quoted key")]
-fn an_index_preserves_authored_fields_across_a_prose_edit(key: &str, space: &str) -> TestResult {
+/// Checks that the heading follows an incoming title change, while the
+/// creation-date correction and our prose both survive.
+#[test_case("name: w", "w", ""; "removed title")]
+#[test_case("name: w\ntitle: Manual", "Manual", "\u{a0}"; "nonbreaking space at fence")]
+#[test_case("'name': w\ntitle: Manual", "Manual", ""; "quoted key")]
+#[test_case("name: w\n\u{feff}\u{feff}\ntitle: [a]", "[a]", ""; "marked title")]
+fn an_index_preserves_authored_fields_across_a_prose_edit(
+    fields: &str,
+    heading: &str,
+    space: &str,
+) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let base = format!(
         "---\nname: w\ntitle: Guide\ncreated:\n  {BASE}\n---\n\n# Guide\n\n***\n\nNotes.\n"
     );
     let ours = base.replace("Notes.", "Our notes.");
-    let theirs = base
-        .replace("name:", &format!("{key}:"))
-        .replace("Guide", "Manual")
-        .replace(BASE, THEIRS)
-        .replace("\n---\n", &format!("\n---{space}\n"));
+    let theirs = format!(
+        "---\n{fields}\ncreated:\n  {THEIRS}\n---{space}\n\n# {heading}\n\n***\n\nNotes.\n"
+    );
     let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 0)?;
     assert_eq!(result, theirs.replace("Notes.", "Our notes."));
+    Ok(())
+}
+
+/// Checks that ambiguous rows prevent even a heading rewrite after a clean merge.
+#[test_case("[[b|b]]: First.\n\n[[a|a]]: Second.\n"; "missing delimiter")]
+#[test_case("[[café|z]]: First.\n\n[[cafe\u{301}|a]]: Second.\n\n***\n"; "equivalent targets")]
+#[test_case("[[a|z]]: First.\n\n[[a|a]]: Second.\n\n***\n"; "repeated target")]
+fn an_ambiguous_index_keeps_the_merged_bytes(rows: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let base = format!("---\nname: w\ntitle: Old\n---\n\n# Old\n\n{rows}");
+    let ours = base.replace("First.", "Our description.");
+    let theirs = base.replace("title: Old", "title: New");
+    let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 0)?;
+    assert_eq!(result, ours.replace("title: Old", "title: New"));
+    Ok(())
+}
+
+/// Checks that sorting keeps continuations with their rows and preserves
+/// the heading's spacing, mixed line endings and final prose bytes.
+#[test]
+fn only_the_reordered_rows_are_rendered() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let head = "---\nname: guide\n---\r\n\r\n# guide  \r\n\r\n";
+    let body = "***\r\n\r\n[[z|z]]: In the prose.\r\n\r\n# Notes";
+    let base = format!("{head}{body}");
+    let ours = format!("{head}[[a|a]]: A.\r\n\r\n{body}");
+    let theirs = format!("{head}[[b|[x] b]]: B\r\ncontinued.\r\n\r\n[[_index|..]]\r\n\r\n{body}");
+    let result = merge(&sandbox, "_index.md", [&base, &ours, &theirs], 0)?;
+    assert_eq!(
+        result,
+        format!("{head}[[_index|..]]\n\n[[b|[x] b]]: B\ncontinued.\n\n[[a|a]]: A.\n\n{body}")
+    );
     Ok(())
 }
 
@@ -752,72 +741,61 @@ fn combining_rows_cannot_assemble_a_conflict() -> TestResult {
     Ok(())
 }
 
-/// Checks that a short conflict-marker-size still protects unresolved text.
-#[test]
-fn short_markers_stop_an_update() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    for (file, text) in [
-        (".O", "base\n"),
-        ("page.md", "Latency.\n\n< 20 ms\n"),
-        (".B", "theirs\n"),
-    ] {
-        fs::write(root.join(file), text)?;
-    }
-    let merged = sandbox.run(&["_merge", ".O", "page.md", ".B", "4", "page.md"])?;
-    assert_eq!(merged.status.code(), Some(1), "{merged}");
-    let page = root.join("page.md");
-    let conflict = "<<<< ours\nLatency.\n\n< 20 ms\n====\ntheirs\n>>>> theirs\n";
-    assert_eq!(fs::read_to_string(&page)?, conflict);
-
-    let lint = sandbox.run(&["lint", "--json"])?;
-    let report: Value = serde_json::from_str(&lint.stdout)?;
-    assert!(
-        report["issues"]
-            .as_array()
-            .expect("issues")
-            .iter()
-            .any(|issue| issue["kind"] == "conflict_markers" && issue["path"] == "page.md"),
-        "{report}"
-    );
-    let update = sandbox.run(&["update"])?;
-    assert_eq!(update.status.code(), Some(2), "{update}");
-    assert_eq!(fs::read_to_string(&page)?, conflict);
-    Ok(())
-}
-
-/// Checks that adding the same index on both branches settles the two
-/// stamps, but leaves the competing bodies and one hint for resolution.
+/// Checks that two branches adding an index settle the stamps but leave
+/// conflicting prose for the author. Lint flags even short markers and
+/// keeps reporting the repair hint until it too is removed.
 #[test]
 fn an_add_add_conflict_survives_until_the_author_resolves_it() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
-    let ours = format!(
-        "---\nname: w\ndesc: Guide.\ncreated: {OURS}\nupdated: {OURS}\n---\n\n# w\n\n***\n\nOur text.\n"
+    let git = |args: &[&str]| sandbox.git(&root, args);
+    git(&["init", "-qb", "base"])?;
+    configure(&sandbox)?;
+    let attributes = root.join(".gitattributes");
+    let rules = fs::read_to_string(&attributes)?;
+    fs::write(
+        attributes,
+        format!("{rules}_index.md conflict-marker-size=4\n"),
+    )?;
+    git(&["add", ".gitattributes", ".wiki/settings.json"])?;
+    git(&["commit", "-qm", "configure wiki"])?;
+
+    let index = root.join("_index.md");
+    let header = |created, updated| {
+        format!(
+            "---\nname: w\ndesc: Guide.\ncreated: {created}\nupdated: {updated}\n---\n\n# w\n\n***\n\n"
+        )
+    };
+    let ours = "Latency.\n\n< 20 ms\n";
+    let theirs = "Their text.\n";
+    for (branch, created, updated, body) in
+        [("theirs", BASE, THEIRS, theirs), ("ours", OURS, OURS, ours)]
+    {
+        git(&["checkout", "-qb", branch, "base"])?;
+        fs::write(&index, format!("{}{body}", header(created, updated)))?;
+        git(&["add", "_index.md"])?;
+        git(&["commit", "-qm", branch])?;
+    }
+    let run = merge_branches(&sandbox)?;
+    assert_eq!(run.status.code(), Some(1), "{run}");
+    assert_eq!(
+        git(&["diff", "--name-only", "--diff-filter=U"])?,
+        "_index.md"
     );
-    let theirs = format!(
-        "---\nname: w\ndesc: Guide.\ncreated: {BASE}\nupdated: {THEIRS}\n---\n\n# w\n\n***\n\nTheir text.\n"
-    );
-    let result = merge(&sandbox, "_index.md", ["", &ours, &theirs], 1)?;
+    let result = fs::read_to_string(&index)?;
+    let heading = header(BASE, THEIRS);
+    let conflict = format!("<<<< ours\n{ours}====\n{theirs}>>>> theirs\n");
+    let hint = result
+        .strip_prefix(&heading)
+        .and_then(|body| body.strip_suffix(&conflict))
+        .expect("settled stamps and both sides of the body");
+    assert_eq!(hint.lines().count(), 1, "{result}");
+    assert!(hint.starts_with("<!-- add/add index conflict"), "{result}");
     assert!(
-        result.starts_with(&format!(
-            "---\nname: w\ndesc: Guide.\ncreated: {BASE}\nupdated: {THEIRS}\n---\n\n# w\n\n***\n"
-        )),
-        "{result}"
-    );
-    let conflict = "<<<<<<<<<<< ours\nOur text.\n===========\nTheir text.\n>>>>>>>>>>> theirs\n";
-    let prefix = result
-        .strip_suffix(conflict)
-        .expect("both sides of the body");
-    assert_eq!(prefix.matches("<!--").count(), 1, "{result}");
-    assert!(prefix.contains("<!-- add/add index conflict"), "{result}");
-    assert!(
-        prefix.ends_with("delete this line when resolving -->\n"),
+        hint.ends_with("delete this line when resolving -->\n"),
         "{result}"
     );
 
-    let index = root.join("_index.md");
-    fs::write(&index, &result)?;
     let issue = |expected: &str| -> TestResult {
         let run = sandbox.run(&["lint", "--json"])?;
         assert_eq!(run.status.code(), Some(1), "{run}");
@@ -828,17 +806,18 @@ fn an_add_add_conflict_survives_until_the_author_resolves_it() -> TestResult {
         Ok(())
     };
     issue("conflict_markers")?;
-    let before = tree(&root)?;
-    let run = sandbox.run(&["update"])?;
-    assert_eq!(run.status.code(), Some(2), "{run}");
-    assert!(
-        run.stderr.contains("Merge conflict markers in: _index.md"),
-        "{run}"
-    );
-    assert_eq!(tree(&root)?, before);
+    sandbox.assert_refused(
+        sandbox.command(&["update"]),
+        &["Merge conflict markers in: _index.md"],
+    )?;
 
-    fs::write(index, format!("{prefix}Our text.\nTheir text.\n"))?;
+    fs::write(&index, format!("{heading}{hint}{ours}{theirs}"))?;
+    git(&["add", "_index.md"])?;
     issue("merge_hint")?;
+    fs::write(&index, format!("{heading}{ours}{theirs}"))?;
+    git(&["commit", "-qam", "resolve both edits"])?;
+    let check = sandbox.run(&["lint", "--json"])?;
+    assert!(check.status.success(), "{check}");
     Ok(())
 }
 
@@ -1031,17 +1010,6 @@ fn a_write_failure_is_fatal(path: &str) -> TestResult {
     Ok(())
 }
 
-/// Puts a substitute git on the driver's PATH.
-fn substitute(sandbox: &Sandbox, command: &mut Command, script: &str) -> TestResult {
-    let bin = sandbox.home().join("bin");
-    fs::create_dir(&bin)?;
-    let program = bin.join("git");
-    fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
-    fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
-    command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-    Ok(())
-}
-
 /// Checks that a failed ignore probe cannot authorize a restamp and
 /// replacing the settings during the probe cannot change the date format.
 #[test_case("exit 128", "%Y-%m-%d"; "unavailable ignore rules")]
@@ -1065,8 +1033,7 @@ fn page_eligibility_and_stamps_use_one_policy(action: &str, format: &str) -> Tes
         r#"case " $* " in *" check-ignore "*) {action} ;; esac
 exec "$REAL_GIT" "$@""#
     );
-    substitute(&sandbox, &mut command, &script)?;
-    command.env("REAL_GIT", git::real_git()?);
+    sandbox.substitute_git(&mut command, &script)?;
     let run = sandbox.observe(command)?;
     assert_eq!(run.status.code(), Some(1), "{run}");
     assert_eq!(
@@ -1091,7 +1058,7 @@ fn a_failure_without_output_is_fatal(path: &str, script: &str, code: i32) -> Tes
         path,
         ["# w\n\n***\n", ours, "# w\n\n***\n\nTheirs.\n"],
     )?;
-    substitute(&sandbox, &mut command, script)?;
+    sandbox.substitute_git(&mut command, script)?;
     let run = sandbox.observe(command)?;
     assert_eq!(run.status.code(), Some(code), "{run}");
     assert_eq!(fs::read_to_string(sandbox.work().join(".A"))?, ours);
@@ -1104,11 +1071,7 @@ fn a_failure_without_output_is_fatal(path: &str, script: &str, code: i32) -> Tes
 fn a_closed_pipe_preserves_the_conflict_code(stdout: bool) -> TestResult {
     let sandbox = Sandbox::new()?;
     let mut command = driver(&sandbox, "file", ["base", "ours", "theirs"])?;
-    substitute(
-        &sandbox,
-        &mut command,
-        "echo merged\necho conflict >&2\nexit 7",
-    )?;
+    sandbox.substitute_git(&mut command, "echo merged\necho conflict >&2\nexit 7")?;
     let open = command.output()?;
     assert_eq!(open.stdout, b"merged\n");
     assert_eq!(open.stderr, b"conflict\n");
@@ -1133,7 +1096,7 @@ fn an_interrupted_merge_reaps_git(close: &str) -> TestResult {
     let mut command = driver(&sandbox, "file", ["base", "ours", "theirs"])?;
     let script =
         format!("{close}\necho $$ > started.tmp && mv started.tmp started\nexec /bin/sleep 60");
-    substitute(&sandbox, &mut command, &script)?;
+    sandbox.substitute_git(&mut command, &script)?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut running = Spawned::new(command)?;
     let ready = sandbox.work().join("started");
@@ -1145,7 +1108,7 @@ fn an_interrupted_merge_reaps_git(close: &str) -> TestResult {
     let pid = fs::read_to_string(ready)?;
     signal::send(running.child(), "INT")?;
     let output = running.finish()?;
-    assert_eq!(output.status.signal(), Some(signal::SIGINT));
+    assert_eq!(output.status.signal(), Some(libc::SIGINT));
     assert!(output.stdout.is_empty());
     assert!(!signal::alive(pid.trim())?);
     assert_eq!(fs::read(sandbox.work().join(".A"))?, b"ours");

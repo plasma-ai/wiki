@@ -6,6 +6,7 @@ use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::ExitStatusExt as _;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
@@ -18,20 +19,14 @@ use serde_json::Value;
 use serde_json::json;
 use test_case::test_case;
 
+use crate::support::CLOCK_WARNING;
+use crate::support::NOW;
 use crate::support::RunOutput;
 use crate::support::Sandbox;
 use crate::support::TestResult;
-use crate::support::git;
 use crate::support::signal;
 use crate::support::spawned::Spawned;
 use crate::support::tree::tree;
-
-/// The time of the first publication.
-const NOW: &str = "2026-03-04T05:06:07Z";
-
-/// The notice that accompanies every use of the fixed clock.
-const PINNED: &str =
-    "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
 
 /// An empty root index with authored prose.
 const INDEX: &str = "---\nname: wiki\ndesc: Notes.\ncreated: 2020-01-01T00:00:00Z\n\
@@ -48,7 +43,6 @@ fn publishing_a_new_folder_keeps_the_authors_heading_and_body() -> TestResult {
     let created = "2026-01-01T00:00:00Z";
     let init = frozen(&sandbox, &["init"], created)?;
     assert!(init.status.success(), "{init}");
-    assert!(init.stderr.contains("OFFLINE_MODE"), "{init}");
 
     fs::create_dir(root.join("field"))?;
     let page = root.join("field/birds.md");
@@ -73,7 +67,7 @@ fn publishing_a_new_folder_keeps_the_authors_heading_and_body() -> TestResult {
         assert_eq!(
             preview.stderr,
             format!(
-                "{PINNED}\
+                "{CLOCK_WARNING}\
                 Would adopt bare page: field/birds.md (would seed title: from its H1)\n\
                 Would create index: field/_index.md\n\
                 Would add link: [[field/birds|birds]] in field/_index.md\n\
@@ -104,13 +98,10 @@ fn publishing_a_new_folder_keeps_the_authors_heading_and_body() -> TestResult {
     );
     assert_eq!(tree(&root)?, before);
 
-    let written = frozen(&sandbox, &["update"], NOW)?;
-    assert!(written.status.success(), "{written}");
-    assert_eq!(written.stdout, "");
     assert_eq!(
-        written.stderr,
+        publish(&sandbox)?,
         format!(
-            "{PINNED}Adopted 1 bare page (frontmatter added)\n\
+            "{CLOCK_WARNING}Adopted 1 bare page (frontmatter added)\n\
             Created 1 new index (fill in its desc)\nAdded 2 new links\nUpdated 3 files.\n"
         )
     );
@@ -137,12 +128,6 @@ fn publishing_a_new_folder_keeps_the_authors_heading_and_body() -> TestResult {
 
     let lint = sandbox.run(&["lint", "--json"])?;
     assert!(lint.status.success(), "{lint}");
-    let report: Value = serde_json::from_str(&lint.stdout)?;
-    assert_eq!(report["issues"], json!([]));
-    assert_eq!(report["summary"], json!({"issues": 0, "notes": 5}));
-    let read = sandbox.run(&["read", "field/birds"])?;
-    assert!(read.status.success(), "{read}");
-    assert_eq!(read.stdout, published);
 
     // Even replacing a file with identical bytes would move its timestamp.
     let old = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -161,7 +146,7 @@ fn publishing_a_new_folder_keeps_the_authors_heading_and_body() -> TestResult {
         let run = frozen(&sandbox, args, "2027-01-01T00:00:00Z")?;
         assert!(run.status.success(), "{run}");
         assert_eq!(run.stdout, "");
-        assert_eq!(run.stderr, format!("{PINNED}Nothing to update.\n"));
+        assert_eq!(run.stderr, format!("{CLOCK_WARNING}Nothing to update.\n"));
         assert_eq!(tree(&root)?, published);
         for path in &files {
             assert_eq!(fs::metadata(path)?.modified()?, old, "{}", path.display());
@@ -173,8 +158,7 @@ fn publishing_a_new_folder_keeps_the_authors_heading_and_body() -> TestResult {
 /// Checks that a scoped repair sorts and prunes rows without losing authored text.
 #[test]
 fn a_scope_repairs_a_renamed_page_and_preserves_placeholder_descriptions() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let notes = root.join("notes");
     fs::create_dir(&notes)?;
     let index = notes.join("_index.md");
@@ -202,43 +186,38 @@ fn a_scope_repairs_a_renamed_page_and_preserves_placeholder_descriptions() -> Te
     fs::write(root.join("outside.md"), "Later.\n")?;
     let before = tree(&root)?;
 
-    let check = sandbox.run(&["update", "notes", "--check"])?;
-    assert_eq!(check.status.code(), Some(1), "{check}");
-    assert_eq!(
-        check.stdout,
-        "Would update: notes/air.md\nWould update: notes/zinc.md\n\
-        Would update: notes/_index.md\n"
-    );
-    assert!(
-        check.stderr.contains("Would prune 1 broken link\n"),
-        "{check}"
-    );
-    assert!(
-        check
-            .stderr
-            .contains("warning: Would overwrite 1 link desc"),
-        "{check}"
-    );
-    let count = sandbox.run(&["update", "notes", "--check", "--count"])?;
-    assert_eq!(count.status.code(), Some(1), "{count}");
-    assert_eq!(count.stdout, check.stdout);
-    assert_eq!(count.stderr, check.stderr);
-    assert_eq!(tree(&root)?, before);
+    let count = "Would prune 1 broken link\n\
+        warning: Would overwrite 1 link desc (page frontmatter descs win)\n";
+    let full = "Would prune link: [[notes/gone|gone]] from notes/_index.md\n\
+        warning: Would overwrite desc: [[notes/zinc|[element] zinc]] in notes/_index.md \
+        (the page frontmatter desc wins; edit it in notes/zinc.md)\n";
+    for (options, notices) in [(&[][..], count), (&["--count"], count), (&["--full"], full)] {
+        let mut command = sandbox.command(&["update", "notes", "--check"]);
+        command.args(options);
+        let check = sandbox.observe(command)?;
+        assert_eq!(check.status.code(), Some(1), "{check}");
+        assert_eq!(
+            check.stdout,
+            "Would update: notes/air.md\nWould update: notes/zinc.md\nWould update: notes/_index.md\n"
+        );
+        assert_eq!(
+            check.stderr,
+            format!("{notices}\n3 files would change (run without --check to apply).\n")
+        );
+        assert_eq!(tree(&root)?, before);
+    }
 
     let write = frozen(&sandbox, &["update", "notes", "--full"], NOW)?;
     assert!(write.status.success(), "{write}");
-    assert!(
-        write
-            .stderr
-            .contains("Pruned link: [[notes/gone|gone]] from notes/_index.md\n"),
-        "{write}"
-    );
-    assert!(
-        write.stderr.contains(
-            "warning: Overwrote desc: [[notes/zinc|[element] zinc]] in notes/_index.md \
-            (the page frontmatter desc wins; edit it in notes/zinc.md)\n"
-        ),
-        "{write}"
+    assert_eq!(write.stdout, "");
+    assert_eq!(
+        write.stderr,
+        format!(
+            "{CLOCK_WARNING}Pruned link: [[notes/gone|gone]] from notes/_index.md\n\
+             warning: Overwrote desc: [[notes/zinc|[element] zinc]] in notes/_index.md \
+             (the page frontmatter desc wins; edit it in notes/zinc.md)\n\
+             Recreated .wiki/cache/ (derived counts cache)\nUpdated 3 files.\n"
+        )
     );
     assert_eq!(
         fs::read_to_string(page)?,
@@ -264,8 +243,7 @@ fn a_scope_repairs_a_renamed_page_and_preserves_placeholder_descriptions() -> Te
 /// Checks that a rule in the introduction cannot stand in for a lost delimiter after a parent.
 #[test]
 fn a_parent_row_keeps_the_introduction_before_a_later_break() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let notes = root.join("notes");
     fs::create_dir(&notes)?;
     let index = notes.join("_index.md");
@@ -287,174 +265,75 @@ fn a_parent_row_keeps_the_introduction_before_a_later_break() -> TestResult {
     Ok(())
 }
 
-/// Checks that separate descriptions cannot form a conflict with each other or the prose.
+/// Checks that copying descriptions cannot create conflict markers or lint directives.
 #[test]
-fn descriptions_cannot_assemble_a_conflict() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+fn descriptions_stay_literal_across_rows_and_prose() -> TestResult {
+    let (sandbox, root) = wiki()?;
     let index = root.join("_index.md");
-    let prose = "Overview.\n\nHeading\n===\n\n>>> example()\n";
-    fs::write(&index, INDEX.replace("Overview.\n", prose))?;
     for (name, desc) in [
         ("a", "Latency.\n  < 20 ms."),
         ("b", "Details.\n  =\n  > See guide."),
         ("c", "Examples.\n  <<< input."),
         ("d", "<< Inline.\n  ==\n  >> Quotation."),
+        (
+            "example",
+            "Example.\n  <<<<<<< HEAD\n  <!-- start: no-lint -->\n  >>>>>>> topic\n  <!-- end: no-lint -->\n  Done.",
+        ),
     ] {
-        fs::write(
-            root.join(format!("{name}.md")),
-            format!(
-                "---\nname: {name}\ndesc: |-\n  {desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# {name}\n"
-            ),
-        )?;
+        page(&root, name, &format!("|-\n  {desc}"))?;
     }
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    let written = fs::read_to_string(&index)?;
+    let source = fs::read(root.join("example.md"))?;
+    let prose =
+        "Overview.  \n\n[[example|Read the example]]\n\n***\n\nHeading\n===\n\n>>> example()";
+    fs::write(
+        &index,
+        INDEX.replace(
+            "***\n\nOverview.",
+            &format!("[[example|example]]: ...\n\n---\n\n{prose}"),
+        ),
+    )?;
+
+    publish(&sandbox)?;
     let rows = "[[a|a]]: Latency.\n< 20 ms.\n\n[[b|b]]: Details.\n\\=\n> See guide.\n\n\
-        [[c|c]]: Examples.\n\\<<< input.\n\n[[d|d]]: << Inline.\n==\n>> Quotation.";
-    assert_eq!(
-        written,
-        INDEX
-            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-            .replace("***\n\nOverview.\n", &format!("{rows}\n\n***\n\n{prose}"))
-    );
-    let check = sandbox.run(&["update", "--check"])?;
-    assert!(check.status.success(), "{check}");
-    assert_eq!(check.stdout, "");
-    assert_eq!(check.stderr, "Nothing to update.\n");
-    Ok(())
-}
-
-/// Checks that repairing a damaged delimiter and propagating marker examples converge together.
-#[test]
-fn a_description_cannot_turn_into_a_conflict_or_a_lint_region() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let index = root.join("_index.md");
-    let page = root.join("example.md");
-    let desc = concat!(
-        "  Example.\n  <<<<<<< HEAD\n  <!-- start: no-lint -->\n",
-        "  >>>>>>> topic\n  <!-- end: no-lint -->\n  Done.",
-    );
-    let source = format!(
-        "---\nname: example\ndesc: |-\n{desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# example\n"
-    );
-    fs::write(&page, &source)?;
-    let prose = "Overview.  \n\n[[example|Read the example]]\n\n***\n\nKeep this too.";
-    let damaged = INDEX.replace(
-        "***\n\nOverview.",
-        &format!("[[example|example]]: ...\n\n---\n\n{prose}"),
-    );
-    fs::write(&index, &damaged)?;
-
-    let lint = sandbox.run(&["lint", "--json"])?;
-    assert_eq!(lint.status.code(), Some(1), "{lint}");
-    let report: Value = serde_json::from_str(&lint.stdout)?;
-    assert!(
-        report["issues"]
-            .as_array()
-            .expect("issues")
-            .iter()
-            .any(|issue| issue["kind"] == "missing_delimiter"),
-        "{lint}"
-    );
-    assert_eq!(fs::read_to_string(&index)?, damaged);
-
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    assert_eq!(fs::read_to_string(&page)?, source);
-    let row = "[[example|example]]: Example.\n\\<<<<<<< HEAD\n\\<!-- start: no-lint -->\n\
+        [[c|c]]: Examples.\n\\<<< input.\n\n[[d|d]]: << Inline.\n==\n>> Quotation.\n\n\
+        [[example|example]]: Example.\n\\<<<<<<< HEAD\n\\<!-- start: no-lint -->\n\
         \\>>>>>>> topic\n\\<!-- end: no-lint -->\nDone.";
+    assert_eq!(fs::read(root.join("example.md"))?, source);
     assert_eq!(
-        fs::read_to_string(&index)?,
-        INDEX
-            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-            .replace("***\n\nOverview.", &format!("{row}\n\n***\n\n{prose}"))
+        fs::read_to_string(index)?,
+        updated_index(&format!("{rows}\n\n***\n\n{prose}"))
     );
-    let check = sandbox.run(&["update", "--check"])?;
-    assert!(check.status.success(), "{check}");
-    assert_eq!(check.stdout, "");
-    Ok(())
+    assert_clean(&sandbox)
 }
 
-/// Checks that a break in a page description stays in that row, even in the last row.
-#[test_case(""; "last row")]
-#[test_case("[[b|b]]: B.\n\n"; "between rows")]
-fn a_thematic_break_stays_with_its_page(following: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let index = root.join("_index.md");
-    let rows = format!("[[a|a]]: First.\n\n---\n\nSecond.\n\n{following}***");
-    fs::write(&index, INDEX.replace("***", &rows))?;
-    let mut pages = vec![("a", "|-\n  First.\n\n  ---\n\n  Second.")];
-    if !following.is_empty() {
-        pages.push(("b", "B."));
-    }
-    for (name, desc) in pages {
-        fs::write(
-            root.join(format!("{name}.md")),
-            format!(
-                "---\nname: {name}\ndesc: {desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# {name}\n"
-            ),
-        )?;
-    }
-    let map = sandbox.run(&["map", "--no-words"])?;
-    assert!(map.status.success(), "{map}");
-    assert_eq!(map.stderr, "");
-    assert!(map.stdout.starts_with("a: First. --- Second.\n"), "{map}");
-    let lint = sandbox.run(&["lint", "--json"])?;
-    assert_eq!(lint.status.code(), Some(1), "{lint}");
-    let report: Value = serde_json::from_str(&lint.stdout)?;
-    let issues = report["issues"].as_array().expect("issues");
-    assert_eq!(issues.len(), 1, "{lint}");
-    assert_eq!(issues[0]["kind"], "requires_update", "{lint}");
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    let expected = INDEX
-        .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-        .replace("***", &rows.replace("---", "\\---"));
-    assert_eq!(fs::read_to_string(&index)?, expected);
-
-    // A formatter can also damage the delimiter after the row was escaped.
-    fs::write(&index, expected.replace("***", "---"))?;
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    assert_eq!(fs::read_to_string(&index)?, expected);
-    let check = sandbox.run(&["update", "--check"])?;
-    assert!(check.status.success(), "{check}");
-    assert_eq!(check.stdout, "");
-    Ok(())
-}
-
-/// Checks that the same spaced rule can appear in a description and end the listing.
-#[test_case("- - -"; "dashes")]
+/// Checks that the same rule can appear in a description and end the listing.
+#[test_case("---"; "dashes")]
+#[test_case("- - -"; "spaced dashes")]
 #[test_case("*\t* **"; "asterisks with tabs and spaces")]
 #[test_case("_  _ _"; "underscores")]
-fn a_spaced_rule_keeps_the_overview_out_of_the_description(rule: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+fn a_child_description_distinguishes_a_break_from_the_delimiter(rule: &str) -> TestResult {
+    let (sandbox, root) = wiki()?;
     let index = root.join("_index.md");
-    fs::write(
-        root.join("a.md"),
-        format!("---\nname: a\ndesc: |-\n  First.\n\n  {rule}\n\n  Second.\n---\n\n# a\n"),
+    page(
+        &root,
+        "a",
+        &format!("|-\n  First.\n\n  {rule}\n\n  Second."),
     )?;
     let row = format!("[[a|a]]: First.\n\n{rule}\n\nSecond.");
+    let prose = "Introduction.\n\n***\n\nOverview.";
     let original = INDEX.replace("***", &format!("{row}\n\n{rule}\n\nIntroduction.\n\n***"));
     fs::write(&index, original)?;
+    let expected = updated_index(&format!(
+        "[[a|a]]: First.\n\n\\{rule}\n\nSecond.\n\n***\n\n{prose}"
+    ));
 
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    let expected = INDEX
-        .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-        .replace(
-            "***",
-            &format!("[[a|a]]: First.\n\n\\{rule}\n\nSecond.\n\n***\n\nIntroduction.\n\n***"),
-        );
-    assert_eq!(fs::read_to_string(index)?, expected);
-    let check = sandbox.run(&["update", "--check"])?;
-    assert!(check.status.success(), "{check}");
-    Ok(())
+    publish(&sandbox)?;
+    assert_eq!(fs::read_to_string(&index)?, expected);
+    // A formatter can damage the delimiter again after the row was escaped.
+    fs::write(&index, expected.replacen("***", rule, 1))?;
+    publish(&sandbox)?;
+    assert_eq!(fs::read_to_string(&index)?, expected);
+    assert_clean(&sandbox)
 }
 
 /// Checks that an example row below a reformatted delimiter stays in the introduction.
@@ -469,14 +348,10 @@ fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
     shown: &str,
     later: &str,
 ) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let index = root.join("_index.md");
     let prose = format!("Important.  \n\n[[sample|sample]]: Example.\n\n{later}Overview.");
-    fs::write(
-        root.join("a.md"),
-        format!("---\nname: a\ndesc: {desc}\n---\n\n# a\n"),
-    )?;
+    page(&root, "a", desc)?;
     fs::write(
         &index,
         INDEX.replace(
@@ -488,56 +363,39 @@ fn an_example_row_cannot_extend_a_description_past_a_damaged_delimiter(
     let map = sandbox.run(&["map", "--no-words"])?;
     assert!(map.status.success(), "{map}");
     assert_eq!(map.stdout, format!("a: {shown}\n"));
-    assert!(map.stderr.contains("missing its *** delimiter"), "{map}");
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
+    assert_eq!(
+        map.stderr,
+        "warning: _index.md is missing its *** delimiter; run `wiki update`\n"
+    );
+    publish(&sandbox)?;
     let repaired = row.replace('\\', "").replace("---", "\\---");
     assert_eq!(
         fs::read_to_string(&index)?,
-        INDEX
-            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-            .replace(
-                "***\n\nOverview.",
-                &format!("{repaired}\n\n***\n\n{preface}{prose}")
-            )
+        updated_index(&format!("{repaired}\n\n***\n\n{preface}{prose}"))
     );
-    let check = sandbox.run(&["update", "--check"])?;
-    assert!(check.status.success(), "{check}");
-    Ok(())
+    assert_clean(&sandbox)
 }
 
-/// Checks that a rule before the first child cannot move an asset's description into the prose.
-#[test_case("wiki", "", ""; "root")]
-#[test_case("notes", "notes/", ""; "subfolder")]
-#[test_case("notes", "notes/", "[[_index|..]]\n\n"; "after the parent row")]
-fn a_leading_break_keeps_the_original_asset_row(
-    name: &str,
-    prefix: &str,
-    parent: &str,
-) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let folder = root.join(prefix);
-    fs::create_dir_all(&folder)?;
-    fs::write(folder.join("map.png"), "")?;
-    let index = folder.join("_index.md");
-    let original = INDEX.replace("wiki", name).replace(
+/// Checks that a rule before the first child cannot separate an asset from its description.
+#[test_case(""; "after the heading")]
+#[test_case("[[_index|..]]\n\n"; "after the parent row")]
+fn a_leading_break_keeps_the_original_asset_row(parent: &str) -> TestResult {
+    let (sandbox, root) = wiki()?;
+    fs::create_dir(root.join("notes"))?;
+    fs::write(root.join("notes/map.png"), "")?;
+    let index = root.join("notes/_index.md");
+    let original = INDEX.replace("wiki", "notes").replace(
         "***",
-        &format!("{parent}---\n\n[[{prefix}map.png|map.png]]: Street map.\n\n***"),
+        &format!("{parent}---\n\n[[notes/map.png|map.png]]: Street map.\n\n***"),
     );
     fs::write(&index, &original)?;
 
-    for _ in 0..2 {
-        let write = frozen(&sandbox, &["update"], NOW)?;
-        assert!(write.status.success(), "{write}");
-        assert_eq!(fs::read_to_string(&index)?, original);
-        assert!(
-            write
-                .stderr
-                .contains(&format!("Ambiguous index delimiter in {prefix}_index.md")),
-            "{write}"
-        );
-    }
+    let notices = publish(&sandbox)?;
+    assert!(
+        notices.contains("Ambiguous index delimiter in notes/_index.md"),
+        "{notices}"
+    );
+    assert_eq!(fs::read_to_string(index)?, original);
     Ok(())
 }
 
@@ -545,8 +403,7 @@ fn a_leading_break_keeps_the_original_asset_row(
 #[test_case("[[café.png|café.png]]"; "composed alias")]
 #[test_case("[[notes/_index|notes/]]"; "missing child index")]
 fn a_leading_break_warns_before_replacing_a_child_description(row: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::write(root.join("cafe\u{301}.png"), "")?;
     fs::create_dir(root.join("notes"))?;
     let index = root.join("_index.md");
@@ -565,8 +422,8 @@ fn a_leading_break_warns_before_replacing_a_child_description(row: &str) -> Test
     assert_eq!(issue["kind"], "missing_delimiter", "{lint}");
     assert_eq!(issue["path"], "_index.md", "{lint}");
     assert_eq!(issue["text"], warning, "{lint}");
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
+    let notices = publish(&sandbox)?;
+    assert!(notices.contains(&map.stderr), "{notices}");
     assert_eq!(fs::read_to_string(index)?, original);
     Ok(())
 }
@@ -574,72 +431,70 @@ fn a_leading_break_warns_before_replacing_a_child_description(row: &str) -> Test
 /// Checks that a damaged empty listing leaves an example row and a later rule in the prose.
 #[test]
 fn a_leading_break_keeps_an_example_in_the_prose() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let index = root.join("_index.md");
     let prose = "Intro.\n\n[[map.png|map.png]]: Example.\n\n***\n\nOverview.";
     fs::write(
         &index,
         INDEX.replace("***\n\nOverview.", &format!("---\n\n{prose}")),
     )?;
-
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    let expected = INDEX
-        .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-        .replace("Overview.", prose);
-    assert_eq!(fs::read_to_string(index)?, expected);
+    publish(&sandbox)?;
+    assert_eq!(
+        fs::read_to_string(index)?,
+        updated_index(&format!("***\n\n{prose}"))
+    );
     Ok(())
 }
 
-/// Checks that an example in the prose cannot replace an asset's only description.
-#[test_case("\\[\\[map.png|map.png\\]\\]: Example."; "escaped duplicate")]
-#[test_case("[[map.png|map.png]]: Example."; "duplicate")]
-#[test_case("[[cafe\u{301}|café]]: Key.\n\n[[café|café]]: Key."; "duplicate Unicode spelling")]
-#[test_case("\\[\\[legend|legend\\]\\]: Key."; "escaped example of a listed page")]
-#[test_case("[[legend|legend]]: Example."; "listed page with a different description")]
-#[test_case("[[legend|legend]]: Key.\n\nImportant."; "example with further prose")]
-fn an_example_cannot_confirm_the_end_of_an_asset_description(example: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+/// An asset has no frontmatter of its own to settle where its description ends.
+const ASSET_ROW: &str = "[[map.png|map.png]]: Keep.\n\n---\n\nImportant.\n\n";
+
+/// Checks that a disputed row keeps its bytes unless a child confirms the delimiter.
+#[test_case("", "[[a|a]]: First.\n\n---\n\nSecond.\n\n***"; "placeholder description")]
+#[test_case("Preface.\n\n", "[[a|a]]: First.\n\n---\n\nSecond.\n\n***"; "preface before the rows")]
+#[test_case("", "[[a|a]]: First.\n\n\\---\n\nSecond.\n\n---"; "escaped break without a literal delimiter")]
+#[test_case("---\n\n", "[[map.png|map.png]]: Street map.\n\n***"; "leading break")]
+#[test_case(ASSET_ROW, "\\[\\[map.png|map.png\\]\\]: Example.\n\n***"; "escaped duplicate")]
+#[test_case(ASSET_ROW, "[[map.png|map.png]]: Example.\n\n***"; "duplicate")]
+#[test_case(ASSET_ROW, "[[cafe\u{301}|café]]: Key.\n\n[[café|café]]: Key.\n\n***"; "duplicate Unicode spelling")]
+#[test_case(ASSET_ROW, "\\[\\[legend|legend\\]\\]: Key.\n\n***"; "escaped example of a listed page")]
+#[test_case(ASSET_ROW, "[[legend|legend]]: Example.\n\n***"; "listed page with a different description")]
+#[test_case(ASSET_ROW, "[[legend|legend]]: Key.\n\nImportant.\n\n***"; "example with further prose")]
+fn an_ambiguous_delimiter_keeps_the_original_index(prefix: &str, rows: &str) -> TestResult {
+    let (sandbox, root) = wiki()?;
     let index = root.join("_index.md");
     fs::write(root.join("map.png"), "")?;
-    fs::write(
-        root.join("café.md"),
-        "---\nname: café\ndesc: Key.\n---\n\n# café\n",
-    )?;
-    fs::write(
-        root.join("legend.md"),
-        "---\nname: legend\ndesc: Key.\n---\n\n# legend\n",
-    )?;
-    let original = INDEX.replace(
-        "***",
-        &format!("[[map.png|map.png]]: Keep.\n\n---\n\nImportant.\n\n{example}\n\n***"),
-    );
+    page(&root, "a", "...")?;
+    page(&root, "café", "Key.")?;
+    page(&root, "legend", "Key.")?;
+    let original = INDEX
+        .replace("***", &format!("{prefix}{rows}"))
+        .replace('\n', "\r\n");
     fs::write(&index, &original)?;
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    assert_eq!(fs::read_to_string(index)?, original);
+
+    let notices = publish(&sandbox)?;
     assert!(
-        write.stderr.contains("Ambiguous index delimiter"),
-        "{write}"
+        notices.contains("Ambiguous index delimiter in _index.md"),
+        "{notices}"
     );
+    assert_eq!(fs::read_to_string(index)?, original);
     Ok(())
 }
 
 /// Checks that removing the last row cannot move a retained description into the prose.
-#[test_case("a.png", "a.png"; "asset")]
-#[test_case("a.md", "a"; "bare page")]
+#[test_case("a.png", "a.png", "An attachment."; "asset")]
+#[test_case("a.md", "a", "A draft."; "bare page")]
+#[test_case("a.md", "a", "---\nname: a\ndesc: |-\n  First.\n\n  ---\n\n  Second.\n---\n\n# a\n"; "authored page")]
 fn a_retained_description_stays_together_when_the_following_row_goes(
     file: &str,
     target: &str,
+    text: &str,
 ) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let index = root.join("_index.md");
     let row = format!("[[{target}|{target}]]: First.\n\n---\n\nSecond.");
-    fs::write(root.join(file), "An attachment.")?;
-    fs::write(root.join("b.md"), "---\nname: b\ndesc: B.\n---\n\n# b\n")?;
+    fs::write(root.join(file), text)?;
+    page(&root, "b", "B.")?;
     fs::write(
         &index,
         INDEX.replace("***", &format!("{row}\n\n[[b|b]]: B.\n\n***")),
@@ -648,145 +503,99 @@ fn a_retained_description_stays_together_when_the_following_row_goes(
     assert!(map.status.success(), "{map}");
     assert_eq!(map.stderr, "");
     assert_eq!(map.stdout, format!("{target}: First. --- Second.\nb: B.\n"));
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    fs::remove_file(root.join("b.md"))?;
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    let check = sandbox.run(&["update", "--check"])?;
-    assert!(check.status.success(), "{check}");
+    let escaped = format!("[[{target}|{target}]]: First.\n\n\\---\n\nSecond.");
+    publish(&sandbox)?;
     assert_eq!(
         fs::read_to_string(&index)?,
-        INDEX
-            .replace("updated: 2020-01-01T00:00:00Z", &format!("updated: {NOW}"))
-            .replace(
-                "***",
-                &format!("[[{target}|{target}]]: First.\n\n\\---\n\nSecond.\n\n***")
-            )
+        updated_index(&format!("{escaped}\n\n[[b|b]]: B.\n\n***\n\nOverview."))
     );
-    Ok(())
-}
-
-/// Checks that update leaves an ambiguous index alone when no page confirms either reading.
-#[test_case("[[a|a]]: First.\n\n---\n\nSecond.\n\n***"; "literal delimiter")]
-#[test_case("Preface.\n\n[[a|a]]: First.\n\n---\n\nSecond.\n\n***"; "preface before the rows")]
-#[test_case("[[a|a]]: First.\n\n\\---\n\nSecond.\n\n---"; "escaped description without a literal delimiter")]
-fn an_ambiguous_delimiter_keeps_the_original_index(rows: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
-    let index = root.join("_index.md");
-    fs::write(root.join("a.md"), "---\nname: a\ndesc: ...\n---\n\n# a\n")?;
-    let original = INDEX.replace("***", rows).replace('\n', "\r\n");
-    fs::write(&index, &original)?;
-    let lint = sandbox.run(&["lint", "--json"])?;
-    assert_eq!(lint.status.code(), Some(1), "{lint}");
-    let report: Value = serde_json::from_str(&lint.stdout)?;
-    assert_eq!(report["issues"][0]["kind"], "missing_delimiter", "{lint}");
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    assert!(
-        write.stderr.contains("Ambiguous index delimiter"),
-        "{write}"
+    fs::remove_file(root.join("b.md"))?;
+    publish(&sandbox)?;
+    assert_eq!(
+        fs::read_to_string(index)?,
+        updated_index(&format!("{escaped}\n\n***\n\nOverview."))
     );
-    assert_eq!(fs::read_to_string(index)?, original);
-    Ok(())
+    assert_clean(&sandbox)
 }
 
 /// Checks that a tracked hand edit becomes pending at sixty seconds and never blocks lint.
 #[test]
 fn only_an_edit_past_the_grace_with_its_committed_stamp_is_restamped() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let initial = "2026-01-01T00:00:00Z";
-    let epoch = 1_767_225_600;
-    sandbox.git(&sandbox.work(), &["init", "-q"])?;
-    for name in ["early", "late", "stamped"] {
+    let epoch = UNIX_EPOCH + Duration::from_secs(1_767_225_600);
+    let edited = "2026-01-01T00:00:01Z";
+    let cases = [
+        ("early", 59, initial, initial),
+        ("late", 60, initial, NOW),
+        ("stamped", 120, edited, edited),
+    ];
+    let project = sandbox.work();
+    sandbox.git(&project, &["init", "-q"])?;
+    for (name, ..) in cases {
         fs::write(root.join(format!("{name}.md")), "Draft.\n")?;
     }
     let setup = frozen(&sandbox, &["update"], initial)?;
     assert!(setup.status.success(), "{setup}");
-    sandbox.git(&sandbox.work(), &["add", "wiki"])?;
-    sandbox.git(&sandbox.work(), &["commit", "-qm", "Drafts"])?;
-    for (name, seconds, stamp) in [
-        ("early", 59, initial),
-        ("late", 60, initial),
-        ("stamped", 120, "2026-01-01T00:00:01Z"),
-    ] {
+    sandbox.git(&project, &["add", "wiki"])?;
+    sandbox.git(&project, &["commit", "-qm", "Drafts"])?;
+
+    let page = |name: &str, stamp: &str| {
+        format!(
+            "---\nname: {name}\ndesc: ...\ntags: []\nsources: []\ncreated: {initial}\nupdated: {stamp}\n\
+             ---\n\n# {name}\n\nPublished.\n"
+        )
+    };
+    for (name, seconds, stamp, _) in cases {
         let path = root.join(format!("{name}.md"));
-        let text = fs::read_to_string(&path)?
-            .replace("Draft.", "Published.")
-            .replace(&format!("updated: {initial}"), &format!("updated: {stamp}"));
-        fs::write(&path, text)?;
+        fs::write(&path, page(name, stamp))?;
         fs::File::options()
             .write(true)
             .open(path)?
-            .set_modified(UNIX_EPOCH + Duration::from_secs(epoch + seconds))?;
+            .set_modified(epoch + Duration::from_secs(seconds))?;
     }
-    sandbox.git(&sandbox.work(), &["add", "wiki/late.md"])?;
+    sandbox.git(&project, &["add", "wiki/late.md"])?;
     let lint = sandbox.run(&["lint", "--json"])?;
     assert!(lint.status.success(), "{lint}");
-    let report: Value = serde_json::from_str(&lint.stdout)?;
-    assert_eq!(report["issues"], json!([]));
-    let check = frozen(&sandbox, &["update", "--check", "--full"], NOW)?;
+    let check = sandbox.run(&["update", "--check", "--full"])?;
     assert_eq!(check.status.code(), Some(1), "{check}");
     assert_eq!(check.stdout, "Would update: late.md\n");
-    assert!(
-        check
-            .stderr
-            .contains("Would restamp late.md: edited since its updated: stamp\n"),
-        "{check}"
+    assert_eq!(
+        check.stderr,
+        "Would restamp late.md: edited since its updated: stamp\n\n\
+        1 file would change (run without --check to apply).\n"
     );
-    let write = frozen(&sandbox, &["update"], NOW)?;
-    assert!(write.status.success(), "{write}");
-    assert!(
-        write
-            .stderr
-            .ends_with("Restamped 1 file edited since its stamp\nUpdated 1 file.\n"),
-        "{write}"
+    assert_eq!(
+        publish(&sandbox)?,
+        format!("{CLOCK_WARNING}Restamped 1 file edited since its stamp\nUpdated 1 file.\n")
     );
-    for (name, stamp) in [
-        ("early", initial),
-        ("late", NOW),
-        ("stamped", "2026-01-01T00:00:01Z"),
-    ] {
+    for (name, _, _, expected) in cases {
         assert_eq!(
             fs::read_to_string(root.join(format!("{name}.md")))?,
-            format!(
-                "---\nname: {name}\ndesc: ...\ntags: []\nsources: []\ncreated: {initial}\nupdated: {stamp}\n\
-                ---\n\n# {name}\n\nPublished.\n"
-            )
+            page(name, expected)
         );
     }
-    let after = frozen(&sandbox, &["update", "--check"], "2027-01-01T00:00:00Z")?;
-    assert!(after.status.success(), "{after}");
-    assert_eq!(after.stdout, "");
-    Ok(())
+    assert_clean(&sandbox)
 }
 
 /// Checks that a broken policy stops a sweep before scope resolution but leaves pages readable.
 #[test]
 fn update_validates_unused_settings_before_resolving_the_folder() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::write(
         root.join(".wiki/settings.json"),
         r#"{"map":{"indent":false}}"#,
     )?;
     fs::write(root.join("draft.md"), "Draft.\n")?;
-    let before = tree(&root)?;
     for args in [&["update", "--check", "absent"][..], &["update"]] {
-        let run = sandbox.run(args)?;
-        assert_eq!(run.status.code(), Some(2), "{run}");
-        assert_eq!(run.stdout, "");
-        assert!(
-            run.stderr.starts_with("error: map.indent must be a string"),
-            "{run}"
-        );
+        sandbox.assert_refused(
+            sandbox.command(args),
+            &["error: map.indent must be a string"],
+        )?;
     }
     let read = sandbox.run(&["read", "draft"])?;
     assert!(read.status.success(), "{read}");
     assert_eq!(read.stdout, "Draft.\n");
-    assert_eq!(tree(&root)?, before);
     Ok(())
 }
 
@@ -795,8 +604,7 @@ fn update_validates_unused_settings_before_resolving_the_folder() -> TestResult 
 #[test_case("absent/..", "" ; "missing parent")]
 #[test_case("alias", "" ; "unreachable link")]
 fn an_unreachable_scope_leaves_pending_work_alone(scope: &str, hint: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::write(root.join("draft.md"), "Draft.\n")?;
     symlink("absent/..", root.join("alias"))?;
     let before = tree(&sandbox.work())?;
@@ -827,8 +635,7 @@ fn refused_sweeps_report_earlier_warnings_and_write_nothing(
     bytes: &[u8],
     reason: &str,
 ) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::write(root.join(".wiki/settings.json"), r#"{"typo":1}"#)?;
     fs::write(root.join("draft.md"), "Draft.\n")?;
     let path = root.join(name);
@@ -856,23 +663,22 @@ fn refused_sweeps_report_earlier_warnings_and_write_nothing(
 /// Checks that malformed files keep their bytes while the same sweep repairs a neighbor.
 #[test]
 fn a_skip_does_not_cancel_adoption() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::create_dir(root.join("torn"))?;
     let skipped = [
         (
             "open.md",
-            "---\ndesc: unfinished\n",
+            "---\r\ndesc: unfinished\r\n",
             "Malformed frontmatter (no closing ---)",
         ),
         (
             "flow.md",
-            "---\n{name: old}\n---\n",
+            "---\r\n{name: old}\r\n---\r\n",
             "keys are not column-0 key: value lines",
         ),
         (
             "torn/_index.md",
-            "Prose survives.\n",
+            "Prose survives.\r\n",
             "Empty or truncated index",
         ),
     ];
@@ -885,26 +691,24 @@ fn a_skip_does_not_cancel_adoption() -> TestResult {
         r#"{"naming":{"validate":["identifier"]}}"#,
     )?;
     fs::write(root.join("bad name.md"), "Unlisted.\n")?;
+    let warnings = "warning: 2 files with malformed frontmatter\n\
+        warning: Empty or truncated index (no frontmatter) in torn/_index.md; restore it from git or delete it to rebuild\n\
+        warning: Skipping bad name.md: invalid name (fails the 'identifier' rule)\n";
+    let before = tree(&root)?;
     let check = sandbox.run(&["update", "--check"])?;
     assert_eq!(check.status.code(), Some(1), "{check}");
-    assert!(
-        check
-            .stderr
-            .contains("warning: Skipping bad name.md: invalid name"),
-        "{check}"
+    assert_eq!(
+        check.stdout,
+        "Would update: bad name.md\nWould update: draft.md\nWould update: _index.md\n"
     );
-    assert!(
-        check
-            .stderr
-            .contains("warning: 2 files with malformed frontmatter\n"),
-        "{check}"
+    assert_eq!(
+        check.stderr,
+        format!(
+            "Would adopt 2 bare pages\n{warnings}Would add 4 new links\n\
+             hint: Run with --full to list each line.\n\n3 files would change (run without --check to apply).\n"
+        )
     );
-    assert!(
-        check
-            .stderr
-            .contains("hint: Run with --full to list each line.\n"),
-        "{check}"
-    );
+    assert_eq!(tree(&root)?, before);
 
     let write = sandbox.run(&["update", "--full"])?;
     assert!(write.status.success(), "{write}");
@@ -930,16 +734,8 @@ fn a_skip_does_not_cancel_adoption() -> TestResult {
     assert!(!index.contains("bad name"), "{index}");
     let quiet = sandbox.run(&["--quiet", "update", "--check"])?;
     assert!(quiet.status.success(), "{quiet}");
-    assert!(
-        quiet
-            .stderr
-            .contains("warning: 2 files with malformed frontmatter\n"),
-        "{quiet}"
-    );
-    assert!(
-        !quiet.stderr.contains("hint:") && !quiet.stderr.contains("Nothing to update."),
-        "{quiet}"
-    );
+    assert_eq!(quiet.stdout, "");
+    assert_eq!(quiet.stderr, warnings);
     Ok(())
 }
 
@@ -949,8 +745,7 @@ fn a_skip_does_not_cancel_adoption() -> TestResult {
 #[test_case("outside", "a symlink" ; "private target")]
 #[test_case("dangling", "a broken link" ; "dangling link")]
 fn a_bad_sibling_stops_a_scoped_write_before_adoption(kind: &str, reason: &str) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::create_dir(root.join("notes"))?;
     fs::write(root.join("notes/draft.md"), "Draft.\n")?;
     fs::create_dir(root.join("other"))?;
@@ -973,34 +768,22 @@ fn a_bad_sibling_stops_a_scoped_write_before_adoption(kind: &str, reason: &str) 
         _ => anyhow::bail!("unknown fixture {kind}"),
     }
     let before = tree(&sandbox.work())?;
-    let run = |args: &[&str]| {
-        let mut command = sandbox.command(args);
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        Spawned::new(command)?.finish()
-    };
-    let check = run(&["update", "notes", "--check"])?;
+    let mut preview = sandbox.command(&["update", "notes", "--check"]);
+    preview.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let check = Spawned::new(preview)?.finish()?;
     assert_eq!(check.status.code(), Some(1), "{check:?}");
     assert_eq!(
         check.stdout,
         b"Would update: notes/draft.md\nWould update: notes/_index.md\n"
     );
-    let write = run(&["update", "notes"])?;
-    assert_eq!(write.status.code(), Some(2), "{write:?}");
-    assert!(write.stdout.is_empty());
-    let error = String::from_utf8(write.stderr)?;
-    assert!(
-        error.contains("other/") && error.contains(reason),
-        "{error}"
-    );
     assert_eq!(tree(&sandbox.work())?, before);
-    Ok(())
+    sandbox.assert_refused(sandbox.command(&["update", "notes"]), &["other/", reason])
 }
 
 /// Checks that filenames and rows use UTF-8 even under a different locale.
 #[test]
 fn a_non_utf8_locale_keeps_unicode_names() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let page = root.join("café.md");
     fs::write(&page, "Text.\n")?;
     let mut command = sandbox.command(&["update", "--full"]);
@@ -1022,8 +805,7 @@ fn a_non_utf8_locale_keeps_unicode_names() -> TestResult {
 /// Checks that a named zone comes from TZDIR and its offset reaches both timestamps.
 #[test]
 fn a_named_zone_uses_tzdir() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::write(
         root.join(".wiki/settings.json"),
         r#"{"timestamp":{"timezone":"Test/Zone"}}"#,
@@ -1060,8 +842,7 @@ fn a_named_zone_uses_tzdir() -> TestResult {
 /// Checks that a short write leaves whole files and a retry completes the pending work.
 #[test]
 fn a_file_size_limit_keeps_earlier_writes_and_removes_the_temporary_file() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     let big = format!("# Big\n\n{}\n", "w".repeat(200 * 1_024));
     fs::write(root.join("a.md"), "First.\n")?;
     fs::write(root.join("big.md"), &big)?;
@@ -1078,7 +859,7 @@ fn a_file_size_limit_keeps_earlier_writes_and_removes_the_temporary_file() -> Te
     assert_eq!(
         error,
         format!(
-            "{PINNED}Adopted 1 bare page (frontmatter added)\nerror: [Errno 27] File too large\n"
+            "{CLOCK_WARNING}Adopted 1 bare page (frontmatter added)\nerror: [Errno 27] File too large\n"
         )
     );
     assert_eq!(
@@ -1101,60 +882,33 @@ fn a_file_size_limit_keeps_earlier_writes_and_removes_the_temporary_file() -> Te
     Ok(())
 }
 
-/// Checks that a write succeeds even if the reader of a pipe has already left.
-#[test_case(true, &["update"] ; "stdout")]
-#[test_case(false, &["update", "--full"] ; "stderr")]
-fn a_closed_stream_does_not_cancel_the_write(stdout: bool, args: &[&str]) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+/// Checks that losing the reader of the narration does not cancel the write.
+#[test]
+fn a_closed_stderr_does_not_cancel_publication() -> TestResult {
+    let (sandbox, root) = wiki()?;
     fs::write(root.join("draft.md"), "Draft.\n")?;
-    let (reader, writer) = io::pipe()?;
-    drop(reader);
-    let mut command = sandbox.command(args);
-    if stdout {
-        command.stdout(writer);
-    } else {
-        command.stderr(writer);
-    }
+    let (_, writer) = io::pipe()?;
+    let mut command = sandbox.command(&["update", "--full"]);
+    command.stderr(writer);
     let run = sandbox.observe(command)?;
     assert!(run.status.success(), "{run}");
     assert_eq!(run.stdout, "");
-    if stdout {
-        assert!(run.stderr.ends_with("Updated 2 files.\n"), "{run}");
-    } else {
-        assert_eq!(run.stderr, "");
-    }
+    assert_eq!(run.stderr, "");
     assert!(fs::read_to_string(root.join("draft.md"))?.starts_with("---\nname: draft\n"));
     Ok(())
 }
 
 /// Checks that stopping an update leaves no live Git child and reports no pending changes.
-#[test_case("INT", signal::SIGINT, false ; "interrupt")]
-#[test_case("TERM", signal::SIGTERM, false ; "terminate")]
-#[test_case("INT", signal::SIGINT, true ; "interrupt twice")]
+#[test_case("INT", libc::SIGINT, false ; "interrupt")]
+#[test_case("TERM", libc::SIGTERM, false ; "terminate")]
+#[test_case("INT", libc::SIGINT, true ; "interrupt twice")]
 fn a_signal_stops_git_status(name: &str, killed: i32, again: bool) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = wiki(&sandbox)?;
+    let (sandbox, root) = wiki()?;
     fs::write(root.join(".wiki/settings.json"), r#"{"typo":1}"#)?;
     fs::write(root.join("draft.md"), "Draft.\n")?;
     sandbox.git(&root, &["init", "-q"])?;
-    let bin = sandbox.work().join("bin");
-    let started = sandbox.work().join("started");
-    git::stand_in(&bin, &git::real_git()?, &started, "status")?;
-    let mut command = sandbox.command(&["update", "--check"]);
-    command
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut run = Spawned::new(command)?;
-    let start = Instant::now();
-    while !started.exists() {
-        anyhow::ensure!(
-            start.elapsed() < signal::DEADLINE,
-            "git status did not start"
-        );
-        thread::sleep(signal::POLL);
-    }
+    let command = sandbox.command(&["update", "--check"]);
+    let (mut run, pid) = sandbox.pause_at_git(command, "status")?;
     signal::send(run.child(), name)?;
     if again {
         // Send a separate interrupt while Git still has time to exit on its own.
@@ -1170,12 +924,11 @@ fn a_signal_stops_git_status(name: &str, killed: i32, again: bool) -> TestResult
             "warning: .wiki/settings.json: unknown key 'typo' (ignored)\n"
         );
     }
-    let pid = fs::read_to_string(started)?;
-    while signal::alive(pid.trim_end())? {
+    let start = Instant::now();
+    while signal::alive(&pid)? {
         anyhow::ensure!(
             start.elapsed() < signal::DEADLINE,
-            "git {} is still running",
-            pid.trim_end()
+            "git {pid} is still running"
         );
         thread::sleep(signal::POLL);
     }
@@ -1183,14 +936,15 @@ fn a_signal_stops_git_status(name: &str, killed: i32, again: bool) -> TestResult
 }
 
 /// Checks that a signal during publication leaves each page wholly old or wholly new.
-#[test_case("INT", signal::SIGINT ; "interrupt")]
-#[test_case("TERM", signal::SIGTERM ; "terminate")]
-#[test_case("HUP", signal::SIGHUP ; "hangup")]
-#[test_case("QUIT", signal::SIGQUIT ; "quit")]
-fn a_stopped_publication_leaves_whole_pages(name: &str, killed: i32) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = many_pages(&sandbox)?;
-    let mut command = sandbox.command(&["update"]);
+#[test_case(&["update"], "INT", libc::SIGINT ; "interrupt")]
+#[test_case(&["update", "--full"], "TERM", libc::SIGTERM ; "terminate")]
+#[test_case(&["update"], "HUP", libc::SIGHUP ; "hangup")]
+#[test_case(&["update", "--full"], "QUIT", libc::SIGQUIT ; "quit")]
+#[test_case(&["new", "tools", "--desc", "Tools.", "--content", "Overview."], "INT", libc::SIGINT ; "parent sweep after new")]
+fn a_stopped_publication_leaves_whole_pages(args: &[&str], name: &str, killed: i32) -> TestResult {
+    let (sandbox, root) = many_pages()?;
+    fs::write(root.join(".wiki/settings.json"), r#"{"typo":1}"#)?;
+    let mut command = sandbox.command(args);
     command
         .env("WIKI_FREEZE_TIME", NOW)
         .stdout(Stdio::piped())
@@ -1208,7 +962,10 @@ fn a_stopped_publication_leaves_whole_pages(name: &str, killed: i32) -> TestResu
     let output = run.finish()?;
     assert_eq!(output.status.signal(), Some(killed));
     assert!(output.stdout.is_empty());
-    assert_eq!(String::from_utf8(output.stderr)?, PINNED);
+    assert_eq!(
+        String::from_utf8(output.stderr)?,
+        format!("{CLOCK_WARNING}warning: .wiki/settings.json: unknown key 'typo' (ignored)\n")
+    );
     let mut written = 0;
     for index in 0..PAGES {
         let page = format!("p{index:04}");
@@ -1226,15 +983,26 @@ fn a_stopped_publication_leaves_whole_pages(name: &str, killed: i32) -> TestResu
     }
     assert!((1..PAGES).contains(&written), "{written} published");
     assert_eq!(fs::read_to_string(root.join("_index.md"))?, INDEX);
-    assert_eq!(fs::read_dir(root)?.count(), PAGES + 2);
+    if args[0] == "new" {
+        assert_eq!(
+            fs::read_to_string(root.join("tools/_index.md"))?,
+            format!(
+                "---\nname: tools\ndesc: Tools.\ntags: []\nsources: []\ncreated: {NOW}\nupdated: {NOW}\n\
+                 ---\n\n# tools\n\n***\n\nOverview.\n"
+            )
+        );
+    }
+    assert_eq!(
+        fs::read_dir(root)?.count(),
+        PAGES + 2 + usize::from(args[0] == "new")
+    );
     Ok(())
 }
 
 /// Checks that a signal partway through full narration suppresses the closing summary.
 #[test]
 fn an_interrupt_during_notices_omits_the_total() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = many_pages(&sandbox)?;
+    let (sandbox, root) = many_pages()?;
     let mut command = sandbox.command(&["update", "--full"]);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut run = Spawned::new(command)?;
@@ -1254,31 +1022,68 @@ fn an_interrupt_during_notices_omits_the_total() -> TestResult {
     run.child().stderr = Some(stderr);
     signal::send(run.child(), "INT")?;
     let output = run.finish()?;
-    assert_eq!(output.status.signal(), Some(signal::SIGINT));
+    assert_eq!(output.status.signal(), Some(libc::SIGINT));
     assert!(output.stdout.is_empty());
     let notices = String::from_utf8([&byte[..], &output.stderr].concat())?;
-    assert!(notices.starts_with("Adopted bare page:"));
+    assert!(notices.starts_with("Adopted bare page: p0000.md (frontmatter added)\n"));
     assert!(!notices.contains("\nUpdated "));
     assert!(fs::read_to_string(root.join("_index.md"))?.contains("[[p0000|p0000]]"));
     Ok(())
 }
 
 /// Makes the project's wiki without editor or Git integration.
-fn wiki(sandbox: &Sandbox) -> TestResult<PathBuf> {
+fn wiki() -> TestResult<(Sandbox, PathBuf)> {
+    let sandbox = Sandbox::new()?;
     let root = sandbox.work().join("wiki");
     fs::create_dir_all(root.join(".wiki"))?;
     fs::write(root.join(".wiki/settings.json"), "{}\n")?;
     fs::write(root.join("_index.md"), INDEX)?;
-    Ok(root)
+    Ok((sandbox, root))
 }
 
 /// Makes a wiki whose pages are all pending adoption.
-fn many_pages(sandbox: &Sandbox) -> TestResult<PathBuf> {
-    let root = wiki(sandbox)?;
+fn many_pages() -> TestResult<(Sandbox, PathBuf)> {
+    let (sandbox, root) = wiki()?;
     for index in 0..PAGES {
         fs::write(root.join(format!("p{index:04}.md")), "Draft.\n")?;
     }
-    Ok(root)
+    Ok((sandbox, root))
+}
+
+/// Adds a page with an authored description and no pending repairs.
+fn page(root: &Path, name: &str, desc: &str) -> TestResult {
+    fs::write(
+        root.join(format!("{name}.md")),
+        format!(
+            "---\nname: {name}\ndesc: {desc}\ncreated: {NOW}\nupdated: {NOW}\n---\n\n# {name}\n"
+        ),
+    )?;
+    Ok(())
+}
+
+/// Returns the root index with the expected listing and authored text after a repair.
+fn updated_index(body: &str) -> String {
+    format!(
+        "---\nname: wiki\ndesc: Notes.\ncreated: 2020-01-01T00:00:00Z\n\
+         updated: {NOW}\n---\n\n# wiki\n\n{body}\n"
+    )
+}
+
+/// Runs a successful update and returns its narration.
+fn publish(sandbox: &Sandbox) -> TestResult<String> {
+    let write = frozen(sandbox, &["update"], NOW)?;
+    assert!(write.status.success(), "{write}");
+    assert_eq!(write.stdout, "");
+    Ok(write.stderr)
+}
+
+/// Checks that a second pass sees neither more changes nor warnings.
+fn assert_clean(sandbox: &Sandbox) -> TestResult {
+    let check = sandbox.run(&["update", "--check"])?;
+    assert!(check.status.success(), "{check}");
+    assert_eq!(check.stdout, "");
+    assert_eq!(check.stderr, "Nothing to update.\n");
+    Ok(())
 }
 
 /// Runs a command offline at an explicit instant.

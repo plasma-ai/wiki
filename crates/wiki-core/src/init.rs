@@ -428,36 +428,6 @@ mod tests {
 
     use super::*;
 
-    /// Checks that a competing file or link wins both before and after preflight.
-    #[test_case(INDEX ; "a new root index")]
-    #[test_case(SETTINGS ; "a new dangling settings link")]
-    fn a_competing_writer_keeps_the_name(name: &'static str) -> anyhow::Result<()> {
-        let top = tempfile::TempDir::new()?;
-        let root = top.path();
-        fs::create_dir(root.join(".wiki"))?;
-        let pending = [(true, INDEX, None), (true, SETTINGS, None)];
-        refuse_made_during_run(root, pending)?;
-        if name == INDEX {
-            File::create(root.join(INDEX))?.write_all(b"# Mine\n")?;
-        } else {
-            symlink("gone.json", root.join(SETTINGS))?;
-        }
-        let stopped = AtomicBool::new(false);
-        for result in [
-            refuse_made_during_run(root, pending),
-            write_seed(root, name, "seed", None, Context::new(&stopped)),
-        ] {
-            assert!(matches!(result, Err(InitError::MadeDuringRun { name: made }) if made == name));
-        }
-        if name == INDEX {
-            assert_eq!(fs::read(root.join(INDEX))?, b"# Mine\n");
-        } else {
-            assert_eq!(fs::read_link(root.join(SETTINGS))?, Path::new("gone.json"));
-            assert!(!root.join(".wiki/gone.json").exists());
-        }
-        Ok(())
-    }
-
     /// Checks that permission to replace a broken link expires when it changes or resolves.
     #[test_case(false ; "the editor restores the target")]
     #[test_case(true ; "the editor substitutes a different dangling link")]

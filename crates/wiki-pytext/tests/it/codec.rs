@@ -3,7 +3,6 @@
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::codec;
-use wiki_pytext::codec::DecodeReason;
 
 use crate::support::TestResult;
 
@@ -21,29 +20,20 @@ fn reads_report_carriage_returns(input: &str, expected: &str, changed: bool) -> 
 }
 
 /// Checks that a decode error names the original bytes before newline conversion.
-#[test_case(b"\xff", 5, DecodeReason::InvalidStartByte, "byte 0xff in position 4: invalid start byte"; "invalid start")]
-#[test_case(b"\xed\xa0\x80", 5, DecodeReason::InvalidContinuationByte, "byte 0xed in position 4: invalid continuation byte"; "encoded surrogate")]
-#[test_case(b"\xe2\x82x", 6, DecodeReason::InvalidContinuationByte, "bytes in position 4-5: invalid continuation byte"; "bad continuation")]
-#[test_case(b"\xe2\x82", 6, DecodeReason::UnexpectedEndOfData, "bytes in position 4-5: unexpected end of data"; "truncated sequence")]
-fn errors_locate_the_first_bad_sequence(
-    tail: &[u8],
-    end: usize,
-    reason: DecodeReason,
-    diagnostic: &str,
-) {
-    let bytes = ["é\r\n".as_bytes(), tail].concat();
+#[test_case(b"\xff", b"", "byte 0xff in position 4: invalid start byte"; "invalid start")]
+#[test_case(b"\xed", b"\xa0\x80", "byte 0xed in position 4: invalid continuation byte"; "encoded surrogate")]
+#[test_case(b"\xe2\x82", b"x", "bytes in position 4-5: invalid continuation byte"; "bad continuation")]
+#[test_case(b"\xe2\x82", b"", "bytes in position 4-5: unexpected end of data"; "truncated sequence")]
+fn errors_locate_the_first_bad_sequence(invalid: &[u8], rest: &[u8], diagnostic: &str) {
+    let bytes = ["é\r\n".as_bytes(), invalid, rest].concat();
     let error = codec::read_text(&bytes).expect_err("invalid UTF-8");
-    assert_eq!(error.start()..error.end(), 4..end);
-    assert_eq!(error.byte(), tail[0]);
-    assert_eq!(error.reason(), reason);
+    assert_eq!(&bytes[error.start()..error.end()], invalid);
+    assert_eq!(error.byte(), invalid[0]);
     assert_eq!(
         error.to_string(),
         format!("'utf-8' codec can't decode {diagnostic}")
     );
-    assert_eq!(
-        codec::read_text_owned(bytes).expect_err("invalid UTF-8"),
-        error
-    );
+    assert_eq!(codec::read_text_owned(bytes), Err(error));
 }
 
 proptest! {

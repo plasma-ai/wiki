@@ -3,7 +3,6 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 
 use proptest::prelude::*;
 use test_case::test_case;
@@ -30,10 +29,11 @@ const EASTERN: &str = "EST5EDT,M3.2.0,M11.1.0";
 const SPRING: i64 = 1_583_650_800; // 2020-03-08 07:00 UTC
 const FALL: i64 = 1_604_210_400; // 2020-11-01 06:00 UTC
 const SEASON: &[Transition] = &[(SPRING, 1), (FALL, 0)];
+const JULY_2023: i64 = 1_688_169_600; // 2023-07-01 00:00 UTC
 const DAY: i64 = 86_400;
 const FIRST_SECOND: i64 = -62_135_596_800; // Start of year 1
 const LAST_SECOND: i64 = 253_402_300_799; // End of year 9999
-const FIRST_TRANSITION: i64 = i64::MIN + 253_402_300_800;
+const FIRST_TRANSITION: i64 = i64::MIN + LAST_SECOND + 1;
 const LAST_TRANSITION: i64 = 240_779_426_400; // 9599-12-30 22:00 UTC
 
 /// Writes a TZif header and its records, including out-of-range values for refusal cases.
@@ -95,71 +95,53 @@ fn zone(data: &[u8]) -> TestResult<TzInfo> {
     Ok(TzInfo::zoneinfo("Zone", &[folder.path().to_owned()])?)
 }
 
-/// Checks a stamp at a UTC instant, including its date and the offset in seconds.
+/// Checks that the zone gives the expected local stamp and preserves the UTC instant.
 fn check_stamp(zone: &TzInfo, seconds: i64, expected: &str) -> TestResult {
     let time = DateTime::fromtimestamp(seconds, zone)?;
+    let stamp = time.strftime(&Format::new("%Y-%m-%dT%H:%M:%S%z")?);
+    assert_eq!(stamp, expected, "{seconds}");
     assert_eq!(
-        time.strftime(&Format::new("%Y-%m-%dT%H:%M:%S%z")?),
-        expected,
-        "{seconds}"
+        time.timestamp_micros(),
+        Some(seconds * 1_000_000),
+        "{stamp}"
     );
     Ok(())
 }
 
-/// Checks that a nonempty TZDIR replaces the default search path with one folder.
-#[test]
-fn tzdir_names_one_folder_even_with_a_colon() {
-    let defaults = [
-        "/usr/share/zoneinfo",
-        "/usr/lib/zoneinfo",
-        "/usr/share/lib/zoneinfo",
-        "/etc/zoneinfo",
-    ];
-    assert_eq!(tzpath(None), defaults.map(PathBuf::from));
-    assert_eq!(tzpath(Some(OsStr::new(""))), defaults.map(PathBuf::from));
-    for folder in ["zones", "/a:/b"] {
-        assert_eq!(tzpath(Some(OsStr::new(folder))), [PathBuf::from(folder)]);
-    }
-}
-
-/// Checks that the first file wins, including when unreadable or unusable.
+/// Checks that TZDIR names one folder even with a colon, and the first file wins.
 #[test]
 fn lookup_distinguishes_missing_and_unusable_zones() -> TestResult {
     let root = tempfile::tempdir()?;
-    let first = root.path().join("first");
+    let first = root.path().join("first:zones");
     let second = root.path().join("second");
     fs::create_dir_all(first.join("Test"))?;
     fs::create_dir_all(second.join("Test"))?;
     fs::write(second.join("Test/Zone"), tzif(&[], &[UTC], ""))?;
-    let folders = [first.clone(), second];
-    check_stamp(
-        &TzInfo::zoneinfo("Test/Zone", &folders)?,
-        0,
-        "1970-01-01T00:00:00+0000",
-    )?;
+    assert_eq!(tzpath(Some(OsStr::new(""))), tzpath(None));
+    let mut folders = tzpath(Some(first.as_os_str()));
+    folders.push(second);
+    let lookup = |key: &str| TzInfo::zoneinfo(key, &folders);
+    check_stamp(&lookup("Test/Zone")?, 0, "1970-01-01T00:00:00+0000")?;
     for key in ["/abs", "Test//Zone", "Test/./Zone", "../second/Test/Zone"] {
         assert!(
-            matches!(
-                TzInfo::zoneinfo(key, &folders),
-                Err(ZoneInfoError::InvalidKey { .. })
-            ),
+            matches!(lookup(key), Err(ZoneInfoError::InvalidKey { .. })),
             "{key}"
         );
     }
     for key in ["Test", "Absent", &"A".repeat(300)] {
-        let error = TzInfo::zoneinfo(key, &folders).expect_err("no regular file");
+        let error = lookup(key).expect_err("no regular file");
         assert!(matches!(error, ZoneInfoError::NotFound { .. }), "{key}");
         assert_eq!(error.reason(), None);
     }
 
     let file = first.join("Test/Zone");
     fs::write(&file, b"TZif")?;
-    let error = TzInfo::zoneinfo("Test/Zone", &folders).expect_err("cut short");
+    let error = lookup("Test/Zone").expect_err("cut short");
     assert_eq!(error.reason().as_deref(), Some("it is cut short"));
     fs::set_permissions(&file, fs::Permissions::from_mode(0o000))?;
     // Root can still read the file.
     if fs::read(&file).is_err() {
-        let error = TzInfo::zoneinfo("Test/Zone", &folders).expect_err("no read permission");
+        let error = lookup("Test/Zone").expect_err("no read permission");
         assert!(matches!(error, ZoneInfoError::Unreadable { .. }));
         assert_eq!(
             error.reason().as_deref(),
@@ -178,7 +160,7 @@ fn the_clock_changes_at_the_transition_second() -> TestResult {
         (SPRING, "2020-03-08T03:00:00-0400"),
         (FALL - 1, "2020-11-01T01:59:59-0400"),
         (FALL, "2020-11-01T01:00:00-0500"),
-        (1_688_169_600, "2023-06-30T20:00:00-0400"),
+        (JULY_2023, "2023-06-30T20:00:00-0400"),
         (LAST_SECOND, "9999-12-31T18:59:59-0500"),
     ] {
         check_stamp(&eastern, instant, expected)?;
@@ -214,10 +196,12 @@ fn either_year_can_overflow() -> TestResult {
     check_stamp(&east, FIRST_SECOND, "0001-01-01T05:45:00+0545")?;
     check_stamp(&west, LAST_SECOND, "9999-12-31T22:59:59-0100")?;
     for (zone, instant) in [
+        (&east, i64::MIN),
         (&east, FIRST_SECOND - 1),
         (&west, FIRST_SECOND),
         (&east, LAST_SECOND),
         (&west, LAST_SECOND + 1),
+        (&west, i64::MAX),
     ] {
         assert!(DateTime::fromtimestamp(instant, zone).is_err(), "{instant}");
     }
@@ -271,7 +255,7 @@ fn a_version_digit_is_distinct_from_a_zero_byte() -> TestResult {
         let mut data = tzif(SEASON, &[EST, EDT], rule);
         data[4] = first;
         data[second + 4] = later;
-        check_stamp(&zone(&data)?, 1_688_169_600, expected)?;
+        check_stamp(&zone(&data)?, JULY_2023, expected)?;
     }
     Ok(())
 }
@@ -283,19 +267,13 @@ fn truncation_reports_the_missing_block_or_footer() {
     assert_eq!(refusal(&[]), Some(UnusableError::NoData));
     assert_eq!(refusal(b"not a zone"), Some(UnusableError::NoData));
     let footer = data.len() - EASTERN.len() - 2;
-    for length in 1..=footer {
-        assert_eq!(
-            refusal(&data[..length]),
-            Some(UnusableError::Short),
-            "{length}"
-        );
-    }
-    for length in footer + 1..data.len() {
-        assert_eq!(
-            refusal(&data[..length]),
-            Some(UnusableError::Footer),
-            "{length}"
-        );
+    for length in 1..data.len() {
+        let reason = if length <= footer {
+            UnusableError::Short
+        } else {
+            UnusableError::Footer
+        };
+        assert_eq!(refusal(&data[..length]), Some(reason), "{length}");
     }
     let mut broken = data;
     broken[footer] = b' ';
@@ -428,43 +406,43 @@ fn before_the_first_transition_all_daylight_types_are_allowed() -> TestResult {
 /// Checks that only the applicable neighboring standard time bounds a daylight shift.
 #[test]
 fn a_daylight_shift_must_be_less_than_a_day() -> TestResult {
-    let changes = [(0, 0), (30 * DAY, 1), (60 * DAY, 2)];
-    let season =
-        |before, during, after| tzif(&changes, &[(before, 0, 0), (during, 1, 4), after], "");
+    let start = 30 * DAY;
+    let end = 60 * DAY;
+    let changes = [(0, 0), (start, 1), (end, 2)];
     let west = (-7_200, 0, 0);
-    check_stamp(
-        &zone(&season(-7_200, 79_199, west))?,
-        30 * DAY,
-        "1970-01-31T21:59:59+215959",
-    )?;
-    assert_eq!(
-        refusal(&season(-7_200, 79_200, west)),
-        Some(UnusableError::DaylightDay)
-    );
-    assert_eq!(
-        refusal(&season(43_200, 43_200, (-43_200, 0, 0))),
-        Some(UnusableError::DaylightDay)
-    );
+    let file = tzif(&changes, &[west, (79_199, 1, 4), west], "");
+    check_stamp(&zone(&file)?, start, "1970-01-31T21:59:59+215959")?;
+    let east = (43_200, 1, 4);
+    let far_west = (-43_200, 0, 0);
+    for types in [
+        [west, (79_200, 1, 4), west],
+        [(43_200, 0, 0), east, far_west],
+    ] {
+        let file = tzif(&changes, &types, "");
+        assert_eq!(
+            refusal(&file),
+            Some(UnusableError::DaylightDay),
+            "{types:?}"
+        );
+    }
 
     // The same difference at the first transition, or to another daylight type, is valid.
-    let first = tzif(
-        &[(0, 1), (30 * DAY, 0)],
-        &[(-43_200, 0, 0), (43_200, 1, 4)],
-        "",
-    );
-    check_stamp(&zone(&first)?, 0, "1970-01-01T12:00:00+1200")?;
-    let other = tzif(
-        &[(0, 2), (30 * DAY, 1), (60 * DAY, 2)],
-        &[UTC, (43_200, 1, 4), (-43_200, 1, 4)],
-        "",
-    );
-    check_stamp(&zone(&other)?, 30 * DAY, "1970-01-31T12:00:00+1200")?;
-    let last = tzif(
-        &[(0, 1), (30 * DAY, 2), (60 * DAY, 0)],
-        &[(-43_200, 0, 0), (-39_600, 1, 4), (43_200, 1, 4)],
-        "",
-    );
-    check_stamp(&zone(&last)?, 30 * DAY, "1970-01-31T12:00:00+1200")
+    for file in [
+        tzif(&[(start, 1), (end, 0)], &[far_west, east], ""),
+        tzif(
+            &[(0, 2), (start, 1), (end, 2)],
+            &[UTC, east, (-43_200, 1, 4)],
+            "",
+        ),
+        tzif(
+            &[(0, 1), (start, 2), (end, 0)],
+            &[far_west, (-39_600, 1, 4), east],
+            "",
+        ),
+    ] {
+        check_stamp(&zone(&file)?, start, "1970-01-31T12:00:00+1200")?;
+    }
+    Ok(())
 }
 
 /// Checks that the local offset survives a date-line crossing between two summers.
@@ -512,7 +490,7 @@ fn daylight_can_be_the_last_transition(
 #[test_case("IST-1GMT0,M10.5.0,M3.5.0/1", "2023-07-01T01:00:00+0100"; "negative daylight shift")]
 #[test_case("XYZ5ABC4:30:15,J100/1:30:45,J200", "2023-06-30T19:29:45-043015"; "seconds")]
 fn rules_apply_without_a_transition_table(rule: &str, stamp: &str) -> TestResult {
-    check_stamp(&zone(&tzif(&[], &[UTC], rule))?, 1_688_169_600, stamp)
+    check_stamp(&zone(&tzif(&[], &[UTC], rule))?, JULY_2023, stamp)
 }
 
 /// Checks that each component of a footer must fit the POSIX grammar.
@@ -681,51 +659,38 @@ fn the_first_rule_fault_wins() {
 fn the_first_transition_fault_wins() {
     let early = FIRST_TRANSITION - 1;
     let late = LAST_TRANSITION + 1;
-    let daylight_first = [(3_600, 1, 4), UTC, (-7_200, 0, 0)];
-    let long_shift = [(-7_200, 0, 0), (79_200, 1, 4), (-36_000, 0, 0)];
-    let before_april = 1_617_840_000; // Two days before J100 in 2021.
     let descending = [(FALL + 1, 0), (FALL, 0)];
-    assert_eq!(
-        refusal(&tzif(&descending, &[EST], "EST5EDT,M3.2.0,M3.3.0")),
-        Some(UnusableError::RuleMargin)
-    );
-    assert_eq!(
-        refusal(&tzif(&descending, &[EST], "")),
-        Some(UnusableError::Descending)
-    );
-    for (changes, types, expected) in [
+    let late_pair = [(late + 1, 0), (late, 0)];
+    let close = [(0, 1), (600, 2)];
+    let daylight_first = [(3_600, 1, 4), UTC, (-7_200, 0, 0)];
+    let setbacks = [(7_200, 0, 0), (3_600, 0, 0), UTC];
+    let long_shift = [(-7_200, 0, 0), (79_200, 1, 4), (-36_000, 0, 0)];
+    let overlap = [(0, 0), (30 * DAY, 1), (60 * DAY, 0), (60 * DAY + 600, 2)];
+    let near_rule = [(0, 0), (30 * DAY, 1), (1_617_840_000, 0)]; // Two days before J100 in 2021.
+    for (changes, types, rule, expected) in [
         (
-            &[(late + 1, 0), (late, 0)][..],
-            &[UTC][..],
-            UnusableError::Descending,
+            &descending[..],
+            &[EST][..],
+            "EST5EDT,M3.2.0,M3.3.0",
+            UnusableError::RuleMargin,
         ),
-        (&[(early, 0), (late, 0)], &[UTC], UnusableError::Late),
-        (&[(early, 1)], &daylight_first, UnusableError::Early),
+        (&descending, &[EST], "", UnusableError::Descending),
+        (&late_pair, &[UTC], "", UnusableError::Descending),
+        (&[(early, 0), (late, 0)], &[UTC], "", UnusableError::Late),
+        (&[(early, 1)], &daylight_first, "", UnusableError::Early),
+        (&close, &daylight_first, "", UnusableError::DaylightFirst),
+        (&close, &setbacks, "", UnusableError::SetBack),
+        (&overlap, &long_shift, "", UnusableError::SetBack),
         (
-            &[(0, 1), (600, 2)],
-            &daylight_first,
-            UnusableError::DaylightFirst,
-        ),
-        (
-            &[(0, 1), (600, 2)],
-            &[(7_200, 0, 0), (3_600, 0, 0), UTC],
-            UnusableError::SetBack,
-        ),
-        (
-            &[(0, 0), (30 * DAY, 1), (60 * DAY, 0), (60 * DAY + 600, 2)],
+            &near_rule,
             &long_shift,
-            UnusableError::SetBack,
+            "EST2EDT,J100/0,J200/0",
+            UnusableError::DaylightDay,
         ),
     ] {
-        assert_eq!(
-            refusal(&tzif(changes, types, "")),
-            Some(expected),
-            "{changes:?}"
-        );
+        let file = tzif(changes, types, rule);
+        assert_eq!(refusal(&file), Some(expected), "{changes:?} {types:?}");
     }
-    let changes = [(0, 0), (30 * DAY, 1), (before_april, 0)];
-    let file = tzif(&changes, &long_shift, "EST2EDT,J100/0,J200/0");
-    assert_eq!(refusal(&file), Some(UnusableError::DaylightDay));
 }
 
 proptest! {
@@ -749,7 +714,7 @@ proptest! {
         match loaded {
             Ok(zone) => {
                 prop_assert_eq!(refusal(&data), None);
-                for seconds in [SPRING - 1, SPRING, FALL, 1_688_169_600] {
+                for seconds in [SPRING - 1, SPRING, FALL, JULY_2023] {
                     let local = DateTime::fromtimestamp(seconds, &zone)?;
                     prop_assert_eq!(local.timestamp_micros(), Some(seconds * 1_000_000));
                 }

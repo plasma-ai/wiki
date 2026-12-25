@@ -65,32 +65,34 @@ mod tests {
 
     use super::*;
 
-    /// Checks that a second builder cannot replace a published pattern or evict unrelated keys.
+    /// Checks that competing builds share the last slot and the store stays bounded.
     #[test]
-    fn the_first_completed_build_wins_the_last_slot() {
+    fn competing_builds_use_one_slot() {
         let store = Store::new();
         let compile = |text| Pattern::new(text, Flags::default()).expect("literal pattern");
-        for number in 1..CAPACITY {
-            store.get(&format!("key{number}"), || compile("existing"));
+        let keys: Vec<_> = (1..=CAPACITY)
+            .map(|number| format!("key{number}"))
+            .collect();
+        let (last, others) = keys.split_last().expect("nonempty store");
+        for key in others {
+            store.get(key, || compile("existing"));
         }
         // Complete a competing build while the first caller is still compiling.
-        let result = store.get("last", || {
-            store.get("last", || compile("winner"));
+        let result = store.get(last, || {
+            store.get(last, || compile("winner"));
             compile("late")
         });
         assert!(result.fullmatch("winner").is_some());
-        assert!(
-            store
-                .get("key1", || compile("rebuilt"))
-                .fullmatch("existing")
-                .is_some()
-        );
+        let rebuilt = || {
+            keys.iter().any(|key| {
+                store
+                    .get(key, || compile("rebuilt"))
+                    .fullmatch("rebuilt")
+                    .is_some()
+            })
+        };
+        assert!(!rebuilt());
         store.get("extra", || compile("overflow"));
-        assert!(
-            store
-                .get("key1", || compile("rebuilt"))
-                .fullmatch("rebuilt")
-                .is_some()
-        );
+        assert!(rebuilt());
     }
 }

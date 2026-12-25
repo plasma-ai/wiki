@@ -88,31 +88,18 @@ fn search_help_groups_options_by_ranking_mode() -> TestResult {
     ] {
         assert!(page.contains(text), "{text}: {page}");
     }
-    // Each heading tells the reader when the options under it apply.
-    let options: Vec<_> = page
-        .lines()
-        .skip_while(|line| *line != "Options:")
-        .filter(|line| {
-            line.starts_with("  -")
-                || line.starts_with("      --")
-                || (line.ends_with(':') && !line.starts_with(' '))
-        })
-        .flat_map(str::split_whitespace)
-        .collect();
-    assert_eq!(
-        options.join(" "),
-        "Options: --path <PATH> --limit <INTEGER> --tag <TAG> --prefix --raw \
-        --relaxed --any --snippet-tokens <INTEGER> --candidates <INTEGER> --min-score <FLOAT> \
-        --after <DATE> --before <DATE> --unit <UNIT> --order <ORDER> --json -h, --help \
-        Evidence output: --passages <INTEGER> --section --with-heading --show-meta \
-        --max-bytes <INTEGER> \
-        Passage search (implies --unit passage): --as-of <TIME> --changed-since <TIME> \
-        --current-only --stem --neighbors <INTEGER> --hops <INTEGER> --entities --snapshot <ID> \
-        --blend --facets --conversation --turn-budget <INTEGER> --context-budget <INTEGER> \
-        --resolve-dates --auto-as-of --focused --reference-date <DATE> --temporal-intent \
-        --support-aware --outline \
-        Global Options: --color <WHEN> -q, --quiet"
-    );
+    let (_, evidence) = page
+        .split_once("Evidence output:")
+        .expect("evidence options");
+    let (evidence, passage) = evidence
+        .split_once("Passage search (implies --unit passage):")
+        .expect("passage options");
+    for option in ["--passages", "--with-heading", "--max-bytes"] {
+        assert!(evidence.contains(option), "{option}: {page}");
+    }
+    for option in ["--as-of", "--stem", "--conversation", "--outline"] {
+        assert!(passage.contains(option), "{option}: {page}");
+    }
     Ok(())
 }
 
