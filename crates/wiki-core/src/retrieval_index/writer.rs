@@ -8,6 +8,7 @@ use rusqlite::params;
 use wiki_pytext::path::PurePath;
 
 use crate::cache::Signature;
+use crate::cache::signature_params;
 use crate::context::Context;
 use crate::evidence::fts_text;
 use crate::retrieval_index::chunks::Chunk;
@@ -16,7 +17,8 @@ use crate::search::SearchError;
 use crate::walk::PAGE_SUFFIX;
 
 /// Explicit links and revisions outweigh adjacent passages. The index
-/// stores both weights, so changing them requires a rebuild.
+/// stores both weights. Bump [`super::RETRIEVAL_SCHEMA_VERSION`] when
+/// changing them so existing indexes rebuild their edges.
 const LINK_WEIGHT: f64 = 1.0;
 const ADJACENT_WEIGHT: f64 = 0.6;
 
@@ -40,8 +42,8 @@ impl<'tx> PageWriter<'tx> {
     ) -> rusqlite::Result<Self> {
         Ok(Self {
             page: transaction.prepare(
-                "INSERT INTO pages(path, folder, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
-                    dev, ino, size, digest, title, event_us, created_us, updated_us, memory_id)
+                "INSERT INTO pages(mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
+                    size, dev, ino, path, folder, digest, title, event_us, created_us, updated_us, memory_id)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )?,
             revision: transaction.prepare(
@@ -87,16 +89,10 @@ impl<'tx> PageWriter<'tx> {
         page: &Page,
         context: Context<'_>,
     ) -> Result<(), SearchError> {
-        let page_id = self.page.insert(params![
+        let page_id = self.page.insert(signature_params![
+            signature,
             path,
             PurePath::parent_of(path),
-            signature.mtime.0,
-            signature.mtime.1,
-            signature.ctime.0,
-            signature.ctime.1,
-            signature.dev.cast_signed(),
-            signature.ino.cast_signed(),
-            signature.size.cast_signed(),
             &page.digest,
             &page.title,
             page.event_us,
@@ -229,17 +225,8 @@ pub(super) fn update_signature(
 ) -> rusqlite::Result<()> {
     transaction.execute(
         "UPDATE pages SET mtime_sec=?, mtime_nsec=?, ctime_sec=?, ctime_nsec=?,
-         dev=?, ino=?, size=? WHERE id=?",
-        (
-            signature.mtime.0,
-            signature.mtime.1,
-            signature.ctime.0,
-            signature.ctime.1,
-            signature.dev.cast_signed(),
-            signature.ino.cast_signed(),
-            signature.size.cast_signed(),
-            id,
-        ),
+         size=?, dev=?, ino=? WHERE id=?",
+        signature_params![signature, id],
     )?;
     Ok(())
 }

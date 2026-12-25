@@ -133,9 +133,9 @@ pub fn write(
 
 /// Sweeps the checked parent of a newly published section.
 ///
-/// The draft supplies the result of the settings check. Its preflight
-/// already reported settings warnings and may have saved a full walk
-/// for word counts in `walked`.
+/// The draft supplies the result of the settings check. Preflight already
+/// reported settings warnings. A subtree sweep can reuse `walked` for word
+/// counts. A root sweep uses its own walk, which includes the new section.
 ///
 /// # Errors
 ///
@@ -264,14 +264,9 @@ fn run(
                 }
             }
         };
-        write.prepare(
-            listing,
-            settings,
-            &scope,
-            &mut survey.tree,
-            context,
-            notices,
-        )?;
+        // An empty walk is repeated after checking or restoring the root.
+        // Keep the timestamp and Git status from the first walk.
+        survey.tree = write.prepare(listing, settings, &scope, survey.tree, context, notices)?;
         let mut plan = survey.into_plan(listing, settings, context, notices)?;
         let root = listing.root();
         check_folders(root, write.root_id, write.draft)?;
@@ -352,10 +347,10 @@ impl Publication<'_> {
         listing: &mut Listing<'_>,
         settings: &Settings,
         scope: &RelativePath,
-        tree: &mut Tree,
+        mut tree: Tree,
         context: Context<'_>,
         notices: &mut Vec<Notice>,
-    ) -> Result<(), UpdateError> {
+    ) -> Result<Tree, UpdateError> {
         let root = listing.root();
         if self.restore.is_none() {
             sweep::refuse_legacy_layout(root)?;
@@ -374,12 +369,12 @@ impl Publication<'_> {
                 settings.refuse_changed().map_err(UpdateError::Settings)?;
             }
             *listing = listing.relisted();
-            *tree = listing.timed_walk(scope, context, notices)?;
+            tree = listing.timed_walk(scope, context, notices)?;
         }
         if scope.is_root() {
             self.walked = Some(tree.clone());
         }
-        Ok(())
+        Ok(tree)
     }
 }
 

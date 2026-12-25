@@ -19,20 +19,18 @@ use crate::re::tree::Node;
 impl Parser<'_> {
     /// Python's `_escape`: an escape outside a class.
     pub(super) fn escape(&mut self, escaped: char, scope: Flags) -> Result<Item, CompileError> {
-        if let Some(place) = match escaped {
-            'A' => Some(At::StartOfText),
-            'b' => Some(At::Boundary),
-            'B' => Some(At::NotBoundary),
-            'z' | 'Z' => Some(At::EndOfText),
-            _ => None,
-        } {
-            if matches!(place, At::Boundary | At::NotBoundary) {
+        match escaped {
+            'A' => Ok(Item::at(At::StartOfText)),
+            'z' | 'Z' => Ok(Item::at(At::EndOfText)),
+            'b' | 'B' => {
                 self.uses.boundaries += 1;
+                Ok(Item::at(if escaped == 'b' {
+                    At::Boundary
+                } else {
+                    At::NotBoundary
+                }))
             }
-            return Ok(Item::at(place));
-        }
-        if escaped.is_ascii_digit() {
-            return match self.source.numeric_escape(escaped)? {
+            '0'..='9' => match self.source.numeric_escape(escaped)? {
                 NumericEscape::Octal(c) => Ok(Item::literal(u32::from(c), scope)),
                 NumericEscape::Group { number, digits } => {
                     if number >= self.widths.len() {
@@ -40,17 +38,19 @@ impl Parser<'_> {
                     }
                     self.backreference(number, digits + 1, scope)
                 }
-            };
+            },
+            _ => match self.class_escape(escaped)? {
+                Member::Literal(code) => Ok(Item::literal(code, scope)),
+                member => {
+                    let class = Class {
+                        negated: false,
+                        members: vec![member],
+                        ignore_case: scope.ignore_case,
+                    };
+                    Ok(Item::single(Node::Class(class)))
+                }
+            },
         }
-        let node = match self.class_escape(escaped)? {
-            Member::Literal(code) => return Ok(Item::literal(code, scope)),
-            member => Node::Class(Class {
-                negated: false,
-                members: vec![member],
-                ignore_case: scope.ignore_case,
-            }),
-        };
-        Ok(Item::single(node))
     }
 
     /// Reads the escapes that name a code point by its number or its name,
@@ -97,7 +97,10 @@ impl Parser<'_> {
             return Ok(Member::Literal(code));
         }
         match escaped {
-            '0'..='7' => Ok(Member::Literal(u32::from(self.source.octal_escape()?))),
+            '0'..='7' => {
+                let c = self.source.octal_escape(escaped)?;
+                Ok(Member::Literal(u32::from(c)))
+            }
             _ if escaped.is_ascii_alphanumeric() => {
                 Err(self.error(format!("bad escape \\{escaped}"), 2))
             }

@@ -47,6 +47,9 @@ pub struct PagePlan {
 }
 
 impl PagePlan {
+    /// Pages use this reason to suppress writes, so an unsafe name counts
+    /// too. Indexes decide whether to render separately and pass only
+    /// frontmatter refusals to lint.
     fn refusal(&self) -> Option<&str> {
         self.notices.iter().find_map(|notice| match notice {
             Notice::FrontmatterMalformed { reason, .. } | Notice::NameSkip { reason, .. } => {

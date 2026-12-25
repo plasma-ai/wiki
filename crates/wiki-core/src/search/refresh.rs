@@ -6,7 +6,6 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Instant;
 
 use rusqlite::Connection;
 use rusqlite::OptionalExtension as _;
@@ -18,6 +17,7 @@ use wiki_pytext::path::PurePath;
 use crate::cache;
 use crate::cache::Signature;
 use crate::cache::Stat;
+use crate::cache::signature_params;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::evidence::fts_text;
@@ -26,8 +26,6 @@ use crate::parallel;
 use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
-use crate::search::BUSY_POLL;
-use crate::search::BUSY_TIMEOUT;
 use crate::search::HEADING;
 use crate::search::SearchError;
 use crate::search::begin_write;
@@ -35,6 +33,7 @@ use crate::search::indexed_title;
 use crate::search::schema;
 use crate::search::schema::SELECT_FILES;
 use crate::search::schema::Schema;
+use crate::search::store::BUSY_TIMEOUT;
 use crate::timing::Stage;
 
 const KIB: u32 = 1024;
@@ -84,9 +83,7 @@ pub(super) fn run<T>(
     } else {
         drop(snapshot);
         let mut present = present_pages(files, stats);
-        let deadline = Instant::now() + BUSY_TIMEOUT;
-        connection.busy_timeout(BUSY_POLL)?;
-        let transaction = begin_write(connection, context, deadline)?;
+        let transaction = begin_write(connection, context)?;
         transaction.busy_timeout(BUSY_TIMEOUT)?;
         apply_changes(&transaction, root, &mut present, context, &mut skipped)?;
         transaction
@@ -161,6 +158,44 @@ fn present_pages<'a>(files: &[&'a RelativePath], stats: Vec<Stat>) -> HashMap<&'
     present
 }
 
+/// Larger refreshes can keep more reads in flight while SQLite writes.
+/// The page limit bounds batches even when all the files are empty.
+struct RefreshBudget {
+    cache_mib: Option<u32>,
+    batch_pages: usize,
+    queue_depth: usize,
+}
+
+impl RefreshBudget {
+    fn for_changes(changed: &[&Page<'_>]) -> Self {
+        const SMALL: RefreshBudget = RefreshBudget {
+            cache_mib: None,
+            batch_pages: 256,
+            queue_depth: 1,
+        };
+        const LARGE: RefreshBudget = RefreshBudget {
+            cache_mib: Some(16),
+            batch_pages: 512,
+            queue_depth: 2,
+        };
+        let bytes = changed.iter().fold(0_u64, |bytes, page| {
+            bytes.saturating_add(page.signature.size)
+        });
+        match bytes / u64::from(MIB) {
+            128.. => Self {
+                cache_mib: Some(32),
+                ..LARGE
+            },
+            32.. => LARGE,
+            8.. => Self {
+                cache_mib: Some(4),
+                ..SMALL
+            },
+            _ => SMALL,
+        }
+    }
+}
+
 /// Rechecks the index under its write lock and applies all changes together.
 fn apply_changes<'a>(
     transaction: &Transaction<'_>,
@@ -190,18 +225,8 @@ fn apply_changes<'a>(
 
     let mut changed: Vec<_> = present.values().filter(|page| !page.unchanged).collect();
     changed.sort_unstable_by_key(|page| page.file.as_str());
-    let changed_bytes = changed.iter().fold(0_u64, |bytes, page| {
-        bytes.saturating_add(page.signature.size)
-    });
-    // Larger refreshes get more room for the SQLite cache, FTS5 hash
-    // and queued reads. Cap the file count too, even for empty pages.
-    let (cache_mib, batch_pages, queue_depth) = match changed_bytes / u64::from(MIB) {
-        128.. => (Some(32), 512, 2),
-        32.. => (Some(16), 512, 2),
-        8.. => (Some(4), 256, 1),
-        _ => (None, 256, 1),
-    };
-    if let Some(mib) = cache_mib {
+    let budget = RefreshBudget::for_changes(&changed);
+    if let Some(mib) = budget.cache_mib {
         // SQLite interprets a negative cache size in KiB.
         let kib = mib * KIB;
         transaction.execute_batch(&format!("PRAGMA cache_size=-{kib};"))?;
@@ -215,10 +240,10 @@ fn apply_changes<'a>(
 
     // Each batch has the same byte budget as the FTS5 hash. For small
     // edits, use the default 1 MiB budget and leave an existing hash alone.
-    let batch_bytes = cache_mib.unwrap_or(1) * MIB;
-    let hash_bytes = (index_empty || cache_mib.is_some()).then_some(batch_bytes);
+    let batch_bytes = budget.cache_mib.unwrap_or(1) * MIB;
+    let hash_bytes = (index_empty || budget.cache_mib.is_some()).then_some(batch_bytes);
     let mut writer = PageWriter::prepare(transaction, hash_bytes)?;
-    let (batches, oversized) = page_batches(&changed, batch_pages, u64::from(batch_bytes));
+    let (batches, oversized) = page_batches(&changed, budget.batch_pages, u64::from(batch_bytes));
     let read = |pages: &[&Page<'_>]| {
         context.time(
             || Stage::Read,
@@ -240,7 +265,7 @@ fn apply_changes<'a>(
 
     // Overlap reads with the single SQLite writer, in path order.
     rayon::in_place_scope(|scope| {
-        let (sender, receiver) = mpsc::sync_channel(queue_depth);
+        let (sender, receiver) = mpsc::sync_channel(budget.queue_depth);
         scope.spawn(move |_| {
             for pages in batches {
                 let reads = read(pages);
@@ -394,8 +419,8 @@ impl<'tx> PageWriter<'tx> {
                 AND body IS ? AND folder IS ? FROM notes_fts WHERE path = ? AND rowid = ?",
             )?,
             upsert_file: transaction.prepare(
-                "INSERT INTO files(path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
-                    size, dev, ino, fts_rowid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "INSERT INTO files(mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
+                    size, dev, ino, path, fts_rowid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     mtime_sec=excluded.mtime_sec, mtime_nsec=excluded.mtime_nsec,
                     ctime_sec=excluded.ctime_sec, ctime_nsec=excluded.ctime_nsec,
@@ -430,17 +455,8 @@ impl<'tx> PageWriter<'tx> {
                 }
             };
             let signature = page.signature;
-            self.upsert_file.execute((
-                path,
-                signature.mtime.0,
-                signature.mtime.1,
-                signature.ctime.0,
-                signature.ctime.1,
-                signature.size.cast_signed(),
-                signature.dev.cast_signed(),
-                signature.ino.cast_signed(),
-                fts_rowid,
-            ))?;
+            self.upsert_file
+                .execute(signature_params![signature, path, fts_rowid])?;
         }
         Ok(())
     }

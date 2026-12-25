@@ -33,7 +33,7 @@ use crate::search::schema;
 use crate::tracked::INDEX_SUFFIXES;
 
 /// A competing search may hold the lock for an entire rebuild.
-pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// SQLite returns control between short waits so a signal can stop the writer.
 pub(crate) const BUSY_POLL: Duration = Duration::from_millis(50);
@@ -131,13 +131,13 @@ pub(crate) fn lock_index(
 
 /// Starts an immediate transaction, checking for interrupts between waits.
 ///
-/// The connection must be outside a transaction and use [`BUSY_POLL`] as
-/// its busy timeout. Only lock contention is retryable.
+/// Only retry lock contention. Keep the same deadline across all attempts.
 pub(crate) fn begin_write<'a>(
     connection: &'a Connection,
     context: Context<'_>,
-    deadline: Instant,
 ) -> Result<Transaction<'a>, SearchError> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    connection.busy_timeout(BUSY_POLL)?;
     loop {
         context.check_interrupt()?;
         match Transaction::new_unchecked(connection, TransactionBehavior::Immediate) {

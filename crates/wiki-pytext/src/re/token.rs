@@ -191,48 +191,54 @@ impl<'a> Tokenizer<'a> {
         ))
     }
 
-    /// Outside a class, a leading zero or three octal digits denote a byte.
-    /// Otherwise one or two decimal digits denote a group.
+    /// The escape token supplies the first digit. Outside a class, a leading
+    /// zero or three octal digits denote a byte. Otherwise one or two decimal
+    /// digits denote a group.
     pub(super) fn numeric_escape(&mut self, first: char) -> Result<NumericEscape, SyntaxError> {
-        if first == '0'
-            || (matches!(first, '1'..='7')
-                && matches!(
-                    self.text.as_bytes()[self.start..],
-                    [b'0'..=b'7', b'0'..=b'7', ..]
-                ))
-        {
-            return self.octal_escape().map(NumericEscape::Octal);
+        let rest = &self.text.as_bytes()[self.start..];
+        if matches!(
+            (first, rest),
+            ('0', _) | ('1'..='7', [b'0'..=b'7', b'0'..=b'7', ..])
+        ) {
+            return self.octal_escape(first).map(NumericEscape::Octal);
         }
-        let digits = self.escape_digits(1, |c| c.is_ascii_digit())?;
+        let (number, digits) = self.escape_digits(first, 10, 2)?;
         Ok(NumericEscape::Group {
-            number: digits
-                .parse()
-                .expect("one or two decimal digits fit in usize"),
-            digits: digits.len(),
+            number: usize::try_from(number).expect("two decimal digits fit in usize"),
+            digits,
         })
     }
 
-    pub(super) fn octal_escape(&mut self) -> Result<char, SyntaxError> {
-        let digits = self.escape_digits(2, |c| matches!(c, '0'..='7'))?;
-        u8::from_str_radix(digits, 8)
-            .map(char::from)
-            .map_err(|_error| {
-                self.error(
-                    format!("octal escape value \\{digits} outside of range 0-0o377"),
-                    1 + digits.len(),
-                )
-            })
+    pub(super) fn octal_escape(&mut self, first: char) -> Result<char, SyntaxError> {
+        let (value, digits) = self.escape_digits(first, 8, 3)?;
+        u8::try_from(value).map(char::from).map_err(|_error| {
+            self.error(
+                format!("octal escape value \\{value:o} outside of range 0-0o377"),
+                1 + digits,
+            )
+        })
     }
 
+    /// Returns the value and digit count, both including the escaped digit.
     fn escape_digits(
         &mut self,
+        first: char,
+        radix: u32,
         limit: usize,
-        accepts: impl Fn(char) -> bool,
-    ) -> Result<&'a str, SyntaxError> {
-        // The escape token already consumed the first ASCII digit.
-        let start = self.start - 1;
-        self.get_while(limit, accepts)?;
-        Ok(&self.text[start..self.start])
+    ) -> Result<(u32, usize), SyntaxError> {
+        let mut value = first
+            .to_digit(radix)
+            .expect("the escape starts with a digit");
+        let mut digits = 1;
+        while digits < limit
+            && let Some(Token::Char(c)) = self.next
+            && let Some(digit) = c.to_digit(radix)
+        {
+            self.advance()?;
+            value = value * radix + digit;
+            digits += 1;
+        }
+        Ok((value, digits))
     }
 
     /// Locates an error `offset` code points before the next token.
@@ -246,7 +252,7 @@ impl<'a> Tokenizer<'a> {
     }
 }
 
-/// In a pattern outside a class, the parser handles `\b` as a boundary first.
+/// Only classes and replacements read `\b` as backspace.
 pub(super) fn control(escaped: char) -> Option<char> {
     match escaped {
         'a' => Some('\x07'),

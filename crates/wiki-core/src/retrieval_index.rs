@@ -5,7 +5,6 @@
 //! through ranking.
 
 use std::path::Path;
-use std::time::Instant;
 
 use rusqlite::Connection;
 use rusqlite::Transaction;
@@ -163,8 +162,7 @@ pub(crate) fn rebuild(
         .then(|| store::snapshot_dir(&cache.dir))
         .transpose()?;
     let connection = cache.open(OpenMode::Rebuild, context, notices)?;
-    let transaction =
-        search::begin_write(&connection, context, Instant::now() + search::BUSY_TIMEOUT)?;
+    let transaction = search::begin_write(&connection, context)?;
     reset(&transaction, &store::timestamp_key(policy))?;
     survey.refresh(&transaction, root, policy, include_porter, context)?;
     transaction.execute(
@@ -208,8 +206,7 @@ pub(crate) fn open_and_refresh(
     }
     if !same_policy || survey.has_changes() || add_porter {
         connection.execute_batch("ROLLBACK")?;
-        let transaction =
-            search::begin_write(&connection, context, Instant::now() + search::BUSY_TIMEOUT)?;
+        let transaction = search::begin_write(&connection, context)?;
         if !same_policy {
             reset(&transaction, &key)?;
         }

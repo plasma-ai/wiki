@@ -338,13 +338,17 @@ fn same_size_edits_refresh_search_and_counts(
     Ok(())
 }
 
-/// Checks that a decode failure preserves an old hit but a direct scan skips the bad page.
+/// Checks that only page search can show old text while a page contains invalid UTF-8.
 #[test]
-fn an_unreadable_page_keeps_its_last_searchable_text_until_repaired() -> TestResult {
+fn only_page_search_keeps_stale_hits_until_repair() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let page = sandbox.work().join("ice.md");
+    let seal_passages = ["search", "seal", "--unit", "passage"];
+    let walrus_passages = ["search", "walrus", "--unit", "passage"];
     fs::write(&page, "An  Arctic\tseal.\n")?;
     search(&sandbox, &["seal"], &["ice.md"])?;
+    assert_eq!(paths(&document(&sandbox, &seal_passages)?), ["ice.md"]);
+
     fs::write(&page, b"seal\xff")?;
     let warning = "warning: Skipping ice.md: unreadable, or not valid UTF-8\n";
     let output = sandbox.run(&["search", "seal"])?;
@@ -354,14 +358,18 @@ fn an_unreadable_page_keeps_its_last_searchable_text_until_repaired() -> TestRes
         output.stdout,
         "  0.000  ice.md\n         An Arctic >>seal<<.\n"
     );
-    let direct = sandbox.run(&["match", "seal"])?;
-    assert_eq!(direct.status.code(), Some(1), "{direct}");
-    assert_eq!(direct.stdout, "");
-    assert_eq!(direct.stderr, format!("{warning}No matches found.\n"));
+    // Passage search warns on the failed read and again on the cached failure.
+    for args in [&["match", "seal"][..], &seal_passages, &walrus_passages] {
+        let output = sandbox.run(args)?;
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output}");
+        assert_eq!(output.stdout, "");
+        assert_eq!(output.stderr, format!("{warning}No matches found.\n"));
+    }
 
     fs::write(&page, "Walrus.\n")?;
     search(&sandbox, &["seal"], &[])?;
     search(&sandbox, &["walrus"], &["ice.md"])?;
+    assert_eq!(paths(&document(&sandbox, &walrus_passages)?), ["ice.md"]);
     Ok(())
 }
 

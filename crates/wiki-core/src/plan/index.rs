@@ -84,6 +84,7 @@ struct IndexFile {
 #[derive(Debug)]
 enum IndexAction {
     Skip(Notice),
+    RefuseRepair(&'static str),
     Render(Box<Header>),
 }
 
@@ -353,35 +354,34 @@ impl IndexFile {
         now: &str,
         titles_required: bool,
     ) -> Result<(IndexAction, ChildFields), PlanError> {
-        let skipped = |notice| {
+        let unchanged = |action| {
             let text = self.source.text.as_deref().unwrap_or_default();
             let read = self.block.as_ref();
-            (
-                IndexAction::Skip(notice),
-                block::child_fields(text, read, read, now),
-            )
+            (action, block::child_fields(text, read, read, now))
         };
         // The whole folder path appears in child targets, even when the walk
         // starts below an invalid ancestor. A root name is only a heading.
         if folder.as_str().contains(LINK_DELIMITERS) || name.contains(['\r', '\n']) {
-            return Ok(skipped(Notice::NameSkip {
+            let notice = Notice::NameSkip {
                 path: self.path.as_str().to_owned(),
                 reason: "cannot render the folder path in an index".to_owned(),
-            }));
+            };
+            return Ok(unchanged(IndexAction::Skip(notice)));
         }
         let plan = if let Some(read) = &self.block {
             match block::repair(read, &name, now, titles_required)
                 .map_err(|error| PlanError::Index(error.into()))?
             {
                 Repair::Refused(reason) => {
-                    return Ok(skipped(block::malformed(&self.path, reason)));
+                    return Ok(unchanged(IndexAction::RefuseRepair(reason)));
                 }
                 Repair::Ready(plan) => plan,
             }
         } else if self.source.text.is_some() {
-            return Ok(skipped(Notice::IndexTruncated {
+            let notice = Notice::IndexTruncated {
                 path: self.path.as_str().to_owned(),
-            }));
+            };
+            return Ok(unchanged(IndexAction::Skip(notice)));
         } else {
             block::fresh(&name, None, now, titles_required)
         };
@@ -408,13 +408,9 @@ impl IndexFile {
     fn checked<'a>(
         &'a self,
         planned: Option<&'a str>,
-        notices: &'a [Notice],
+        refusal: Option<&'a str>,
     ) -> Option<CheckedFile<'a>> {
         let text = self.source.text.as_deref()?;
-        let refusal = match notices.first() {
-            Some(Notice::FrontmatterMalformed { reason, .. }) => Some(reason.as_str()),
-            _ => None,
-        };
         Some(CheckedFile {
             kind: FileKind::Index,
             path: &self.path,

@@ -57,7 +57,6 @@ pub(crate) use crate::search::query::append_scope_filter;
 pub(crate) use crate::search::query::map_passage_query_error;
 pub(crate) use crate::search::query::quoted;
 pub(crate) use crate::search::store::BUSY_POLL;
-pub(crate) use crate::search::store::BUSY_TIMEOUT;
 pub(crate) use crate::search::store::begin_write;
 pub(crate) use crate::search::store::lock_index;
 

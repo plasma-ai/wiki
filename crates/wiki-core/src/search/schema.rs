@@ -40,8 +40,8 @@ pub(super) const CREATE_TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY,
     );";
 
 /// The same columns feed the warm check and the refresh under the write lock.
-pub(super) const SELECT_FILES: &str = "SELECT path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, \
-    size, dev, ino, fts_rowid FROM files";
+pub(super) const SELECT_FILES: &str = "SELECT mtime_sec, mtime_nsec, ctime_sec, ctime_nsec, \
+    size, dev, ino, path, fts_rowid FROM files";
 
 /// Whether the search index can serve a query.
 #[derive(PartialEq, Eq)]
@@ -218,18 +218,10 @@ pub(super) fn document_count(connection: &Connection) -> rusqlite::Result<i64> {
     })
 }
 
-/// Reads one row of [`SELECT_FILES`]. SQLite integers are signed, so keep
-/// the bits of unsigned file metadata intact in both directions.
+/// Reads one row of [`SELECT_FILES`].
 pub(super) fn file_row<'a>(
     row: &'a rusqlite::Row<'_>,
 ) -> rusqlite::Result<(&'a str, Signature, Option<i64>)> {
-    let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-    let signature = Signature {
-        mtime: (row.get(1)?, row.get(2)?),
-        ctime: (row.get(3)?, row.get(4)?),
-        size: row.get::<_, i64>(5)?.cast_unsigned(),
-        dev: row.get::<_, i64>(6)?.cast_unsigned(),
-        ino: row.get::<_, i64>(7)?.cast_unsigned(),
-    };
-    Ok((path, signature, row.get(8)?))
+    let path = row.get_ref(7)?.as_str().map_err(rusqlite::Error::from)?;
+    Ok((path, Signature::from_row(row)?, row.get(8)?))
 }

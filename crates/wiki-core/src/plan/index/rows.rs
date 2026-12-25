@@ -101,9 +101,15 @@ impl<'a> RowPlanner<'a> {
         let (parsed, delimiter) = self.parse(text);
         let mut notices = Vec::new();
         let mut pruned = Vec::new();
+        let mut refusal = None;
         let rendered = match action {
             IndexAction::Skip(notice) => {
                 notices.push(notice);
+                Ok(None)
+            }
+            IndexAction::RefuseRepair(reason) => {
+                refusal = Some(reason);
+                notices.push(block::malformed(&file.path, reason));
                 Ok(None)
             }
             IndexAction::Render(_) if matches!(delimiter, IndexDelimiter::Ambiguous(_)) => {
@@ -134,7 +140,7 @@ impl<'a> RowPlanner<'a> {
                 folder: self.folder,
                 files: &self.files,
                 stems: &self.stems,
-                index: file.checked(planned, &notices),
+                index: file.checked(planned, refusal),
                 parsed: &parsed,
                 delimiter,
                 children: self.children,

@@ -92,25 +92,29 @@ impl Rule<'_> {
     }
 
     /// Checks the first rule change strictly after the last transition.
-    /// The validated transition limit leaves room for the following year.
     pub(super) fn check_first_change(&self, last: i64) -> Result<(), UnusableError> {
         let Some(dst) = &self.daylight else {
             return Ok(());
         };
         let instant = utc(last);
-        let year = instant.year();
-        let (start, end) = dst.span(year, self.standard.offset);
+        let date = instant.date();
+        let (start, end) = dst.span(date, self.standard.offset);
         let (earlier, later) = (start.min(end), start.max(end));
         let next = if instant < earlier {
             earlier
         } else if instant < later {
             later
         } else {
-            let (start, end) = dst.span(year + 1, self.standard.offset);
+            let Ok(next_year) = date.last_of_year().tomorrow() else {
+                return Err(UnusableError::Late);
+            };
+            let (start, end) = dst.span(next_year, self.standard.offset);
             start.min(end)
         };
-        // Compare with the original transition, even if Jiff clamped it.
-        if next.duration_since(EPOCH).as_secs() <= last + i64::from(TRANSITION_MARGIN) {
+        // Apply the margin to the bounded rule instant. The original TZif
+        // transition can be any i64, even when Jiff clamps it for lookup.
+        let cutoff = next.duration_since(EPOCH).as_secs() - i64::from(TRANSITION_MARGIN);
+        if last >= cutoff {
             return Err(UnusableError::RuleNear);
         }
         Ok(())
@@ -139,7 +143,7 @@ struct Daylight<'a> {
 
 impl Daylight<'_> {
     fn contains(&self, instant: DateTime, standard: i32) -> bool {
-        let (start, end) = self.span(instant.year(), standard);
+        let (start, end) = self.span(instant.date(), standard);
         if start <= end {
             (start..end).contains(&instant)
         } else {
@@ -148,16 +152,19 @@ impl Daylight<'_> {
         }
     }
 
-    /// Returns the two UTC changes using the offset in force before each.
-    fn span(&self, year: i16, standard: i32) -> (DateTime, DateTime) {
-        let first = civil::date(year, 1, 1);
-        let last = first.last_of_year().to_datetime(Time::MAX);
+    /// Returns the UTC changes in the given date's year, using the offset
+    /// in force before each change.
+    fn span(&self, date: civil::Date, standard: i32) -> (DateTime, DateTime) {
+        let first = date.first_of_year();
+        let last = date.last_of_year().to_datetime(Time::MAX);
         let start = self.start.at(first, last, standard);
         let mut end = self.end.at(first, last, self.kind.offset);
         // A rule starting at New Year and ending outside the year on the
         // standard clock specifies daylight time for the entire year.
         let standard = SignedDuration::from_secs(i64::from(standard));
-        if start == first.to_datetime(Time::MIN) && end.saturating_add(standard).year() != year {
+        if start == first.to_datetime(Time::MIN)
+            && end.saturating_add(standard).year() != date.year()
+        {
             end = last;
         }
         (start, end)

@@ -21,6 +21,7 @@ use wiki_core::Run;
 use wiki_core::counts;
 use wiki_core::edited;
 use wiki_core::git::Git;
+use wiki_core::new;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
 use wiki_core::plan::Listed;
@@ -414,6 +415,7 @@ fn history_reads_scale_with_the_number_of_edits() -> TestResult {
     let mut pages: Vec<_> = (0..200).map(|n| format!("notes/p{n}")).collect();
     fs::create_dir(wiki.root.join("sibling"))?;
     pages.push("sibling/p".to_owned());
+    pages.push("overview".to_owned());
     for name in &pages {
         fs::write(
             wiki.root.join(format!("{name}.md")),
@@ -993,6 +995,44 @@ fn an_absent_root_is_walked_after_restoring_its_settings() -> TestResult {
     assert_eq!(fs::read(wiki.root.join(SETTINGS))?, b"{}\n");
     assert!(fs::read_to_string(wiki.root.join("_index.md"))?.starts_with("---\nname: wiki\n"));
     assert_eq!(wiki.cached()?, ["_index.md"]);
+    Ok(())
+}
+
+/// Checks that a root sweep counts the new section even with a walk from before publication.
+#[test]
+fn a_root_sweep_counts_the_section_missing_from_an_earlier_walk() -> TestResult {
+    let wiki = Wiki::new()?;
+    let settings = wiki.settings();
+    let before = wiki.walk()?;
+    let draft = new::prepare(
+        &mut wiki.listing(&settings),
+        &settings,
+        "fresh",
+        "Fresh.",
+        "Overview.",
+        Some(support::JAN_1_2026),
+        support::running(),
+    )
+    .result?;
+    new::write_index(&draft, support::running())?;
+    update::write_warned(
+        &mut wiki.listing(&settings),
+        &settings,
+        &draft,
+        Some(before),
+        Some(support::JAN_2_2026),
+        support::running(),
+    )
+    .result?;
+    assert_eq!(
+        wiki.cached()?,
+        [
+            "_index.md",
+            "fresh/_index.md",
+            "notes/_index.md",
+            "notes/p.md"
+        ]
+    );
     Ok(())
 }
 
