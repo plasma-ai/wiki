@@ -178,6 +178,51 @@ fn offline_setup_protects_an_installed_release(alias: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that vault defaults preserve staged settings under a different case.
+#[test_case(false; "new vault")]
+#[test_case(true; "empty shared vault")]
+fn vault_defaults_respect_case_aliases(shared: bool) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let root = folder.path();
+    let staged = root.join(".wiki/obsidian");
+    let vault = root.join(".obsidian");
+    if shared {
+        fs::create_dir(root.join("Shared"))?;
+        unix::fs::symlink("Shared", &vault)?;
+    }
+    support::files(root, &[(".wiki/settings.json", "{}")])?;
+    support::files(
+        &staged,
+        &[
+            ("App.json", r#"{"showLineNumber": true}"#),
+            ("Community-plugins.json", r#"["notes"]"#),
+        ],
+    )?;
+    let git = support::git();
+    let context = support::running();
+    let offline = Some(OsStr::new("true"));
+    obsidian::check_vault(root, offline, &TrackedLinks::new(&git, context))?;
+    obsidian::update_config(&git, root, offline, &[], context).result?;
+
+    let app = json::loads(&fs::read_to_string(vault.join("app.json"))?)?;
+    let plugins = json::loads(&fs::read_to_string(vault.join("community-plugins.json"))?)?;
+    if staged.join("app.json").is_file() {
+        assert_eq!(
+            app,
+            json::loads(r#"{"showLineNumber": true, "newLinkFormat": "absolute"}"#)?
+        );
+        assert_eq!(plugins, json::loads(r#"["notes", "wiki-root-links"]"#)?);
+    } else {
+        // On a case-sensitive volume each spelling names a separate file.
+        assert_eq!(app, json::loads(r#"{"newLinkFormat": "absolute"}"#)?);
+        assert_eq!(plugins, json::loads(r#"["wiki-root-links"]"#)?);
+        for name in ["App.json", "Community-plugins.json"] {
+            assert_eq!(fs::read(vault.join(name))?, fs::read(staged.join(name))?);
+        }
+    }
+    Ok(())
+}
+
 /// A bundled plugin can supply a dangling settings link after preflight.
 #[test]
 fn a_missing_settings_target_is_refused_before_the_copy() -> TestResult {

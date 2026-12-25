@@ -61,8 +61,9 @@ mode) are warnings on stderr and never affect the exit code. Re-run
 ``wiki config`` online to finish setup. Setting the ``OFFLINE_MODE``
 environment variable to ``true`` skips that download outright with the same
 re-run warning — the bundled Wiki Root Links plugin is copied from the
-package either way and needs no network; any value other than ``true`` or
-``false`` (case-insensitive) is rejected before anything is written.
+package either way and needs no network. Wiki ignores case and surrounding
+whitespace. An unset or blank value means ``false``. Wiki rejects any other
+value before writing anything.
 
 What gets installed
 -------------------
