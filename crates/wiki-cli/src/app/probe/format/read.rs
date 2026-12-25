@@ -1,15 +1,9 @@
-//! The readers of a frontmatter block's fields, each function under the name
-//! its row of the format map states.
+//! Frontmatter field reads.
 //!
-//! An answer is in Python's shape: no value is `None`, a control character
-//! is v1's tuple of its code point and its escape, the fields of a block are
-//! v1's mapping of each key to the text, style and tag of its scalar, and a
-//! line of a file counts from 1. Where v1 splits the key line of a
-//! collection at a colon it does not hold, the reader of a field errs at
-//! v1's step, and the answer is the `IndexError` v1 raises. Where v1 does so
-//! in a function no caller of v1's gives such a line, or reads a line past
-//! the end of the lines it is given, the answer is that `IndexError`, and
-//! the engine's function is not called.
+//! Missing values return null and line numbers start at one. If a collection
+//! has no colon on its key line, report Python's `IndexError` at the field
+//! read. For inputs outside the engine's preconditions, report that error
+//! before calling the reader.
 
 use std::any;
 
@@ -22,16 +16,11 @@ use wiki_format::ReadFieldError;
 use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
-use crate::app::probe::TAG;
 use crate::app::probe::format::block;
 use crate::app::probe::format::scan;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The mark of a mapping of Python's.
-const MAP: &str = "map";
-
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "is_collection_field",
@@ -65,10 +54,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             let key = arguments.text("key")?;
-            Ok(match block.read_field(key) {
-                Ok(value) => ProbeOutcome::Returned(json!(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
-            })
+            Ok(field(block.read_field(key)))
         },
     },
     ProbeEntry {
@@ -76,10 +62,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::name),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            Ok(match block.name() {
-                Ok(value) => ProbeOutcome::Returned(json!(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
-            })
+            Ok(field(block.name()))
         },
     },
     ProbeEntry {
@@ -87,10 +70,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::title),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            Ok(match block.title() {
-                Ok(value) => ProbeOutcome::Returned(Value::from(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
-            })
+            Ok(field(block.title()))
         },
     },
     ProbeEntry {
@@ -98,10 +78,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::desc),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            Ok(match block.desc() {
-                Ok(value) => ProbeOutcome::Returned(json!(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
-            })
+            Ok(field(block.desc()))
         },
     },
     ProbeEntry {
@@ -109,10 +86,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
         home: || any::type_name_of_val(&Frontmatter::category),
         answer: |arguments| {
             let block = Frontmatter::new(arguments.text("frontmatter")?);
-            Ok(match block.category() {
-                Ok(value) => ProbeOutcome::Returned(Value::from(value)),
-                Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
-            })
+            Ok(field(block.category()))
         },
     },
     ProbeEntry {
@@ -140,7 +114,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
                 .iter()
                 .map(|(line, key)| json!([line, key]))
                 .collect();
-            Ok(ProbeOutcome::Returned(json!({TAG: MAP, "items": items})))
+            Ok(ProbeOutcome::Returned(probe::mapping(items)))
         },
     },
     ProbeEntry {
@@ -183,9 +157,15 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers the control characters of a quoted value as v1's tuples of the
-/// code point, as `U+` and four or more hexadecimal digits, and the escape
-/// the writer spells the character with, or `None` where it has no letter.
+fn field(read: Result<impl Into<Value>, ReadFieldError>) -> ProbeOutcome {
+    match read {
+        Ok(value) => ProbeOutcome::Returned(value.into()),
+        Err(ReadFieldError::NoKeyLine(_)) => probe::past_list(),
+    }
+}
+
+/// Pairs each control character's `U+XXXX` spelling with its short escape,
+/// or null if it has none.
 fn quoted_controls(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let block = Frontmatter::new(arguments.text("frontmatter")?);
     let key = arguments.text("key")?;
@@ -203,9 +183,7 @@ fn quoted_controls(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Invali
     Ok(ProbeOutcome::Returned(Value::from(controls)))
 }
 
-/// Answers the lines of the fields of some keys as v1's set, or the
-/// `IndexError` v1 raises where `lines` ends above a line of the block it
-/// reads.
+/// An input shorter than the block can raise Python's `IndexError`.
 fn field_line_ranges(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let block = Frontmatter::new(arguments.text("frontmatter")?);
     let lines = arguments.texts("lines")?;
@@ -218,10 +196,7 @@ fn field_line_ranges(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, Inva
     Ok(ProbeOutcome::Returned(scan::set(&ranges)))
 }
 
-/// Answers whether `key` is unset, or the `IndexError` v1 raises where the
-/// line grammar reads the block and the first line of the field of `key`
-/// holds no colon, as where `key` holds a line break. No caller of v1's asks
-/// for such a key.
+/// A multiline key can leave the line parser without a colon on the first line.
 fn is_unset_field(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let block = Frontmatter::new(arguments.text("frontmatter")?);
     let key = arguments.text("key")?;

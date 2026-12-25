@@ -471,6 +471,21 @@ fn a_help_like_path_is_merged(prefix: &[&str], path: &str) -> TestResult {
     Ok(())
 }
 
+/// Git would treat help's zero exit code as a successful merge.
+#[test]
+fn a_filename_cannot_hide_a_merge_driver_usage_error() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    fs::write(sandbox.work().join(".A"), "ours")?;
+    let run = sandbox.run(&[
+        "--color", "invalid", "_merge", ".O", ".A", ".B", "7", "--help",
+    ])?;
+    assert_eq!(run.status.code(), Some(2), "{run}");
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("--color"), "{run}");
+    assert_eq!(fs::read(sandbox.work().join(".A"))?, b"ours");
+    Ok(())
+}
+
 /// Checks that even an excluded index keeps unilateral asset edits and
 /// continuations, takes our competing edit and repairs an escaped addition.
 #[test]

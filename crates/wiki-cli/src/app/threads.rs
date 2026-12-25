@@ -1,8 +1,6 @@
-//! The size of the engine's thread pool: `WIKI_THREADS`, or the default,
-//! within the limit of open files.
+//! Worker pool sizing under the process's open-file limit.
 
 use std::ffi::OsStr;
-use std::fmt;
 use std::num::NonZeroUsize;
 
 use rustix::process;
@@ -10,76 +8,38 @@ use rustix::process::Resource;
 
 use crate::config::Config;
 
-/// The threads of the pool where `WIKI_THREADS` names no other count.
+/// The worker count when `WIKI_THREADS` is unset or empty.
 ///
-/// Reading a wiki is bound by the kernel. On the largest wiki at hand, a lone
-/// run is fastest from six threads up, and four or eight runs at once finish
-/// as many runs a second at any count from four up; four threads cost a lone
-/// run some 10% more.
+/// On the largest wiki measured, a single run reached peak speed at six
+/// workers. Four or eight concurrent runs reached peak throughput at four
+/// workers each, but four workers slowed a single run by about 10%.
 const DEFAULT_THREADS: NonZeroUsize =
     NonZeroUsize::new(8).expect("the default count should be positive");
 
-/// The most threads `WIKI_THREADS` may name.
-///
-/// rayon starts every thread of its pool at once and cuts a count past its
-/// own limit without a word, so a count past this one is refused, never
-/// started or cut.
+/// Reject excessive requests before Rayon starts all workers at once or
+/// silently caps the count at its own limit.
 const MAX_THREADS: usize = 256;
 
-/// The files a run holds open besides those of the pool's threads, with
-/// room to spare: the standard streams, the search index's database with
-/// its journal, and the pipes of a git child.
+/// Headroom for standard streams, the search database and journal, and Git pipes.
 const RESERVED_FILES: u64 = 32;
 
-/// The open files the pool leaves room for a thread: each reads one file
-/// at a time, and the second is room to spare.
+/// One file per worker plus one spare descriptor.
 const FILES_PER_THREAD: u64 = 2;
 
-/// A count of threads `WIKI_THREADS` names that the limit of open files
-/// cuts, which displays as the warning that says so.
-#[derive(Debug)]
-pub(crate) struct Cut {
-    /// The count `WIKI_THREADS` names.
-    asked: NonZeroUsize,
-    /// The count the pool runs.
-    threads: NonZeroUsize,
-    /// The soft limit of open files.
-    limit: u64,
-}
-
-impl fmt::Display for Cut {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            asked,
-            threads,
-            limit,
-        } = self;
-        write!(
-            formatter,
-            "WIKI_THREADS names {asked} threads, but the limit of {limit} open files \
-            leaves room for {threads}; running {threads}"
-        )
-    }
-}
-
-/// Builds the pool every parallel stage of the engine runs on, of the size
-/// `config`'s `WIKI_THREADS` names, or of [`DEFAULT_THREADS`], and returns
-/// the [`Cut`] of a count `WIKI_THREADS` names past [`allowed`].
+/// Builds the engine's global worker pool.
 ///
-/// It is called once, as a command starts: the pool is the process's, and
-/// the engine runs on it without naming it. Each thread holds files open
-/// as it reads, so a pool past the limit of open files would fail reads a
-/// run with fewer threads makes; the default is cut without a word.
+/// Returns a warning only when the file limit reduces an explicit request.
+/// The caller prints it after any fixed-clock warning.
 ///
 /// # Errors
 ///
-/// Returns [`ThreadsError::Invalid`] for a value that is no positive
-/// integer up to [`MAX_THREADS`], and [`ThreadsError::Pool`] where the
-/// threads cannot be started.
-pub(crate) fn build_pool(config: &Config) -> Result<Option<Cut>, ThreadsError> {
-    let asked = threads(config.threads.as_deref())?;
+/// Returns [`ThreadsError::Invalid`] for an invalid `WIKI_THREADS` and
+/// [`ThreadsError::Pool`] if the workers cannot start.
+pub(crate) fn build_pool(config: &Config) -> Result<Option<String>, ThreadsError> {
+    let requested = config.threads.as_deref().map(parse_count).transpose()?;
+    let count = requested.unwrap_or(DEFAULT_THREADS);
     let limit = process::getrlimit(Resource::Nofile).current;
-    let threads = limit.map_or(asked, |limit| asked.min(allowed(limit)));
+    let threads = limit.map_or(count, |limit| count.min(threads_for_limit(limit)));
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads.get())
         .build_global()
@@ -87,42 +47,37 @@ pub(crate) fn build_pool(config: &Config) -> Result<Option<Cut>, ThreadsError> {
             threads,
             source: PoolError(error),
         })?;
-    Ok(limit
-        .filter(|_| config.threads.is_some() && threads < asked)
-        .map(|limit| Cut {
-            asked,
-            threads,
-            limit,
-        }))
+    if let (Some(requested), Some(limit)) = (requested, limit)
+        && threads < requested
+    {
+        return Ok(Some(format!(
+            "WIKI_THREADS names {requested} threads, but the limit of {limit} open files \
+            leaves room for {threads}; running {threads}"
+        )));
+    }
+    Ok(None)
 }
 
-/// Returns the most threads whose open files fit the soft limit `limit`
-/// beside the [`RESERVED_FILES`] of the rest of the run: one where none
-/// does, since a run needs a thread.
-fn allowed(limit: u64) -> NonZeroUsize {
+/// Keeps at least one worker even when the file budget is exhausted.
+fn threads_for_limit(limit: u64) -> NonZeroUsize {
     let threads = usize::try_from(limit.saturating_sub(RESERVED_FILES) / FILES_PER_THREAD)
         .unwrap_or(usize::MAX);
     NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// Returns the count of threads `value`, the value of `WIKI_THREADS`, names:
-/// the default where it is unset.
+/// Parses an explicit `WIKI_THREADS` count.
 ///
 /// # Errors
 ///
 /// Returns [`ThreadsError::Invalid`] for a value that is not a positive
 /// integer up to [`MAX_THREADS`] written in ASCII digits alone.
-fn threads(value: Option<&OsStr>) -> Result<NonZeroUsize, ThreadsError> {
-    let Some(value) = value else {
-        return Ok(DEFAULT_THREADS);
-    };
-    // NOTE: `usize`'s parser takes a leading `+`, which no count is written
-    // with.
+fn parse_count(value: &OsStr) -> Result<NonZeroUsize, ThreadsError> {
+    // The integer parser alone would accept a leading plus sign.
     value
         .to_str()
         .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|digits| digits.parse().ok())
-        .filter(|threads: &NonZeroUsize| threads.get() <= MAX_THREADS)
+        .and_then(|digits| digits.parse::<NonZeroUsize>().ok())
+        .filter(|threads| threads.get() <= MAX_THREADS)
         .ok_or_else(|| ThreadsError::Invalid {
             value: value.to_string_lossy().into_owned(),
         })
@@ -131,18 +86,17 @@ fn threads(value: Option<&OsStr>) -> Result<NonZeroUsize, ThreadsError> {
 /// The failure to build the engine's thread pool.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ThreadsError {
-    /// `WIKI_THREADS` holds no positive integer up to [`MAX_THREADS`].
+    /// The requested count is malformed or out of range.
     #[error("WIKI_THREADS must be a positive integer up to {MAX_THREADS}, not {value:?}")]
     Invalid {
-        /// The value, each byte that is no UTF-8 written as U+FFFD.
+        /// The original value with invalid UTF-8 replaced by U+FFFD.
         value: String,
     },
     /// The threads could not be started.
     #[error("cannot start {threads} threads")]
     Pool {
-        /// How many were asked for.
+        /// The worker count after applying the file limit.
         threads: NonZeroUsize,
-        /// Why they could not be.
         source: PoolError,
     },
 }

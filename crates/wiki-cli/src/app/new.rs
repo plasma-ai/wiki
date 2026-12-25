@@ -2,25 +2,20 @@
 //! and content, and wired into the wiki by a sweep of its parent.
 
 use std::ffi::OsString;
-use std::ffi::c_int;
 
 use clap::Args;
 use clap::builder::OsStringValueParser;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::new;
-use wiki_core::notice::Notice;
 use wiki_core::root::Inside;
-use wiki_core::settings::Settings;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 use wiki_pytext::path;
 
-use crate::app::clock;
 use crate::app::condense;
-use crate::app::condense::Said;
+use crate::app::condense::Summary;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
@@ -40,8 +35,7 @@ use crate::interrupt::Interrupt;
         adoptions and link removals."
 )]
 pub(crate) struct NewArgs {
-    // The name and the two inputs are taken as given, so one that is not
-    // UTF-8 is refused in v1's words once the options are checked.
+    // Validate UTF-8 after checking the root option so errors stay in order.
     #[arg(
         value_parser = OsStringValueParser::new(),
         help = "Folder to create and index (relative path below the wiki root)"
@@ -65,27 +59,14 @@ pub(crate) struct NewArgs {
     content: OsString,
 }
 
-/// Runs the `new` command: writes the index of the folder the name names
-/// and sweeps its parent, then says on stderr which index it made, as v1
-/// does.
-///
-/// The arguments are checked in v1's order, before the wiki is found: an
-/// empty `--path`, then the name, `--desc` and `--content`, each refused
-/// where it is not UTF-8, since each lands in a file every writer encodes
-/// as UTF-8. A `--path` inside a wiki is refused, as the name is read from
-/// the wiki's root. The sweep's notices print on stderr before the index's
-/// path or the failure, condensed as a write's. Where a kind that changes no
-/// file is counted, a closing line names the check that lists each notice,
-/// unless the only such kind is the files edited during the run: only a
-/// write meets those, and their count line names its own remedy. Once a
-/// signal has arrived it prints no answer, and a sweep the signal stopped
-/// says none of its plan's changes ([`said`]).
+/// Creates an index and updates its parent's subtree.
 pub(crate) fn run(
     output: &mut Output,
     args: &NewArgs,
     config: &Config,
     interrupt: &Interrupt,
     context: Context<'_>,
+    pinned: Option<i64>,
 ) -> Result<CommandOutcome, CommandError> {
     let path = args.root.checked_path()?;
     let name = utf8("NAME", &args.name)?;
@@ -94,14 +75,12 @@ pub(crate) fn run(
     let resolved = root::resolve(output, config, path, Inside::Refuse, context)?;
     let links = TrackedLinks::new(&config.git, context);
     resolved.refuse_linked(Writes::Cache, &links)?;
-    let settings = Settings::new(resolved.root.clone(), config.tzpath.clone());
-    let mut listing = Listing::new(
-        resolved.root,
-        PatternSource::Settings(&settings),
-        &config.git,
-    );
-    let pinned = clock::pinned_now(config)?;
-    let Run { result, notices } = new::new(
+    let settings = config.settings(resolved.root);
+    let mut listing = Listing::from_settings(&settings, &config.git);
+    let Run {
+        result,
+        mut notices,
+    } = new::new(
         &mut listing,
         &settings,
         name,
@@ -111,41 +90,15 @@ pub(crate) fn run(
         context,
     );
     let stopped = matches!(result, Err(new::NewError::Interrupted(_)));
-    let said = said(&notices, stopped, interrupt.signal());
-    said.print(output, interrupt)?;
+    condense::print(output, interrupt, || {
+        condense::grouped(condense::reported(&mut notices, stopped), Summary::New)
+    })?;
     let created = result?;
     output.status(&format!("Created {}.", path::diagnostic(created.as_str())))?;
     Ok(CommandOutcome::Success)
 }
 
-/// Returns what `new` prints on stderr of its run's `notices`, where
-/// `stopped` is set for a run a signal stopped, and whether it ends there,
-/// with `signal` the signal that arrived, if one has.
-///
-/// The notices are condensed as a write's, closed by the line that names
-/// the check that lists each notice, which a count of the files edited
-/// during the run alone does not draw. A command ends once a signal has
-/// arrived ([`Interrupt::ends`]). A sweep a signal stopped says no notice
-/// of a change ([`condense::reported`]).
-fn said(notices: &[Notice], stopped: bool, signal: Option<c_int>) -> Said {
-    let notices = condense::reported(notices, stopped);
-    let lines = condense::condense(
-        &notices,
-        condense::CHECK_POINTER,
-        |notice| matches!(notice, Notice::WriteSkip { .. }),
-        false,
-    );
-    Said {
-        lines,
-        ended: Interrupt::ends(signal),
-    }
-}
-
-/// Returns `value`, the argument `option` names, as text.
-///
-/// # Errors
-///
-/// Returns [`CommandError::NotUtf8`] where it is not UTF-8.
+/// A name, description or body will become part of a UTF-8 file.
 fn utf8<'v>(option: &'static str, value: &'v OsString) -> Result<&'v str, CommandError> {
     value.to_str().ok_or(CommandError::NotUtf8 { option })
 }

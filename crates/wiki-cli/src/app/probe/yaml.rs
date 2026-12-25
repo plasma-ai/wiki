@@ -1,5 +1,4 @@
-//! The YAML reader, which the probe answers for as the list of events the
-//! oracle's loader reads from a text.
+//! YAML events and errors in the order PyYAML reports them.
 
 use std::any;
 use std::string::FromUtf8Error;
@@ -20,25 +19,18 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The mark that may open a text to state its encoding, which libyaml reads
-/// past before it counts an index.
+/// libyaml skips a leading byte order mark before counting characters.
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
-/// The entries.
 pub(super) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {
     name: "yaml_events",
     home: any::type_name::<Reader<'_>>,
     answer: yaml_events,
 }];
 
-/// Returns each event of the text as a list of the name of its Python class,
-/// its two marks and what it carries, and in place of the event the reader
-/// does not give, its error as a list of the name of the exception and its
-/// fields.
-///
-/// The oracle's loader decodes the texts of an event as it makes the event,
-/// in the order the event lists them, so the first tag or directive prefix
-/// that is no UTF-8 ends the list with the decode error.
+/// Ends the event list with the first reader or decoding error. PyYAML
+/// decodes tags and directive prefixes as it constructs each event, so the
+/// order of those conversions determines which error appears.
 fn yaml_events(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let bom = if text.starts_with(BYTE_ORDER_MARK) {
@@ -70,9 +62,7 @@ fn yaml_events(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidReq
     Ok(ProbeOutcome::Returned(Value::Array(events)))
 }
 
-/// Returns an event as the list of the name of its Python class, its two
-/// marks and what it carries, or the decode error of its first text that is
-/// no UTF-8.
+/// Returns the event's Python class name, start and end marks and fields.
 fn listed(event: &Event, index: impl Fn(Mark) -> Value) -> Result<Value, Value> {
     let marks = [index(event.start), index(event.end)];
     let listed = match &event.kind {
@@ -170,9 +160,7 @@ fn listed(event: &Event, index: impl Fn(Mark) -> Value) -> Result<Value, Value> 
     Ok(listed)
 }
 
-/// Returns a tag or a directive prefix, or the decode error of one that is no
-/// UTF-8, as the name of the exception, the bytes, and the start and end of
-/// the first bytes that are not.
+/// Returns a tag or directive prefix as UTF-8.
 fn text(tag: &TagText) -> Result<&str, Value> {
     match tag {
         TagText::Text(text) => Ok(text),
@@ -180,12 +168,11 @@ fn text(tag: &TagText) -> Result<&str, Value> {
     }
 }
 
-/// Returns a decode error as the name of the exception and its fields.
+/// Includes the original bytes and the range of the first invalid sequence.
 fn undecodable(error: &FromUtf8Error) -> Value {
     let bytes = error.as_bytes();
     let start = error.utf8_error().valid_up_to();
-    // The decoder ends the bytes it names at the end of a sequence the text
-    // cuts short.
+    // A truncated sequence extends to the end of the input.
     let end = error
         .utf8_error()
         .error_len()
@@ -193,9 +180,7 @@ fn undecodable(error: &FromUtf8Error) -> Value {
     json!(["UnicodeDecodeError", bytes, start, end])
 }
 
-/// Returns an error of the reader as the name of the exception the oracle's
-/// loader raises and its fields, with `-1` for a character the reader names
-/// none of.
+/// PyYAML uses -1 when the reader gives no offending character.
 fn failed(error: &ReadError, index: impl Fn(Mark) -> Value) -> Value {
     let context = |context: &Option<ReadContext>| match context {
         Some(context) => [json!(context.text), index(context.mark)],

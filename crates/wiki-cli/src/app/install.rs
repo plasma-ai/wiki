@@ -1,21 +1,21 @@
 //! The `install` command.
 
 use std::path::Path;
+use std::path::PathBuf;
 
 use clap::Args;
 use wiki_core::Context;
-use wiki_core::root::ResolveRootError;
 use wiki_core::skill;
 use wiki_core::skill::Destinations;
 use wiki_core::skill::InstallSkillsError;
 use wiki_core::skill::InstalledSkill;
 use wiki_core::tracked::TrackedLinks;
-use wiki_pytext::codec;
 use wiki_pytext::path;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
+use crate::app::root;
 use crate::config::Config;
 
 /// The arguments of `install`.
@@ -32,7 +32,6 @@ use crate::config::Config;
 pub(crate) struct InstallArgs {
     #[arg(long, help = "Install the skill in cwd rather than home directory")]
     project: bool,
-    // A binary built in an installer's cache checkout links into that cache.
     #[arg(
         long,
         help = "Link the skill from the git checkout that built the binary so \
@@ -45,44 +44,24 @@ pub(crate) struct InstallArgs {
     link: bool,
 }
 
-/// Runs the `install` command: copies or links each bundled skill into the
-/// skills directory of each agent, and names each one on stderr as it is
-/// placed, as v1 does, so a failed line stops the command before the next
-/// one.
+/// Copies or links each skill and reports it before installing the next.
 ///
-/// A project's agent folders came with its repository, so with `--project`
-/// a symlink git tracks there, or on the working folder as the shell reached
-/// it, is refused before any write ([`Destinations::project`]); a
-/// home's, which a dotfiles repository may track, are the user's own, and no
-/// link there is checked.
+/// A project checkout can supply links along the shell's path or in either
+/// agent's folder. Home installs trust the user's own dotfile links.
 pub(crate) fn run(
     output: &mut Output,
     args: &InstallArgs,
     config: &Config,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
-    // The root is absolute, as v1's `Path.cwd()` gives it and its
-    // `Path.resolve` reads a relative home from the working folder.
-    let cwd = || {
-        config.cwd.as_deref().map_err(|error| {
-            CommandError::ResolveRoot(ResolveRootError::Cwd {
-                text: codec::os_error_text(error),
-            })
-        })
-    };
     let destinations = if args.project {
         let links = TrackedLinks::new(&config.git, context);
-        Destinations::project(&links, cwd()?, config.pwd.as_deref())?
+        Destinations::project(&links, root::cwd(config)?, config.pwd.as_deref())?
     } else {
-        let home = home(config.user_home.as_deref())?;
-        let root = if home.is_absolute() {
-            home.to_path_buf()
-        } else {
-            cwd()?.join(home)
-        };
-        Destinations::home(&root).map_err(InstallSkillsError::PrepareDirectory)?
+        Destinations::home(&home(config)?).map_err(InstallSkillsError::PrepareDirectory)?
     };
-    let mut placed = |verb: &str, skill: InstalledSkill| -> Result<(), CommandError> {
+
+    let mut report = |verb: &str, skill: InstalledSkill| -> Result<(), CommandError> {
         let name = path::diagnostic(&skill.name);
         let path = path::diagnostic(&skill.path);
         output.status(&format!("{verb} {name} -> {path}."))?;
@@ -93,17 +72,25 @@ pub(crate) fn run(
     };
     if args.link {
         skill::link(Path::new(skill::CHECKOUT_DIR), &destinations, |skill| {
-            placed("Linked", skill)
+            report("Linked", skill)
         })?;
     } else {
-        skill::install(&destinations, |skill| placed("Installed", skill))?;
+        skill::install(&destinations, |skill| report("Installed", skill))?;
     }
     Ok(CommandOutcome::Success)
 }
 
-/// Refuses an empty home before it can turn into a write at the filesystem root.
-fn home(user_home: Option<&Path>) -> Result<&Path, CommandError> {
-    user_home
+/// Resolves a relative home from the working directory. An empty home
+/// must never turn into a write at the filesystem root.
+fn home(config: &Config) -> Result<PathBuf, CommandError> {
+    let home = config
+        .user_home
+        .as_deref()
         .filter(|home| !home.as_os_str().is_empty() && *home != Path::new("~"))
-        .ok_or(CommandError::NoHomeDirectory)
+        .ok_or(CommandError::NoHomeDirectory)?;
+    if home.is_absolute() {
+        Ok(home.to_path_buf())
+    } else {
+        Ok(root::cwd(config)?.join(home))
+    }
 }

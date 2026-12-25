@@ -1,11 +1,6 @@
-//! Command-line interface for `wiki`.
-//!
-//! The crate exports one function, [`main`], which the `wiki` binary
-//! calls.
+//! Entry point and exit status handling for the `wiki` binary.
 
-// The two unsafe items, each under its own `#[expect]`, read a signal's
-// action (`interrupt::ignored`) and register the action that kills the
-// run's children on a second signal (`interrupt::kill_children_again`).
+// Only the signal handlers in interrupt.rs need unsafe code.
 #![deny(unsafe_code)]
 
 use std::io;
@@ -47,8 +42,7 @@ pub fn main() -> ExitCode {
     install_panic_hook();
     catch_file_size_signal();
     let config = Config::from_env();
-    // The record is owed on every run, and clap ends a run itself on a usage
-    // error or a request for help, so the record comes before the parse.
+    // Help, version and usage errors also need a trace record.
     if let Some(path) = &config.trace {
         trace::append(path);
     }
@@ -66,30 +60,24 @@ pub fn main() -> ExitCode {
     };
     let timings = config.timings.as_ref().map(|_| Timings::default());
     let result = app::run(&mut output, &config, &interrupt, timings.as_ref());
-    // The one flush after the command: a failed write keeps its bytes in the
-    // buffer, so the line that reports how the run ended is written without
-    // another.
+    // A failed flush leaves bytes buffered. Do not retry when reporting it.
     let flushed = output.flush();
     if let (Some(path), Some(timings)) = (&config.timings, timings) {
         timings::append(path, &timings.into_timings());
     }
-    // Ctrl-C reaches the whole process group, so a child killed by it
-    // surfaces as an ordinary failure: once a signal has arrived, the run
-    // ends by it, whatever the command and the last flush returned.
+    // Ctrl-C can also kill a child. The signal takes precedence over
+    // a child failure or a failed flush.
     if let Some(signal) = interrupt.signal() {
         return interrupt::terminate(signal);
     }
     let result = match result {
-        // The merge driver's code is git's protocol: a reader that closed
-        // stdout leaves its bytes in the buffer, and the flush above fails
-        // on them, but the run still exits with the merge's code.
+        // Git must see the driver's exit code even if the reader went away.
         Ok(CommandOutcome::Exit(code))
             if flushed.as_ref().is_err_and(WriteError::is_closed_pipe) =>
         {
             return ExitCode::from(code);
         }
-        // v1 flushes each write, so it meets a failed write of stdout before
-        // whatever the command did after it.
+        // A buffered write failure precedes any later command error.
         result => flushed.map_err(CommandError::Write).and(result),
     };
     match result {
@@ -114,11 +102,8 @@ pub fn main() -> ExitCode {
     }
 }
 
-/// Keeps SIGXFSZ from ending the process, as Python ignores it, so a write
-/// past the file-size limit fails with `EFBIG` and the run unwinds as v1's
-/// does: it removes its temporary file and reports the failure. A handler
-/// does what Python's ignored action does for the run, and a child starts
-/// with the default action, as Python's `subprocess` restores it.
+/// Let an oversized write fail with `EFBIG` so temporary files are cleaned
+/// up. A handler, unlike an ignored signal, resets on exec in children.
 fn catch_file_size_signal() {
     // Where the action cannot be set, the run keeps the default one.
     let _ = flag::register(SIGXFSZ, Arc::new(AtomicBool::new(false)));

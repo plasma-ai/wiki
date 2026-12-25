@@ -1,5 +1,4 @@
-//! Python's `str` for text the engine does not control, `textwrap.dedent`,
-//! and v1's `split_lines`.
+//! Python string operations, `textwrap.dedent` and the wiki's `split_lines`.
 
 use std::any;
 
@@ -12,8 +11,6 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries: v1's function under the name its row of the format map
-/// states, then Python's own in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "split_lines",
@@ -113,8 +110,7 @@ fn expandtabs(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequ
     )))
 }
 
-/// Answers `text[start:stop]`, which is empty where `stop` comes before
-/// `start`.
+/// A slice is empty when the stop precedes the start.
 fn slice(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let text = arguments.text("text")?;
     let start = text::offset(text, arguments.count("start")?);
@@ -122,7 +118,6 @@ fn slice(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestEr
     Ok(ProbeOutcome::Returned(json!(&text[start..stop])))
 }
 
-/// Answers with what `answer` makes of the one argument, `text`.
 fn on_text(
     arguments: &mut Arguments<'_>,
     answer: impl FnOnce(&str) -> Value,
@@ -131,9 +126,7 @@ fn on_text(
     Ok(ProbeOutcome::Returned(answer(text)))
 }
 
-/// Answers a strip of `text`: of white space where `chars` is `None`, as
-/// `strip` does, and of the characters of `chars` otherwise, as `with_chars`
-/// does.
+/// A null `chars` selects Python's whitespace rules.
 fn on_chars(
     arguments: &mut Arguments<'_>,
     strip: fn(&str) -> &str,

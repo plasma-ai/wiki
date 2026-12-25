@@ -23,15 +23,17 @@ pub(crate) struct CompletionArgs {
     shell: Shell,
 }
 
-/// Runs the `completion` command.
+/// Generates a shell script for the public commands and their options.
 pub(crate) fn run(
     output: &mut Output,
     args: &CompletionArgs,
 ) -> Result<CommandOutcome, CommandError> {
-    // `generate` panics when its writer fails, so it writes to memory and the
-    // output type makes the checked write.
-    let mut command = shown(&Cli::command());
+    // Build first so every command inherits its global options and flags.
+    let mut cli = Cli::command();
+    cli.build();
+    let mut command = public_commands(&cli);
     let name = command.get_name().to_owned();
+    // `generate` panics on write errors. Buffer the script for a checked write.
     let mut script = Vec::new();
     clap_complete::generate(args.shell, &mut command, name, &mut script);
     let script = String::from_utf8(script).expect("clap_complete should write UTF-8 text");
@@ -39,51 +41,27 @@ pub(crate) fn run(
     Ok(CommandOutcome::Success)
 }
 
-/// Returns the command tree a script completes: `command` without the
-/// subcommands it hides from its help, at any depth.
+/// Copies the built tree without hidden commands, which `clap_complete`
+/// would otherwise include in the script.
 ///
-/// `clap_complete` writes every subcommand it is handed, hidden or not, and
-/// clap has no call that takes one out of a tree. So a tree that hides a
-/// subcommand is copied without it. The copy is made from a built tree,
-/// because building is what applies a command's settings: it adds the help
-/// and version flags, hands global options and a propagated version down, and
-/// chooses the wording of the help flag. A tree that hides nothing is kept
-/// whole.
-fn shown(command: &clap::Command) -> clap::Command {
-    if !hides_a_subcommand(command) {
-        return command.clone();
-    }
-    let mut built = command.clone();
-    built.build();
-    copy_shown(&built)
-}
-
-/// Returns a copy of the built command `built` that holds what a script
-/// reads of it, without its hidden subcommands.
-///
-/// The copy keeps the help and version flags as the arguments they were
-/// built into, so it turns off the ones clap would add when the script is
-/// written. It leaves out the `help` subcommand clap built and lets clap
-/// build it again from the subcommands that show: clap keeps global options
-/// out of a `help` subcommand only when it builds that subcommand itself. The
-/// copy also carries the settings clap checks an argument layout against,
-/// because clap checks the copy when it builds it.
-fn copy_shown(built: &clap::Command) -> clap::Command {
-    let builds_help = !built.is_disable_help_subcommand_set();
+/// Clap cannot remove subcommands in place. Let it regenerate the `help`
+/// subtree so it omits global options and hidden commands.
+/// Help and version flags are already present in the copied arguments.
+fn public_commands(built: &clap::Command) -> clap::Command {
+    let disable_help = built.is_disable_help_subcommand_set();
+    let subcommands = built
+        .get_subcommands()
+        .filter(|command| !command.is_hide_set())
+        .filter(|command| disable_help || command.get_name() != "help")
+        .map(public_commands);
     let mut copy = clap::Command::new(built.get_name().to_owned())
         .visible_aliases(built.get_visible_aliases().map(str::to_owned))
         .args(built.get_arguments().cloned())
         .groups(built.get_groups().cloned())
-        .subcommands(
-            built
-                .get_subcommands()
-                .filter(|subcommand| !subcommand.is_hide_set())
-                .filter(|subcommand| !(builds_help && subcommand.get_name() == "help"))
-                .map(copy_shown),
-        )
+        .subcommands(subcommands)
         .disable_help_flag(true)
         .disable_version_flag(true)
-        .disable_help_subcommand(!builds_help)
+        .disable_help_subcommand(disable_help)
         .allow_external_subcommands(built.is_allow_external_subcommands_set())
         .allow_missing_positional(built.is_allow_missing_positional_set())
         .subcommand_negates_reqs(built.is_subcommand_negates_reqs_set());
@@ -97,11 +75,4 @@ fn copy_shown(built: &clap::Command) -> clap::Command {
         copy = copy.long_version(long_version.to_owned());
     }
     copy
-}
-
-/// Returns whether `command` hides a subcommand at any depth.
-fn hides_a_subcommand(command: &clap::Command) -> bool {
-    command
-        .get_subcommands()
-        .any(|subcommand| subcommand.is_hide_set() || hides_a_subcommand(subcommand))
 }

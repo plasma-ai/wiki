@@ -1,4 +1,4 @@
-//! The hidden `_merge` command, the git merge driver.
+//! The hidden `_merge` command for Git's merge driver.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -22,10 +22,8 @@ use crate::config::Config;
 /// string never changes: an `_index.md` below a declared wiki root gets the
 /// field-aware index merge, a page the wiki manages a text merge over
 /// settled stamps, and everything else a plain text merge.
-// A %P pathname may open with a dash, so the parser reads every argument as
-// a value (`args::merge_values`), a help flag included: a pathname such as
-// `-h` read as one would exit 0 with nothing merged, which git takes for a
-// clean merge.
+// `args::merge_values` treats even `-h` as a pathname. Showing help would
+// return success to Git without merging anything.
 #[derive(Debug, Args)]
 pub(crate) struct MergeArgs {
     #[arg(help = "Common ancestor version (%O)")]
@@ -40,8 +38,7 @@ pub(crate) struct MergeArgs {
     pathname: OsString,
 }
 
-/// Runs the `_merge` command: merges the three files git hands it, passes on
-/// what the merge wrote, and exits with the merge's code, as v1 does.
+/// Runs the merge and forwards its output and exit status to Git.
 pub(crate) fn run(
     output: &mut Output,
     args: &MergeArgs,
@@ -62,8 +59,7 @@ pub(crate) fn run(
         cwd: config.cwd.as_deref().ok(),
     };
     let merged = merge::merge(files, environment, context)?;
-    // git reads the exit code as the merge's outcome, so a reader that
-    // closed stdout or stderr never makes a failed merge a clean one.
+    // A closed pipe must never turn a failed merge into a clean one.
     match output.passthrough(&merged.stdout, &merged.stderr) {
         Err(error) if error.is_closed_pipe() => {}
         written => written?,

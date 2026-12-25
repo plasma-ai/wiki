@@ -1,12 +1,10 @@
-//! The patterns of the command line itself, each under the name its row of
-//! the format map states.
+//! Command-line argument patterns.
 
 use crate as wiki_cli;
 use crate::app::probe::PatternEntry;
 use crate::app::probe::format::patterns::gateway;
 
-/// The entries, with the operations v1 calls on each pattern.
-pub(in crate::app::probe) const PATTERNS: &[PatternEntry] = &[
+pub(super) const PATTERNS: &[PatternEntry] = &[
     gateway!(
         PINNED_INSTANT,
         wiki_cli::app::clock::PINNED_INSTANT,

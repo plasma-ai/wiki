@@ -1,22 +1,29 @@
-//! The `config` command: the Obsidian config of a wiki installed or brought
-//! up to date, and git's merge driver wired again.
+//! The `config` command and the Git and Obsidian setup shared with `init`.
+
+use std::ffi::OsStr;
+use std::path::Path;
 
 use clap::Args;
 use wiki_core::Context;
 use wiki_core::Run;
+use wiki_core::git::Git;
 use wiki_core::merge_driver;
+use wiki_core::merge_driver::MergeDriverError;
+use wiki_core::merge_driver::Wiring;
 use wiki_core::obsidian;
 use wiki_core::root::Inside;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 
-use crate::app::init;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
 use crate::app::root;
 use crate::app::root::RootArgs;
 use crate::config::Config;
+
+pub(super) const OBSIDIAN_HINT: &str = "In Obsidian: Settings -> Community plugins -> \
+    turn off Restricted Mode, then enable Front Matter Title and Wiki Root Links if needed.";
 
 /// The arguments of `config`.
 #[derive(Debug, Args)]
@@ -40,15 +47,7 @@ pub(crate) struct ConfigArgs {
     root: RootArgs,
 }
 
-/// Runs the `config` command: installs the wiki's Obsidian config and wires
-/// git's merge driver, as v1 does.
-///
-/// The notices print on stderr as the run makes them. The warnings of a
-/// setup left unfinished, such as a plugin not downloaded, print on stderr
-/// and leave the exit status 0; without any, the run says on stderr that it
-/// updated the config, and, on a terminal, names the one manual step. Each
-/// attributes file left as it stood for its uncommitted changes is named on
-/// stderr last.
+/// Refreshes the vault and reports its status before registering Git's merge driver.
 pub(crate) fn run(
     output: &mut Output,
     args: &ConfigArgs,
@@ -57,28 +56,16 @@ pub(crate) fn run(
 ) -> Result<CommandOutcome, CommandError> {
     let path = args.root.checked_path()?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
-    // An attributes file the wiring would read and wait on, or cannot read,
-    // or an ignore file its read of an attributes file's changes would, is
-    // refused before anything is written.
-    merge_driver::refuse_irregular_attributes(&config.git, &resolved.root, context)?;
-    merge_driver::refuse_irregular_ignores(&config.git, &resolved.root, context)?;
-    let wiring = merge_driver::read_wiring(&config.git, &resolved.root, context)?;
-    // The symlinks the run writes through and what the install of the staged
-    // config writes are checked first, on one listing of each repository's
-    // links, so a vault they would refuse is left as it was.
-    let offline = init::offline_mode(config);
+    let wiring = prepare_wiring(&config.git, &resolved.root, context)?;
+    let offline = offline_mode(config);
     let links = TrackedLinks::new(&config.git, context);
     resolved.refuse_linked(Writes::Settings, &links)?;
     obsidian::check_vault(&resolved.root, offline, &links)?;
-    let Run { result, notices } =
-        obsidian::update_config(&config.git, &resolved.root, offline, &config.env, context);
-    for notice in &notices {
-        output.event(notice)?;
-    }
-    let warnings = result?;
+
+    let warnings = update_vault(output, config, &resolved.root, offline, context)?;
     if warnings.is_empty() {
         output.status("Updated Obsidian config.")?;
-        output.terminal_hint(init::OBSIDIAN_SETUP_HINT)?;
+        output.terminal_hint(OBSIDIAN_HINT)?;
     } else {
         for warning in &warnings {
             output.warning(warning)?;
@@ -89,4 +76,41 @@ pub(crate) fn run(
         output.warning(line)?;
     }
     Ok(CommandOutcome::Success)
+}
+
+/// Checks Git's inputs before either command writes a file. A FIFO in the
+/// attributes or ignore files could block Git while it checks for local edits.
+pub(super) fn prepare_wiring(
+    git: &Git,
+    root: &Path,
+    context: Context<'_>,
+) -> Result<Option<Wiring>, MergeDriverError> {
+    merge_driver::refuse_irregular_attributes(git, root, context)?;
+    merge_driver::refuse_irregular_ignores(git, root, context)?;
+    merge_driver::read_wiring(git, root, context)
+}
+
+pub(super) fn offline_mode(config: &Config) -> Option<&OsStr> {
+    config
+        .env
+        .iter()
+        .find(|(name, _)| name == obsidian::OFFLINE_MODE)
+        .map(|(_, value)| value.as_os_str())
+}
+
+/// Reports vault notices even on failure. Each command prints the remaining
+/// setup warnings at a different point relative to the Git changes.
+pub(super) fn update_vault(
+    output: &mut Output,
+    config: &Config,
+    root: &Path,
+    offline: Option<&OsStr>,
+    context: Context<'_>,
+) -> Result<Vec<String>, CommandError> {
+    let Run { result, notices } =
+        obsidian::update_config(&config.git, root, offline, &config.env, context);
+    for notice in &notices {
+        output.event(notice)?;
+    }
+    result.map_err(CommandError::from)
 }

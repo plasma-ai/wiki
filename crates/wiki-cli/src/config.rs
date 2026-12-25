@@ -9,49 +9,36 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 
 use wiki_core::git::Git;
+use wiki_core::root::Places;
+use wiki_core::settings::Settings;
 use wiki_pytext::time;
 
 /// The environment, read once at startup.
 #[derive(Debug)]
 pub(crate) struct Config {
-    /// The user's home directory as Python's `expanduser` reads `~`, which
-    /// the resolution of a wiki's root and `install` read: `HOME`, even
-    /// empty, or the user's entry in the user database where `HOME` is not
-    /// set.
+    /// Home for root discovery and skill installation. An empty `HOME` counts.
     pub(crate) user_home: Option<PathBuf>,
-    /// The file the identity record is appended to, when `WIKI_TRACE` names
-    /// one.
+    /// Destination for the binary identity record (`WIKI_TRACE`).
     pub(crate) trace: Option<PathBuf>,
-    /// The folders a named zone's file is looked for in: the one `TZDIR`
-    /// names, or the system's.
+    /// Time zone search path from `TZDIR` or the system defaults.
     pub(crate) tzpath: Vec<PathBuf>,
     #[cfg(feature = "probe")]
     /// The folder for temporary files, which `TMPDIR` names.
     pub(crate) temp: PathBuf,
-    /// The working folder, which a relative path is read from, or the error
-    /// of its read: Python reads it only when it resolves such a path, so a
-    /// command that resolves none runs in a folder that is gone, and one
-    /// that resolves one prints the error's own text.
+    /// Defer lookup errors until a command needs the working directory.
+    /// Commands using absolute paths can still run from a deleted directory.
     pub(crate) cwd: Result<PathBuf, io::Error>,
-    /// The working folder as the shell reached it, from `PWD`, where `PWD`
-    /// names it ([`logical_cwd`]): a command that writes in the wiki checks
-    /// the symlinks on it, since the working folder's own path shows none.
+    /// The shell's logical path, including any symlinks a write must check.
     pub(crate) pwd: Option<PathBuf>,
-    /// The value of `WIKI_FREEZE_TIME`, which `app::clock::pinned_now` judges
-    /// as each command starts, as v1 does.
+    /// Optional clock override, validated before every public command.
     pub(crate) freeze_time: Option<OsString>,
-    /// How the engine runs git: in this environment, less the variables
-    /// that would point git at another repository.
+    /// Git environment without overrides pointing at another repository.
     pub(crate) git: Git,
-    /// The value of `WIKI_THREADS`, the size of the engine's thread pool,
-    /// which `app::threads::build_pool` judges as each command starts.
+    /// Worker count requested by `WIKI_THREADS`.
     pub(crate) threads: Option<OsString>,
-    /// The file the wall time of each stage of a run is appended to, when
-    /// `WIKI_TIMINGS` names one.
+    /// Destination for stage timings (`WIKI_TIMINGS`).
     pub(crate) timings: Option<PathBuf>,
-    /// The environment as the binary was given it, which `init` and
-    /// `config` read `OFFLINE_MODE` from and run `curl` in, and the merge
-    /// driver runs its merge in.
+    /// Original environment for offline mode, curl and the merge driver.
     pub(crate) env: Vec<(OsString, OsString)>,
 }
 
@@ -65,11 +52,8 @@ impl Config {
     pub(crate) fn from_env() -> Self {
         let env: Vec<(OsString, OsString)> = env::vars_os().collect();
         Self {
-            // NOTE: Python reads a `HOME` that is set, even empty, and only
-            // where it is not set the user's own entry, through
-            // `pwd.getpwuid`. std reads an empty `HOME` as not set, so it
-            // serves for the entry alone, which it reads through
-            // `getpwuid_r`.
+            // std treats an empty HOME as unset. Only use its user database
+            // lookup when the variable is missing.
             user_home: env::var_os("HOME")
                 .map(PathBuf::from)
                 .or_else(env::home_dir),
@@ -90,11 +74,22 @@ impl Config {
             env,
         }
     }
+
+    /// Settings are read lazily, using the time zone path from startup.
+    pub(crate) fn settings(&self, root: PathBuf) -> Settings {
+        Settings::new(root, self.tzpath.clone())
+    }
+
+    /// Borrows both locations used for root discovery.
+    pub(crate) fn places(&self) -> Places<'_> {
+        Places {
+            cwd: self.cwd.as_deref(),
+            home: self.user_home.as_deref(),
+        }
+    }
 }
 
-/// Returns `pwd`, the value of `PWD`, where it names the working folder, as
-/// v1's `_logical_cwd` reads it and `pwd -L` does: an absolute path with no
-/// `.` or `..` part, of the working folder's device and inode.
+/// Accepts an absolute `PWD` without dot components that names the current directory.
 fn logical_cwd(pwd: Option<OsString>) -> Option<PathBuf> {
     let pwd = PathBuf::from(pwd?);
     let dotted = pwd

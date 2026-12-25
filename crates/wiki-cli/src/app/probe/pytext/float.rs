@@ -1,4 +1,4 @@
-//! Python's text of a float, and v1's abbreviation of a word count.
+//! Python float formatting and abbreviated word counts.
 
 use std::any;
 
@@ -10,8 +10,6 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries: v1's function under the name its row of the format map
-/// states, then Python's own in the order of the reference side's names.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "format_words",
@@ -38,7 +36,6 @@ fn format_words(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRe
     ))))
 }
 
-/// Answers what `write` writes for the double of the parameter `value`.
 fn on_double(
     arguments: &mut Arguments<'_>,
     write: fn(f64) -> String,

@@ -1,9 +1,7 @@
-//! The rows of an index, each function under the name its row of the
-//! format map states.
+//! Index rows and their rendering.
 //!
-//! An answer is in Python's shape: a row is a tuple of its target, its label
-//! and its description, and an index with no block has the empty text for
-//! one.
+//! Each row is a tuple of target, label and description. An index without
+//! frontmatter returns an empty string for the block.
 
 use std::any;
 
@@ -18,7 +16,6 @@ use crate::app::probe::ProbeOutcome;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "match_link_row",
@@ -58,8 +55,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers for v1's flag `repair` set. No caller of v1 clears it, so the
-/// port has no reader for that value, and the probe does not take it.
+/// All Python callers enable repair. The Rust reader supports only that mode.
 fn match_link_row(arguments: &mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError> {
     let line = arguments.text("line")?;
     if !arguments.boolean("repair")? {

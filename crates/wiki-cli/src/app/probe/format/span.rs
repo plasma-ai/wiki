@@ -1,12 +1,7 @@
-//! The span of a field of a frontmatter block, and the check that a repair
-//! keeps a block whole, each function under the name its row of the format
-//! map states.
+//! Field spans and frontmatter repair checks.
 //!
-//! An answer is in Python's shape: a span is v1's tuple of two positions, a
-//! position is a count of code points, and the key lines are v1's mapping of
-//! each block line to its key. Where v1 splits the key line of a field past
-//! its end, the check errs at v1's step, and the answer is the `IndexError`
-//! v1 raises.
+//! Spans are pairs of code point offsets. Key lines map line numbers to keys.
+//! A missing colon on a key line can raise Python's `IndexError`.
 
 use std::any;
 
@@ -18,14 +13,9 @@ use wiki_format::RepairError;
 use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
-use crate::app::probe::TAG;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The mark of a mapping of Python's.
-const MAP: &str = "map";
-
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "repair_breaks_frontmatter",
@@ -57,7 +47,7 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
             let block = Frontmatter::new(arguments.text("frontmatter")?);
             let keys = block.key_at().map(|keys| {
                 let items: Vec<Value> = keys.iter().map(|(line, key)| json!([line, key])).collect();
-                json!({TAG: MAP, "items": items})
+                probe::mapping(items)
             });
             Ok(ProbeOutcome::Returned(json!(keys)))
         },
@@ -89,8 +79,6 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers whether a repair breaks a block, or the `IndexError` v1 raises
-/// where it splits a field's key line past its end.
 fn repair_breaks_frontmatter(
     arguments: &mut Arguments<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {

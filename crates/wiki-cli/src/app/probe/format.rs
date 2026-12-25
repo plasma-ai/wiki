@@ -1,5 +1,4 @@
-//! The functions of the page format the probe answers for, each under the
-//! name its row of the format map states.
+//! Page, index and frontmatter probes.
 
 use std::any;
 
@@ -22,7 +21,6 @@ pub(super) mod scan;
 pub(super) mod span;
 pub(super) mod write;
 
-/// The entries, in the order of the format map.
 pub(super) const ENTRIES: &[ProbeEntry] = &[ProbeEntry {
     name: "_key_pattern",
     home: || any::type_name_of_val(&wiki_format::patterns::key_pattern),

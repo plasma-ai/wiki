@@ -1,4 +1,8 @@
-//! The `_probe` command, which answers for one function at a time.
+//! The `_probe` comparison protocol.
+//!
+//! Each line names one function or pattern and carries its arguments.
+//! The catalog lists functions before patterns, in the order of the reference
+//! implementation. Replies use Python's names, exception types and offsets.
 
 use std::error::Error;
 use std::io;
@@ -10,7 +14,6 @@ use serde_json::Value;
 use serde_json::json;
 use wiki_core::Context;
 use wiki_core::read::ReadError;
-use wiki_core::root::Places;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Match;
 use wiki_pytext::re::Pattern;
@@ -18,6 +21,7 @@ use wiki_pytext::re::Pattern;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
+use crate::app::output::WriteError;
 use crate::app::probe::format::patterns::Operation;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
@@ -38,18 +42,16 @@ mod pytext;
 mod request;
 mod settings;
 mod stamp;
+mod tree;
 mod walk;
 mod yaml;
 
-/// The key that marks a value JSON has no form for, as the spec states: a
-/// tuple, a set or a mapping.
+// Tuples, sets and ordered mappings carry their type beside an `items` array.
 const TAG: &str = "~";
-
-/// The mark of a tuple.
 const TUPLE: &str = "tuple";
-
-/// The mark of a mapping.
 const MAP: &str = "map";
+
+const LIST_INDEX_ERROR: &str = "list index out of range";
 
 /// Answer for single functions of the engine, for a differential harness
 ///
@@ -64,97 +66,54 @@ pub(crate) struct ProbeArgs {
     list: bool,
 }
 
-/// One function the probe answers for.
+/// A function's wire name, Rust path and request handler.
 struct ProbeEntry {
-    /// The name a request asks for the function under.
     name: &'static str,
-    /// Returns the Rust path of the function, or of the static it reads.
     home: fn() -> &'static str,
-    /// Calls the function on the arguments of one request.
     answer: fn(&mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError>,
 }
 
-/// One pattern the probe answers for.
+/// A pattern and the Python `re` operations to compare.
 struct PatternEntry {
-    /// The name a request asks for the pattern under.
     name: &'static str,
-    /// The Rust path of the static or the function that holds the pattern.
     home: &'static str,
-    /// Returns the text of the pattern; `None` for a pattern built for the
-    /// key of each request, whose answer holds the text.
+    /// Key-dependent patterns return their source with each reply instead.
     text: Option<fn() -> &'static str>,
-    /// Returns the flags the pattern is compiled under.
     flags: fn() -> Flags,
-    /// The operations of Python's `re` an answer holds: those v1 calls on
-    /// the pattern.
     operations: &'static [Operation],
-    /// Runs the operations on the arguments of one request.
     answer: fn(&mut Arguments<'_>) -> Result<ProbeOutcome, InvalidRequestError>,
 }
 
-/// What a function did with the arguments of one request.
+/// A valid request can return a value, raise a Python exception or encounter
+/// an input the engine refuses.
 enum ProbeOutcome {
-    /// The function returned the value, in the form Python's own value has
-    /// as JSON.
     Returned(Value),
-    /// The function returned a value that a `serde_json` value does not
-    /// hold, an integer past 64 bits, as the JSON text the engine's own
-    /// writer gives the form Python's value has.
+    /// Pre-encoded JSON preserves integers too large for `serde_json::Value`.
     Written(String),
-    /// The function raised where Python raises: the exception Python raises
-    /// there, with the text the engine gives it.
     Raised {
-        /// The exception.
         exception: PythonException,
-        /// Its text.
         text: String,
     },
-    /// The engine does not run the input, for the reason its message
-    /// gives.
     Refused(String),
 }
 
-/// An exception of Python's that an answer names.
+/// Python exception classes carried by a reply.
 #[derive(Clone, Copy)]
 #[expect(
     clippy::enum_variant_names,
-    reason = "each variant is named as the class of Python's it stands for"
+    reason = "the wire protocol uses Python's exception class names"
 )]
 enum PythonException {
-    /// `re.PatternError`, the error of `re` for a pattern or a replacement it
-    /// does not take.
     PatternError,
-    /// `IndexError`, which `re` raises for a replacement that names no group
-    /// of the pattern, and an index past the end of a text or a list
-    /// raises.
     IndexError,
-    /// `UnicodeDecodeError`, which a read raises for bytes that do not
-    /// decode.
     UnicodeDecodeError,
-    /// `ValueError`, which a reader of JSON raises for a text it refuses,
-    /// `os.path.realpath` for a path that holds a NUL, and `int` for a
-    /// number of a pattern longer than it reads.
     ValueError,
-    /// `json.JSONDecodeError`, which a reader of JSON raises for a syntax
-    /// error.
     JSONDecodeError,
-    /// v1's `PageDecodeError`, which a read of a wiki's file raises for
-    /// bytes that do not decode.
     PageDecodeError,
-    /// `PermissionError`, the `OSError` of a call the system does not
-    /// permit.
     PermissionError,
-    /// `NotADirectoryError`, the `OSError` of a folder's call on a path
-    /// that is no folder.
     NotADirectoryError,
-    /// `IsADirectoryError`, the `OSError` of a file's call on a path that
-    /// is a folder.
     IsADirectoryError,
-    /// `OSError` itself, for an error of the system that Python gives no
-    /// subclass of its own, such as a loop of links.
     OSError,
-    /// `FileNotFoundError`, which v1 raises for a name no entry or no
-    /// folder of a wiki answers to.
     FileNotFoundError,
 }
 
@@ -176,10 +135,7 @@ impl PythonException {
         }
     }
 
-    /// Returns the class Python gives the `OSError` of `error`, which it
-    /// picks by the error's number, for the errors a walk or a page's read
-    /// meets on a path that is there: a walk and the probe's read take a
-    /// path that is gone as no error.
+    /// Walks and page reads handle missing paths before mapping OS errors.
     fn of_os_error(error: &io::Error) -> Self {
         match error.kind() {
             io::ErrorKind::PermissionDenied => Self::PermissionError,
@@ -189,10 +145,6 @@ impl PythonException {
         }
     }
 
-    /// Returns the class of the exception v1 raises for `error`, the
-    /// failure of a read of a wiki's file: its `PageDecodeError`, the
-    /// `OSError` of the read, or the `ValueError` that refuses a file that
-    /// is not regular.
     fn of_read_error(error: &ReadError) -> Self {
         match error {
             ReadError::Decode { .. } => Self::PageDecodeError,
@@ -212,27 +164,7 @@ pub(crate) fn run(
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
     if args.list {
-        for entry in entries() {
-            let line = json!({"name": entry.name, "rust": (entry.home)()});
-            output.data(&line.to_string())?;
-        }
-        for entry in pattern_entries() {
-            let operations: Vec<&str> = entry
-                .operations
-                .iter()
-                .map(|operation| operation.name())
-                .collect();
-            let mut line = json!({
-                "name": entry.name,
-                "rust": entry.home,
-                "flags": letters((entry.flags)()),
-                "operations": operations,
-            });
-            if let Some(text) = entry.text {
-                line["pattern"] = Value::from(text());
-            }
-            output.data(&line.to_string())?;
-        }
+        list(output)?;
         return Ok(CommandOutcome::Success);
     }
     let mut stdin = io::stdin().lock();
@@ -243,7 +175,7 @@ pub(crate) fn run(
             return Ok(CommandOutcome::Success);
         }
         context.check_interrupt()?;
-        let answer = match answer(line.strip_suffix(b"\n").unwrap_or(&line), config, context) {
+        let reply = match answer(line.strip_suffix(b"\n").unwrap_or(&line), config, context) {
             Ok(ProbeOutcome::Returned(value)) => json!({"returned": value}).to_string(),
             Ok(ProbeOutcome::Written(text)) => format!(r#"{{"returned":{text}}}"#),
             Ok(ProbeOutcome::Raised { exception, text }) => {
@@ -252,15 +184,39 @@ pub(crate) fn run(
             Ok(ProbeOutcome::Refused(message)) => json!({"refused": message}).to_string(),
             Err(error) => json!({"invalid": chain(&error)}).to_string(),
         };
-        output.data(&answer)?;
-        // A harness lays a crash to the first request with no answer, so no
-        // answer may wait in the buffer while the next request runs.
+        output.data(&reply)?;
+        // The harness attributes a crash to the first unanswered request.
         output.flush()?;
     }
 }
 
-/// Returns every function the probe answers for, in the order `--list` prints
-/// them.
+/// Lists function and pattern metadata without reading stdin.
+fn list(output: &mut Output) -> Result<(), WriteError> {
+    for entry in entries() {
+        let line = json!({"name": entry.name, "rust": (entry.home)()});
+        output.data(&line.to_string())?;
+    }
+    for entry in pattern_entries() {
+        let operations: Vec<&str> = entry
+            .operations
+            .iter()
+            .map(|operation| operation.name())
+            .collect();
+        let mut line = json!({
+            "name": entry.name,
+            "rust": entry.home,
+            "flags": letters((entry.flags)()),
+            "operations": operations,
+        });
+        if let Some(text) = entry.text {
+            line["pattern"] = Value::from(text());
+        }
+        output.data(&line.to_string())?;
+    }
+    Ok(())
+}
+
+/// Returns functions in catalog order.
 fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
     format::ENTRIES
         .iter()
@@ -297,8 +253,7 @@ fn entries() -> impl Iterator<Item = &'static ProbeEntry> {
         .chain(lint::ENTRIES)
 }
 
-/// Returns every pattern the probe answers for, in the order `--list` prints
-/// them, after the functions.
+/// Returns patterns in catalog order.
 fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
     format::patterns::ENTRIES
         .iter()
@@ -312,41 +267,30 @@ fn pattern_entries() -> impl Iterator<Item = &'static PatternEntry> {
         .chain(lint::PATTERNS)
 }
 
-/// Answers the request one line of stdin holds, for a function or for a
-/// pattern.
+/// Dispatches a request and rejects any extra arguments.
 fn answer(
     line: &[u8],
     config: &Config,
     context: Context<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {
     let request = Request::parse(line)?;
-    let function = entries()
-        .find(|entry| entry.name == request.name())
-        .map(|entry| entry.answer);
-    let pattern = pattern_entries()
-        .find(|entry| entry.name == request.name())
-        .map(|entry| entry.answer);
-    let answer = function
-        .or(pattern)
-        .ok_or_else(|| InvalidRequestError::UnknownName(request.name().to_owned()))?;
-    let places = Places {
-        cwd: config.cwd.as_deref(),
-        home: config.user_home.as_deref(),
-    };
-    let mut arguments = request.arguments(
-        &config.tzpath,
-        &config.temp,
-        config.cwd.as_deref().ok(),
-        places,
-        &config.git,
-        context,
-    );
+    let name = request.name.as_str();
+    let answer = entries()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.answer)
+        .or_else(|| {
+            pattern_entries()
+                .find(|entry| entry.name == name)
+                .map(|entry| entry.answer)
+        })
+        .ok_or_else(|| InvalidRequestError::UnknownName(name.to_owned()))?;
+    let mut arguments = request.arguments(config, context);
     let outcome = answer(&mut arguments)?;
     arguments.finish()?;
     Ok(outcome)
 }
 
-/// Returns the letters of `flags`, of `i`, `m`, `s` and `x` in that order.
+/// Returns enabled regex flags in catalog order.
 fn letters(flags: Flags) -> String {
     let letters = [
         (flags.ignore_case, 'i'),
@@ -360,20 +304,16 @@ fn letters(flags: Flags) -> String {
         .collect()
 }
 
-/// Returns how many code points of `text` come before the byte offset `at`:
-/// the position Python gives where the engine gives `at`.
+/// Converts a byte offset to Python's code point index.
 fn points(text: &str, at: usize) -> usize {
     text[..at].chars().count()
 }
 
-/// Returns a match, or none, as the spec states it.
 fn found(pattern: &Pattern, text: &str, matched: Option<&Match<'_, '_>>) -> Value {
     matched.map_or(Value::Null, |matched| spelled(pattern, text, matched))
 }
 
-/// Returns a match as the spec states it: the span of each group by its
-/// number, the whole match first, then each named group with its span, every
-/// position a count of code points.
+/// Lists spans by number, starting with the whole match, then by name.
 fn spelled(pattern: &Pattern, text: &str, matched: &Match<'_, '_>) -> Value {
     let spans: Vec<Value> = (0..=pattern.groups())
         .map(|group| {
@@ -389,19 +329,25 @@ fn spelled(pattern: &Pattern, text: &str, matched: &Match<'_, '_>) -> Value {
     json!([spans, named])
 }
 
-/// Returns the `IndexError` Python raises for an index past a list's end, as
-/// v1's split of a key line at its colon does for a line with none.
+/// Mirrors Python's `IndexError`, including a key line split at a missing colon.
 fn past_list() -> ProbeOutcome {
     ProbeOutcome::Raised {
         exception: PythonException::IndexError,
-        text: "list index out of range".to_owned(),
+        text: LIST_INDEX_ERROR.to_owned(),
     }
 }
 
-/// Returns a tuple of `items` in the form the spec states.
 fn tuple(items: Vec<Value>) -> Value {
+    tagged(TUPLE, items)
+}
+
+fn mapping(pairs: Vec<Value>) -> Value {
+    tagged(MAP, pairs)
+}
+
+fn tagged(kind: &str, items: Vec<Value>) -> Value {
     let marked = [
-        (TAG.to_owned(), Value::from(TUPLE)),
+        (TAG.to_owned(), Value::from(kind)),
         ("items".to_owned(), Value::Array(items)),
     ];
     Value::Object(Map::from_iter(marked))

@@ -1,13 +1,7 @@
-//! The scans `lint` runs over the lines of a page, each function under the
-//! name its row of the format map states.
+//! Line scans used by `lint`.
 //!
-//! An answer is in Python's shape: the regions of a page as v1's mapping of
-//! each directive to its tuples of a first and a last line, with the errors
-//! as v1's texts; a set of lines in its marked form; and a control
-//! character as the text `U+XXXX`. Where the masked text of
-//! `wrapped_marker_lines` has a line its raw text lacks and v1 reads that
-//! line of the raw text, which no caller of v1's does, the answer is the
-//! `IndexError` v1 raises, and the engine's function is not called.
+//! Replies group regions by directive and pair each control character's
+//! line number with its `U+XXXX` spelling.
 
 use std::any;
 use std::collections::BTreeSet;
@@ -21,18 +15,12 @@ use wiki_pytext::text;
 use crate::app::probe;
 use crate::app::probe::ProbeEntry;
 use crate::app::probe::ProbeOutcome;
-use crate::app::probe::PythonException;
-use crate::app::probe::TAG;
 use crate::app::probe::request::Arguments;
 use crate::app::probe::request::InvalidRequestError;
 
-/// The mark of a mapping of Python's.
-const MAP: &str = "map";
-
-/// The mark of a set of Python's.
+/// Tag for a Python set.
 const SET: &str = "set";
 
-/// The entries, in the order of the format map.
 pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     ProbeEntry {
         name: "parse_regions",
@@ -97,9 +85,8 @@ pub(in crate::app::probe) const ENTRIES: &[ProbeEntry] = &[
     },
 ];
 
-/// Answers the lines of the wrapped markers, or the `IndexError` v1 raises
-/// where it reads a line of `text` past its end: a line of `masked` past the
-/// end of `text` that is blank or opens with a list marker.
+/// A blank line or list marker beyond the source text makes the Python
+/// scanner read past the last line.
 fn wrapped_marker_lines(
     arguments: &mut Arguments<'_>,
 ) -> Result<ProbeOutcome, InvalidRequestError> {
@@ -112,19 +99,14 @@ fn wrapped_marker_lines(
                 .match_start(text::lstrip(line))
                 .is_some()
     }) {
-        return Ok(ProbeOutcome::Raised {
-            exception: PythonException::IndexError,
-            text: "list index out of range".to_owned(),
-        });
+        return Ok(probe::past_list());
     }
     Ok(ProbeOutcome::Returned(json!(
         wiki_format::wrapped_marker_lines(masked, text)
     )))
 }
 
-/// Returns the regions of a page as v1's tuple of a mapping and a list: each
-/// directive, in the order its first region closes, to the tuples of the
-/// first and the last line of its regions, and the text of each error.
+/// Groups line ranges by directive in the order each directive's first region closes.
 fn regions(regions: &Regions<'_>) -> Value {
     let mut directives: Vec<(&str, Vec<Value>)> = Vec::new();
     for region in &regions.regions {
@@ -146,13 +128,12 @@ fn regions(regions: &Regions<'_>) -> Value {
         .iter()
         .map(|error| Value::from(error.to_string()))
         .collect();
-    probe::tuple(vec![json!({TAG: MAP, "items": items}), Value::from(errors)])
+    probe::tuple(vec![probe::mapping(items), Value::from(errors)])
 }
 
-/// Returns a set of lines in its marked form, its members in the order of
-/// their JSON text, as the spec states.
+/// Orders set members by their JSON spelling, so line 10 precedes line 2.
 pub(in crate::app::probe) fn set(lines: &BTreeSet<usize>) -> Value {
     let mut items: Vec<usize> = lines.iter().copied().collect();
     items.sort_by_cached_key(usize::to_string);
-    json!({TAG: SET, "items": items})
+    probe::tagged(SET, items.into_iter().map(Value::from).collect())
 }
