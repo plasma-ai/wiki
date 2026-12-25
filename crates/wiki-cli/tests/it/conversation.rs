@@ -421,6 +421,68 @@ fn an_introduction_cannot_be_replaced_by_dialogue(query: &str) -> TestResult {
     Ok(())
 }
 
+/// Checks that an undated subheading inherits its session date and
+/// apparent headings or speakers inside a code block stay in the turn.
+#[test]
+fn a_turn_ends_at_the_next_session() -> TestResult {
+    let source = "## [2024-03-10] Visit\r\n### Notes\r\n\
+        user: The ferry booking is saved here.\r\n\
+        ~~~\r\n## [2025-06-07]\r\nassistant: example\r\n~~~\r\n\
+        ## [2024-03-12] Return\r\nuser: The ferry was late.\r\n";
+    let hits = passages(
+        source,
+        &[
+            "ferry",
+            "--conversation",
+            "--before",
+            "2024-03-12",
+            "--with-heading",
+            "--show-meta",
+        ],
+    )?;
+    let hits = hits.as_array().expect("passages");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["role"], "user");
+    assert_eq!(hits[0]["heading"], "### Notes");
+    assert_eq!(hits[0]["event_date"], "2024-03-10");
+    assert_eq!(hits[0]["line_end"], 7);
+    assert_eq!(
+        hits[0]["text"],
+        "user: The ferry booking is saved here.\n~~~\n## [2025-06-07]\nassistant: example\n~~~"
+    );
+    Ok(())
+}
+
+/// Checks that a limit keeps whole exchanges and gives priority
+/// to the strongest match at the end of a transcript.
+#[test]
+fn a_passage_limit_prioritizes_the_best_exchange() -> TestResult {
+    let booking = "user: Where is the ferry ticket?\nassistant: In your inbox.";
+    let departure = "user: Is the ferry schedule on the ticket?\nassistant: Yes.";
+    let source =
+        format!("# Plan\nuser: Take the ferry.\n# Booking\n{booking}\n# Departure\n{departure}\n");
+    for (count, expected) in [("1", &[departure][..]), ("2", &[booking, departure][..])] {
+        let hits = passages(
+            &source,
+            &[
+                "ferry schedule ticket",
+                "--any",
+                "--conversation",
+                "--passages",
+                count,
+            ],
+        )?;
+        let hits = hits.as_array().expect("passages");
+        let text: Vec<_> = hits
+            .iter()
+            .map(|hit| hit["text"].as_str().expect("exchange"))
+            .collect();
+        assert_eq!(text, expected);
+        assert!(hits.iter().all(|hit| hit["role"] == "mixed"));
+    }
+    Ok(())
+}
+
 /// Checks that a policy under its own heading stays separate from the
 /// related exchange and never picks up a later revision.
 #[test]
@@ -504,7 +566,7 @@ fn repeated_exchanges_leave_room_for_a_policy(options: &[&str]) -> TestResult {
 
 /// A following speaker should not cost a policy its preceding context.
 #[test_case(""; "last section")]
-#[test_case("\nuser: Lunch?\nassistant: Noon."; "another speaker follows")]
+#[test_case("\n\nuser: Lunch?\nassistant: Noon."; "another speaker follows")]
 fn a_policy_keeps_its_previous_neighbor(follow_up: &str) -> TestResult {
     let exchange = "user: Ferry?\nassistant: Ferry.";
     let policy = "## Terms\nBicycles included.\n## Tickets\nThe ferry costs $20.";

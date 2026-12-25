@@ -187,8 +187,11 @@ fn vault_defaults_respect_case_aliases(shared: bool) -> TestResult {
     let staged = root.join(".wiki/obsidian");
     let vault = root.join(".obsidian");
     if shared {
-        fs::create_dir(root.join("Shared"))?;
-        unix::fs::symlink("Shared", &vault)?;
+        // On case-sensitive volumes a second folder can have the same
+        // name in another case. It must not change how settings merge.
+        fs::create_dir(root.join("SHARED"))?;
+        fs::create_dir_all(root.join("shared"))?;
+        unix::fs::symlink("SHARED", &vault)?;
     }
     support::files(root, &[(".wiki/settings.json", "{}")])?;
     support::files(

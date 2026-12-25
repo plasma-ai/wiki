@@ -21,6 +21,8 @@ use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::git::Git;
 use wiki_core::notice::Notice;
+use wiki_core::retrieval;
+use wiki_core::retrieval_index::RETRIEVAL_SCHEMA_VERSION;
 use wiki_core::search;
 use wiki_core::search::Query;
 use wiki_core::search::SearchError;
@@ -654,6 +656,42 @@ fn evidence_search_recovers_a_broken_reference() -> TestResult {
     assert_eq!(report.hits.len(), 1);
     assert_eq!(report.hits[0].path, "ice.md");
     assert_eq!(report.hits[0].passages[0].text, "walrus");
+    Ok(())
+}
+
+/// A digest mismatch means the indexed offsets may belong to another
+/// revision. Keep the stored evidence without attributing live turns to it.
+#[test]
+fn a_mismatched_page_keeps_the_indexed_passage() -> TestResult {
+    let wiki = Wiki::new()?;
+    let log = "user: Where is the walrus?\nassistant: On the ice.";
+    fs::write(wiki.root.join("ice.md"), log)?;
+    let search = || {
+        retrieval::search_passages(
+            &mut wiki.listing(),
+            &wiki.settings,
+            &WALRUS,
+            "",
+            None,
+            &retrieval::PassageSearchOptions {
+                conversation: true,
+                ..Default::default()
+            },
+            support::running(),
+        )
+        .result
+    };
+    let live = search()?;
+    assert_eq!(live.hits[0].passages[0].role.as_deref(), Some("mixed"));
+
+    let database = format!(".wiki/cache/retrieval.v{RETRIEVAL_SCHEMA_VERSION}.db");
+    Connection::open(wiki.root.join(database))?
+        .execute("UPDATE pages SET digest = zeroblob(32)", ())?;
+    let cached = search()?;
+    let passage = &cached.hits[0].passages[0];
+    assert!(passage.role.is_none());
+    assert_eq!(passage.text, log);
+    assert_eq!(passage.span, live.hits[0].passages[0].span);
     Ok(())
 }
 
