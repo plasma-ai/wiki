@@ -21,6 +21,13 @@ pub(crate) mod tree;
 /// The result a fallible test returns.
 pub(crate) type TestResult<T = ()> = anyhow::Result<T>;
 
+/// A fixed publication time for tests that compare the written stamps.
+pub(crate) const NOW: &str = "2026-03-04T05:06:07Z";
+
+/// The diagnostic emitted on every command with a fixed clock.
+pub(crate) const CLOCK_WARNING: &str =
+    "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
+
 /// Returns a TZif file with one UTC+05:45 type and no transitions.
 pub(crate) fn east_zone() -> Vec<u8> {
     let mut zone = b"TZif".to_vec();

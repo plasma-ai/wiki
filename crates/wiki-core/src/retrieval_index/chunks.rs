@@ -283,38 +283,3 @@ fn is_turn(line: &str) -> bool {
     .iter()
     .any(|prefix| line.starts_with(prefix))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn long_lines_keep_exact_byte_offsets_and_section_dates() -> anyhow::Result<()> {
-        let body = format!(
-            "{} walrus {}",
-            "a".repeat(MAX_BYTES - 4),
-            "色".repeat(20_000)
-        );
-        let raw = format!("\r\n## 2026-01-01\r\n{body}\r\n## 2026-02-01\r\nnext");
-        let lines = LineMap::from_raw_bytes(raw.as_bytes()).expect("valid UTF-8");
-        let chunks = split(&lines, 0, None);
-        let mut recovered = String::new();
-        for chunk in &chunks {
-            let start = usize::try_from(chunk.span.byte_start)?;
-            let end = usize::try_from(chunk.span.byte_end)?;
-            assert_eq!(raw[start..end].replace("\r\n", "\n"), chunk.text);
-            if chunk.span.line_start == 3 {
-                recovered.push_str(&chunk.text);
-                assert!(chunk.event_us.is_some());
-                assert_eq!(chunk.event_us, chunks[0].event_us);
-            }
-        }
-        assert_eq!(recovered, body);
-        assert!(chunks.iter().any(|chunk| chunk.text.contains("walrus")));
-        assert_ne!(
-            chunks.last().expect("next section").event_us,
-            chunks[0].event_us
-        );
-        Ok(())
-    }
-}

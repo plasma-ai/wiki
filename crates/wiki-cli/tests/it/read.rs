@@ -8,22 +8,47 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::Stdio;
 
+use serde_json::json;
+
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::retrieval::document;
+use crate::support::retrieval::wiki;
 use crate::support::signal;
 use crate::support::spawned::Spawned;
+#[cfg(target_os = "linux")]
 use crate::support::tree::tree;
 
-/// Checks that each physical line in a range gets a terminator, including a final blank line.
+/// Checks that whole pages precede ranges counted from the frontmatter through the last blank line.
 #[test]
-fn ranges_keep_trailing_blank_lines() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(sandbox.work().join("a.md"), "first\r\n\rsecond\r\r")?;
-    let output = sandbox.run(&["read", "--range", "a", "1:2", "--range", "a", "3:5"])?;
+fn batches_preserve_request_order_and_physical_lines() -> TestResult {
+    let sandbox = wiki(&[
+        ("a.md", "---\r\ntitle: A\r\n---\r\nfirst\r\n\rsecond\r\r"),
+        ("b.md", "beta\ngamma"),
+    ])?;
+    let result = document(
+        &sandbox,
+        &[
+            "read", "--batch", "b.md", "a.md", "--range", "a", "1:2", "--range", "b", "2:3",
+        ],
+    )?;
+    assert_eq!(
+        result,
+        json!({
+            "results": [
+                {"path": "b.md", "text": "beta\ngamma"},
+                {"path": "a.md", "text": "---\ntitle: A\n---\nfirst\n\nsecond\n\n"},
+                {"path": "a.md", "line_start": 1, "line_end": 2, "text": "---\ntitle: A"},
+                {"path": "b.md", "line_start": 2, "line_end": 2, "text": "gamma"},
+            ],
+            "summary": {"results": 4}
+        })
+    );
+    let output = sandbox.run(&["read", "b.md", "--range", "a", "4:5", "--range", "a", "6:8"])?;
     assert!(output.status.success(), "{output}");
     assert_eq!(
         output.stdout,
-        "==> a.md:1-2 <==\nfirst\n\n\n==> a.md:3-4 <==\nsecond\n\n"
+        "==> b.md <==\nbeta\ngamma\n\n==> a.md:4-5 <==\nfirst\n\n\n==> a.md:6-7 <==\nsecond\n\n"
     );
     assert_eq!(output.stderr, "");
     Ok(())
@@ -32,15 +57,15 @@ fn ranges_keep_trailing_blank_lines() -> TestResult {
 /// Checks that a dotted stem returns the normalized page verbatim until a bound requests a slice.
 #[test]
 fn slicing_counts_body_units_and_preserves_the_header_and_inner_spacing() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
     let page = "---\r\ndesc: \"Café\"\r\n---\r\n\r\n# Café\r\n\r\nélan  中\tΔ\x0cfin\rStart  now  ";
-    fs::write(sandbox.work().join("app.config.md"), page)?;
+    let sandbox = wiki(&[("app.config.md", page)])?;
 
-    let whole = "---\ndesc: \"Café\"\n---\n\n# Café\n\nélan  中\tΔ\x0cfin\nStart  now  ";
     let header = "---\ndesc: \"Café\"\n---\n";
+    let whole = format!("{header}\n# Café\n\nélan  中\tΔ\x0cfin\nStart  now  ");
+    let bounds = format!("{}:{}", i64::MIN, i64::MAX);
     for (args, expected) in [
-        (&[][..], whole.to_owned()),
-        (&["-l", "1:", "-l", ":"], whole.to_owned()),
+        (&[][..], whole.clone()),
+        (&["-l", "1:", "-l", ":"], whole),
         (
             &["--lines", "1:3"],
             format!("{header}\n\nélan  中\tΔ\x0cfin\n"),
@@ -53,7 +78,7 @@ fn slicing_counts_body_units_and_preserves_the_header_and_inner_spacing() -> Tes
         (&["-w", "-1:-2"], header.to_owned()),
         (&["-c", "99:"], header.to_owned()),
         (
-            &["-l", "-9223372036854775808:9223372036854775807"],
+            &["-l", &bounds],
             format!("{header}\n# Café\n\nélan  中\tΔ\x0cfin\nStart  now\n"),
         ),
     ] {
@@ -68,9 +93,8 @@ fn slicing_counts_body_units_and_preserves_the_header_and_inner_spacing() -> Tes
 /// Checks that an attachment is sliced as text even when it opens with a Markdown header.
 #[test]
 fn an_attachment_has_no_protected_frontmatter() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
     let text = "---\ndesc: \x1b[32m10 €\x1b[0m\n---\nraw";
-    fs::write(sandbox.work().join("prices.txt"), text)?;
+    let sandbox = wiki(&[("prices.txt", text)])?;
     let mut command = sandbox.command(&["read", "prices.txt"]);
     command
         .env("LC_ALL", "en_US.ISO8859-1")
@@ -78,10 +102,12 @@ fn an_attachment_has_no_protected_frontmatter() -> TestResult {
     let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
     assert_eq!(output.stdout, text);
+    assert_eq!(output.stderr, "");
 
     let slice = sandbox.run(&["read", "prices.txt", "-l1:2"])?;
     assert!(slice.status.success(), "{slice}");
     assert_eq!(slice.stdout, "desc: \x1b[32m10 €\x1b[0m\n");
+    assert_eq!(slice.stderr, "");
     Ok(())
 }
 
@@ -91,6 +117,8 @@ fn slice_errors_precede_root_discovery() -> TestResult {
     let sandbox = Sandbox::new()?;
     let read =
         |args: &[&str]| sandbox.run(&[&["read", "page", "--path", "missing"][..], args].concat());
+    let too_large = format!("+1:{}", i128::from(i64::MAX) + 1);
+    let too_small = format!("{}:", i128::from(i64::MIN) - 1);
     for value in [
         "",
         "1",
@@ -98,18 +126,18 @@ fn slice_errors_precede_root_discovery() -> TestResult {
         " 1:",
         "1_0:",
         ":٢",
-        "+1:9223372036854775808",
-        "-9223372036854775809:",
+        &too_large,
+        &too_small,
         ":12345678901234567890",
     ] {
         let output = read(&["--words", value])?;
         assert_eq!(output.status.code(), Some(2), "{value:?}: {output}");
         assert_eq!(output.stdout, "");
-        assert!(
-            output
-                .stderr
-                .contains(&format!("Invalid slice format: '{value}'")),
-            "{output}"
+        assert_eq!(
+            output.stderr,
+            format!(
+                "error: Invalid value: Invalid slice format: '{value}' (expected n:m, n:, or :m).\n"
+            )
         );
     }
     for (first, second) in [
@@ -120,19 +148,40 @@ fn slice_errors_precede_root_discovery() -> TestResult {
         let output = read(&[first, "", second, "1:"])?;
         assert_eq!(output.status.code(), Some(2), "{output}");
         assert_eq!(output.stdout, "");
-        assert!(
-            output
-                .stderr
-                .contains(&format!("{first} and {second} are mutually exclusive")),
-            "{output}"
+        assert_eq!(
+            output.stderr,
+            format!("error: Invalid value: {first} and {second} are mutually exclusive.\n")
         );
     }
     let output = read(&["--lines", "0:1"])?;
     assert_eq!(output.status.code(), Some(2), "{output}");
+    assert_eq!(output.stdout, "");
     assert!(
         output.stderr.contains("No wiki at: [ROOT]/work/missing"),
         "{output}"
     );
+    Ok(())
+}
+
+/// Checks that batch reads reject body slices, extra names and invalid physical line ranges.
+#[test]
+fn invalid_read_requests_report_the_offending_argument() -> TestResult {
+    let sandbox = Sandbox::new()?;
+    for (args, reason) in [
+        (&["read", "a.md", "b.md"][..], "b.md"),
+        (&["read", "a.md", "--json", "-l", "0:1"], "--lines"),
+        (&["read", "--batch", "a.md", "-w", "0:1"], "--words"),
+        (&["read", "--range", "a.md", "0:1"], "FIRST:LAST"),
+        (&["read", "--range", "a.md", "2:1"], "FIRST:LAST"),
+    ] {
+        let output = sandbox.run(args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
+        assert_eq!(output.stdout, "", "{args:?}");
+        assert!(
+            output.stderr.starts_with("error: ") && output.stderr.contains(reason),
+            "{output}"
+        );
+    }
     Ok(())
 }
 
@@ -151,29 +200,49 @@ fn an_empty_home_expands_a_tilde_to_the_root_folder() -> TestResult {
     Ok(())
 }
 
-/// Checks that a miss still reports the failed Git ignore check before its suggestion.
+/// Checks that a missing entry reports the walk warning and withholds all earlier page data.
 #[test]
 fn a_missing_page_keeps_the_warning_from_the_walk() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    sandbox.git(&root, &["init", "-q"])?;
-    fs::create_dir(root.join("notes"))?;
-    fs::write(root.join("notes/page.md"), "text")?;
-    let mut command = sandbox.command(&["read", "page"]);
-    command.env("PATH", "/nonexistent");
-    let output = sandbox.observe(command)?;
+    let sandbox = wiki(&[("notes/page.md", "text")])?;
+    sandbox.git(&sandbox.work(), &["init", "-q"])?;
+    for (args, missing) in [
+        (&["read", "page"][..], "'page' (did you mean notes/page?)"),
+        (
+            &["read", "--batch", "notes/page", "missing", "--json"],
+            "'missing'",
+        ),
+    ] {
+        let mut command = sandbox.command(args);
+        command.env("PATH", "/nonexistent");
+        let output = sandbox.observe(command)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
+        assert_eq!(output.stdout, "");
+        let (warning, error) = output
+            .stderr
+            .split_once('\n')
+            .expect("a warning before the error");
+        assert!(
+            warning.starts_with("warning: Gitignore fence unavailable"),
+            "{output}"
+        );
+        assert_eq!(error, format!("error: Wiki entry not found: {missing}\n"));
+    }
+    Ok(())
+}
+
+/// Checks that a range read fails before a later lookup and leaves earlier results off stdout.
+#[test]
+fn an_undecodable_page_stops_the_batch_at_its_request() -> TestResult {
+    let sandbox = wiki(&[("a.md", "alpha\n")])?;
+    fs::write(sandbox.work().join("bad.md"), b"bad\xff")?;
+    let output = sandbox.run(&[
+        "read", "a.md", "--range", "bad.md", "1:2", "--range", "missing", "1:2",
+    ])?;
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert_eq!(output.stdout, "");
-    let mut lines = output.stderr.lines();
-    assert!(
-        lines
-            .next()
-            .is_some_and(|line| line.starts_with("warning: Gitignore fence unavailable")),
-        "{output}"
-    );
     assert_eq!(
-        lines.next(),
-        Some("error: Wiki entry not found: 'page' (did you mean notes/page?)")
+        output.stderr,
+        "error: bad.md: not valid UTF-8 at byte 3; re-save the file as UTF-8\n"
     );
     Ok(())
 }
@@ -181,22 +250,14 @@ fn a_missing_page_keeps_the_warning_from_the_walk() -> TestResult {
 /// Checks that a hook blocks an otherwise readable page without changing the wiki.
 #[test]
 fn a_hook_stops_the_read_before_any_page_text_is_printed() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    fs::write(root.join("page.md"), "private")?;
-    let read = || sandbox.run(&["read", "page"]);
-    assert_eq!(read()?.stdout, "private");
-    fs::write(root.join(".wiki/wiki.py"), "__all__ = ['Wiki']\n")?;
-    let before = tree(&root)?;
-    let output = read()?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(output.stdout, "");
-    assert!(
-        output.stderr.contains("wiki has a hook") && output.stderr.contains(".wiki/wiki.py"),
-        "{output}"
-    );
-    assert_eq!(tree(&root)?, before);
-    Ok(())
+    let sandbox = wiki(&[
+        ("page.md", "private"),
+        (".wiki/wiki.py", "__all__ = ['Wiki']\n"),
+    ])?;
+    sandbox.assert_refused(
+        sandbox.command(&["read", "page"]),
+        &["wiki has a hook", ".wiki/wiki.py"],
+    )
 }
 
 /// Checks that a named alias can reach an excluded page without listing its folder.
@@ -205,11 +266,9 @@ fn a_hook_stops_the_read_before_any_page_text_is_printed() -> TestResult {
 fn a_named_alias_can_read_a_page_in_a_search_only_folder() -> TestResult {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let sandbox = Sandbox::wiki()?;
+    let sandbox = wiki(&[(".notes/page.md", "one\ntwo")])?;
     let root = sandbox.work();
     let folder = root.join(".notes");
-    fs::create_dir(&folder)?;
-    fs::write(folder.join("page.md"), "one\ntwo")?;
     symlink(".notes/page.md", root.join("alias.md"))?;
     let permissions = fs::metadata(&folder)?.permissions();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o111))?;
@@ -298,21 +357,18 @@ fn an_alias_preserves_the_target_name_in_decode_errors() -> TestResult {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_page_allocation_is_an_ordinary_file_error() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    fs::write(
-        root.join("_index.md"),
-        "---\nname: wiki\n---\n\n# wiki\n\n***\n",
-    )?;
-    fs::File::create(root.join("large.md"))?.set_len(1 << 30)?;
+    // Keep the reservation above the child's address space even on overcommitting kernels.
+    const LIMIT_KIB: u64 = 512 * 1024;
+    let sandbox = wiki(&[("_index.md", "---\nname: wiki\n---\n\n# wiki\n\n***\n")])?;
+    fs::File::create(sandbox.work().join("large.md"))?.set_len(2 * LIMIT_KIB * 1024)?;
+    let script = format!(r#"ulimit -v {LIMIT_KIB} && exec "$0" "$@""#);
     for args in [
         &["read", "large"][..],
         &["match", "x"],
         &["map"],
         &["search", "x"],
     ] {
-        // Keep the reservation above the child's 512 MiB limit on overcommitting kernels too.
-        let mut command = sandbox.shell(r#"ulimit -v 524288 && exec "$0" "$@""#);
+        let mut command = sandbox.shell(&script);
         command.args(args).env("WIKI_THREADS", "1");
         let output = sandbox.observe(command)?;
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
@@ -330,19 +386,20 @@ fn a_failed_page_allocation_is_an_ordinary_file_error() -> TestResult {
 /// Checks that a signal ends a read blocked on output, with only a prefix of the page delivered.
 #[test]
 fn an_interrupted_write_to_a_stalled_reader_exits_by_signal() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let page = format!("begin\n{}\n", "é".repeat(2_000_000));
-    fs::write(sandbox.work().join("long.md"), &page)?;
+    let prefix = "begin\n";
+    // The page must exceed the socket buffer so the child still has output pending.
+    let page = format!("{prefix}{}\n", "é".repeat(2_000_000));
+    let sandbox = wiki(&[("long.md", &page)])?;
     let (mut reader, writer) = UnixStream::pair()?;
     reader.set_read_timeout(Some(signal::DEADLINE))?;
     let mut command = sandbox.command(&["read", "long"]);
     command.stdout(OwnedFd::from(writer)).stderr(Stdio::piped());
     let mut run = Spawned::new(command)?;
-    let mut shown = vec![0; 6];
+    let mut shown = vec![0; prefix.len()];
     reader.read_exact(&mut shown)?;
     signal::send(run.child(), "TERM")?;
     let output = run.finish()?;
-    assert_eq!(output.status.signal(), Some(signal::SIGTERM));
+    assert_eq!(output.status.signal(), Some(libc::SIGTERM));
     assert!(output.stderr.is_empty());
     reader.read_to_end(&mut shown)?;
     assert!(page.as_bytes().starts_with(&shown));

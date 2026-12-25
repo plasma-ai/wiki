@@ -7,7 +7,6 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Command;
 use std::process::Stdio;
 use std::thread;
-use std::time::Instant;
 
 use serde_json::Value;
 use serde_json::json;
@@ -15,7 +14,6 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
-use crate::support::git;
 use crate::support::signal;
 use crate::support::spawned::Spawned;
 use crate::support::tree::tree;
@@ -147,8 +145,11 @@ fn settings_and_field_findings_keep_their_payloads() -> TestResult {
     )?;
     let index = sandbox.work().join("wiki/_index.md");
     let text = fs::read_to_string(&index)?;
-    fs::write(index, text.replace("Root.", r#""Root \frac.""#))?;
-    let report = report(&sandbox, 2, 1)?;
+    fs::write(
+        index,
+        text.replace("Root.", "\"Root \\frac + \\theta\\x01.\"\ncategory: [a]"),
+    )?;
+    let report = report(&sandbox, 3, 1)?;
     let issues = &report["issues"];
     assert_eq!(issues[0]["kind"], "unknown_settings_key");
     assert_eq!(issues[0]["path"], ".wiki/settings.json");
@@ -157,14 +158,25 @@ fn settings_and_field_findings_keep_their_payloads() -> TestResult {
     assert_eq!(issues[1]["path"], "_index.md");
     assert_eq!(issues[1]["field"], "desc");
     assert_eq!(issues[1]["line"], 3);
-    assert_eq!(issues[1]["characters"], json!(["U+000C"]));
+    assert_eq!(
+        issues[1]["characters"],
+        json!(["U+000C", "U+0009", "U+0001"])
+    );
+    assert!(
+        issues[1]["text"]
+            .as_str()
+            .expect("diagnostic")
+            .contains(r"U+000C (\f), U+0009 (\t), U+0001;")
+    );
+    assert_eq!(issues[2]["kind"], "nonscalar_field");
+    assert_eq!(issues[2]["field"], "category");
+    assert_eq!(issues[2]["line"], 4);
     let warning = &report["notes"][0];
     assert_eq!(warning["kind"], "settings_warning");
     assert_eq!(warning["key"], "exclude.patterns");
-    assert!(
-        warning["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("' spaced'"))
+    assert_eq!(
+        warning["reason"],
+        "exclude.patterns entry ' spaced' starts or ends with a space (the space is part of the pattern)"
     );
     Ok(())
 }
@@ -303,51 +315,65 @@ fn a_guest_checkout_is_consulted_only_for_targets_that_need_it() -> TestResult {
     Ok(())
 }
 
-/// Checks that the first planning error wins over a link failure and
-/// prose still shows earlier warnings. JSON mode emits only the error.
+/// Checks that a planning error wins over link errors. Once the pages
+/// are readable, lint keeps notes only up to the first failing link.
 #[test_case("1"; "one worker")]
 #[test_case("4"; "four workers")]
-fn failed_plans_keep_only_the_warnings_before_the_error(threads: &str) -> TestResult {
+fn failed_lints_stop_at_the_first_error_in_document_order(threads: &str) -> TestResult {
     let sandbox = wiki(
-        r#"{"bogus":1,"links":{"external":["../manual","../gone","../absent"]}}"#,
+        r#"{"bogus":1,"links":{"external":["../manual","../other","../gone","../absent"]}}"#,
         "",
-        "Overview.",
+        "See [[early]].",
     )?;
-    fs::create_dir_all(sandbox.work().join("manual/.wiki"))?;
-    fs::write(sandbox.work().join("manual/.wiki/settings.json"), "{")?;
+    let work = sandbox.work();
+    for (guest, settings) in [("manual", r#"{"exclude":1}"#), ("other", "{")] {
+        let control = work.join(guest).join(".wiki");
+        fs::create_dir_all(&control)?;
+        fs::write(control.join("settings.json"), settings)?;
+    }
     fs::write(
-        sandbox.work().join("wiki/a.md"),
-        "See [[../manual/topics]].",
+        work.join("wiki/a.md"),
+        "[[before]] [[../manual/topics]] [[after]]",
     )?;
-    fs::write(sandbox.work().join("wiki/z.md"), b"\xff")?;
-    fs::write(sandbox.work().join("wiki/b.md"), b"bad:\xff")?;
-    let error = "error: b.md: not valid UTF-8 at byte 4; re-save the file as UTF-8\n";
-    let unknown = "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\n";
-    for (args, warnings) in [
-        (
-            &["lint"][..],
-            format!(
-                "{unknown}warning: 2 links.external entries name no folder on this machine; links into them are not checked\n\
-                 hint: Run with --full to list each note.\n"
-            ),
-        ),
-        (
-            &["lint", "--full"],
-            format!(
-                "{unknown}warning: links.external entry '../gone' names no folder on this machine; links into it are not checked\n\
-                 warning: links.external entry '../absent' names no folder on this machine; links into it are not checked\n"
-            ),
-        ),
-        (&["lint", "--json"], String::new()),
-    ] {
+    fs::write(work.join("wiki/z.md"), b"\xff")?;
+    fs::write(work.join("wiki/b.md"), b"bad:\xff")?;
+
+    let failed = |args: &[&str], expected: &str| -> TestResult {
+        let before = tree(&work)?;
         let mut command = sandbox.command(args);
         command.env("WIKI_THREADS", threads);
         let output = sandbox.observe(command)?;
         assert_eq!(output.status.code(), Some(2), "{output}");
         assert_eq!(output.stdout, "");
-        assert_eq!(output.stderr, format!("{warnings}{error}"));
-    }
-    Ok(())
+        assert_eq!(output.stderr, expected, "{args:?}");
+        assert_eq!(tree(&work)?, before);
+        Ok(())
+    };
+    let error = "error: b.md: not valid UTF-8 at byte 4; re-save the file as UTF-8\n";
+    let unknown = "warning: .wiki/settings.json: unknown key 'bogus' (ignored)\n";
+    let full = format!(
+        "{unknown}warning: links.external entry '../gone' names no folder on this machine; links into it are not checked\n\
+         warning: links.external entry '../absent' names no folder on this machine; links into it are not checked\n"
+    );
+    failed(
+        &["lint"],
+        &format!(
+            "{unknown}warning: 2 links.external entries name no folder on this machine; links into them are not checked\n\
+             hint: Run with --full to list each note.\n{error}"
+        ),
+    )?;
+    failed(&["lint", "--full"], &format!("{full}{error}"))?;
+    failed(&["lint", "--json"], error)?;
+
+    fs::write(work.join("wiki/b.md"), "[[later]] [[../other/miss]]")?;
+    fs::write(work.join("wiki/z.md"), "Readable.")?;
+    failed(
+        &["lint", "--full"],
+        &format!(
+            "{full}_index.md: Stale link [[early]]\na.md: Stale link [[before]]\n\
+             error: links.external wiki '../manual': The exclude block must be a JSON object in .wiki/settings.json.\n"
+        ),
+    )
 }
 
 /// Checks that Git's non-UTF-8 bytes survive in the parsed JSON pattern.
@@ -403,8 +429,8 @@ fn closing_the_reader_after_a_buffered_report_keeps_exit_one() -> TestResult {
 
 /// Checks that interrupting Git leaves the warnings already earned,
 /// terminates the probe and gives no report.
-#[test_case("INT", signal::SIGINT, &["lint"]; "interrupt")]
-#[test_case("TERM", signal::SIGTERM, &["lint", "--full"]; "terminate in full mode")]
+#[test_case("INT", libc::SIGINT, &["lint"]; "interrupt")]
+#[test_case("TERM", libc::SIGTERM, &["lint", "--full"]; "terminate in full mode")]
 fn interrupting_the_attribute_probe_keeps_earlier_warnings(
     name: &str,
     number: i32,
@@ -412,32 +438,11 @@ fn interrupting_the_attribute_probe_keeps_earlier_warnings(
 ) -> TestResult {
     let sandbox = wiki(r#"{"bogus":1}"#, "", "Overview.")?;
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
-    let bin = sandbox.work().join("bin");
-    let started = sandbox.work().join("started");
-    git::stand_in(&bin, &git::real_git()?, &started, "check-attr")?;
-    let mut command = sandbox.command(args);
-    command
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut running = Spawned::new(command)?;
-    let begun = Instant::now();
-    let pid = loop {
-        if let Ok(text) = fs::read_to_string(&started)
-            && text.ends_with('\n')
-        {
-            break text;
-        }
-        anyhow::ensure!(
-            begun.elapsed() < signal::DEADLINE,
-            "git check-attr did not start"
-        );
-        thread::sleep(signal::POLL);
-    };
+    let (mut running, pid) = sandbox.pause_at_git(sandbox.command(args), "check-attr")?;
     signal::send(running.child(), name)?;
     let output = running.finish()?;
     assert_eq!(output.status.signal(), Some(number));
-    assert!(!signal::alive(pid.trim())?);
+    assert!(!signal::alive(&pid)?);
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8(output.stderr)?,

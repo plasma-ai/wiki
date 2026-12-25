@@ -15,6 +15,7 @@ use crate::support::tree::tree;
 
 const CLAUDE: &str = ".claude/skills/wiki";
 const CODEX: &str = ".agents/skills/wiki";
+const OVERLAP: &[&str] = &[CLAUDE, "would overwrite an agent's skills directory"];
 
 /// Checks that every shipped entry has its package mode and that neither
 /// copy shares files with the checkout or the other agent.
@@ -103,75 +104,52 @@ fn a_home_refresh_replaces_only_the_bundled_skill() -> TestResult {
     Ok(())
 }
 
-/// Checks that failure to create a replacement leaves the working skill
-/// intact, even when its contents can be deleted.
-#[test_case(false ; "copy")]
-#[test_case(true ; "link")]
-fn a_failed_refresh_preserves_the_installed_skill(link: bool) -> TestResult {
+/// Checks that a blocked refresh preserves both installs. On retry,
+/// a cleanup failure leaves a recoverable backup and both new skills.
+#[test_case(&["install"], "Installed" ; "copy")]
+#[test_case(&["install", "--link"], "Linked" ; "link")]
+fn a_refresh_can_be_retried_after_a_permission_failure(args: &[&str], verb: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let home = sandbox.home();
     let first = home.join(".claude/skills");
-    for agent in [CLAUDE, CODEX] {
-        let installed = home.join(agent);
-        fs::create_dir_all(&installed)?;
-        fs::write(installed.join("SKILL.md"), "working copy")?;
-    }
+    let locked = home.join(CLAUDE).join("locked");
+    fs::create_dir_all(&locked)?;
+    fs::write(locked.join("draft"), "old")?;
+    fs::create_dir_all(home.join(CODEX))?;
+    fs::write(home.join(CODEX).join("SKILL.md"), "working copy")?;
     fs::set_permissions(&first, fs::Permissions::from_mode(0o555))?;
     if fs::File::create(first.join("probe")).is_ok() {
         fs::set_permissions(&first, fs::Permissions::from_mode(0o755))?;
         return Ok(());
     }
-    let mut command = sandbox.command(&["install"]);
-    if link {
-        command.arg("--link");
-    }
-    let result = sandbox.assert_refused(command, &["Permission denied"]);
+    let result = sandbox.assert_refused(sandbox.command(args), &["Permission denied"]);
     fs::set_permissions(&first, fs::Permissions::from_mode(0o755))?;
-    result
-}
+    result?;
 
-/// Checks that a leftover backup warns without undoing a completed
-/// placement or skipping the next agent.
-#[test_case(false ; "copy")]
-#[test_case(true ; "link")]
-fn a_cleanup_warning_keeps_both_installs(link: bool) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let home = sandbox.home();
-    let locked = home.join(CLAUDE).join("locked");
-    fs::create_dir_all(&locked)?;
-    fs::write(locked.join("draft"), "old")?;
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
-    if fs::File::create(locked.join("probe")).is_ok() {
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
-        return Ok(());
-    }
-    let mut command = sandbox.command(&["install"]);
-    if link {
-        command.arg("--link");
-    }
-    let output = sandbox.observe(command)?;
+    let output = sandbox.run(args)?;
     let (backup, _) = tree(&home)?
         .into_iter()
         .find(|(path, _)| path.ends_with("locked"))
         .expect("the old skill could not be removed");
     fs::set_permissions(home.join(&backup), fs::Permissions::from_mode(0o755))?;
+    assert_eq!(fs::read(home.join(&backup).join("draft"))?, b"old");
     assert!(output.status.success(), "{output}");
     assert!(output.stdout.is_empty(), "{output}");
-    assert!(
-        output.stderr.contains("warning: Could not clean up"),
-        "{output}"
-    );
-    assert!(output.stderr.contains("Permission denied"), "{output}");
-    assert_eq!(fs::read(home.join(backup).join("draft"))?, b"old");
+    let warning = output
+        .stderr
+        .strip_prefix(&format!("{verb} wiki -> [ROOT]/home/{CLAUDE}.\n"))
+        .and_then(|text| text.strip_suffix(&format!("{verb} wiki -> [ROOT]/home/{CODEX}.\n")))
+        .expect("both placements should be reported in order");
+    let (folder, _) = warning
+        .strip_prefix("warning: Could not clean up [ROOT]/home/")
+        .and_then(|text| text.split_once(" after installing "))
+        .expect("the warning should name the backup");
+    assert!(backup.starts_with(folder), "{output}");
+    assert!(warning.contains("Permission denied"), "{output}");
     for agent in [CLAUDE, CODEX] {
-        assert!(
-            output
-                .stderr
-                .contains(&format!("wiki -> [ROOT]/home/{agent}.")),
-            "{output}"
-        );
         let skill = home.join(agent);
-        assert_eq!(skill.is_symlink(), link);
+        assert_eq!(skill.is_symlink(), verb == "Linked");
         assert!(skill.join("SKILL.md").is_file());
     }
     Ok(())
@@ -341,18 +319,22 @@ fn an_alias_does_not_hide_the_projects_tracked_link(shell: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that replacing a skill cannot break the other agent's route,
-/// even when the final destination lies outside the skill.
-#[test_case("../.claude/skills/wiki/nested" ; "inside the first skill")]
-#[test_case("../.claude/skills/wiki/.." ; "through the first skill")]
-#[test_case("../.claude/skills/wiki/stale/../../../shared" ; "through a subdirectory")]
-#[test_case("../.claude/skills/wiki/route" ; "through a local link")]
-fn both_agents_must_still_be_reachable_after_a_refresh(target: &str) -> TestResult {
+/// Checks that a broken route to the second agent, or one that would
+/// break on refresh, stops both installs before the first replacement.
+#[test_case("../missing/../shared", &[".agents/skills", "No such file or directory"] ; "missing folder before parent")]
+#[test_case("../file/../shared", &[".agents/skills", "Not a directory"] ; "file before parent")]
+#[test_case("skills", &[".agents/skills", "Too many levels of symbolic links"] ; "loop")]
+#[test_case("../.claude/skills/wiki/nested", OVERLAP ; "inside the first skill")]
+#[test_case("../.claude/skills/wiki/..", OVERLAP ; "through the first skill")]
+#[test_case("../.claude/skills/wiki/stale/../../../shared", OVERLAP ; "through a subdirectory")]
+#[test_case("../.claude/skills/wiki/route", OVERLAP ; "through a local link")]
+fn both_agents_must_still_be_reachable_after_a_refresh(target: &str, error: &[&str]) -> TestResult {
     let sandbox = Sandbox::new()?;
     let project = sandbox.work();
     let skill = project.join(CLAUDE);
     fs::create_dir_all(skill.join("stale"))?;
     fs::write(skill.join("draft"), "only copy")?;
+    fs::write(project.join("file"), "file")?;
     unix::fs::symlink(sandbox.home(), skill.join("route"))?;
     fs::create_dir(project.join(".agents"))?;
     unix::fs::symlink(target, project.join(".agents/skills"))?;
@@ -360,10 +342,7 @@ fn both_agents_must_still_be_reachable_after_a_refresh(target: &str) -> TestResu
         &["install", "--project"][..],
         &["install", "--project", "--link"],
     ] {
-        sandbox.assert_refused(
-            sandbox.command(args),
-            &["would overwrite an agent's skills directory"],
-        )?;
+        sandbox.assert_refused(sandbox.command(args), error)?;
     }
     Ok(())
 }

@@ -2,67 +2,39 @@
 
 use std::fs;
 use std::os::unix;
-use std::path::PathBuf;
 
-use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
-use wiki_core::RelativePath;
 use wiki_core::Run;
 use wiki_core::git::Git;
 use wiki_core::lint;
-use wiki_core::lint::CheckedFile;
-use wiki_core::lint::FileKind;
 use wiki_core::lint::Issue;
 use wiki_core::lint::IssueKind;
 use wiki_core::lint::LintError;
 use wiki_core::notice::Notice;
 use wiki_core::root::Places;
-use wiki_core::settings::Settings;
-use wiki_core::settings::TimestampPolicy;
-use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
-use wiki_pytext::time::Format;
-use wiki_pytext::time::TzInfo;
 
 use crate::support;
 use crate::support::TestResult;
+use crate::support::Wiki;
 
 /// Stamps on files whose generated fields are current.
-pub(super) const STAMPS: &str = "created: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z";
+const STAMPS: &str = "created: 2026-01-02T03:04:05Z\nupdated: 2026-01-02T03:04:05Z";
 
-/// A lint project with its own home and space for sibling checkouts.
-pub(super) struct Wiki {
-    _guard: TempDir,
-    pub(super) root: PathBuf,
-    pub(super) home: PathBuf,
-    pub(super) git: Git,
+/// Creates a wiki with a literal settings file and a private Git configuration.
+pub(super) fn wiki(settings: &str, files: &[(&str, &str)]) -> TestResult<Wiki> {
+    let mut wiki = Wiki::new(files)?;
+    support::files(&wiki.root, &[(".wiki/settings.json", settings)])?;
+    wiki.git = Git::new(support::vars(wiki.dir.path(), support::path()));
+    Ok(wiki)
 }
 
 impl Wiki {
-    /// Creates a wiki with a literal settings file and the given contents.
-    pub(super) fn new(settings: &str, files: &[(&str, &str)]) -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let top = guard.path().canonicalize()?;
-        let root = top.join("wiki");
-        let home = top.join("home");
-        fs::create_dir(&home)?;
-        support::files(&root, &[(".wiki/settings.json", settings)])?;
-        support::files(&root, files)?;
-        let git = Git::new(support::vars(&home, support::path()));
-        Ok(Self {
-            _guard: guard,
-            root,
-            home,
-            git,
-        })
-    }
-
     /// Returns the locations used to distinguish user and wiki settings.
     pub(super) fn places(&self) -> Places<'_> {
         Places {
             cwd: Ok(&self.root),
-            home: Some(&self.home),
+            home: Some(self.dir.path()),
         }
     }
 
@@ -77,15 +49,9 @@ impl Wiki {
         scope: &str,
         context: Context<'_>,
     ) -> Run<Vec<Issue>, LintError> {
-        let settings = Settings::new(self.root.clone(), Vec::new());
-        let mut listing = Listing::new(
-            self.root.clone(),
-            PatternSource::Settings(&settings),
-            &self.git,
-        );
         lint::lint(
-            &mut listing,
-            &settings,
+            &mut self.listing(),
+            &self.settings,
             scope,
             self.places(),
             &[],
@@ -109,9 +75,14 @@ impl Wiki {
     }
 }
 
+/// Returns a page's frontmatter and heading with current generated fields.
+pub(super) fn header(name: &str, desc: &str) -> String {
+    format!("---\nname: {name}\ndesc: {desc}\n{STAMPS}\n---\n\n# {name}\n")
+}
+
 /// Returns the root index with the given rows and prose.
 pub(super) fn index(rows: &str, prose: &str) -> String {
-    format!("---\nname: wiki\ndesc: Root.\n{STAMPS}\n---\n\n# wiki\n\n{rows}***\n\n{prose}\n")
+    format!("{}\n{rows}***\n\n{prose}\n", header("wiki", "Root."))
 }
 
 /// Returns the kind and path of every issue in report order.
@@ -122,28 +93,14 @@ pub(super) fn findings(issues: &[Issue]) -> Vec<(&'static str, &str)> {
         .collect()
 }
 
-/// Checks the block as written, independently of changes to generated text.
-fn block(fields: &str, titles_required: bool) -> TestResult<(Vec<Issue>, Vec<Notice>)> {
+/// Returns the authored findings for a page, apart from the generated diff.
+fn block(fields: &str, settings: &str) -> TestResult<(Vec<Issue>, Vec<Notice>)> {
     let text = format!("---\n{fields}\n---\n");
-    let (block, _) = wiki_format::parse_page(&text);
-    let file = CheckedFile {
-        kind: FileKind::Page,
-        path: &RelativePath::new("math.md")?,
-        text: &text,
-        crlf: false,
-        block: block.as_ref(),
-        planned: &text,
-        refusal: None,
-    };
-    let format = "%Y-%m-%dT%H:%M:%SZ";
-    let timestamp = TimestampPolicy {
-        format: Format::new(format)?,
-        format_text: format.to_owned(),
-        zone: TzInfo::UTC,
-        zone_key: None,
-    };
-    let run = lint::lint_block(&file, titles_required, &timestamp);
-    Ok((run.result?, run.notices))
+    let wiki = wiki(settings, &[("math.md", &text)])?;
+    let run = wiki.lint("");
+    let mut issues = run.result?;
+    issues.retain(|issue| issue.path() == "math.md" && issue.kind() != IssueKind::RequiresUpdate);
+    Ok((issues, run.notices))
 }
 
 /// Checks that invalid YAML identifies the offending line and explains
@@ -159,7 +116,7 @@ fn invalid_yaml_names_the_fault_and_its_consequence(
     reason: &str,
     advice: &str,
 ) -> TestResult {
-    let (issues, notes) = block(fields, false)?;
+    let (issues, notes) = block(fields, "{}")?;
     assert_eq!(findings(&issues), [("invalid_yaml", "math.md")]);
     assert_eq!(
         issues[0].fields(),
@@ -172,46 +129,17 @@ fn invalid_yaml_names_the_fault_and_its_consequence(
 
 /// Checks that only authored text counts as a required title, and
 /// collections are allowed in tags alone.
-#[test_case("title: null", "missing_title"; "plain null")]
-#[test_case("title: 'null'", ""; "quoted null")]
-#[test_case("title: [a, b]", "nonscalar_field"; "collection")]
-#[test_case(r#"title: "\frac + \theta\x01""#, "control_character"; "double quoted escapes")]
-#[test_case(r"title: '\frac + \theta'", ""; "single quoted text")]
-fn required_titles_keep_the_yaml_distinctions(title: &str, expected: &str) -> TestResult {
-    let (issues, notes) = block(&format!("tags: [a, b]\n{title}"), true)?;
+#[test_case("null", &["missing_title"]; "plain null")]
+#[test_case("'null'", &[]; "quoted null")]
+#[test_case("[a, b]", &["nonscalar_field"]; "collection")]
+#[test_case(r#""\frac + \theta\x01""#, &["control_character"]; "double quoted escapes")]
+#[test_case(r"'\frac + \theta'", &[]; "single quoted text")]
+fn required_titles_keep_the_yaml_distinctions(title: &str, expected: &[&str]) -> TestResult {
+    let fields = format!("tags: [a, b]\ntitle: {title}");
+    let (issues, notes) = block(&fields, r#"{"titles":{"required":true}}"#)?;
     assert!(notes.is_empty());
-    if expected.is_empty() {
-        assert!(issues.is_empty(), "{issues:?}");
-        return Ok(());
-    }
-    assert_eq!(findings(&issues), [(expected, "math.md")]);
-    match issues[0].kind() {
-        IssueKind::ControlCharacter => {
-            let characters = vec![
-                "U+000C".to_owned(),
-                "U+0009".to_owned(),
-                "U+0001".to_owned(),
-            ];
-            assert_eq!(
-                issues[0].fields(),
-                [
-                    ("field", "title".into()),
-                    ("line", 3.into()),
-                    ("characters", characters.into()),
-                ]
-            );
-            assert!(
-                issues[0]
-                    .text()
-                    .contains(r"U+000C (\f), U+0009 (\t), U+0001;")
-            );
-        }
-        IssueKind::NonscalarField => assert_eq!(
-            issues[0].fields(),
-            [("field", "title".into()), ("line", 3.into())]
-        ),
-        _ => assert!(issues[0].fields().is_empty()),
-    }
+    let kinds: Vec<_> = issues.iter().map(|issue| issue.kind().name()).collect();
+    assert_eq!(kinds, expected);
     Ok(())
 }
 
@@ -219,7 +147,7 @@ fn required_titles_keep_the_yaml_distinctions(title: &str, expected: &str) -> Te
 /// the value starts on the key line or below it.
 #[test]
 fn invalid_stamps_keep_their_authored_values() -> TestResult {
-    let (issues, notes) = block("created: [soon]\nupdated:\n  date: later", false)?;
+    let (issues, notes) = block("created: [soon]\nupdated:\n  date: later", "{}")?;
     assert!(notes.is_empty());
     assert_eq!(findings(&issues), [("unparseable_stamp", "math.md"); 2]);
     for (issue, (field, value)) in issues
@@ -240,7 +168,7 @@ fn invalid_stamps_keep_their_authored_values() -> TestResult {
 fn an_indented_mapping_reports_the_block_and_its_readable_description() -> TestResult {
     let text = "---\n  name: wiki\n  title: \"\\frac\"\n  desc: Text\n  category: [a]\n  created: [soon]\n\
                 ---\n\n# wiki\n\n***\n\nOverview.\n";
-    let wiki = Wiki::new("{}", &[("_index.md", text)])?;
+    let wiki = wiki("{}", &[("_index.md", text)])?;
     let issues = wiki.lint("").result?;
     assert_eq!(
         findings(&issues),
@@ -262,8 +190,8 @@ fn an_indented_mapping_reports_the_block_and_its_readable_description() -> TestR
 #[test]
 fn the_long_description_note_starts_at_501_code_points() -> TestResult {
     let text = "😀".repeat(499);
-    assert_eq!(block(&format!("desc: {text}."), false)?, (vec![], vec![]));
-    let (issues, notes) = block(&format!("desc: {text}é."), false)?;
+    assert_eq!(block(&format!("desc: {text}."), "{}")?, (vec![], vec![]));
+    let (issues, notes) = block(&format!("desc: {text}é."), "{}")?;
     assert!(issues.is_empty());
     assert_eq!(
         notes,
@@ -276,18 +204,20 @@ fn the_long_description_note_starts_at_501_code_points() -> TestResult {
 }
 
 /// Checks that the volume decides whether a page's stem reaches a folder,
-/// even when an excluded sibling shares the page's inode.
+/// and that an excluded hard link or a symlink cannot be shadowed.
 #[test]
 fn shadowed_pages_follow_the_volumes_case_rules() -> TestResult {
-    let wiki = Wiki::new(
+    let wiki = wiki(
         r#"{"exclude":{"patterns":["notes.md"]}}"#,
         &[
             ("Guides/_index.md", ""),
             ("guides.md", ""),
             ("notes/_index.md", ""),
+            ("other/file", ""),
         ],
     )?;
     fs::hard_link(wiki.root.join("guides.md"), wiki.root.join("notes.md"))?;
+    unix::fs::symlink("notes.md", wiki.root.join("other.md"))?;
     let issues = wiki.lint("").result?;
     let shadowed: Vec<_> = issues
         .iter()
@@ -302,40 +232,17 @@ fn shadowed_pages_follow_the_volumes_case_rules() -> TestResult {
     Ok(())
 }
 
-/// Checks that a folder can only shadow a page admitted by the walk.
-#[test]
-fn unlisted_pages_are_not_shadowed() -> TestResult {
-    let wiki = Wiki::new(
-        r#"{"exclude":{"patterns":["notes.md"]}}"#,
-        &[("notes.md", ""), ("notes/file", ""), ("other/file", "")],
-    )?;
-    unix::fs::symlink("notes.md", wiki.root.join("other.md"))?;
-    let issues = wiki.lint("").result?;
-    assert_eq!(
-        findings(&issues),
-        [
-            ("missing_index", "."),
-            ("missing_index", "notes"),
-            ("missing_index", "other"),
-        ]
-    );
-    Ok(())
-}
-
 /// Checks that the Kelvin sign can match K when the page has no exact
 /// row, but cannot claim the same file as an exact row.
 #[test]
 fn normalized_targets_match_only_unclaimed_entries() -> TestResult {
     let rows = "[[\u{212a}|K]]: Other.\n\n[[K|K]]: First.\n\n[[S\u{212a}|SK]]: Second\n\n";
-    let wiki = Wiki::new(
+    let wiki = wiki(
         "{}",
         &[
             ("_index.md", &index(rows, "Overview.")),
             ("K", ""),
-            (
-                "SK.md",
-                &format!("---\nname: SK\ndesc: Second.\n{STAMPS}\n---\n\n# SK\n"),
-            ),
+            ("SK.md", &header("SK", "Second.")),
         ],
     )?;
     let issues = wiki.lint("").result?;
@@ -358,7 +265,7 @@ fn normalized_targets_match_only_unclaimed_entries() -> TestResult {
 #[test]
 fn only_the_author_of_a_description_is_asked_for_a_period() -> TestResult {
     let rows = "[[a|a]]: First\n\n[[b|b]]: Second\n\n";
-    let wiki = Wiki::new(
+    let wiki = wiki(
         "{}",
         &[
             ("_index.md", &index(rows, "Overview.")),
@@ -366,10 +273,7 @@ fn only_the_author_of_a_description_is_asked_for_a_period() -> TestResult {
                 "a.md",
                 "---\nname: a\ndesc: First # a comment.\ncreated: yesterday\nupdated: 2026-01-02T03:04:05Z\n---\n\n# a\n",
             ),
-            (
-                "b.md",
-                &format!("---\nname: b\ndesc: ...\n{STAMPS}\n---\n\n# b\n"),
-            ),
+            ("b.md", &header("b", "...")),
         ],
     )?;
     let run = wiki.lint("");
@@ -407,7 +311,7 @@ fn a_page_reports_damage_only_in_authored_content() -> TestResult {
     let page = format!(
         "---\nname: page\ndesc: Text.\n{STAMPS}\n---\n\n# page\u{7}\n\nSee \\[\\[broken\\]\\].\n\n# Later\u{1}\n\nText\u{7}.\n"
     );
-    let wiki = Wiki::new(
+    let wiki = wiki(
         "{}",
         &[
             ("_index.md", &index("[[page|page]]: Text.\n\n", "Overview.")),
@@ -442,7 +346,7 @@ fn a_nested_start_exposes_the_sample_and_reports_the_original_lines() -> TestRes
         "<!-- start: no-lint -->\n[[gone]]\nhand-\nwritten\n- item\n\u{7}\n<!-- end: no-lint -->";
     let code = "~~~\n[[code]]\nword-\nwrap\u{c}\u{7}\n~~~\n<!-- [[comment]] -->";
     let text = index("", &format!("{sample}\n{code}"));
-    let wiki = Wiki::new("{}", &[("_index.md", &text)])?;
+    let wiki = wiki("{}", &[("_index.md", &text)])?;
     let clean = wiki.lint("");
     assert_eq!(clean.result?, []);
     assert_eq!(

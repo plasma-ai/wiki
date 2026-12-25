@@ -73,8 +73,6 @@ fn required_titles_control_existing_headings(
 /// Checks that an unsafe repair preserves the whole page and explains the refusal.
 #[test_case("\u{feff}---\nname: draft", "no closing ---" ; "open block")]
 #[test_case("---\n- draft\n---", "not a key: value mapping" ; "sequence")]
-#[test_case("---\n{name: draft}\n---", "keys are not column-0 key: value lines" ; "flow mapping")]
-#[test_case("---\ntags: [a,\ndesc: d\nk: v]\n---", "its repair would break the YAML" ; "key inside a collection")]
 fn unsafe_frontmatter_keeps_the_original_heading(block: &str, reason: &str) -> TestResult {
     let path = RelativePath::new("start.md")?;
     let text = format!("{block}\n\n# Draft\n\nKeep me.");

@@ -21,73 +21,93 @@ use crate::support::git::real_git;
 use crate::support::tree::tree;
 
 const TITLE: &str = "obsidian-front-matter-title-plugin";
-const OFFLINE: &str =
-    "warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE).";
+const OFFLINE: &str = "warning: Skipped obsidian-front-matter-title-plugin download (OFFLINE_MODE). \
+    Re-run `wiki config` online to finish setup.\n";
 const SHARE_HINT: &str = "hint: share a folder or file through a symlink git does not track";
 
-/// Checks that an offline install seeds a usable vault and refreshes the
-/// staged settings without losing personal settings or touching linked files.
+/// Checks that init seeds a shared vault with the bundled files and
+/// preserves the user's settings without attempting a download.
 #[test]
-fn offline_setup_refreshes_a_custom_vault() -> TestResult {
+fn offline_init_installs_the_bundled_plugins() -> TestResult {
     let sandbox = Sandbox::new()?;
-    let bin = curl(&sandbox, Some("exit 1"))?;
-    let run = |args: &[&str]| {
-        let mut command = sandbox.command(args);
-        command.env("PATH", &bin);
-        success(&sandbox, command)
-    };
-    let initialized = run(&["init"])?;
-    assert!(
-        initialized.starts_with("Initialized wiki at: [ROOT]/work/wiki\n"),
-        "{initialized}"
+    let work = sandbox.work();
+    let wiki = work.join("wiki");
+    let vault = sandbox.home().join("shared");
+    let bundled = "plugins/wiki-root-links";
+    sandbox.git(&work, &["init", "-q"])?;
+    write(vault.join("app.json"), r#"{"theme": "dark"}"#)?;
+    for name in ["main.js", "manifest.json"] {
+        write(vault.join(bundled).join(name), "out of date")?;
+    }
+    fs::create_dir(&wiki)?;
+    symlink(&vault, wiki.join(".obsidian"))?;
+
+    let mut command = sandbox.command(&["init"]);
+    command.env("PATH", curl(&sandbox, Some("exit 1"))?);
+    assert_eq!(
+        success(&sandbox, command)?,
+        format!("Initialized wiki at: [ROOT]/work/wiki\n{OFFLINE}")
     );
-    assert!(initialized.contains(OFFLINE), "{initialized}");
-    let wiki = sandbox.work().join("wiki");
-    assert!(fs::read_to_string(wiki.join("_index.md"))?.starts_with("---\nname: work\n"));
+    assert!(!sandbox.home().join("downloaded").exists());
+    assert_eq!(fs::read_link(wiki.join(".obsidian"))?, vault);
+    assert_eq!(
+        settings(vault.join("app.json"))?,
+        json!({"theme":"dark","newLinkFormat":"absolute"})
+    );
+
     let staged = wiki.join(".wiki/obsidian");
-    let vault = wiki.join(".obsidian");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki/_assets");
     let enabled = "community-plugins.json";
+    let data = format!("plugins/{TITLE}/data.json");
+    for name in [enabled, &data] {
+        assert_eq!(
+            fs::read(staged.join(name))?,
+            fs::read(assets.join("obsidian").join(name))?,
+            "{name}"
+        );
+    }
     assert_eq!(settings(staged.join(enabled))?, json!([TITLE]));
     assert_eq!(
         settings(vault.join(enabled))?,
         json!([TITLE, "wiki-root-links"])
     );
     assert_eq!(
-        settings(vault.join("app.json"))?,
-        json!({"newLinkFormat": "absolute"})
+        settings(vault.join(&data))?["templates"]["common"]["main"],
+        "name"
     );
-    assert!(!staged.join("plugins/wiki-root-links").exists());
-    let title = vault.join("plugins").join(TITLE);
-    let data = staged.join("plugins").join(TITLE).join("data.json");
-    assert_eq!(settings(&data)?["templates"]["common"]["main"], "name");
-    assert_eq!(fs::read(title.join("data.json"))?, fs::read(&data)?);
-    assert!(!title.join("main.js").exists());
-    assert!(!title.join("manifest.json").exists());
-
-    let bundled = vault.join("plugins/wiki-root-links");
-    let assets =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wiki/_assets/plugins/wiki-root-links");
-    let manifest = settings(bundled.join("manifest.json"))?;
+    assert_eq!(fs::read(vault.join(&data))?, fs::read(staged.join(&data))?);
+    assert!(!staged.join(bundled).exists());
+    let manifest = settings(vault.join(bundled).join("manifest.json"))?;
     assert_eq!(manifest["id"], "wiki-root-links");
     assert_eq!(manifest["isDesktopOnly"], true);
     for name in ["main.js", "manifest.json"] {
         assert_eq!(
-            fs::read(bundled.join(name))?,
-            fs::read(assets.join(name))?,
+            fs::read(vault.join(bundled).join(name))?,
+            fs::read(assets.join(bundled).join(name))?,
             "{name}"
         );
-        fs::write(bundled.join(name), "out of date")?;
+        assert!(!vault.join("plugins").join(TITLE).join(name).exists());
     }
+    Ok(())
+}
 
-    // A plugin can add nested files. AppleDouble metadata is never input.
-    fs::write(&data, r#"{"sort": false}"#)?;
+/// Checks that config refreshes a custom stage without losing vault
+/// preferences, replacing a link's target or copying hidden files.
+#[test]
+fn refreshing_a_custom_vault_is_repeatable() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let wiki = sandbox.work();
+    let staged = wiki.join(".wiki/obsidian");
+    let vault = wiki.join(".obsidian");
+    let enabled = "community-plugins.json";
     write(staged.join("plugins/notes/sub/theme.css"), b"body {}\n")?;
     write(staged.join("plugins/.hidden/data.json"), b"{}")?;
-    for name in [
+    let ignored = [
         "._community-plugins.json",
         "plugins/README",
         "plugins/notes/sub/._theme.css",
-    ] {
+    ];
+    for name in ignored {
         fs::write(staged.join(name), b"\0\xff")?;
     }
     write(vault.join("plugins/calendar/main.js"), "personal")?;
@@ -112,9 +132,8 @@ fn offline_setup_refreshes_a_custom_vault() -> TestResult {
         "{\n  \"theme\": \"dark\"\n}\n",
     )?;
     let source = tree(&staged)?;
-    let refreshed = run(&["config", "--quiet"])?;
-    assert!(refreshed.starts_with(OFFLINE), "{refreshed}");
-    assert_eq!(refreshed.lines().count(), 1);
+    let refresh = || success(&sandbox, sandbox.command(&["config", "--quiet"]));
+    assert_eq!(refresh()?, "");
     assert_eq!(
         settings(vault.join(enabled))?,
         json!(["calendar", "notes", TITLE, "wiki-root-links"])
@@ -127,13 +146,8 @@ fn offline_setup_refreshes_a_custom_vault() -> TestResult {
         settings(vault.join("appearance.json"))?,
         json!({"theme":"dark"})
     );
-    assert_eq!(fs::read(title.join("data.json"))?, br#"{"sort": false}"#);
-    for name in [
-        "plugins/.hidden",
-        "plugins/README",
-        "plugins/notes/sub/._theme.css",
-        "._community-plugins.json",
-    ] {
+    assert!(!vault.join("plugins/.hidden").exists());
+    for name in ignored {
         assert!(!vault.join(name).exists(), "{name}");
     }
     assert_eq!(
@@ -142,53 +156,63 @@ fn offline_setup_refreshes_a_custom_vault() -> TestResult {
     );
     assert!(fs::symlink_metadata(&linked)?.is_file());
     assert_eq!(fs::read(&linked)?, b"body {}\n");
-    for name in ["main.js", "manifest.json"] {
-        assert_eq!(
-            fs::read(bundled.join(name))?,
-            fs::read(assets.join(name))?,
-            "{name}"
-        );
-    }
     let installed = tree(&vault)?;
-    assert_eq!(run(&["config", "--quiet"])?, refreshed);
+    assert_eq!(refresh()?, "");
     assert_eq!(tree(&vault)?, installed);
     assert_eq!(tree(&staged)?, source);
     assert_eq!(fs::read(outside)?, b"unrelated");
-    assert!(!sandbox.home().join("downloaded").exists());
     Ok(())
 }
 
-/// Checks that a download failure warns even in quiet mode, leaves the working
-/// release intact and lets the rest of the vault refresh.
-#[test_case(None, "Could not download obsidian-front-matter-title-plugin (" ; "missing curl")]
-#[test_case(Some("echo 'curl: (7) Failed to connect' >&2; exit 7"), "curl: (7) Failed to connect" ; "unreachable release")]
-#[test_case(Some("printf wrong"), "Refused obsidian-front-matter-title-plugin: main.js digest" ; "changed release")]
-fn download_failures_keep_the_installed_pair(script: Option<&str>, warning: &str) -> TestResult {
+/// Checks that a skipped or failed download warns in quiet mode. Staged
+/// settings and local plugins still refresh, but unverified code stays out.
+#[test_case(Some(" TRUE\n"), Some("exit 1"), OFFLINE ; "offline")]
+#[test_case(Some("False"), None, "Could not download obsidian-front-matter-title-plugin (" ; "missing curl")]
+#[test_case(None, Some("echo 'curl: (7) Failed to connect' >&2; exit 7"), "curl: (7) Failed to connect" ; "unreachable release")]
+#[test_case(Some(""), Some("printf wrong"), "Refused obsidian-front-matter-title-plugin: main.js digest" ; "changed release")]
+fn download_failures_keep_the_installed_pair(
+    offline: Option<&str>,
+    script: Option<&str>,
+    warning: &str,
+) -> TestResult {
     let sandbox = Sandbox::wiki()?;
-    let vault = sandbox.work().join(".obsidian");
-    let plugin = vault.join("plugins").join(TITLE);
-    write(plugin.join("main.js"), "working")?;
-    fs::write(plugin.join("manifest.json"), r#"{"version": "1"}"#)?;
+    let stage = sandbox.work().join(".wiki/obsidian/plugins");
+    let vault = sandbox.work().join(".obsidian/plugins");
+    let installed = [
+        ("main.js", "working"),
+        ("manifest.json", r#"{"version": "1"}"#),
+    ];
+    for (name, contents) in installed {
+        write(stage.join(TITLE).join(name), "unverified")?;
+        write(vault.join(TITLE).join(name), contents)?;
+    }
+    write(stage.join("notes/main.js"), "local")?;
+    fs::write(stage.join(TITLE).join("data.json"), r#"{"sort": false}"#)?;
     let mut command = sandbox.command(&["config", "--quiet"]);
-    command
-        .env("PATH", curl(&sandbox, script)?)
-        .env("OFFLINE_MODE", "false");
+    command.env("PATH", curl(&sandbox, script)?);
+    if let Some(value) = offline {
+        command.env("OFFLINE_MODE", value);
+    } else {
+        command.env_remove("OFFLINE_MODE");
+    }
     let stderr = success(&sandbox, command)?;
     assert!(
         stderr.starts_with("warning: ") && stderr.contains(warning),
         "{stderr}"
     );
     assert_eq!(stderr.lines().count(), 1);
-    assert_eq!(fs::read(plugin.join("main.js"))?, b"working");
+    if warning == OFFLINE {
+        assert!(!sandbox.home().join("downloaded").exists());
+    }
+    for (name, contents) in installed {
+        assert_eq!(fs::read(vault.join(TITLE).join(name))?, contents.as_bytes());
+    }
     assert_eq!(
-        fs::read(plugin.join("manifest.json"))?,
-        br#"{"version": "1"}"#
+        fs::read(vault.join(TITLE).join("data.json"))?,
+        br#"{"sort": false}"#
     );
-    assert_eq!(
-        settings(plugin.join("data.json"))?["templates"]["common"]["main"],
-        "name"
-    );
-    assert!(vault.join("plugins/wiki-root-links/main.js").is_file());
+    assert_eq!(fs::read(vault.join("notes/main.js"))?, b"local");
+    assert!(vault.join("wiki-root-links/main.js").is_file());
     Ok(())
 }
 
@@ -255,8 +279,7 @@ fn reinitializing_does_not_change_an_existing_wiki() -> TestResult {
     fs::create_dir_all(root.join(".wiki"))?;
     let marker = root.join(".wiki/settings.json");
     symlink("missing.json", &marker)?;
-    let first = run(&["init", "--settings", seed, "--quiet"])?;
-    assert!(first.starts_with(OFFLINE), "{first}");
+    assert_eq!(run(&["init", "--settings", seed, "--quiet"])?, OFFLINE);
     assert!(fs::symlink_metadata(&marker)?.is_file());
     assert!(!root.join(".wiki/missing.json").exists());
     assert_eq!(settings(&marker)?, serde_json::from_str::<Value>(seed)?);
@@ -264,28 +287,32 @@ fn reinitializing_does_not_change_an_existing_wiki() -> TestResult {
     let before = tree(&root)?;
     let equivalent = r#"{"naming":{"validate":["ascii"]},"lint":{}}"#;
     assert_eq!(run(&["init", "--quiet", "--settings", equivalent])?, "");
-    let skipped = run(&["init", "other"])?;
-    assert_eq!(skipped, "Wiki already initialized at: [ROOT]/work/wiki\n");
-    let retry = || run(&["init", "--quiet", "--settings", "{}"]);
-    let warning = retry()?;
-    assert!(
-        warning.starts_with("warning: --settings was not applied:"),
-        "{warning}"
+    assert_eq!(
+        run(&["init", "other"])?,
+        "Wiki already initialized at: [ROOT]/work/wiki\n"
     );
+    let retry = || run(&["init", "--quiet", "--settings", "{}"]);
+    let warning = "warning: --settings was not applied: init leaves the settings of the wiki at \
+        [ROOT]/work/wiki as they are.\n";
+    assert_eq!(retry()?, warning);
     assert_eq!(tree(&root)?, before);
 
+    fs::write(&marker, "broken")?;
+    assert_eq!(retry()?, warning);
+    assert_eq!(fs::read(&marker)?, b"broken");
     fs::remove_file(&marker)?;
     assert_eq!(retry()?, warning);
     assert!(!marker.exists());
-    let restored = run(&["config"])?;
-    assert!(
-        restored.contains("Restored missing .wiki/settings.json"),
-        "{restored}"
+    assert_eq!(
+        run(&["config"])?,
+        format!(
+            "warning: [ROOT]/work/wiki: .wiki/settings.json missing; restore it from git, \
+             or run `wiki update` to recreate it with default settings\n\
+             Restored missing .wiki/settings.json ({{}} -- all defaults)\n{OFFLINE}"
+        )
     );
     assert_eq!(fs::read(&marker)?, b"{}\n");
-    let repeated = run(&["config"])?;
-    assert!(repeated.starts_with(OFFLINE), "{repeated}");
-    assert_eq!(repeated.lines().count(), 1);
+    assert_eq!(run(&["config"])?, OFFLINE);
     Ok(())
 }
 
@@ -300,7 +327,7 @@ fn a_locked_git_config_keeps_the_offline_warning() -> TestResult {
     let output = sandbox.run(&["init"])?;
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert!(output.stdout.is_empty(), "{output}");
-    assert!(output.stderr.contains(OFFLINE), "{output}");
+    assert!(output.stderr.starts_with(OFFLINE), "{output}");
     assert!(
         output.stderr.contains("git config merge.wiki.name"),
         "{output}"
@@ -308,6 +335,8 @@ fn a_locked_git_config_keeps_the_offline_warning() -> TestResult {
     assert!(!output.stderr.contains("Initialized wiki"), "{output}");
     assert_eq!(fs::read(work.join(".git/config.lock"))?, b"busy");
     assert!(work.join("wiki/_index.md").is_file());
+    assert!(!work.join(".gitattributes").exists());
+    assert!(!work.join("wiki/.gitattributes").exists());
     Ok(())
 }
 
@@ -324,17 +353,6 @@ fn a_hook_stops_init(indexed: bool) -> TestResult {
         fs::write(wiki.join("_index.md"), "# Existing\n")?;
     }
     preflight(&sandbox, &["init"], "the wiki has a hook")
-}
-
-/// Checks that a link to another file cannot stand in for an initialized wiki.
-#[test]
-fn a_linked_root_index_stops_init() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let wiki = sandbox.work().join("wiki");
-    fs::create_dir(&wiki)?;
-    fs::write(sandbox.work().join("other.md"), "Other.\n")?;
-    symlink("../other.md", wiki.join("_index.md"))?;
-    preflight(&sandbox, &["init"], "Cannot read _index.md (a symlink)")
 }
 
 /// Checks that a tracked link cannot redirect settings or counts during init.
@@ -438,13 +456,18 @@ fn init_validates_the_name_with_the_seed() -> TestResult {
 
 /// Checks that a bad settings file stops the entire refresh before any
 /// download, plugin copy or change to Git.
-#[test_case(".wiki/obsidian/theme.json", b"{bad", "Malformed JSON in .wiki/obsidian/theme.json" ; "new staged settings")]
+#[test_case(".wiki/obsidian/theme.json", br#"{"tab":1,"\u0074ab":2}"#, ".wiki/obsidian/theme.json: duplicate key" ; "staged duplicate")]
+#[test_case(".wiki/obsidian/theme.json", b"[NaN]", ".wiki/obsidian/theme.json: NaN is not a JSON number" ; "staged constant")]
+#[test_case(".obsidian/app.json", br#"{"custom":[{"a":1,"a":2}]}"#, ".obsidian/app.json: duplicate key" ; "installed duplicate")]
+#[test_case(".obsidian/app.json", br#"{"custom":1e400}"#, ".obsidian/app.json: number too large" ; "installed overflow")]
 #[test_case(".wiki/obsidian/community-plugins.json", b"[1,]", "Malformed JSON in .wiki/obsidian/community-plugins.json" ; "staged list")]
 #[test_case(".wiki/obsidian/app.json", b"{\xff}", ".wiki/obsidian/app.json: not valid UTF-8 at byte 1" ; "staged bytes")]
 #[test_case(".obsidian/app.json", b"{bad", "Malformed JSON in .obsidian/app.json" ; "vault settings")]
 #[test_case(".obsidian/community-plugins.json", b"[\"\xff\"]", ".obsidian/community-plugins.json: not valid UTF-8 at byte 2" ; "vault bytes")]
 #[test_case(".obsidian/app.json", b"[]", "Cannot merge dict into list: .obsidian/app.json" ; "vault settings are an array")]
 #[test_case(".obsidian/community-plugins.json", b"{}", "Cannot merge list into dict: .obsidian/community-plugins.json" ; "plugin list is an object")]
+#[test_case(".wiki/obsidian/app.json", format!("{}{}", "[".repeat(128), "]".repeat(128)).as_bytes(), ".wiki/obsidian/app.json: nested more than" ; "nesting")]
+#[test_case(".wiki/obsidian/app.json", &b"9".repeat(4301), "Exceeds the limit (4300 digits)" ; "integer")]
 fn malformed_settings_stop_the_refresh(path: &str, bytes: &[u8], error: &str) -> TestResult {
     let sandbox = repository()?;
     let wiki = sandbox.work().join("wiki");
@@ -458,24 +481,11 @@ fn malformed_settings_stop_the_refresh(path: &str, bytes: &[u8], error: &str) ->
     preflight(&sandbox, &["config"], error)
 }
 
-/// Checks that parser limits apply before a staged merge writes anything.
-#[test_case(&format!("{}{}", "[".repeat(600), "]".repeat(600)), "Malformed JSON in .wiki/obsidian/app.json: nested more than" ; "nesting")]
-#[test_case(&"9".repeat(5000), "Exceeds the limit (4300 digits)" ; "integer")]
-fn a_staged_value_must_fit_the_reader(value: &str, error: &str) -> TestResult {
-    let sandbox = repository()?;
-    let wiki = sandbox.work().join("wiki");
-    write(wiki.join(".obsidian/app.json"), "{}")?;
-    write(
-        wiki.join(".wiki/obsidian/app.json"),
-        format!(r#"{{"theme":{value}}}"#),
-    )?;
-    preflight(&sandbox, &["config"], error)
-}
-
 /// Checks that a directory in place of an output file stops init before it writes.
 #[test_case("_index.md", "Cannot read _index.md (not a regular file)" ; "root index")]
 #[test_case("core/_index.md", "Cannot read core/_index.md (not a regular file)" ; "nested index")]
 #[test_case(".obsidian/plugins/wiki-root-links/main.js", "wiki-root-links/main.js is a folder" ; "bundled code")]
+#[test_case(".wiki/obsidian/plugins/wiki-root-links/main.js", ".wiki/obsidian/plugins/wiki-root-links/main.js is a folder" ; "staged bundled code")]
 #[test_case(".obsidian/plugins/obsidian-front-matter-title-plugin/data.json", "title-plugin/data.json is a folder" ; "template file")]
 #[test_case(".gitattributes", "Cannot read .gitattributes (not a regular file)" ; "attributes")]
 fn init_checks_every_destination_before_writing(path: &str, error: &str) -> TestResult {
@@ -505,15 +515,18 @@ fn a_pipe_cannot_block_init(path: &str, shown: &str) -> TestResult {
     )
 }
 
-/// Checks that init stops at a broken index, stage or vault link.
-#[test_case("_index.md", "Cannot read _index.md (a broken link)" ; "root index")]
-#[test_case(".wiki/obsidian", ".wiki/obsidian is not a folder" ; "stage")]
-#[test_case(".obsidian", ".obsidian is not a folder" ; "vault")]
-fn a_dangling_link_stops_init(path: &str, error: &str) -> TestResult {
+/// Checks that even a readable link cannot supply the initial index,
+/// and dangling links cannot stand in for the stage or vault.
+#[test_case("_index.md", "../other.md", "Cannot read _index.md (a symlink)" ; "linked root index")]
+#[test_case("_index.md", "missing", "Cannot read _index.md (a broken link)" ; "dangling root index")]
+#[test_case(".wiki/obsidian", "missing", ".wiki/obsidian is not a folder" ; "stage")]
+#[test_case(".obsidian", "missing", ".obsidian is not a folder" ; "vault")]
+fn an_unusable_link_stops_init(path: &str, target: &str, error: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     let wiki = sandbox.work().join("wiki");
     fs::create_dir_all(wiki.join(".wiki"))?;
-    symlink("missing", wiki.join(path))?;
+    fs::write(sandbox.work().join("other.md"), "Other.\n")?;
+    symlink(target, wiki.join(path))?;
     preflight(&sandbox, &["init"], error)
 }
 
@@ -633,26 +646,6 @@ fn config_rejects_tracked_links(path: &str) -> TestResult {
     )
 }
 
-/// Checks that init seeds a missing link format through a user's shared vault.
-#[test]
-fn init_can_use_a_local_vault_link() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let work = sandbox.work();
-    sandbox.git(&work, &["init", "-q"])?;
-    let shared = sandbox.home().join("shared");
-    write(shared.join("app.json"), r#"{"theme": "dark"}"#)?;
-    fs::create_dir(work.join("wiki"))?;
-    symlink(&shared, work.join("wiki/.obsidian"))?;
-    success(&sandbox, sandbox.command(&["init"]))?;
-    assert_eq!(fs::read_link(work.join("wiki/.obsidian"))?, shared);
-    assert_eq!(
-        settings(shared.join("app.json"))?,
-        json!({"theme":"dark","newLinkFormat":"absolute"})
-    );
-    assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
-    Ok(())
-}
-
 /// Checks that local links beside tracked ones work in both directions.
 /// A merged output replaces its link and leaves the source alone.
 #[test]
@@ -722,7 +715,8 @@ fn a_stale_index_entry_does_not_redirect_setup(replaced: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that the discovery ceiling excludes an enclosing repository.
+/// Checks that a repository needs to confirm a vault link's status
+/// only when it lies inside the Git discovery ceiling.
 #[test]
 fn a_repository_above_the_ceiling_does_not_control_the_vault() -> TestResult {
     let sandbox = repository()?;
@@ -731,42 +725,20 @@ fn a_repository_above_the_ceiling_does_not_control_the_vault() -> TestResult {
     fs::create_dir(&shared)?;
     symlink(&shared, work.join("wiki/.obsidian"))?;
     sandbox.git(&work, &["add", "--", "wiki/.obsidian"])?;
-    let mut command = sandbox.command(&["config", "--path", "wiki"]);
+    let config = || {
+        let mut command = sandbox.command(&["config", "--path", "wiki"]);
+        command.env("PATH", sandbox.home());
+        command
+    };
+    sandbox.assert_refused(
+        config(),
+        &[".obsidian is a symlink, and git could not tell whether it is tracked (git was not found)"],
+    )?;
+    let mut command = config();
     command.env("GIT_CEILING_DIRECTORIES", &work);
     success(&sandbox, command)?;
     assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
     Ok(())
-}
-
-/// Checks that local links outside a repository still work without Git.
-#[test]
-fn a_link_outside_git_needs_no_git_executable() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let shared = sandbox.home().join("shared");
-    fs::create_dir(&shared)?;
-    symlink(&shared, sandbox.work().join(".obsidian"))?;
-    let mut command = sandbox.command(&["config"]);
-    command.env("PATH", sandbox.home());
-    success(&sandbox, command)?;
-    assert!(shared.join("plugins/wiki-root-links/main.js").is_file());
-    Ok(())
-}
-
-/// Checks that config refuses a vault link when Git cannot confirm its status.
-#[test_case(None, "git was not found" ; "missing Git")]
-#[test_case(Some("exit 128"), "git ended with exit status: 128" ; "silent failure")]
-#[test_case(Some("echo 'fatal: detected dubious ownership' >&2; exit 128"), "fatal: detected dubious ownership" ; "unsafe repository")]
-fn config_explains_an_unchecked_link(script: Option<&str>, reason: &str) -> TestResult {
-    let sandbox = repository()?;
-    symlink("../victim", sandbox.work().join("wiki/.obsidian"))?;
-    let mut command = sandbox.command(&["config"]);
-    command.env("PATH", git_path(&sandbox, script)?);
-    sandbox.assert_refused(
-        command,
-        &[&format!(
-            ".obsidian is a symlink, and git could not tell whether it is tracked ({reason})"
-        )],
-    )
 }
 
 /// Checks that an independently cloned vault and a submodule can each own
@@ -881,10 +853,9 @@ fn a_decoy_repository_cannot_decide_whether_a_link_is_tracked(old_git: bool) -> 
     }
     sandbox.git(&work, &["add", "-A"])?;
     let bin = if old_git {
-        Some(git_path(
-            &sandbox,
-            Some(
-                r#"option=
+        let bin = sandbox.home().join("bin");
+        fs::create_dir(&bin)?;
+        let script = r#"option=
 for arg; do
     shift
     if [ "$arg" = -c ]; then option=-c; continue; fi
@@ -894,9 +865,12 @@ for arg; do
         set -- "$@" -c
     fi
     set -- "$@" "$arg"
-done"#,
-            ),
-        )?)
+done"#;
+        executable(
+            &bin.join("git"),
+            &format!("{script}\nexec '{}' \"$@\"", real_git()?.display()),
+        )?;
+        Some(bin)
     } else {
         None
     };
@@ -1126,20 +1100,6 @@ fn curl(sandbox: &Sandbox, script: Option<&str>) -> TestResult<PathBuf> {
         executable(
             &bin.join("curl"),
             &format!("echo called >> \"$HOME/downloaded\"\n{script}"),
-        )?;
-    }
-    Ok(bin)
-}
-
-/// Supplies no Git or a script that can intercept calls before running Git.
-fn git_path(sandbox: &Sandbox, script: Option<&str>) -> TestResult<PathBuf> {
-    let bin = sandbox.home().join("bin");
-    fs::create_dir(&bin)?;
-    if let Some(script) = script {
-        let git = real_git()?;
-        executable(
-            &bin.join("git"),
-            &format!("{script}\nexec '{}' \"$@\"", git.display()),
         )?;
     }
     Ok(bin)

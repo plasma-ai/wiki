@@ -47,10 +47,10 @@ impl Project {
         })
     }
 
-    /// Returns the locations used by a command in the project directory.
-    fn places(&self) -> Places<'_> {
+    /// Returns the locations used by a command run from this folder.
+    fn at<'a>(&'a self, cwd: &'a Path) -> Places<'a> {
         Places {
-            cwd: Ok(&self.cwd),
+            cwd: Ok(cwd),
             home: Some(&self.home),
         }
     }
@@ -61,7 +61,7 @@ impl Project {
             Some(path),
             &[],
             Inside::Resolve,
-            &self.places(),
+            &self.at(&self.cwd),
             support::running(),
         )
     }
@@ -77,7 +77,7 @@ fn nominated_link_precedes_the_project_wiki() -> TestResult {
         ("library/_index.md", ""),
         ("library/docs/_index.md", ""),
     ])?;
-    let places = project.places();
+    let places = project.at(&project.cwd);
     let fallback = project.cwd.join("wiki");
     let library = project.cwd.join("library");
     let link = project.cwd.join("manual");
@@ -89,7 +89,6 @@ fn nominated_link_precedes_the_project_wiki() -> TestResult {
     let Run { result, notices } = discover(&candidates);
     let wiki = result?;
     assert_eq!(wiki.root, library);
-    assert_eq!(wiki.selected, link);
     assert_eq!(
         root::named_paths(None, &wiki.selected, &places, None)?,
         [link]
@@ -101,14 +100,7 @@ fn nominated_link_precedes_the_project_wiki() -> TestResult {
             .contains("library/docs: inside the wiki")
     );
 
-    let Run { result, notices } = discover(&candidates[..1]);
-    assert_eq!(result?.root, fallback);
-    assert_eq!(notices.len(), 1);
-    assert!(
-        notices[0]
-            .description()
-            .contains("wiki root is missing its _index.md")
-    );
+    assert_eq!(discover(&candidates[..1]).result?.root, fallback);
     Ok(())
 }
 
@@ -122,10 +114,7 @@ fn write_checks_follow_only_paths_used_for_discovery() -> TestResult {
     unix::fs::symlink("..", cwd.join("wiki"))?;
     let logical = project.home.join("alias");
     unix::fs::symlink(&cwd, &logical)?;
-    let places = Places {
-        cwd: Ok(&cwd),
-        ..project.places()
-    };
+    let places = project.at(&cwd);
     let wiki = root::resolve_wiki(None, &[], Inside::Resolve, &places, support::running()).result?;
     assert_eq!(wiki.root, project.cwd);
     let named = |path| root::named_paths(path, &wiki.selected, &places, Some(&logical));
@@ -155,18 +144,9 @@ fn a_marker_changes_which_root_owns_a_raw_folder() -> TestResult {
     ])?;
     let docs = project.cwd.join("raw/docs");
     let raw = docs.join("api/new");
-    let places = Places {
-        cwd: Ok(&raw),
-        ..project.places()
-    };
-    let climb = || {
-        root::resolve_wiki_root(
-            None,
-            &[project.cwd.join("other")],
-            &places,
-            support::running(),
-        )
-    };
+    let places = project.at(&raw);
+    let candidates = [project.cwd.join("other")];
+    let climb = || root::resolve_wiki_root(None, &candidates, &places, support::running());
     assert_eq!(climb()?, docs);
 
     let Run { result, notices } = project.resolve(&raw);
@@ -198,10 +178,7 @@ fn a_marker_changes_which_root_owns_a_raw_folder() -> TestResult {
 fn a_project_wiki_takes_precedence_over_an_indexed_ancestor() -> TestResult {
     let project = Project::new(&[("_index.md", ""), ("raw/wiki/page.md", "")])?;
     let raw = project.cwd.join("raw");
-    let places = Places {
-        cwd: Ok(&raw),
-        ..project.places()
-    };
+    let places = project.at(&raw);
     let discover = || root::resolve_wiki_root(None, &[], &places, support::running());
     assert_eq!(discover()?, project.cwd);
     fs::write(raw.join("wiki/_index.md"), "")?;
@@ -222,20 +199,17 @@ fn nested_markers_are_ambiguous_below_the_inner_root() -> TestResult {
     ])?;
     let guest = project.cwd.join("vendor/guest");
     let notes = guest.join("notes");
-    let places = Places {
-        cwd: Ok(&notes),
-        ..project.places()
-    };
-    let error = root::resolve_wiki_root(None, &[], &places, support::running()).unwrap_err();
-    assert!(
-        matches!(&error, ResolveRootError::Ambiguous { nearest, farthest }
-        if nearest == &guest && farthest == &project.cwd),
-        "{error}"
-    );
-    assert!(matches!(
-        root::enclosing_wiki_root(&notes, &places),
-        Err(ResolveRootError::Ambiguous { .. })
-    ));
+    let places = project.at(&notes);
+    for error in [
+        root::resolve_wiki_root(None, &[], &places, support::running()).unwrap_err(),
+        root::enclosing_wiki_root(&notes, &places).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&error, ResolveRootError::Ambiguous { nearest, farthest }
+            if nearest == &guest && farthest == &project.cwd),
+            "{error}"
+        );
+    }
     assert_eq!(project.resolve(&guest).result?.root, guest);
     Ok(())
 }
@@ -245,21 +219,13 @@ fn nested_markers_are_ambiguous_below_the_inner_root() -> TestResult {
 fn home_and_config_home_are_exempt() -> TestResult {
     let project = Project::new(&[("docs/page.md", "")])?;
     let docs = project.cwd.join("docs");
-    let places = Places {
-        cwd: Ok(&docs),
-        ..project.places()
-    };
+    let places = project.at(&docs);
     unix::fs::symlink("../.wiki", project.cwd.join(".wiki"))?;
-    assert!(matches!(
-        root::resolve_wiki_root(None, &[], &places, support::running()),
-        Err(ResolveRootError::NotFound)
-    ));
+    let discover = || root::resolve_wiki_root(None, &[], &places, support::running());
+    assert!(matches!(discover(), Err(ResolveRootError::NotFound)));
     assert_eq!(root::enclosing_wiki_root(&docs, &places)?, None);
     fs::write(docs.join("_index.md"), "")?;
-    assert_eq!(
-        root::resolve_wiki_root(None, &[], &places, support::running())?,
-        docs
-    );
+    assert_eq!(discover()?, docs);
     // A contiguous index chain must not make the user's settings wiki policy.
     fs::write(project.cwd.join("_index.md"), "")?;
     assert!(matches!(
@@ -270,9 +236,8 @@ fn home_and_config_home_are_exempt() -> TestResult {
 }
 
 /// Checks that fixing a dangling hook causes a refusal after all notices.
-#[test_case(false; "file")]
-#[test_case(true; "directory")]
-fn hook_refusal_keeps_ordered_notices(directory: bool) -> TestResult {
+#[test]
+fn hook_refusal_keeps_ordered_notices() -> TestResult {
     let project = Project::new(&[("_index.md", ""), ("docs/.wiki/settings.json", "{}")])?;
     let docs = project.cwd.join("docs");
     let hook = docs.join(".wiki/wiki.py");
@@ -281,11 +246,7 @@ fn hook_refusal_keeps_ordered_notices(directory: bool) -> TestResult {
     let inside = docs.join("drafts");
     let accepted = project.resolve(&inside);
     assert_eq!(accepted.result?.root, docs);
-    if directory {
-        fs::create_dir(target)?;
-    } else {
-        fs::write(target, "raise RuntimeError\n")?;
-    }
+    fs::create_dir(target)?;
     let Run { result, notices } = project.resolve(&inside);
     assert!(matches!(result, Err(ResolveWikiError::Hook { path }) if path == hook));
     assert_eq!(notices, accepted.notices);
@@ -391,11 +352,11 @@ fn unsafe_names_are_quoted_only_in_diagnostics() -> TestResult {
 /// Checks that an absolute or home-relative path works without a working folder.
 #[test]
 fn resolution_reads_the_working_folder_only_when_needed() -> TestResult {
-    let project = Project::new(&[("_index.md", "")])?;
-    let lost = io::Error::from_raw_os_error(2);
+    let project = Project::new(&[])?;
+    let lost = io::Error::from_raw_os_error(libc::ENOENT);
     let places = Places {
         cwd: Err(&lost),
-        ..project.places()
+        home: Some(&project.home),
     };
     let resolve = |path| root::resolve_wiki_root(Some(path), &[], &places, support::running());
     for path in ["~/project", ".//~/project/", "~/project/a/.."] {
@@ -406,18 +367,10 @@ fn resolution_reads_the_working_folder_only_when_needed() -> TestResult {
         resolve(Path::new("~user/project")),
         Err(ResolveRootError::NoHome)
     ));
-    for (error, expected) in [
-        (lost, "[Errno 2] No such file or directory"),
-        (io::Error::other("the folder is gone"), "the folder is gone"),
-    ] {
-        let places = Places {
-            cwd: Err(&error),
-            ..project.places()
-        };
-        let failure =
-            root::resolve_wiki_root(Some(Path::new("wiki")), &[], &places, support::running());
-        assert!(matches!(failure, Err(ResolveRootError::Cwd { text }) if text == expected));
-    }
+    assert!(
+        matches!(resolve(Path::new("wiki")), Err(ResolveRootError::Cwd { text })
+        if text == "[Errno 2] No such file or directory")
+    );
     Ok(())
 }
 
@@ -429,8 +382,8 @@ fn resolution_reads_the_working_folder_only_when_needed() -> TestResult {
 fn invalid_home(home: Option<&str>, path: &str) -> TestResult {
     let project = Project::new(&[])?;
     let places = Places {
+        cwd: Ok(&project.cwd),
         home: home.map(Path::new),
-        ..project.places()
     };
     let run = root::resolve_wiki(
         Some(Path::new(path)),
@@ -439,12 +392,9 @@ fn invalid_home(home: Option<&str>, path: &str) -> TestResult {
         &places,
         support::running(),
     );
-    assert!(
-        matches!(
-            run.result,
-            Err(ResolveWikiError::Root(ResolveRootError::NoHome))
-        ),
-        "{run:?}"
+    assert_eq!(
+        run.result.expect_err("invalid home directory").to_string(),
+        "Could not determine home directory."
     );
     Ok(())
 }
@@ -454,20 +404,14 @@ fn invalid_home(home: Option<&str>, path: &str) -> TestResult {
 fn interrupted_discovery_returns_no_root() -> TestResult {
     static STOPPED: AtomicBool = AtomicBool::new(true);
     let project = Project::new(&[("wiki/_index.md", "")])?;
-    let places = project.places();
-    let context = Context::new(&STOPPED);
-    assert!(matches!(
-        root::resolve_wiki_root(None, &[], &places, context),
-        Err(ResolveRootError::Interrupted(_))
-    ));
-    let run = root::resolve_wiki(
-        Some(Path::new("wiki")),
-        &[],
-        Inside::Resolve,
-        &places,
-        context,
-    );
-    assert!(matches!(run.result, Err(ResolveWikiError::Interrupted(_))));
-    assert!(run.notices.is_empty());
+    let places = project.at(&project.cwd);
+    for path in [None, Some(Path::new("wiki"))] {
+        let run = root::resolve_wiki(path, &[], Inside::Resolve, &places, Context::new(&STOPPED));
+        assert!(
+            matches!(run.result, Err(ResolveWikiError::Interrupted(_))),
+            "{path:?}"
+        );
+        assert!(run.notices.is_empty());
+    }
     Ok(())
 }

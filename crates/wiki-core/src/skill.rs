@@ -792,43 +792,35 @@ mod tests {
         copy_skills(destinations, checkout, |_| Ok(()))
     }
 
-    /// Checks that builds without a checkout can only install copies.
-    #[test]
-    fn a_packaged_build_has_no_checkout_to_link() -> anyhow::Result<()> {
+    /// Checks that a binary can always copy the bundled skill when its
+    /// build checkout is absent or inaccessible, but cannot link it.
+    #[test_case(None ; "packaged binary")]
+    #[test_case(Some(0o700) ; "removed checkout")]
+    #[test_case(Some(0o000) ; "private home")]
+    fn an_unavailable_checkout_still_allows_a_copy(mode: Option<u32>) -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
+        let builder = tempfile::tempdir()?;
+        let checkout = if let Some(mode) = mode {
+            fs::set_permissions(builder.path(), Permissions::from_mode(mode))?;
+            builder.path().join("checkout")
+        } else {
+            PathBuf::new()
+        };
         let destinations = Destinations::home(root.path())?;
-        let checkout = Path::new("");
-        let linked = link::<LinkSkillsError>(checkout, &destinations, |_| Ok(()));
-        assert!(matches!(linked, Err(LinkSkillsError::NoCheckout)));
+        let linked = link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
+        if mode.is_none() {
+            assert!(matches!(linked, Err(LinkSkillsError::NoCheckout)));
+        } else {
+            assert!(matches!(linked, Err(LinkSkillsError::ReadSource(_))));
+        }
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
-        copy(checkout, &destinations)?;
-        for agent in AGENT_DIRS {
-            assert!(root.path().join(agent).join("wiki/SKILL.md").is_file());
-        }
-        Ok(())
-    }
-
-    /// Checks that an installed binary still works without the builder's home.
-    #[test_case(false ; "removed checkout")]
-    #[test_case(true ; "private home")]
-    fn a_missing_build_tree_does_not_prevent_a_copy(private: bool) -> anyhow::Result<()> {
-        let root = tempfile::tempdir()?;
-        let builder = root.path().join("builder");
-        fs::create_dir(&builder)?;
-        let destinations = Destinations::home(root.path())?;
-        if private {
-            fs::set_permissions(&builder, Permissions::from_mode(0o000))?;
-        }
-        let result = copy(&builder.join("checkout"), &destinations);
-        fs::set_permissions(&builder, Permissions::from_mode(0o700))?;
+        let result = copy(&checkout, &destinations);
+        fs::set_permissions(builder.path(), Permissions::from_mode(0o700))?;
         result?;
-        for agent in [".claude", ".agents"] {
-            assert!(
-                root.path()
-                    .join(agent)
-                    .join("skills/wiki/SKILL.md")
-                    .is_file()
-            );
+        for agent in [".claude/skills/wiki", ".agents/skills/wiki"] {
+            let installed = root.path().join(agent);
+            assert!(!installed.is_symlink());
+            assert!(installed.join("SKILL.md").is_file());
         }
         Ok(())
     }
@@ -894,11 +886,8 @@ mod tests {
         fs::File::create(&draft)?.write_all(b"unpublished")?;
 
         let checked = fs::metadata(root.path())?;
-        let error = replace(&installed, &checked, |next| {
-            unix::fs::symlink("checkout", next).with_path(next)?;
-            fs::remove_file(next).with_path(next)
-        })
-        .expect_err("the staged link disappeared");
+        let error =
+            replace(&installed, &checked, |_| Ok(())).expect_err("the staged link disappeared");
         assert_eq!(error.path, installed);
         assert_eq!(error.source.kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read(draft)?, b"unpublished");

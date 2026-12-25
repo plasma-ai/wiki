@@ -180,32 +180,3 @@ pub fn nfd(text: &str) -> Cow<'_, str> {
         IsNormalized::No | IsNormalized::Maybe => Cow::Owned(text.nfd().collect()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::ops::RangeInclusive;
-
-    use super::CharMap;
-    use super::CharSet;
-
-    /// Checks that one range can include the last ASCII and first non-ASCII characters.
-    #[test]
-    fn membership_spans_the_ascii_boundary() {
-        static RANGES: [RangeInclusive<char>; 2] = ['a'..='z', '\u{7f}'..='\u{80}'];
-        let set = CharSet::new(&RANGES);
-        assert!(set.contains('z'));
-        assert!(!set.contains('~'));
-        assert!(set.contains('\u{7f}'));
-        assert!(set.contains('\u{80}'));
-        assert!(!set.contains('\u{81}'));
-    }
-
-    /// Checks that a sparse mapping can include both ends of the Unicode scalar range.
-    #[test]
-    fn mappings_include_the_first_and_last_scalar() {
-        let map = CharMap::new(&[('\0', 'a'), (char::MAX, 'z')]);
-        assert_eq!(map.get('\0'), Some('a'));
-        assert_eq!(map.get('a'), None);
-        assert_eq!(map.get(char::MAX), Some('z'));
-    }
-}

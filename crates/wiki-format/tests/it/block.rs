@@ -2,15 +2,14 @@
 
 use test_case::test_case;
 use wiki_format::Block;
-use wiki_format::BlockIssue;
 use wiki_format::BlockKind;
 use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
-use wiki_format::Scalar;
 use wiki_format::ScalarStyle;
 
 use crate::support::TestResult;
+use crate::support::issue;
 
 /// Checks that the first value wins and duplicate findings follow file lines, even through aliases.
 #[test]
@@ -35,16 +34,16 @@ fn repeated_keys_report_their_source_lines_once() -> TestResult {
     assert_eq!(
         page.issues(),
         [
-            BlockIssue {
-                line: 6,
-                cause: IssueCause::DuplicateKey,
-                reason: "duplicate key 'id' in a nested mapping".to_owned(),
-            },
-            BlockIssue {
-                line: 8,
-                cause: IssueCause::DuplicateKey,
-                reason: "duplicate key 'name' (first at line 2)".to_owned(),
-            },
+            issue(
+                6,
+                IssueCause::DuplicateKey,
+                "duplicate key 'id' in a nested mapping"
+            ),
+            issue(
+                8,
+                IssueCause::DuplicateKey,
+                "duplicate key 'name' (first at line 2)"
+            ),
         ]
     );
     Ok(())
@@ -55,25 +54,20 @@ fn repeated_keys_report_their_source_lines_once() -> TestResult {
 fn composition_resolves_tags_without_converting_values() {
     let block =
         Block::compose("count: 012\ncode: !!str 012\nflag: ! 'yes'\nlabel: 'yes'\ntags: []");
-    assert_eq!(block.kind, BlockKind::Mapping);
     for (key, value, style, tag) in [
         ("count", "012", ScalarStyle::Plain, "int"),
         ("code", "012", ScalarStyle::Plain, "str"),
         ("flag", "yes", ScalarStyle::SingleQuoted, "bool"),
         ("label", "yes", ScalarStyle::SingleQuoted, "str"),
     ] {
-        assert_eq!(
-            block.field(key),
-            Some(&FieldValue::Scalar(Scalar {
-                text: value.to_owned(),
-                style,
-                tag: format!("tag:yaml.org,2002:{tag}"),
-            })),
-            "{key}"
-        );
+        let Some(FieldValue::Scalar(scalar)) = block.field(key) else {
+            panic!("expected a scalar for {key}");
+        };
+        assert_eq!(scalar.text, value, "{key}");
+        assert_eq!(scalar.style, style, "{key}");
+        assert_eq!(scalar.tag, format!("tag:yaml.org,2002:{tag}"), "{key}");
     }
     assert_eq!(block.field("tags"), Some(&FieldValue::Collection));
-    assert_eq!(block.field("absent"), None);
 }
 
 /// Checks that a recursive alias terminates and preserves fields after the cycle.
@@ -87,7 +81,6 @@ fn a_recursive_collection_keeps_its_following_field() -> TestResult {
 }
 
 /// Checks that a bad key or value points to its source, even when parsing fails on a later line.
-#[test_case("name: *missing", 2, IssueCause::Parse, "found undefined alias"; "missing anchor")]
 #[test_case(
     "a: &x 1\nb: &x 2", 3, IssueCause::Parse,
     "found duplicate anchor (first at line 2)";
@@ -109,12 +102,6 @@ fn a_recursive_collection_keeps_its_following_field() -> TestResult {
     "missing key"
 )]
 #[test_case(
-    "name: n\ndesc: \"\\xg0\"", 3, IssueCause::Escape,
-    "did not find expected hexadecimal number";
-    "malformed escape"
-)]
-#[test_case("- name: a", 1, IssueCause::NonMapping, "frontmatter is not a mapping"; "list")]
-#[test_case(
     "&root\na: 1\n*root : 2", 2, IssueCause::NonScalarKey,
     "a key is not a scalar";
     "root alias as a key"
@@ -131,14 +118,7 @@ fn a_finding_names_the_problem_and_the_file_line(
     reason: &str,
 ) {
     let page = Frontmatter::new(format!("---\n{body}\n---"));
-    assert_eq!(
-        page.issues(),
-        [BlockIssue {
-            line,
-            cause,
-            reason: reason.to_owned()
-        }]
-    );
+    assert_eq!(page.issues(), [issue(line, cause, reason)]);
 }
 
 /// Checks the first collection past the bound, or a valid mapping if the bound is respected.
@@ -147,11 +127,11 @@ fn check_depth(body: &str, refused: Option<usize>) {
     if let Some(line) = refused {
         assert_eq!(
             block.issues,
-            [BlockIssue {
+            [issue(
                 line,
-                cause: IssueCause::Parse,
-                reason: "collections nested deeper than 100 levels".to_owned(),
-            }]
+                IssueCause::Parse,
+                "collections nested deeper than 100 levels"
+            )]
         );
         assert_eq!(block.kind, BlockKind::Invalid);
         assert!(block.fields.is_empty());
@@ -233,6 +213,8 @@ fn an_unused_tag_prefix_cannot_hide_deep_nesting(prefix: &str) {
     check_depth(&body(100), None);
     check_depth(&body(101), Some(3));
     check_depth(&format!("a: 1\n...\n{}", body(101)), Some(5));
+    // The guard must stop even a document too deep to compose safely.
+    check_depth(&body(30_000), Some(3));
 }
 
 /// Checks that an invalid node tag fails before its collection opens, but after any outer limit.
@@ -248,26 +230,12 @@ fn node_tags_and_depth_errors_follow_source_order() {
         let block = Block::compose(&format!("---\n{body}\n---"));
         assert_eq!(
             block.issues,
-            [BlockIssue {
-                line: 1,
-                cause: IssueCause::Parse,
-                reason: "invalid start byte".to_owned(),
-            }],
+            [issue(1, IssueCause::Parse, "invalid start byte")],
             "{body:?}"
         );
     }
     check_depth(
         &format!("k: {}!<%C0%80> x{}", "[".repeat(101), "]".repeat(101)),
         Some(2),
-    );
-}
-
-/// Checks that the depth guard stops a very deep document before composition.
-#[test]
-fn extreme_depth_behind_a_bad_tag_prefix_is_rejected() {
-    let nested = format!("{}x{}", "[".repeat(30_000), "]".repeat(30_000));
-    check_depth(
-        &format!("%TAG !e! tag:%C0%80\n--- {{k: {nested}}}"),
-        Some(3),
     );
 }

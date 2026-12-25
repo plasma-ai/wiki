@@ -12,14 +12,20 @@ use crate::support::retrieval::document;
 use crate::support::retrieval::paths;
 use crate::support::retrieval::wiki;
 
+/// Checks the original source bytes and inclusive line numbers of a citation.
+fn assert_source(page: &str, hit: &Value, first: usize, last: usize, source: &str) {
+    let start = page.find(source).expect("source in page");
+    assert_eq!(hit["line_start"], first, "{hit}");
+    assert_eq!(hit["line_end"], last, "{hit}");
+    assert_eq!(hit["byte_start"], start, "{hit}");
+    assert_eq!(hit["byte_end"], start + source.len(), "{hit}");
+}
+
 /// Checks that a search with no earlier hits never retries with the cutoff day included.
 #[test]
 fn before_excludes_the_named_day_even_if_it_is_the_only_hit() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(
-        sandbox.work().join("sighting.md"),
-        "---\nevent_date: '2024-03-15'\n---\nA walrus surfaced.\n",
-    )?;
+    let page = "---\nevent_date: '2024-03-15'\n---\nA walrus surfaced.\n";
+    let sandbox = wiki(&[("ice.md", page)])?;
     let search =
         |query: &str| sandbox.run(&["search", query, "--any", "--temporal-intent", "--json"]);
     let later = search("walrus before 2024-03-16")?;
@@ -27,39 +33,31 @@ fn before_excludes_the_named_day_even_if_it_is_the_only_hit() -> TestResult {
     let same_day = search("walrus before 2024-03-15")?;
     assert_eq!(same_day.status.code(), Some(1), "{same_day}");
     assert_eq!(same_day.stderr, "No matches found.\n");
-    let document: Value = serde_json::from_str(&same_day.stdout)?;
-    assert_eq!(document["results"], json!([]));
+    let report: Value = serde_json::from_str(&same_day.stdout)?;
+    assert_eq!(report["results"], json!([]));
     Ok(())
 }
 
 /// Checks that only eligible matches count toward the passage limit or appear in snippets.
-#[test_case(&[]; "classic snippet")]
-#[test_case(&["--passages", "1"]; "highest ranked passage")]
-#[test_case(&["--section"]; "section with a later subheading")]
-fn an_eligible_page_can_still_have_ineligible_sections(options: &[&str]) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(
-        sandbox.work().join("log.md"),
+#[test_case(&[], &["boat ferry"]; "only one term in the earlier snippet")]
+#[test_case(&["--passages", "1"], &["ferry", "--tag", "trip"]; "page tag only")]
+#[test_case(&["--section"], &["iceberg"]; "later subheading")]
+fn an_eligible_page_can_still_have_ineligible_sections(
+    options: &[&str],
+    excluded: &[&str],
+) -> TestResult {
+    let sandbox = wiki(&[(
+        "log.md",
         "---\nevent_date: '2024-03-05'\ntags: [trip]\n---\n\
          ## [2024-03-10] Crossing\nThe boat docked.\n\
          ### [2024-04-01] Iceberg\nThe boat turned back. The ferry and boat are delayed.\n",
-    )?;
-    let search = |query: &[&str]| {
-        let mut command = sandbox.command(&["search", "--before", "2024-03-15", "--json"]);
-        command.args(query).args(options);
-        sandbox.observe(command)
-    };
-    // Neither a page tag nor a match for just one term can satisfy the query.
-    for query in [
-        &["iceberg"][..],
-        &["ferry", "--tag", "trip"],
-        &["boat ferry"],
-    ] {
-        let late = search(query)?;
-        assert_eq!(late.status.code(), Some(1), "{query:?}: {late}");
-        let document: Value = serde_json::from_str(&late.stdout)?;
-        assert_eq!(document["results"], json!([]));
-    }
+    )])?;
+    let args = ["search", "--before", "2024-03-15", "--json"];
+    let search = |query: &[&str]| sandbox.run(&[&args[..], query, options].concat());
+    let late = search(excluded)?;
+    assert_eq!(late.status.code(), Some(1), "{late}");
+    let report: Value = serde_json::from_str(&late.stdout)?;
+    assert_eq!(report["results"], json!([]));
 
     let earlier = search(&["boat", "--tag", "trip"])?;
     assert!(earlier.status.success(), "{earlier}");
@@ -76,52 +74,35 @@ fn an_eligible_page_can_still_have_ineligible_sections(options: &[&str]) -> Test
     Ok(())
 }
 
-/// Checks that a stale page counts against the candidate cap but cannot fill a result slot.
+/// Checks that a stale leader counts as a candidate but cannot take a
+/// result slot or set the score floor for the remaining pages.
 #[test]
-fn page_evidence_skips_stale_hits_before_applying_the_limit() -> TestResult {
-    let sandbox = wiki(&[("first.md", "apricot\n"), ("second.md", "apricot\n")])?;
-    let args = ["search", "apricot", "--passages", "1", "--limit", "1"];
-    assert_eq!(paths(&document(&sandbox, &args)?), ["first.md"]);
-    fs::write(sandbox.work().join("first.md"), [0xff])?;
-
-    let mut command = sandbox.command(&args);
-    command.arg("--json");
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{output}");
-    let report: Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(paths(&report), ["second.md"]);
-    assert_eq!(report["summary"]["candidates"], 2);
-
-    let mut command = sandbox.command(&args);
-    command.args(["--json", "--candidates", "1"]);
-    let output = sandbox.observe(command)?;
-    assert_eq!(output.status.code(), Some(1), "{output}");
-    let report: Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(report["results"], json!([]));
-    assert_eq!(report["summary"]["candidates"], 1);
-    Ok(())
-}
-
-/// Checks that a stale leader cannot set the score floor and ties at the floor survive.
-#[test]
-fn the_score_floor_uses_the_best_readable_page() -> TestResult {
+fn stale_hits_do_not_displace_readable_pages() -> TestResult {
     let sandbox = wiki(&[
         ("first.md", "---\ntitle: Apricot\n---\napricot\n"),
         ("second.md", "apricot\n"),
         ("third.md", "apricot\n"),
         ("fourth.md", "The orchard has one apricot tree.\n"),
     ])?;
-    let args = ["search", "apricot", "--passages", "1", "--min-score", "1"];
-    assert_eq!(paths(&document(&sandbox, &args)?), ["first.md"]);
+    let args = ["search", "apricot", "--passages", "1"];
+    let best = [&args[..], &["--min-score", "1"]].concat();
+    assert_eq!(paths(&document(&sandbox, &best)?), ["first.md"]);
     fs::write(sandbox.work().join("first.md"), [0xff])?;
 
-    let mut command = sandbox.command(&args);
-    command.arg("--json");
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{output}");
-    let report: Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(paths(&report), ["second.md", "third.md"]);
-    assert_eq!(report["summary"]["candidates"], 4);
+    let search = |options: &[&str], code| -> TestResult<Value> {
+        let output = sandbox.run(&[&args[..], options, &["--json"]].concat())?;
+        assert_eq!(output.status.code(), Some(code), "{output}");
+        Ok(serde_json::from_str(&output.stdout)?)
+    };
+    let limited = search(&["--limit", "1"], 0)?;
+    assert_eq!(paths(&limited), ["second.md"]);
+    assert_eq!(limited["summary"]["candidates"], 2);
+    let capped = search(&["--limit", "1", "--candidates", "1"], 1)?;
+    assert_eq!(capped["results"], json!([]));
+    assert_eq!(capped["summary"]["candidates"], 1);
+    let tied = search(&["--min-score", "1"], 0)?;
+    assert_eq!(paths(&tied), ["second.md", "third.md"]);
+    assert_eq!(tied["summary"]["candidates"], 4);
     Ok(())
 }
 
@@ -138,7 +119,7 @@ fn a_partial_match_below_the_floor_does_not_end_the_search(mode: &str) -> TestRe
     let report = document(&sandbox, &args)?;
     assert_eq!(paths(&report), ["partial.md", "both.md", "other.md"]);
     let filtered = document(&sandbox, &[&args[..], &["--min-score", "0.9"]].concat())?;
-    assert_eq!(filtered["results"], json!([report["results"][1]]));
+    assert_eq!(paths(&filtered), ["both.md"]);
     assert_eq!(filtered["summary"]["candidates"], 3);
     Ok(())
 }
@@ -167,9 +148,7 @@ fn dated_search_keeps_looking_for_an_eligible_page() -> TestResult {
         "--limit",
         "1",
     ];
-    let mut capped = sandbox.command(&args);
-    capped.args(["--candidates", "10"]);
-    let output = sandbox.observe(capped)?;
+    let output = sandbox.run(&[&args[..], &["--candidates", "10"]].concat())?;
     assert_eq!(output.status.code(), Some(1), "{output}");
 
     let plain = document(&sandbox, &args)?;
@@ -240,53 +219,26 @@ fn rendering_does_not_change_score_eligibility(query: &[&str], source: &str) -> 
     let args = [&["search"][..], query, &["--snippet-tokens", "1"]].concat();
     let plain = document(&sandbox, &args)?;
     let args = [&args[..], &["--min-score", "1"]].concat();
-    let filtered = document(&sandbox, &args)?;
-    assert_eq!(filtered, plain);
-    for options in [
-        &["--show-meta"][..],
-        &["--with-heading"],
-        &["--max-bytes", "5000"],
-    ] {
-        let report = document(&sandbox, &[&args[..], options].concat())?;
-        assert_eq!(paths(&report), ["log.md"]);
-        let hit = &report["results"][0];
-        assert_eq!(hit["score"], plain["results"][0]["score"]);
-        assert_eq!(hit["normalized_score"], 1.0);
-    }
+    assert_eq!(document(&sandbox, &args)?, plain);
+    let evidence = document(&sandbox, &[&args[..], &["--show-meta"]].concat())?;
+    assert_eq!(paths(&evidence), ["log.md"]);
+    let hit = &evidence["results"][0];
+    assert_eq!(hit["score"], plain["results"][0]["score"]);
+    assert_eq!(hit["normalized_score"], 1.0);
     Ok(())
 }
 
-/// Checks that a tag cannot supply missing query tokens or inflate the score.
-#[test_case("& —"; "no query tokens")]
-#[test_case("ferry \u{e000}"; "unicode61 indexes private use characters")]
-fn a_tag_cannot_make_an_incomplete_match_score_one(query: &str) -> TestResult {
-    let sandbox = wiki(&[("log.md", "---\ntags: [trip]\n---\nFerry & harbor.\n")])?;
-    let output = sandbox.run(&[
-        "search",
-        query,
-        "--any",
-        "--min-score",
-        "1",
-        "--tag",
-        "trip",
-        "--show-meta",
-        "--json",
-    ])?;
-    assert_eq!(output.status.code(), Some(1), "{output}");
-    let report: Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(report["results"], json!([]));
-    Ok(())
-}
-
-/// Checks that a folder name contributes no evidence for an any-term match.
-#[test]
-fn a_folder_name_does_not_raise_the_relevance_score() -> TestResult {
-    let sandbox = wiki(&[("harbor/log.md", "The ferry is running.\n")])?;
+/// Checks that a matching folder or tag cannot supply missing query terms.
+#[test_case(&["ferry harbor"]; "folder name")]
+#[test_case(&["& —", "--tag", "trip"]; "tag without query tokens")]
+#[test_case(&["ferry \u{e000}", "--tag", "trip"]; "tag with a missing private use character")]
+fn filters_do_not_raise_the_relevance_score(query: &[&str]) -> TestResult {
+    let sandbox = wiki(&[("harbor/log.md", "---\ntags: [trip]\n---\nFerry service.\n")])?;
+    let args = [&["search", "--any", "--min-score", "1"][..], query].concat();
     for options in [&[][..], &["--show-meta"]] {
-        let mut command = sandbox.command(&["search", "ferry harbor", "--any", "--min-score", "1"]);
-        command.args(options);
-        let output = sandbox.observe(command)?;
+        let output = sandbox.run(&[&args[..], options].concat())?;
         assert_eq!(output.status.code(), Some(1), "{output}");
+        assert_eq!(output.stdout, "");
     }
     Ok(())
 }
@@ -299,19 +251,13 @@ fn a_folder_name_does_not_raise_the_relevance_score() -> TestResult {
 fn nul_bytes_preserve_the_source_of_a_match(query: &str, options: &[&str]) -> TestResult {
     let section = "## 2024-03-10\r\npreamble\0雪雪雪 seahorse";
     let source = format!("## 2024-01-01\r\nWrong\0 section.\r\n{section}\r\n");
-    let sandbox = Sandbox::wiki()?;
+    let sandbox = wiki(&[("log.md", &source)])?;
     let args = [&["search", query, "--max-bytes", "1000"][..], options].concat();
-    for prefix in ["", "More notes.\r\n"] {
-        let page = format!("{prefix}{source}");
-        fs::write(sandbox.work().join("log.md"), &page)?;
-        let result = document(&sandbox, &args)?;
-        let hit = &result["results"][0]["passages"][0];
-        assert_eq!(hit["event_date"], "2024-03-10");
-        assert_eq!(hit["text"], section.replace("\r\n", "\n"));
-        let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
-        let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
-        assert_eq!(&page[start..end], section);
-    }
+    let result = document(&sandbox, &args)?;
+    let hit = &result["results"][0]["passages"][0];
+    assert_eq!(hit["event_date"], "2024-03-10");
+    assert_eq!(hit["text"], section.replace("\r\n", "\n"));
+    assert_source(&source, hit, 3, 4, section);
     Ok(())
 }
 
@@ -327,38 +273,37 @@ fn a_heading_match_cites_its_own_line_across_chunks() -> TestResult {
     let hit = &mixed["results"][0]["passages"][0];
     assert_eq!(hit["text"], "user: What time?\nassistant: Noon.");
 
-    let check = |args: &[&str]| -> TestResult {
-        let result = document(&sandbox, args)?;
-        let hits = result["results"][0]["passages"]
-            .as_array()
-            .expect("passages");
-        assert_eq!(hits.len(), 1, "{args:?}");
-        let hit = &hits[0];
-        assert_eq!(hit["match_field"], "heading");
-        assert_eq!(hit["event_date"], "2024-03-10");
-        assert_eq!(hit["text"], heading);
-        assert_eq!(hit["line_start"], 2);
-        assert_eq!(hit["line_end"], 2);
-        let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
-        let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
-        assert_eq!(&source[start..end], heading);
-        Ok(())
-    };
-    check(&["search", "ferry", "--unit", "passage"])?;
-    check(&["search", "ferry", "--conversation", "--passages", "1"])?;
+    let live = document(&sandbox, &["search", "ferry", "--unit", "passage"])?;
+    let hits = &live["results"][0]["passages"];
+    assert_eq!(hits.as_array().expect("passages").len(), 1);
+    assert_eq!(hits[0]["match_field"], "heading");
+    assert_eq!(hits[0]["event_date"], "2024-03-10");
+    assert_eq!(hits[0]["text"], heading);
+    assert_source(&source, &hits[0], 2, 2, heading);
 
+    let chat = document(
+        &sandbox,
+        &["search", "ferry", "--conversation", "--passages", "1"],
+    )?;
+    assert_eq!(&chat["results"][0]["passages"], hits);
     let saved = sandbox.run(&["update", "--snapshot"])?;
+    assert!(saved.status.success(), "{saved}");
     let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
     fs::remove_file(sandbox.work().join("log.md"))?;
-    check(&[
-        "search",
-        "heading:ferry",
-        "--raw",
-        "--snapshot",
-        id,
-        "--neighbors",
-        "1",
-    ])
+    let snapshot = document(
+        &sandbox,
+        &[
+            "search",
+            "heading:ferry",
+            "--raw",
+            "--snapshot",
+            id,
+            "--neighbors",
+            "1",
+        ],
+    )?;
+    assert_eq!(&snapshot["results"][0]["passages"], hits);
+    Ok(())
 }
 
 /// Checks that a heading repeated across chunks takes only one passage slot.
@@ -390,58 +335,30 @@ fn repeated_heading_matches_leave_room_for_another_session() -> TestResult {
     Ok(())
 }
 
-/// Checks that each cited heading carries only its own text, date and range.
+/// Checks that filtering out an earlier heading leaves each citation
+/// pointing at the same line and bytes in the original page.
 #[test]
 fn raw_heading_hits_keep_distinct_sources() -> TestResult {
-    let source = "## 2024-01-01\0 Budget $100\r\nOriginal.\r\n## 2024-03-01 Budget $250\r\n";
-    let sandbox = wiki(&[("log.md", source)])?;
-    let report = document(
-        &sandbox,
-        &["search", "--raw", "headings:budget", "--passages", "2"],
-    )?;
-    let passages = report["results"][0]["passages"]
+    let late = "## 2024-03-01\0 Budget $250";
+    let early = "## 2024-01-01 Budget $100";
+    let source = format!("{late}\r\nRevised.\r\n{early}\r\n");
+    let sandbox = wiki(&[("log.md", &source)])?;
+    let args = ["search", "--raw", "headings:budget", "--passages", "2"];
+    let report = document(&sandbox, &args)?;
+    let hits = report["results"][0]["passages"]
         .as_array()
         .expect("passages");
-    assert_eq!(passages.len(), 2);
-    for (hit, line, date) in [
-        (&passages[0], 1, "2024-01-01"),
-        (&passages[1], 3, "2024-03-01"),
+    assert_eq!(hits.len(), 2);
+    for (hit, line, date, text) in [
+        (&hits[0], 1, "2024-03-01", late),
+        (&hits[1], 3, "2024-01-01", early),
     ] {
-        assert_eq!(hit["line_start"], line);
-        assert_eq!(hit["line_end"], line);
         assert_eq!(hit["event_date"], date);
-        let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
-        let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
-        assert_eq!(hit["text"], &source[start..end]);
+        assert_eq!(hit["text"], text);
+        assert_source(&source, hit, line, line, text);
     }
-    Ok(())
-}
-
-/// A raw heading query retains source coordinates when earlier headings
-/// have been filtered out of the full-text column.
-#[test]
-fn dated_heading_coordinates_are_relative_to_the_original_page() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(
-        sandbox.work().join("log.md"),
-        "## [2024-04-01] Return\nLater.\n## [2024-03-10] Crossing\nEarlier.\n",
-    )?;
-    let output = sandbox.run(&[
-        "search",
-        "--raw",
-        "headings:crossing",
-        "--before",
-        "2024-03-15",
-        "--passages",
-        "1",
-        "--json",
-    ])?;
-    assert!(output.status.success(), "{output}");
-    let document: Value = serde_json::from_str(&output.stdout)?;
-    let hit = &document["results"][0]["passages"][0];
-    assert_eq!(hit["line_start"], 3);
-    assert_eq!(hit["event_date"], "2024-03-10");
-    assert!(!output.stdout.contains("Return"));
+    let earlier = document(&sandbox, &[&args[..], &["--before", "2024-02-01"]].concat())?;
+    assert_eq!(earlier["results"][0]["passages"], json!([hits[1]]));
     Ok(())
 }
 
@@ -475,218 +392,87 @@ fn the_best_dated_heading_keeps_its_source_and_score() -> TestResult {
     Ok(())
 }
 
-/// Checks that an undated successor cannot retire a page at a known cutoff.
+/// Checks that every page gets its first excerpt before any page gets a second.
 #[test]
-fn historical_search_keeps_the_last_dated_revision() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(
-        sandbox.work().join("original.md"),
-        "---\nevent_date: '2024-01-01'\nmemory_id: prev\n---\nBudget of 100k.\n",
-    )?;
-    fs::write(
-        sandbox.work().join("revision.md"),
-        "---\nsupersedes: prev\n---\nBudget of 125k.\n",
-    )?;
-    let output = sandbox.run(&[
-        "search",
-        "budget",
-        "--current-only",
-        "--as-of",
-        "2024-02-01",
-        "--json",
-    ])?;
-    assert!(output.status.success(), "{output}");
-    let document: Value = serde_json::from_str(&output.stdout)?;
-    let hits = document["results"].as_array().expect("results");
-    assert_eq!(hits.len(), 1, "{output}");
-    assert_eq!(hits[0]["path"], "original.md");
-    Ok(())
-}
+fn byte_budget_preserves_page_diversity() -> TestResult {
+    let log = "## Morning\nFerry delayed.\n## Evening\nFerry resumed.\n";
+    let sandbox = wiki(&[("a.md", log), ("b.md", log)])?;
+    let args = ["search", "ferry", "--json"];
+    let one = sandbox.run(&[&args[..], &["--passages", "1"]].concat())?;
+    let both = sandbox.run(&[&args[..], &["--passages", "2"]].concat())?;
+    assert!(one.status.success(), "{one}");
+    assert!(both.status.success(), "{both}");
 
-/// Checks that expanding a hit respects dates within a page, including the next heading.
-#[test_case(&["--neighbors", "2", "--before", "2024-03-12"]; "adjacent sections")]
-#[test_case(&["--conversation", "--as-of", "2024-03-11"]; "conversation turns")]
-fn extra_context_stays_within_the_date_range(options: &[&str]) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(
-        sandbox.work().join("trip.md"),
-        "---\nevent_date: '2024-03-10'\n---\n\
-         ## [2024-03-09] Cancelled\nuser: The bus is unavailable.\n\
-         ## [2024-03-10] Booking\nuser: I reserved two seats.\n\
-         ## [2024-03-11] Departure\nuser: When does the ferry leave?\nassistant: At noon.\n\
-         ## [2024-03-12] Delay\nuser: We left at midnight.\n",
-    )?;
-    let mut command = sandbox.command(&["search", "ferry", "--after", "2024-03-10", "--json"]);
-    command.args(options);
-    let output = sandbox.observe(command)?;
-    assert!(output.status.success(), "{output}");
-    let document: Value = serde_json::from_str(&output.stdout)?;
-    let passages = &document["results"][0]["passages"];
-    let text = passages
-        .as_array()
-        .expect("passages")
-        .iter()
-        .map(|passage| passage["text"].as_str().expect("text"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("ferry") && text.contains("noon"), "{text}");
-    if options.contains(&"--neighbors") {
-        assert!(text.contains("two seats"), "{text}");
-    }
-    for excluded in ["unavailable", "Delay", "midnight"] {
-        assert!(!text.contains(excluded), "{text}");
+    // The pages are identical, so half the extra bytes buy one more passage.
+    let extra = (both.stdout.len() - one.stdout.len()) / 2;
+    for (budget, counts) in [
+        (one.stdout.len(), [1, 1]),
+        (one.stdout.len() + extra, [2, 1]),
+    ] {
+        let options = ["--passages", "2", "--max-bytes", &budget.to_string()];
+        let output = sandbox.run(&[&args[..], &options].concat())?;
+        assert!(output.status.success(), "{output}");
+        assert!(output.stdout.len() <= budget, "{output}");
+        let report: Value = serde_json::from_str(&output.stdout)?;
+        assert_eq!(report["summary"]["truncated"], true);
+        assert_eq!(paths(&report), ["a.md", "b.md"]);
+        let hits = report["results"].as_array().expect("results");
+        for (hit, count) in hits.iter().zip(counts) {
+            assert_eq!(hit["passages"].as_array().expect("passages").len(), count);
+        }
     }
     Ok(())
 }
 
-/// Checks that separate conversations on one page share the passage limit.
+/// Checks that an excerpt clipped twice still cites its entire source line.
+/// The byte limit includes JSON escaping and the last newline.
 #[test]
-fn conversation_respects_the_passage_limit() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(
-        sandbox.work().join("chat.md"),
-        "## March\nuser: ferry\n## April\nuser: ferry\n",
-    )?;
-    let output = sandbox.run(&[
-        "search",
-        "ferry",
-        "--conversation",
-        "--passages",
-        "1",
-        "--json",
-    ])?;
-    assert!(output.status.success(), "{output}");
-    let document: Value = serde_json::from_str(&output.stdout)?;
-    let passages = document["results"][0]["passages"]
-        .as_array()
-        .expect("passages");
-    assert_eq!(passages.len(), 1, "{output}");
-    assert_eq!(passages[0]["role"], "user");
-    Ok(())
-}
-
-/// Checks that long early turns cannot exhaust an outline before the final stop.
-#[test_case(600)]
-#[test_case(1_100)]
-#[test_case(1_200)]
-fn a_short_outline_reaches_the_end_of_the_trip(budget: usize) -> TestResult {
-    let details = "The crew took readings of the wind and tides. ".repeat(8);
-    let crossing = format!("user: We kept sailing south. {details}\nassistant: Duly noted.\n");
-    let log = format!(
-        "user: Our voyage began in Lisbon.\nassistant: Safe travels.\n\
-         {}user: We finally arrived in Dakar. {details}\nassistant: Welcome ashore.\n",
-        crossing.repeat(8)
-    );
-    let sandbox = wiki(&[("log.md", &log)])?;
-    let result = document(
-        &sandbox,
-        &[
-            "search",
-            "Summarize our voyage",
-            "--blend",
-            "--focused",
-            "--outline",
-            "--turn-budget",
-            &budget.to_string(),
-        ],
-    )?;
-    let outline = result["results"][0]["passages"]
-        .as_array()
-        .expect("passages")
-        .iter()
-        .map(|p| p["text"].as_str().expect("text"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(outline.chars().count() <= budget, "{outline}");
-    let (_, later) = outline.split_once("Lisbon").expect("departure");
-    assert!(
-        later.contains("user: We finally arrived in Dakar."),
-        "{outline}"
-    );
-    Ok(())
-}
-
-/// Checks that conversations and unlabelled prose share the same character budget.
-#[test]
-fn context_budget_counts_passages_across_pages() -> TestResult {
-    const BUDGET: usize = 400;
-    let sandbox = Sandbox::wiki()?;
-    let details = "雪".repeat(BUDGET);
-    fs::write(
-        sandbox.work().join("chat.md"),
-        format!("user: What is the forecast?\nassistant: {details}\n"),
-    )?;
-    fs::write(
-        sandbox.work().join("notes.md"),
-        format!("Forecast: {details}\n"),
-    )?;
-    let output = sandbox.run(&[
-        "search",
-        "forecast",
-        "--conversation",
-        "--context-budget",
-        &BUDGET.to_string(),
-        "--json",
-    ])?;
-    assert!(output.status.success(), "{output}");
-    let document: Value = serde_json::from_str(&output.stdout)?;
-    let hits = document["results"].as_array().expect("results");
-    assert_eq!(hits.len(), 2, "{output}");
-    for hit in hits {
-        let text = hit["passages"][0]["text"].as_str().expect("text");
-        assert!(text.to_lowercase().contains("forecast"), "{hit}");
-    }
-    let characters: usize = hits
-        .iter()
-        .flat_map(|hit| hit["passages"].as_array().expect("passages"))
-        .map(|passage| passage["text"].as_str().expect("text").chars().count())
-        .sum();
-    assert!(characters <= BUDGET, "{output}");
-    Ok(())
-}
-
-/// Checks that the byte limit includes JSON escaping and the final newline.
-#[test]
-fn clipping_an_oversized_passage_preserves_utf8_and_valid_json() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(
-        sandbox.work().join("labels.md"),
-        format!("Label: {}\n", "\"雪\" ".repeat(300)),
-    )?;
-    let args = ["search", "label", "--unit", "passage", "--json"];
+fn clipping_a_wide_line_preserves_the_match_and_source_span() -> TestResult {
+    let padding = "\"雪\" ".repeat(300);
+    let line = format!("{padding}Label: {padding}");
+    let source = format!("{line}\r\n## Unrelated\r\nMore notes");
+    let sandbox = wiki(&[("labels.md", &source)])?;
+    let args = ["search", "label", "--passages", "1", "--json"];
     let full = sandbox.run(&args)?;
     assert!(full.status.success(), "{full}");
-    let limit = |bytes: usize| {
-        let mut command = sandbox.command(&args);
-        command.args(["--max-bytes", &bytes.to_string()]);
-        sandbox.observe(command)
-    };
+    let limit =
+        |bytes: usize| sandbox.run(&[&args[..], &["--max-bytes", &bytes.to_string()]].concat());
     let exact = limit(full.stdout.len())?;
     assert!(exact.status.success(), "{exact}");
     assert_eq!(exact.stdout, full.stdout);
-    // Switching the truncation flag from false to true already saves one byte.
+
     let budget = full.stdout.len() - "雪".len();
     let clipped = limit(budget)?;
     assert!(clipped.status.success(), "{clipped}");
     assert!(clipped.stdout.len() <= budget, "{clipped}");
     assert!(clipped.stdout.ends_with('\n'));
-    let document: Value = serde_json::from_str(&clipped.stdout)?;
-    assert_eq!(document["summary"]["truncated"], true);
-    let text = document["results"][0]["passages"][0]["text"]
-        .as_str()
-        .expect("text");
-    assert!(text.starts_with("Label: \"雪\""), "{text}");
+    let report: Value = serde_json::from_str(&clipped.stdout)?;
+    assert_eq!(report["summary"]["truncated"], true);
+    let hit = &report["results"][0]["passages"][0];
+    let text = hit["text"].as_str().expect("text");
+    assert!(text.contains("\"雪\" Label: \"雪\""), "{text}");
+    assert!(text.starts_with("...") && text.ends_with("..."), "{text}");
     assert!(!text.contains(char::REPLACEMENT_CHARACTER), "{text}");
+    assert_source(&source, hit, 1, 1, &line);
     Ok(())
 }
 
-/// Checks that a budget smaller than the empty JSON document emits an error without data.
-#[test_case("walrus"; "hit")]
-#[test_case("seal"; "miss")]
-fn an_impossible_json_budget_leaves_stdout_empty(query: &str) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(sandbox.work().join("ice.md"), "walrus\n")?;
-    let output = sandbox.run(&["search", query, "--max-bytes", "1", "--json"])?;
+/// Checks that a hit stays a success even if only the empty report fits.
+#[test_case("walrus", 0, true; "truncated hit")]
+#[test_case("seal", 1, false; "miss")]
+fn an_empty_report_is_distinct_from_an_impossible_byte_limit(
+    query: &str,
+    status: i32,
+    truncated: bool,
+) -> TestResult {
+    let sandbox = wiki(&[("ice.md", "walrus\n")])?;
+    let search = |budget: &str| sandbox.run(&["search", query, "--max-bytes", budget, "--json"]);
+    let empty = search("256")?;
+    assert_eq!(empty.status.code(), Some(status), "{empty}");
+    let report: Value = serde_json::from_str(&empty.stdout)?;
+    assert_eq!(report["results"], json!([]));
+    assert_eq!(report["summary"]["truncated"], truncated);
+    let output = search("1")?;
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert_eq!(output.stdout, "");
     assert!(output.stderr.contains("--max-bytes"), "{output}");
@@ -711,25 +497,23 @@ fn literal_markers_do_not_count_as_title_matches(path: &str, title: &str) -> Tes
 /// joins several values or folds a multiline field.
 #[test]
 fn metadata_spans_refer_to_source_lines() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let source = "---\r\nname: Café\r\ntitle: Cafés Glacier\r\ndesc: |\r\n  Winter\r\n  forecast\r\n---\r\n# Notes\r\n## Ferry";
-    fs::write(sandbox.work().join("harbor.md"), source)?;
-    for (query, first, last, excerpt) in [
-        ("title:cafe", 2, 2, "name: Café"),
-        ("title:glacier", 3, 3, "title: Cafés Glacier"),
-        ("desc:forecast", 4, 6, "desc: |\r\n  Winter\r\n  forecast"),
-        ("headings:ferry", 9, 9, "## Ferry"),
-        ("title:harbor", 1, 1, ""),
+    let desc = "desc: |\r\n  Winter\r\n  forecast";
+    let source = format!(
+        "---\r\nname: Café\r\ntitle: Cafés Glacier\r\n{desc}\r\n---\r\n# Notes\r\n## Ferry"
+    );
+    let sandbox = wiki(&[("harbor.md", &source)])?;
+    for (field, term, first, last, excerpt) in [
+        ("title", "cafe", 2, 2, "name: Café"),
+        ("title", "glacier", 3, 3, "title: Cafés Glacier"),
+        ("desc", "forecast", 4, 6, desc),
+        ("headings", "ferry", 9, 9, "## Ferry"),
+        ("title", "harbor", 1, 1, ""),
     ] {
-        let output = sandbox.run(&["search", query, "--raw", "--passages", "1", "--json"])?;
-        assert!(output.status.success(), "{output}");
-        let document: Value = serde_json::from_str(&output.stdout)?;
-        let hit = &document["results"][0]["passages"][0];
-        assert_eq!(hit["line_start"], first, "{query}");
-        assert_eq!(hit["line_end"], last, "{query}");
-        let start = usize::try_from(hit["byte_start"].as_u64().expect("byte_start"))?;
-        let end = usize::try_from(hit["byte_end"].as_u64().expect("byte_end"))?;
-        assert_eq!(&source[start..end], excerpt, "{query}");
+        let query = format!("{field}:{term}");
+        let report = document(&sandbox, &["search", &query, "--raw", "--passages", "1"])?;
+        let hit = &report["results"][0]["passages"][0];
+        assert_eq!(hit["match_field"], field, "{query}");
+        assert_source(&source, hit, first, last, excerpt);
     }
     Ok(())
 }
@@ -737,34 +521,23 @@ fn metadata_spans_refer_to_source_lines() -> TestResult {
 /// Checks that relaxed title matches distinguish a filename from dated frontmatter.
 #[test]
 fn title_hits_report_only_the_metadata_the_page_supplies() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(sandbox.work().join("ferry.md"), "No sailing on Sundays.\n")?;
-    fs::write(
-        sandbox.work().join("schedule.md"),
-        "---\ntitle: Ferry schedule\nevent_date: '1970-01-01'\n\
-         created: '1970-01-01T01:00:01+01:00'\nupdated: '1970-01-01T00:00:02.125Z'\n\
-         ---\nSee the departures board.\n",
-    )?;
-    let search = |options: &[&str]| {
-        let mut command = sandbox.command(&[
-            "search",
-            "timetable for fer",
-            "--prefix",
-            "--relaxed",
-            "--limit",
-            "2",
-        ]);
-        command.args(options);
-        sandbox.observe(command)
-    };
-    let text = search(&["--with-heading", "--show-meta"])?;
+    let sandbox = wiki(&[
+        ("ferry.md", "No sailing on Sundays.\n"),
+        (
+            "schedule.md",
+            "---\ntitle: Ferry schedule\nevent_date: '1970-01-01'\n\
+             created: '1970-01-01T01:00:01+01:00'\nupdated: '1970-01-01T00:00:02.125Z'\n\
+             ---\nSee the departures board.\n",
+        ),
+    ])?;
+    let args = ["search", "timetable for fer", "--prefix", "--relaxed"];
+    let rich = [&args[..], &["--with-heading", "--show-meta"]].concat();
+    let text = sandbox.run(&rich)?;
     assert!(text.status.success(), "{text}");
     assert!(text.stdout.contains("L2-2 (title) [1970-01-01]"), "{text}");
-    let output = search(&["--with-heading", "--show-meta", "--json"])?;
-    assert!(output.status.success(), "{output}");
-    let document: Value = serde_json::from_str(&output.stdout)?;
-    assert_eq!(document["summary"]["mode"], "any");
-    let hits = document["results"].as_array().expect("results");
+    let report = document(&sandbox, &rich)?;
+    assert_eq!(report["summary"]["mode"], "any");
+    let hits = report["results"].as_array().expect("results");
     let hit = |path: &str| hits.iter().find(|hit| hit["path"] == path).expect("page");
     assert_eq!(hit("ferry.md")["meta"], json!({"title": "ferry"}));
     assert_eq!(
@@ -790,7 +563,7 @@ fn title_hits_report_only_the_metadata_the_page_supplies() -> TestResult {
         &["--min-score", "1"][..],
         &["--min-score", "1", "--show-meta"],
     ] {
-        let strict = search(options)?;
+        let strict = sandbox.run(&[&args[..], options].concat())?;
         assert_eq!(strict.status.code(), Some(1), "{strict}");
         assert_eq!(strict.stdout, "");
     }
@@ -814,17 +587,14 @@ fn chronological_text_keeps_the_most_relevant_pages() -> TestResult {
             ),
         )?;
     }
-    let search = |options: &[&str]| {
-        let mut command = sandbox.command(&[
-            "search",
-            "walrus",
-            "--with-heading",
-            "--show-meta",
-            "--resolve-dates",
-        ]);
-        command.args(options);
-        sandbox.observe(command)
-    };
+    let args = [
+        "search",
+        "walrus",
+        "--with-heading",
+        "--show-meta",
+        "--resolve-dates",
+    ];
+    let search = |options: &[&str]| sandbox.run(&[&args[..], options].concat());
     let ranked = search(&["--limit", "2"])?;
     assert!(ranked.status.success(), "{ranked}");
     let budget = ranked.stdout.len();

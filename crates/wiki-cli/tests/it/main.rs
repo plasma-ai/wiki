@@ -16,7 +16,6 @@ mod interrupt;
 mod links;
 mod lint;
 mod map;
-mod match_context;
 mod matching;
 mod merge;
 mod new;

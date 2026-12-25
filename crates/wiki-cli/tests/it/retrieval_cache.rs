@@ -3,30 +3,41 @@
 use std::fs;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
-use std::process::Command;
 use std::process::Stdio;
 
+use rustix::fs::Access;
+use rustix::fs::access;
 use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::retrieval::document;
+use crate::support::retrieval::paths;
+use crate::support::retrieval::wiki;
 use crate::support::spawned::Spawned;
+
+const PASSAGES: &[&str] = &["search", "walrus", "--unit", "passage"];
+
+/// Publishes a snapshot and returns the ID printed for later queries.
+fn snapshot(sandbox: &Sandbox) -> TestResult<String> {
+    let saved = sandbox.run(&["update", "--snapshot"])?;
+    assert!(saved.status.success(), "{saved}");
+    Ok(saved
+        .stdout
+        .strip_suffix('\n')
+        .expect("snapshot ID")
+        .to_owned())
+}
 
 /// Checks that a page index lock lets retrieval refresh and publish a snapshot.
 #[test]
 fn the_page_and_passage_indexes_use_independent_locks() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    fs::write(root.join("sea.md"), "walrus\n")?;
-    let cache = root.join(".wiki/cache");
+    let sandbox = wiki(&[("sea.md", "walrus\n")])?;
+    let cache = sandbox.work().join(".wiki/cache");
     fs::create_dir(&cache)?;
     let page_lock = fs::File::open(cache)?;
     page_lock.try_lock()?;
-    for args in [
-        &["search", "walrus", "--unit", "passage"][..],
-        &["update", "--snapshot"],
-    ] {
+    for args in [PASSAGES, &["update", "--snapshot"]] {
         let mut command = sandbox.command(args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let output = Spawned::new(command)?.finish()?;
@@ -35,27 +46,16 @@ fn the_page_and_passage_indexes_use_independent_locks() -> TestResult {
     Ok(())
 }
 
-/// Checks that overlap cannot repeat a large part of a page on every new line.
-#[test_case("\n", 16_400, 0; "blank lines")]
-#[test_case("a\n", 24, 32_700; "long line")]
-fn overlap_is_bounded_in_live_and_saved_passages(
-    line: &str,
-    count: usize,
-    padding: usize,
-) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let margin = line.repeat(count);
-    let body = format!("{margin}walrus {}\n{margin}", "z".repeat(padding));
-    fs::write(sandbox.work().join("sea.md"), body)?;
-    let live = document(&sandbox, &["search", "walrus", "--unit", "passage"])?;
+/// Checks that blank lines and a large single line cannot duplicate a hit across passages.
+#[test_case(&"\n".repeat(16 * 1024), "walrus"; "wide paragraph gaps")]
+#[test_case(&"entry\n".repeat(20), &format!("walrus {}", "z".repeat(32 * 1024 - 100)); "long line")]
+fn overlap_is_bounded_in_live_and_saved_passages(margin: &str, line: &str) -> TestResult {
+    let body = format!("start\n{margin}{line}\n{margin}end\n");
+    let sandbox = wiki(&[("sea.md", &body)])?;
+    let live = document(&sandbox, PASSAGES)?;
     assert_eq!(live["summary"]["candidates"], 1);
-    let build = sandbox.run(&["update", "--snapshot"])?;
-    assert!(build.status.success(), "{build}");
-    let id = build.stdout.strip_suffix('\n').expect("snapshot ID");
-    let saved = document(
-        &sandbox,
-        &["search", "walrus", "--unit", "passage", "--snapshot", id],
-    )?;
+    let id = snapshot(&sandbox)?;
+    let saved = document(&sandbox, &["search", "walrus", "--snapshot", &id])?;
     assert_eq!(saved, live);
     Ok(())
 }
@@ -81,63 +81,51 @@ fn a_tracked_link_cannot_redirect_a_retrieval_write(args: &[&str], suffix: &str)
     )
 }
 
-/// Publishing and opening a snapshot both check links behind a local alias.
-#[test]
-fn a_tracked_snapshot_directory_blocks_only_snapshot_access() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
+/// Checks that a directory link blocks publishing a snapshot and leaves live queries usable.
+#[test_case(true, "redirect is a symlink git tracks"; "tracked link behind an alias")]
+#[test_case(false, "linked snapshot directory"; "local link")]
+fn a_linked_snapshot_directory_blocks_only_snapshot_access(
+    tracked: bool,
+    reason: &str,
+) -> TestResult {
+    let sandbox = wiki(&[("sea.md", "walrus\n")])?;
     let root = sandbox.work();
-    sandbox.git(&root, &["init", "-q"])?;
     fs::create_dir(root.join(".wiki/cache"))?;
-    fs::write(root.join("sea.md"), "walrus\n")?;
-    unix::fs::symlink(sandbox.home(), root.join("redirect"))?;
-    unix::fs::symlink(root.join("redirect"), root.join(".wiki/cache/snapshots"))?;
-    sandbox.git(&root, &["add", "redirect"])?;
-    let reason = ["redirect is a symlink git tracks"];
-    sandbox.assert_refused(sandbox.command(&["update", "--snapshot"]), &reason)?;
+    let snapshots = root.join(".wiki/cache/snapshots");
+    if tracked {
+        sandbox.git(&root, &["init", "-q"])?;
+        unix::fs::symlink(sandbox.home(), root.join("redirect"))?;
+        unix::fs::symlink(root.join("redirect"), snapshots)?;
+        sandbox.git(&root, &["add", "redirect"])?;
+    } else {
+        unix::fs::symlink(sandbox.home(), snapshots)?;
+    }
+    sandbox.assert_refused(sandbox.command(&["update", "--snapshot"]), &[reason])?;
     sandbox.assert_refused(
         sandbox.command(&["search", "walrus", "--snapshot", &"a".repeat(64)]),
-        &reason,
+        &[reason],
     )?;
-    let live = sandbox.run(&["search", "walrus", "--unit", "passage"])?;
-    assert!(live.status.success(), "{live}");
+    assert_eq!(paths(&document(&sandbox, PASSAGES)?), ["sea.md"]);
     Ok(())
 }
 
-/// A local link can move the whole cache, never an individual snapshot.
+/// Checks that a link can move the whole cache, but never an individual snapshot.
 #[test]
 fn a_saved_snapshot_cannot_point_outside_its_directory() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
+    let sandbox = wiki(&[("sea.md", "walrus\n")])?;
     // The directory name stays literal when SQLite opens a file by URI.
     let cache = sandbox.home().join("notes?archive#1%20");
     fs::create_dir(&cache)?;
-    unix::fs::symlink(&cache, root.join(".wiki/cache"))?;
-    fs::write(root.join("sea.md"), "walrus\n")?;
-    let saved = sandbox.run(&["update", "--snapshot"])?;
-    assert!(saved.status.success(), "{saved}");
-    let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
+    unix::fs::symlink(&cache, sandbox.work().join(".wiki/cache"))?;
+    let id = snapshot(&sandbox)?;
+    let query = ["search", "walrus", "--snapshot", &id];
+    assert_eq!(paths(&document(&sandbox, &query)?), ["sea.md"]);
+
     let file = cache.join(format!("snapshots/{id}.v9.db"));
     let target = sandbox.home().join("data");
     fs::rename(&file, &target)?;
     unix::fs::symlink(target, file)?;
-    sandbox.assert_refused(
-        sandbox.command(&["search", "walrus", "--snapshot", id]),
-        &["linked"],
-    )
-}
-
-/// A cache can be relocated as a whole. A snapshot directory must not
-/// redirect a write, even if a local link has never been added to Git.
-#[test]
-fn snapshots_cannot_be_published_through_a_directory_link() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let cache = sandbox.work().join(".wiki/cache");
-    fs::create_dir(&cache)?;
-    unix::fs::symlink(sandbox.home(), cache.join("snapshots"))?;
-    sandbox.assert_refused(
-        sandbox.command(&["update", "--snapshot"]),
-        &["linked snapshot directory"],
-    )
+    sandbox.assert_refused(sandbox.command(&query), &["linked"])
 }
 
 /// Building a new cache cannot consume a stranded journal or replace a file.
@@ -155,10 +143,11 @@ fn a_snapshot_preserves_unrelated_files(name: &str, reason: &str) -> TestResult 
 #[test_case(false; "database alone")]
 #[test_case(true; "database with side files")]
 fn a_retrieval_rebuild_cannot_claim_the_page_index(journals: bool) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    fs::write(sandbox.work().join("sea.md"), "walrus\n")?;
-    let page = sandbox.run(&["search", "walrus"])?;
-    assert!(page.status.success(), "{page}");
+    let sandbox = wiki(&[("sea.md", "walrus\n")])?;
+    assert_eq!(
+        paths(&document(&sandbox, &["search", "walrus"])?),
+        ["sea.md"]
+    );
     let cache = sandbox.work().join(".wiki/cache");
     fs::rename(cache.join("search.v2.db"), cache.join("retrieval.v9.db"))?;
     if journals {
@@ -176,19 +165,15 @@ fn a_retrieval_rebuild_cannot_claim_the_page_index(journals: bool) -> TestResult
 #[test_case("-shm"; "orphaned shared memory")]
 #[test_case("-journal"; "rollback journal")]
 fn a_passage_query_preserves_unrelated_journals(suffix: &str) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let cache = sandbox.work().join(".wiki/cache");
-    fs::write(sandbox.work().join("sea.md"), "walrus\n")?;
-    let built = sandbox.run(&["update", "--rebuild-retrieval"])?;
-    assert!(built.status.success(), "{built}");
+    let sandbox = wiki(&[("sea.md", "walrus\n")])?;
+    assert_eq!(paths(&document(&sandbox, PASSAGES)?), ["sea.md"]);
     fs::write(
-        cache.join(format!("retrieval.v9.db{suffix}")),
+        sandbox
+            .work()
+            .join(format!(".wiki/cache/retrieval.v9.db{suffix}")),
         "An unrelated document stored alongside the index.\n",
     )?;
-    sandbox.assert_refused(
-        sandbox.command(&["search", "walrus", "--unit", "passage"]),
-        &["unexpected SQLite journal"],
-    )
+    sandbox.assert_refused(sandbox.command(PASSAGES), &["unexpected SQLite journal"])
 }
 
 /// A local link to a database is unsafe even when Git is absent.
@@ -206,32 +191,13 @@ fn a_retrieval_rebuild_cannot_unlink_a_shared_database() -> TestResult {
     )
 }
 
-/// SQLite must never wait on a journal with no writer.
-#[test]
-fn a_fifo_at_the_retrieval_journal_is_refused() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let cache = sandbox.work().join(".wiki/cache");
-    fs::create_dir(&cache)?;
-    let journal = cache.join("retrieval.v9.db-journal");
-    let made = Command::new("mkfifo").arg(&journal).status()?;
-    anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
-    sandbox.assert_refused(
-        sandbox.command(&["search", "ice", "--unit", "passage"]),
-        &["not a regular file"],
-    )
-}
-
-/// The live index picks up a same-size replacement that restores mtime.
-/// The old snapshot must continue to return only its original text.
+/// Checks that a same-size replacement changes the live index and leaves the saved text intact.
 #[test]
 fn a_replacement_does_not_reuse_the_old_snapshot() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
+    let sandbox = wiki(&[("sea.md", "walrus\n")])?;
     let page = sandbox.work().join("sea.md");
-    fs::write(&page, "walrus\n")?;
     let modified = fs::metadata(&page)?.modified()?;
-    let first = sandbox.run(&["update", "--snapshot"])?;
-    assert!(first.status.success(), "{first}");
-    let id = first.stdout.strip_suffix('\n').expect("snapshot ID");
+    let id = snapshot(&sandbox)?;
     let snapshots = sandbox.work().join(".wiki/cache/snapshots");
     let file = snapshots.join(format!("{id}.v9.db"));
     assert!(fs::metadata(&file)?.permissions().readonly());
@@ -245,92 +211,98 @@ fn a_replacement_does_not_reuse_the_old_snapshot() -> TestResult {
     fs::rename(replacement, &page)?;
     assert_eq!(fs::metadata(&page)?.modified()?, modified);
 
-    let live = sandbox.run(&["search", "beluga", "--unit", "passage"])?;
-    assert!(live.status.success(), "{live}");
-    assert!(live.stdout.contains("sea.md"), "{live}");
-    let second = sandbox.run(&["update", "--snapshot"])?;
-    assert!(second.status.success(), "{second}");
-    assert_ne!(second.stdout, first.stdout);
-    let saved = sandbox.run(&["search", "walrus", "--snapshot", id])?;
-    assert!(saved.status.success(), "{saved}");
-    assert!(saved.stdout.contains("sea.md"), "{saved}");
-    let absent = sandbox.run(&["search", "beluga", "--snapshot", id])?;
+    let live = document(&sandbox, &["search", "beluga", "--unit", "passage"])?;
+    assert_eq!(paths(&live), ["sea.md"]);
+    let next = snapshot(&sandbox)?;
+    assert_ne!(next, id);
+    assert_eq!(
+        document(&sandbox, &["search", "beluga", "--snapshot", &next])?,
+        live
+    );
+    let saved = document(&sandbox, &["search", "walrus", "--snapshot", &id])?;
+    assert_eq!(saved["results"][0]["passages"][0]["text"], "walrus");
+    let query = ["search", "beluga", "--snapshot", &id];
+    let absent = sandbox.run(&query)?;
     assert_eq!(absent.status.code(), Some(1), "{absent}");
+    assert_eq!(absent.stderr, "No matches found.\n");
 
     // A file restored under the wrong name must not silently change an old query.
-    let new_id = second.stdout.strip_suffix('\n').expect("snapshot ID");
-    fs::rename(snapshots.join(format!("{new_id}.v9.db")), file)?;
-    sandbox.assert_refused(
-        sandbox.command(&["search", "beluga", "--snapshot", id]),
-        &["different ID"],
-    )
+    fs::rename(snapshots.join(format!("{next}.v9.db")), file)?;
+    sandbox.assert_refused(sandbox.command(&query), &["different ID"])
 }
 
-/// A title-only draft and a match across a passage boundary both survive
-/// indexing. After a save and a deletion only the surviving page should match.
+/// Checks that a refresh drops deleted metadata hits and preserves a match across passages.
 #[test]
 fn refreshing_an_unchanged_page_drops_a_deleted_draft() -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    let draft = root.join("draft.md");
-    let page = root.join("sea.md");
-    fs::write(&draft, "---\ntitle: Walrus beluga\n---\n")?;
-    // The last two lines need to overlap for both query terms to match.
-    let reef = "reef ".repeat(125);
-    let island = "island ".repeat(105);
-    let storm = "storm ".repeat(35);
-    fs::write(&page, format!("{reef}\n{island}\nwalrus\n{storm}beluga\n"))?;
+    // The first two lines fill a passage. The next one needs the final word too.
+    let passage_words = 256;
+    let reef = "reef ".repeat(passage_words - 1);
+    let sandbox = wiki(&[
+        ("draft.md", "---\ntitle: Walrus beluga\n---\n"),
+        ("sea.md", &format!("{reef}\nwalrus\nbeluga\n")),
+    ])?;
     let query = ["search", "walrus beluga", "--unit", "passage"];
-    let first = sandbox.run(&query)?;
-    assert!(first.status.success(), "{first}");
-    assert!(first.stdout.contains("draft.md"), "{first}");
-    assert!(first.stdout.contains("sea.md"), "{first}");
+    let first = document(&sandbox, &query)?;
+    let mut hits = paths(&first);
+    hits.sort_unstable();
+    assert_eq!(hits, ["draft.md", "sea.md"]);
 
-    fs::remove_file(draft)?;
-    let copy = root.join("copy");
-    fs::copy(&page, &copy)?;
-    fs::rename(copy, page)?;
-    let next = sandbox.run(&query)?;
-    assert!(next.status.success(), "{next}");
-    assert!(next.stdout.contains("sea.md"), "{next}");
-    assert!(!next.stdout.contains("draft.md"), "{next}");
+    let root = sandbox.work();
+    fs::remove_file(root.join("draft.md"))?;
+    fs::copy(root.join("sea.md"), root.join("copy"))?;
+    fs::rename(root.join("copy"), root.join("sea.md"))?;
+    let warm = document(&sandbox, &query)?;
+    assert_eq!(paths(&warm), ["sea.md"]);
+    fs::remove_dir_all(root.join(".wiki/cache"))?;
+    assert_eq!(document(&sandbox, &query)?, warm);
     Ok(())
 }
 
-/// Read-only caches serve live edits through a temporary index. An explicit
-/// rebuild must report that it cannot save the result.
-#[test_case(false; "read-only database")]
-#[test_case(true; "read-only folder")]
-fn a_read_only_cache_can_search_but_cannot_rebuild(folder: bool) -> TestResult {
-    let sandbox = Sandbox::wiki()?;
-    let page = sandbox.work().join("sea.md");
-    fs::write(&page, "walrus\n")?;
-    let built = sandbox.run(&["update", "--rebuild-retrieval"])?;
-    assert!(built.status.success(), "{built}");
+/// Checks that a temporary index serves live edits while an explicit rebuild reports the failure.
+#[test_case("retrieval.v9.db", Some(0o444); "read-only database")]
+#[test_case(".", Some(0o555); "read-only folder")]
+#[test_case("retrieval.v9.db", None; "unreadable header")]
+fn an_unusable_cache_can_search_but_cannot_rebuild(name: &str, mode: Option<u32>) -> TestResult {
+    let sandbox = wiki(&[("sea.md", "walrus\n")])?;
+    assert_eq!(paths(&document(&sandbox, PASSAGES)?), ["sea.md"]);
     let cache = sandbox.work().join(".wiki/cache");
     let database = cache.join("retrieval.v9.db");
-    let before = fs::read(&database)?;
-    let (path, mode) = if folder {
-        (&cache, 0o555)
+    let path = cache.join(name);
+    let permissions = fs::metadata(&path)?.permissions();
+    let (warning, error) = if let Some(mode) = mode {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode))?;
+        if access(&path, Access::WRITE_OK).is_ok() {
+            fs::set_permissions(&path, permissions)?;
+            return Ok(());
+        }
+        (
+            "is read-only. Restore write access to reuse the index.",
+            "read-only retrieval index",
+        )
     } else {
-        (&database, 0o444)
+        fs::write(&database, "unrecognized database")?;
+        (
+            "has an unreadable header. Stop searches and move the database and its \
+             journals aside to rebuild it.",
+            "unreadable header",
+        )
     };
-    let permissions = fs::metadata(path)?.permissions();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-    fs::write(&page, "beluga\n")?;
-    let live = sandbox.run(&["search", "beluga", "--unit", "passage"])?;
+    let before = fs::read(&database)?;
+    fs::write(sandbox.work().join("sea.md"), "beluga\n")?;
+    let live = sandbox.run(&["search", "beluga", "--unit", "passage", "--json"])?;
     assert!(live.status.success(), "{live}");
-    assert!(live.stdout.contains("sea.md"), "{live}");
+    assert_eq!(paths(&serde_json::from_str(&live.stdout)?), ["sea.md"]);
     assert_eq!(
         live.stderr,
-        "warning: Using a temporary passage index because .wiki/cache/retrieval.v9.db is \
-         read-only. Restore write access to reuse the index.\n"
+        format!(
+            "warning: Using a temporary passage index because .wiki/cache/retrieval.v9.db {warning}\n"
+        )
     );
     assert_eq!(fs::read(&database)?, before);
     sandbox.assert_refused(
         sandbox.command(&["update", "--rebuild-retrieval"]),
-        &["read-only retrieval index"],
+        &["retrieval.v9.db", error],
     )?;
-    fs::set_permissions(path, permissions)?;
+    fs::set_permissions(&path, permissions)?;
     Ok(())
 }

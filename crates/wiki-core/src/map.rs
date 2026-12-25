@@ -1346,31 +1346,3 @@ fn link_of(folder: &str) -> String {
 fn is_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
-
-#[cfg(test)]
-mod tests {
-    use test_case::test_case;
-
-    use super::Rows as _;
-    use super::Summary;
-
-    /// Checks that the separator between streamed rows completes CRLF but follows other line breaks.
-    #[test_case(&["", ""], 1, 1, 0; "two empty rows")]
-    #[test_case(&["a\r", "b"], 2, 4, 2; "CR before a separator")]
-    #[test_case(&["a\r", ""], 1, 3, 1; "final CRLF")]
-    #[test_case(&["a\u{2028}", "b"], 3, 4, 2; "Unicode break before a separator")]
-    #[test_case(&["é\r\nb", "c\u{0085}d", "e"], 5, 10, 5; "embedded line breaks")]
-    fn streamed_rows_count_line_boundaries(
-        rows: &[&str],
-        lines: usize,
-        chars: usize,
-        words: usize,
-    ) {
-        let mut summary = Summary::default();
-        for row in rows {
-            summary.row(|out| out.push_str(row));
-        }
-        let stat = summary.finish(false);
-        assert_eq!((stat.lines, stat.chars, stat.words), (lines, chars, words));
-    }
-}

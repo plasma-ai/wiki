@@ -5,32 +5,32 @@ use test_case::test_case;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::glob;
 
+/// Checks that each rule excludes the matching path, including its descendants.
+#[test_case("*", "file", ""; "the root stays visible")]
+#[test_case("/scratch.md", "scratch.md", "a/scratch.md"; "root file")]
+#[test_case("a/*.md", "a/page.md", "x/a/page.md"; "slash anchors a wildcard")]
+#[test_case("*.md", "a\nb/page.md", "a/page.MD"; "case matters")]
+#[test_case("vendor/", "src/vendor/lib/a", "src/vendored/lib/a"; "trailing slash floats")]
+#[test_case("vendor/**", "vendor/a\nb/file.md", "vendor"; "only contents")]
+#[test_case("a/**/b", "a/x/y/b", "a/x/y/bc"; "many folders")]
+#[test_case("a**b", "ab", "a/x/b"; "embedded stars stay in one segment")]
+#[test_case("[!a-c]?", "é🙂", "b1"; "two code points")]
+#[test_case("?*.[!a-c]?", "中.é🙂", "中.b1"; "Unicode around an empty star")]
+fn excluded_paths(pattern: &str, excluded: &str, kept: &str) {
+    let rules = Exclusions::new(vec![pattern.to_owned()]);
+    assert_eq!(rules.excluded_by(excluded), Some(pattern));
+    assert_eq!(rules.excluded_by(kept), None);
+}
+
 /// Checks that the first rule matching the entry or an ancestor wins, as written.
-#[test_case(&["*"], "", None; "the root")]
-#[test_case(&["/scratch.md"], "scratch.md", Some("/scratch.md"); "root file")]
-#[test_case(&["/scratch.md"], "a/scratch.md", None; "same leaf below root")]
-#[test_case(&["a/*.md"], "x/a/page.md", None; "slash anchors a wildcard")]
-#[test_case(&["*.md"], "a/page.MD", None; "case matters")]
-#[test_case(&["vendor/"], "src/vendor/lib/a", Some("vendor/"); "trailing slash floats")]
-#[test_case(&["vendor/**"], "vendor", None; "keeps the folder")]
-#[test_case(&["vendor/**"], "vendor/a/b", Some("vendor/**"); "drops its contents")]
-#[test_case(&["vendor/**"], "vendor/a\nb.md", Some("vendor/**"); "newline in a page")]
-#[test_case(&["vendor", "*.md"], "a\nb/vendor/p.md", Some("vendor"); "floating literal below a newline")]
-#[test_case(&["*.md"], "a\nb/page.md", Some("*.md"); "floating wildcard below a newline")]
-#[test_case(&["a/**/b"], "a/b", Some("a/**/b"); "zero folders")]
-#[test_case(&["a/**/b"], "a/x/y/b", Some("a/**/b"); "many folders")]
-#[test_case(&["a**b"], "a/x/b", None; "embedded stars stay in one segment")]
-#[test_case(&["a**b"], "ab", Some("a**b"); "embedded stars may be empty")]
-#[test_case(&["[!a-c]?"], "é🙂", Some("[!a-c]?"); "two code points")]
-#[test_case(&["[!a-c]?"], "b1", None; "negated range")]
-#[test_case(&["[z-a]"], "z", None; "reversed range")]
-#[test_case(&["/src", "*.md"], "src/a.md", Some("/src"); "ancestor before leaf")]
-#[test_case(&["*.md", "/src"], "src/a.md", Some("*.md"); "leaf before ancestor")]
-#[test_case(&["docs", "d*", "docs"], "docs", Some("docs"); "duplicate after a wildcard")]
-#[test_case(&["a/b", "b", "*"], "a/b", Some("a/b"); "anchored before floating")]
-fn first_exclusion(patterns: &[&str], path: &str, expected: Option<&str>) {
-    let exclusions = Exclusions::new(patterns.iter().map(|&pattern| pattern.to_owned()).collect());
-    assert_eq!(exclusions.excluded_by(path), expected);
+#[test_case(&["vendor", "*.md"], "a\nb/vendor/p.md", "vendor"; "floating literal below a newline")]
+#[test_case(&["/src", "*.md"], "src/a.md", "/src"; "ancestor before leaf")]
+#[test_case(&["*.md", "/src"], "src/a.md", "*.md"; "leaf before ancestor")]
+#[test_case(&["docs", "d*", "docs"], "docs", "docs"; "duplicate after a wildcard")]
+#[test_case(&["a/b", "b", "*"], "a/b", "a/b"; "anchored before floating")]
+fn first_exclusion(patterns: &[&str], path: &str, expected: &str) {
+    let rules = Exclusions::new(patterns.iter().map(|&pattern| pattern.to_owned()).collect());
+    assert_eq!(rules.excluded_by(path), Some(expected));
 }
 
 /// Checks that segment patterns stay within one name even when a range includes a slash.
@@ -43,12 +43,13 @@ fn first_exclusion(patterns: &[&str], path: &str, expected: Option<&str>) {
 #[test_case("[b-a!-z]", "-", false; "hyphen after dropping a reversed range")]
 #[test_case("a*b*c", "ab", false; "missing suffix")]
 #[test_case("a*b*c*d", "axbcyd", true; "empty middle run")]
-#[test_case("x", "a\nb/x", true; "newline in parent")]
+#[test_case("[z-a]", "z", false; "reversed range")]
 fn segment_boundaries(pattern: &str, path: &str, matches: bool) {
     assert_eq!(glob::translate(pattern).is_match(path), matches);
 }
 
 /// Checks that a double star spans a nonempty run, including newlines, or skips it entirely.
+#[test_case("a/**/b", "a/b", true; "zero folders")]
 #[test_case("**/a/**/b", "a//b", false; "empty folder")]
 #[test_case("**/a/**/b", "a///b", true; "slash between empty folders")]
 #[test_case("**/a/**/b", "a/x\ny/b", true; "newline in a folder")]

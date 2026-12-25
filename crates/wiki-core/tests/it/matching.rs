@@ -1,67 +1,34 @@
-//! Matches across a changing tree and the source lines behind field hits.
+//! Matching the files in a listing as the tree changes.
 
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
-use wiki_core::git::Git;
 use wiki_core::matching;
 use wiki_core::matching::Hit;
 use wiki_core::matching::MatchError;
 use wiki_core::notice::Notice;
 use wiki_core::read::ReadError;
-use wiki_core::settings::Settings;
-use wiki_core::walk::Listing;
-use wiki_core::walk::PatternSource;
 use wiki_core::walk::WalkError;
 
 use crate::support;
 use crate::support::TestResult;
-
-/// A wiki with room for a file outside its root.
-struct Wiki {
-    _guard: TempDir,
-    root: PathBuf,
-    settings: Settings,
-    git: Git,
-}
+use crate::support::Wiki;
 
 impl Wiki {
-    fn new(files: &[(&str, &str)]) -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let root = guard.path().canonicalize()?.join("wiki");
-        support::files(&root, files)?;
-        Ok(Self {
-            _guard: guard,
-            settings: Settings::new(root.clone(), Vec::new()),
-            root,
-            git: support::git(),
-        })
-    }
-
-    fn listing(&self) -> Listing<'_> {
-        Listing::new(
-            self.root.clone(),
-            PatternSource::Settings(&self.settings),
-            &self.git,
-        )
-    }
-
     /// Searches the whole tree and returns the matching source lines.
-    fn lines(&self, pattern: &str, fields: Option<&[String]>) -> Result<Vec<Hit>, MatchError> {
+    fn lines(&self, pattern: &str) -> Result<Vec<Hit>, MatchError> {
         let search = matching::compile(&self.settings, pattern, false)?;
         matching::match_lines(
             &mut self.listing(),
             &search,
             "",
-            fields,
+            None,
             false,
             support::running(),
         )
@@ -70,9 +37,8 @@ impl Wiki {
 }
 
 /// Checks that a search keeps changed pages in order and skips paths taken by links.
-#[test_case(1; "one worker")]
-#[test_case(4; "several workers")]
-fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestResult {
+#[test]
+fn changes_after_listing_keep_the_other_hits_in_order() -> TestResult {
     let wiki = Wiki::new(&[
         ("changed.md", "hit old"),
         ("deleted.md", "hit old"),
@@ -86,11 +52,7 @@ fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestRes
     ])?;
     let context = support::running();
     let search = matching::compile(&wiki.settings, "^hit", false)?;
-    let files = wiki
-        .listing()
-        .walk(&RelativePath::root(), context)
-        .result?
-        .search_files(false);
+    let files = wiki.tree()?.search_files(false);
 
     fs::write(wiki.root.join("changed.md"), "miss\r\nhit new\r\n")?;
     fs::remove_file(wiki.root.join("deleted.md"))?;
@@ -113,10 +75,7 @@ fn changes_after_listing_keep_the_other_hits_in_order(workers: usize) -> TestRes
     fs::write(elsewhere.join("sub/page.md"), "hit outside")?;
     symlink(elsewhere, moved)?;
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(workers)
-        .build()?;
-    let run = pool.install(|| matching::find_lines(&wiki.root, &files, &search, None, context));
+    let run = matching::find_lines(&wiki.root, &files, &search, None, context);
     assert!(run.notices.is_empty(), "{:?}", run.notices);
     let hits = run.result?;
     let rows: Vec<_> = hits
@@ -146,11 +105,7 @@ fn the_first_unreadable_file_limits_the_warnings(workers: usize) -> TestResult {
     ])?;
     let context = support::running();
     let search = matching::compile(&wiki.settings, "hit", false)?;
-    let files = wiki
-        .listing()
-        .walk(&RelativePath::root(), context)
-        .result?
-        .search_files(false);
+    let files = wiki.tree()?.search_files(false);
     let index = wiki.root.join("notes/_index.md");
     let pipe = wiki.root.join("notes/pipe.md");
     fs::remove_file(&index)?;
@@ -203,14 +158,14 @@ fn permission_errors_name_the_failed_read_or_walk() -> TestResult {
         return Ok(());
     }
     assert!(matches!(
-        wiki.lines("hit", None),
+        wiki.lines("hit"),
         Err(MatchError::Read(ReadError::Os { path, error }))
             if path == page && error.kind() == io::ErrorKind::PermissionDenied
     ));
     fs::set_permissions(&page, fs::Permissions::from_mode(0o644))?;
     let folder = wiki.root.join("notes");
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
-    let result = wiki.lines("hit", None);
+    let result = wiki.lines("hit");
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
     assert!(matches!(
         result,
@@ -220,49 +175,14 @@ fn permission_errors_name_the_failed_read_or_walk() -> TestResult {
     Ok(())
 }
 
-/// Checks that each field hit keeps its source line, even on a continuation or a damaged block.
-#[test]
-fn a_field_match_uses_the_value_on_each_physical_line() -> TestResult {
-    let wiki = Wiki::new(&[
-        ("bare.md", "Kiwi\n"),
-        ("block.md", "---\ndesc: >\n  desc: folded\n---\nKiwi\n"),
-        (
-            "broken.md",
-            "---\nname: [broken\n\u{feff}\u{feff}desc: Kiwi\n---\n",
-        ),
-        ("flow.md", "---\n{desc: Kiwi}\n---\n"),
-        ("indented.md", "---\n  desc: Kiwi\n---\n"),
-        (
-            "marked.md",
-            "---\nname: ok\n\u{feff}\u{feff}desc: Kiwi\n---\n",
-        ),
-        ("plain.md", "---\nname: [broken\ndesc: desc: plain\n---\n"),
-    ])?;
-    let fields = [String::from("desc")];
-    let hits = wiki.lines("^(Kiwi|desc: folded|desc: plain)$", Some(&fields))?;
-    let rows: Vec<_> = hits
-        .iter()
-        .map(|hit| (hit.path.as_str(), hit.line_number, hit.line.as_str()))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            ("block.md", 3, "  desc: folded"),
-            ("broken.md", 3, "\u{feff}\u{feff}desc: Kiwi"),
-            ("marked.md", 3, "\u{feff}\u{feff}desc: Kiwi"),
-            ("plain.md", 3, "desc: desc: plain"),
-        ]
-    );
-    Ok(())
-}
-
 /// Checks that a match at the far end of a long Unicode line returns the entire line.
 #[test]
 fn a_long_line_is_neither_split_nor_truncated() -> TestResult {
-    let line = format!("{} é needle!", "x".repeat(1 << 20));
+    const MIB: usize = 1024 * 1024;
+    let line = format!("{} é needle!", "x".repeat(MIB));
     let wiki = Wiki::new(&[("long.md", &format!("intro\n{line}\n"))])?;
     for pattern in ["needle!$", r"(?<=é )needle\b"] {
-        let hits = wiki.lines(pattern, None)?;
+        let hits = wiki.lines(pattern)?;
         assert_eq!(hits.len(), 1, "{pattern}");
         assert_eq!(hits[0].line_number, 2, "{pattern}");
         assert!(hits[0].line == line, "{pattern}");

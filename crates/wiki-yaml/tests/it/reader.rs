@@ -153,33 +153,22 @@ fn document_directives_preserve_order_and_expand_the_used_handle() -> TestResult
             flow: false,
         }
     );
-    assert_eq!(
-        kinds[3],
-        EventKind::MappingStart {
-            anchor: None,
-            tag: None,
-            flow: true,
-            implicit: true,
-        }
-    );
-    assert_eq!(
-        kinds[5],
-        EventKind::SequenceStart {
-            anchor: None,
-            tag: None,
-            flow: true,
-            implicit: true,
-        }
-    );
-    assert_eq!(
-        kinds[7..],
-        [
-            EventKind::SequenceEnd,
-            EventKind::MappingEnd,
-            EventKind::SequenceEnd,
-            EventKind::DocumentEnd { explicit: true },
-            EventKind::StreamEnd,
-        ]
+    assert!(
+        matches!(
+            &kinds[3..],
+            [
+                EventKind::MappingStart { anchor: None, tag: None, flow: true, implicit: true },
+                EventKind::Scalar { value, .. },
+                EventKind::SequenceStart { anchor: None, tag: None, flow: true, implicit: true },
+                EventKind::Alias { anchor },
+                EventKind::SequenceEnd,
+                EventKind::MappingEnd,
+                EventKind::SequenceEnd,
+                EventKind::DocumentEnd { explicit: true },
+                EventKind::StreamEnd,
+            ] if value == "k" && anchor == "a"
+        ),
+        "{kinds:?}"
     );
     Ok(())
 }
@@ -208,7 +197,7 @@ fn invalid_tag_bytes_do_not_end_the_stream() -> TestResult {
 
 /// Checks that the first error ends the stream and identifies the source in libyaml's words.
 #[test_case(
-    "\u{feff}é: \u{1}", 0,
+    "\u{feff}é: \u{1}",
     &ReadError::Reader {
         problem: "control characters are not allowed".to_owned(),
         offset: 7, value: Some(1),
@@ -216,7 +205,7 @@ fn invalid_tag_bytes_do_not_end_the_stream() -> TestResult {
     "control characters are not allowed at byte 7" ; "raw control"
 )]
 #[test_case(
-    "\u{feff}# é\r\n\"\\x", 1,
+    "\u{feff}# é\r\n\"\\x",
     &ReadError::Scanner {
         problem: "did not find expected hexdecimal number".to_owned(),
         problem_mark: mark(12, 1, 3),
@@ -228,7 +217,7 @@ fn invalid_tag_bytes_do_not_end_the_stream() -> TestResult {
     "did not find expected hexdecimal number at line 2, column 4" ; "incomplete escape"
 )]
 #[test_case(
-    "%YAML 1.3\n---\n", 1,
+    "%YAML 1.3\n---\n",
     &ReadError::Parser {
         problem: "found incompatible YAML document".to_owned(),
         problem_mark: mark(0, 0, 0), context: None,
@@ -236,7 +225,7 @@ fn invalid_tag_bytes_do_not_end_the_stream() -> TestResult {
     "found incompatible YAML document at line 1, column 1" ; "unsupported version"
 )]
 #[test_case(
-    "\u{feff}é: [中", 6,
+    "\u{feff}é: [中",
     &ReadError::Parser {
         problem: "did not find expected ',' or ']'".to_owned(),
         problem_mark: mark(11, 1, 0),
@@ -247,25 +236,13 @@ fn invalid_tag_bytes_do_not_end_the_stream() -> TestResult {
     },
     "did not find expected ',' or ']' at line 2, column 1" ; "unfinished collection"
 )]
-fn first_error_is_terminal(
-    text: &str,
-    preceding: usize,
-    expected: &ReadError,
-    message: &str,
-) -> TestResult {
+fn first_error_is_terminal(text: &str, expected: &ReadError, message: &str) {
     let mut reader = Reader::new(text);
-    for _ in 0..preceding {
-        reader.next().expect("event before the error")?;
-    }
-    let error = reader
-        .next()
-        .expect("terminal item")
-        .expect_err("invalid YAML");
+    let error = reader.by_ref().find_map(Result::err).expect("invalid YAML");
     assert!(reader.next().is_none());
     drop(reader);
     assert_eq!(&error, expected);
     assert_eq!(error.to_string(), message);
-    Ok(())
 }
 
 /// Checks that a simple key fits up to 1,024 code points at every UTF-8 width.

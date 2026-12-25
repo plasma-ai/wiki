@@ -4,17 +4,16 @@ use std::fs;
 use std::io;
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::process::Stdio;
 
 use serde_json::Value;
+use serde_json::json;
 use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
-use crate::support::git;
 use crate::support::signal;
 use crate::support::spawned::Spawned;
 
@@ -180,10 +179,27 @@ fn combined_streams_keep_write_order() -> TestResult {
     Ok(())
 }
 
-/// Checks that skipping an index reports the edit without claiming its planned link.
-#[test_case(&["update"] ; "condensed")]
-#[test_case(&["update", "--full"] ; "full")]
-fn a_skipped_index_reports_no_added_link(args: &[&str]) -> TestResult {
+/// Checks that skipped writes preserve both edits and report no adoption or added links.
+#[test_case(
+    &["update"],
+    "warning: Skipped 2 concurrently-edited files (re-run `wiki update`)\n\
+     hint: Run with --full to list each line.\nUpdated 0 files.\n";
+    "an update can list the skipped files"
+)]
+#[test_case(
+    &["update", "--full"],
+    "warning: Skipping b.md: changed during update; re-run `wiki update`\n\
+     warning: Skipping _index.md: changed during update; re-run `wiki update`\n\
+     Updated 0 files.\n";
+    "the full report names each edit"
+)]
+#[test_case(
+    &["new", "tools", "--desc", "Tools.", "--content", "Start here."],
+    "warning: Skipped 2 concurrently-edited files (re-run `wiki update`)\n\
+     Created tools/_index.md.\n";
+    "a preview cannot list concurrent edits"
+)]
+fn a_sweep_reports_only_completed_writes(args: &[&str], stderr: &str) -> TestResult {
     let sandbox = draft()?;
     let root = sandbox.work();
     let index = root.join("_index.md");
@@ -194,28 +210,27 @@ fn a_skipped_index_reports_no_added_link(args: &[&str]) -> TestResult {
     sandbox.git(&root, &["add", "_index.md"])?;
     sandbox.git(&root, &["commit", "-qm", "Published index"])?;
     fs::write(&index, &draft)?;
+    fs::write(root.join("b.md"), "Text.\n")?;
 
     // Git reads the committed index after planning and before the write.
-    let program = sandbox.home().join("git");
-    fs::write(
-        &program,
-        "#!/bin/sh\nfor arg; do\n  if [ \"$arg\" = cat-file ]; then echo Edit. >> \"$INDEX\"; fi\ndone\n\
-         exec \"$REAL_GIT\" \"$@\"\n",
-    )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
     let mut command = sandbox.command(args);
-    command
-        .env("PATH", sandbox.home())
-        .env("INDEX", &index)
-        .env("REAL_GIT", git::real_git()?);
+    sandbox.substitute_git(
+        &mut command,
+        r#"for arg; do
+    if [ "$arg" = cat-file ]; then
+        echo Edit. >> "$ROOT/_index.md"
+        echo Edit. >> "$ROOT/b.md"
+    fi
+done
+exec "$REAL_GIT" "$@""#,
+    )?;
+    command.env("ROOT", &root);
     let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
     assert_eq!(output.stdout, "");
-    assert_eq!(
-        output.stderr,
-        "warning: Skipping _index.md: changed during update; re-run `wiki update`\nUpdated 0 files.\n"
-    );
+    assert_eq!(output.stderr, stderr);
     assert_eq!(fs::read_to_string(index)?, format!("{draft}Edit.\n"));
+    assert_eq!(fs::read_to_string(root.join("b.md"))?, "Text.\nEdit.\n");
     Ok(())
 }
 
@@ -283,8 +298,11 @@ fn a_quoted_warning_keeps_the_original_path_in_json() -> TestResult {
     );
     let report: Value = serde_json::from_str(&output.stdout)?;
     assert_eq!(
-        report["notes"][0]["text"],
-        format!("[ROOT]/work/{name}: inside the wiki at [ROOT]/work; using that root")
+        report["notes"][0],
+        json!({
+            "severity": "note", "kind": "resolver_notice",
+            "text": format!("[ROOT]/work/{name}: inside the wiki at [ROOT]/work; using that root")
+        })
     );
     Ok(())
 }

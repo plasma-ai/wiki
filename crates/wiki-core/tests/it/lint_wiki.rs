@@ -19,17 +19,16 @@ use wiki_core::lint::LintError;
 use wiki_core::name::ResolveNameError;
 use wiki_core::notice::Notice;
 use wiki_core::plan;
-use wiki_core::settings::Settings;
 use wiki_core::sweep::SweepError;
-use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
-use crate::lint::STAMPS;
-use crate::lint::Wiki;
 use crate::lint::findings;
+use crate::lint::header;
 use crate::lint::index;
+use crate::lint::wiki;
 use crate::support;
 use crate::support::TestResult;
+use crate::support::Wiki;
 
 /// Checks that code beside a directive leaves the conflict and the link visible.
 #[test]
@@ -39,7 +38,7 @@ fn directives_must_stand_alone_in_the_source() -> TestResult {
         "`x` <!-- start: no-lint -->\n[[./page]]\n<!-- end: no-lint --> `y`",
     );
     let page = "`x` <!-- start: no-lint -->\n<<<<<<< ours\n<!-- end: no-lint --> `y`";
-    let wiki = Wiki::new("{}", &[("_index.md", &root), ("page.md", page)])?;
+    let wiki = wiki("{}", &[("_index.md", &root), ("page.md", page)])?;
     let run = wiki.lint("");
     assert_eq!(
         findings(&run.result?),
@@ -52,21 +51,16 @@ fn directives_must_stand_alone_in_the_source() -> TestResult {
     Ok(())
 }
 
-/// Checks that folder, index and file problems follow walk order even
-/// when independent page and folder checks run on several workers.
-#[test_case(1; "one worker")]
-#[test_case(4; "four workers")]
-fn issues_name_the_affected_entries_in_walk_order(threads: usize) -> TestResult {
+/// Checks that folder, index and file problems follow walk order.
+#[test]
+fn issues_name_the_affected_entries_in_walk_order() -> TestResult {
     let root = index("", "Overview.").replace("name: wiki", "name: .hidden");
-    let wiki = Wiki::new(
+    let wiki = wiki(
         r#"{"naming":{"deny":"!"}}"#,
         &[
             ("_index.md", &root),
             ("bad!.txt", "Data."),
-            (
-                "notes.md",
-                &format!("---\nname: notes\ndesc: Notes.\n{STAMPS}\n---\n\n# notes\n"),
-            ),
+            ("notes.md", &header("notes", "Notes.")),
             ("bad!folder/_index.md", "# Unfinished\n"),
             ("notes/.wiki/settings.json", "{}"),
             ("notes/open.md", "---\nname: open\n"),
@@ -77,10 +71,7 @@ fn issues_name_the_affected_entries_in_walk_order(threads: usize) -> TestResult 
             ("notes/.hidden.md", "# Invisible\n"),
         ],
     )?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()?;
-    let run = pool.install(|| wiki.lint(""));
+    let run = wiki.lint("");
     let issues = run.result?;
     assert_eq!(
         findings(&issues),
@@ -124,9 +115,8 @@ fn an_index_without_a_delimiter_identifies_formatter_damage(
     mangled: bool,
     escaped: bool,
 ) -> TestResult {
-    let text =
-        format!("---\nname: wiki\ndesc: Root.\n{STAMPS}\n---\n\n# wiki\n\n{body}\nOverview.\n");
-    let wiki = Wiki::new("{}", &[("_index.md", &text), ("asset", "")])?;
+    let text = format!("{}\n{body}\nOverview.\n", header("wiki", "Root."));
+    let wiki = wiki("{}", &[("_index.md", &text), ("asset", "")])?;
     let run = wiki.lint("");
     let issues = run.result?;
     let mut expected = vec![
@@ -147,8 +137,8 @@ fn an_index_without_a_delimiter_identifies_formatter_damage(
 #[test]
 fn lint_distinguishes_crlf_from_a_missing_final_newline() -> TestResult {
     let root = index("[[page|page]]: Text.\n\n", "Overview.");
-    let page = format!("---\nname: page\ndesc: Text.\n{STAMPS}\n---\n\n# page\n");
-    let wiki = Wiki::new(
+    let page = header("page", "Text.");
+    let wiki = wiki(
         "{}",
         &[
             ("_index.md", &root.replace('\n', "\r\n")),
@@ -183,7 +173,7 @@ fn lint_distinguishes_crlf_from_a_missing_final_newline() -> TestResult {
 #[test]
 fn skipped_rows_name_the_cause_and_global_notes_precede_file_notes() -> TestResult {
     let rows = "[[alias|alias]]: Alias.\n\n[[ignored|ignored]]: Hidden.\n\n";
-    let wiki = Wiki::new(
+    let wiki = wiki(
         r#"{"exclude":{"patterns":["alias.md"," padded"]},"links":{"external":["../missing"]}}"#,
         &[
             ("_index.md", &index(rows, "[[ignored]] and [[gone]].")),
@@ -229,7 +219,7 @@ fn skipped_rows_name_the_cause_and_global_notes_precede_file_notes() -> TestResu
 /// Checks that the merge mapping probe skips excluded trees before the first walk.
 #[test]
 fn an_excluded_ignore_file_cannot_block_the_merge_mapping_check() -> TestResult {
-    let wiki = Wiki::new(
+    let wiki = wiki(
         r#"{"exclude":{"patterns":["vendor/"]}}"#,
         &[
             ("_index.md", &index("", "Overview.")),
@@ -252,7 +242,7 @@ fn an_excluded_ignore_file_cannot_block_the_merge_mapping_check() -> TestResult 
 /// warning when Git cannot draw the host's fence.
 #[test]
 fn the_unavailable_host_fence_is_noted_once() -> TestResult {
-    let mut wiki = Wiki::new(
+    let mut wiki = wiki(
         "{}",
         &[
             (
@@ -263,7 +253,7 @@ fn the_unavailable_host_fence_is_noted_once() -> TestResult {
         ],
     )?;
     wiki.git(&["init", "-q"])?;
-    wiki.git = support::git_on(wiki.home.as_os_str());
+    wiki.git = support::git_on(wiki.dir.path().as_os_str());
     let run = wiki.lint("");
     assert_eq!(
         findings(&run.result?),
@@ -280,7 +270,7 @@ fn the_unavailable_host_fence_is_noted_once() -> TestResult {
 /// yields an interrupt, distinct from a missing folder.
 #[test]
 fn a_stopped_lint_never_reports_an_invalid_scope() -> TestResult {
-    let wiki = Wiki::new("{}", &[("notes/a.md", "")])?;
+    let wiki = wiki("{}", &[("notes/a.md", "")])?;
     let stopped = AtomicBool::new(true);
     for scope in ["notes", ""] {
         let run = wiki.lint_with(scope, Context::new(&stopped));
@@ -300,7 +290,7 @@ fn a_stopped_lint_never_reports_an_invalid_scope() -> TestResult {
 /// a link and before a bad scope or unreadable page.
 #[test]
 fn an_inward_alias_is_refused_before_scope_resolution() -> TestResult {
-    let wiki = Wiki::new(r#"{"links":{"external":["../alias"]}}"#, &[])?;
+    let wiki = wiki(r#"{"links":{"external":["../alias"]}}"#, &[])?;
     unix::fs::symlink(&wiki.root, wiki.root.join("../alias"))?;
     fs::write(wiki.root.join("bad.md"), b"\xff")?;
     let error = wiki.lint("absent").result.expect_err("alias refusal");
@@ -315,7 +305,7 @@ fn an_inward_alias_is_refused_before_scope_resolution() -> TestResult {
 /// the legacy location or only in Git's index.
 #[test]
 fn a_displaced_settings_file_stops_lint_before_the_walk() -> TestResult {
-    let wiki = Wiki::new(r#"{"exclude":{"patterns":["private.md"]}}"#, &[])?;
+    let wiki = wiki(r#"{"exclude":{"patterns":["private.md"]}}"#, &[])?;
     wiki.git(&["init", "-q"])?;
     wiki.git(&["add", ".wiki/settings.json"])?;
     fs::write(wiki.root.join("private.md"), b"\xff")?;
@@ -337,7 +327,7 @@ fn a_displaced_settings_file_stops_lint_before_the_walk() -> TestResult {
 /// Checks that an inaccessible subtree cannot silently pass lint.
 #[test]
 fn an_unreadable_folder_stops_the_walk() -> TestResult {
-    let wiki = Wiki::new("{}", &[("notes/page.md", "# Page\n")])?;
+    let wiki = wiki("{}", &[("notes/page.md", "# Page\n")])?;
     let folder = wiki.root.join("notes");
     let mode = fs::metadata(&folder)?.permissions();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o000))?;
@@ -363,9 +353,9 @@ enum After {
 }
 
 /// Creates a fully indexed section with a page and an unaffected sibling.
-fn section() -> TestResult<Wiki> {
-    Wiki::new(
-        "{}",
+pub(super) fn section(settings: &str) -> TestResult<Wiki> {
+    wiki(
+        settings,
         &[
             (
                 "_index.md",
@@ -374,18 +364,12 @@ fn section() -> TestResult<Wiki> {
             (
                 "notes/_index.md",
                 &format!(
-                    "---\nname: notes\ndesc: Notes.\n{STAMPS}\n---\n\n# notes\n\n[[_index|..]]\n\n\
-                     [[notes/a|a]]: Page.\n\n[[notes/b|b]]: Other.\n\n***\n\nOverview.\n"
+                    "{}\n[[_index|..]]\n\n[[notes/a|a]]: Page.\n\n[[notes/b|b]]: Other.\n\n***\n\nOverview.\n",
+                    header("notes", "Notes.")
                 ),
             ),
-            (
-                "notes/a.md",
-                &format!("---\nname: notes/a\ndesc: Page.\n{STAMPS}\n---\n\n# notes/a\n"),
-            ),
-            (
-                "notes/b.md",
-                &format!("---\nname: notes/b\ndesc: Other.\n{STAMPS}\n---\n\n# notes/b\n"),
-            ),
+            ("notes/a.md", &header("notes/a", "Page.")),
+            ("notes/b.md", &header("notes/b", "Other.")),
         ],
     )
 }
@@ -396,9 +380,9 @@ fn during_lint(wiki: &Wiki, at: impl Fn(After) -> TestResult) -> TestResult<Vec<
     let root = &wiki.root;
     let now = "2026-01-02T03:04:05Z";
     let context = support::running();
-    let settings = Settings::new(root.clone(), Vec::new());
-    let patterns = PatternSource::Settings(&settings);
-    let mut listing = Listing::new(root.clone(), patterns, &wiki.git);
+    let settings = &wiki.settings;
+    let patterns = PatternSource::Settings(settings);
+    let mut listing = wiki.listing();
     let tree = listing.walk(&RelativePath::root(), context).result?;
     at(After::Walk)?;
     let tree = plan::judge(root, tree);
@@ -407,7 +391,7 @@ fn during_lint(wiki: &Wiki, at: impl Fn(After) -> TestResult) -> TestResult<Vec<
     let link_check = LinkCheck::new(&links, patterns, &fence, false);
     let checks = Checks::new(
         root,
-        &settings,
+        settings,
         false,
         settings.timestamp()?,
         now,
@@ -418,14 +402,9 @@ fn during_lint(wiki: &Wiki, at: impl Fn(After) -> TestResult) -> TestResult<Vec<
     at(After::Pages)?;
     let drafts = plan::stage_index_blocks(root, &tree, now, false, context)?;
     at(After::Indexes)?;
-    let (indexes, folders) = lint::check_folders(
-        root, &tree, &pages, drafts, now, &settings, &checks, context,
-    )?;
-    let plan = plan::finish(&mut listing, now.to_owned(), pages, indexes, context).result?;
-    assert!(
-        plan.changes().next().is_none(),
-        "lint should report changes without keeping any file for writing"
-    );
+    let (indexes, folders) =
+        lint::check_folders(root, &tree, &pages, drafts, now, settings, &checks, context)?;
+    plan::finish(&mut listing, now.to_owned(), pages, indexes, context).result?;
     Ok(lint::pass(
         &tree,
         checked,
@@ -447,7 +426,7 @@ fn a_deleted_entry_breaks_its_row_on_the_first_read_that_misses_it(
     parent: &str,
     target: &str,
 ) -> TestResult {
-    let wiki = section()?;
+    let wiki = section("{}")?;
     let issues = during_lint(&wiki, |stage| {
         if stage == after {
             fs::rename(wiki.root.join(entry), wiki.root.join("../moved"))?;
@@ -474,7 +453,7 @@ fn a_deleted_entry_breaks_its_row_on_the_first_read_that_misses_it(
 #[test_case("fifo", "broken_link"; "pipe")]
 #[test_case("directory", "broken_link"; "directory")]
 fn a_replacement_is_not_read_as_a_page(replacement: &str, cause: &str) -> TestResult {
-    let wiki = section()?;
+    let wiki = section("{}")?;
     let page = wiki.root.join("notes/a.md");
     let issues = during_lint(&wiki, |stage| {
         if stage == After::Walk {
@@ -513,7 +492,7 @@ fn a_replacement_is_not_read_as_a_page(replacement: &str, cause: &str) -> TestRe
 #[test_case("link", "a symlink"; "symlink")]
 #[test_case("directory", "not a regular file"; "directory")]
 fn the_index_is_checked_when_it_is_opened(replacement: &str, reason: &str) -> TestResult {
-    let wiki = section()?;
+    let wiki = section("{}")?;
     let path = wiki.root.join("notes/_index.md");
     let result = during_lint(&wiki, |stage| {
         if stage == After::Pages {

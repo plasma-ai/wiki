@@ -3,98 +3,103 @@
 use std::fs;
 use std::os::unix;
 use std::process::Command;
-use std::process::Stdio;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use serde_json::json;
 use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
-use crate::support::spawned::Spawned;
+use crate::support::retrieval::wiki;
 
 /// The parent has its own order and descriptions. Only the counts see the unlinked page.
 fn drifting_wiki() -> TestResult<Sandbox> {
-    let sandbox = Sandbox::wiki()?;
-    let root = sandbox.work();
-    fs::create_dir(root.join("notes"))?;
-    fs::create_dir(root.join("loose"))?;
-    fs::write(
-        root.join("_index.md"),
-        "# work\n\n[[z|z]]: Gone.\n[[notes/_index|notes/]]: Field notes.\n[[loose/_index|loose/]]: ...\n***\n",
-    )?;
-    fs::write(
-        root.join("notes/_index.md"),
-        "---\nname: notes\ndesc: From the child.\n---\n\n# notes\n[[_index|..]]\n\
-        [[notes/p|[docs] p]]: Cached résumé.\n[[notes/raw.txt|[raw] raw.txt]]: ...\n***\n",
-    )?;
-    fs::write(
-        root.join("notes/p.md"),
-        "---\ndesc: Changed.\n---\n\n# p\n\nTwo words.\n",
-    )?;
-    fs::write(root.join("notes/raw.txt"), "text attachment\n")?;
-    fs::write(root.join("notes/unlinked.md"), "one\n")?;
-    fs::write(root.join("loose/hidden.md"), "no index\n")?;
-    Ok(sandbox)
+    wiki(&[
+        (
+            "_index.md",
+            "# work\n\n[[z|z]]: Gone.\n[[notes/_index|notes/]]: Field notes.\n[[loose/_index|loose/]]: ...\n***\n",
+        ),
+        (
+            "notes/_index.md",
+            "---\nname: notes\ndesc: From the child.\n---\n\n# notes\n[[_index|..]]\n\
+             [[notes/p|[docs] p]]: Cached résumé.\n[[notes/raw.txt|[raw] raw.txt]]: ...\n***\n",
+        ),
+        (
+            "notes/p.md",
+            "---\ndesc: Changed.\n---\n\n# p\n\nTwo words.\n",
+        ),
+        ("notes/raw.txt", "text attachment\n"),
+        ("notes/unlinked.md", "one\n"),
+        ("loose/hidden.md", "no index\n"),
+    ])
 }
 
-/// Checks that the tree follows parent rows and the summary counts just the visible text.
-#[test_case(&[], "z (broken): Gone.\nnotes/: Field notes.\n  [docs] p: Cached résumé.\n  [raw] raw.txt\nloose/ (unindexed)"; "parent order and descriptions")]
-#[test_case(&["--depth", "0", "--category", "docs"], "notes/: Field notes."; "child matches below the depth limit")]
-#[test_case(&["--markdown", "--category", "raw,docs"], "notes/: Field notes.\n  [docs] p: Cached résumé."; "only matching Markdown pages")]
-#[test_case(&["--markdown", "--no-markdown", "--category", "raw,docs", "--no-desc"], "notes/\n  [raw] raw.txt"; "last filter wins")]
-#[test_case(&["--category", ""], "z (broken): Gone.\nnotes/: Field notes.\nloose/ (unindexed)"; "uncategorized rows")]
-#[test_case(&["notes", "--category", "docs", "--desc-limit", "10"], "[docs] p: Cached ..."; "scoped tree and clipped description")]
-fn filters_and_stats_use_the_same_index_rows(args: &[&str], expected: &str) -> TestResult {
-    let sandbox = drifting_wiki()?;
+/// Checks both streams of a map without word counts.
+fn check_map(sandbox: &Sandbox, args: &[&str], text: &str, warnings: &str) -> TestResult {
     let mut command = sandbox.command(&["map", "--no-words"]);
     command.args(args);
-    let tree = sandbox.observe(command)?;
-    assert!(tree.status.success(), "{tree}");
-    assert_eq!(tree.stdout, format!("{expected}\n"));
-    assert_eq!(tree.stderr, "");
+    let output = sandbox.observe(command)?;
+    assert!(output.status.success(), "{args:?}: {output}");
+    assert_eq!(output.stdout, text, "{args:?}");
+    assert_eq!(output.stderr, warnings, "{args:?}");
+    Ok(())
+}
 
-    let mut command = sandbox.command(&["map", "--no-words", "--stat"]);
-    command.args(args);
-    let stats = sandbox.observe(command)?;
-    assert!(stats.status.success(), "{stats}");
-    let lines = expected.lines().count();
-    let unit = if lines == 1 { "line" } else { "lines" };
-    let chars = expected.chars().count();
-    let words = expected.split_whitespace().count();
-    assert_eq!(
-        stats.stdout,
-        format!("{lines} {unit}, {chars} chars, {words} words\n")
-    );
-    assert_eq!(stats.stderr, "");
+/// Checks that filters preserve the parent index's labels, descriptions and order.
+#[test_case(&[], "z (broken): Gone.\nnotes/: Field notes.\n  [docs] p: Cached résumé.\n  [raw] raw.txt\nloose/ (unindexed)\n"; "parent order and descriptions")]
+#[test_case(&["--depth", "0", "--category", "docs"], "notes/: Field notes.\n"; "child matches below the depth limit")]
+#[test_case(&["--markdown", "--category", "raw,docs"], "notes/: Field notes.\n  [docs] p: Cached résumé.\n"; "only matching Markdown pages")]
+#[test_case(&["--markdown", "--no-markdown", "--category", "raw,docs", "--no-desc"], "notes/\n  [raw] raw.txt\n"; "last filter wins")]
+#[test_case(&["--category", ""], "z (broken): Gone.\nnotes/: Field notes.\nloose/ (unindexed)\n"; "uncategorized rows")]
+#[test_case(&["notes", "--category", "docs", "--desc-limit", "10"], "[docs] p: Cached ...\n"; "scoped tree and clipped description")]
+#[test_case(&["notes", "--category", "docs", "--desc-limit", "10", "--stat"], "1 line, 20 chars, 4 words\n"; "size after clipping")]
+fn filters_follow_the_index(args: &[&str], expected: &str) -> TestResult {
+    let sandbox = drifting_wiki()?;
+    check_map(&sandbox, args, expected, "")?;
     assert!(!sandbox.work().join(".wiki/cache").try_exists()?);
     Ok(())
 }
 
+/// Checks that a line break in the truncation mark counts as part of the displayed tree.
+#[test_case("\r", "2 lines, 7 chars, 3 words\n"; "CR before the row separator")]
+#[test_case("\u{2028}", "3 lines, 7 chars, 3 words\n"; "Unicode line break")]
+#[test_case("\r\n", "3 lines, 8 chars, 3 words\n"; "embedded CRLF")]
+fn stats_count_the_rendered_line_breaks(mark: &str, summary: &str) -> TestResult {
+    let settings = json!({
+        "map": {"ellipsis": mark, "desc_limit": 1 + mark.chars().count()}
+    });
+    let sandbox = wiki(&[
+        (".wiki/settings.json", &settings.to_string()),
+        ("_index.md", "[[a|a]]: élan\n[[b|b]]\n***\n"),
+        ("a.md", ""),
+        ("b.md", ""),
+    ])?;
+    check_map(&sandbox, &[], &format!("a: é{mark}\nb\n"), "")?;
+    check_map(&sandbox, &["--stat"], summary, "")
+}
+
 /// Checks that repeated folder rows keep their labels but expand and warn only once.
-#[test_case(&[], "first/\n  [docs] p\nalso/", "3 lines, 23 chars, 4 words"; "tree")]
-#[test_case(&["--category", "docs"], "first/\n  [docs] p\nalso/", "3 lines, 23 chars, 4 words"; "matching descendant")]
-#[test_case(&["--category", "none"], "No entries match.", "0 lines, 0 chars, 0 words"; "hidden folder")]
-fn a_repeated_folder_is_expanded_once(args: &[&str], tree: &str, summary: &str) -> TestResult {
-    let sandbox = drifting_wiki()?;
-    let root = sandbox.work();
-    fs::write(
-        root.join("_index.md"),
-        "[[notes/_index|first/]]\n[[notes/_index|also/]]\n***\n",
-    )?;
-    fs::write(root.join("notes/_index.md"), "[[notes/p|[docs] p]]\n")?;
-    for (option, expected) in [(&[][..], tree), (&["--stat"][..], summary)] {
-        let mut command = sandbox.command(&["map", "--no-words"]);
-        command.args(args).args(option);
-        let output = sandbox.observe(command)?;
-        assert!(output.status.success(), "{output}");
-        assert_eq!(output.stdout, format!("{expected}\n"));
-        assert_eq!(
-            output.stderr,
-            "warning: notes/_index.md is missing its *** delimiter; run `wiki update`\n"
-        );
-    }
-    Ok(())
+#[test_case(&[], "first/\n  [docs] p\nalso/\n"; "tree")]
+#[test_case(&["--category", "docs"], "first/\n  [docs] p\nalso/\n"; "matching descendant")]
+#[test_case(&["--category", "docs", "--stat"], "3 lines, 23 chars, 4 words\n"; "size")]
+#[test_case(&["--category", "none"], "No entries match.\n"; "hidden folder")]
+#[test_case(&["--category", "none", "--stat"], "0 lines, 0 chars, 0 words\n"; "hidden size")]
+fn a_repeated_folder_is_expanded_once(args: &[&str], expected: &str) -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "_index.md",
+            "[[notes/_index|first/]]\n[[notes/_index|also/]]\n***\n",
+        ),
+        ("notes/_index.md", "[[notes/p|[docs] p]]\n"),
+        ("notes/p.md", ""),
+    ])?;
+    check_map(
+        &sandbox,
+        args,
+        expected,
+        "warning: notes/_index.md is missing its *** delimiter; run `wiki update`\n",
+    )
 }
 
 /// Checks that an alias retained by update leads to the folder left after exact matches.
@@ -119,25 +124,9 @@ fn a_unicode_alias_and_an_exact_link_reach_distinct_subtrees() -> TestResult {
     assert!(updated.status.success(), "{updated}");
     assert!(fs::read_to_string(root.join("_index.md"))?.contains("[[Å/_index|"));
 
-    for filter in [&[][..], &["--category", "docs"][..]] {
-        let mut command = sandbox.command(&["map", "--no-words", "--no-desc"]);
-        command.args(filter);
-        let tree = sandbox.observe(command)?;
-        assert!(tree.status.success(), "{tree}");
-        assert_eq!(
-            tree.stdout,
-            "alias/\n  [docs] bravo\nexact/\n  [docs] alpha\n"
-        );
-        assert_eq!(tree.stderr, "");
-
-        let mut command = sandbox.command(&["map", "--no-words", "--no-desc", "--stat"]);
-        command.args(filter);
-        let stats = sandbox.observe(command)?;
-        assert!(stats.status.success(), "{stats}");
-        assert_eq!(stats.stdout, "4 lines, 43 chars, 6 words\n");
-        assert_eq!(stats.stderr, "");
-    }
-    Ok(())
+    let expected = "alias/\n  [docs] bravo\nexact/\n  [docs] alpha\n";
+    check_map(&sandbox, &["--no-desc"], expected, "")?;
+    check_map(&sandbox, &["--no-desc", "--category", "docs"], expected, "")
 }
 
 /// Checks that counts include every Markdown body and stay current even if the cache cannot be saved.
@@ -151,7 +140,7 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
     fs::write(&legacy, r#"{"notes/p.md": 99}"#)?;
     let counts = cache.join("word_counts.v2.json");
     let unlinked = root.join("notes/unlinked.md");
-    let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let start = SystemTime::UNIX_EPOCH;
     let page = fs::File::options().write(true).open(&unlinked)?;
     page.set_modified(start)?;
     let check = |total: u32| -> TestResult {
@@ -179,9 +168,17 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
     page.set_modified(later)?;
     check(18)?;
 
-    fs::write(&counts, "{")?;
-    check(18)?;
-    assert!(fs::metadata(&counts)?.len() > 1);
+    let current = fs::read(&counts)?;
+    let stale = json!({"notes/unlinked.md": {
+        "mtime": later.duration_since(SystemTime::UNIX_EPOCH)?.as_secs(),
+        "size": page.metadata()?.len(),
+        "words": 1,
+    }});
+    for broken in [b"{".as_slice(), b"\xff", &serde_json::to_vec(&stale)?] {
+        fs::write(&counts, broken)?;
+        check(18)?;
+        assert_eq!(fs::read(&counts)?, current);
+    }
     fs::remove_file(&counts)?;
     fs::create_dir(&counts)?;
     fs::write(counts.join("keep"), "sentinel")?;
@@ -197,17 +194,8 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
 fn empty_filtered_and_damaged_indexes_have_distinct_messages() -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
-    let check = |args: &[&str], text: &str, warnings: &str| -> TestResult {
-        let mut command = sandbox.command(&["map", "--no-words"]);
-        command.args(args);
-        let output = sandbox.observe(command)?;
-        assert!(output.status.success(), "{output}");
-        assert_eq!(output.stdout, text, "{args:?}");
-        assert_eq!(output.stderr, warnings, "{args:?}");
-        Ok(())
-    };
-    check(&[], "Wiki is empty.\n", "")?;
-    check(&["--category", "none"], "No entries match.\n", "")?;
+    check_map(&sandbox, &[], "Wiki is empty.\n", "")?;
+    check_map(&sandbox, &["--category", "none"], "No entries match.\n", "")?;
     fs::create_dir(root.join("notes"))?;
     fs::write(
         root.join("_index.md"),
@@ -217,9 +205,8 @@ fn empty_filtered_and_damaged_indexes_have_distinct_messages() -> TestResult {
     fs::write(root.join("notes/p.md"), "text\n")?;
     let child = "warning: notes/_index.md is missing its *** delimiter; run `wiki update`\n";
     let parent = "warning: _index.md is missing its *** delimiter; run `wiki update`\n";
-    check(&[], "notes/\n  p\n", &format!("{child}{parent}"))?;
-    check(&["notes", "--no-markdown"], "", child)?;
-    Ok(())
+    check_map(&sandbox, &[], "notes/\n  p\n", &format!("{child}{parent}"))?;
+    check_map(&sandbox, &["notes", "--no-markdown"], "", child)
 }
 
 /// Checks that every repeated option parses and the final values are validated before root discovery.
@@ -232,14 +219,7 @@ fn invalid_options_fail_before_discovery(args: &[&str], reason: &str) -> TestRes
     let sandbox = Sandbox::new()?;
     let mut command = sandbox.command(&["map"]);
     command.args(args);
-    let output = sandbox.observe(command)?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(output.stdout, "");
-    assert!(
-        output.stderr.starts_with("error: ") && output.stderr.contains(reason),
-        "{output}"
-    );
-    Ok(())
+    sandbox.assert_refused(command, &[reason])
 }
 
 /// Checks that an unreadable scope ends the command before it asks Git for ignore rules.
@@ -263,14 +243,15 @@ fn an_index_decode_error_precedes_listing(args: &[&str]) -> TestResult {
 }
 
 /// Checks that a nested invalid index fails both as the scope and during descent.
-#[test_case(false, "not a regular file"; "FIFO")]
-#[test_case(true, "a broken link"; "dangling link")]
-fn an_invalid_child_index_is_refused(link: bool, reason: &str) -> TestResult {
+#[test_case(None, "not a regular file"; "FIFO")]
+#[test_case(Some("gone"), "a broken link"; "dangling link")]
+#[test_case(Some("p.md"), "a symlink"; "link to a page")]
+fn an_invalid_child_index_is_refused(target: Option<&str>, reason: &str) -> TestResult {
     let sandbox = drifting_wiki()?;
     let index = sandbox.work().join("notes/_index.md");
     fs::remove_file(&index)?;
-    if link {
-        unix::fs::symlink("gone", index)?;
+    if let Some(target) = target {
+        unix::fs::symlink(target, index)?;
     } else {
         let made = Command::new("mkfifo").arg(index).status()?;
         anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
@@ -296,14 +277,12 @@ fn a_directory_at_the_root_index_is_unindexed(link: bool) -> TestResult {
     } else {
         fs::create_dir(index)?;
     }
-    let output = sandbox.run(&["map", "--no-words"])?;
-    assert!(output.status.success(), "{output}");
-    assert_eq!(output.stdout, "work/ (unindexed)\n");
-    assert_eq!(
-        output.stderr,
-        "warning: [ROOT]/work: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it\n"
-    );
-    Ok(())
+    check_map(
+        &sandbox,
+        &[],
+        "work/ (unindexed)\n",
+        "warning: [ROOT]/work: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it\n",
+    )
 }
 
 /// Checks that a FIFO in place of an index fails promptly even with counting disabled.
@@ -314,19 +293,9 @@ fn a_fifo_at_the_root_index_is_refused() -> TestResult {
     fs::remove_file(&index)?;
     let made = Command::new("mkfifo").arg(index).status()?;
     anyhow::ensure!(made.success(), "mkfifo should make a FIFO");
-    let mut command = sandbox.command(&["map", "--no-words"]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let output = Spawned::new(command)?.finish()?;
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(
-        stderr.starts_with("warning: ") && stderr.contains("missing its _index.md"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.ends_with("error: Cannot read _index.md (not a regular file).\n"),
-        "{stderr}"
-    );
-    Ok(())
+    sandbox.assert_refused(
+        sandbox.command(&["map", "--no-words"]),
+        &["warning: [ROOT]/work: wiki root is missing its _index.md; restore it from git or run `wiki update` to rebuild it\n\
+           error: Cannot read _index.md (not a regular file).\n"],
+    )
 }

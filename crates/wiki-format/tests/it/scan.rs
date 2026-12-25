@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use wiki_format::ControlCharacter;
 use wiki_format::Region;
 use wiki_format::RegionError;
 use wiki_format::mask_code;
@@ -17,6 +16,7 @@ fn regions_pair_by_directive_and_recover_after_an_error() {
         "<!-- start: note -->\n",
         "<!-- start: no-lint -->\n",
         "<!-- end: no-lint -->\n",
+        "`example` <!-- start: no-lint -->\n",
         "<!-- end: no-lint -->\n",
         "<!-- start: no-lint -->\n",
         "<!-- end: note -->\n",
@@ -30,11 +30,11 @@ fn regions_pair_by_directive_and_recover_after_an_error() {
         [
             Region {
                 directive: "note",
-                lines: 3..=8
+                lines: 3..=9
             },
             Region {
                 directive: "no-lint",
-                lines: 7..=9
+                lines: 8..=10
             },
         ]
     );
@@ -47,33 +47,17 @@ fn regions_pair_by_directive_and_recover_after_an_error() {
             },
             RegionError::DanglingEnd {
                 directive: "no-lint".to_owned(),
-                line: 6
+                line: 7
             },
             RegionError::DanglingStart {
                 directive: "note".to_owned(),
-                line: 10
+                line: 11
             },
         ]
     );
     assert_eq!(
         wiki_format::no_lint_lines(&masked, page),
-        BTreeSet::from([7, 8, 9])
-    );
-}
-
-/// Checks that a comment left alone by masking code cannot open a region.
-#[test]
-fn code_beside_a_directive_leaves_its_end_unpaired() {
-    let page = "`example` <!-- start: no-lint -->\ntext\n<!-- end: no-lint -->";
-    let masked = mask_code(page);
-    let found = parse_regions(&masked, page);
-    assert!(found.regions.is_empty());
-    assert_eq!(
-        found.errors,
-        [RegionError::DanglingEnd {
-            directive: "no-lint".to_owned(),
-            line: 3
-        }]
+        BTreeSet::from([8, 9, 10])
     );
 }
 
@@ -123,21 +107,9 @@ fn wrapped_markers_consider_the_unmasked_page() {
 #[test]
 fn controls_follow_raw_source_order() {
     let text = "a\tb\n`\x0crac\x7f`\n\x0c";
-    assert_eq!(
-        wiki_format::control_characters(text),
-        [
-            ControlCharacter {
-                line: 2,
-                character: '\x0c'
-            },
-            ControlCharacter {
-                line: 2,
-                character: '\x7f'
-            },
-            ControlCharacter {
-                line: 3,
-                character: '\x0c'
-            },
-        ]
-    );
+    let controls: Vec<_> = wiki_format::control_characters(text)
+        .into_iter()
+        .map(|control| (control.line, control.character))
+        .collect();
+    assert_eq!(controls, [(2, '\x0c'), (2, '\x7f'), (3, '\x0c')]);
 }

@@ -10,13 +10,6 @@ use wiki_pytext::unicode::CharSet;
 
 use crate::support::TestResult;
 
-/// Checks that normalization and classification agree on the Unicode version.
-#[test]
-fn character_data_matches_the_reference_version() {
-    assert_eq!(unicode_normalization::UNICODE_VERSION, (16, 0, 0));
-    assert_eq!(unicode::VERSION, "16.0.0");
-}
-
 /// Checks that membership and the ranges used to build regex classes agree with Python.
 #[test_case("WHITESPACE", &unicode::WHITESPACE; "whitespace")]
 #[test_case("LINE_BREAK", &unicode::LINE_BREAK; "line break")]

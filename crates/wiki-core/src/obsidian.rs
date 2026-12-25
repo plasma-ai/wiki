@@ -1704,34 +1704,6 @@ esac
         Ok(())
     }
 
-    /// A directory that takes the manifest's place after preflight stops
-    /// the second rename. The first asset must return to its prior state.
-    #[test]
-    fn a_failed_manifest_rename_restores_the_code() -> anyhow::Result<()> {
-        let folder = TempDir::new()?;
-        let code = folder.path().join("main.js");
-        let manifest = folder.path().join("manifest.json");
-        fs::create_dir(&manifest)?;
-        let fetched = [
-            (code.clone(), b"new".to_vec()),
-            (manifest.clone(), b"{}".to_vec()),
-        ];
-        let stopped = AtomicBool::new(false);
-        let install = || install_assets("notes", &fetched, Context::new(&stopped));
-        assert!(matches!(install(), Err(ConfigError::Write(_))));
-        assert!(!code.exists());
-        filesystem::write_atomic(&code, b"old", Context::new(&stopped))?;
-        assert!(matches!(install(), Err(ConfigError::Write(_))));
-        assert_eq!(fs::read(&code)?, b"old");
-        fs::remove_file(&code)?;
-        unix::fs::symlink("local-copy", &code)?;
-        assert!(matches!(install(), Err(ConfigError::Write(_))));
-        assert_eq!(fs::read_link(&code)?, Path::new("local-copy"));
-        assert!(manifest.is_dir());
-        assert_eq!(fs::read_dir(folder.path())?.count(), 2);
-        Ok(())
-    }
-
     /// Checks that a read-only plugin folder leaves the previous release
     /// available at the backup path named by the rollback error.
     #[test]

@@ -16,12 +16,21 @@ const REPAIR: RepairOptions = RepairOptions {
     order: true,
 };
 
-/// Checks that whole fields move in schema order, including comments and custom keys in source order.
+/// Repairs a block and checks that the result is safe to write and stable on a second pass.
+fn repair(before: &Frontmatter, name: &str) -> TestResult<Frontmatter> {
+    let after = before.repair(name, "now", REPAIR)?;
+    assert!(!repair_breaks_frontmatter(before, &after)?);
+    assert!(after.issues().is_empty(), "{:?}", after.issues());
+    assert_eq!(after.repair(name, "later", REPAIR)?, after);
+    Ok(after)
+}
+
+/// Checks that repair moves whole fields in schema order and leaves the page body untouched.
 #[test]
 fn repair_preserves_authored_fields_and_fills_only_blanks() -> TestResult {
-    let original = Frontmatter::new(concat!(
+    let text = concat!(
         "---\n# page\n",
-        "z.note: keep\n",
+        "\u{feff}\u{feff}z.note: keep \u{feff}this\n",
         "other key: stays here\n",
         "updated: old\n",
         "sources:\n- https://example.com\n",
@@ -29,11 +38,13 @@ fn repair_preserves_authored_fields_and_fills_only_blanks() -> TestResult {
         "name: | # path\n  stale\n  # stale too\n# keep\n",
         "a-note: 'also mine'\n",
         "tags: [hot,\n\n  green]\n",
-        "title: 'One\n\ncup'\n",
+        "\u{feff}\u{feff}\u{feff}title: 'One\n\ncup'\n",
         "created: '' # first\n",
         "desc: # fill\n  # later\n",
-        "... # end\n# tail\n---",
-    ));
+        "... # end\n# tail\n---\n\n\u{feff}\u{feff}Body.",
+    );
+    let (block, body) = wiki_format::parse_page(text);
+    let repaired = repair(&block.expect("closed block"), "tea")?;
     let expected = concat!(
         "---\n# page\n",
         "name: tea # path\n# keep\n",
@@ -42,18 +53,14 @@ fn repair_preserves_authored_fields_and_fills_only_blanks() -> TestResult {
         "category: Tea\n",
         "tags: [hot,\n\n  green]\n",
         "sources:\n- https://example.com\n",
-        "z.note: keep\n",
+        "z.note: keep \u{feff}this\n",
         "other key: stays here\n",
         "a-note: 'also mine'\n",
         "created: now # first\n",
         "updated: old\n",
-        "... # end\n# tail\n---",
+        "... # end\n# tail\n---\n\n\u{feff}\u{feff}Body.",
     );
-    let repaired = original.repair("tea", "now", REPAIR)?;
-    assert_eq!(repaired.as_str(), expected);
-    assert!(repaired.issues().is_empty(), "{:?}", repaired.issues());
-    assert!(!repair_breaks_frontmatter(&original, &repaired)?);
-    assert_eq!(repaired.repair("tea", "later", REPAIR)?.as_str(), expected);
+    assert_eq!(wiki_format::render_page(&repaired, body), expected);
     Ok(())
 }
 
@@ -90,7 +97,7 @@ fn resets_reveal_the_next_authored_value() -> TestResult {
         "desc: null\n---",
     ));
     assert_eq!(page.title()?, "");
-    let repaired = page.repair("p", "now", REPAIR)?;
+    let repaired = repair(&page, "p")?;
     assert_eq!(
         repaired.as_str(),
         "---\nname: p\n# request\n# reason\ntitle: 'null'\n# clear\ndesc: null\ncreated: now\nupdated: now\n---"
@@ -111,12 +118,10 @@ fn replacing_a_name_keeps_only_its_comments(name: &str) -> TestResult {
         "---\nname: {name} # note\n# keep\ndesc: Good.\n---"
     ));
     assert!(page.issues().is_empty(), "{:?}", page.issues());
-    let repaired = page.repair("p", "now", REPAIR)?;
     assert_eq!(
-        repaired.as_str(),
+        repair(&page, "p")?.as_str(),
         "---\nname: p # note\n# keep\ndesc: Good.\ncreated: now\nupdated: now\n---"
     );
-    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
     Ok(())
 }
 
@@ -129,7 +134,7 @@ fn comments_after_continued_values_survive_repair() -> TestResult {
         "desc:\n  '' # pending\n",
         "updated: 'old\n  # part of the value' # note\n---"
     ));
-    let repaired = page.repair("p", "now", REPAIR)?.restamp_updated("now")?;
+    let repaired = repair(&page, "p")?.restamp_updated("now")?;
     assert_eq!(
         repaired.as_str(),
         concat!(
@@ -138,8 +143,6 @@ fn comments_after_continued_values_survive_repair() -> TestResult {
             "created: now\nupdated: now\n  # note\n---"
         )
     );
-    assert!(repaired.issues().is_empty(), "{:?}", repaired.issues());
-    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
     Ok(())
 }
 
@@ -175,40 +178,25 @@ fn only_plain_lowercase_null_resets_a_field(value: &str, expected: &str) -> Test
     Ok(())
 }
 
-/// Checks that aliases stay after their anchors and keep working when a blank description is filled.
+/// Checks that aliases stay after their anchors even as names and blank values change.
 #[test]
-fn an_alias_prevents_reordering() -> TestResult {
-    let page = Frontmatter::new("---\ncustom: &t Tea\ntitle: *t\ndesc: &d # fill\ncopy: *d\n---");
-    let repaired = page.repair("p", "now", REPAIR)?;
-    assert_eq!(
-        repaired.as_str(),
-        "---\ncustom: &t Tea\ntitle: *t\ndesc: &d ... # fill\ncopy: *d\nname: p\ncreated: now\nupdated: now\n---"
-    );
-    assert_eq!(repaired.title()?, "Tea");
-    assert_eq!(repaired.read_field("copy")?.as_deref(), Some("..."));
-    assert!(!repair_breaks_frontmatter(&page, &repaired)?);
-    Ok(())
-}
-
-/// Checks that refreshing a name and filling blank fields preserve the keys and their aliases.
-#[test]
-fn repair_keeps_anchors_on_generated_keys() -> TestResult {
+fn repair_preserves_anchors_on_keys_and_values() -> TestResult {
     let page = Frontmatter::new(concat!(
-        "---\n&n name: old # path\n&d desc: &text ''\n",
+        "---\ncustom: &t Tea\ntitle: *t\n&n name: old # path\n&d desc: &text '' # fill\n",
         "!<tag:yaml.org,2002:str> &c 'created': # first\n&u updated:\n",
         "columns: [*n, *d, *c, *u]\ncopy: *text\n---"
     ));
-    let repaired = page.repair("p", "now", REPAIR)?;
+    let repaired = repair(&page, "p")?;
     assert_eq!(
         repaired.as_str(),
         concat!(
-            "---\n&n name: p # path\n&d desc: &text ...\n",
+            "---\ncustom: &t Tea\ntitle: *t\n&n name: p # path\n&d desc: &text ... # fill\n",
             "!<tag:yaml.org,2002:str> &c 'created': now # first\n&u updated: now\n",
             "columns: [*n, *d, *c, *u]\ncopy: *text\n---"
         )
     );
-    assert!(!repair_breaks_frontmatter(&page, &repaired)?);
-    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
+    assert_eq!(repaired.title()?, "Tea");
+    assert_eq!(repaired.read_field("copy")?.as_deref(), Some("..."));
     Ok(())
 }
 
@@ -243,23 +231,6 @@ fn a_valid_replacement_can_still_lose_fields() -> TestResult {
     assert!(repair_breaks_frontmatter(&before, &missing)?);
     assert!(repair_breaks_frontmatter(&before, &folded)?);
     assert!(!repair_breaks_frontmatter(&before, &kept)?);
-    Ok(())
-}
-
-/// Checks that repeated byte order marks disappear only at the start of frontmatter lines.
-#[test]
-fn repair_leaves_interior_marks_and_the_body_alone() -> TestResult {
-    let text = concat!(
-        "---\n\u{feff}\u{feff}desc: Keep \u{feff}this.\n",
-        "\u{feff}\u{feff}\u{feff}title: Page\n---\n\n\u{feff}\u{feff}Body."
-    );
-    let (block, body) = wiki_format::parse_page(text);
-    let repaired = block.expect("closed block").repair("p", "now", REPAIR)?;
-    assert_eq!(
-        wiki_format::render_page(&repaired, body),
-        "---\nname: p\ntitle: Page\ndesc: Keep \u{feff}this.\ncreated: now\nupdated: now\n---\n\n\u{feff}\u{feff}Body."
-    );
-    assert_eq!(repaired.repair("p", "later", REPAIR)?, repaired);
     Ok(())
 }
 

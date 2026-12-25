@@ -887,409 +887,51 @@ fn tokenize_words(lower: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::DAY;
-    use super::TemporalIntent;
-    use super::TemporalMode;
-    use super::TimeFilter;
-    use super::extract_inline_date;
-    use super::extract_page_dates;
-    use super::extract_temporal_intent;
     use super::parse_as_of_bound;
     use super::parse_bound;
-    use crate::settings::Settings;
 
-    /// Checks that dates and equivalent times use one UTC timeline.
+    /// Checks that only a date without a time expands to the end of the UTC day.
     #[test]
-    fn parses_dates_and_timestamps_with_offsets() {
+    fn a_timestamp_is_an_exact_cutoff_even_at_midnight() {
         assert_eq!(parse_bound("1970-01-01"), Ok(0));
-        assert_eq!(parse_bound("1970-01-02"), Ok(DAY));
-        // 2024 is a leap year; 2023 is not.
-        assert!(parse_bound("2024-02-29").is_ok());
-        assert!(parse_bound("2023-02-29").is_err());
-        assert!(parse_bound("2023-04-31").is_err());
-        assert!(parse_bound("2023-13-01").is_err());
-        assert!(parse_bound("0000-01-01").is_err());
+        assert_eq!(parse_as_of_bound("1969-12-31"), Ok(-1));
+        for (stamp, micros) in [
+            ("1970-01-01T00:00Z", 0),
+            ("1970-01-01T00:00", 0),
+            ("1969-12-31 20:00:00-0400", 0),
+            ("1970-01-01T02:00:00.25+02:00", 250_000),
+            ("1970-01-01T00:59:59.9999999+01:00", -1),
+        ] {
+            assert_eq!(parse_bound(stamp), Ok(micros), "{stamp}");
+            assert_eq!(parse_as_of_bound(stamp), Ok(micros), "{stamp}");
+        }
+    }
 
-        let utc = parse_bound("2024-03-17T14:30:00Z").expect("valid UTC timestamp");
-        let offset = parse_bound("2024-03-17T10:30:00-04:00").expect("valid offset timestamp");
-        let compact = parse_bound("2024-03-17 10:30:00-0400").expect("compact offset");
-        let plus = parse_bound("2024-03-17T16:30:00+02:00").expect("plus offset");
-        let naive = parse_bound("2024-03-17T14:30").expect("naive HH:MM");
-        let frac = parse_bound("2024-03-17T14:30:00.250000Z").expect("fractional seconds");
-        assert_eq!(utc, offset);
-        assert_eq!(utc, compact);
-        assert_eq!(utc, plus);
-        assert_eq!(utc, naive);
-        assert_eq!(frac, utc + 250_000);
-
-        // Reject malformed timestamps and display ParseDateError cleanly.
-        for bad in [
-            "short",
+    /// Checks that malformed bounds and offsets outside the UTC calendar are rejected.
+    #[test]
+    fn invalid_bounds_are_never_rounded_to_a_valid_date() {
+        for input in [
+            "0000-01-01",
             "0001-01-01T00:00:00+01:00",
             "9999-12-31T23:59:59-01:00",
+            "2023-02-29",
+            "2023-04-31",
+            "2023-13-01",
             "2024-+1-01",
-            "2024-03-17T14:30:00+1中",
-            "2024-03-17T14:30:00+01:60",
             "2024.03.17",
             "2024-03-17X14:30",
             "2024-03-17T14",
             "2024-03-17T25:00:00Z",
             "2024-03-17T14:30:61Z",
             "2024-03-17T14:30:00.Z",
+            "2024-03-17T14:30:00+1中",
+            "2024-03-17T14:30:00+01:60",
             "2024-03-17T14:30:00+25:00",
             "2024-03-17T14:30:00+05",
             "2024-03-17T14:30:00UTC",
         ] {
-            let err = parse_bound(bad).expect_err(bad);
-            assert!(err.to_string().contains("Invalid date"));
-        }
-
-        // parse_as_of_bound expands date-only to end of day, keeps exact timestamp.
-        let eod = parse_as_of_bound("1970-01-01").expect("valid as-of date");
-        assert_eq!(eod, DAY - 1);
-        assert_eq!(parse_as_of_bound("2024-03-17T14:30:00Z"), Ok(utc));
-        assert!(parse_as_of_bound("not-a-date").is_err());
-    }
-
-    /// Checks that an explicit time stays exact across midnight and the epoch.
-    #[test]
-    fn respects_offsets_when_an_instant_changes_calendar_days() {
-        let stamp = "1970-01-01T00:59:59.9999999+01:00";
-        assert_eq!(parse_as_of_bound(stamp), Ok(-1));
-        assert_eq!(parse_as_of_bound("1970-01-01T00:00Z"), Ok(0));
-        assert_eq!(
-            extract_inline_date(&format!("## 🎤 {stamp}.")),
-            Some(("1969-12-31".to_owned(), -1))
-        );
-        assert_eq!(
-            extract_temporal_intent(&format!("as of {stamp}?"), TemporalMode::AutoAsOf, None).as_of,
-            Some(-1)
-        );
-        for malformed in [
-            "1970-01-01T00:00+1中",
-            "1970-01-01T00:60",
-            "1970-01-01T00",
-            "1970-01-01 00:00 -05",
-            "1970-01-01T00:00 +01:60",
-        ] {
-            assert_eq!(extract_inline_date(malformed), None);
-            assert_eq!(
-                extract_temporal_intent(
-                    &format!("as of {malformed}"),
-                    TemporalMode::AutoAsOf,
-                    None
-                )
-                .as_of,
-                None
-            );
-        }
-    }
-
-    /// Checks that headings, titles and frontmatter preserve UTC dates.
-    #[test]
-    fn extracts_inline_dates_from_headings_and_titles() {
-        let (date, _) =
-            extract_inline_date("## [2023-03-17] (msg 184)").expect("should find bracketed date");
-        assert_eq!(date, "2023-03-17");
-
-        let (ts_date, ts_us) =
-            extract_inline_date("Log 2024-03-17T14:30:00Z entry").expect("embedded ISO timestamp");
-        assert_eq!(ts_date, "2024-03-17");
-        assert_eq!(ts_us, parse_bound("2024-03-17T14:30:00Z").expect("valid"));
-
-        let (slash_date, _) =
-            extract_inline_date("Session 276 (2023/03/17 (Fri) 14:30)").expect("slash date");
-        assert_eq!(slash_date, "2023-03-17");
-
-        for heading in ["## March-17-2023", "Log (17-Mar-2023)"] {
-            let (date, _) = extract_inline_date(heading).expect("hyphenated English date");
-            assert_eq!(date, "2023-03-17");
-        }
-        assert_eq!(extract_inline_date("03-04-2023"), None);
-        assert_eq!(extract_inline_date("tiny"), None);
-        assert_eq!(extract_inline_date("No date here 20230317"), None);
-        assert_eq!(extract_inline_date("Invalid 2023-02-31 date"), None);
-        assert_eq!(extract_inline_date("Digits 92023-03-171"), None);
-        assert_eq!(
-            extract_inline_date("Bad 2023-02-31 then [2024-02-29] valid").map(|(d, _)| d),
-            Some("2024-02-29".to_owned())
-        );
-        assert_eq!(
-            extract_inline_date("Slash 2023/13/99 then 2023/06/15 ok").map(|(d, _)| d),
-            Some("2023-06-15".to_owned())
-        );
-
-        // extract_page_dates parses created/updated and falls back to title date.
-        let (fm, _) = wiki_format::parse_page(
-            "---\ntitle: Session (2023/05/12)\ncreated: '2024-01-01'\nupdated: '2024-01-02'\n---\nbody\n",
-        );
-        let settings = Settings::seeded(Default::default(), Vec::new(), Vec::new());
-        let dates = extract_page_dates(
-            fm.as_ref(),
-            "Session (2023/05/12)",
-            settings.timestamp().expect("default timestamp policy"),
-        );
-        assert_eq!(dates.event_date.as_deref(), Some("2023-05-12"));
-        assert!(dates.created_at.is_some());
-        assert!(dates.updated_at.is_some());
-    }
-
-    /// Checks that filtered pages must be dated and only the lower bound is inclusive.
-    #[test]
-    fn time_filter_bounds_are_half_open() {
-        let day_17 = parse_bound("2024-03-17").expect("valid");
-        let day_18 = parse_bound("2024-03-18").expect("valid");
-        let filter = TimeFilter {
-            after: Some(day_17),
-            before: Some(day_18),
-        };
-        assert!(!filter.matches(Some(day_17 - 1)));
-        assert!(filter.matches(Some(day_17)));
-        assert!(filter.matches(Some(day_17 + 1)));
-        assert!(!filter.matches(Some(day_18)));
-        assert!(!filter.matches(None));
-        assert!(TimeFilter::default().matches(None));
-    }
-
-    /// Resolves dates in the entire body without clipping.
-    fn resolve_relative_dates(body: &str, anchor_us: i64) -> Vec<super::ResolvedDate> {
-        let mut dates = Vec::new();
-        super::resolve_relative_dates(body, anchor_us, &[], &mut dates);
-        dates
-    }
-
-    /// Checks that relative phrases respect punctuation and word boundaries.
-    #[test]
-    fn resolves_relative_dates() {
-        // 2023-05-25 was a Thursday.
-        let anchor = parse_bound("2023-05-25").expect("valid anchor");
-
-        let text = "Yesterday I ran, bought a coffee maker three weeks ago, \
-                    met Sam last Tuesday, moved last month, graduated last year, \
-                    started a couple of days ago, and recently felt great.";
-        let resolved = resolve_relative_dates(text, anchor);
-        let pairs: Vec<(&str, &str)> = resolved
-            .iter()
-            .map(|r| (r.phrase.as_str(), r.date.as_str()))
-            .collect();
-        assert!(pairs.contains(&("yesterday", "2023-05-24")));
-        assert!(pairs.contains(&("three weeks ago", "2023-05-04")));
-        assert!(pairs.contains(&("last tuesday", "2023-05-23")));
-        assert!(pairs.contains(&("last month", "2023-04")));
-        assert!(pairs.contains(&("last year", "2022")));
-        assert!(pairs.contains(&("a couple of days ago", "2023-05-23")));
-        // Vague phrases must never be guessed.
-        assert!(!pairs.iter().any(|(p, _)| p.contains("recently")));
-
-        // Boundary breaks & compound relative phrases.
-        let edge_text = "I was last.\nWeek 1 had 2-3 weeks ago. The day before yesterday and day after tomorrow, plus next Monday.";
-        let edge_res = resolve_relative_dates(edge_text, anchor);
-        let edge_pairs: Vec<(&str, &str)> = edge_res
-            .iter()
-            .map(|r| (r.phrase.as_str(), r.date.as_str()))
-            .collect();
-        assert!(!edge_pairs.iter().any(|(p, _)| *p == "last week"));
-        assert!(!edge_pairs.iter().any(|(p, _)| *p == "3 weeks ago"));
-        assert!(edge_pairs.contains(&("day before yesterday", "2023-05-23")));
-        assert!(edge_pairs.contains(&("day after tomorrow", "2023-05-27")));
-        assert!(edge_pairs.contains(&("next monday", "2023-05-29")));
-
-        assert!(resolve_relative_dates("yesterdayé and 2–3 weeks ago", anchor).is_empty());
-        assert!(resolve_relative_dates("today", i64::MAX).is_empty());
-
-        // A weekday matching the anchor means a full week earlier or later.
-        for (phrase, date) in [
-            ("last Thursday", "2023-05-18"),
-            ("last Wednesday", "2023-05-24"),
-            ("tomorrow", "2023-05-26"),
-            ("next Friday", "2023-05-26"),
-            ("next Saturday", "2023-05-27"),
-            ("next Sunday", "2023-05-28"),
-            ("next Thursday", "2023-06-01"),
-        ] {
-            let dates = resolve_relative_dates(phrase, anchor);
-            assert_eq!(
-                dates.first().map(|d| d.date.as_str()),
-                Some(date),
-                "{phrase}"
-            );
-        }
-    }
-
-    /// Checks that spelled-out month counts cross the year without inventing a day.
-    #[test]
-    fn resolves_months_across_new_year() {
-        let anchor = parse_bound("2024-01-31").expect("end of January");
-        let counts = [
-            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-            "eleven", "twelve",
-        ];
-        for (index, count) in counts.iter().enumerate() {
-            let unit = if index == 0 { "month" } else { "months" };
-            let phrase = format!("{count} {unit} ago");
-            let dates = resolve_relative_dates(&phrase, anchor);
-            assert_eq!(dates[0].date, format!("2023-{:02}", 12 - index), "{phrase}");
-        }
-    }
-
-    /// Checks that deadlines and ordinary mentions do not force a historical cutoff.
-    #[test]
-    fn recognizes_only_explicit_cutoffs() {
-        for (query, date) in [
-            ("What was my job as of September 15, 2035?", "2035-09-15"),
-            ("Status as of 2024-03-10 please", "2024-03-10"),
-            ("Where did I live up to Feb 2024?", "2024-02-29"),
-            ("Status as of the 5th of Nov 2026", "2026-11-05"),
-            ("as of Jan 2024", "2024-01-31"),
-            ("as of April 2024", "2024-04-30"),
-            ("as of May 2024", "2024-05-31"),
-            ("as of Jun. 2024", "2024-06-30"),
-            ("as of July 2024", "2024-07-31"),
-            ("as of August 2024", "2024-08-31"),
-            ("as of Oct 2024", "2024-10-31"),
-            ("as of December 2024", "2024-12-31"),
-        ] {
-            assert_eq!(
-                extract_temporal_intent(query, TemporalMode::AutoAsOf, None).as_of,
-                parse_as_of_bound(date).ok(),
-                "{query}"
-            );
-        }
-        for query in [
-            "as of the café—wait",
-            "as of 2024-03-105",
-            "as of May +1, 2024",
-            "Did I finish training by April 15, 2024?",
-            "I lived in Boston until 5 Nov 2026",
-            "Which happened first, the concert on May 10, 2023 or the trip?",
-        ] {
-            assert_eq!(
-                extract_temporal_intent(query, TemporalMode::AutoAsOf, None).as_of,
-                None,
-                "{query}"
-            );
-        }
-    }
-
-    /// Checks that the two ends of a calendar month differ in a leap year.
-    #[test]
-    fn before_excludes_the_month_and_as_of_includes_it() {
-        let first = parse_bound("2024-02-01").expect("first day");
-        let last = parse_bound("2024-03-01").expect("next month") - 1;
-        assert_eq!(
-            extract_temporal_intent("status before February 2024", TemporalMode::Intent, None)
-                .as_of,
-            Some(first - 1)
-        );
-        assert_eq!(
-            extract_temporal_intent("status as of February 2024", TemporalMode::Intent, None).as_of,
-            Some(last)
-        );
-    }
-
-    /// Checks that each same-day phrase resolves to the anchor day.
-    #[test]
-    fn resolves_same_day_phrases() {
-        let anchor = parse_bound("2022-01-15").expect("valid anchor");
-        let same_day = resolve_relative_dates(
-            "I finished reading today, ran this morning, cooked this afternoon, and went out tonight.",
-            anchor,
-        );
-        let pairs: Vec<(&str, &str)> = same_day
-            .iter()
-            .map(|r| (r.phrase.as_str(), r.date.as_str()))
-            .collect();
-        assert!(pairs.contains(&("today", "2022-01-15")));
-        assert!(pairs.contains(&("tonight", "2022-01-15")));
-        assert!(pairs.contains(&("this morning", "2022-01-15")));
-        assert!(pairs.contains(&("this afternoon", "2022-01-15")));
-    }
-
-    /// Checks that query cues identify distinct calendar intervals.
-    #[test]
-    fn recognizes_temporal_intents() {
-        let start = parse_bound("2024-03-15").expect("first instant of the day");
-        let end = start + DAY - 1;
-        for (query, expected) in [
-            ("Status as of March 15, 2024?", end),
-            ("What changed by March 15, 2024?", end),
-            ("Status before March 15, 2024?", start - 1),
-            ("Status before the move on 2024-03-15?", end),
-        ] {
-            assert_eq!(
-                extract_temporal_intent(query, TemporalMode::Intent, Some(start)).as_of,
-                Some(expected),
-                "{query}"
-            );
-        }
-        for (query, expected) in [
-            (
-                "What changed on Mar 15, 2024?",
-                TemporalIntent::OnDate {
-                    day_start_us: start,
-                    day_end_us: end,
-                },
-            ),
-            (
-                "What changed after March 15, 2024?",
-                TemporalIntent::After { start_us: start },
-            ),
-            (
-                "Changes from 2024-03-15 to 2024-03-16?",
-                TemporalIntent::Between {
-                    start_us: start,
-                    end_us: end + DAY,
-                },
-            ),
-            (
-                "Changes between February and November 2024?",
-                TemporalIntent::Between {
-                    start_us: parse_bound("2024-02-01").expect("first day"),
-                    end_us: parse_as_of_bound("2024-11-30").expect("last day"),
-                },
-            ),
-        ] {
-            assert_eq!(
-                extract_temporal_intent(query, TemporalMode::Intent, Some(start)).intent,
-                Some(expected),
-                "{query}"
-            );
-        }
-        for query in [
-            "Did I finish training by April 15, 2024?",
-            "Status before launch",
-            "Notes from last summer",
-            "Differences between blue and green",
-            "Changes between December and January 2024",
-            "Changes in the last",
-            "Changes in the past few days",
-        ] {
-            let parsed = extract_temporal_intent(query, TemporalMode::Intent, Some(start));
-            assert_eq!(parsed.as_of, None, "{query}");
-            assert_eq!(parsed.intent, None, "{query}");
-        }
-
-        // A partial reference day still names the entire day.
-        for (query, first, rank_first) in [
-            ("in the past day", "2024-03-14", "2024-03-11"),
-            ("over the last two weeks", "2024-03-01", "2024-02-27"),
-            ("in the last two months", "2024-01-15", "2024-01-10"),
-            ("during the past year", "2023-03-15", "2023-03-12"),
-        ] {
-            assert_eq!(
-                extract_temporal_intent(query, TemporalMode::Intent, Some(start + DAY / 2)).intent,
-                Some(TemporalIntent::RelativeWindow {
-                    start_us: parse_bound(first).expect("first day of window"),
-                    end_us: end,
-                    rank_start_us: parse_bound(rank_first).expect("first day of ranking boost"),
-                }),
-                "{query}"
-            );
-            assert_eq!(
-                extract_temporal_intent(query, TemporalMode::Intent, None).intent,
-                None,
-                "{query}"
-            );
+            assert!(parse_bound(input).is_err(), "{input}");
+            assert!(parse_as_of_bound(input).is_err(), "{input}");
         }
     }
 }

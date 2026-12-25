@@ -8,13 +8,9 @@ use crate::support::retrieval::document;
 use crate::support::retrieval::paths;
 use crate::support::retrieval::wiki;
 
-/// Checks that ranking cues cannot admit a revision beyond a historical cutoff.
-#[test_case("from 2024-01-01 to 2024-03-31 as of 2024-02-01"; "range and snapshot")]
-#[test_case("before 2024-03-01 between January and March 2024"; "strict cutoff and range")]
-#[test_case("on March 1, 2024 prior to March 1, 2024"; "ranking day at the cutoff")]
-#[test_case("as of 2024-04-01 before 2024-03-01"; "earlier strict cutoff")]
-#[test_case("as of 2024-02-01: between January and March 2024"; "colon after cutoff")]
-fn historical_cutoffs_apply_across_the_whole_query(cues: &str) -> TestResult {
+/// Checks that the earliest cutoff wins across the whole query unless explicitly replaced.
+#[test]
+fn historical_cutoffs_apply_across_the_whole_query() -> TestResult {
     let sandbox = wiki(&[
         (
             "original.md",
@@ -25,17 +21,29 @@ fn historical_cutoffs_apply_across_the_whole_query(cues: &str) -> TestResult {
             "---\nsupersedes: first\nevent_date: 2024-03-01\n---\nBudget doubled.\n",
         ),
     ])?;
-    let query = format!("budget {cues}");
-    let mut args = vec!["search", &query, "--current-only", "--temporal-intent"];
-    assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
-    args.push("--auto-as-of");
-    assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
-    // An event lower bound leaves the historical cutoff in force.
-    args.extend(["--after", "2024-01-01"]);
-    assert_eq!(paths(&document(&sandbox, &args)?), ["original.md"]);
-    // An explicit version cutoff replaces the inferred one.
-    args.extend(["--as-of", "2024-03-15"]);
-    assert_eq!(paths(&document(&sandbox, &args)?), ["revision.md"]);
+    let search = |query: &str, options: &[&str]| {
+        let args = [
+            &["search", query, "--current-only", "--temporal-intent"][..],
+            options,
+        ]
+        .concat();
+        document(&sandbox, &args)
+    };
+    for query in [
+        "budget from 2024-01-01 to 2024-03-31 as of 2024-02-01",
+        "budget before 2024-03-01 between January and March 2024",
+        "budget on March 1, 2024 prior to March 1, 2024",
+        "budget as of 2024-04-01 before 2024-03-01",
+        "budget as of 2024-02-01: between January and March 2024",
+    ] {
+        assert_eq!(paths(&search(query, &[])?), ["original.md"], "{query}");
+    }
+
+    let query = "budget before 2024-03-01";
+    let mut options = vec!["--auto-as-of", "--after", "2024-01-01"];
+    assert_eq!(paths(&search(query, &options)?), ["original.md"]);
+    options.extend(["--as-of", "2024-03-15"]);
+    assert_eq!(paths(&search(query, &options)?), ["revision.md"]);
     Ok(())
 }
 
@@ -74,36 +82,208 @@ fn match_and_search_use_the_same_revision_instant() -> TestResult {
     Ok(())
 }
 
-/// Checks that a calendar lookup needs no date words in the page text.
-#[test_case("2024-02-29", &["leap.md"]; "bare date")]
-#[test_case("29-Feb-2024", &["leap.md"]; "hyphenated day first")]
-#[test_case("on February-29-2024", &["leap.md"]; "hyphenated month first")]
-#[test_case("February 2024", &["leap.md"]; "calendar month")]
-#[test_case("yesterday", &["leap.md"]; "relative day")]
-#[test_case("in the past week", &["leap.md", "march.md"]; "relative window")]
-#[test_case("in the past month", &["leap.md", "march.md"]; "February lookback")]
-#[test_case("since 2024-03-01", &["march.md", "april.md"]; "open range")]
-#[test_case("before 2024-03-01", &["jan.md", "leap.md"]; "strict cutoff")]
-#[test_case("as of yesterday", &["jan.md", "leap.md"]; "inclusive cutoff")]
-fn calendar_lookups_use_metadata(query: &str, expected: &[&str]) -> TestResult {
+/// Checks that calendar searches use the whole reference day in UTC and distinguish
+/// a single day, a month and the endpoints of a date range.
+#[test]
+fn calendar_lookups_use_metadata() -> TestResult {
     let sandbox = wiki(&[
         ("jan.md", "---\ndate: 2024-01-31\n---\nBudget.\n"),
+        ("feb.md", "---\ntitle: Session (2024/02/28)\n---\nBudget.\n"),
         ("leap.md", "---\ndate: 2024-02-29\n---\nBudget.\n"),
-        ("march.md", "---\ncreated: 2024-03-01\n---\nBudget.\n"),
+        (
+            "march.md",
+            "---\ncreated: 2024-03-01T18:00:00Z\n---\nBudget.\n",
+        ),
         ("april.md", "---\ndate: 2024-04-01\n---\nBudget.\n"),
     ])?;
+    for (query, expected) in [
+        ("2024-02-29", &["leap.md"][..]),
+        ("29-Feb-2024", &["leap.md"]),
+        ("on February-29-2024", &["leap.md"]),
+        ("yesterday", &["leap.md"]),
+        ("February 2024", &["feb.md", "leap.md"]),
+        ("from 2024-02-28 to 2024-02-29", &["feb.md", "leap.md"]),
+        (
+            "between February and March 2024",
+            &["feb.md", "leap.md", "march.md"],
+        ),
+        ("in the past day", &["leap.md", "march.md"]),
+        (
+            "over the last two weeks",
+            &["feb.md", "leap.md", "march.md"],
+        ),
+        ("in the past month", &["feb.md", "leap.md", "march.md"]),
+        (
+            "during the past year",
+            &["jan.md", "feb.md", "leap.md", "march.md"],
+        ),
+        ("since 2024-03-01", &["march.md", "april.md"]),
+        ("before 2024-03-01", &["jan.md", "feb.md", "leap.md"]),
+        ("as of yesterday", &["jan.md", "feb.md", "leap.md"]),
+        ("budget before last Thursday", &["jan.md", "feb.md"]),
+        (
+            "budget as of the day before yesterday",
+            &["jan.md", "feb.md"],
+        ),
+        ("budget up to two days ago", &["jan.md", "feb.md"]),
+        ("budget before last month", &["jan.md"]),
+        ("budget as of last month", &["jan.md", "feb.md", "leap.md"]),
+    ] {
+        let result = document(
+            &sandbox,
+            &[
+                "search",
+                query,
+                "--any",
+                "--reference-date",
+                "2024-02-29T23:30:00-02:00",
+                "--order",
+                "chronological",
+            ],
+        )?;
+        assert_eq!(paths(&result), expected, "{query}");
+    }
+    Ok(())
+}
+
+/// Checks that reversed ranges and vague periods can still be searched as ordinary text.
+#[test]
+fn incomplete_calendar_queries_keep_their_words() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "plan.md",
+            "Notes from last summer. We ran trials between December and January 2024.\n\
+                     The ferry returned in the past few days.\n",
+        ),
+        ("log.md", "## 2024-01-31\nRepairs complete.\n"),
+    ])?;
+    for query in [
+        "from last summer",
+        "between December and January 2024",
+        "in the past few days",
+    ] {
+        let result = document(
+            &sandbox,
+            &["search", query, "--reference-date", "2024-02-01"],
+        )?;
+        assert_eq!(paths(&result), ["plan.md"], "{query}");
+    }
+    Ok(())
+}
+
+/// Checks that a malformed timestamp cannot turn into a dated section at midnight.
+#[test]
+fn only_complete_dates_supply_section_bounds() -> TestResult {
+    let log = "## 🎤 1970-01-01T00:59:59.9999999+01:00.\nBudget proposed.\n\
+               ## 1970-01-01T00:60\nBudget revised.\n\
+               ## 1970-01-01T00:00+1中\nBudget cut.\n\
+               ## 1970-01-01 00:00 -05\nBudget restored.\n\
+               ## 91970-01-01 then 1970-01-011\nBudget approved.\n\
+               ## Invalid 1970-02-31 then [1970-01-01]\nBudget paid.\n";
+    let sandbox = wiki(&[("log.md", log)])?;
     let result = document(
         &sandbox,
         &[
             "search",
-            query,
-            "--reference-date",
-            "2024-03-01",
+            "budget",
+            "--before",
+            "1970-01-02",
             "--order",
             "chronological",
+            "--passages",
+            "6",
         ],
     )?;
-    assert_eq!(paths(&result), expected);
+    let hits = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["event_date"], "1969-12-31");
+    assert_eq!(hits[1]["event_date"], "1970-01-01");
+    assert_eq!(hits[1]["line_end"], 12);
+    Ok(())
+}
+
+/// Checks that a weekday matching the date of the session means a full week
+/// earlier or later. Incomplete words and ranges must not create dates.
+#[test]
+fn relative_days_use_the_date_in_the_session_title() -> TestResult {
+    // January 31 was a Wednesday. The creation date is the next day.
+    let log = "---\ntitle: Session (2024/01/31)\ncreated: 2024-02-01\n---\n\
+               Ferry timetable. Repairs came last. Week one began 2–3 weeks ago at Yesterdayé.\n\
+               We sailed last Wednesday, a couple of days ago and last Tuesday.\n\
+               Return trips this morning, tomorrow and the day after tomorrow.\n\
+               Departures next Friday, next Saturday, next Sunday, next Monday and next Wednesday.\n";
+    let sandbox = wiki(&[("log.md", log)])?;
+    let result = document(&sandbox, &["search", "ferry", "--resolve-dates"])?;
+    assert_eq!(
+        result["results"][0]["passages"][0]["resolved_dates"],
+        json!([
+            {"phrase": "last wednesday", "date": "2024-01-24"},
+            {"phrase": "a couple of days ago", "date": "2024-01-29"},
+            {"phrase": "last tuesday", "date": "2024-01-30"},
+            {"phrase": "this morning", "date": "2024-01-31"},
+            {"phrase": "tomorrow", "date": "2024-02-01"},
+            {"phrase": "day after tomorrow", "date": "2024-02-02"},
+            {"phrase": "next friday", "date": "2024-02-02"},
+            {"phrase": "next saturday", "date": "2024-02-03"},
+            {"phrase": "next sunday", "date": "2024-02-04"},
+            {"phrase": "next monday", "date": "2024-02-05"},
+            {"phrase": "next wednesday", "date": "2024-02-07"},
+        ])
+    );
+    Ok(())
+}
+
+/// Checks that monthly reports all identify the same launch month without inventing a day.
+#[test]
+fn monthly_reports_resolve_to_the_same_launch_date() -> TestResult {
+    let reports = [
+        ("January", "one month"),
+        ("Feb", "two months"),
+        ("March", "three months"),
+        ("April", "four months"),
+        ("May", "five months"),
+        ("Jun.", "six months"),
+        ("July", "seven months"),
+        ("August", "eight months"),
+        ("September", "nine months"),
+        ("Oct", "ten months"),
+        ("November", "eleven months"),
+        ("December", "twelve months"),
+    ];
+    let mut log = String::new();
+    for (month, elapsed) in reports {
+        log.push_str(&format!(
+            "## {month} 1, 2024\nWe launched {elapsed} ago, last year.\n"
+        ));
+    }
+    let sandbox = wiki(&[("log.md", &log)])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "launched",
+            "--resolve-dates",
+            "--order",
+            "chronological",
+            "--passages",
+            &reports.len().to_string(),
+        ],
+    )?;
+    let passages = result["results"][0]["passages"]
+        .as_array()
+        .expect("passages");
+    assert_eq!(passages.len(), reports.len());
+    for (passage, (_, elapsed)) in passages.iter().zip(reports) {
+        assert_eq!(
+            passage["resolved_dates"],
+            json!([
+                {"phrase": format!("{elapsed} ago"), "date": "2023-12"},
+                {"phrase": "last year", "date": "2023"},
+            ])
+        );
+    }
     Ok(())
 }
 
@@ -166,16 +346,20 @@ fn calendar_lookups_intersect_the_active_filters() -> TestResult {
     Ok(())
 }
 
-/// Checks that capping calendar candidates preserves the newest hits and breaks ties by path.
+/// Checks that a candidate limit keeps the newest distinct pages and breaks ties by path.
 #[test]
 fn calendar_candidate_limits_keep_the_top_results() -> TestResult {
+    let log = format!(
+        "## 2024-01-01\nEarly.\n{}",
+        "## 2024-12-31\nLate.\n".repeat(5)
+    );
     let sandbox = wiki(&[
-        ("alpha.md", "## 2024-01-01\nEarly.\n## 2024-12-31\nLate.\n"),
+        ("alpha.md", &log),
         ("beta.md", "## 2024-12-31\nLate.\n"),
         ("gamma.md", "## 2024-12-31\nLate.\n"),
         ("old.md", "## 2024-06-01\nEarlier.\n"),
     ])?;
-    let mut args = vec![
+    let args = [
         "search",
         "before 2025-01-01",
         "--temporal-intent",
@@ -184,90 +368,16 @@ fn calendar_candidate_limits_keep_the_top_results() -> TestResult {
         "--passages",
         "1",
     ];
-    let full = document(&sandbox, &args)?;
-    assert_eq!(paths(&full), ["alpha.md", "beta.md"]);
-    args.extend(["--candidates", "2"]);
-    assert_eq!(document(&sandbox, &args)?["results"], full["results"]);
-    Ok(())
-}
-
-/// Checks that the lookback ranking margin never extends a calendar lookup.
-#[test]
-fn only_subject_queries_use_the_lookback_margin() -> TestResult {
-    let sandbox = wiki(&[
-        ("early.md", "## 2024-03-10\nFerry.\n"),
-        ("near.md", "## 2024-03-11\nFerry.\n"),
-        ("yesterday.md", "## 2024-03-14\nDocked.\n"),
-        ("today.md", "## 2024-03-15\nRepaired.\n"),
-        ("tomorrow.md", "## 2024-03-16\nDeparted.\n"),
-    ])?;
-    let search = |query: &str| {
-        document(
-            &sandbox,
-            &["search", query, "--reference-date", "2024-03-15"],
-        )
-    };
-    assert_eq!(
-        paths(&search("in the past day")?),
-        ["today.md", "yesterday.md"]
-    );
-    assert_eq!(
-        paths(&search("ferry in the past day")?),
-        ["near.md", "early.md"]
-    );
-    Ok(())
-}
-
-/// A long session cannot take another page's place in a calendar lookup.
-#[test]
-fn calendar_results_include_distinct_pages_before_more_sections() -> TestResult {
-    let log = "## 2024-03-10\nMaintenance.\n".repeat(5);
-    let sandbox = wiki(&[
-        ("log.md", &log),
-        ("repair.md", "## 2024-03-10\nBroken rudder.\n"),
-    ])?;
-    let mut args = vec![
-        "search",
-        "on March 10, 2024",
-        "--temporal-intent",
-        "--limit",
-        "2",
-        "--candidates",
-        "2",
-    ];
-    assert_eq!(paths(&document(&sandbox, &args)?), ["log.md", "repair.md"]);
-    args.extend(["--after", "2024-03-01"]);
-    assert_eq!(paths(&document(&sandbox, &args)?), ["log.md", "repair.md"]);
-    Ok(())
-}
-
-/// Checks that relative cutoffs use the UTC day of the reference instant.
-#[test_case("before yesterday", &["start.md"]; "strict day")]
-#[test_case("as of yesterday", &["start.md", "end.md"]; "inclusive day")]
-#[test_case("as of the day before yesterday", &["start.md"]; "compound day")]
-#[test_case("before last Thursday", &["start.md"]; "weekday")]
-#[test_case("up to two days ago", &["start.md"]; "relative count")]
-#[test_case("before last month", &["start.md"]; "start of month")]
-#[test_case("as of last month", &["start.md", "end.md"]; "end of month")]
-fn relative_cutoffs_use_the_reference_day(cue: &str, expected: &[&str]) -> TestResult {
-    let sandbox = wiki(&[
-        ("start.md", "## 2024-01-31\nBudget proposed.\n"),
-        ("end.md", "## 2024-02-29\nBudget approved.\n"),
-        ("later.md", "## 2024-03-01\nBudget doubled.\n"),
-    ])?;
-    let query = format!("budget {cue}");
-    let result = document(
-        &sandbox,
-        &[
-            "search",
-            &query,
-            "--reference-date",
-            "2024-02-29T23:30:00-02:00",
-            "--order",
-            "chronological",
-        ],
-    )?;
-    assert_eq!(paths(&result), expected);
+    for result in [
+        document(&sandbox, &args)?,
+        document(&sandbox, &[&args[..], &["--candidates", "2"]].concat())?,
+    ] {
+        assert_eq!(paths(&result), ["alpha.md", "beta.md"]);
+        assert_eq!(
+            result["results"][0]["passages"][0]["event_date"],
+            "2024-12-31"
+        );
+    }
     Ok(())
 }
 
@@ -294,9 +404,9 @@ fn dates_in_headings_do_not_count_as_content_matches(query: &str) -> TestResult 
     Ok(())
 }
 
-/// Checks that an event and its date must belong to the same sentence.
+/// Checks that historical cutoffs require a complete date and a cue in the same sentence.
 #[test]
-fn event_cutoffs_stop_at_sentence_boundaries() -> TestResult {
+fn historical_cutoffs_ignore_deadlines_and_unrelated_dates() -> TestResult {
     let sandbox = wiki(&[
         ("start.md", "## 2024-01-31\nBudget proposed.\n"),
         ("end.md", "## 2024-02-29\nBudget approved.\n"),
@@ -304,8 +414,16 @@ fn event_cutoffs_stop_at_sentence_boundaries() -> TestResult {
     let search = |query: &str| document(&sandbox, &["search", query, "--temporal-intent", "--any"]);
     let event = search("budget before Dr. Lee left on Jan. 31, 2024")?;
     assert_eq!(paths(&event), ["start.md"]);
-    let separate = search("budget before the move? Look on Jan. 31, 2024")?;
-    assert!(paths(&separate).contains(&"end.md"));
+    let status = search("budget by the 31st of Jan 2024")?;
+    assert_eq!(paths(&status), ["start.md"]);
+    for query in [
+        "budget before the move? Look on Jan. 31, 2024",
+        "Did I finish the budget by January 31, 2024?",
+        "budget as of 2024-01-31 00:00 -05",
+        "budget as of 2024-01-315",
+    ] {
+        assert!(paths(&search(query)?).contains(&"end.md"), "{query}");
+    }
     Ok(())
 }
 

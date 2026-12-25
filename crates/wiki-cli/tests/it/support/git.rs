@@ -7,9 +7,13 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
+use std::thread;
+use std::time::Instant;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::signal;
+use crate::support::spawned::Spawned;
 
 impl Sandbox {
     /// Builds a Git command with a private home and fixed identity.
@@ -50,6 +54,55 @@ impl Sandbox {
         let stdout = String::from_utf8(output.stdout)?;
         Ok(stdout.strip_suffix('\n').unwrap_or(&stdout).to_owned())
     }
+
+    /// Puts a replacement Git on the command's PATH. Scripts can forward to REAL_GIT.
+    pub(crate) fn substitute_git(&self, command: &mut Command, script: &str) -> TestResult {
+        let bin = self.home().join("bin");
+        fs::create_dir(&bin)?;
+        let program = bin.join("git");
+        fs::write(&program, format!("#!/bin/sh\n{script}\n"))?;
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755))?;
+        command
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("REAL_GIT", real_git()?);
+        Ok(())
+    }
+
+    /// Starts a command and waits for the Git child that a signal should interrupt.
+    pub(crate) fn pause_at_git(
+        &self,
+        mut command: Command,
+        operation: &str,
+    ) -> TestResult<(Spawned, String)> {
+        let script = r#"for arg; do
+    if [ "$arg" = "$OPERATION" ]; then
+        echo $$ > "$HOME/started"
+        exec sleep "$PAUSE"
+    fi
+done
+exec "$REAL_GIT" "$@""#;
+        self.substitute_git(&mut command, script)?;
+        command
+            .env("OPERATION", operation)
+            .env("PAUSE", (signal::DEADLINE * 2).as_secs().to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let run = Spawned::new(command)?;
+        let started = self.home().join("started");
+        let start = Instant::now();
+        loop {
+            if let Ok(text) = fs::read_to_string(&started)
+                && let Some(pid) = text.strip_suffix('\n')
+            {
+                return Ok((run, pid.to_owned()));
+            }
+            anyhow::ensure!(
+                start.elapsed() < signal::DEADLINE,
+                "git {operation} did not start"
+            );
+            thread::sleep(signal::POLL);
+        }
+    }
 }
 
 /// Returns the real git, the first on the tests' own `PATH`.
@@ -61,22 +114,4 @@ pub(crate) fn real_git() -> TestResult<PathBuf> {
                 .find(|program| program.is_file())
         })
         .ok_or_else(|| anyhow::anyhow!("git should be on the tests' `PATH`"))
-}
-
-/// Writes to `bin` a stand-in `git` that, for a call of `subcommand`, writes
-/// its pid to the file `started` and then sleeps far past the test, and
-/// hands every other call to the real git at `real`.
-pub(crate) fn stand_in(bin: &Path, real: &Path, started: &Path, subcommand: &str) -> TestResult {
-    fs::create_dir_all(bin)?;
-    let program = bin.join("git");
-    fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\nfor arg; do if [ \"$arg\" = {subcommand} ]; then echo $$ > '{}'; exec sleep 60; fi; done\nexec '{}' \"$@\"\n",
-            started.display(),
-            real.display()
-        ),
-    )?;
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
-    Ok(())
 }

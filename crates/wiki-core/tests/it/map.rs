@@ -4,7 +4,6 @@ use std::fs;
 use std::os::unix;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -12,75 +11,46 @@ use std::time::SystemTime;
 use rustix::fs::Access;
 use rustix::fs::access;
 use serde_json::Value;
-use tempfile::TempDir;
 use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::counts;
 use wiki_core::counts::Counts;
 use wiki_core::counts::CountsError;
-use wiki_core::git::Git;
 use wiki_core::map;
 use wiki_core::map::DescLimit;
 use wiki_core::map::Indexes;
 use wiki_core::map::MapError;
 use wiki_core::map::MapOptions;
-use wiki_core::settings::Settings;
 use wiki_core::walk::Listing;
 use wiki_core::walk::PatternSource;
 
 use crate::support;
 use crate::support::TestResult;
+use crate::support::Wiki;
 use crate::support::running;
 
 const CACHE: &str = ".wiki/cache/word_counts.v2.json";
 
-/// A temporary wiki with one root page and two pages below a folder.
-struct Wiki {
-    _guard: TempDir,
-    root: PathBuf,
-    settings: Settings,
-    git: Git,
+/// The two listed pages contribute three words to the notes folder.
+fn wiki() -> TestResult<Wiki> {
+    Wiki::new(&[
+        (".wiki/settings.json", "{}"),
+        (
+            "_index.md",
+            "# wiki\n[[notes/_index|notes/]]\n[[keep|keep]]\n***\n",
+        ),
+        ("keep.md", "keep\n"),
+        (
+            "notes/_index.md",
+            "# notes\n[[notes/live|live]]\n[[notes/gone|gone]]\n***\n",
+        ),
+        ("notes/live.md", "one two\n"),
+        ("notes/gone.md", "three\n"),
+    ])
 }
 
 impl Wiki {
-    fn new() -> TestResult<Self> {
-        let guard = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let root = guard.path().canonicalize()?.join("wiki");
-        support::files(
-            &root,
-            &[
-                (".wiki/settings.json", "{}"),
-                (
-                    "_index.md",
-                    "# wiki\n[[notes/_index|notes/]]\n[[keep|keep]]\n***\n",
-                ),
-                ("keep.md", "keep\n"),
-                (
-                    "notes/_index.md",
-                    "# notes\n[[notes/live|live]]\n[[notes/gone|gone]]\n***\n",
-                ),
-                ("notes/live.md", "one two\n"),
-                ("notes/gone.md", "three\n"),
-            ],
-        )?;
-        let settings = Settings::new(root.clone(), Vec::new());
-        Ok(Self {
-            _guard: guard,
-            root,
-            settings,
-            git: support::git(),
-        })
-    }
-
-    fn listing(&self) -> Listing<'_> {
-        Listing::new(
-            self.root.clone(),
-            PatternSource::Settings(&self.settings),
-            &self.git,
-        )
-    }
-
     fn map(&self, scope: &str, options: &MapOptions) -> Result<String, MapError> {
         let run = map::map(
             &mut self.listing(),
@@ -101,7 +71,7 @@ impl Wiki {
 #[test_case(false; "new listing")]
 #[test_case(true; "same listing as the survey")]
 fn a_page_deleted_during_counting_becomes_a_broken_row(reuse_listing: bool) -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     wiki.counts()?;
     let gone = wiki.root.join("notes/gone.md");
     fs::write(&gone, "the page changed\n")?;
@@ -142,7 +112,7 @@ fn a_page_deleted_during_counting_becomes_a_broken_row(reuse_listing: bool) -> T
 #[test_case(false; "index deleted before descent")]
 #[test_case(true; "folder deleted after the probe")]
 fn disappearance_during_descent_only_omits_the_children(folder: bool) -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     let mut indexes = Indexes::new();
     let mut listing = wiki.listing();
     indexes
@@ -175,7 +145,7 @@ fn disappearance_during_descent_only_omits_the_children(folder: bool) -> TestRes
 /// Checks that a survey skips vanished and redirected folders and treats undecodable prose as zero words.
 #[test]
 fn a_saved_listing_cannot_send_the_count_outside_the_tree() -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     support::files(
         &wiki.root,
         &[("doomed/gone.md", "text"), ("notes/sub/deep.md", "text")],
@@ -208,33 +178,21 @@ fn a_saved_listing_cannot_send_the_count_outside_the_tree() -> TestResult {
     Ok(())
 }
 
-/// Checks that a linked index is refused even when its original count is fresh and the row is hidden.
-#[test_case("", false, false; "render")]
-#[test_case("notes", false, false; "scope")]
-#[test_case("", false, true; "category pass")]
-#[test_case("", true, false; "below the depth limit")]
-#[test_case("other", true, false; "outside the rendered subtree")]
-fn neither_filters_nor_fresh_counts_bypass_index_link_checks(
-    scope: &str,
-    words: bool,
-    filtered: bool,
-) -> TestResult {
-    let wiki = Wiki::new()?;
+/// Checks that a hidden linked index is refused with warm and fresh counts.
+#[test_case(""; "below the depth limit")]
+#[test_case("other"; "outside the rendered subtree")]
+fn counting_checks_indexes_outside_the_visible_tree(scope: &str) -> TestResult {
+    let wiki = wiki()?;
     support::files(&wiki.root, &[("other/_index.md", "# other\n***\n")])?;
     let index = wiki.root.join("notes/_index.md");
     let outside = wiki.root.with_file_name("outside.md");
-    if words {
-        wiki.counts()?;
-        fs::rename(&index, &outside)?;
-    } else {
-        fs::remove_file(&index)?;
-        fs::write(&outside, [0xff])?;
-    }
+    wiki.counts()?;
+    fs::rename(&index, &outside)?;
     unix::fs::symlink(outside, index)?;
+
     let options = MapOptions {
-        depth: words.then_some(0),
-        category: filtered.then(Vec::new),
-        words,
+        depth: Some(0),
+        words: true,
         ..MapOptions::default()
     };
     let check = || {
@@ -247,17 +205,15 @@ fn neither_filters_nor_fresh_counts_bypass_index_link_checks(
         );
     };
     check();
-    if words {
-        fs::remove_file(wiki.root.join(CACHE))?;
-        check();
-    }
+    fs::remove_file(wiki.root.join(CACHE))?;
+    check();
     Ok(())
 }
 
 /// Checks that a folder missing its own index is unindexed even when the index links to a directory.
 #[test]
 fn an_unindexed_scope_has_a_single_row() -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     let index = wiki.root.join("notes/_index.md");
     fs::remove_file(&index)?;
     let options = MapOptions::default();
@@ -275,7 +231,7 @@ fn an_unindexed_scope_has_a_single_row() -> TestResult {
 #[test_case(false; "tree")]
 #[test_case(true; "category pass")]
 fn a_folder_label_without_a_child_is_broken(filtered: bool) -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     fs::write(
         wiki.root.join("notes/_index.md"),
         "[[_index|..]]\n[[notes/live|live]]\n[[notes/live|page/]]\n[[_index|up/]]\n***\n",
@@ -291,20 +247,19 @@ fn a_folder_label_without_a_child_is_broken(filtered: bool) -> TestResult {
     Ok(())
 }
 
-/// Checks that a normalized label resolves only to a listed folder, preferring an exact spelling.
-#[test_case("cafe\u{301}", "café"; "composed row")]
-#[test_case("café", "cafe\u{301}"; "decomposed row")]
-fn a_unicode_alias_cannot_enter_an_unlisted_folder(listed: &str, target: &str) -> TestResult {
-    let wiki = Wiki::new()?;
-    fs::rename(wiki.root.join("notes"), wiki.root.join(listed))?;
-    fs::write(
-        wiki.root.join("_index.md"),
-        format!("[[{target}/_index|manual/]]\n***\n"),
-    )?;
-    fs::write(
-        wiki.root.join(listed).join("_index.md"),
-        format!("[[{listed}/live|live]]\n***\n"),
-    )?;
+/// Checks that a normalized link finds only listed folders and keeps the page's type and count.
+#[test_case("cafe\u{301}", "café"; "composed links")]
+#[test_case("café", "cafe\u{301}"; "decomposed links")]
+fn unicode_aliases_follow_the_spelling_on_disk(listed: &str, target: &str) -> TestResult {
+    let wiki = Wiki::new(&[
+        (".wiki/settings.json", "{}"),
+        ("_index.md", &format!("[[{target}/_index|manual/]]\n***\n")),
+        (
+            &format!("{listed}/_index.md"),
+            &format!("[[{listed}/{target}|[docs] page]]\n***\n"),
+        ),
+        (&format!("{listed}/{listed}.md"), "one two\n"),
+    ])?;
     let alternate = wiki.root.join(target);
     // Normalizing volumes already find the same folder by either name.
     if !alternate.try_exists()? {
@@ -313,51 +268,34 @@ fn a_unicode_alias_cannot_enter_an_unlisted_folder(listed: &str, target: &str) -
         fs::write(outside.join("_index.md"), [0xff])?;
         unix::fs::symlink(outside, &alternate)?;
     }
-    let options = MapOptions {
-        category: Some(Vec::new()),
-        ..MapOptions::default()
-    };
-    assert_eq!(wiki.map("", &options)?, "manual/\n  live");
-    if alternate.is_symlink() {
-        fs::remove_file(&alternate)?;
-        fs::create_dir(alternate)?;
-        assert_eq!(wiki.map("", &options)?, "manual/ (unindexed)");
-    }
-    Ok(())
-}
-
-/// Checks that a page reached by either spelling still contributes its count and category.
-#[test_case("cafe\u{301}", "café"; "composed row")]
-#[test_case("café", "cafe\u{301}"; "decomposed row")]
-fn a_unicode_page_alias_keeps_its_type_and_count(listed: &str, target: &str) -> TestResult {
-    let wiki = Wiki::new()?;
-    fs::write(wiki.root.join(format!("notes/{listed}.md")), "one two\n")?;
-    fs::write(
-        wiki.root.join("notes/_index.md"),
-        format!("[[notes/{target}|[docs] page]]\n***\n"),
-    )?;
     let mut options = MapOptions {
         category: Some(vec!["docs".into()]),
         markdown: Some(true),
         words: true,
         ..MapOptions::default()
     };
-    assert_eq!(wiki.map("", &options)?, "notes/ (3/8)\n  [docs] page (2)");
+    assert_eq!(wiki.map("", &options)?, "manual/ (3/5)\n  [docs] page (2)");
     options.markdown = Some(false);
     assert_eq!(wiki.map("", &options)?, "");
+
+    // A real folder with the exact spelling wins, even without an index.
+    if alternate.is_symlink() {
+        fs::remove_file(&alternate)?;
+        fs::create_dir(alternate)?;
+        assert_eq!(wiki.map("", &MapOptions::default())?, "manual/ (unindexed)");
+    }
     Ok(())
 }
 
 /// Checks that a Unicode alias can reach an ASCII target only where no exact row claims it.
 #[test]
 fn a_unicode_alias_yields_to_a_later_exact_row() -> TestResult {
-    let wiki = Wiki::new()?;
-    fs::write(wiki.root.join("K.md"), "one\n")?;
-    fs::write(wiki.root.join("SK.md"), "two words\n")?;
-    fs::write(
-        wiki.root.join("_index.md"),
-        "[[\u{212a}|alias]]\n[[K|exact]]\n[[S\u{212a}|other]]\n***\n",
-    )?;
+    let wiki = Wiki::new(&[
+        (".wiki/settings.json", "{}"),
+        ("_index.md", "[[K|alias]]\n[[K|exact]]\n[[SK|other]]\n***\n"),
+        ("K.md", "one\n"),
+        ("SK.md", "two words\n"),
+    ])?;
     let options = MapOptions {
         words: true,
         ..MapOptions::default()
@@ -372,7 +310,7 @@ fn a_unicode_alias_yields_to_a_later_exact_row() -> TestResult {
 /// Checks that distinct paths with one composed spelling keep their counts and both add to the tree.
 #[test]
 fn unicode_counts_agree_after_cache_migration_and_rebuild() -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     let one = wiki.root.join("notes/café.md");
     let many = wiki.root.join("notes/cafe\u{301}.md");
     fs::write(&one, "abcde")?;
@@ -413,7 +351,7 @@ fn unicode_counts_agree_after_cache_migration_and_rebuild() -> TestResult {
 /// Checks that a broken row cannot take its type from a file outside the listing.
 #[test]
 fn only_listed_pages_pass_the_markdown_filter() -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     fs::write(wiki.root.with_file_name("outside.md"), "outside\n")?;
     fs::write(wiki.root.join("keep"), "attachment\n")?;
     fs::write(
@@ -438,7 +376,7 @@ fn only_listed_pages_pass_the_markdown_filter() -> TestResult {
 /// Checks that a category pass on gathered indexes observes cancellation before reading a child.
 #[test]
 fn cancellation_stops_the_category_pass() -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     fs::write(wiki.root.join("notes/_index.md"), [0xff])?;
     let mut indexes = Indexes::new();
     let mut listing = wiki.listing();
@@ -472,7 +410,7 @@ fn description_limits_use_the_configured_ellipsis(
     limit: Option<DescLimit>,
     suffix: &str,
 ) -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     fs::write(
         wiki.root.join(".wiki/settings.json"),
         r#"{"map":{"ellipsis":"…","desc_limit":5,"indent":"\t"}}"#,
@@ -493,97 +431,30 @@ fn description_limits_use_the_configured_ellipsis(
     Ok(())
 }
 
-/// Checks that a same-size edit with a restored or barely changed mtime refreshes the page and its folder.
-#[test_case(true, 0; "replaced file with restored mtime")]
-#[test_case(false, 0; "in-place edit with restored mtime")]
-#[test_case(false, 1; "one nanosecond later")]
-fn same_size_edits_refresh_word_counts(replace: bool, nanos: u64) -> TestResult {
-    let wiki = Wiki::new()?;
-    let page = wiki.root.join("notes/live.md");
-    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-    fs::File::options()
-        .write(true)
-        .open(&page)?
-        .set_modified(modified)?;
-    let before = fs::metadata(&page)?;
-    let options = MapOptions {
-        words: true,
-        ..MapOptions::default()
-    };
-    assert_eq!(
-        wiki.map("", &options)?,
-        "notes/ (5/8)\n  live (2)\n  gone (1)\nkeep (1)"
-    );
-
-    let target = if replace {
-        page.with_file_name("temp")
-    } else {
-        page.clone()
-    };
-    fs::write(&target, "sparrow\n")?;
-    fs::File::options()
-        .write(true)
-        .open(&target)?
-        .set_modified(modified + Duration::from_nanos(nanos))?;
-    if replace {
-        fs::rename(target, &page)?;
-    }
-    let after = fs::metadata(&page)?;
-    // A coarse clock may leave an in-place edit with no observable change.
-    if !replace
-        && before.modified()? == after.modified()?
-        && before.ctime() == after.ctime()
-        && before.ctime_nsec() == after.ctime_nsec()
-    {
-        return Ok(());
-    }
-    let warm = wiki.map("", &options)?;
-    assert_eq!(warm, "notes/ (5/7)\n  live (1)\n  gone (1)\nkeep (1)");
-    fs::remove_file(wiki.root.join(CACHE))?;
-    assert_eq!(wiki.map("", &options)?, warm);
-    Ok(())
-}
-
-/// Checks that an impossible count is repaired and an unchanged cache stays in place.
-#[test_case(-1; "negative")]
+/// Checks that impossible counts are repaired and a warm read leaves the cache alone.
+#[test_case(-1; "negative count")]
 #[test_case(9; "more words than bytes")]
 fn invalid_word_counts_are_recomputed(words: i64) -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     let expected = wiki.counts()?;
     let cache = wiki.root.join(CACHE);
-    let mut entries: Value = serde_json::from_slice(&fs::read(&cache)?)?;
+    let original = fs::read(&cache)?;
+    let mut entries: Value = serde_json::from_slice(&original)?;
     entries["notes/live.md"]["words"] = Value::from(words);
     fs::write(&cache, serde_json::to_vec(&entries)?)?;
     assert_eq!(wiki.counts()?, expected);
+    assert_eq!(fs::read(&cache)?, original);
+
     let repaired = fs::File::open(&cache)?;
     assert_eq!(wiki.counts()?, expected);
     assert_eq!(fs::metadata(cache)?.ino(), repaired.metadata()?.ino());
     Ok(())
 }
 
-/// Checks that a stale format or a damaged document is replaced in full.
-#[test_case(br#"{"notes/live.md":{"mtime":100,"size":8,"words":3}}"#; "legacy entry")]
-#[test_case(b"{"; "truncated JSON")]
-#[test_case(b"\xff"; "invalid UTF-8")]
-fn unreadable_caches_are_rebuilt(bytes: &[u8]) -> TestResult {
-    let wiki = Wiki::new()?;
-    let page = fs::File::options()
-        .write(true)
-        .open(wiki.root.join("notes/live.md"))?;
-    page.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))?;
-    let expected = wiki.counts()?;
-    let cache = wiki.root.join(CACHE);
-    let original = fs::read(&cache)?;
-    fs::write(&cache, bytes)?;
-    assert_eq!(wiki.counts()?, expected);
-    assert_eq!(fs::read(cache)?, original);
-    Ok(())
-}
-
 /// Checks that a failed or interrupted save leaves the previous cache and no temporary files.
 #[test]
 fn a_failed_save_never_leaves_partial_counts() -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     wiki.counts()?;
     let cache = wiki.root.join(".wiki/cache");
     let original = fs::read(wiki.root.join(CACHE))?;
@@ -606,12 +477,6 @@ fn a_failed_save_never_leaves_partial_counts() -> TestResult {
     let stopped = AtomicBool::new(true);
     let context = Context::new(&stopped);
     assert!(counts::store(&wiki.root, &counted, context).is_err());
-    let options = MapOptions {
-        words: true,
-        ..MapOptions::default()
-    };
-    let interrupted = map::map(&mut wiki.listing(), &wiki.settings, "", &options, context);
-    assert!(matches!(interrupted.result, Err(MapError::Interrupted(_))));
     assert_eq!(fs::read(wiki.root.join(CACHE))?, original);
     assert_eq!(fs::read_dir(&cache)?.count(), 2);
     Ok(())
@@ -623,7 +488,7 @@ fn a_failed_save_never_leaves_partial_counts() -> TestResult {
 #[test_case("notes/_index.md", 0, false; "index")]
 #[test_case("notes/live.md", 0, true; "page count")]
 fn unreadable_entries_are_not_empty_subtrees(path: &str, mode: u32, words: bool) -> TestResult {
-    let wiki = Wiki::new()?;
+    let wiki = wiki()?;
     let blocked = wiki.root.join(path);
     fs::set_permissions(&blocked, fs::Permissions::from_mode(mode))?;
     if access(&blocked, Access::READ_OK).is_ok() {

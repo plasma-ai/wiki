@@ -1,4 +1,4 @@
-//! Opt-in retrieval through search, match, read, map and update.
+//! Search modes, source locations and excerpts from live and saved pages.
 
 use std::fs;
 
@@ -117,34 +117,21 @@ fn section_coordinates_refer_to_original_crlf_bytes() -> TestResult {
     let end = usize::try_from(section["byte_end"].as_u64().expect("byte_end"))?;
     assert_eq!(&page[start..end], source);
     assert_eq!(section["text"], source.replace("\r\n", "\n"));
-    let read = document(&sandbox, &["read", "--range", "log.md", "5:6"])?;
+    let range = format!("{}:{}", section["line_start"], section["line_end"]);
+    let read = document(&sandbox, &["read", "--range", "log.md", &range])?;
     assert_eq!(read["results"][0]["text"], section["text"]);
 
     let output = sandbox.run(&args)?;
     assert!(output.status.success(), "{output}");
     assert!(
-        output.stdout.contains("log.md  [2024-01-01]  Café\n"),
+        output.stdout.ends_with(concat!(
+            "log.md  [2024-01-01]  Café\n",
+            "         L5-6 [2024-02-10]  5: ## [2024-02-10] Workshop\n",
+            "         ## [2024-02-10] Workshop\n",
+            "         Try the \u{E000}«old»\u{E001} brass lathe.\n",
+        )),
         "{output}"
     );
-    assert!(
-        output
-            .stdout
-            .contains("L5-6 [2024-02-10]  5: ## [2024-02-10] Workshop\n"),
-        "{output}"
-    );
-    Ok(())
-}
-
-/// Checks that a metadata hit identifies the matching field.
-#[test_case("aquamarine", "title"; "title")]
-#[test_case("sapphire", "desc"; "description")]
-fn metadata_hits_credit_the_field(query: &str, field: &str) -> TestResult {
-    let sandbox = wiki(&[(
-        "catalog.md",
-        "---\ntitle: Aquamarine\ndesc: Sapphire list\n---\nSee the appendix.\n",
-    )])?;
-    let result = document(&sandbox, &["search", query, "--passages", "1"])?;
-    assert_eq!(result["results"][0]["passages"][0]["match_field"], field);
     Ok(())
 }
 
@@ -154,6 +141,7 @@ fn metadata_is_evidence_in_its_own_right() -> TestResult {
     let source = "---\r\nname: Shuttle\r\ntitle: Ferry\r\ntags: [boats]\r\ndesc: Island crossings\r\n---\r\n";
     let sandbox = wiki(&[("timing.md", source)])?;
     let saved = sandbox.run(&["update", "--snapshot"])?;
+    assert!(saved.status.success(), "{saved}");
     let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
     fs::remove_file(sandbox.work().join("timing.md"))?;
     for (term, field, line) in [
@@ -199,6 +187,7 @@ fn a_repeated_description_keeps_the_rest_of_the_passage() -> TestResult {
          ## 2024-04-01\nIsland ferry departs at noon.\n",
     )])?;
     let saved = sandbox.run(&["update", "--snapshot"])?;
+    assert!(saved.status.success(), "{saved}");
     let id = saved.stdout.strip_suffix('\n').expect("snapshot ID");
     let search = |options: &[&str]| {
         let mut args = vec!["search", "--snapshot", id];
@@ -344,150 +333,17 @@ fn a_later_title_cannot_supply_an_earlier_match(mode: &str) -> TestResult {
     Ok(())
 }
 
-/// Repeated matches in one page cannot exhaust the default pool before the page limit.
-#[test]
-fn passage_candidates_keep_distinct_pages() -> TestResult {
-    let log = "## Log\nFerry ferry ferry.\n".repeat(80);
-    let sandbox = wiki(&[
-        ("log.md", &log),
-        ("dock.md", "The ferry arrives on time.\n"),
-    ])?;
-    let result = document(
-        &sandbox,
-        &["search", "ferry", "--unit", "passage", "--limit", "2"],
-    )?;
-    assert_eq!(paths(&result), ["log.md", "dock.md"]);
-    Ok(())
-}
-
-/// Checks that dates filter hits before the per-page limit and also bound the surrounding context.
-#[test]
-fn context_stays_within_the_requested_dates() -> TestResult {
-    let sandbox = wiki(&[(
-        "log.md",
-        "## [2024-01-01]\n### Notes\nmatch one\n## [2024-04-01]\nmatch two\nmatch three\n",
-    )])?;
-    let output = sandbox.run(&[
-        "match",
-        "match",
-        "-m",
-        "1",
-        "-C",
-        "3",
-        "--after",
-        "2024-02-01",
-    ])?;
-    assert!(output.status.success(), "{output}");
-    assert_eq!(output.stderr, "");
-    assert_eq!(
-        output.stdout,
-        "log.md-4- ## [2024-04-01]\nlog.md:5: match two\nlog.md-6- match three\n"
-    );
-    Ok(())
-}
-
-/// Checks that recent results come first and overlapping windows print each line once.
-#[test]
-fn recent_matches_group_adjacent_hits() -> TestResult {
-    let sandbox = wiki(&[
-        ("a.md", "## [2022-01-10]\nRecord store visit\n"),
-        (
-            "b.md",
-            "## [2024-06-20]\nBefore\nVinyl album\nVinyl single\nAfter\n",
-        ),
-    ])?;
-    let output = sandbox.run(&[
-        "match",
-        "-i",
-        "--normalize-flags",
-        "vinyl|(?i)record store",
-        "-C",
-        "1",
-        "--with-heading",
-        "--sort",
-        "recent",
-    ])?;
-    assert!(output.status.success(), "{output}");
-    assert_eq!(output.stderr, "");
-    assert_eq!(
-        output.stdout,
-        "b.md\n1  ## [2024-06-20]\n2- Before\n3: Vinyl album\n4: Vinyl single\n5- After\n\n\
-         a.md\n1- ## [2022-01-10]\n2: Record store visit\n"
-    );
-    Ok(())
-}
-
-/// Checks that a byte limit includes separators and never emits a partial context group.
-#[test]
-fn match_budget_ends_at_a_group_boundary() -> TestResult {
-    let sandbox = wiki(&[("a.md", "one\nhit\nthree\n"), ("b.md", "one\nhit\nthree\n")])?;
-    let first = "a.md-1- one\na.md:2: hit\na.md-3- three\n";
-    let budget = (2 * first.len()).to_string();
-    let output = sandbox.run(&["match", "hit", "-C", "1", "--max-bytes", &budget])?;
-    assert!(output.status.success(), "{output}");
-    assert_eq!(output.stdout, first);
-    assert_eq!(
-        output.stderr,
-        format!("Output truncated at {budget} bytes.\n")
-    );
-    Ok(())
-}
-
-/// Checks that whole pages precede ranges and line one includes the frontmatter.
-#[test]
-fn batch_reads_preserve_request_order_and_line_boundaries() -> TestResult {
-    let sandbox = wiki(&[
-        ("a.md", "---\ntitle: A\n---\nalpha\n"),
-        ("b.md", "beta\ngamma"),
-    ])?;
-    let result = document(
-        &sandbox,
-        &[
-            "read", "--batch", "b.md", "a.md", "--range", "a.md", "1:2", "--range", "b.md", "2:3",
-        ],
-    )?;
-    assert_eq!(
-        result,
-        json!({
-            "results": [
-                {"path": "b.md", "text": "beta\ngamma"},
-                {"path": "a.md", "text": "---\ntitle: A\n---\nalpha\n"},
-                {"path": "a.md", "line_start": 1, "line_end": 2, "text": "---\ntitle: A"},
-                {"path": "b.md", "line_start": 2, "line_end": 2, "text": "gamma"},
-            ],
-            "summary": {"results": 4}
-        })
-    );
-    let output = sandbox.run(&["read", "b.md", "--range", "a.md", "4:4"])?;
-    assert!(output.status.success(), "{output}");
-    assert_eq!(
-        output.stdout,
-        "==> b.md <==\nbeta\ngamma\n\n==> a.md:4-4 <==\nalpha\n"
-    );
-    Ok(())
-}
-
-/// Checks that a bad later request never leaves a partial batch on stdout.
-#[test_case(&["--batch", "a.md", "missing.md", "--json"]; "missing page")]
-#[test_case(&["a.md", "--range", "bad.md", "1:2"]; "invalid text")]
-#[test_case(&["a.md", "b.md"]; "multiple names require batch")]
-fn failed_reads_emit_no_data(args: &[&str]) -> TestResult {
-    let sandbox = wiki(&[("a.md", "alpha\n"), ("b.md", "beta\n")])?;
-    fs::write(sandbox.work().join("bad.md"), [0xff])?;
-    let output = sandbox.run(&[&["read"][..], args].concat())?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(output.stdout, "");
-    assert!(!output.stderr.is_empty());
-    Ok(())
-}
-
-/// Checks that a revision hides an older page only when effective and keeps competing successors.
+/// Checks that competing successors coexist and undated proposals cannot retire a known version.
 #[test]
 fn current_revisions_depend_on_the_cutoff() -> TestResult {
     let sandbox = wiki(&[
         (
             "original.md",
             "---\nevent_date: '2024-01-01'\nmemory_id: budget-0\n---\nBudget of 100k.\n",
+        ),
+        (
+            "draft.md",
+            "---\nsupersedes: budget-0\n---\nBudget under review.\n",
         ),
         (
             "finance.md",
@@ -501,7 +357,7 @@ fn current_revisions_depend_on_the_cutoff() -> TestResult {
     let current = document(&sandbox, &["search", "budget", "--current-only"])?;
     let mut hits = paths(&current);
     hits.sort_unstable();
-    assert_eq!(hits, ["engineering.md", "finance.md"]);
+    assert_eq!(hits, ["draft.md", "engineering.md", "finance.md"]);
     let historical = document(
         &sandbox,
         &[
@@ -532,39 +388,6 @@ fn current_revisions_depend_on_the_cutoff() -> TestResult {
     Ok(())
 }
 
-/// Checks that a two-hop search follows a link beyond the immediate reference.
-#[test]
-fn links_reach_only_the_requested_distance() -> TestResult {
-    let sandbox = wiki(&[
-        (
-            "service.md",
-            "The legacy-aggregator is owned by [[platform]].\n",
-        ),
-        ("platform.md", "See [[escalation]] for incident routing.\n"),
-        ("escalation.md", "The on-call pager is in the office.\n"),
-    ])?;
-    let lookup = |hops: &str| {
-        document(
-            &sandbox,
-            &[
-                "search",
-                "legacy-aggregator",
-                "--unit",
-                "passage",
-                "--hops",
-                hops,
-                "--entities",
-            ],
-        )
-    };
-    let one = lookup("1")?;
-    assert!(paths(&one).contains(&"platform.md"), "{one}");
-    assert!(!paths(&one).contains(&"escalation.md"), "{one}");
-    let two = lookup("2")?;
-    assert!(paths(&two).contains(&"escalation.md"), "{two}");
-    Ok(())
-}
-
 /// Checks that an edit and a rebuild break ties between linked pages the same way.
 #[test]
 fn a_limited_graph_search_keeps_the_same_neighbor_after_an_edit() -> TestResult {
@@ -588,90 +411,6 @@ fn a_limited_graph_search_keeps_the_same_neighbor_after_an_edit() -> TestResult 
     let rebuild = sandbox.run(&["update", "--rebuild-retrieval"])?;
     assert!(rebuild.status.success(), "{rebuild}");
     assert_eq!(paths(&search()?), paths(&edited));
-    Ok(())
-}
-
-/// Checks that adjacent sections can be read with the matching passage.
-#[test]
-fn neighboring_passages_extend_the_hit_in_both_directions() -> TestResult {
-    let sandbox = wiki(&[(
-        "manual.md",
-        "## Start\nInstall the tools.\n\n## Run\nLaunch the engine.\n\n## Stop\nTurn off the key.\n",
-    )])?;
-    let result = document(&sandbox, &["search", "launch", "--neighbors", "1"])?;
-    let passage = result["results"][0]["passages"][0]["text"]
-        .as_str()
-        .expect("text");
-    assert!(passage.contains("Install the tools."), "{passage}");
-    assert!(passage.contains("Launch the engine."), "{passage}");
-    assert!(passage.contains("Turn off the key."), "{passage}");
-    Ok(())
-}
-
-/// Checks that maps count mentions within a subtree and a time window.
-#[test]
-fn maps_scope_their_mentions_and_topics() -> TestResult {
-    let sandbox = wiki(&[
-        (
-            "ops/old.md",
-            "---\nevent_date: '2023-01-01'\n---\nRetire legacy-aggregator.\n",
-        ),
-        (
-            "ops/new.md",
-            "---\nevent_date: '2024-01-01'\n---\nMonitor legacy-aggregator.\n",
-        ),
-        (
-            "other.md",
-            "---\nevent_date: '2024-01-01'\n---\nConsider legacy-aggregator.\n",
-        ),
-    ])?;
-    let list = document(&sandbox, &["map", "ops", "--entities"])?;
-    assert!(
-        list["entities"]
-            .as_array()
-            .expect("entities")
-            .iter()
-            .any(|entity| entity["normalized"] == "legacy-aggregator"
-                && entity["mentions_count"] == 2),
-        "{list}"
-    );
-    let filtered = document(
-        &sandbox,
-        &[
-            "map",
-            "ops",
-            "--entity",
-            "legacy-aggregator",
-            "--after",
-            "2024-01-01",
-        ],
-    )?;
-    assert_eq!(
-        filtered["entities"][0]["mentions"],
-        json!([
-            {"path": "ops/new.md", "line": 4, "event_date": "2024-01-01"}
-        ])
-    );
-    let topics = document(&sandbox, &["map", "ops", "--topics", "--limit", "1"])?;
-    assert_eq!(topics["summary"]["topics"], 1);
-    let empty = sandbox.run(&["map", "ops", "--topics", "--after", "2025-01-01"])?;
-    assert!(empty.status.success(), "{empty}");
-    assert_eq!(empty.stdout, "No topics found.\n");
-    Ok(())
-}
-
-/// Checks that stemming broadens the query while keeping the tag exact.
-#[test]
-fn stemming_preserves_the_tag_filter() -> TestResult {
-    let sandbox = wiki(&[
-        ("a.md", "---\ntags: [books]\n---\nPurchasing a guide.\n"),
-        ("b.md", "---\ntags: [book]\n---\nPurchasing a guide.\n"),
-    ])?;
-    let result = document(
-        &sandbox,
-        &["search", "purchased", "--stem", "--tag", "books"],
-    )?;
-    assert_eq!(paths(&result), ["a.md"]);
     Ok(())
 }
 
@@ -707,31 +446,6 @@ fn stemming_and_snapshots_use_a_separate_index() -> TestResult {
         assert_eq!(invalid.status.code(), Some(2), "{invalid}");
         assert_eq!(invalid.stdout, "");
     }
-    assert!(!sandbox.work().join(".wiki/cache/search.v2.db").exists());
-    Ok(())
-}
-
-/// Checks that retrieval can serve a temporary index without overwriting an unrecognized file.
-#[test]
-fn unreadable_database_header_survives_a_search() -> TestResult {
-    let sandbox = wiki(&[("a.md", "We are purchasing chairs.\n")])?;
-    let cache = sandbox.work().join(".wiki/cache");
-    fs::create_dir_all(&cache)?;
-    let database = cache.join("retrieval.v9.db");
-    fs::write(&database, "unrecognized database")?;
-    let output = sandbox.run(&["search", "purchasing", "--unit", "passage", "--json"])?;
-    assert!(output.status.success(), "{output}");
-    assert_eq!(
-        output.stderr,
-        "warning: Using a temporary passage index because .wiki/cache/retrieval.v9.db has an \
-         unreadable header. Stop searches and move the database and its journals aside to rebuild it.\n"
-    );
-    assert_eq!(paths(&serde_json::from_str(&output.stdout)?), ["a.md"]);
-    sandbox.assert_refused(
-        sandbox.command(&["update", "--rebuild-retrieval"]),
-        &["retrieval.v9.db", "unreadable header"],
-    )?;
-    assert_eq!(fs::read(database)?, b"unrecognized database");
     Ok(())
 }
 
@@ -942,12 +656,6 @@ fn invalid_retrieval_options_leave_stdout_empty() -> TestResult {
             "snapshot not found",
         ),
         (&["search", "(((", "--raw", "--unit", "passage"], "FTS5"),
-        (&["match", "walrus", "--lineno", "-C", "2"], "--lineno"),
-        (&["match", "walrus", "-m", "0"], "--max-count"),
-        (&["read", "a.md", "--json", "-l", "0:1"], "--lines"),
-        (&["read", "--batch", "a.md", "-w", "0:1"], "--words"),
-        (&["read", "--range", "a.md", "0:1"], "FIRST:LAST"),
-        (&["read", "--range", "a.md", "2:1"], "FIRST:LAST"),
         (&["map", "--topics", "--entities"], "--entities"),
         (&["map", "--topics", "--entity", "walrus"], "--entity"),
         (&["map", "--entities", "--limit", "0"], "--limit"),
@@ -965,36 +673,6 @@ fn invalid_retrieval_options_leave_stdout_empty() -> TestResult {
             "{args:?}: {output}"
         );
     }
-    Ok(())
-}
-
-/// Checks that adaptive order presents a timeline by date but keeps the best reminder first.
-#[test]
-fn adaptive_order_distinguishes_timelines_from_reminders() -> TestResult {
-    let sandbox = wiki(&[
-        (
-            "early.md",
-            "---\nevent_date: '2024-01-01'\n---\nThe morning ferry leaves at six.\n",
-        ),
-        (
-            "late.md",
-            "---\nevent_date: '2024-04-01'\n---\nThe harbor ferry leaves at noon.\n",
-        ),
-    ])?;
-    let search = |query: &str, limit: &str| {
-        document(
-            &sandbox,
-            &[
-                "search", query, "--any", "--order", "adaptive", "--limit", limit,
-            ],
-        )
-    };
-    let timeline = search("When did the harbor ferry leave?", "2")?;
-    assert_eq!(paths(&timeline), ["early.md", "late.md"]);
-    let reminder = search("Remind me when the harbor ferry leaves.", "2")?;
-    assert_eq!(paths(&reminder), ["late.md", "early.md"]);
-    let latest = search("What is the latest harbor ferry departure?", "1")?;
-    assert_eq!(paths(&latest), ["late.md"]);
     Ok(())
 }
 

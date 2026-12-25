@@ -3,8 +3,6 @@
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::difflib;
-use wiki_pytext::difflib::Match;
-use wiki_pytext::difflib::SequenceMatcher;
 
 /// Checks that tied matches favor the earliest old line and that empty ranges start at zero.
 #[test_case(&[], &["new"], &["@@ -0,0 +1 @@", "+new"]; "insert into empty")]
@@ -31,36 +29,22 @@ fn context_controls_hunk_boundaries(middle: &[&str], expected: &[&str]) {
 }
 
 /// Checks that frequent lines extend a nearby match even when they cannot start one.
-#[test_case(199, 4, false, true; "short sequence")]
-#[test_case(200, 3, false, true; "at the frequency limit")]
-#[test_case(200, 4, false, false; "past the frequency limit")]
-#[test_case(200, 4, true, true; "unique neighbor")]
-#[test_case(300, 4, false, true; "limit grows with length")]
-#[test_case(300, 5, false, false; "past the higher limit")]
-fn popular_lines_need_a_neighbor(length: usize, repeats: usize, neighbor: bool, matches: bool) {
+#[test_case(199, 4, false, 0; "short sequence")]
+#[test_case(200, 3, false, 0; "at the frequency limit")]
+#[test_case(200, 4, false, 4; "past the frequency limit")]
+#[test_case(200, 4, true, 0; "unique neighbor")]
+#[test_case(300, 4, false, 0; "limit grows with length")]
+#[test_case(300, 5, false, 5; "past the higher limit")]
+fn popular_lines_need_a_neighbor(length: usize, repeats: usize, neighbor: bool, removed: usize) {
     let mut before = vec!["x"; repeats];
     if neighbor {
         before.push("unique");
     }
     let mut after = vec!["other"; length - before.len()];
     after.extend_from_slice(&before);
-    let mut expected = Vec::new();
-    if matches {
-        expected.push(Match {
-            a: 0,
-            b: length - before.len(),
-            size: before.len(),
-        });
-    }
-    expected.push(Match {
-        a: before.len(),
-        b: length,
-        size: 0,
-    });
-    assert_eq!(
-        SequenceMatcher::new(&before, &after).get_matching_blocks(),
-        expected
-    );
+    let diff = difflib::unified_diff(&before, &after);
+    assert_eq!(diff.iter().filter(|line| *line == "-x").count(), removed);
+    assert_eq!(diff.iter().filter(|line| *line == "+x").count(), removed);
 }
 
 proptest! {

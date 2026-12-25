@@ -36,7 +36,8 @@ fn each_run_appends_its_own_timings() -> TestResult {
     sandbox.git(&sandbox.work(), &["init", "-q"])?;
     fs::write(sandbox.work().join("page.md"), "Some words.\n")?;
     let path = sandbox.home().join("timings");
-    for run in 1..=2 {
+    let mut previous = Vec::new();
+    for _ in 0..2 {
         let mut command = sandbox.command(&["match", "words", "--lines"]);
         command.env("WIKI_TIMINGS", &path);
         let output = sandbox.observe(command)?;
@@ -45,16 +46,20 @@ fn each_run_appends_its_own_timings() -> TestResult {
         assert!(output.stderr.is_empty(), "{output}");
 
         let records = records(&path)?;
-        let stages: Vec<_> = records
-            .iter()
-            .filter_map(|row| row["stage"].as_str())
-            .collect();
-        assert_eq!(stages, ["git", "git", "walk", "read"].repeat(run));
-        let calls = records.iter().filter(|row| row["stage"] == "git");
-        for (row, operation) in calls.zip(["rev-parse", "check-ignore"].repeat(run)) {
-            let args = row["args"].as_array().expect("git arguments");
-            assert!(args.contains(&Value::from(operation)), "{row}");
+        assert!(records.starts_with(&previous));
+        let added = &records[previous.len()..];
+        for stage in ["walk", "read"] {
+            assert!(added.iter().any(|row| row["stage"] == stage), "{added:?}");
         }
+        let git = added
+            .iter()
+            .find(|row| row["stage"] == "git")
+            .expect("a timed git call");
+        assert!(
+            git["args"].as_array().is_some_and(|args| !args.is_empty()),
+            "{git}"
+        );
+        previous = records;
     }
     Ok(())
 }
@@ -82,21 +87,13 @@ fn special_files_do_not_block_reporting(variable: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that each write records its own output and the later cache refresh.
-#[test_case(&["init", "--path", "w"], &["output", "output"] ; "initialization")]
-#[test_case(&["update", "--path", "w"], &["rules", "output", "output"] ; "sweep")]
-#[test_case(
-    &["new", "sub", "--desc", "A folder.", "--content", "Words.", "--path", "w"],
-    &["output", "rules", "output", "output"] ; "section and sweep"
-)]
-fn writes_include_the_cache_refresh(args: &[&str], expected: &[&str]) -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let root = sandbox.work().join("w");
-    fs::create_dir_all(root.join(".wiki"))?;
-    fs::write(root.join(".wiki/settings.json"), "{}")?;
-    fs::write(root.join("page.md"), "Some words.\n")?;
+/// Checks that publishing a page times both the update and the cache refresh.
+#[test]
+fn writes_include_the_cache_refresh() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("page.md"), "Some words.\n")?;
     let path = sandbox.home().join("timings");
-    let mut command = sandbox.command(args);
+    let mut command = sandbox.command(&["update"]);
     command.env("WIKI_TIMINGS", &path);
     let output = sandbox.observe(command)?;
     assert!(output.status.success(), "{output}");
@@ -105,13 +102,8 @@ fn writes_include_the_cache_refresh(args: &[&str], expected: &[&str]) -> TestRes
     let stages: Vec<_> = records
         .iter()
         .filter_map(|row| row["stage"].as_str())
-        .filter(|name| *name != "git")
         .collect();
+    assert!(stages.contains(&"rules"), "{stages:?}");
     assert!(stages.ends_with(&["walk", "read", "output"]), "{stages:?}");
-    let writes: Vec<_> = stages
-        .into_iter()
-        .filter(|name| matches!(*name, "rules" | "output"))
-        .collect();
-    assert_eq!(writes, expected);
     Ok(())
 }

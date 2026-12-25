@@ -594,20 +594,11 @@ fn spawn_text(program: &str, error: &io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::env;
-    use std::error::Error as _;
-    use std::ffi::OsStr;
-    use std::fs;
     use std::io;
-    use std::os::unix::ffi::OsStrExt as _;
     use std::process::Command;
 
-    use test_case::test_case;
-
-    use super::Exec;
     use super::Held;
     use super::RunChildError;
-    use super::spawn_failure;
     use super::stop;
     use crate::context::Interrupted;
 
@@ -640,33 +631,5 @@ mod tests {
         super::kill_registered(child.slot.expect("the child should be registered"));
         assert_eq!(child.reap()?.signal(), Some(libc::SIGKILL));
         Ok(())
-    }
-
-    /// Checks that searching with raw argument and environment bytes keeps
-    /// the permission error even when the last directory is missing.
-    #[test]
-    fn a_failed_exec_names_the_denied_program() -> anyhow::Result<()> {
-        let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
-        let root = temp.path();
-        // Only a directory and a missing path are tried, so execve cannot
-        // replace this process. A forked search never returns to the caller.
-        fs::create_dir(root.join("tool"))?;
-        let path = env::join_paths([root, &root.join("missing")])?;
-        let bytes = OsStr::from_bytes(b"caf\xe9");
-        let vars = [("PATH".into(), path), ("LABEL".into(), bytes.to_owned())];
-        let exec = Exec::new("tool", &[bytes], &vars)?;
-        let error = spawn_failure("tool", exec.search());
-        assert_eq!(error.to_string(), "[Errno 13] Permission denied: 'tool'");
-        Ok(())
-    }
-
-    /// Checks that only an error from the executable search names the
-    /// program, and that neither startup failure repeats its cause.
-    #[test_case(-libc::EMFILE, "[Errno 24] Too many open files: 'git'"; "search")]
-    #[test_case(libc::EMFILE, "[Errno 24] Too many open files"; "pipe creation")]
-    fn startup_errors_distinguish_the_program_from_the_pipe(errno: i32, message: &str) {
-        let error = spawn_failure("git", io::Error::from_raw_os_error(errno));
-        assert_eq!(error.to_string(), message);
-        assert!(error.source().is_none());
     }
 }

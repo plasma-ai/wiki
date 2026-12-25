@@ -1,6 +1,5 @@
 //! Tests for hand edits, policy changes and files that move during a sweep.
 
-use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
@@ -19,7 +18,6 @@ use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
-use wiki_core::apply;
 use wiki_core::counts;
 use wiki_core::edited;
 use wiki_core::git::Git;
@@ -47,6 +45,10 @@ use crate::support::files;
 /// Midnight on January 1 and 2, 2026, in UTC.
 const CREATED: u64 = 1_767_225_600;
 const NOW: i64 = 1_767_312_000;
+
+/// A change to the policy invalidates the whole sweep.
+const SETTINGS_CHANGED: &str =
+    ".wiki/settings.json changed during the run. Check or restore it before rerunning.";
 
 /// A complete tree with one folder and one page.
 const ROOT: &str = "---\nname: wiki\ndesc: Library.\ncreated: 2026-01-01T00:00:00Z\n\
@@ -126,25 +128,7 @@ impl Wiki {
 
     /// Intercepts one Git operation to change the checkout or the answer during a run.
     fn intercept(&mut self, operation: &str, action: &str) -> TestResult {
-        let real = env::split_paths(&support::path())
-            .map(|folder| folder.join("git"))
-            .find(|program| program.is_file())
-            .ok_or_else(|| anyhow::anyhow!("Git was not found"))?;
-        let bin = self.top.join("bin");
-        fs::create_dir_all(&bin)?;
-        let program = bin.join("git");
-        let script = format!(
-            "#!/bin/sh\nset -e\nroot='{}'\n\
-            for arg; do\n  if [ \"$arg\" = '{operation}' ]; then {action}; break; fi\ndone\n\
-            exec '{}' \"$@\"\n",
-            self.root.display(),
-            real.display()
-        );
-        fs::write(&program, script)?;
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
-        let mut path = bin.into_os_string();
-        path.push(":/usr/bin:/bin");
-        self.git = Git::new(support::vars(&self.top.join("home"), path));
+        self.git = support::intercept_git(&self.top.join("home"), &self.root, operation, action)?;
         Ok(())
     }
 
@@ -184,12 +168,30 @@ impl Wiki {
 
     /// Writes only the requested subtree and refreshes counts.
     fn write(&self, scope: &str) -> Run<Vec<RelativePath>, UpdateError> {
-        let settings = self.settings();
+        self.write_with(scope, &self.settings(), support::running())
+    }
+
+    /// Runs with a policy already read or an interrupt supplied by the caller.
+    fn write_with(
+        &self,
+        scope: &str,
+        settings: &Settings,
+        context: Context<'_>,
+    ) -> Run<Vec<RelativePath>, UpdateError> {
         update::write(
-            &mut self.listing(&settings),
-            &settings,
+            &mut self.listing(settings),
+            settings,
             scope,
             Some(NOW),
+            context,
+        )
+    }
+
+    /// Refreshes counts against the walk made before a competing change.
+    fn refresh(&self, tree: &Tree) -> Run<counts::Counts, counts::CountsError> {
+        update::refresh(
+            &mut self.listing(&self.settings()),
+            Some(tree),
             support::running(),
         )
     }
@@ -279,52 +281,40 @@ fn a_restamp_never_turns_an_unsafe_block_into_a_repairable_one() -> TestResult {
     Ok(())
 }
 
-/// Checks that a staged addition, a local draft and a page with no stamp have no edit in HEAD.
+/// Checks that local drafts, staged additions and deletions, and unstamped pages
+/// never inherit an edit from HEAD.
 #[test]
-fn restamping_needs_a_matching_stamp_in_head() -> TestResult {
+fn restamping_needs_a_tracked_page_with_a_committed_stamp() -> TestResult {
     let wiki = Wiki::new()?;
     let plain = wiki.root.join("plain.md");
     fs::write(&plain, "---\nname: plain\ndesc: Plain.\n---\n\nDraft.\n")?;
     wiki.commit()?;
-    fs::write(wiki.root.join(SETTINGS), "{ }\n")?;
+    wiki.git(&["rm", "--cached", "wiki/notes/p.md"])?;
     edit(&plain, "---\nname: plain\ndesc: Plain.\n---\n\nEdit.\n", 90)?;
-    for name in ["new", "local"] {
+    let draft = PAGE.replace("Draft.", "Local edit.");
+    for name in ["new", "local", "notes/p"] {
         edit(
             &wiki.root.join(format!("{name}.md")),
-            &PAGE.replace("notes/p", name),
+            &draft.replace("notes/p", name),
             90,
         )?;
     }
     wiki.git(&["add", "wiki/new.md"])?;
-    let Run { result, notices } = wiki.check();
-    assert_eq!(
-        result?,
-        [
-            RelativePath::new("plain.md")?,
-            RelativePath::new("_index.md")?
-        ]
-    );
-    assert!(restamped(&notices).is_empty(), "{notices:?}");
-    Ok(())
-}
 
-/// Checks that a page left on disk by a staged deletion is an untracked draft.
-#[test]
-fn a_staged_deletion_leaves_the_local_edits_unstamped() -> TestResult {
-    let wiki = Wiki::new()?;
-    wiki.commit()?;
-    wiki.git(&["rm", "--cached", "wiki/notes/p.md"])?;
-    let path = wiki.root.join("notes/p.md");
-    let draft = PAGE.replace("Draft.", "Local edit.");
-    edit(&path, &draft, 120)?;
-
-    let Run { result, notices } = wiki.check();
-    assert!(result?.is_empty());
-    assert!(restamped(&notices).is_empty());
-    let Run { result, notices } = wiki.write("");
-    assert!(result?.is_empty());
-    assert!(restamped(&notices).is_empty());
-    assert_eq!(fs::read_to_string(path)?, draft);
+    let pending = [
+        RelativePath::new("plain.md")?,
+        RelativePath::new("_index.md")?,
+    ];
+    for Run { result, notices } in [wiki.check(), wiki.write("")] {
+        assert_eq!(result?, pending);
+        assert!(restamped(&notices).is_empty(), "{notices:?}");
+    }
+    for name in ["new", "local", "notes/p"] {
+        assert_eq!(
+            fs::read_to_string(wiki.root.join(format!("{name}.md")))?,
+            draft.replace("notes/p", name)
+        );
+    }
     Ok(())
 }
 
@@ -426,31 +416,24 @@ fn duplicate_git_records_get_one_restamp() -> TestResult {
 #[test]
 fn history_reads_scale_with_the_number_of_edits() -> TestResult {
     let mut wiki = Wiki::new()?;
-    let pages = 200;
-    for number in 0..pages {
-        let name = format!("notes/p{number}");
+    let mut pages: Vec<_> = (0..200).map(|n| format!("notes/p{n}")).collect();
+    fs::create_dir(wiki.root.join("sibling"))?;
+    pages.push("sibling/p".to_owned());
+    for name in &pages {
         fs::write(
             wiki.root.join(format!("{name}.md")),
-            PAGE.replace("notes/p", &name),
+            PAGE.replace("notes/p", name),
         )?;
     }
-    files(
-        &wiki.root,
-        &[("sibling/p.md", &PAGE.replace("notes/p", "sibling/p"))],
-    )?;
     wiki.commit()?;
     wiki.git(&["repack", "-adq"])?;
-    for folder in ["notes", "sibling"] {
-        for entry in fs::read_dir(wiki.root.join(folder))? {
-            let path = entry?.path();
-            if !path.ends_with("_index.md") {
-                edit(
-                    &path,
-                    &fs::read_to_string(&path)?.replace("Draft.", "Edited."),
-                    120,
-                )?;
-            }
-        }
+    let edited = PAGE.replace("Draft.", "Edited.");
+    for name in &pages {
+        edit(
+            &wiki.root.join(format!("{name}.md")),
+            &edited.replace("notes/p", name),
+            120,
+        )?;
     }
     wiki.intercept(
         "cat-file",
@@ -458,9 +441,9 @@ fn history_reads_scale_with_the_number_of_edits() -> TestResult {
     )?;
     let Run { result, notices } = wiki.check();
     result?;
-    assert_eq!(restamped(&notices).len(), pages + 2);
+    assert_eq!(restamped(&notices).len(), pages.len());
     let reads = fs::read_to_string(wiki.top.join("reads"))?.lines().count();
-    assert!(reads < 2 * pages, "{reads} object reads");
+    assert!(reads < 2 * pages.len(), "{reads} object reads");
     Ok(())
 }
 
@@ -480,15 +463,11 @@ fn personal_ignores_warn_without_hiding_pages() -> TestResult {
         line: 2,
         pattern: b"secret[.\xff]md".to_vec(),
     };
-    assert_eq!(notices.first(), Some(&expected));
-    assert_eq!(
-        notices
-            .iter()
-            .filter(|notice| matches!(notice, Notice::PathUntrackable { .. }))
-            .count(),
-        1
-    );
-    assert!(expected.description().contains(r":2 'secret[.\udcff]md'"));
+    let warnings: Vec<_> = notices
+        .iter()
+        .filter(|notice| matches!(notice, Notice::PathUntrackable { .. }))
+        .collect();
+    assert_eq!(warnings, [&expected]);
     let index = fs::read_to_string(wiki.root.join("notes/_index.md"))?;
     assert!(index.contains("[[notes/p|p]]: A note.\n"), "{index}");
     assert!(index.contains("[[notes/secret|secret]]: ...\n"), "{index}");
@@ -574,14 +553,7 @@ fn an_interrupted_history_read_leaves_the_edit_untouched(operation: &str) -> Tes
             }
             stop.store(true, Ordering::Release);
         });
-        update::write(
-            &mut wiki.listing(&settings),
-            &settings,
-            "",
-            Some(NOW),
-            Context::new(&stop),
-        )
-        .result
+        wiki.write_with("", &settings, Context::new(&stop)).result
     });
     assert!(ready.exists() && start.elapsed() < deadline);
     assert!(
@@ -773,13 +745,7 @@ fn a_competing_save_controls_which_pages_can_be_adopted(
     let settings = wiki.settings();
     settings.validate()?;
     fs::write(&marker, saved)?;
-    let Run { result, notices } = update::write(
-        &mut wiki.listing(&settings),
-        &settings,
-        "",
-        Some(NOW),
-        support::running(),
-    );
+    let Run { result, notices } = wiki.write_with("", &settings, support::running());
     assert_eq!(fs::read_to_string(marker)?, saved);
     assert!(
         !notices
@@ -797,7 +763,7 @@ fn a_competing_save_controls_which_pages_can_be_adopted(
     } else {
         assert_eq!(
             result.expect_err("stale policy").to_string(),
-            ".wiki/settings.json changed during the run. Check or restore it before rerunning."
+            SETTINGS_CHANGED
         );
         assert_eq!(page, "Private.\n");
         assert_eq!(fs::read_to_string(wiki.root.join("_index.md"))?, ROOT);
@@ -827,7 +793,7 @@ fn a_policy_removed_during_the_walk_is_not_replaced(link: bool) -> TestResult {
     let result = wiki.write("").result;
     assert_eq!(
         result.expect_err("missing settings").to_string(),
-        ".wiki/settings.json changed during the run. Check or restore it before rerunning."
+        SETTINGS_CHANGED
     );
     if link {
         assert_eq!(fs::read_link(&marker)?, target);
@@ -851,7 +817,7 @@ fn a_late_policy_change_stops_both_writes() -> TestResult {
     let result = wiki.write("").result;
     assert_eq!(
         result.expect_err("new policy").to_string(),
-        ".wiki/settings.json changed during the run. Check or restore it before rerunning."
+        SETTINGS_CHANGED
     );
     assert_eq!(fs::read_to_string(wiki.root.join(SETTINGS))?, saved);
     assert_eq!(
@@ -904,8 +870,9 @@ fn a_conflict_defers_settings_restoration_until_retry(dangling: bool) -> TestRes
     }
     let bare = wiki.root.join("draft.md");
     fs::write(&bare, "Draft.\n")?;
+    let preview = wiki.check().result?;
     assert_eq!(
-        wiki.check().result?,
+        preview,
         [
             RelativePath::new("draft.md")?,
             RelativePath::new("_index.md")?
@@ -929,19 +896,8 @@ fn a_conflict_defers_settings_restoration_until_retry(dangling: bool) -> TestRes
 
     fs::write(conflict, PAGE)?;
     let Run { result, notices } = wiki.write("");
-    assert_eq!(
-        result?,
-        [
-            RelativePath::new("draft.md")?,
-            RelativePath::new("_index.md")?
-        ]
-    );
-    assert_eq!(
-        notices.first(),
-        Some(&Notice::SettingsRestore {
-            path: SETTINGS.to_owned()
-        })
-    );
+    assert_eq!(result?, preview);
+    assert!(matches!(notices.first(), Some(Notice::SettingsRestore { path }) if path == SETTINGS));
     assert_eq!(fs::read(&marker)?, b"{}\n");
     assert!(!marker.is_symlink() && !wiki.root.join(".wiki/gone").exists());
     assert!(wiki.cached()?.iter().any(|name| name == "draft.md"));
@@ -1009,14 +965,7 @@ fn an_interrupted_sweep_leaves_the_tree_alone(scope: &str, missing: bool) -> Tes
     }
     fs::write(wiki.root.join("notes/q.md"), "Draft.\n")?;
     let stop = AtomicBool::new(true);
-    let settings = wiki.settings();
-    let run = update::write(
-        &mut wiki.listing(&settings),
-        &settings,
-        scope,
-        Some(NOW),
-        Context::new(&stop),
-    );
+    let run = wiki.write_with(scope, &wiki.settings(), Context::new(&stop));
     assert!(
         matches!(run.result, Err(UpdateError::Interrupted(_))),
         "{:?}",
@@ -1074,9 +1023,8 @@ fn a_replaced_root_is_never_written_through(replacement: &str) -> TestResult {
     }
 
     let settings = wiki.settings();
-    let mut listing = wiki.listing(&settings);
     let pending = plan::plan(
-        &mut listing,
+        &mut wiki.listing(&settings),
         &settings,
         tree.clone(),
         "2026-01-02T00:00:00Z".to_owned(),
@@ -1087,12 +1035,7 @@ fn a_replaced_root_is_never_written_through(replacement: &str) -> TestResult {
     .result?;
     assert!(pending.changes().next().is_none());
     assert!(pending.notices().is_empty());
-    assert!(
-        apply::apply(&wiki.root, &pending, support::running())
-            .result?
-            .is_empty()
-    );
-    let Run { result, notices } = update::refresh(&mut listing, Some(&tree), support::running());
+    let Run { result, notices } = wiki.refresh(&tree);
     assert!(result?.is_empty() && notices.is_empty());
 
     if replacement == "file" {
@@ -1125,12 +1068,7 @@ fn a_link_claiming_a_new_index_stays_out_of_the_cache(live: bool) -> TestResult 
         fs::write(&target, [0xff])?;
     }
     symlink(&target, &index)?;
-    let counts = update::refresh(
-        &mut wiki.listing(&wiki.settings()),
-        Some(&tree),
-        support::running(),
-    )
-    .result?;
+    let counts = wiki.refresh(&tree).result?;
     assert_eq!(counts.get("notes/p.md"), Some(&3));
     assert!(!counts.contains_key("fresh/_index.md"));
     assert_eq!(
@@ -1151,14 +1089,12 @@ fn a_lost_subtree_drops_out_of_counts_until_the_next_update() -> TestResult {
         &[("notes/sub/q.md", "Child.\n"), ("other/p.md", "Other.\n")],
     )?;
     wiki.write("").result?;
+    let published = wiki.cached()?;
+    assert!(published.iter().any(|path| path == "notes/sub/q.md"));
     let tree = wiki.walk()?;
     let notes = wiki.root.join("notes");
     fs::set_permissions(&notes, fs::Permissions::from_mode(0o000))?;
-    let run = update::refresh(
-        &mut wiki.listing(&wiki.settings()),
-        Some(&tree),
-        support::running(),
-    );
+    let run = wiki.refresh(&tree);
     fs::set_permissions(notes, fs::Permissions::from_mode(0o700))?;
     let counts = run.result?;
     assert_eq!(counts.get("other/p.md"), Some(&3));
@@ -1168,18 +1104,7 @@ fn a_lost_subtree_drops_out_of_counts_until_the_next_update() -> TestResult {
         ["_index.md", "other/_index.md", "other/p.md"]
     );
     assert!(wiki.write("").result?.is_empty());
-    assert_eq!(
-        wiki.cached()?,
-        [
-            "_index.md",
-            "notes/_index.md",
-            "notes/p.md",
-            "notes/sub/_index.md",
-            "notes/sub/q.md",
-            "other/_index.md",
-            "other/p.md"
-        ]
-    );
+    assert_eq!(wiki.cached()?, published);
     Ok(())
 }
 

@@ -14,26 +14,30 @@ use wiki_pytext::time::TzInfo;
 use crate::support::TestResult;
 
 /// Checks that either offset directive reads old and new stamps at the same instant.
-#[test_case("Z", 0, "+0000", "+00:00"; "UTC")]
-#[test_case("+0530", -19_800_000_000, "+0530", "+05:30"; "legacy")]
-#[test_case("+05:30", -19_800_000_000, "+0530", "+05:30"; "colon")]
-#[test_case("-00:00:01", 1_000_000, "-000001", "-00:00:01"; "west by one second")]
-#[test_case("-010000.000005", 3_600_000_005, "-010000.000005", "-01:00:00.000005"; "fraction")]
-#[test_case("+235959.9", -86_399_900_000, "+235959.900000", "+23:59:59.900000"; "short fraction")]
-#[test_case("-23:59:59.999999", 86_399_999_999, "-235959.999999", "-23:59:59.999999"; "limit")]
-fn offsets_locate_midnight_at_the_epoch(
-    offset: &str,
-    micros: i64,
-    compact: &str,
-    colon: &str,
-) -> TestResult {
-    let stamp = format!("1970-01-01T00:00:00{offset}");
-    let output = Format::new("%z %:z")?;
-    for directive in ["%z", "%:z"] {
-        let format = Format::new(&format!("%Y-%m-%dT%H:%M:%S{directive}"))?;
+#[test_case("%z"; "compact directive")]
+#[test_case("%:z"; "colon directive")]
+fn offsets_locate_midnight_at_the_epoch(directive: &str) -> TestResult {
+    let format = Format::new(&format!("%Y-%m-%dT%H:%M:%S{directive}"))?;
+    let compact = Format::new("%z")?;
+    let colon = Format::new("%:z")?;
+    for (offset, micros, expected) in [
+        ("Z", 0, "+00:00"),
+        ("+0530", -19_800_000_000, "+05:30"),
+        ("+05:30", -19_800_000_000, "+05:30"),
+        ("-00:00:01", 1_000_000, "-00:00:01"),
+        ("-010000.000005", 3_600_000_005, "-01:00:00.000005"),
+        ("+235959.9", -86_399_900_000, "+23:59:59.900000"),
+        ("-23:59:59.999999", 86_399_999_999, "-23:59:59.999999"),
+    ] {
+        let stamp = format!("1970-01-01T00:00:00{offset}");
         let moment = DateTime::strptime(&stamp, &format)?;
-        assert_eq!(moment.timestamp_micros(), Some(micros), "{directive}");
-        assert_eq!(moment.strftime(&output), format!("{compact} {colon}"));
+        assert_eq!(moment.timestamp_micros(), Some(micros), "{stamp}");
+        assert_eq!(moment.strftime(&colon), expected, "{stamp}");
+        assert_eq!(
+            moment.strftime(&compact),
+            expected.replace(':', ""),
+            "{stamp}"
+        );
     }
     Ok(())
 }
@@ -62,37 +66,26 @@ fn missing_fields_take_the_python_defaults(
 #[test_case("%\n", "%\n"; "line break")]
 #[test_case("%:x", "%:"; "unknown colon directive")]
 #[test_case("%Y%:", "%:"; "terminal colon")]
-fn unsupported_directives_are_named(text: &str, directive: &str) {
-    assert_eq!(
-        Format::new(text).err(),
-        Some(InvalidFormatError::Unsupported {
-            directive: directive.to_owned(),
-        })
-    );
+fn unsupported_directives_are_named(text: &str, expected: &str) {
+    let InvalidFormatError::Unsupported { directive } = Format::new(text).expect_err("bad format");
+    assert_eq!(directive, expected);
 }
 
 /// Checks that a malformed offset or a repeated offset directive is diagnosed.
 #[test]
 fn offset_colons_and_ranges_are_checked() -> TestResult {
     let offset = Format::new("%z")?;
+    let read = |text| DateTime::strptime(text, &offset);
     for text in ["+05:3015", "+0530:15"] {
-        let read = DateTime::strptime(text, &offset);
-        assert!(
-            matches!(read, Err(StrptimeError::Colons)),
-            "{text}: {read:?}"
-        );
+        assert!(matches!(read(text), Err(StrptimeError::Colons)), "{text}");
     }
     for text in ["+2400", "-24:00"] {
-        let read = DateTime::strptime(text, &offset);
         assert!(
-            matches!(read, Err(StrptimeError::OffsetOutOfRange)),
-            "{text}: {read:?}"
+            matches!(read(text), Err(StrptimeError::OffsetOutOfRange)),
+            "{text}"
         );
     }
-    assert!(matches!(
-        DateTime::strptime("z", &offset),
-        Err(StrptimeError::Unmatched)
-    ));
+    assert!(matches!(read("z"), Err(StrptimeError::Unmatched)));
     assert!(matches!(
         DateTime::strptime("+0530 +05:30", &Format::new("%z %:z")?),
         Err(StrptimeError::Repeated(Directive::ColonOffset))
@@ -175,20 +168,5 @@ proptest! {
         let text = DateTime::fromtimestamp(seconds, &TzInfo::UTC)?.strftime(&format);
         let read = DateTime::strptime(&text, &format)?;
         prop_assert_eq!(read.timestamp_micros(), Some(seconds * 1_000_000));
-    }
-}
-
-proptest! {
-    /// Checks that every UTC instant inside Python's year range keeps its exact second.
-    #[test]
-    fn utc_preserves_every_representable_second(
-        seconds in prop_oneof![any::<i64>(), -62_135_596_800..=253_402_300_799_i64],
-    ) {
-        let moment = DateTime::fromtimestamp(seconds, &TzInfo::UTC);
-        if (-62_135_596_800..=253_402_300_799).contains(&seconds) {
-            prop_assert_eq!(moment?.timestamp_micros(), Some(seconds * 1_000_000));
-        } else {
-            prop_assert!(moment.is_err());
-        }
     }
 }

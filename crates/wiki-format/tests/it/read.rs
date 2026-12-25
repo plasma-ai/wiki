@@ -1,13 +1,13 @@
 //! The fields a page exposes to the index, search and lint.
 
 use test_case::test_case;
-use wiki_format::BlockKind;
 use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
 use wiki_format::LineKey;
 use wiki_format::ReadFieldError;
 
 use crate::support::TestResult;
+use crate::support::issue;
 
 /// Checks that a mapping without editable key lines still supplies its description.
 #[test_case("{desc: Read me., tags: [tea]}", None; "flow root")]
@@ -23,13 +23,12 @@ fn reading_a_mapping_does_not_require_editable_keys(body: &str, tags: Option<&st
 }
 
 /// Checks that a key inside a list cannot masquerade as a page field.
-#[test_case("# reserved", BlockKind::Empty; "comments only")]
-#[test_case("just a sentence", BlockKind::NonMapping; "sentence")]
-#[test_case("- name: sample\n  desc: Item.", BlockKind::NonMapping; "list of records")]
-fn an_empty_or_nonmapping_body_has_no_fields(body: &str, kind: BlockKind) -> TestResult {
+#[test_case("# reserved", false; "comments only")]
+#[test_case("just a sentence", true; "sentence")]
+#[test_case("- name: sample\n  desc: Item.", true; "list of records")]
+fn an_empty_or_nonmapping_body_has_no_fields(body: &str, nonmapping: bool) -> TestResult {
     let page = Frontmatter::new(format!("---\n{body}\n---"));
-    assert_eq!(page.block().kind, kind);
-    assert_eq!(page.is_nonmapping(), kind == BlockKind::NonMapping);
+    assert_eq!(page.is_nonmapping(), nonmapping);
     assert_eq!(page.name()?, None);
     assert_eq!(page.desc()?, None);
     Ok(())
@@ -66,12 +65,14 @@ fn malformed_yaml_falls_back_to_the_authored_lines() -> TestResult {
         "name: next\n",
         "---",
     ));
-    let findings: Vec<_> = page
-        .issues()
-        .iter()
-        .map(|issue| (issue.cause, issue.line))
-        .collect();
-    assert_eq!(findings, [(IssueCause::Parse, 2)]);
+    assert_eq!(
+        page.issues(),
+        [issue(
+            2,
+            IssueCause::Parse,
+            "mapping values are not allowed in this context"
+        )]
+    );
     assert_eq!(page.read_field("note")?.as_deref(), Some("apple: pear"));
     assert_eq!(page.title()?, "Bob's #1");
     assert_eq!(page.desc()?.as_deref(), Some("First paragraph.\nSecond."));
@@ -156,37 +157,16 @@ fn an_unterminated_last_collection_reports_its_key() {
     );
 }
 
-/// Checks that search can strip a composed key while keeping a key-shaped continuation intact.
-#[test]
-fn search_reads_each_line_with_its_own_key() {
-    let page = Frontmatter::new("---\n'Bob''s key': &t 'Tea #1' # skip\ndesc: \"a\nname: b\"\n---");
-    let lines = page.line_keys();
-    assert_eq!(
-        lines.into_iter().collect::<Vec<_>>(),
-        [(2, "Bob's key"), (3, "desc")]
-    );
-    assert_eq!(
-        wiki_format::field_value(
-            "'Bob''s key': &t 'Tea #1' # skip",
-            LineKey::Composed("Bob's key")
-        ),
-        "Tea #1"
-    );
-    assert_eq!(
-        wiki_format::field_value("name: b\"", LineKey::Unkeyed),
-        "name: b\""
-    );
-}
-
-/// Checks that a maximum-length Unicode key works both as YAML and in the fallback grammar.
+/// Checks that a maximum-length Unicode key still reads when a damaged neighbor forces fallback.
 #[test]
 fn a_simple_key_can_have_1024_four_byte_characters() -> TestResult {
     let key = "😀".repeat(1024);
     let line = format!("{key}: v");
-    let page = Frontmatter::new(format!("---\n{line}\n---"));
-    assert!(page.issues().is_empty(), "{:?}", page.issues());
-    assert_eq!(page.read_field(&key)?.as_deref(), Some("v"));
-    assert_eq!(page.read_field_lines(&key).as_deref(), Some("v"));
+    for tail in ["", "broken: [\n"] {
+        let page = Frontmatter::new(format!("---\n{line}\n{tail}---"));
+        assert_eq!(page.issues().is_empty(), tail.is_empty());
+        assert_eq!(page.read_field(&key)?.as_deref(), Some("v"));
+    }
     assert_eq!(
         wiki_format::field_value(&line, LineKey::Composed(&key)),
         "v"

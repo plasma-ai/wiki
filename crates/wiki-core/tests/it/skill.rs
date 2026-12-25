@@ -20,90 +20,47 @@ use wiki_core::tracked::Writes;
 
 use crate::support;
 use crate::support::TestResult;
+use crate::support::files;
 
-/// Checks that only a checkout can supply editable skills and that a
-/// directory without its own SKILL.md never replaces an installed skill.
-#[test_case(None ; "empty folder")]
-#[test_case(Some(".DS_Store") ; "desktop metadata")]
-#[test_case(Some("docs/SKILL.md") ; "nested example")]
-fn link_installs_only_skills_from_a_checkout_in_name_order(extra: Option<&str>) -> TestResult {
+/// Checks that only a checkout supplies editable skills. Folders without
+/// a top-level SKILL.md leave personal drafts untouched.
+#[test]
+fn link_installs_only_checkout_skills_in_name_order() -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let checkout = root.join("checkout");
     let skills = checkout.join("wiki/skills");
     let personal = root.join(".agents/skills/personal");
-    fs::create_dir_all(&personal)?;
-    fs::write(personal.join("SKILL.md"), "draft")?;
+    files(&personal, &[("SKILL.md", "draft")])?;
+    files(
+        &skills,
+        &[
+            ("zebra/SKILL.md", "zebra"),
+            ("ant/SKILL.md", "ant"),
+            ("personal/.DS_Store", "metadata"),
+            ("personal/docs/SKILL.md", "example"),
+        ],
+    )?;
     let destinations = Destinations::home(&root)?;
-
-    for archive in [false, true] {
-        if archive {
-            fs::create_dir_all(skills.join("personal/docs"))?;
-            if let Some(extra) = extra {
-                fs::write(skills.join("personal").join(extra), "unrelated")?;
-            }
-            fs::create_dir_all(skills.join("zebra"))?;
-            fs::write(skills.join("zebra/SKILL.md"), "zebra")?;
-            fs::create_dir_all(skills.join("ant/docs"))?;
-            fs::write(skills.join("ant/SKILL.md"), "ant")?;
-            fs::write(skills.join("ant/docs/guide.md"), "ant")?;
-        }
-        let result = skill::link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
-        assert!(
-            matches!(result, Err(LinkSkillsError::ReadSource(_))),
-            "{result:?}"
-        );
-        assert!(!root.join(".claude").exists());
-        assert_eq!(fs::read_dir(root.join(".agents/skills"))?.count(), 1);
-    }
+    let archive = skill::link::<LinkSkillsError>(&checkout, &destinations, |_| Ok(()));
+    assert!(matches!(archive, Err(LinkSkillsError::ReadSource(_))));
+    assert!(!root.join(".claude").exists());
+    assert_eq!(fs::read_dir(root.join(".agents/skills"))?.count(), 1);
 
     fs::create_dir(checkout.join(".git"))?;
     let mut placed = Vec::new();
     skill::link::<LinkSkillsError>(&checkout, &destinations, |skill| {
-        placed.push(skill);
+        placed.push(skill.name);
         Ok(())
     })?;
-    let mut expected = Vec::new();
-    for name in ["ant", "zebra"] {
-        for agent in [".claude", ".agents"] {
-            let path = root.join(agent).join("skills").join(name);
-            assert_eq!(fs::read_link(&path)?, skills.join(name));
-            expected.push(InstalledSkill {
-                name: name.to_owned(),
-                path,
-                warning: None,
-            });
-        }
-    }
-    assert_eq!(placed, expected);
+    assert_eq!(placed, ["ant", "ant", "zebra", "zebra"]);
     fs::write(skills.join("zebra/SKILL.md"), "revision")?;
-    assert_eq!(
-        fs::read(root.join(".claude/skills/zebra/SKILL.md"))?,
-        b"revision"
-    );
+    for agent in [".claude/skills", ".agents/skills"] {
+        let installed = root.join(agent);
+        assert_eq!(fs::read_link(installed.join("ant"))?, skills.join("ant"));
+        assert_eq!(fs::read(installed.join("zebra/SKILL.md"))?, b"revision");
+    }
     assert_eq!(fs::read(personal.join("SKILL.md"))?, b"draft");
-    Ok(())
-}
-
-/// Checks that a broken route to the second agent stops the install before
-/// the first agent's skill can be replaced.
-#[test_case("../missing/../shared" ; "missing folder before parent")]
-#[test_case("../file/../shared" ; "file before parent")]
-#[test_case("skills" ; "loop")]
-fn both_destinations_must_be_reachable(target: &str) -> TestResult {
-    let temp = tempfile::tempdir()?;
-    let root = temp.path();
-    let first = root.join(".claude/skills/wiki");
-    fs::create_dir_all(&first)?;
-    fs::write(first.join("draft"), "only copy")?;
-    fs::write(root.join("file"), "file")?;
-    fs::create_dir(root.join(".agents"))?;
-    unix::fs::symlink(target, root.join(".agents/skills"))?;
-
-    let error = Destinations::home(root).expect_err("broken second destination");
-    assert_eq!(error.path, root.join(".agents/skills"));
-    assert_eq!(fs::read(first.join("draft"))?, b"only copy");
-    assert!(!root.join("shared").exists());
     Ok(())
 }
 
@@ -115,10 +72,9 @@ fn a_new_destination_cannot_alias_the_first_skill() -> TestResult {
     let root = temp.path();
     let checkout = root.join("checkout");
     let source = checkout.join("wiki/skills/wiki/extra/wiki");
-    fs::create_dir_all(&source)?;
+    files(&source, &[("draft", "local edits")])?;
     fs::create_dir(checkout.join(".git"))?;
     fs::write(checkout.join("wiki/skills/wiki/SKILL.md"), "wiki")?;
-    fs::write(source.join("draft"), "local edits")?;
     fs::create_dir(root.join(".agents"))?;
     unix::fs::symlink("../.claude/skills/WIKI/extra", root.join(".agents/skills"))?;
 
@@ -145,8 +101,7 @@ fn a_failed_report_stops_after_the_first_placement(link: bool) -> TestResult {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let second = root.join(".agents/skills/wiki");
-    fs::create_dir_all(&second)?;
-    fs::write(second.join("draft"), "unpublished")?;
+    files(&second, &[("draft", "unpublished")])?;
     let destinations = Destinations::home(&root)?;
     let stop = |installed: InstalledSkill| -> TestResult {
         assert_eq!(installed.path, root.join(".claude/skills/wiki"));
@@ -186,8 +141,7 @@ fn a_late_failure_names_the_unplaced_skill(link: bool, change: Change) -> TestRe
     let root = temp.path();
     let other = root.join("other");
     let second = root.join(".agents/skills");
-    fs::create_dir_all(other.join("wiki"))?;
-    fs::write(other.join("wiki/SKILL.md"), "only copy")?;
+    files(&other, &[("wiki/SKILL.md", "only copy")])?;
     let destinations = Destinations::home(root)?;
     let remove_second = |_: InstalledSkill| -> TestResult {
         fs::remove_dir(&second)?;

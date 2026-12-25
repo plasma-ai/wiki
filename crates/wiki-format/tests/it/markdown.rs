@@ -2,40 +2,25 @@
 
 use proptest::prelude::*;
 use test_case::test_case;
-use wiki_format::Heading;
 use wiki_format::find_heading;
 use wiki_format::mask_code;
 use wiki_format::mask_comments;
 use wiki_format::mask_indented_code;
 use wiki_format::replace_heading;
 
-/// Checks that shorter, mismatched or annotated fences leave the sample heading protected.
-#[test]
-fn only_the_first_unfenced_h1_is_replaced() {
-    let sample = "   ~~~~md\n~~~\n````\n~~~~ more\n# Sample\n~~~~~\n    # Code\n";
-    let text = format!("{sample}  # `茶`\n# Next");
-    assert_eq!(
-        find_heading(&text),
-        Some(Heading {
-            line: 7,
-            title: "`茶`"
-        })
-    );
-    assert_eq!(
-        replace_heading(&text, "Menu"),
-        format!("{sample}# Menu\n# Next")
-    );
-}
-
 /// Checks that adoption and repair agree on the heading outside comments and code.
+#[test_case(
+    "   ~~~~md\n~~~\n````\n~~~~ more\n# Sample\n~~~~~\n    # Code\n";
+    "shorter, mismatched or annotated fences"
+)]
 #[test_case("  <!--\n# Private\n~~~\n-->\n"; "fence in a comment")]
 #[test_case("```\n<!--\n```\n"; "comment in a fence")]
 #[test_case("<!-->\n"; "empty comment")]
 #[test_case("   <!--->\n"; "empty comment with a dash")]
 #[test_case("Example: `<!--`\n<!-- note -->\n"; "inline code and a complete comment")]
-fn comments_and_code_cannot_hide_the_first_heading(before: &str) {
-    let page = format!("{before}# `Tea`\n# Next");
-    assert_eq!(find_heading(&page).expect("heading").title, "`Tea`");
+fn only_the_first_unfenced_h1_is_replaced(before: &str) {
+    let page = format!("{before}  # `茶`\n# Next");
+    assert_eq!(find_heading(&page).expect("heading").title, "`茶`");
     assert_eq!(
         replace_heading(&page, "Menu"),
         format!("{before}# Menu\n# Next")

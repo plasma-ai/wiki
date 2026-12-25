@@ -9,10 +9,13 @@ use crate::support::retrieval::document;
 use crate::support::retrieval::paths;
 use crate::support::retrieval::wiki;
 
-/// Checks that linked pages and shared tickets keep the seed's folder, tag and date filters.
+/// The overlapping log fixtures end the first passage at its 256-word limit.
+const PASSAGE_WORDS: usize = 256;
+
+/// Checks that stemming leaves the tag exact and related pages obey every search filter.
 #[test]
 fn related_pages_obey_the_same_filters_as_direct_matches() -> TestResult {
-    let voyage = "---\ntags: [sea]\nevent_date: '2024-03-10'\n---\n";
+    let voyage = "---\ntags: [boats]\nevent_date: '2024-03-10'\n---\n";
     let sandbox = wiki(&[
         (
             "ops/order.md",
@@ -25,11 +28,11 @@ fn related_pages_obey_the_same_filters_as_direct_matches() -> TestResult {
         ),
         (
             "ops/archive.md",
-            "---\ntags: [sea]\nevent_date: '2023-03-10'\n---\nINC-123\n",
+            "---\ntags: [boats]\nevent_date: '2023-03-10'\n---\nINC-123\n",
         ),
         (
             "ops/land.md",
-            "---\ntags: [land]\nevent_date: '2024-03-10'\n---\nINC-123\n",
+            "---\ntags: [boat]\nevent_date: '2024-03-10'\n---\nPurchasing INC-123\n",
         ),
         ("other.md", &format!("{voyage}INC-123\n")),
     ])?;
@@ -44,7 +47,7 @@ fn related_pages_obey_the_same_filters_as_direct_matches() -> TestResult {
             "--after",
             "2024-03-01",
             "--tag",
-            "sea",
+            "boats",
         ],
     )?;
     assert_eq!(
@@ -54,12 +57,54 @@ fn related_pages_obey_the_same_filters_as_direct_matches() -> TestResult {
     Ok(())
 }
 
+/// Checks that even a long, repetitive log leaves room for a second hit and its links.
+#[test]
+fn a_long_log_cannot_hide_a_link_from_another_match() -> TestResult {
+    // More matching entries than fit in the default candidate pool for two pages.
+    const ENTRIES: usize = 80;
+    let log = "## Entry\nFerry ferry ferry.\n".repeat(ENTRIES);
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("booking.md", "Buy ferry tickets at [[harbor]].\n"),
+        ("harbor.md", "The office closes at noon.\n"),
+    ])?;
+    let direct = document(
+        &sandbox,
+        &["search", "ferry", "--unit", "passage", "--limit", "2"],
+    )?;
+    assert_eq!(paths(&direct), ["log.md", "booking.md"]);
+
+    let related = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry",
+            "--stem",
+            "--hops",
+            "1",
+            "--candidates",
+            &(ENTRIES + 1).to_string(),
+        ],
+    )?;
+    assert_eq!(paths(&related), ["log.md", "booking.md", "harbor.md"]);
+    let hits = &related["results"];
+    for key in ["score", "normalized_score"] {
+        let direct = hits[1][key].as_f64().expect("direct score");
+        let linked = hits[2][key].as_f64().expect("linked score");
+        assert!(direct > linked, "{key}: {related}");
+    }
+    Ok(())
+}
+
 /// A link outweighs adjacency, and links from different seeds reinforce each other.
 #[test]
 fn adjacent_sections_leave_room_for_linked_pages() -> TestResult {
     let sandbox = wiki(&[("statement.md", "Totals.\n")])?;
     let root = sandbox.work();
-    for day in 1..=6 {
+    // Each log has its own receipt. Two also link to the shared statement.
+    let days = 8;
+    let pages = 2 * days + 1;
+    for day in 1..=days {
         let shared = if day <= 2 { " [[statement]]" } else { "" };
         fs::write(
             root.join(format!("log{day}.md")),
@@ -71,20 +116,29 @@ fn adjacent_sections_leave_room_for_linked_pages() -> TestResult {
     }
     let result = document(
         &sandbox,
-        &["search", "ferry", "--hops", "1", "--limit", "24"],
+        &[
+            "search",
+            "ferry",
+            "--hops",
+            "1",
+            "--limit",
+            &pages.to_string(),
+        ],
     )?;
     let hits = paths(&result);
-    assert_eq!(hits.len(), 13, "{hits:?}");
-    assert_eq!(hits[6], "statement.md");
+    assert_eq!(hits.len(), pages, "{hits:?}");
+    assert_eq!(hits[days], "statement.md");
     Ok(())
 }
 
 /// A link and a ticket on an overlapping line are reachable from either passage.
 #[test]
 fn overlapping_mentions_expand_both_passages_and_count_once() -> TestResult {
+    // All lines have one word except the line with both the link and ticket.
+    let receipt_line = PASSAGE_WORDS - 1;
     let log = format!(
         "boarding\r\n{}[[receipt]] INC-123\r\nlanding\r\n",
-        "entry\r\n".repeat(253)
+        "entry\r\n".repeat(receipt_line - 2)
     );
     let sandbox = wiki(&[
         ("log.md", &log),
@@ -103,7 +157,7 @@ fn overlapping_mentions_expand_both_passages_and_count_once() -> TestResult {
     assert_eq!(map["entities"][0]["mentions_count"], 2);
     assert_eq!(
         map["entities"][0]["mentions"],
-        json!([{"path": "log.md", "line": 255}, {"path": "ticket.md", "line": 1}])
+        json!([{"path": "log.md", "line": receipt_line}, {"path": "ticket.md", "line": 1}])
     );
     Ok(())
 }
@@ -112,10 +166,10 @@ fn overlapping_mentions_expand_both_passages_and_count_once() -> TestResult {
 /// outrank one of their destinations when all eight neighbors would fit.
 #[test]
 fn overlapping_links_do_not_reinforce_their_own_passage() -> TestResult {
-    let log = format!(
-        "boarding\n{}[[a]] [[b]] [[c]] [[d]] [[e]] [[f]] [[g]] [[h]]\nlanding\n",
-        "entry\n".repeat(247)
-    );
+    // The first passage has one opening word, the entries and the eight links.
+    let entries = "entry\n".repeat(PASSAGE_WORDS - 1 - 8);
+    let log =
+        format!("boarding\n{entries}[[a]] [[b]] [[c]] [[d]] [[e]] [[f]] [[g]] [[h]]\nlanding\n");
     let sandbox = wiki(&[("log.md", &log)])?;
     for letter in 'a'..='h' {
         fs::write(sandbox.work().join(format!("{letter}.md")), "Paid.\n")?;
@@ -136,6 +190,7 @@ fn overlapping_links_do_not_reinforce_their_own_passage() -> TestResult {
 /// A split line yields only the links and mentions in the matching part.
 #[test]
 fn graph_expansion_uses_the_original_bytes_of_long_lines() -> TestResult {
+    // Together the inline code and comment push the link past 32 KiB.
     let log = format!(
         "## Log\r\nboarding INC-456 `{0}`<!--{0}--> [[receipt]] INC-123 INC-456 landing\r\n",
         "雪".repeat(6_000)
@@ -164,17 +219,20 @@ fn links_stay_relative_to_the_root_after_a_rename() -> TestResult {
     let sandbox = wiki(&[
         ("south/trip.md", "Ferry times in [[schedule]].\n"),
         ("south/schedule.md", "Depart at noon.\n"),
-        ("schedule.md", "Depart at dawn.\n"),
+        ("schedule.md", "Depart at dawn. See [[roster]].\n"),
+        ("roster.md", "Call the captain.\n"),
     ])?;
     let search = || document(&sandbox, &["search", "ferry", "--hops", "1"]);
     let first = search()?;
     assert_eq!(paths(&first), ["south/trip.md", "schedule.md"]);
+    let crew = document(&sandbox, &["search", "ferry", "--hops", "2", "--entities"])?;
+    assert!(paths(&crew).contains(&"roster.md"), "{crew}");
 
     let root = sandbox.work();
     fs::rename(root.join("schedule.md"), root.join("timetable.md"))?;
     let stale = search()?;
     assert_eq!(paths(&stale), ["south/trip.md"]);
-    let saved = sandbox.run(&["update", "--snapshot"])?;
+    let saved = sandbox.run(&["update", "--rebuild-retrieval", "--snapshot"])?;
     assert!(saved.status.success(), "{saved}");
     assert_eq!(search()?, stale);
 
@@ -201,11 +259,13 @@ fn links_skip_examples_and_keep_table_aliases() -> TestResult {
                 "\n    [[indented]]\n\n",
                 "~~~text\n[[fenced]]\n~~~\n",
                 "<!-- start: no-lint -->\n[[example]]\n<!-- end: no-lint -->\n",
-                "| [[south/schedule.md\\|Departures]] |\n",
+                "| [[south/schedule.md#Early\\|DÉPART]] | [[north/schedule|De\u{301}part]] |\n",
+                "[[#local]] [[bad[x]] [[   ]] a-b\n",
                 "[[broken\n",
             ),
         ),
         ("south/schedule.md", "Depart at dawn.\n"),
+        ("north/schedule.md", "Depart at noon.\n"),
         ("inline.md", "Inline.\n"),
         ("hidden.md", "Hidden.\n"),
         ("comment.md", "Comment.\n"),
@@ -215,49 +275,79 @@ fn links_skip_examples_and_keep_table_aliases() -> TestResult {
         ("broken.md", "Broken.\n"),
     ])?;
     let result = document(&sandbox, &["search", "ferry", "--hops", "1"])?;
-    assert_eq!(paths(&result), ["trip.md", "south/schedule.md"]);
+    assert_eq!(
+        paths(&result),
+        ["trip.md", "north/schedule.md", "south/schedule.md"]
+    );
+
+    // Both destinations survive, but the alias is one mention in its first spelling.
     let map = document(&sandbox, &["map", "--entities"])?;
     let entities = map["entities"].as_array().expect("entities");
-    assert_eq!(entities.len(), 1, "{map}");
-    assert_eq!(entities[0]["normalized"], "departures");
+    assert_eq!(entities.len(), 2, "{map}");
+    assert_eq!(entities[0]["normalized"], "#local");
+    assert_eq!(entities[1]["kind"], "wikilink");
+    assert_eq!(entities[1]["normalized"], "départ");
+    assert_eq!(entities[1]["display"], "DÉPART");
+    assert_eq!(entities[1]["mentions_count"], 1);
     Ok(())
 }
 
-/// Checks that a fence in a comment cannot start a transcript or hide the next link.
+/// Checks that only transcript fences supply mentions and a fence inside a comment
+/// cannot hide the next link.
 #[test]
 fn commented_fences_leave_the_next_link_visible() -> TestResult {
-    let page = "  <!--\n~~~text\nINC-123\n-->\nFerry [[schedule]]\n~~~text\nINC-456\n~~~\n";
+    let page = "  <!--\n~~~text\nINC-123\n-->\nFerry [[schedule]]\n\
+                ~~~python\nINC-999\n~~~\n\
+                ~~~text\nINC-456 for Sarah Chen, alice@example.com or @oncall.\n~~~\n";
     let sandbox = wiki(&[("trip.md", page), ("schedule.md", "Depart at noon.\n")])?;
-    let map = document(&sandbox, &["map", "--entity", "INC-"])?;
-    let entities = map["entities"].as_array().expect("entities");
-    assert_eq!(entities.len(), 1, "{map}");
-    assert_eq!(entities[0]["normalized"], "inc-456");
     let result = document(&sandbox, &["search", "ferry", "--hops", "1"])?;
     assert_eq!(paths(&result), ["trip.md", "schedule.md"]);
+
+    let map = document(&sandbox, &["map", "--entities"])?;
+    let entities = map["entities"].as_array().expect("entities");
+    assert_eq!(entities.len(), 5, "{map}");
+    for (kind, name) in [
+        ("ticket", "inc-456"),
+        ("email", "alice@example.com"),
+        ("handle", "@oncall"),
+        ("proper", "sarah chen"),
+    ] {
+        let entity = entities.iter().find(|e| e["kind"] == kind).expect(kind);
+        assert_eq!(entity["normalized"], name);
+        assert_eq!(entity["mentions"], json!([{"path": "trip.md", "line": 10}]));
+    }
     Ok(())
 }
 
-/// Checks that a quoted comma in an ID cannot retire a different page.
+/// Checks that only a plain scalar splits at commas and malformed lists retire no page.
 #[test]
 fn current_only_follows_whole_revision_ids() -> TestResult {
     let sandbox = wiki(&[
-        (
-            "archive.md",
-            "---\nmemory_id: Archive\n---\nBudget overview.\n",
-        ),
-        (
-            "old.md",
-            "---\nmemory_id: 'Archive, 2023'\n---\nBudget 100.\n",
-        ),
-        (
-            "new.md",
-            "---\nsupersedes: [\"Archive, 2023\"]\n---\nBudget 150.\n",
-        ),
+        ("archive.md", "---\nmemory_id: Archive\n---\nBudget.\n"),
+        ("old.md", "---\nmemory_id: 'Archive, 2023'\n---\nBudget.\n"),
+        ("year.md", "---\nmemory_id: '2023'\n---\nBudget.\n"),
     ])?;
-    let results = document(&sandbox, &["search", "budget", "--current-only"])?;
-    let mut current = paths(&results);
-    current.sort_unstable();
-    assert_eq!(current, ["archive.md", "new.md"]);
+    let all = &["archive.md", "new.md", "old.md", "year.md"][..];
+    for (value, expected) in [
+        ("Archive, 2023", &["new.md", "old.md"][..]),
+        ("'Archive, 2023'", &["archive.md", "new.md", "year.md"]),
+        ("[\"Archive, 2023\"]", &["archive.md", "new.md", "year.md"]),
+        (
+            "\n  - \"Archive,\\u00202023\"\n  - Archive # draft",
+            &["new.md", "year.md"],
+        ),
+        ("[Archive, [2023]]", all),
+        ("{name: Archive}", all),
+    ] {
+        fs::write(
+            sandbox.work().join("new.md"),
+            format!("---\nsupersedes: {value}\n---\nBudget.\n"),
+        )?;
+        let result = document(&sandbox, &["search", "budget", "--current-only"])?;
+        let mut current = paths(&result);
+        current.sort_unstable();
+        assert_eq!(current, expected, "{value}");
+    }
     Ok(())
 }
 
@@ -295,6 +385,8 @@ fn clipped_neighbors_report_only_the_dates_they_include() -> TestResult {
     let excerpt = format!("{first}\n{second}");
     let log = format!("{excerpt}\n{third}");
     let sandbox = wiki(&[("log.md", &log)])?;
+    let whole = document(&sandbox, &["search", "left", "--neighbors", "1"])?;
+    assert_eq!(whole["results"][0]["passages"][0]["text"], log);
     let result = document(
         &sandbox,
         &[
@@ -325,26 +417,22 @@ fn clipped_neighbors_report_only_the_dates_they_include() -> TestResult {
 /// Checks that a line shared by two passages appears once in the text and the topic counts.
 #[test]
 fn overlapping_passages_count_each_line_once() -> TestResult {
-    // Place one sighting near the end of a long run of one-word log entries.
-    let log = format!(
-        "{}walrus\r\n{}",
-        "entry\r\n".repeat(229),
-        "entry\r\n".repeat(27)
-    );
+    // Put the sighting on the last line of the first passage, shared with the next.
+    let log = format!("{}walrus\r\nentry", "entry\r\n".repeat(PASSAGE_WORDS - 1));
     let sandbox = wiki(&[
         ("log.md", &log),
-        ("north.md", "entry blizzard blizzard\n"),
+        ("north.md", "entry Télémétrie, télémétrie! the 2024 ça\n"),
         ("south.md", "entry harbor\n"),
         ("east.md", "entry harbor\n"),
         ("west.md", "entry harbor\n"),
     ])?;
     let result = document(&sandbox, &["search", "walrus", "--neighbors", "1"])?;
     let passage = &result["results"][0]["passages"][0];
-    assert_eq!(passage["text"], log.replace("\r\n", "\n").trim_end());
+    assert_eq!(passage["text"], log.replace("\r\n", "\n"));
     let result = document(&sandbox, &["map", "--topics"])?;
     let topics = result["topics"].as_array().expect("topics");
     assert_eq!(topics.len(), 3);
-    assert_eq!(topics[0]["term"], "blizzard");
+    assert_eq!(topics[0]["term"], "télémétrie");
     assert_eq!(topics[1]["term"], "walrus");
     assert_eq!(topics[1]["occurrences"], 1);
     assert_eq!(topics[2]["term"], "harbor");
@@ -352,54 +440,31 @@ fn overlapping_passages_count_each_line_once() -> TestResult {
     Ok(())
 }
 
-/// Checks that adjacent pieces of the same UTF-8 line are rejoined without an extra newline.
+/// Checks that a term across a split stays searchable and the whole UTF-8 line
+/// can be recovered without the next dated section.
 #[test]
 fn neighbors_restore_a_long_physical_line() -> TestResult {
-    let line = format!("ferry {} harbor", "雪".repeat(18_000));
-    let sandbox = wiki(&[("log.md", &line)])?;
-    let result = document(&sandbox, &["search", "ferry", "--neighbors", "2"])?;
+    // Put the middle of the search term on the 32 KiB boundary.
+    let prefix = "a".repeat(32 * 1024 - " wal".len());
+    let line = format!("{prefix} walrus {}", "色".repeat(20_000));
+    let section = format!("## 2026-01-01\r\n{line}");
+    let page = format!("\r\n{section}\r\n## 2026-02-01\r\nNext.\n");
+    let sandbox = wiki(&[("log.md", &page)])?;
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            "walrus",
+            "--neighbors",
+            "4",
+            "--before",
+            "2026-02-01",
+        ],
+    )?;
     let passage = &result["results"][0]["passages"][0];
-    assert_eq!(passage["text"], line);
-    assert_eq!(passage["byte_end"], line.len());
-    Ok(())
-}
-
-/// Repeated hits on a long page leave room to follow links from shorter pages.
-#[test]
-fn a_long_log_cannot_crowd_out_links_from_other_matches() -> TestResult {
-    let log = "## Entry\nFerry ferry ferry.\n".repeat(12);
-    let sandbox = wiki(&[
-        ("log.md", &log),
-        ("booking.md", "Buy ferry tickets at [[harbor]].\n"),
-        ("harbor.md", "The office closes at noon.\n"),
-    ])?;
-    let search = || {
-        document(
-            &sandbox,
-            &["search", "ferry", "--stem", "--hops", "1", "--limit", "20"],
-        )
-    };
-    let first = search()?;
-    assert!(paths(&first).contains(&"harbor.md"), "{first}");
-    for day in 1..=10 {
-        fs::write(
-            sandbox.work().join(format!("trip-{day}.md")),
-            format!("Ferry trip {day}.\n"),
-        )?;
-    }
-    let expanded = search()?;
-    assert_eq!(
-        paths(&expanded)
-            .iter()
-            .filter(|path| path.starts_with("trip-"))
-            .count(),
-        10
-    );
-
-    let miss = sandbox.run(&["search", "airport", "--facets", "--entities", "--json"])?;
-    assert_eq!(miss.status.code(), Some(1), "{miss}");
-    assert_eq!(miss.stderr, "No matches found.\n");
-    let result = serde_json::from_str(&miss.stdout)?;
-    assert!(paths(&result).is_empty());
+    assert_eq!(passage["event_date"], "2026-01-01");
+    assert_eq!(passage["text"], section.replace("\r\n", "\n"));
+    assert_eq!(passage["byte_start"], 2);
+    assert_eq!(passage["byte_end"], 2 + section.len());
     Ok(())
 }

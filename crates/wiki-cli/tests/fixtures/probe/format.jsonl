@@ -15,6 +15,7 @@
 ["FENCE_OPEN",{"text":"  ~~~~ \u00e9"},{"returned":{"match":[[[0,6],[2,6]],[]]}}]
 ["CODE_SPAN",{"text":"\u00e9 `a` ``b`c`` `d\n\ne`"},{"returned":{"finditer":[[[[2,5],[2,3]],[]],[[[6,13],[6,8]],[]]]}}]
 ["LINK_ROW",{"text":"[[\u00e9|b]]: c"},{"returned":{"match":[[[0,10],[2,3],[4,5],[9,10]],[]]}}]
+["WIKILINK",{"text":"[[\u00e9]] [[x|]]"},{"returned":{"finditer":[[[[0,3],[2,3],null],[]],[[[6,10],[8,9],[10,10]],[]]]}}]
 ["HEADING",{"text":" # a\n # b"},{"returned":{"match":null}}]
 ["REGION_DIRECTIVE",{"text":"<!-- start: a-b c -->"},{"returned":{"fullmatch":[[[0,21],[5,10],[12,15],[15,17]],[]]}}]
 ["CONTENT_CONTROLS",{"text":"a\u0001b\u007f"},{"returned":{"finditer":[[[[1,2]],[]],[[[3,4]],[]]],"search":[[[1,2]],[]]}}]
