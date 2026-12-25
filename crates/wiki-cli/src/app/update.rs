@@ -186,20 +186,11 @@ pub(crate) fn run(
 /// Under `--full` each notice prints as its description says it, worded as
 /// pending in a check, and otherwise they are condensed, as v1 condenses
 /// them. A command ends once a signal has arrived ([`Interrupt::ends`]).
-/// A write a signal stopped reports only its diagnostics, even if some
-/// files were written before the signal.
+/// A write a signal stopped says no notice of a change, even if some files
+/// were written before the signal ([`condense::reported`]). An interrupted
+/// check is never `stopped`, so it still says its pending changes.
 fn said(notices: &[Notice], full: bool, check: bool, stopped: bool, signal: Option<c_int>) -> Said {
-    let kept: Vec<Notice>;
-    let notices = if stopped {
-        kept = notices
-            .iter()
-            .filter(|notice| !condense::changes_a_file(notice))
-            .cloned()
-            .collect();
-        &kept
-    } else {
-        notices
-    };
+    let notices = condense::reported(notices, stopped);
     let lines = if full && check {
         notices
             .iter()
@@ -208,7 +199,7 @@ fn said(notices: &[Notice], full: bool, check: bool, stopped: bool, signal: Opti
     } else if full {
         notices.iter().map(Line::notice).collect()
     } else {
-        condense::condense(notices, condense::POINTER, |_| false, check)
+        condense::condense(&notices, condense::POINTER, |_| false, check)
     };
     Said {
         lines,

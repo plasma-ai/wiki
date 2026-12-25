@@ -6,6 +6,7 @@
 //! can list them, a hint. Each command's table selects the kinds to group.
 //! Other notices always print individually.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use wiki_core::notice::Notice;
@@ -264,9 +265,25 @@ pub(crate) fn check_line(notice: &Notice) -> String {
     }
 }
 
+/// Returns the notices to report for a write, without those of a change
+/// where a signal `stopped` it.
+///
+/// A stopped write may have written any part of its plan, so it claims no
+/// change. Its other notices keep their order.
+pub(crate) fn reported(notices: &[Notice], stopped: bool) -> Cow<'_, [Notice]> {
+    if !stopped {
+        return Cow::Borrowed(notices);
+    }
+    notices
+        .iter()
+        .filter(|notice| !changes_a_file(notice))
+        .cloned()
+        .collect()
+}
+
 /// Returns whether `notice` is of a kind that changes a file, which a
 /// write says it made.
-pub(crate) fn changes_a_file(notice: &Notice) -> bool {
+fn changes_a_file(notice: &Notice) -> bool {
     matches!(row(notice), Some(Row::Change { .. }))
 }
 

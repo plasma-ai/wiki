@@ -125,23 +125,12 @@ pub(crate) fn run(
 /// The notices are condensed as a write's, closed by the line that names
 /// the check that lists each notice, which a count of the files edited
 /// during the run alone does not draw. A command ends once a signal has
-/// arrived ([`Interrupt::ends`]). A sweep a signal stopped may have written
-/// any part of its plan, so no notice of a change is said, as `update`
-/// says none.
+/// arrived ([`Interrupt::ends`]). A sweep a signal stopped says no notice
+/// of a change ([`condense::reported`]).
 fn said(notices: &[Notice], stopped: bool, signal: Option<c_int>) -> Said {
-    let kept: Vec<Notice>;
-    let notices = if stopped {
-        kept = notices
-            .iter()
-            .filter(|notice| !condense::changes_a_file(notice))
-            .cloned()
-            .collect();
-        &kept
-    } else {
-        notices
-    };
+    let notices = condense::reported(notices, stopped);
     let lines = condense::condense(
-        notices,
+        &notices,
         condense::CHECK_POINTER,
         |notice| matches!(notice, Notice::WriteSkip { .. }),
         false,
