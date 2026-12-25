@@ -115,9 +115,10 @@ fn comparison_covers_distinct_topics_within_the_selected_tag() -> TestResult {
             format!("---\ntags: [travel]\n---\n{topic}\n"),
         )?;
     }
+    // Only the search terms should stem. The tag must match exactly.
     fs::write(
         sandbox.work().join("office.md"),
-        "---\ntags: [work]\n---\nParking fees driving permits railway fares metro cards.\n",
+        "---\ntags: [travels]\n---\nParking fees driving permits railway fares metro cards.\n",
     )?;
     let result = document(
         &sandbox,

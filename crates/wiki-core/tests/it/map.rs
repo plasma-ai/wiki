@@ -491,14 +491,16 @@ fn a_failed_save_never_leaves_partial_counts() -> TestResult {
     let stopped = AtomicBool::new(true);
     let context = Context::new(&stopped);
     assert!(counts::store(&wiki.root, &counted, context).is_err());
+    assert_eq!(fs::read(wiki.root.join(CACHE))?, original);
+    assert_eq!(fs::read_dir(&cache)?.count(), entries);
+
+    // Cancellation at the earlier survey stage must also reach the map caller.
     let options = MapOptions {
         words: true,
         ..MapOptions::default()
     };
     let interrupted = map::map(&mut wiki.listing(), &wiki.settings, "", &options, context);
     assert!(matches!(interrupted.result, Err(MapError::Interrupted(_))));
-    assert_eq!(fs::read(wiki.root.join(CACHE))?, original);
-    assert_eq!(fs::read_dir(&cache)?.count(), entries);
     Ok(())
 }
 

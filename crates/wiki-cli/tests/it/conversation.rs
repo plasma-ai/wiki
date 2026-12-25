@@ -315,13 +315,15 @@ fn a_focused_reply_keeps_the_original_event() -> TestResult {
 /// More room for a reply should not cut off an answer that already fit.
 #[test]
 fn a_larger_budget_keeps_the_answer() -> TestResult {
+    // Both budgets fit the question and the key sentence, but neither
+    // fits the entire reply. The answer comes after a long introduction.
     let chat = format!(
         "user: Ferry timetable? {}\nassistant: {} Boarding starts at noon. {}",
-        "x".repeat(2730),
+        "x".repeat(2_730),
         "y".repeat(750),
         "z".repeat(800)
     );
-    for budget in [3900, 4000] {
+    for budget in [3_900, 4_000] {
         let turns = focused(&chat, "ferry", budget)?;
         let text = turns[0]["text"].as_str().expect("exchange");
         assert!(text.contains("Boarding starts at noon"), "{text}");

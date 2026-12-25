@@ -126,7 +126,8 @@ fn stamp_instants_distinguish_fixed_offsets_from_the_policy_zone() -> TestResult
     ];
     let [offset, utc, zoned, missing, broken, invalid] = batch(&sandbox, &requests)?;
     let midnight = [1970, 1, 1, 0, 0, 0];
-    let offset_micros = 19_800_000_000_i64;
+    let micros = |hours: i64, minutes: i64| (hours * 60 + minutes) * 60 * 1_000_000;
+    let offset_micros = micros(5, 30);
     assert_eq!(
         offset["returned"],
         json!([midnight, offset_micros, -offset_micros, false])
@@ -134,7 +135,7 @@ fn stamp_instants_distinguish_fixed_offsets_from_the_policy_zone() -> TestResult
     assert_eq!(utc["returned"], json!([midnight, 0, 0, true]));
     assert_eq!(
         zoned["returned"],
-        json!([[1970, 1, 1, 5, 45, 0], 20_700_000_000_i64, 0, true])
+        json!([[1970, 1, 1, 5, 45, 0], micros(5, 45), 0, true])
     );
     assert_eq!(
         missing,
