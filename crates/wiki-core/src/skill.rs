@@ -813,10 +813,6 @@ mod tests {
             Checkout::Removed => builder.path().join("checkout"),
             Checkout::Inaccessible => {
                 fs::set_permissions(builder.path(), Permissions::from_mode(0o000))?;
-                if rustix::fs::access(builder.path(), rustix::fs::Access::EXEC_OK).is_ok() {
-                    fs::set_permissions(builder.path(), permissions)?;
-                    return Ok(());
-                }
                 builder.path().join("checkout")
             }
         };
@@ -825,7 +821,11 @@ mod tests {
         if matches!(source, Checkout::Packaged) {
             assert!(matches!(linked, Err(LinkSkillsError::NoCheckout)));
         } else {
-            assert!(matches!(linked, Err(LinkSkillsError::ReadSource(_))));
+            // Privileged callers see the missing checkout even in a private directory.
+            let cause = fs::metadata(&checkout).expect_err("unavailable checkout");
+            assert!(
+                matches!(linked, Err(LinkSkillsError::ReadSource(error)) if error.source.kind() == cause.kind())
+            );
         }
         assert_eq!(fs::read_dir(root.path())?.count(), 0);
         let result = copy(&checkout, &destinations);
