@@ -155,6 +155,7 @@ pub(crate) fn build_conversation_passages(
     }
 
     let limit = opts.max_passages.map_or(usize::MAX, NonZeroUsize::get);
+    let may_add_prose = opts.focused && limit > 1 && evidence.scored_spans.len() > 1;
     let remaining = |passages: &[Passage]| {
         // Reserve a separator before each additional excerpt.
         passages.iter().fold(max_chars, |budget, passage| {
@@ -168,14 +169,22 @@ pub(crate) fn build_conversation_passages(
             Cow::Borrowed(opts.weighted_terms)
         };
         let scores = score_turns(turns, &terms, evidence, opts);
-        let selected = select_turns(turns, &scores, &terms, budget, max_chars, opts);
+        let selected = select_turns(
+            turns,
+            &scores,
+            &terms,
+            budget,
+            max_chars,
+            opts,
+            may_add_prose,
+        );
         passages(turns, selected, &scores, meta, opts)
     };
 
     if anchor_turns(line_map, &mut turns, evidence) {
         let mut result = dialogue(&turns, max_chars);
         result.truncate(limit);
-        if !opts.focused || result.len() == limit || evidence.scored_spans.len() == 1 {
+        if !may_add_prose || result.len() == limit {
             return Ok(result);
         }
 
@@ -341,6 +350,7 @@ fn select_turns(
     budget: usize,
     page_budget: usize,
     opts: &ConversationOptions<'_>,
+    may_add_prose: bool,
 ) -> BTreeMap<usize, Excerpt> {
     // A turn that merely shares a chunk with a match is context. Reserve
     // the strongest actual match before allocating room to the outline.
@@ -423,7 +433,7 @@ fn select_turns(
         }
     }
 
-    add_context(
+    let remaining = add_context(
         turns,
         scores,
         terms,
@@ -432,11 +442,21 @@ fn select_turns(
         opts,
         &mut selected,
     );
+    // Another matching section has priority over extra context for this exchange.
+    if opts.focused
+        && !may_add_prose
+        && opts.outline_buckets == 0
+        && !turn.anchor.is_empty()
+        && remaining > 0
+    {
+        complete_exchange(turns, first, remaining.min(CONTEXT_CHARS), &mut selected);
+    }
     selected
 }
 
 /// Complete exchanges before clipping another oversized turn. In focused
 /// mode, a shared chunk alone does not justify starting a new exchange.
+/// Return the number of characters still available.
 fn add_context(
     turns: &[ConversationTurn<'_>],
     scores: &[Score],
@@ -445,7 +465,7 @@ fn add_context(
     reply_budget: usize,
     opts: &ConversationOptions<'_>,
     selected: &mut BTreeMap<usize, Excerpt>,
-) {
+) -> usize {
     let adjacent = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
         (i > 0 && selected.contains_key(&(i - 1)) && turns[i].follows(&turns[i - 1]))
             || (selected.contains_key(&(i + 1)) && turns[i + 1].follows(&turns[i]))
@@ -505,8 +525,48 @@ fn add_context(
             && turn.follows(&turns[i - 1])
             && selected.contains_key(&(i - 1));
         if remaining > 256 || (reply && cap > turn.speaker().chars().count() + ELLIPSES) {
-            selected.insert(i, clip_turn(turn, terms, cap, opts));
+            let excerpt = clip_turn(turn, terms, cap, opts);
+            remaining -= excerpt.text.chars().count() + 1;
+            selected.insert(i, excerpt);
         }
+    }
+    remaining
+}
+
+/// Finish the strongest exchange without displacing any selected sentences.
+fn complete_exchange(
+    turns: &[ConversationTurn<'_>],
+    first: usize,
+    mut remaining: usize,
+    selected: &mut BTreeMap<usize, Excerpt>,
+) {
+    // The indexed match can be the question or the reply.
+    let i = first + usize::from(turns[first].role == "user");
+    let Some(excerpt) = selected.get_mut(&i) else {
+        return;
+    };
+    let reply = &turns[i];
+    if reply.role != "assistant" || (i != first && !reply.follows(&turns[first])) {
+        return;
+    }
+    if !excerpt.windows.is_empty() {
+        remaining += excerpt.text.chars().count();
+        let cost = reply.text.chars().count();
+        if cost > remaining {
+            return;
+        }
+        *excerpt = reply.whole();
+        remaining -= cost;
+    }
+
+    // The user can answer a clarification without repeating the topic.
+    if text::rstrip(reply.text).ends_with('?')
+        && let Some(answer) = turns.get(i + 1)
+        && answer.role == "user"
+        && answer.follows(reply)
+        && answer.text.chars().count() < remaining
+    {
+        selected.entry(i + 1).or_insert_with(|| answer.whole());
     }
 }
 

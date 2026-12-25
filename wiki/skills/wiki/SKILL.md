@@ -16,8 +16,30 @@ Run commands inside the wiki or from the project that contains `wiki/`. For
 another location, pass `--path` with the folder holding `.wiki/settings.json`.
 Page and folder names are relative to that root, even from a subfolder.
 
-Start with the smallest view that answers the question. These examples use a
-wiki with a page named `first.md`.
+Start with the smallest view that answers the question. For a fact in a long
+page, search for a few distinctive words. On Wiki 2.0, rank passages and check
+the source using the result's `path` and the passage's `line_start` and
+`line_end`. This example assumes a match on lines 10 through 15 of `first.md`.
+
+```bash
+wiki search 'project plans' --unit passage --relaxed --passages 2 \
+    --with-heading --max-bytes 8192 --json
+wiki read --range first.md 10:15
+```
+
+- **Check the evidence.** `--relaxed` tries all terms first. If `summary.mode`
+  is `any`, Wiki retried with any significant term. Even a partial match can
+  have a `normalized_score` of 1. Verify the claim in the text.
+- **Check for omissions.** If `summary.truncated` is true, narrow the query or
+  raise `--max-bytes`. A hit can leave `results` empty if nothing fits.
+- **Search a conversation.** Add `--focused` to keep a question with its reply.
+  Add `--stem` for related word forms. Read the surrounding lines if the result
+  cuts off a turn.
+- **Read related lines together.** `--range` counts physical lines from 1 and
+  includes both endpoints. Repeat it to check several excerpts in one call. For
+  whole files use `wiki read --batch first second --json`.
+
+For a quick overview or on Wiki 1.x, use the page commands.
 
 ```bash
 wiki map --depth 0 --no-words
@@ -39,21 +61,9 @@ wiki read first --lines :20
   the first 20 body lines. Match numbers lines from 1 across the whole file, so
   its line numbers are not slice offsets.
 
-For longer pages, check `wiki search --help` for passage support. Try
-`wiki search 'project plans' --relaxed --passages 2 --with-heading --json`. Use
-`--unit passage` to rank passages independently. If you cap output with
-`--max-bytes`, check `summary.truncated` before treating the results as
-complete.
-
-Check `wiki read --help` for `--range` and `--batch`. If available, use
-`wiki read --range first 10:15` to verify physical lines 10 through 15 from a
-match or a passage. Repeat `--range` to check several excerpts in one call. For
-whole files use `wiki read --batch first second --json`. On older versions, read
-one file at a time with `wiki read first`.
-
 For both `search` and `match`, exit 0 means a hit, 1 means none, and 2 means the
-command failed. Inspect warnings about skipped pages before concluding that
-something is absent.
+command failed. After a miss, try a synonym or fewer terms. Inspect warnings
+about skipped pages before concluding that something is absent.
 
 ## Write and check pages
 

@@ -313,6 +313,18 @@ pub(super) fn document_frequencies(
         "other",
     ];
     let total_pages: f64 = connection.query_row("SELECT COUNT(*) FROM pages", (), |r| r.get(0))?;
+    // Porter stems each unicode61 token without moving its byte boundaries.
+    // For a single complete token it covers every exact match. Prefixes
+    // can change under stemming, and highlight() merges overlapping phrases.
+    let tables = if tables == ["notes_chunks_fts", "notes_porter_fts"]
+        && terms
+            .iter()
+            .all(|term| !term.prefix && term.text.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        &tables[1..]
+    } else {
+        tables
+    };
     let hits = matching_chunks(tables);
     let mut stmt = connection.prepare(&format!(
         "SELECT COUNT(DISTINCT c.page_id) FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
