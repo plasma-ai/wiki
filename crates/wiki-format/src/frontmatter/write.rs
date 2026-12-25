@@ -1,5 +1,4 @@
-//! The writers of a frontmatter block, and the check that a repair keeps a
-//! block whole.
+//! Creating, repairing and checking frontmatter fields.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -7,20 +6,20 @@ use std::collections::HashSet;
 use wiki_pytext::text;
 use wiki_yaml::ScalarStyle;
 
+use crate::PLACEHOLDER;
+use crate::frontmatter::BYTE_ORDER_MARK;
+use crate::frontmatter::FENCE;
 use crate::frontmatter::Frontmatter;
 use crate::frontmatter::block::BlockKind;
 use crate::frontmatter::block::FieldValue;
 use crate::frontmatter::grammar;
-use crate::frontmatter::grammar::BlockScalar;
-use crate::frontmatter::grammar::FlowDepth;
 use crate::frontmatter::grammar::Nulls;
 use crate::frontmatter::grammar::Quote;
 use crate::frontmatter::scalar;
 use crate::patterns;
 
-/// The keys a repair writes into every block: the name, the description and
-/// the two stamps.
-const WRITTEN: [&str; 4] = ["name", "desc", "created", "updated"];
+/// A literal description starts two columns past its field name's indentation.
+const DESC_INDENT: &str = "  ";
 
 /// The keys whose values the tool owns and a repair rewrites whole: the name
 /// and the two stamps.
@@ -29,18 +28,10 @@ const OWNED: [&str; 3] = ["name", "created", "updated"];
 /// The keys a repair removes where they are unset.
 const REMOVED: [&str; 2] = ["title", "category"];
 
-/// The keys [`Frontmatter::order`] puts first, in their order. Any other key
-/// follows them, and then the stamps of [`STAMPS`].
-const HEAD: [&str; 6] = ["name", "title", "desc", "category", "tags", "sources"];
-
-/// The keys [`Frontmatter::order`] puts last, in their order: the stamps the
-/// tool owns.
-const STAMPS: [&str; 2] = ["created", "updated"];
-
-/// What a repair of a block does beside what it always does.
+/// Optional steps in a frontmatter repair.
 ///
-/// Each is off by default, as a writer that only fills a block leaves it.
-/// A planner turns each on.
+/// By default a repair fills required fields and leaves the field order,
+/// title and category alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RepairOptions {
     /// Removes a `title` field that holds no value, or the word `null`.
@@ -52,163 +43,30 @@ pub struct RepairOptions {
     pub order: bool,
 }
 
-/// Why a writer of a block, or the check of a repair, gives no answer
-/// where v1 raises.
+/// An error editing a frontmatter field or checking a proposed repair.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RepairError {
-    /// The first line of the field of a key a writer edits, or the check of
-    /// a repair reads, holds no colon, where v1 raises `IndexError`.
-    ///
-    /// The field spans no line where its key line is the last line of a
-    /// block with no closing fence.
+    /// The field has no key line with a separating colon. This can happen
+    /// when the last line of an unclosed block is itself the key line.
     #[error("the field of {0:?} holds no key line")]
     NoKeyLine(String),
 }
 
 impl Frontmatter {
-    /// Returns the block without the blank lines that are no content of a
-    /// value.
+    /// Refreshes the name and fills missing or blank descriptions and stamps.
     ///
-    /// A blank line between fields of one line is never structure, so the
-    /// strays go. Inside a value of several lines it is content: a break
-    /// between paragraphs of a block scalar (`|`, `>`), of a plain scalar or
-    /// of a quoted one. So a run of blank lines is kept where the value goes
-    /// on after it, as where the next line is indented or a quoted scalar or
-    /// a flow collection is still open, and at the end of a block scalar
-    /// that keeps its last newlines (`|+`, `>+`), whose newlines are its
-    /// value, at any depth, so a `- k: |+` item keeps its blank lines too. A
-    /// line of white space inside a block scalar that is indented past its
-    /// body is content, its spaces past the body's indentation. Every line
-    /// kept is written as it was.
-    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
-    pub fn strip_blank_lines(&self) -> Self {
-        if self
-            .as_str()
-            .split('\n')
-            .all(|line| !text::strip(line).is_empty())
-        {
-            return self.clone();
-        }
-        let lines: Vec<&str> = self.as_str().split('\n').collect();
-        let mut result = Vec::with_capacity(lines.len());
-        // Blank lines are held until the line after them shows what they are.
-        let mut pending = Vec::new();
-        // A bare key can have its scalar header on a later line.
-        let mut bare_key = None;
-        let mut block: Option<BlockScalar> = None;
-        let mut quote: Option<Quote> = None;
-        let mut flow = FlowDepth::default();
-        for line in lines {
-            // Every line of an open quoted scalar or flow collection is
-            // content up to the line that closes it, or, for a bracket never
-            // closed, up to the key line the line grammar reads next.
-            if let Some(open) = quote {
-                result.append(&mut pending);
-                result.push(line);
-                if grammar::quote_close(&format!("{}{line}", open.as_char())).is_some() {
-                    quote = None;
-                }
-                continue;
-            }
-            if flow.depth > 0 && grammar::key_of(line).is_none() {
-                if text::strip(line).is_empty() {
-                    pending.push(line);
-                    continue;
-                }
-                result.append(&mut pending);
-                result.push(line);
-                flow = grammar::flow_depth(line, flow);
-                continue;
-            }
-            flow = FlowDepth::default();
-            let content = line.strip_suffix('\r').unwrap_or(line);
-            let indent = grammar::indentation(content);
-            if indent == content.len() {
-                if block
-                    .and_then(|block| block.indent)
-                    .is_some_and(|width| indent > width)
-                {
-                    result.append(&mut pending);
-                    result.push(line);
-                } else {
-                    pending.push(line);
-                }
-                continue;
-            }
-            // An indented line goes on with a value, so the blank lines before
-            // it break a paragraph, and a block scalar that keeps its last
-            // newlines keeps them before the field that ends it.
-            if indent > 0 || block.is_some_and(|block| block.keep_breaks) {
-                result.append(&mut pending);
-            }
-            pending.clear();
-            result.push(line);
-            // A sibling key after a sequence item's scalar may still be
-            // indented past the dash, but falls short of the scalar's body.
-            if block.as_mut().is_some_and(|block| block.continues(indent)) {
-                continue;
-            }
-            // Every other line ends the block scalar, and may open another, a
-            // quoted scalar or a flow collection, at any depth; a line that
-            // goes on with a plain value opens nothing.
-            block = None;
-            let stripped = text::strip(line);
-            if stripped.starts_with('#') {
-                continue;
-            }
-            let parent = bare_key.take();
-            let (offset, value) = grammar::line_parts(stripped);
-            let key_indent = indent + offset;
-            let keyed = value.len() < stripped.len();
-            let value = patterns::PROPERTIES_THEN_SPACE_OR_END.sub_with(value, |_| "");
-            if indent > 0 && parent.is_none() && value == stripped {
-                continue;
-            }
-            if value.is_empty() || value.starts_with('#') || value == "-" {
-                bare_key = Some(key_indent);
-            } else if value.starts_with(['"', '\'']) && grammar::quote_close(&value).is_none() {
-                quote = value.chars().next().and_then(Quote::of);
-            } else if value.starts_with(['[', '{']) {
-                flow = grammar::flow_depth(&value, FlowDepth::default());
-            } else {
-                let parent = if keyed {
-                    key_indent
-                } else {
-                    parent.unwrap_or(indent)
-                };
-                block = BlockScalar::open(&value, parent);
-            }
-        }
-        // Blank lines past the closing fence lie outside the block.
-        result.append(&mut pending);
-        self.rewritten(&result.join("\n"))
-    }
-
-    /// Returns the block repaired as a planner writes it: its name refreshed
-    /// to `name`, and its description and stamps filled where it lacks them
-    /// or they hold no value.
+    /// The repair removes byte order marks at line starts and stray blank
+    /// lines ([`Self::strip_blank_lines`]). It replaces the whole `name` field,
+    /// fills a blank `desc` with `...` (inserting it after the name if absent),
+    /// then fills `created` before `updated` with `now` ([`Self::fill_stamp`]).
+    /// Edits preserve the spelling, tags and anchors of keys and retain
+    /// comments outside quoted values and block scalar bodies.
     ///
-    /// The steps run in this order. A byte order mark at the start of a line
-    /// goes, since no field's text holds one and a line test would read a
-    /// comment behind one as content. Stray blank lines go
-    /// ([`Self::strip_blank_lines`]). A rewritten field keeps its key,
-    /// including any tag or anchor. The whole value of `name` is replaced,
-    /// so no line of the stale value remains. Its trailing comment and
-    /// the comments below it stay, excluding hashes inside quotes and
-    /// block scalar bodies. A block with no name gains one. A `desc` that
-    /// holds no value ([`Nulls::Blank`]) takes the placeholder `...` with its
-    /// properties and comments. A block with none gains one after the name.
-    /// `created` and `updated` are filled where they hold no value, or added
-    /// with the stamp `now`, `created` before `updated`
-    /// ([`Self::fill_stamp`]). Then, as `options` asks, the first `category`
-    /// field and the first `title` field go where they hold no value
-    /// ([`Nulls::Null`]), their comments left at column 0, and so does each
-    /// field of the key after them, up to the first that holds a value,
-    /// since a reader reads the first field of a key; a `null` that is
-    /// quoted, or the text of a block scalar, is a value. Last, as `options`
-    /// asks, the fields are put in the order of the schema
-    /// ([`Self::order`]), and a blank line an open quote kept, which the move
-    /// may leave a stray, goes.
+    /// If requested, the repair removes leading unset `category` fields,
+    /// then unset `title` fields, keeping their comments at column zero.
+    /// Quoted and block scalar spellings of `null` are values ([`Nulls::Null`]).
+    /// Optional schema ordering ([`Self::order`]) runs last, followed by a
+    /// second pass over blanks that the move may have exposed.
     ///
     /// # Errors
     ///
@@ -220,57 +78,16 @@ impl Frontmatter {
         now: &str,
         options: RepairOptions,
     ) -> Result<Self, RepairError> {
-        let mut block = self.unmarked().strip_blank_lines();
-        // The name is written again with its whole field, so no line of the
-        // stale value is left behind it.
-        let (span, fresh) = if let Some(span) = block.field_span("name") {
-            let (spelling, indicator, body) = key_line(&block.as_str()[span.clone()], "name")?;
-            let (tail, lines) = block.field_comments("name", indicator, body);
-            (
-                span,
-                format!("{spelling}: {}{tail}\n{lines}", scalar::quote(name)),
-            )
-        } else {
-            let at = block.block_end();
-            (at..at, format!("name: {}\n", scalar::quote(name)))
-        };
-        let name_end = span.start + fresh.len();
-        block = block.splice(span, &fresh);
-        // The span of the name just written is not read again: a value it
-        // replaced may have closed a quote left open above it.
-        if let Some(span) = block.field_span("desc") {
-            let (spelling, indicator, body) = key_line(&block.as_str()[span.clone()], "desc")?;
-            if grammar::is_valueless(indicator, body, Nulls::Blank) {
-                let (tail, comments) = block.field_comments("desc", indicator, body);
-                let properties = grammar::properties(indicator);
-                let placeholder = format!("{spelling}: {properties}...{tail}\n{comments}");
-                block = block.splice(span, &placeholder);
-            }
-        } else {
-            block = block.splice(name_end..name_end, "desc: ...\n");
+        let block = self.unmarked().strip_blank_lines();
+        let (mut block, name_end) = block.refresh_name(name)?;
+        block = block.fill_blank("desc", PLACEHOLDER, || name_end)?;
+        block = block.fill_stamp("created", now, Some("updated"))?;
+        block = block.fill_stamp("updated", now, None)?;
+        if options.category {
+            block = block.remove_unset("category")?;
         }
-        for (key, before) in [("created", Some("updated")), ("updated", None)] {
-            block = block.fill_stamp(key, now, before)?;
-        }
-        for (key, unset) in [("category", options.category), ("title", options.title)] {
-            if !unset {
-                continue;
-            }
-            while let Some(span) = block.field_span(key) {
-                let (_, indicator, body) = key_line(&block.as_str()[span.clone()], key)?;
-                if !grammar::is_valueless(indicator, body, Nulls::Null) {
-                    break;
-                }
-                let (tail, comments) = block.field_comments(key, indicator, body);
-                let tail = (!tail.is_empty()).then(|| text::strip(&tail));
-                let lines = comments.split('\n').filter(|line| !line.is_empty());
-                let kept: String = tail
-                    .into_iter()
-                    .chain(lines.map(text::lstrip))
-                    .map(|line| format!("{line}\n"))
-                    .collect();
-                block = block.splice(span, &kept);
-            }
+        if options.title {
+            block = block.remove_unset("title")?;
         }
         if options.order {
             block = block.order().strip_blank_lines();
@@ -278,87 +95,49 @@ impl Frontmatter {
         Ok(block)
     }
 
-    /// Returns the block with its fields in the order of the schema.
-    ///
-    /// The fields go `name`, `title`, `desc`, `category`, `tags`, `sources`,
-    /// then every other key in the order it had, then the stamps `created`
-    /// and `updated`. Each field moves whole, its key line and every line up
-    /// to the next key ([`Self::key_at`], or the line grammar where that
-    /// reads the keys), byte for byte, so the lines that go on with a block
-    /// scalar, a quoted scalar continued at column 0 or a flow collection
-    /// across lines move with it. Fields of one key stay together in the
-    /// order they had, so a reader of the first reads the same value after
-    /// the move. A key outside the line grammar's spelling, such as one with
-    /// a space, moves with the field above it. The lines above the first key
-    /// stay there, and so do the lines from the one before which fields are
-    /// added ([`grammar::end_line`]) on. A block that holds an alias is
-    /// returned as it is: an alias follows its anchor, and a move of either
-    /// would break the block.
-    ///
-    /// `self` is a block of more than one line, as a page's block is. A text
-    /// of one line is that line twice, as v1 writes it.
-    #[must_use = "a writer returns the block it writes and leaves this one as it is"]
-    pub fn order(&self) -> Self {
-        let block = self.block();
-        if block.aliased {
-            return self.clone();
-        }
-        let end = self.end_line_index();
-        if end > 0 && block.kind == BlockKind::Mapping && !block.keys.is_empty() {
-            // A block already in order needs no field buffers or sort.
-            let slots = block
-                .keys
-                .iter()
-                .filter(|line| (1..end).contains(&line.line))
-                .filter_map(|line| line.key.as_deref())
-                .filter(|key| patterns::GRAMMAR_KEY.fullmatch(key).is_some())
-                .map(slot);
-            if slots.is_sorted() {
-                return self.clone();
-            }
-        }
-        let lines: Vec<&str> = self.as_str().split('\n').collect();
-        let key_at = self.key_at();
-        let mut fields: Vec<(&str, Vec<&str>)> = Vec::new();
-        let mut preamble = Vec::new();
-        for (index, line) in lines.iter().copied().enumerate().take(end).skip(1) {
-            let key = match &key_at {
-                Some(key_at) => key_at
-                    .get(&index)
-                    .copied()
-                    .filter(|key| patterns::GRAMMAR_KEY.fullmatch(key).is_some()),
-                None => grammar::key_of(line),
-            };
-            if let Some(key) = key {
-                fields.push((key, vec![line]));
-            } else if let Some((_, field)) = fields.last_mut() {
-                field.push(line);
-            } else {
-                preamble.push(line);
-            }
-        }
-        // The sort is stable, so fields of one key, and the other keys, keep
-        // their order.
-        fields.sort_by_key(|&(key, _)| slot(key));
-        let mut result = vec![lines[0]];
-        result.extend(preamble);
-        result.extend(fields.into_iter().flat_map(|(_, field)| field));
-        result.extend(&lines[end..]);
-        self.rewritten(&result.join("\n"))
+    /// Keep the insertion point. Replacing a name that closed an earlier
+    /// quote can change how the line grammar reads the new field.
+    fn refresh_name(&self, name: &str) -> Result<(Self, usize), RepairError> {
+        let (span, fresh) = if let Some(span) = self.field_span("name") {
+            let (spelling, indicator, body) = key_line(&self.as_str()[span.clone()], "name")?;
+            let (tail, lines) = self.field_comments("name", indicator, body);
+            (
+                span,
+                format!("{spelling}: {}{tail}\n{lines}", scalar::quote(name)),
+            )
+        } else {
+            let at = self.block_end();
+            (at..at, format!("name: {}\n", scalar::quote(name)))
+        };
+        let name_end = span.start + fresh.len();
+        Ok((self.splice(span, &fresh), name_end))
     }
 
-    /// Returns the block with a `title` field of the text `title` under its
-    /// name, where it has no `title` field.
+    /// Readers use the first occurrence. Stop as soon as that value is set.
+    fn remove_unset(mut self, key: &str) -> Result<Self, RepairError> {
+        while let Some(span) = self.field_span(key) {
+            let (_, indicator, body) = key_line(&self.as_str()[span.clone()], key)?;
+            if !grammar::is_valueless(indicator, body, Nulls::Null) {
+                break;
+            }
+            let (tail, comments) = self.field_comments(key, indicator, body);
+            let tail = (!tail.is_empty()).then(|| text::strip(&tail));
+            let lines = comments.split('\n').filter(|line| !line.is_empty());
+            let kept: String = tail
+                .into_iter()
+                .chain(lines.map(text::lstrip))
+                .map(|line| format!("{line}\n"))
+                .collect();
+            self = self.splice(span, &kept);
+        }
+        Ok(self)
+    }
+
+    /// Inserts an authored title if the block has no `title` field.
     ///
-    /// The value is quoted where a plain scalar would read it otherwise
-    /// ([`scalar::quote`]), and the word `null` is quoted too, so a heading that
-    /// reads `null` is text and no placeholder. The field goes on the line after
-    /// the field of `name`, or where the block has none on the line
-    /// [`Self::block_end`] names. A block with a `title` field is returned as it
-    /// is, since a written title is never replaced.
-    ///
-    /// Together with [`Self::seed_title_placeholder`] it ports v1's
-    /// `seed_frontmatter_title`, whose title is optional.
+    /// The field goes immediately after `name`, or at [`Self::block_end`]
+    /// when the name is absent. The title uses [`scalar::quote`] and also
+    /// quotes the word `null` to distinguish it from a placeholder.
     #[must_use = "a writer returns the block it writes and leaves this one as it is"]
     pub fn seed_title(&self, title: &str) -> Self {
         if self.field_span("title").is_some() {
@@ -372,8 +151,7 @@ impl Frontmatter {
         self.seeded_title(&value)
     }
 
-    /// Returns the block with the placeholder `title: null` under its name,
-    /// where it has no `title` field, as [`Self::seed_title`] writes a title.
+    /// Inserts `title: null` in the same place as [`Self::seed_title`] if absent.
     #[must_use = "a writer returns the block it writes and leaves this one as it is"]
     pub fn seed_title_placeholder(&self) -> Self {
         if self.field_span("title").is_some() {
@@ -382,8 +160,7 @@ impl Frontmatter {
         self.seeded_title("null")
     }
 
-    /// Returns the block with its `updated` stamp written as `now`, as
-    /// [`Self::restamp`] writes a stamp.
+    /// Sets the `updated` stamp to `now`.
     ///
     /// # Errors
     ///
@@ -392,27 +169,21 @@ impl Frontmatter {
         self.restamp("updated", now)
     }
 
-    /// Returns the block with the stamp of `key` written as `now`.
+    /// Replaces the entire stamp field named `key` with `now`.
     ///
-    /// The whole field ([`Self::field_span`]) is replaced, so a stamp
-    /// continued on the lines below its key line leaves none of them under
-    /// the new one. The key keeps its spelling. Both the key and the value
-    /// keep their tags and anchors, so aliases still resolve. The comment
-    /// at the end of the key line follows the stamp, and the comment lines
-    /// stay below it. A key line that ends with a carriage return keeps it. A
-    /// block with no field of `key` gains one, as [`Self::fill_stamp`] adds
-    /// a missing key.
+    /// Replacing the whole [`Self::field_span`] removes stale continuation
+    /// lines. The replacement preserves the key spelling, both key and value
+    /// properties, the key line's line ending and all comments. A missing
+    /// stamp is added as in [`Self::fill_stamp`].
     ///
-    /// `now` is quoted where a plain scalar would read it otherwise
-    /// ([`scalar::quote`]), and is written as it stands, so a backslash a timestamp
-    /// format holds is written as one.
+    /// [`scalar::quote`] protects the timestamp text, including any literal
+    /// backslashes in the format.
     ///
     /// # Errors
     ///
     /// Returns [`RepairError::NoKeyLine`] where the first line of the field
-    /// of `key` holds no colon, as v1 raises `IndexError`: a field whose key
-    /// line is the last line of a block with no closing fence, which spans
-    /// no line.
+    /// of `key` has no separating colon, as in an unclosed block whose
+    /// final line is the key line.
     ///
     /// # Panics
     ///
@@ -439,23 +210,18 @@ impl Frontmatter {
             grammar::properties(&lines.collect::<Vec<_>>().join(" "))
         };
         let now = scalar::quote(now);
-        let spelling = text::lstrip_chars(spelling, "\u{feff}");
+        let spelling = text::lstrip_chars(spelling, BYTE_ORDER_MARK);
         let stamp = format!("{spelling}: {properties}{now}{tail}{eol}{comments}");
         Ok(self.splice(span, &stamp))
     }
 
-    /// Returns the block with the stamp of `key` written as `now` where the
-    /// block lacks one.
+    /// Writes `now` only if the stamp field named `key` is missing or blank.
     ///
-    /// A field of `key` that holds no value, being blank, an empty quoted
-    /// text or comments alone ([`Nulls::Blank`]), is stamped in its place,
-    /// so the key is never named twice, and its comments follow the stamp
-    /// as [`Self::restamp`] keeps them. A field that holds a value, such as
-    /// a stamp continued on an indented line or a sequence, stays as it is,
-    /// for lint to judge. A block with no field of `key` gains one on the
-    /// line where the field of `before` opens, where the block holds one,
-    /// and else on the line [`Self::block_end`] names. `now` is quoted and
-    /// written as [`Self::restamp`] writes it.
+    /// A blank field ([`Nulls::Blank`]) keeps its key and comments. A missing
+    /// field goes before `before` if that key exists, otherwise at
+    /// [`Self::block_end`]. Timestamps use the same quoting as [`Self::restamp`].
+    /// Any existing value, including a multiline scalar or a sequence, stays
+    /// untouched for lint to check.
     ///
     /// # Errors
     ///
@@ -471,22 +237,34 @@ impl Frontmatter {
         now: &str,
         before: Option<&str>,
     ) -> Result<Self, RepairError> {
-        if let Some(span) = self.field_span(key) {
-            let (spelling, indicator, body) = key_line(&self.as_str()[span.clone()], key)?;
-            if !grammar::is_valueless(indicator, body, Nulls::Blank) {
-                return Ok(self.clone());
-            }
-            let (tail, comments) = self.field_comments(key, indicator, body);
-            let properties = grammar::properties(indicator);
-            let now = scalar::quote(now);
-            let stamp = format!("{spelling}: {properties}{now}{tail}\n{comments}");
-            return Ok(self.splice(span, &stamp));
+        self.fill_blank(key, now, || {
+            before
+                .and_then(|before| self.field_span(before))
+                .map_or_else(|| self.block_end(), |span| span.start)
+        })
+    }
+
+    /// Only look for an insertion point when the field is missing.
+    fn fill_blank(
+        &self,
+        key: &str,
+        value: &str,
+        insert_at: impl FnOnce() -> usize,
+    ) -> Result<Self, RepairError> {
+        let Some(span) = self.field_span(key) else {
+            let at = insert_at();
+            let value = scalar::quote(value);
+            return Ok(self.splice(at..at, &format!("{key}: {value}\n")));
+        };
+        let (spelling, indicator, body) = key_line(&self.as_str()[span.clone()], key)?;
+        if !grammar::is_valueless(indicator, body, Nulls::Blank) {
+            return Ok(self.clone());
         }
-        let at = before
-            .and_then(|before| self.field_span(before))
-            .map_or_else(|| self.block_end(), |span| span.start);
-        let now = scalar::quote(now);
-        Ok(self.splice(at..at, &format!("{key}: {now}\n")))
+        let (tail, comments) = self.field_comments(key, indicator, body);
+        let properties = grammar::properties(indicator);
+        let value = scalar::quote(value);
+        let field = format!("{spelling}: {properties}{value}{tail}\n{comments}");
+        Ok(self.splice(span, &field))
     }
 
     /// Reads comments using the scalar style the composer found, where it has one.
@@ -507,86 +285,71 @@ impl Frontmatter {
             .map_or_else(|| self.block_end(), |span| span.end);
         self.splice(at..at, &format!("title: {value}\n"))
     }
-
-    /// Returns the block of the text `text`, which a writer builds from the
-    /// lines of this one: this value where no byte changed.
-    fn rewritten(&self, text: &str) -> Self {
-        self.splice(0..self.as_str().len(), text)
-    }
 }
 
-/// Returns the block of a new page: its name, its description, no tags and
-/// no sources, and its two stamps.
+/// Creates a page's frontmatter with empty tags and sources.
 ///
-/// Each value is quoted where a plain scalar would read it otherwise
-/// ([`scalar::quote`]). A description of several lines is written as a literal
-/// block scalar, unless a line of it holds a character no block scalar may
-/// carry, which only a double-quoted scalar escapes. A first line of content
-/// that opens with white space would set the indentation libyaml detects past
-/// the two spaces the lines take (a space) or be refused (a tab), so such a
-/// block states its indentation. A caller with no description gives `...`, the
-/// placeholder lint holds open until one is written.
+/// Values use [`scalar::quote`]. Multiline descriptions use a literal block
+/// unless a character requires a double-quoted escape. Supply `...` as the
+/// placeholder when there is no description.
 pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -> Frontmatter {
-    let literal = desc.contains('\n')
-        && patterns::ESCAPED_CHARS
-            .search(&desc.replace('\n', ""))
-            .is_none();
-    let desc_lines = if literal {
-        let content = desc
-            .split('\n')
-            .find(|line| !text::strip(line).is_empty())
-            .unwrap_or_default();
-        let indicator = if content.starts_with([' ', '\t']) {
-            "|2"
-        } else {
-            "|"
-        };
-        let body = desc.split('\n').map(|line| {
-            let indented = format!("  {line}");
-            text::rstrip(&indented).to_owned()
-        });
-        [format!("desc: {indicator}")]
-            .into_iter()
-            .chain(body)
-            .collect()
-    } else {
-        vec![format!("desc: {}", scalar::quote(desc))]
-    };
-    let mut lines = vec!["---".to_owned(), format!("name: {}", scalar::quote(name))];
-    lines.extend(desc_lines);
-    lines.extend([
-        "tags: []".to_owned(),
-        "sources: []".to_owned(),
-        format!("created: {}", scalar::quote(created)),
-        format!("updated: {}", scalar::quote(updated)),
-        "---".to_owned(),
-    ]);
-    Frontmatter::new(lines.join("\n"))
+    let name = scalar::quote(name);
+    let desc = description(desc);
+    let created = scalar::quote(created);
+    let updated = scalar::quote(updated);
+    Frontmatter::new(format!(
+        "{FENCE}\n\
+         name: {name}\n\
+         desc: {desc}\n\
+         tags: []\n\
+         sources: []\n\
+         created: {created}\n\
+         updated: {updated}\n\
+         {FENCE}"
+    ))
 }
 
-/// Returns whether the repair that wrote `after` from `before` broke the
-/// block: whether a strict reader rejects `after` where it accepted
-/// `before`, or misses in `after` a field the repair wrote.
+fn description(desc: &str) -> Cow<'_, str> {
+    if !desc.contains('\n')
+        || patterns::ESCAPED_CHARS
+            .search(&desc.replace('\n', ""))
+            .is_some()
+    {
+        return scalar::quote(desc);
+    }
+    // Without an explicit indentation indicator, YAML can absorb leading
+    // spaces on the first content line into the indent or reject a tab.
+    let first = desc.split('\n').find(|line| !text::strip(line).is_empty());
+    let mut literal = String::from("|");
+    if first.is_some_and(|line| line.starts_with([' ', '\t'])) {
+        literal.push_str(&DESC_INDENT.len().to_string());
+    }
+    for line in desc.split('\n').map(text::rstrip) {
+        literal.push('\n');
+        if !line.is_empty() {
+            literal.push_str(DESC_INDENT);
+            literal.push_str(line);
+        }
+    }
+    Cow::Owned(literal)
+}
+
+/// Checks whether a proposed repair would break the block or lose fields.
 ///
-/// A repair edits by the line grammar, so a planner keeps a block the
-/// repair would break as it is written. A repair breaks a block that
-/// composes where a quote the line grammar did not see closes around the
-/// lines the repair wrote, or around a key line of `before` that the line
-/// grammar read: the reader then folds the `name`, `desc`, `created` or
-/// `updated` the repair wrote, or that key, into a scalar. And a quoted
-/// value of a key the tool owns that folds in a line shaped as a key or an
-/// item ([`folds_structure`]) breaks the block too, since the rewrite of
-/// the value's lines would delete that line.
+/// The planner calls this on closed blocks, excluding non-mappings and
+/// mappings without editable keys. A repair must not introduce the first
+/// YAML issue, invalidate a readable mapping, or absorb any generated
+/// field into a scalar. A quoted field owned by the tool may itself
+/// contain what looks like a key or sequence item ([`folds_structure`]).
+/// Replacing the field would erase that line.
 ///
-/// `before` is a block a planner repairs: one that closes with its fence,
-/// and that is neither a mapping no writer can address nor valid YAML that
-/// is no mapping, which a planner keeps as it is written.
+/// When repairing malformed input, the output must retain every key the
+/// line grammar recognized except `title` and `category`, which can be reset.
 ///
 /// # Errors
 ///
-/// Returns [`RepairError::NoKeyLine`] where the check reads the field of a
-/// quoted value the tool owns whose first line holds no colon, before a
-/// value it reads earlier folds a line in.
+/// Returns [`RepairError::NoKeyLine`] if a quoted field being checked lacks
+/// a separating colon. Checks stop at the first unsafe edit.
 pub fn repair_breaks_frontmatter(
     before: &Frontmatter,
     after: &Frontmatter,
@@ -601,11 +364,7 @@ pub fn repair_breaks_frontmatter(
         // the mapping itself (for example, by orphaning an alias) is worse.
         return Ok(read.kind == BlockKind::Mapping);
     }
-    let mut required = WRITTEN.to_vec();
     if read.kind == BlockKind::Mapping {
-        // Only the lines a quote leaves open on the key line are scanned: a
-        // comment line after the closing quote is one the repair writes
-        // again.
         for key in OWNED {
             let quoted = matches!(
                 read.field(key),
@@ -616,45 +375,39 @@ pub fn repair_breaks_frontmatter(
                 return Ok(true);
             }
         }
-    } else {
-        // Every key the line grammar reads must stay, but an unset title and
-        // category, which the repair removes.
-        let read_keys = before.as_str().split('\n').filter_map(grammar::key_of);
-        required.extend(read_keys.filter(|key| !REMOVED.contains(key)));
     }
-    // A set of the written keys keeps the check linear in a block of many
-    // keys the line grammar reads.
+    // Index the written keys once. A damaged block can have many custom fields.
     let present: HashSet<&str> = written
         .fields
         .iter()
         .map(|field| field.key.as_str())
         .collect();
-    Ok(required.iter().any(|key| !present.contains(key)))
+    if !present.contains("desc") || OWNED.iter().any(|key| !present.contains(key)) {
+        return Ok(true);
+    }
+    if read.kind == BlockKind::Mapping {
+        return Ok(false);
+    }
+    let mut keys = before.as_str().split('\n').filter_map(grammar::key_of);
+    Ok(keys.any(|key| !REMOVED.contains(&key) && !present.contains(key)))
 }
 
-/// Returns whether the quoted value a field opens on its key line, left
-/// open there, folds a line shaped as a key or as a sequence item into
-/// itself before a line closes it.
+/// Checks whether a multiline quoted value includes a key or sequence item.
 ///
-/// `field` is the text of the field of `key`, its key line and the lines
-/// below it, such as [`Frontmatter::field_text`] gives.
+/// `field` includes the key line and its continuations, as returned by
+/// [`Frontmatter::field_text`]. Lines after the closing quote do not count.
 ///
 /// # Errors
 ///
-/// Returns [`RepairError::NoKeyLine`] where the key line holds no colon, as
-/// v1 raises `IndexError`.
+/// Returns [`RepairError::NoKeyLine`] if the key line has no separating colon.
 pub fn folds_structure(key: &str, field: &str) -> Result<bool, RepairError> {
     let (_, indicator, body) = key_line(field, key)?;
     let after_colon = grammar::after_colon(indicator);
-    let value = patterns::PROPERTIES_THEN_SPACE_OR_END.sub_with(text::strip(after_colon), |_| "");
-    let Some(quote) = value
-        .chars()
-        .next()
-        .filter(|char| matches!(char, '"' | '\''))
-    else {
+    let value = grammar::without_properties(text::strip(after_colon));
+    let Some(quote) = value.chars().next().and_then(Quote::of) else {
         return Ok(false);
     };
-    if grammar::quote_close(&value).is_some() {
+    if grammar::quote_close(value).is_some() {
         return Ok(false);
     }
     for line in body.split('\n') {
@@ -663,7 +416,7 @@ pub fn folds_structure(key: &str, field: &str) -> Result<bool, RepairError> {
         if keyed || item {
             return Ok(true);
         }
-        if grammar::quote_close(&format!("{quote}{}", text::strip(line))).is_some() {
+        if grammar::scalar_end(text::strip(line), quote.as_char()).is_some() {
             break;
         }
     }
@@ -688,17 +441,4 @@ fn key_line<'f>(field: &'f str, key: &str) -> Result<(&'f str, &'f str, &'f str)
     let colon = text::rstrip_chars(prefix.as_str(), " \t").len() - 1;
     let (spelling, indicator) = line.split_at(colon);
     Ok((spelling, indicator, body))
-}
-
-/// Returns where [`Frontmatter::order`] puts the field of `key`: the place
-/// of its key in [`HEAD`], the place after those for any other key, or a
-/// place after that for a stamp of [`STAMPS`].
-fn slot(key: &str) -> usize {
-    if let Some(place) = HEAD.iter().position(|head| *head == key) {
-        return place;
-    }
-    STAMPS
-        .iter()
-        .position(|stamp| *stamp == key)
-        .map_or(HEAD.len(), |place| HEAD.len() + 1 + place)
 }

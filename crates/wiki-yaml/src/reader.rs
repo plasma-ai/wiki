@@ -1,9 +1,8 @@
-//! The reader: libyaml's parser behind an iterator of owned events.
+//! A safe iterator over libyaml's events.
 //!
-//! The parser is the translation of libyaml's C code that the
-//! `unsafe-libyaml-norway` crate holds, and its interface is C's: raw pointers
-//! to memory that the library allocates and the caller frees. Every `unsafe`
-//! block of the workspace is in this file.
+//! The vendored Rust translation of libyaml retains its C interface.
+//! [`Reader`] owns the parser and [`ParsedEvent`] owns one raw event. Each
+//! frees its allocations on drop, even if iteration stops early.
 
 use std::ffi::CStr;
 use std::iter::FusedIterator;
@@ -29,25 +28,16 @@ use crate::event::TagDirective;
 use crate::event::TagText;
 use crate::event::VersionDirective;
 
-/// The mark that may open a text to state its encoding.
+/// The UTF-8 byte order mark that libyaml skips at the start of a stream.
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
-/// The problem of a `\x`, `\u` or `\U` escape that lacks its digits, as the
-/// dependency words it.
-const HEX_PROBLEM: &str = "did not find expected hexadecimal number";
-
-/// The same problem as libyaml 0.2.5 words it.
-const HEX_PROBLEM_OF_LIBYAML: &str = "did not find expected hexdecimal number";
-
-/// A reader of the events of one YAML text.
+/// An iterator over the owned events of one YAML stream.
 ///
-/// The reader is an iterator. It yields each event of the stream in turn, and
-/// it ends after the event that ends the stream or after the first error. It
-/// holds no file and prints nothing, and it reads any text without a panic.
+/// Iteration ends after [`EventKind::StreamEnd`] or the first [`ReadError`].
+/// The reader accepts any string without panicking or printing diagnostics.
 ///
-/// The events and the errors are those of libyaml 0.2.5 with no encoding
-/// forced on it, so a byte order mark that opens the text is read past before
-/// anything is counted.
+/// As in libyaml 0.2.5, automatic encoding detection skips an initial byte
+/// order mark. [`Mark`] offsets still refer to the original string.
 ///
 /// # Examples
 ///
@@ -73,8 +63,7 @@ pub struct Reader<'text> {
     // pointer: a pointer made from a new mutable reference would end the
     // stored one's right to read.
     parser: NonNull<yaml_parser_t>,
-    /// The length in bytes of the byte order mark that opens the text, which
-    /// libyaml reads past before it counts a mark.
+    /// Bytes skipped during encoding detection.
     bom: usize,
     /// Whether the stream has ended or has failed.
     finished: bool,
@@ -83,8 +72,7 @@ pub struct Reader<'text> {
 }
 
 impl<'text> Reader<'text> {
-    /// Creates a reader of `text`. Nothing is parsed until the reader is
-    /// iterated.
+    /// Creates a reader that starts parsing `text` on the first call to `next`.
     #[expect(
         unsafe_code,
         reason = "libyaml's parser is set up through its C interface"
@@ -112,8 +100,7 @@ impl<'text> Reader<'text> {
                 length,
             );
         }
-        // No encoding is set: libyaml then detects it and reads past a byte
-        // order mark that opens the text, as it does for the oracle's loader.
+        // Forcing UTF-8 would count the byte order mark in the first column.
         let bom = if text.starts_with(BYTE_ORDER_MARK) {
             BYTE_ORDER_MARK.len_utf8()
         } else {
@@ -163,7 +150,11 @@ impl<'text> Reader<'text> {
         // SAFETY: the pointer is null or to a string literal of libyaml's,
         // which ends in a NUL byte and is never freed.
         let context = unsafe { copy_c_string(parser.context.cast()) };
-        let problem = problem.map(|problem| as_libyaml_words(literal(&problem)));
+        let problem = problem.as_deref().map(libyaml_problem);
+        let context = context.map(|text| ReadContext {
+            text: diagnostic_text(&text),
+            mark: mark(parser.context_mark, self.bom),
+        });
         match parser.error {
             yaml_error_type_t::YAML_READER_ERROR => ReadError::Reader {
                 problem: problem.expect("libyaml should word every reader error"),
@@ -173,18 +164,12 @@ impl<'text> Reader<'text> {
             yaml_error_type_t::YAML_SCANNER_ERROR => ReadError::Scanner {
                 problem: problem.expect("libyaml should word every scanner error"),
                 problem_mark: mark(parser.problem_mark, self.bom),
-                context: context.map(|context| ReadContext {
-                    text: literal(&context),
-                    mark: mark(parser.context_mark, self.bom),
-                }),
+                context,
             },
             yaml_error_type_t::YAML_PARSER_ERROR => ReadError::Parser {
                 problem: problem.expect("libyaml should word every parser error"),
                 problem_mark: mark(parser.problem_mark, self.bom),
-                context: context.map(|context| ReadContext {
-                    text: literal(&context),
-                    mark: mark(parser.context_mark, self.bom),
-                }),
+                context,
             },
             yaml_error_type_t::YAML_MEMORY_ERROR => ReadError::Memory,
             _ => unreachable!(
@@ -228,48 +213,44 @@ impl Drop for Reader<'_> {
     }
 }
 
-/// A text that the reader does not read to the end of its stream.
+/// The first error in a YAML stream.
 ///
-/// The classes, the problems and the contexts are those of libyaml 0.2.5. A
-/// problem and a context are kept as libyaml's words, which a finding prints
-/// and a reader of the error decides by.
+/// Callers use the exact problem and context strings from libyaml 0.2.5
+/// to classify diagnostics and locate the offending text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReadError {
-    /// A character that YAML allows in no stream, such as a control
-    /// character.
+    /// A character that YAML forbids, such as a raw NUL.
     #[error("{problem} at byte {offset}")]
     Reader {
-        /// What libyaml found, in its words.
+        /// The problem reported by libyaml.
         problem: String,
-        /// The byte offset of the character into the text.
+        /// The character's byte offset in the original string.
         offset: usize,
-        /// The code point of the character, or `None` when libyaml names
-        /// none.
+        /// The code point, if libyaml identifies one.
         value: Option<u32>,
     },
-    /// Characters that form no token of YAML.
+    /// An invalid YAML token.
     #[error("{problem} at {problem_mark}")]
     Scanner {
-        /// What libyaml found, in its words.
+        /// The problem reported by libyaml.
         problem: String,
-        /// Where it found the problem.
+        /// Where the scanner detected the problem.
         problem_mark: Mark,
-        /// What libyaml was reading, or `None` when it names nothing.
+        /// The enclosing construct, if libyaml identifies one.
         context: Option<ReadContext>,
     },
-    /// Tokens that form no document of YAML.
+    /// A document the parser rejects, such as one with an unsupported version.
     #[error("{problem} at {problem_mark}")]
     Parser {
-        /// What libyaml found, in its words.
+        /// The problem reported by libyaml.
         problem: String,
-        /// Where it found the problem.
+        /// Where the parser detected the problem.
         problem_mark: Mark,
-        /// What libyaml was reading, or `None` when it names nothing.
+        /// The enclosing construct, if libyaml identifies one.
         context: Option<ReadContext>,
     },
-    /// A text past a limit that libyaml holds in 32 bits, such as the depth
-    /// of its flow collections or the column of an indentation. It is
-    /// libyaml's memory error.
+    /// A flow nesting depth or indentation column beyond libyaml's signed
+    /// 32-bit limit.
     #[error("the text passes a limit of libyaml's parser")]
     Memory,
 }
@@ -280,7 +261,7 @@ pub struct ReadContext {
     /// The description, in libyaml's words, such as
     /// `while scanning a simple key`.
     pub text: String,
-    /// Where what it was reading starts.
+    /// Where the construct starts.
     pub mark: Mark,
 }
 
@@ -484,33 +465,30 @@ fn text(bytes: Vec<u8>) -> String {
         .expect("libyaml should give an anchor, a handle and a value as UTF-8, as the text is")
 }
 
-/// Decodes a tag or the prefix of a `%TAG` directive, whose percent escapes
-/// may spell bytes that are no UTF-8.
+/// Preserves invalid UTF-8 in a tag or a `%TAG` prefix.
 fn tag_text(bytes: Vec<u8>) -> TagText {
     String::from_utf8(bytes).map_or_else(TagText::Undecodable, TagText::Text)
 }
 
-/// Decodes a string literal of libyaml's, each of which is ASCII.
-fn literal(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// Returns `problem` in the words of libyaml 0.2.5.
-fn as_libyaml_words(problem: String) -> String {
-    // The dependency corrects the spelling of one problem. The reader gives
-    // the problems of libyaml 0.2.5, which the oracle's loader shows and which
-    // a finding on a block is worded from, so the correction is undone here
-    // and nowhere else.
-    if problem == HEX_PROBLEM {
-        HEX_PROBLEM_OF_LIBYAML.to_owned()
+/// Restores libyaml 0.2.5's wording for incomplete `\x`, `\u` and `\U`
+/// escapes. Callers match the typo that the vendored parser corrects.
+fn libyaml_problem(bytes: &[u8]) -> String {
+    if bytes == b"did not find expected hexadecimal number" {
+        "did not find expected hexdecimal number".to_owned()
     } else {
-        problem
+        diagnostic_text(bytes)
     }
 }
 
-/// Converts a mark of the dependency's, which counts its index in bytes where
-/// libyaml counts code points, from the end of the `bom` bytes of a byte order
-/// mark that opens the text.
+/// Decodes an ASCII diagnostic from libyaml.
+fn diagnostic_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Restores the initial byte order mark to the source offset.
+///
+/// The vendored parser counts bytes after the mark. Upstream libyaml counts
+/// code points instead.
 fn mark(mark: yaml_mark_t, bom: usize) -> Mark {
     Mark {
         // The sum is an offset into the text, so it cannot overflow.

@@ -3,21 +3,21 @@
 use std::fmt;
 use std::string::FromUtf8Error;
 
-/// One event of a YAML stream, with the span of the text it comes from.
+/// An owned YAML event and its span in the original string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    /// What the event is, with what it carries.
+    /// The event type and its data.
     pub kind: EventKind,
     /// Where the event starts.
     pub start: Mark,
-    /// Where the event ends.
+    /// The exclusive end of the span.
     pub end: Mark,
 }
 
-/// What an event of a YAML stream is.
+/// The events in a YAML stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventKind {
-    /// The start of the stream, before any text is read.
+    /// The start of the stream, after any initial byte order mark.
     StreamStart,
     /// The end of the stream.
     StreamEnd,
@@ -25,10 +25,9 @@ pub enum EventKind {
     DocumentStart {
         /// Whether the text opens the document with `---`.
         explicit: bool,
-        /// The `%YAML` directive of the document, or `None` without one.
+        /// The document's optional `%YAML` directive.
         version: Option<VersionDirective>,
-        /// The `%TAG` directives of the document, in the order the text
-        /// states them.
+        /// The document's `%TAG` directives in source order.
         tags: Vec<TagDirective>,
     },
     /// The end of a document.
@@ -36,69 +35,66 @@ pub enum EventKind {
         /// Whether the text closes the document with `...`.
         explicit: bool,
     },
-    /// A node that stands for an earlier one.
+    /// A reference to an anchor. The caller resolves the alias.
     Alias {
-        /// The anchor of the node it stands for, without the `*`.
+        /// The anchor name without the leading `*`.
         anchor: String,
     },
     /// A scalar.
     Scalar {
-        /// The anchor of the node, without the `&`, or `None` without one.
+        /// The anchor name without the leading `&`, if present.
         anchor: Option<String>,
-        /// The tag as the text states it, with its handle resolved, or `None`
-        /// without one. No tag is resolved from the value.
+        /// The explicit tag with its handle expanded. The reader never
+        /// infers a tag from the scalar's value.
         tag: Option<TagText>,
-        /// The text of the scalar: a plain one folded across its lines, a
-        /// quoted one decoded, a block one with the line breaks it keeps.
+        /// The scalar value after YAML processes line breaks and escapes.
+        /// An escaped NUL is part of the value.
         value: String,
         /// Whether the tag may be left out when the scalar is written plain.
         plain_implicit: bool,
         /// Whether the tag may be left out when the scalar is written in any
         /// other style.
         quoted_implicit: bool,
-        /// How the text spells the scalar.
+        /// The scalar's style in the source.
         style: ScalarStyle,
     },
     /// The start of a sequence.
     SequenceStart {
-        /// The anchor of the node, without the `&`, or `None` without one.
+        /// The anchor name without the leading `&`, if present.
         anchor: Option<String>,
-        /// The tag as the text states it, with its handle resolved, or `None`
-        /// without one.
+        /// The explicit tag with its handle expanded, if present.
         tag: Option<TagText>,
         /// Whether the tag may be left out when the sequence is written.
         implicit: bool,
-        /// Whether the text spells the sequence between `[` and `]`, and not
-        /// as a block of `-` items.
+        /// Whether the sequence uses flow style (`[...]`).
         flow: bool,
     },
     /// The end of a sequence.
     SequenceEnd,
     /// The start of a mapping.
     MappingStart {
-        /// The anchor of the node, without the `&`, or `None` without one.
+        /// The anchor name without the leading `&`, if present.
         anchor: Option<String>,
-        /// The tag as the text states it, with its handle resolved, or `None`
-        /// without one.
+        /// The explicit tag with its handle expanded, if present.
         tag: Option<TagText>,
         /// Whether the tag may be left out when the mapping is written.
         implicit: bool,
-        /// Whether the text spells the mapping between `{` and `}`, and not
-        /// as a block of keys.
+        /// Whether the mapping uses flow style, including a pair inside
+        /// a flow sequence such as `[key: value]`.
         flow: bool,
     },
     /// The end of a mapping.
     MappingEnd,
 }
 
-/// How a text spells a scalar.
+/// The source syntax of a scalar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalarStyle {
     /// With no quotes and no indicator.
     Plain,
     /// Between single quotes.
     SingleQuoted,
-    /// Between double quotes, where a backslash escapes.
+    /// Between double quotes, with backslash escapes.
     DoubleQuoted,
     /// As a literal block, under `|`.
     Literal,
@@ -106,7 +102,7 @@ pub enum ScalarStyle {
     Folded,
 }
 
-/// The `%YAML` directive of a document: the version of YAML it states.
+/// The YAML version declared by a `%YAML` directive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VersionDirective {
     /// The number before the dot.
@@ -115,7 +111,7 @@ pub struct VersionDirective {
     pub minor: u32,
 }
 
-/// A `%TAG` directive of a document: a handle and the prefix it stands for.
+/// A `%TAG` directive associating a handle with a tag prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagDirective {
     /// The handle, with its `!` marks, such as `!e!`.
@@ -124,44 +120,39 @@ pub struct TagDirective {
     pub prefix: TagText,
 }
 
-/// A tag, or the prefix of a `%TAG` directive, as the bytes its percent
-/// escapes spell.
+/// A tag or `%TAG` prefix after percent decoding.
 ///
-/// libyaml checks the escapes of a tag only for the form of UTF-8, so they may
-/// spell bytes that are no UTF-8, such as an overlong form or a surrogate. The
-/// oracle's loader fails on such a text only when it decodes it, and what it
-/// reports turns on what it read before, so an event keeps the bytes and the
-/// reader reads on.
+/// libyaml treats tags as NUL-terminated strings and accepts some invalid
+/// UTF-8 sequences, including overlong encodings and surrogates. The reader
+/// preserves decoding errors on the event and continues parsing. This lets
+/// callers report the error when they use the tag, so an unused directive
+/// need not prevent composition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TagText {
-    /// The text, which is UTF-8.
+    /// Valid UTF-8 text.
     Text(String),
-    /// The bytes, which are no UTF-8, with where they stop being UTF-8.
+    /// The original bytes and the position of the first UTF-8 error.
     Undecodable(FromUtf8Error),
 }
 
-/// A position in the text a reader was given.
+/// A position in the original string.
 ///
-/// libyaml 0.2.5 counts the index and the column of a mark in code points,
-/// from the end of a byte order mark that opens the text. A `Mark` keeps the
-/// line and the column, and it holds the position itself as a byte offset
-/// into the whole text: the count of code points from the end of such a mark
-/// to [`offset`](Self::offset) is the index that libyaml gives.
+/// [`Self::offset`] includes the bytes of any initial byte order mark.
+/// To recover libyaml's character index, count code points up to that
+/// offset, excluding the initial byte order mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
     /// The byte offset into the text, on a character boundary.
     pub offset: usize,
-    /// The line, counted from 0. A line ends at a line feed, at a carriage
-    /// return with the line feed that follows one, and at U+0085, U+2028 and
-    /// U+2029.
+    /// The zero-based line. Line breaks include LF, CR, CRLF, U+0085,
+    /// U+2028 and U+2029.
     pub line: usize,
-    /// The column: the count of code points from the start of the line. A
-    /// byte order mark that opens the text is not counted, and one that opens
-    /// a later line is.
+    /// The zero-based column in code points. Only the byte order mark
+    /// at the start of the stream is excluded.
     pub column: usize,
 }
 
-/// Writes the line and the column counted from 1, as a person reads them.
+/// Displays one-based line and column numbers.
 impl fmt::Display for Mark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A line or a column of a text in memory is below `usize::MAX`.

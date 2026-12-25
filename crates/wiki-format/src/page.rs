@@ -1,4 +1,4 @@
-//! A page: its frontmatter block and the content below it.
+//! A page's frontmatter block and the content below it.
 
 use std::borrow::Cow;
 
@@ -8,9 +8,16 @@ use crate::frontmatter;
 use crate::frontmatter::Frontmatter;
 use crate::markdown;
 
-/// Splits the text of a page into its borrowed frontmatter slice (with its
-/// line count) and its body slice without allocating a line vector or cloning
-/// the block.
+/// Default text for a description that the author has yet to supply.
+pub const PLACEHOLDER: &str = "...";
+
+/// Returns whether a field or section contains authored text.
+/// Callers decide which whitespace is significant before this check.
+pub fn is_authored(text: &str) -> bool {
+    !text.is_empty() && text != PLACEHOLDER
+}
+
+/// Borrows the frontmatter block, its line count and the body of a page.
 ///
 /// Returns `(None, text)` when no closing frontmatter fence is present,
 /// matching [`crate::extract_frontmatter`].
@@ -25,7 +32,7 @@ pub fn split_page(text: &str) -> (Option<(&str, usize)>, &str) {
     )
 }
 
-/// Reads the text of a page as its frontmatter block and its content.
+/// Reads a page as an optional frontmatter block and the content below it.
 ///
 /// The block is the one [`crate::extract_frontmatter`] finds, and the
 /// content is every line after it. A page with no block is all content.
@@ -34,44 +41,37 @@ pub fn parse_page(text: &str) -> (Option<Frontmatter>, &str) {
     (frontmatter.map(|(block, _)| Frontmatter::new(block)), body)
 }
 
-/// Writes `# <name>` in place of the line of the heading
-/// [`markdown::find_heading`] finds in `content`, outside fenced code and
-/// HTML comment blocks. Content with no heading is returned as it is.
+/// Replaces the entire line found by [`crate::find_heading`] with `# <name>`.
+///
+/// Returns the original content if the heading is absent or already matches.
 pub fn replace_heading<'c>(content: &'c str, name: &str) -> Cow<'c, str> {
-    let Some(heading) = markdown::find_heading(content) else {
+    const PREFIX: &str = "# ";
+
+    let Some((_, line)) = markdown::heading_line(content) else {
         return Cow::Borrowed(content);
     };
-    let mut line_start = 0_usize;
-    for _ in 0..heading.line {
-        let Some(offset) = content[line_start..].find('\n') else {
-            return Cow::Borrowed(content);
-        };
-        line_start += offset + 1;
-    }
-    let line_end = content[line_start..]
-        .find('\n')
-        .map_or(content.len(), |offset| line_start + offset);
-    if content[line_start..line_end].strip_prefix("# ") == Some(name) {
+    if line.strip_prefix(PREFIX) == Some(name) {
         return Cow::Borrowed(content);
     }
-    let mut out = String::with_capacity(content.len() - (line_end - line_start) + 2 + name.len());
-    out.push_str(&content[..line_start]);
-    out.push_str("# ");
+    let range = content
+        .substr_range(line)
+        .expect("the heading is a line of the page");
+    let mut out = String::with_capacity(content.len() - line.len() + PREFIX.len() + name.len());
+    out.push_str(&content[..range.start]);
+    out.push_str(PREFIX);
     out.push_str(name);
-    out.push_str(&content[line_end..]);
+    out.push_str(&content[range.end..]);
     Cow::Owned(out)
 }
 
-/// Writes the text of a page: the block, a line break, and the content.
+/// Writes the frontmatter block, a line break and the content.
 ///
-/// It undoes [`parse_page`]: a page whose block is followed by a line break
-/// is written as it was read.
+/// This reverses [`parse_page`] when the block has a trailing line break.
 pub fn render_page(frontmatter: &Frontmatter, content: &str) -> String {
     format!("{}\n{content}", frontmatter.as_str())
 }
 
-/// Counts the words of the body of a page or an index: everything below the
-/// frontmatter block, its heading and an index's rows among them.
+/// Counts words below the frontmatter, including headings and index rows.
 pub fn body_words(text: &str) -> usize {
     let (_, body) = split_page(text);
     text::split(body).count()

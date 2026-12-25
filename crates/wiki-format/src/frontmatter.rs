@@ -1,6 +1,7 @@
-//! A frontmatter block as one value.
+//! Frontmatter source text, YAML composition and edits to whole fields.
 
 use std::borrow::Cow;
+use std::iter;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -11,21 +12,22 @@ use crate::patterns;
 
 mod block;
 mod compose;
+mod fallback;
 mod grammar;
+mod issue;
+mod layout;
 mod read;
 mod resolve;
 mod scalar;
+mod span;
 mod write;
 
 pub use crate::frontmatter::block::Block;
-pub use crate::frontmatter::block::BlockIssue;
 pub use crate::frontmatter::block::BlockKind;
 pub use crate::frontmatter::block::Field;
 pub use crate::frontmatter::block::FieldValue;
-pub use crate::frontmatter::block::IssueCause;
 pub use crate::frontmatter::block::KeyLine;
 pub use crate::frontmatter::block::Scalar;
-pub use crate::frontmatter::block::continues_a_scalar;
 pub use crate::frontmatter::block::nested_too_deep;
 pub use crate::frontmatter::grammar::Comments;
 pub use crate::frontmatter::grammar::FlowDepth;
@@ -45,6 +47,9 @@ pub use crate::frontmatter::grammar::line_value;
 pub use crate::frontmatter::grammar::properties;
 pub use crate::frontmatter::grammar::quote_close;
 pub use crate::frontmatter::grammar::uncommented;
+pub use crate::frontmatter::issue::BlockIssue;
+pub use crate::frontmatter::issue::IssueCause;
+pub use crate::frontmatter::issue::continues_a_scalar;
 pub use crate::frontmatter::read::LineKey;
 pub use crate::frontmatter::read::ReadFieldError;
 pub use crate::frontmatter::read::field_value;
@@ -61,17 +66,15 @@ pub use crate::frontmatter::write::build_frontmatter;
 pub use crate::frontmatter::write::folds_structure;
 pub use crate::frontmatter::write::repair_breaks_frontmatter;
 
-/// A frontmatter block: the text a file holds from its opening fence through
-/// its closing one.
+const FENCE: &str = "---";
+const BYTE_ORDER_MARK: &str = "\u{feff}";
+
+/// The original text of a frontmatter block, including both fences.
 ///
-/// The value holds the text byte for byte and never changes. What a strict
-/// reader composes from the text belongs to the value: [`Self::block`]
-/// composes it once, and every clone shares the text and what was composed
-/// from it. So a planner keeps a block as it read it beside every candidate
-/// it derives from it, and no text is composed twice along a chain of them.
+/// Clones share the immutable bytes and the result of [`Self::block`]. Edits
+/// return a new value and keep the cached parse when no bytes change.
 ///
-/// Any text is a block: the value checks nothing about it. Two blocks are
-/// equal when their texts are, whatever has been read from either.
+/// Construction accepts any text. Equality compares only the text.
 #[derive(Debug, Clone)]
 pub struct Frontmatter {
     shared: Arc<Shared>,
@@ -89,7 +92,7 @@ struct Shared {
 }
 
 impl Frontmatter {
-    /// Wraps the text of a block, which the value keeps.
+    /// Takes ownership of the block text without parsing it.
     pub fn new(text: impl Into<Box<str>>) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -105,25 +108,21 @@ impl Frontmatter {
         &self.shared.text
     }
 
-    /// Returns the text the composer sees at each line start, for the
-    /// line grammar and the repair. Spans for edits still use the original.
+    /// Gives the line grammar the composer's view. Edit spans still refer
+    /// to the original bytes.
     fn unmarked(&self) -> Cow<'_, Self> {
-        let text = self.as_str();
-        if text.contains('\u{feff}')
-            && let Cow::Owned(unmarked) = patterns::LINE_BOM.sub_with(text, |_| "")
-        {
-            return Cow::Owned(Self::new(unmarked));
+        match without_line_marks(self.as_str()) {
+            Cow::Borrowed(_) => Cow::Borrowed(self),
+            Cow::Owned(text) => Cow::Owned(Self::new(text)),
         }
-        Cow::Borrowed(self)
     }
 
     /// Returns the cached byte offsets of every `\n`-separated line in this
     /// block.
     fn line_starts(&self) -> &[usize] {
-        self.shared.line_starts.get_or_init(|| {
-            let breaks = self.as_str().match_indices('\n').map(|(at, _)| at + 1);
-            [0].into_iter().chain(breaks).collect()
-        })
+        self.shared
+            .line_starts
+            .get_or_init(|| line_starts(self.as_str()).collect())
     }
 
     /// Finds the end of the fields without splitting the whole block again.
@@ -137,10 +136,7 @@ impl Frontmatter {
         })
     }
 
-    /// Returns what a strict reader composes from the block.
-    ///
-    /// The text is composed when this is first called on the value or on
-    /// any clone of it, and never again.
+    /// Returns the strict YAML parse, computing it once across all clones.
     pub fn block(&self) -> &Block {
         self.shared
             .block
@@ -149,11 +145,9 @@ impl Frontmatter {
 
     /// Returns the block with the bytes of `range` replaced by `text`.
     ///
-    /// Every writer of a block edits through this. An edit that changes no
-    /// byte returns a clone of the value, so what was composed from it is
-    /// kept.
+    /// A no-op edit shares both caches with the original block.
     #[must_use = "an edit returns the edited block and leaves this one as it is"]
-    pub(crate) fn splice(&self, range: Range<usize>, text: &str) -> Self {
+    fn splice(&self, range: Range<usize>, text: &str) -> Self {
         let block = self.as_str();
         if &block[range.clone()] == text {
             return self.clone();
@@ -174,15 +168,13 @@ impl PartialEq for Frontmatter {
 
 impl Eq for Frontmatter {}
 
-/// Finds the frontmatter block of a file, from its lines.
+/// Returns the frontmatter block and the index of the first body line.
 ///
-/// A block opens at the first line, which is `---` with any white space
-/// around it, after any byte order marks. It closes at the next line that is
-/// `---` at column 0, with any white space after it: an indented `---` is
-/// content of a block scalar. A block that never closes is none, so the body
-/// of its file is kept whole. Returns the block, its lines joined with line
-/// breaks, and the block line after its closing fence, which is the count of
-/// its lines and the index in `lines` of the first line of the body.
+/// The first line must contain `---` with optional surrounding whitespace
+/// after any leading byte order marks. The next `---` at column zero with
+/// only trailing whitespace closes the block. Indented fences can be scalar
+/// content. The block includes both fences, with lines joined by `\n`.
+/// Without both fences the whole file is body and this returns `None`.
 pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
     let (line_number, _) = block_size(lines.iter().copied())?;
     Some((
@@ -195,15 +187,40 @@ pub fn extract_frontmatter(lines: &[&str]) -> Option<(Frontmatter, usize)> {
 /// the newline that separates it from the body.
 pub(crate) fn block_size<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<(usize, usize)> {
     let first = lines.next()?;
-    if text::strip(text::lstrip_chars(first, "\u{feff}")) != "---" {
+    if !is_opening_fence(first) {
         return None;
     }
     let mut bytes = first.len();
     for (index, line) in lines.enumerate() {
         bytes += 1 + line.len();
-        if text::rstrip(line) == "---" {
+        if is_closing_fence(line) {
             return Some((index + 2, bytes));
         }
     }
     None
+}
+
+/// Recognizes a frontmatter opener after leading byte order marks.
+/// The caller chooses the line to inspect.
+pub fn is_opening_fence(line: &str) -> bool {
+    text::strip(text::lstrip_chars(line, BYTE_ORDER_MARK)) == FENCE
+}
+
+// An indented fence can be part of a block scalar.
+fn is_closing_fence(line: &str) -> bool {
+    text::rstrip(line) == FENCE
+}
+
+fn without_line_marks(text: &str) -> Cow<'_, str> {
+    if text.contains(BYTE_ORDER_MARK) {
+        patterns::LINE_BOM.sub_with(text, |_| "")
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Byte offsets of line starts in the supplied text, including the first line.
+fn line_starts(text: &str) -> impl Iterator<Item = usize> {
+    let breaks = text.match_indices('\n').map(|(at, _)| at + 1);
+    iter::once(0).chain(breaks)
 }

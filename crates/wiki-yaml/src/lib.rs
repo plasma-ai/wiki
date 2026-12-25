@@ -1,13 +1,8 @@
-//! The YAML reader of `wiki`, which reads a text as libyaml 0.2.5 does.
+//! A streaming YAML reader compatible with libyaml 0.2.5.
 //!
-//! [`Reader`] yields the events of a text as owned values, or the error that
-//! libyaml 0.2.5 reports on it, with the positions of both as byte offsets
-//! into the text. The crate reads a text and nothing else: it composes no
-//! node, resolves no tag and touches no file.
-//!
-//! This is the one crate of the workspace that holds `unsafe` code, all of it
-//! in the `reader` module, around the translation of libyaml's C code that
-//! does the parsing.
+//! [`Reader`] yields an owned [`Event`] at a time and stops at the first
+//! [`ReadError`]. Source positions use byte offsets into the original string.
+//! The caller handles file I/O, node composition and implicit tag resolution.
 
 mod event;
 mod reader;
