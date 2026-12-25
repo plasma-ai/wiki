@@ -36,21 +36,10 @@ impl Signature {
             ino: metadata.ino(),
         }
     }
-
-    /// Both search indexes select the signature first, in this order.
-    /// SQLite integers are signed. Preserve the bits of unsigned metadata.
-    pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        Ok(Self {
-            mtime: (row.get(0)?, row.get(1)?),
-            ctime: (row.get(2)?, row.get(3)?),
-            size: row.get::<_, i64>(4)?.cast_unsigned(),
-            dev: row.get::<_, i64>(5)?.cast_unsigned(),
-            ino: row.get::<_, i64>(6)?.cast_unsigned(),
-        })
-    }
 }
 
-/// Prefix a statement's parameters with the columns read by [`Signature::from_row`].
+/// Both indexes write the same seven signature columns before their own
+/// fields. Each reader keeps its own column order for SQLite diagnostics.
 /// For example, `signature_params![signature, id]` binds a metadata-only update.
 macro_rules! signature_params {
     ($signature:ident, $($field:expr),+ $(,)?) => {

@@ -105,6 +105,7 @@ impl Rule<'_> {
         } else if instant < later {
             later
         } else {
+            // Transition validation reserves a full calendar cycle after the last entry.
             let Ok(next_year) = date.last_of_year().tomorrow() else {
                 return Err(UnusableError::Late);
             };

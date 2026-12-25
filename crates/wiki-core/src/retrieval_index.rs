@@ -291,12 +291,15 @@ mod tests {
         let original = read(&[&source])?;
         fs::write(root.join(target.as_str()), "Destination")?;
         let added = read(&[&source, &target])?;
+        // Neither unchanged pages nor cached decode failures need a write lock.
+        let writer = Connection::open(store::cache_dir(&root)?.join(database_name(None)))?;
+        writer.execute_batch("BEGIN IMMEDIATE")?;
         let warm = read(&[&source, &target])?;
+        writer.execute_batch("ROLLBACK")?;
+
         fs::write(root.join(target.as_str()), [0xff])?;
         let removed = read(&[&source, &target])?;
 
-        // An unchanged decode failure still warns but needs no write lock.
-        let writer = Connection::open(store::cache_dir(&root)?.join(database_name(None)))?;
         writer.execute_batch("BEGIN IMMEDIATE")?;
         let skipped = read(&[&source, &target])?;
         writer.execute_batch("ROLLBACK")?;

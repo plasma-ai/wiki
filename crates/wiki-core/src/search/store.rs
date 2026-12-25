@@ -131,7 +131,8 @@ pub(crate) fn lock_index(
 
 /// Starts an immediate transaction, checking for interrupts between waits.
 ///
-/// Only retry lock contention. Keep the same deadline across all attempts.
+/// Call outside a transaction. Only lock contention is retryable. The
+/// connection keeps the short poll timeout until the caller changes it.
 pub(crate) fn begin_write<'a>(
     connection: &'a Connection,
     context: Context<'_>,

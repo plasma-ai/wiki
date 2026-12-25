@@ -170,42 +170,46 @@ impl CommandError {
             hint: None,
         };
 
+        let with_hint = |text| Diagnostic {
+            inline_causes: true,
+            hint: Some(text),
+        };
         // A repository can supply a link target containing control characters.
         let link_hint = |target: &Path, action: &str| {
-            format!(
+            with_hint(format!(
                 "this link leads to {}; if you made it, {action}",
                 path::py_repr(target)
-            )
+            ))
         };
-        let hint = match self {
+        match self {
             Self::NoHomeDirectory => {
-                Some("pass `--project` to install into the current directory".to_owned())
+                with_hint("pass `--project` to install into the current directory".to_owned())
             }
-            Self::LinkSkills(LinkSkillsError::ReadSource(_)) => Some(
+            Self::LinkSkills(LinkSkillsError::ReadSource(_)) => with_hint(
                 "`--link` works only for a binary built in a development clone; run `install` \
                 without it to copy the skill"
                     .to_owned(),
             ),
             Self::Config(ConfigError::TrackedLink { .. }) => {
-                Some("share a folder or file through a symlink git does not track".to_owned())
+                with_hint("share a folder or file through a symlink git does not track".to_owned())
             }
             Self::ProjectLink(ProjectLinkError::TrackedPathLink { target, .. }) => {
-                Some(link_hint(target, "enter its folder with `cd -P`"))
+                link_hint(target, "enter its folder with `cd -P`")
             }
-            Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => Some(link_hint(
+            Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => link_hint(
                 target,
                 "share the folder through a symlink git does not track",
-            )),
-            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => Some(link_hint(
+            ),
+            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => link_hint(
                 target,
                 "name the wiki by its real path, or enter its folder with `cd -P`",
-            )),
+            ),
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
-                Some("share a folder through a symlink git does not track".to_owned())
+                with_hint("share a folder through a symlink git does not track".to_owned())
             }
             #[cfg(feature = "probe")]
-            Self::Stdin(_) => return SEPARATE_CAUSES,
-            Self::Threads(_) | Self::WatchSignals(_) => return SEPARATE_CAUSES,
+            Self::Stdin(_) => SEPARATE_CAUSES,
+            Self::Threads(_) | Self::WatchSignals(_) => SEPARATE_CAUSES,
             Self::Usage(_)
             | Self::Write(_)
             | Self::InstallSkills(_)
@@ -237,11 +241,10 @@ impl CommandError {
             | Self::New(_)
             | Self::Merge(_)
             | Self::PinnedClock(_)
-            | Self::Interrupted => None,
-        };
-        Diagnostic {
-            inline_causes: true,
-            hint,
+            | Self::Interrupted => Diagnostic {
+                inline_causes: true,
+                hint: None,
+            },
         }
     }
 }

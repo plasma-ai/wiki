@@ -156,7 +156,7 @@ pub static LINE_BOM: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^\ufeff+", 
 pub static GRAMMAR_KEY: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"[\w.-]+", Flags::default()));
 
-/// Leading node properties followed by whitespace or the end of the line.
+/// One anchored match consumes every leading tag and anchor with its trailing whitespace.
 pub static PROPERTIES_THEN_SPACE_OR_END: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"^(?:[&!]\S*(?:\s+|$))+", Flags::default()));
 
