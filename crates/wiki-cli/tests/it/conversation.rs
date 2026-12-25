@@ -151,6 +151,68 @@ fn a_shared_question_prefix_leaves_room_for_the_answer() -> TestResult {
     Ok(())
 }
 
+/// Checks that competing exchanges leave room for the end of the best reply.
+#[test_case("silver telescope"; "matched question")]
+#[test_case("parcel ready receipt"; "matched reply")]
+fn spare_room_keeps_the_conclusion_of_the_best_reply(query: &str) -> TestResult {
+    let exchange = format!(
+        "user: Is the silver telescope here?\nassistant: Your parcel is ready. {}\
+         Collect it at counter 17.",
+        "Keep your receipt. ".repeat(32)
+    );
+    let log = format!(
+        "{exchange}\nuser: What about the other telescope parcel?\n\
+         assistant: {}",
+        "The courier will call. ".repeat(80)
+    );
+    let hits = passages(
+        &log,
+        &[query, "--any", "--focused", "--turn-budget", "1500"],
+    )?;
+    let text = hits[0]["text"].as_str().expect("exchange");
+    assert!(text.contains(&exchange), "{text}");
+    assert!(text.contains("other telescope parcel"), "{text}");
+    Ok(())
+}
+
+/// A matching policy has priority over a follow-up that only supplies context.
+#[test]
+fn an_answer_to_a_clarification_cannot_clip_a_policy() -> TestResult {
+    let exchange = "user: Is the ferry running?\nassistant: Which day?";
+    let policy = "## Terms\nFerry service is available on weekdays during the summer. It ends this Thursday.";
+    let log = format!("{exchange}\nuser: Friday with a bicycle.\n{policy}");
+    let budget = (exchange.len() + 1 + policy.len()).to_string();
+    let hits = passages(&log, &["ferry", "--focused", "--turn-budget", &budget])?;
+    assert_eq!(hits[1]["text"], policy);
+    Ok(())
+}
+
+/// Checks that a short answer to a clarification stays in its own exchange.
+#[test_case("Which day works?", "", 0, true; "clarification")]
+#[test_case("Which day works?", "", 1, false; "one character short")]
+#[test_case("Which day works?", "## Other plans\n", 0, false; "new topic")]
+#[test_case("I will check.", "", 0, false; "no clarification")]
+fn a_clarification_keeps_the_users_answer(
+    reply: &str,
+    heading: &str,
+    shortfall: usize,
+    keep: bool,
+) -> TestResult {
+    let exchange = format!("user: Could we move my piano lesson?\nassistant: {reply}");
+    let answer = "user: Friday after the matinée.";
+    let log = format!("{exchange}\n{heading}{answer}\nassistant: Great.\nuser: How is traffic?");
+    let budget = (exchange.chars().count() + 1 + answer.chars().count() - shortfall).to_string();
+    let hits = passages(&log, &["piano", "--focused", "--turn-budget", &budget])?;
+    let expected = if keep {
+        format!("{exchange}\n{answer}")
+    } else {
+        exchange
+    };
+    assert_eq!(hits.as_array().expect("passages").len(), 1);
+    assert_eq!(hits[0]["text"], expected);
+    Ok(())
+}
+
 /// Checks that rank weighting leaves room for every reply when the
 /// shared budget covers the text, even just below the sum of the caps.
 #[test_case(48_000; "full allowance")]

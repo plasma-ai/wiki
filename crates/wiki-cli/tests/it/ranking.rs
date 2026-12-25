@@ -243,6 +243,8 @@ fn support_requires_an_eligible_title(date: &str, bound: &str, cutoff: &str) -> 
 #[test_case("cafe", "Café", &[]; "accent")]
 #[test_case("rail", "railway", &["--prefix"]; "prefix")]
 #[test_case("run", "running", &["--stem"]; "stem")]
+#[test_case("cafe", "Café", &["--stem"]; "accent with stemming")]
+#[test_case("runn", "running", &["--prefix", "--stem"]; "literal prefix with stemming")]
 fn support_and_focus_use_the_indexed_match(
     query: &str,
     word: &str,
