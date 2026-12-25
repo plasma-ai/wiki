@@ -127,7 +127,7 @@ pub(crate) fn run(
             (true, false) => notices.iter().map(Line::notice).collect(),
             (true, true) => notices
                 .iter()
-                .map(|notice| Line::of(notice, condense::check_line(notice)))
+                .map(|notice| Line::of(notice, notice.preview()))
                 .collect(),
         }
     })?;

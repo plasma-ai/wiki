@@ -35,6 +35,7 @@ use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
+use crate::timing::Stage;
 use crate::walk::index::IndexAlias;
 use crate::walk::index::IndexLookup;
 
@@ -330,6 +331,18 @@ impl<'a> Listing<'a> {
     /// Returns the Git client for this run.
     pub(crate) fn git(&self) -> &'a Git {
         self.git
+    }
+
+    /// Time a command's walk separately from lookups made during name resolution.
+    pub(crate) fn timed_walk(
+        &mut self,
+        scope: &RelativePath,
+        context: Context<'_>,
+        notices: &mut Vec<Notice>,
+    ) -> Result<Tree, WalkError> {
+        context
+            .time(|| Stage::Walk, || self.walk(scope, context))
+            .into_result(notices)
     }
 
     /// Walks the managed folders below `scope`, visiting parents before children.

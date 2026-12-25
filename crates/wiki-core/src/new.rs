@@ -418,9 +418,7 @@ fn preflight(
 ) -> Result<(Asked, Option<Tree>), NewError> {
     sweep::refuse_legacy_layout(listing.root())?;
     let asked = sweep::refuse_lost_settings(listing.git(), listing.root(), Asked::NotYet, context)?;
-    let tree = context
-        .time(|| Stage::Walk, || listing.walk(scope, context))
-        .into_result(notices)?;
+    let tree = listing.timed_walk(scope, context, notices)?;
     name::refuse_enclosed_wiki(listing.root(), &tree)?;
     update::refuse_irregular_status_inputs(listing.git(), listing.root(), scope, context)?;
 

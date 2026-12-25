@@ -155,51 +155,21 @@ pub(crate) enum CommandError {
     Interrupted,
 }
 
-impl CommandError {
-    /// Returns whether causes share a line with the error, as in the Python CLI.
-    pub(crate) fn inline_causes(&self) -> bool {
-        match self {
-            #[cfg(feature = "probe")]
-            Self::Stdin(_) => false,
-            Self::Threads(_) | Self::WatchSignals(_) => false,
-            Self::Usage(_)
-            | Self::Write(_)
-            | Self::InstallSkills(_)
-            | Self::LinkSkills(_)
-            | Self::ProjectLink(_)
-            | Self::EmptyPath
-            | Self::ExclusiveOptions { .. }
-            | Self::JsonWithOutputMode
-            | Self::InvalidSlice { .. }
-            | Self::BelowBound { .. }
-            | Self::InvalidOptionValue { .. }
-            | Self::InvalidDate(_)
-            | Self::ResolveWiki(_)
-            | Self::ResolveRoot(_)
-            | Self::RefuseInit(_)
-            | Self::InvalidSettings { .. }
-            | Self::SettingsNotObject
-            | Self::Init(_)
-            | Self::Config(_)
-            | Self::LinkedWiki(_)
-            | Self::MergeDriver(_)
-            | Self::ReadEntry(_)
-            | Self::Match(_)
-            | Self::Map(_)
-            | Self::Update(_)
-            | Self::Lint(_)
-            | Self::Search(_)
-            | Self::NotUtf8 { .. }
-            | Self::New(_)
-            | Self::NoHomeDirectory
-            | Self::Merge(_)
-            | Self::PinnedClock(_)
-            | Self::Interrupted => true,
-        }
-    }
+/// How to present a failure after the top-level message.
+#[derive(Debug)]
+pub(crate) struct Diagnostic {
+    /// Keep the Python CLI's single-line diagnostics for commands that share its format.
+    pub(crate) inline_causes: bool,
+    pub(crate) hint: Option<String>,
+}
 
-    /// Returns a remedy when the CLI can suggest one.
-    pub(crate) fn hint(&self) -> Option<String> {
+impl CommandError {
+    pub(crate) fn diagnostic(&self) -> Diagnostic {
+        const SEPARATE_CAUSES: Diagnostic = Diagnostic {
+            inline_causes: false,
+            hint: None,
+        };
+
         // A repository can supply a link target containing control characters.
         let link_hint = |target: &Path, action: &str| {
             format!(
@@ -209,32 +179,33 @@ impl CommandError {
         };
         let hint = match self {
             Self::NoHomeDirectory => {
-                "pass `--project` to install into the current directory".to_owned()
+                Some("pass `--project` to install into the current directory".to_owned())
             }
-            Self::LinkSkills(LinkSkillsError::ReadSource(_)) => {
+            Self::LinkSkills(LinkSkillsError::ReadSource(_)) => Some(
                 "`--link` works only for a binary built in a development clone; run `install` \
                 without it to copy the skill"
-                    .to_owned()
-            }
+                    .to_owned(),
+            ),
             Self::Config(ConfigError::TrackedLink { .. }) => {
-                "share a folder or file through a symlink git does not track".to_owned()
+                Some("share a folder or file through a symlink git does not track".to_owned())
             }
             Self::ProjectLink(ProjectLinkError::TrackedPathLink { target, .. }) => {
-                link_hint(target, "enter its folder with `cd -P`")
+                Some(link_hint(target, "enter its folder with `cd -P`"))
             }
-            Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => link_hint(
+            Self::ProjectLink(ProjectLinkError::TrackedLink { target, .. }) => Some(link_hint(
                 target,
                 "share the folder through a symlink git does not track",
-            ),
-            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => link_hint(
+            )),
+            Self::LinkedWiki(LinkedWikiError::TrackedPathLink { target, .. }) => Some(link_hint(
                 target,
                 "name the wiki by its real path, or enter its folder with `cd -P`",
-            ),
+            )),
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
-                "share a folder through a symlink git does not track".to_owned()
+                Some("share a folder through a symlink git does not track".to_owned())
             }
             #[cfg(feature = "probe")]
-            Self::Stdin(_) => return None,
+            Self::Stdin(_) => return SEPARATE_CAUSES,
+            Self::Threads(_) | Self::WatchSignals(_) => return SEPARATE_CAUSES,
             Self::Usage(_)
             | Self::Write(_)
             | Self::InstallSkills(_)
@@ -266,11 +237,12 @@ impl CommandError {
             | Self::New(_)
             | Self::Merge(_)
             | Self::PinnedClock(_)
-            | Self::Threads(_)
-            | Self::WatchSignals(_)
-            | Self::Interrupted => return None,
+            | Self::Interrupted => None,
         };
-        Some(hint)
+        Diagnostic {
+            inline_causes: true,
+            hint,
+        }
     }
 }
 

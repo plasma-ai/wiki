@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 
 use wiki_core::notice::Notice;
-use wiki_pytext::path::diagnostic;
 
 use crate::app::outcome::CommandError;
 use crate::app::output::Label;
@@ -154,68 +153,6 @@ fn note_row(note: &Notice) -> Option<Row> {
         _ => return None,
     };
     Some(Row::Note(many))
-}
-
-/// Describe pending changes in the future tense. Diagnostics stay literal.
-pub(crate) fn check_line(notice: &Notice) -> String {
-    match notice {
-        Notice::IndexCreate { path } => format!("Would create index: {}", diagnostic(path)),
-        Notice::PageAdopt { path, title } => {
-            let seeded = if title.as_deref().is_some_and(|title| !title.is_empty()) {
-                " (would seed title: from its H1)"
-            } else {
-                ""
-            };
-            format!("Would adopt bare page: {}{seeded}", diagnostic(path))
-        }
-        Notice::Restamp { path } => {
-            format!(
-                "Would restamp {}: edited since its updated: stamp",
-                diagnostic(path)
-            )
-        }
-        Notice::LinkAdd {
-            path,
-            target,
-            label,
-        } => format!(
-            "Would add link: [[{}|{}]] in {}",
-            diagnostic(target),
-            diagnostic(label),
-            diagnostic(path)
-        ),
-        Notice::LinkPrune {
-            path,
-            target,
-            label,
-        } => format!(
-            "Would prune link: [[{}|{}]] from {}",
-            diagnostic(target),
-            diagnostic(label),
-            diagnostic(path)
-        ),
-        Notice::DescOverwrite {
-            path,
-            target,
-            label,
-            page,
-        } => {
-            // An overwrite built without its page names the target and the
-            // `.md` it strips, as its description does.
-            let page = match page.as_deref() {
-                Some(page) if !page.is_empty() => page.to_owned(),
-                _ => format!("{target}.md"),
-            };
-            format!(
-                "Would overwrite desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
-                diagnostic(target),
-                diagnostic(label),
-                diagnostic(path),
-                diagnostic(&page)
-            )
-        }
-        notice => notice.diagnostic(),
-    }
 }
 
 /// Groups planned changes and skips for `new` and `update`.

@@ -14,6 +14,8 @@ use wiki_pytext::json::Value;
 use wiki_pytext::path;
 use wiki_pytext::repr;
 
+use crate::walk::PAGE_SUFFIX;
+
 /// Default reason for malformed frontmatter without a closing fence.
 pub const UNCLOSED: &str = "no closing ---";
 
@@ -269,6 +271,13 @@ enum Field<'a> {
     Count(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Description,
+    Diagnostic,
+    Preview,
+}
+
 /// How a notice appears in reports and which planned write it describes.
 struct Report<'a> {
     kind: &'static str,
@@ -341,57 +350,72 @@ impl Notice {
     /// Returns the description for the JSON report. Empty titles and
     /// canonical link targets count as absent in the description.
     pub fn description(&self) -> String {
-        self.render(false)
+        self.render(Format::Description)
     }
 
     /// Returns the line for stderr, quoting names that could change the
     /// display. The JSON report keeps the original fields and description.
     pub fn diagnostic(&self) -> String {
-        self.render(true)
+        self.render(Format::Diagnostic)
     }
 
-    /// Renders a notice for stderr or the JSON report.
-    fn render(&self, diagnostic: bool) -> String {
+    /// Returns the diagnostic for a dry run, describing changes as pending.
+    pub fn preview(&self) -> String {
+        self.render(Format::Preview)
+    }
+
+    fn render(&self, format: Format) -> String {
+        let diagnostic = format != Format::Description;
+        let preview = format == Format::Preview;
         let show: fn(&str) -> Cow<'_, str> = if diagnostic {
             path::diagnostic
         } else {
             |text| Cow::Borrowed(text)
         };
         match self {
-            Self::IndexCreate { path } => format!("New index: {} (fill in its desc)", show(path)),
-            Self::PageAdopt { path, title } => {
-                let seeded = if title.as_deref().is_some_and(|title| !title.is_empty()) {
-                    "; title: seeded from its H1"
+            Self::IndexCreate { path } => {
+                if preview {
+                    format!("Would create index: {}", show(path))
                 } else {
-                    ""
-                };
-                format!("Adopted bare page: {} (frontmatter added{seeded})", show(path))
+                    format!("New index: {} (fill in its desc)", show(path))
+                }
             }
-            Self::Restamp { path } => format!("Restamped {}: edited since its updated: stamp", show(path)),
-            Self::LinkAdd {
-                path,
-                target,
-                label,
-            } => format!("New link: [[{}|{}]] in {}", show(target), show(label), show(path)),
-            Self::LinkPrune {
-                path,
-                target,
-                label,
-            } => format!("Pruned link: [[{}|{}]] from {}", show(target), show(label), show(path)),
+            Self::PageAdopt { path, title } => {
+                let seeded = title.as_deref().is_some_and(|title| !title.is_empty());
+                if preview {
+                    let title = if seeded { " (would seed title: from its H1)" } else { "" };
+                    format!("Would adopt bare page: {}{title}", show(path))
+                } else {
+                    let title = if seeded { "; title: seeded from its H1" } else { "" };
+                    format!("Adopted bare page: {} (frontmatter added{title})", show(path))
+                }
+            }
+            Self::Restamp { path } => {
+                let action = if preview { "Would restamp" } else { "Restamped" };
+                format!("{action} {}: edited since its updated: stamp", show(path))
+            }
+            Self::LinkAdd { path, target, label } => {
+                let action = if preview { "Would add" } else { "New" };
+                format!("{action} link: [[{}|{}]] in {}", show(target), show(label), show(path))
+            }
+            Self::LinkPrune { path, target, label } => {
+                let action = if preview { "Would prune" } else { "Pruned" };
+                format!("{action} link: [[{}|{}]] from {}", show(target), show(label), show(path))
+            }
             Self::DescOverwrite {
                 path,
                 target,
                 label,
                 page,
             } => {
-                // An event built without its page names the target and the
-                // `.md` it strips.
+                let action = if preview { "Would overwrite" } else { "Overwrote" };
+                // A link target omits the page suffix.
                 let page = match page.as_deref() {
-                    Some(page) if !page.is_empty() => page.to_owned(),
-                    _ => format!("{target}.md"),
+                    Some(page) if !page.is_empty() => Cow::Borrowed(page),
+                    _ => Cow::Owned(format!("{target}{PAGE_SUFFIX}")),
                 };
                 format!(
-                    "Overwrote desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
+                    "{action} desc: [[{}|{}]] in {} (the page frontmatter desc wins; edit it in {})",
                     show(target),
                     show(label),
                     show(path),

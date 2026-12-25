@@ -47,7 +47,6 @@ use crate::temporal::TemporalQuery;
 use crate::temporal::TimeFilter;
 use crate::temporal::extract_temporal_intent;
 use crate::temporal::format_date;
-use crate::timing::Stage;
 use crate::walk::Listing;
 
 /// Maximum graph depth for passage search.
@@ -204,12 +203,7 @@ pub fn rebuild_retrieval(
 ) -> Run<RetrievalBuildStats, SearchError> {
     Run::collect(|notices| {
         settings.validate().map_err(SearchError::Settings)?;
-        let tree = context
-            .time(
-                || Stage::Walk,
-                || listing.walk(&RelativePath::root(), context),
-            )
-            .into_result(notices)?;
+        let tree = listing.timed_walk(&RelativePath::root(), context, notices)?;
         retrieval_index::rebuild(
             listing.root(),
             &tree.markdown_pages(),
@@ -451,17 +445,8 @@ fn open_index(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<(Connection, RelativePath), SearchError> {
-    let scope = if name.is_empty() {
-        RelativePath::root()
-    } else {
-        name::resolve_folder(listing, name, context).into_result(notices)?
-    };
-    let tree = context
-        .time(
-            || Stage::Walk,
-            || listing.walk(&RelativePath::root(), context),
-        )
-        .into_result(notices)?;
+    let scope = name::resolve_scope(listing, name, context, notices)?;
+    let tree = listing.timed_walk(&RelativePath::root(), context, notices)?;
     let files = tree.markdown_pages();
     let root = listing.root();
     let policy = settings.timestamp().map_err(SearchError::Settings)?;

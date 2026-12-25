@@ -43,7 +43,6 @@ use crate::settings::Settings;
 use crate::settings::TimestampPolicy;
 use crate::temporal::TimeFilter;
 use crate::temporal::extract_page_dates;
-use crate::timing::Stage;
 use crate::walk::Listing;
 use crate::walk::WalkError;
 
@@ -463,17 +462,8 @@ fn with_search<T>(
 ) -> Run<T, SearchError> {
     Run::collect(|notices| {
         settings.validate().map_err(SearchError::Settings)?;
-        let scope = if name.is_empty() {
-            RelativePath::root()
-        } else {
-            name::resolve_folder(listing, name, context).into_result(notices)?
-        };
-        let tree = context
-            .time(
-                || Stage::Walk,
-                || listing.walk(&RelativePath::root(), context),
-            )
-            .into_result(notices)?;
+        let scope = name::resolve_scope(listing, name, context, notices)?;
+        let tree = listing.timed_walk(&RelativePath::root(), context, notices)?;
         let files = tree.markdown_pages();
         if text::strip(query.text).is_empty() {
             return Err(SearchError::EmptyQuery);

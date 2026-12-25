@@ -253,9 +253,10 @@ impl Output {
             CommandError::Usage(error) => error.render().to_string(),
             error => {
                 let mut text = format!("{} {error}", self.label(ERROR, "error:"));
+                let diagnostic = error.diagnostic();
                 let mut cause = error.source();
                 while let Some(source) = cause {
-                    if error.inline_causes() {
+                    if diagnostic.inline_causes {
                         text.push_str(&format!(": {source}"));
                     } else {
                         let label = self.label(ERROR, "caused by:");
@@ -264,7 +265,7 @@ impl Output {
                     cause = source.source();
                 }
                 text.push('\n');
-                if let Some(remedy) = error.hint() {
+                if let Some(remedy) = diagnostic.hint {
                     text.push_str(&format!("{} {remedy}\n", self.label(HINT, "hint:")));
                 }
                 text

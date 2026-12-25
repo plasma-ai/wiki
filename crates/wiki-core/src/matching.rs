@@ -31,7 +31,6 @@ use crate::settings::CheckSettingsError;
 use crate::settings::Settings;
 use crate::settings::TimestampPolicy;
 use crate::temporal::TimeFilter;
-use crate::timing::Stage;
 use crate::walk::Listing;
 use crate::walk::WalkError;
 
@@ -297,14 +296,8 @@ pub fn match_mode(
     context: Context<'_>,
 ) -> Run<Vec<FileMatch>, MatchError> {
     Run::collect(|notices| {
-        let scope = if name.is_empty() {
-            RelativePath::root()
-        } else {
-            name::resolve_folder(listing, name, context).into_result(notices)?
-        };
-        let tree = context
-            .time(|| Stage::Walk, || listing.walk(&scope, context))
-            .into_result(notices)?;
+        let scope = name::resolve_scope(listing, name, context, notices)?;
+        let tree = listing.timed_walk(&scope, context, notices)?;
         let files = tree.search_files(all_files);
         let scanned = scan::files(listing.root(), &files, search, fields, mode, context);
         let mut matches = collect_matches(files.into_iter().map(Cow::Owned), scanned, notices)?;

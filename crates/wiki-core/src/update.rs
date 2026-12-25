@@ -305,11 +305,7 @@ fn resolve_scope(
         }
         Request::Check(name) | Request::Write(name) => {
             notices.extend(settings.warnings().map_err(UpdateError::Settings)?);
-            let scope = if name.is_empty() {
-                RelativePath::root()
-            } else {
-                name::resolve_folder(listing, name, context).into_result(notices)?
-            };
+            let scope = name::resolve_scope(listing, name, context, notices)?;
             (scope, Asked::NotYet)
         }
     };
@@ -378,9 +374,7 @@ impl Publication<'_> {
                 settings.refuse_changed().map_err(UpdateError::Settings)?;
             }
             *listing = listing.relisted();
-            *tree = context
-                .time(|| Stage::Walk, || listing.walk(scope, context))
-                .into_result(notices)?;
+            *tree = listing.timed_walk(scope, context, notices)?;
         }
         if scope.is_root() {
             self.walked = Some(tree.clone());

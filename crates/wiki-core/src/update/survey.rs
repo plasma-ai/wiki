@@ -138,9 +138,7 @@ fn walk_scope(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Tree, UpdateError> {
-    let tree = context
-        .time(|| Stage::Walk, || listing.walk(scope, context))
-        .into_result(notices)?;
+    let tree = listing.timed_walk(scope, context, notices)?;
     let root = listing.root();
     let git = listing.git();
     if git::in_repository(git, root) {

@@ -40,7 +40,6 @@ use crate::plan::PageStage;
 use crate::plan::PlanError;
 use crate::plan::Retain;
 use crate::read::ReadError;
-use crate::relative::RelativePath;
 use crate::root::Places;
 use crate::run::Run;
 use crate::settings::CheckSettingsError;
@@ -172,11 +171,7 @@ fn check_scope(
     let root = links.root();
     let git = links.git();
     link::refuse_aliased_link_folders(root, links.folders()).map_err(LintError::Settings)?;
-    let scope = if name.is_empty() {
-        RelativePath::root()
-    } else {
-        name::resolve_folder(listing, name, context).into_result(notices)?
-    };
+    let scope = name::resolve_scope(listing, name, context, notices)?;
     name::refuse_enclosing_wiki(root, &scope)?;
     sweep::refuse_legacy_layout(root)?;
     sweep::refuse_lost_settings(git, root, Asked::NotYet, context)?;
@@ -184,13 +179,8 @@ fn check_scope(
 
     // A repository needs the walk before the untrackable-row check. Elsewhere
     // the walk follows the link folder warnings and the clock read.
-    let mut walk = |notices: &mut Vec<Notice>| {
-        context
-            .time(|| Stage::Walk, || listing.walk(&scope, context))
-            .into_result(notices)
-    };
     let walked = if git::in_repository(git, root) {
-        let tree = walk(notices)?;
+        let tree = listing.timed_walk(&scope, context, notices)?;
         sweep::untrackable_rows(git, root, &tree, context, notices)?;
         Some(tree)
     } else {
@@ -203,7 +193,7 @@ fn check_scope(
     let now = clock::utc_now(policy, pinned);
     let tree = match walked {
         Some(tree) => tree,
-        None => walk(notices)?,
+        None => listing.timed_walk(&scope, context, notices)?,
     };
 
     let tree = plan::judge(root, tree);

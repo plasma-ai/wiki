@@ -64,9 +64,7 @@ pub fn floor(
     Run::collect(|notices| {
         let mut listing =
             Listing::new(root.to_path_buf(), PatternSource::Patterns(exclusions), git);
-        let tree = context
-            .time(|| Stage::Walk, || listing.walk(scope, context))
-            .into_result(notices)?;
+        let tree = listing.timed_walk(scope, context, notices)?;
         let folders = tree.folders.len();
         let files = tree.search_files(false);
         let reads = context.time(

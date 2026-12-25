@@ -183,11 +183,7 @@ fn build<R: Rows>(
     Run::collect(|notices| {
         settings.validate().map_err(MapError::Settings)?;
         let policy = settings.map().map_err(MapError::Settings)?;
-        let scope = if name.is_empty() {
-            RelativePath::root()
-        } else {
-            name::resolve_folder(listing, name, context).into_result(notices)?
-        };
+        let scope = name::resolve_scope(listing, name, context, notices)?;
         let counts = if options.words {
             counts::load_counts(listing, None, context).into_result(notices)?
         } else {

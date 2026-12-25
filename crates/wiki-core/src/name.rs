@@ -248,6 +248,19 @@ fn suggest_leaf_match(
     Ok(Some(stem))
 }
 
+/// With no folder argument, commands start at the root without probing the disk.
+pub(crate) fn resolve_scope(
+    listing: &mut Listing<'_>,
+    name: &str,
+    context: Context<'_>,
+    notices: &mut Vec<Notice>,
+) -> Result<RelativePath, ResolveNameError> {
+    if name.is_empty() {
+        return Ok(RelativePath::root());
+    }
+    resolve_folder(listing, name, context).into_result(notices)
+}
+
 /// Resolves a scope to a folder the walk can reach, using its on-disk spelling.
 ///
 /// # Errors

@@ -286,12 +286,7 @@ fn plan_tree(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<Plan, InitError> {
-    let tree = context
-        .time(
-            || Stage::Walk,
-            || listing.walk(&RelativePath::root(), context),
-        )
-        .into_result(notices)?;
+    let tree = listing.timed_walk(&RelativePath::root(), context, notices)?;
     let root = listing.root();
     name::refuse_enclosed_wiki(root, &tree)?;
     // The walk treats a directory named `_index.md` as an ordinary child.
