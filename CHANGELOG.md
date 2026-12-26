@@ -10,8 +10,65 @@ releases.
 
 ## [Unreleased]
 
+Wiki 2.0 ships the `wiki` command as a native Rust binary. Keep your Markdown
+and `.wiki/settings.json` in place. Run `wiki update --check` to preview edits
+and `wiki install` to refresh a copied skill. See the
+[installation instructions](README.md#installation) for supported platforms and
+[upgrading an existing wiki](docs/configuration.rst#upgrading-an-existing-wiki)
+for settings, hooks and shared wikis.
+
+### Breaking
+
+#### Scripts and integrations
+
+- The package exposes the CLI only. Replace imports of `wiki`, Python event
+  handlers and exception handling with commands, exit codes and JSON output. Pin
+  `plasma-wiki<2` if you need the Python API.
+- Commands that open a wiki with a `.wiki/wiki.py` hook stop with exit 2. The
+  Git merge driver can merge files without running the hook. Keep using 1.x if
+  the wiki depends on the hook. Otherwise back it up and move it outside the
+  wiki. There is no `wiki trust` command.
+- `wiki search --json` returns an object. Read the list from `results` and the
+  count from `summary.results`. Each page result includes `path`, `snippet` and
+  `score`.
+- Read command results from stdout and progress, warnings, hints and errors from
+  stderr. `wiki update --check` prints only the proposed changes on stdout.
+  Errors start with `error:` and can include a cause or hint on another line.
+  Use the exit status or structured data in scripts. Diagnostic wording and help
+  layout can vary.
+- A failed write to stderr preserves the command's exit status. Help and version
+  requests exit successfully on a closed stdout pipe and report other output
+  failures with exit 2. An interrupted command ends by signal. A write can have
+  completed some files before the interruption.
+- Use `wiki completion <shell>` in place of `--install-completion` and
+  `--show-completion`. Attach option values that begin with a dash, as in
+  `--path=-notes` or `--tag=-draft`. Short options also accept `-l=1:2`. The
+  parser checks each repeated number before using the last one.
+- Commands expect UTF-8 text. Check expressions used with `wiki match` against
+  the [supported syntax and limits](docs/cli/index.rst). A pattern outside those
+  limits or a search that exhausts its backtracking budget exits with status 2.
+
+#### Configuration
+
+- `wiki lint` reports an unknown settings key as an issue and exits 1. Its JSON
+  code is `unknown_settings_key`. `wiki update` and `wiki new` warn and ignore
+  that key.
+- Wiki ignores `WIKI_CONFIG_DIR`. A 1.x trust store outside the home
+  configuration can look like a project root if its path ends in
+  `.wiki/settings.json`. Back up that store and move it outside any `.wiki`
+  directory before running a write command there.
+- For named time zones, install system zone files or point `TZDIR` to a
+  directory containing them. Wiki does not read `PYTHONTZPATH` or Python's
+  `tzdata` package. When `timestamp.timezone` is set, the default format writes
+  an offset such as `+01:00`. It reads both `+01:00` and `+0100`. Set
+  `timestamp.format` to `%Y-%m-%dT%H:%M:%S%z` to write `+0100`.
+
 ### Added
 
+- Use `wiki help [command]` for help and `-V` for the version. `--color`
+  controls diagnostic colors and `-q` or `--quiet` suppresses progress and
+  standalone hints. Set `WIKI_THREADS` to request 1 to 256 workers. The default
+  is 8.
 - `wiki search` can broaden a query with `--relaxed` or `--any`, return passages
   with source positions and cap the output with `--max-bytes`. `--unit passage`
   ranks passages in long pages using a separate local index. It supports date
@@ -149,298 +206,6 @@ releases.
   cannot link back to the build checkout.
 - A home install looks up the account's home when `HOME` is unset. It refuses an
   empty value or a literal `~`.
-
-## [2.0.0rc1] - 2026-12-10
-
-The first release candidate of wiki 2.0. The `wiki` command is a native binary,
-written in Rust, in place of the Python package. It reads and writes the same
-files as 1.11 and merges with the same git merge driver, so a wiki needs no
-change to move unless a breaking change below names it. Its output changes in
-ways a script can notice: progress lines go to stderr, errors start with
-`error:`, and Ctrl-C ends the process by the signal (Breaking, below). It is
-much faster: on large wikis `wiki update` runs about 7 times faster than 1.10,
-`wiki lint` about 12 times, and `wiki map` and `wiki match` 3 to 6 times. The
-differences from 1.x are listed below.
-
-Install it as a tool, with uv or pipx:
-
-```bash
-uv tool install plasma-wiki==2.0.0rc1
-pipx install --force plasma-wiki==2.0.0rc1
-```
-
-pip and uv skip a pre-release unless the requirement names one, so a plain
-install or upgrade stays on 1.x until 2.0.0 is out. A project that pins wiki
-moves by its pin: `plasma-wiki<2` keeps 1.x, `plasma-wiki==2.0.0rc1` tries the
-candidate, and `plasma-wiki~=2.0.0` takes 2.0 once it is released, with its
-patch releases and no minor release, which may break. Run `wiki install` again
-after the upgrade to refresh a copied skill.
-
-The wheels hold the binary for macOS on Apple silicon and for Linux on x86-64
-and ARM64, with glibc or musl. On any other platform the install builds the
-binary from the source distribution, which needs a Rust toolchain. Each wheel
-and the source distribution carries `THIRD-PARTY-NOTICES.txt`, the license texts
-of the Rust crates the binary links. The binary runs no Python, but the
-installers still need Python 3.11 or newer. At run time it needs:
-
-- `git`, as 1.x does, for the gitignore rules, the files git holds and the merge
-  driver;
-- `bash`, with `awk`, `sed`, `grep` and the other POSIX tools, for merges of
-  `_index.md` files, which run the script 1.x runs;
-- `curl`, for the Front Matter Title download in `wiki init` and `wiki config`.
-  Without it the download is skipped with a warning, as when offline.
-
-### Breaking
-
-- There is no Python API. The package holds only the `wiki` binary, so
-  `import wiki`, the `Wiki` class, its event classes and `on_<kind>` hooks, and
-  `wiki.exceptions` are gone. Scripts run the command and read its exit code and
-  `--json` output.
-- A wiki with a `.wiki/wiki.py` hook is refused by every command but the merge
-  driver, with exit 2:
-  `the wiki has a hook, "<path>", and this version of wiki runs no hook`. The
-  merge driver merges such a wiki without the hook: `_index.md` files take the
-  index merge script alone and pages take git's text merge. `wiki trust` is not
-  a command, and 2.0 writes nothing to `~/.wiki/settings.json`.
-- `--install-completion` and `--show-completion` are unknown options, exit 2.
-  `wiki completion <shell>` prints the completion script instead (below).
-- A key of `.wiki/settings.json` that no setting has, such as a misspelled
-  `exclude.pattern`, is a `wiki lint` issue, so lint exits 1:
-  `.wiki/settings.json: unknown key 'exclude.pattern' (ignored)`, typed
-  `unknown_settings_key` in `--json`, with `path` and `key`. 1.x reports it as a
-  note and passes. `wiki update` and `wiki new` still warn of it and go on, and
-  the other two settings warnings, a pattern with a space at either end and
-  `naming.leading_digits` with no effect, stay lint notes.
-- `wiki search --json` prints one object, as `wiki lint --json` does: the
-  results under `results`, each with `path`, `snippet` and `score` as before,
-  and their count under `summary.results`. 1.x prints the bare list of results.
-- In a wiki that sets `timestamp.timezone` and no `timestamp.format`, stamps end
-  with an RFC 3339 offset, `+01:00`, where 1.x writes `+0100`. The default
-  format is `%Y-%m-%dT%H:%M:%S%:z`, and `timestamp.format` takes the new
-  directive `%:z`, which writes the offset with colons and reads it with or
-  without them. So stamps that 1.x wrote still read, and a wiki that wants the
-  1.x form sets `timestamp.format` to `%Y-%m-%dT%H:%M:%S%z`. The settings error
-  for an unknown directive lists `%:z` among the ones it takes.
-- A named time zone's file is looked for in the one folder `TZDIR` names, or in
-  the system's zone folders where `TZDIR` is not set or is empty. 1.x reads the
-  folders `PYTHONTZPATH` lists, which 2.0 ignores.
-- `WIKI_CONFIG_DIR` is ignored. The folders never taken for a wiki's root are
-  the home directory and, where `~/.wiki` is a link, the folder that holds the
-  link's target. 1.x exempts the folder that holds the one `WIKI_CONFIG_DIR`
-  names in place of the second, so where that folder is a `.wiki` that holds
-  1.x's `settings.json`, 2.0 reads the folder above it as a wiki root, which
-  `wiki update` run below it would fill with indexes and frontmatter. Delete
-  that `settings.json`, which 2.0 does not read, or make `~/.wiki` a link to the
-  folder.
-- The command line is read one argument at a time. A help option or `--version`
-  before an argument 1.x refuses (an unknown option, a flag given a value, a
-  missing option value at the end) prints the page or the version where 1.x
-  prints the usage error. An extra argument before a help option is refused
-  where 1.x prints the help page, and so is a `--` first. Every other command
-  line gets 1.x's answer, apart from the option values below.
-- An option no longer takes a value that opens with a dash, other than a lone
-  `-`, from the next argument: that argument is read as an option, a usage error
-  with exit 2. `wiki search x --tag --json` is refused where 1.x searches for
-  the tag `--json`, and `wiki update --path --check` is refused where 1.x runs
-  on a folder named `--check`. A value that opens with a dash is given after an
-  `=`, as in `--path=-notes` or `--tag=-draft`. The options whose value may open
-  with a dash still take it from the next argument: the slices of `wiki read`
-  (`--lines`, `--words`, `--chars` and their short forms, as in `-l -5:`),
-  `--desc` and `--content` of `wiki new`, and a negative number for a number
-  option (`map --depth`, `map --desc-limit`, `search --limit`), as in
-  `--desc-limit -1`.
-- A short option's value after an `=` is the text after it: `wiki read p -l=1:2`
-  reads lines 1 to 2, where 1.x reads the slice `=1:2` and refuses it.
-- A number option (`map --depth`, `map --desc-limit`, `search --limit`) given
-  more than once reads every value given, so one that is not a number is a usage
-  error even where a later value replaces it, as in `--depth x --depth 1`. 1.x
-  reads only the last.
-
-#### Output
-
-- stdout carries only a command's output: a page, a map, the results of `search`
-  and `match`, the issues of `lint`, the `Would update:` lines of
-  `update --check`, every `--json` document, help, the version and a completion
-  script. Every other line goes to stderr, so `update`, `new`, `init`, `config`
-  and `install` print nothing on stdout, and `update --check` prints only its
-  `Would update:` lines there. A script that read the lines below reads stderr,
-  or the exit code, instead. These lines move from stdout to stderr, where names
-  that could alter the display are quoted:
-  - `Installed wiki -> <path>.` and `Linked wiki -> <path>.` of `wiki install`;
-  - `Initialized wiki at: <path>` and `Wiki already initialized at: <path>` of
-    `wiki init`;
-  - `Updated Obsidian config.` of `wiki config`;
-  - `Created <path>.` of `wiki new`;
-  - `Updated N files.` and `Nothing to update.` of `wiki update`;
-  - the blank line and the
-    `N files would change (run without --check to apply).` line, and
-    `Nothing to update.`, of `wiki update --check`.
-- An error starts with `error:` in place of `Error:`, and the message after it
-  is unchanged, on one line. An error only 2.0 has, such as a `WIKI_THREADS`
-  whose threads cannot start, prints each cause on a `caused by:` line of its
-  own. A few errors end with a `hint:` line that names a remedy: `wiki install`
-  where it finds no home directory, and `wiki install --link` in a binary with
-  no checkout to link. Usage errors keep the parser's own `error:` layout.
-- Warnings and hints on stderr carry a label. A warning starts with `warning:`:
-  a notice of a kind 1.x logs as a warning, such as a skipped file or name, an
-  unknown or idle setting or a missing settings file, and a skipped plugin
-  download, a `.gitattributes` left as it stands, `--settings was not applied`
-  and the `WIKI_FREEZE_TIME is set` line. A hint starts with `hint:`: the
-  `Run with --full to list each line.` line and its kin, the two lines
-  `wiki match` prints for a `[[` or a doubled set operator in a pattern, and the
-  Obsidian setup reminder. Progress lines and the other notices, such as the
-  change counts of `wiki update` (`Added 2 new links`), keep no label. The
-  labels are colored when stderr is a terminal that takes color. Only the labels
-  take color.
-- Ctrl-C ends the process by `SIGINT`, once the command has stopped at its next
-  check and removed its temporary files, with no `Interrupted.` line. A shell
-  reports it as exit 130, as before, and stops a script there; a program that
-  starts wiki sees death by the signal, such as -2 from Python's `subprocess`,
-  where 1.x exits 130. Notices a command held when the signal came still print,
-  as in 1.x, except the change counts of a write the signal stopped, such as
-  `Adopted 15 bare pages (frontmatter added)`: the write may have made any part
-  of its plan, so `wiki update` and `wiki new` print none of them, where 1.x
-  prints each as made. `SIGTERM` ends the process by the signal, as in 1.x.
-- Exit codes change where a stream cannot take a write:
-  - A failed write to stderr changes no exit code. A command whose stderr reader
-    has gone exits with its own code, 1 for a negative answer and 2 for an
-    error, where 1.11 exits 0 once it has dropped a line, or 1 when the error
-    line is the first to meet the closed pipe. A usage error whose message meets
-    a closed stderr exits 2, where 1.x exits 1.
-  - `--help`, a command's `--help` and `--version` exit 0 when the reader closes
-    stdout, where 1.11 exits 1. On a stdout that cannot take the write, such as
-    a full disk, they print an `error:` line and exit 2, where 1.11 exits 1 with
-    nothing on stderr.
-  - A command that changes files writes nothing to stdout, so a stdout that
-    cannot take a write no longer fails it: `wiki update > /dev/full` exits 0,
-    where 1.11 exits 2.
-- New global options, given before or after the command: `--color <WHEN>`
-  (`auto`, `always`, `never`) colors the `error:`, `warning:` and `hint:`
-  labels, and `-q`/`--quiet` prints no progress lines and no hints a command
-  prints on its own, never notices, warnings, errors or stdout.
-  `wiki init --quiet` keeps working as the global option, with the same effect.
-- `-V` prints the version, as `--version` does, and `wiki help [command]` prints
-  the help page of `wiki` or of a command. Help summaries end with no period,
-  such as `Update wiki files` for `Update wiki files.`, and the help pages list
-  the global options.
-- `wiki completion <shell>` prints a completion script for `bash`, `elvish`,
-  `fish`, `powershell` or `zsh`, of the public commands and their options.
-
-### Changed
-
-These are the differences from 1.11 found by running both versions on the same
-wikis and inputs. Written files, exit codes and the output of the read-only
-commands match 1.11 apart from them and the output changes under Breaking.
-
-#### Refused input
-
-- `wiki match` supports most of Python's `re` syntax, not all of it. A pattern
-  outside the supported set, past the size limits, or with groups nested more
-  than 20 deep is refused with a clear error, exit 2, and so is a search that
-  runs out of backtracking space. 1.x runs such patterns.
-- A file or folder name the wiki manages that is not valid UTF-8 is refused with
-  exit 2 before any write, naming the path. 1.x drops its index row but still
-  walks it, and writes a `name:` its own YAML reader then rejects. So is a root
-  folder whose name is not valid UTF-8 and whose root index gives no `name`.
-  Linux only.
-- A pattern, query, name or `--tag` given on the command line that is not valid
-  UTF-8 is a usage error, exit 2. 1.x reads each such byte as a surrogate
-  escape.
-- A path that opens with another user's home, `~name`, is refused with
-  `Could not determine home directory.` Your own `~` works as in 1.x.
-- A named time zone on a host with no system zone files is refused, unless
-  `TZDIR` names a folder that holds the zone's file. 1.x can load it from
-  Python's `tzdata` package.
-
-#### Messages and help
-
-- `--help` pages and usage errors use the new parser's layout. Help sentences,
-  options, defaults, the stream and exit code 2 are unchanged, apart from the
-  help changes under Breaking and a sentence the help of `wiki install --link`
-  adds on a binary installed from a git URL. An error raised by wiki's own check
-  of a parameter prints only its `error: Invalid value: ...` line, without 1.x's
-  usage lines before it. A value of `--limit`, `--depth` or `--desc-limit` that
-  is not a number is a usage error in the new parser's words, such as
-  `invalid value 'x' for '--depth <INTEGER>': invalid digit found in string`.
-- The tail of an error message that a library wrote reads differently: an
-  invalid regular expression, an SQLite failure, the cause after
-  `Malformed JSON in <name>: `, and a failed plugin download, which quotes
-  `curl`'s message where 1.x quotes Python's. The wiki-written start of each
-  message, its stream and its exit code are unchanged.
-- A `wiki search` index failure other than a bad query, such as a lock held past
-  30 seconds or a disk error, reads `cannot use the search index` with SQLite's
-  cause, where 1.x prints the raw `sqlite3` exception.
-- A `wiki install` failure names the step in its own words, such as
-  `cannot prepare the skills directory: ...`, where 1.x prints Python's
-  `[Errno 17] File exists: '...'`.
-- A write that finds every temporary file name it draws already taken gives up
-  after 65,536 names with `too many temporary files exist` and the folder, where
-  1.x gives up after 238,328 with
-  `[Errno 17] No usable temporary file name found`. Both leave the file
-  unchanged and exit 2.
-- A bug in wiki prints Rust's panic message and exits 101, where a 1.x bug
-  prints a Python traceback.
-
-#### Text and encodings
-
-- wiki reads and writes UTF-8 whatever the locale says. 1.x, under a locale
-  whose encoding is not UTF-8, encodes its output in that encoding and exits 2
-  on a character it lacks, and on Linux writes non-ASCII names into indexes in a
-  doubled encoding.
-- Under `wiki lint --json`, a `path_untrackable` note whose path or pattern is
-  not valid UTF-8 writes each such byte as the escape `\udcXX`. 1.x fails with
-  exit 2 and nothing on stdout under a UTF-8 locale.
-- The rules that depend on Unicode (name rules, whitespace, `\w` in patterns,
-  NFC) follow Unicode 16.0, as Python 3.14 has it, and frontmatter reads as
-  libyaml 0.2.5 reads it. 1.x follows whatever Python and PyYAML build it runs
-  under.
-
-#### The merge driver
-
-- A page whose path is not valid UTF-8 is merged as a file the wiki does not
-  manage: git's text merge, with no stamps settled. An `_index.md` under such a
-  path still takes the index merge.
-- When Git writes to a closed stderr pipe, the merge driver keeps Git's exit
-  code except for 128, which becomes 255 so Git stops the merge. For exit 0 or
-  1, 2.0 settles the merge or records the conflict. In 1.x the driver exits 243
-  and Git stops with `error: failed to execute internal merge`.
-- A merge interrupted while git runs prints nothing git wrote to stderr, where
-  1.x prints it before `Interrupted.`.
-- When `bash` or `git` cannot be started, the error line starts `error:` where
-  1.x prints `FileNotFoundError:`, both with exit 255. The merge's own output is
-  passed on once it ends, with the same bytes. Bash calls the embedded script
-  `merge_index.sh` in its own messages, where 1.x names its path. The
-  `git_fence_unavailable` notice 1.x can print while it judges a page is not
-  printed.
-
-#### Install
-
-- `wiki install` writes the installing version's own skill.
-  `wiki install --link` links to the git checkout the binary was built from. A
-  binary installed from a wheel or built from the source distribution has no
-  checkout to link, so the command exits 2 before any write. A binary installed
-  from a git URL links into the installer's cache. Clearing the cache breaks
-  those links, so use a binary built in a development clone.
-
-#### Other
-
-- While another process edits the tree during a run, the outcome can differ, as
-  it can between two 1.x runs. `wiki lint` lists the tree once, so a page added,
-  renamed or replaced during its walk is reported by 1.x alone.
-- `wiki map` stops at a depth of 1,000 folders. The depth limit in 1.x depends
-  on Python's recursion limit.
-- `WIKI_THREADS` sets how many threads a command reads and checks the wiki with,
-  8 by default, and changes no output. A value that is not a positive integer up
-  to 256 fails every command but the merge driver with exit 2. 1.x reads no such
-  variable.
-- Every command but the merge driver fails with exit 2 where its threads cannot
-  start, such as past the user's limit on processes, with
-  `error: cannot start <N> threads` and the cause on a `caused by:` line. 1.x
-  runs on one thread.
-- 2.0 keeps its caches in files of its own, beside 1.x's `word_counts.json` and
-  `search.db`: the word counts in `.wiki/cache/word_counts.v2.json` and the
-  `wiki search` index in `.wiki/cache/search.v2.db`. Neither version reads or
-  changes the other's files.
 
 ## [1.11.0] - 2026-12-21
 
@@ -2290,5 +2055,4 @@ Initial release.
 [1.7.0]: https://github.com/plasma-ai/wiki/compare/v1.6.0...v1.7.0
 [1.8.0]: https://github.com/plasma-ai/wiki/compare/v1.7.0...v1.8.0
 [1.9.0]: https://github.com/plasma-ai/wiki/compare/v1.8.0...v1.9.0
-[2.0.0rc1]: https://github.com/plasma-ai/wiki/compare/v1.11.0...v2.0.0rc1
 [unreleased]: https://github.com/plasma-ai/wiki/compare/v2.0.0rc1...HEAD
