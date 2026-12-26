@@ -2055,4 +2055,4 @@ Initial release.
 [1.7.0]: https://github.com/plasma-ai/wiki/compare/v1.6.0...v1.7.0
 [1.8.0]: https://github.com/plasma-ai/wiki/compare/v1.7.0...v1.8.0
 [1.9.0]: https://github.com/plasma-ai/wiki/compare/v1.8.0...v1.9.0
-[unreleased]: https://github.com/plasma-ai/wiki/compare/v2.0.0rc1...HEAD
+[unreleased]: https://github.com/plasma-ai/wiki/compare/v1.11.0...HEAD
