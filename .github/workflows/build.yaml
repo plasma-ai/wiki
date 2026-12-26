@@ -8,10 +8,6 @@ on:
       - v2
     tags: ["v*"]
   pull_request:
-    branches:
-      - main
-      - dev
-      - v2
 
 env:
   CARGO_BUILD_WARNINGS: deny
@@ -69,10 +65,12 @@ jobs:
           maturin-version: v1.16.0
           command: sdist
           args: --out dist
-      - name: Check Cargo, package, plugin, and cruft versions match
+      - name: Check Cargo, package, plugin, cruft and distribution versions
         run: |
-          python3 - <<'PY'
-          import json, tomllib
+          uv run --no-project --python '>=3.11' --with packaging - <<'PY'
+          import json, os, pathlib, tomllib
+
+          from packaging.version import Version
 
           cargo = tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']
           project_version = tomllib.load(open('pyproject.toml', 'rb'))['project']['version']
@@ -89,21 +87,16 @@ jobs:
           if len(set(versions.values())) != 1:
               detail = ', '.join(f'{name}={v}' for name, v in versions.items())
               raise SystemExit(f'::error::versions differ: {detail}')
-          print(f'All versions aligned at {project_version}')
-          PY
-      - name: Check tag matches sdist version
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          python3 - <<'PY'
-          import os, pathlib
 
-          tag = os.environ['GITHUB_REF_NAME'].removeprefix('v')
-          # a candidate is 2.0.0-rc.1 in the version files and 2.0.0rc1 in the tag and the sdist name
-          sdist = next(pathlib.Path('dist').glob('*.tar.gz'))
+          # Cargo spells a candidate 2.0.0-rc.1. The archive and tag use 2.0.0rc1.
+          sdist, = pathlib.Path('dist').glob('*.tar.gz')
           version = sdist.name.removesuffix('.tar.gz').rsplit('-', 1)[1]
-          if version != tag:
-              raise SystemExit(f'::error::tag v{tag} != sdist version {version}')
-          print(f'Tag v{tag} matches the sdist')
+          if version != str(Version(project_version)):
+              raise SystemExit(f'::error::{sdist.name} does not match {project_version}')
+          tag = f'v{version}'
+          if os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != tag:
+              raise SystemExit(f'::error::expected tag {tag} for {sdist.name}')
+          print(f'All versions aligned at {project_version}, release tag {tag}')
           PY
       - name: Check distribution metadata
         run: uvx twine check dist/*
@@ -127,22 +120,10 @@ jobs:
       - name: Smoke-test installed sdist
         env:
           CARGO_BUILD_WARNINGS: warn
-          CHECK_SKILLS: &check-skills |
-            cd "$(mktemp -d)"
-            status=0
-            "$WIKI" install --project --link 2>error || status=$?
-            test "$status" -eq 2
-            grep -F 'this binary has no development checkout' error
-            test ! -e .claude
-            test ! -e .agents
-            "$WIKI" install --project
-            diff -r "$SKILLS" .claude/skills
-            diff -r "$SKILLS" .agents/skills
         run: |
           uv venv smoke
           uv pip install --python smoke/bin/python dist/*.tar.gz
-          smoke/bin/wiki --version
-          WIKI="$PWD/smoke/bin/wiki" SKILLS="$PWD/wiki/skills" sh -ec "$CHECK_SKILLS"
+          sh .github/check_install.sh "$PWD/smoke/bin/wiki" "$PWD/wiki/skills"
       - uses: actions/upload-artifact@v7
         with:
           name: dist-sdist
@@ -157,18 +138,21 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
+            smoke: [host]
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             manylinux: "2_17"
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            manylinux: "2_17"
+            smoke: [host, manylinux]
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             manylinux: musllinux_1_2
+            smoke: [alpine]
+          # A static executable serves both Linux runtimes on ARM64.
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            manylinux: musllinux_1_2
+            manylinux: auto
+            args: --features mimalloc/override,mimalloc/no_thp --compatibility manylinux_2_17 musllinux_1_2
+            smoke: [host, manylinux, alpine]
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v6
@@ -186,7 +170,7 @@ jobs:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
           docker-options: -e WIKI_BUILD_WHEEL
-          args: --release --locked --out dist
+          args: --release --locked --out dist ${{ matrix.args }}
       - name: Check distribution metadata
         run: uvx twine check dist/*
       - name: Check wheel holds only the binary
@@ -199,7 +183,7 @@ jobs:
       - name: Check wheel ships the license files and the notices
         run: uv run --no-project --python '>=3.11' .github/check_licenses.py dist/*.whl
       - name: Check musl's notice is that of the toolchain's musl
-        if: matrix.manylinux == 'musllinux_1_2'
+        if: endsWith(matrix.target, '-musl')
         run: |
           rustup target add ${{ matrix.target }}
           libc="$(rustc --print sysroot)/lib/rustlib/${{ matrix.target }}/lib/self-contained/libc.a"
@@ -214,22 +198,34 @@ jobs:
             exit 1
           fi
           echo "The toolchain links musl $release, whose COPYRIGHT licenses/musl/ holds"
-      - name: Smoke-test installed wheel
-        if: matrix.manylinux != 'musllinux_1_2'
-        env:
-          CHECK_SKILLS: *check-skills
+      - name: Verify static linkage
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          unzip -p dist/*.whl '*.data/scripts/wiki' > "$RUNNER_TEMP/wiki"
+          readelf -l -d "$RUNNER_TEMP/wiki" > "$RUNNER_TEMP/headers"
+          if grep -E 'INTERP|NEEDED' "$RUNNER_TEMP/headers"; then
+            echo "::error::the packaged executable needs a dynamic loader or library"
+            exit 1
+          fi
+      - name: Smoke-test installed wheel on the host
+        if: contains(matrix.smoke, 'host')
         run: |
           uv venv smoke
           uv pip install --python smoke/bin/python dist/*.whl
-          mkdir "$RUNNER_TEMP/trace"
-          WIKI_TRACE="$RUNNER_TEMP/trace/record" smoke/bin/wiki --version
-          WIKI="$PWD/smoke/bin/wiki" SKILLS="$PWD/wiki/skills" sh -ec "$CHECK_SKILLS"
-      - name: Smoke-test installed wheel on musl
-        if: matrix.manylinux == 'musllinux_1_2'
-        env:
-          CHECK_SKILLS: *check-skills
+          sh .github/check_install.sh "$PWD/smoke/bin/wiki" "$PWD/wiki/skills" "$GITHUB_SHA"
+      - name: Smoke-test installed wheel on glibc 2.17
+        if: contains(matrix.smoke, 'manylinux')
         run: |
-          mkdir "$RUNNER_TEMP/trace"
+          docker run --rm --volume "$PWD/dist:/dist:ro" --volume "$PWD/wiki/skills:/skills:ro" \
+            --volume "$PWD/.github/check_install.sh:/check.sh:ro" --env GITHUB_SHA \
+            "quay.io/pypa/manylinux2014_$(uname -m)" sh -ec '
+            export PATH=/opt/python/cp311-cp311/bin:$PATH
+            python3 -m pip install --no-index /dist/*.whl
+            sh /check.sh "$(command -v wiki)" /skills "$GITHUB_SHA"
+          '
+      - name: Smoke-test installed wheel on musl
+        if: contains(matrix.smoke, 'alpine')
+        run: |
           # Anonymous pulls can be rate limited on shared runners. Only the
           # image download may fall back to Docker Hub.
           image=python:3.14-alpine
@@ -237,20 +233,12 @@ jobs:
           if docker pull "$mirror"; then
             image="$mirror"
           fi
-          docker run --rm --volume "$PWD/dist:/dist" --volume "$RUNNER_TEMP/trace:/trace" \
-            --volume "$PWD/wiki/skills:/skills:ro" --env CHECK_SKILLS "$image" sh -ec '
-            pip install /dist/*.whl
-            WIKI_TRACE=/trace/record wiki --version
-            WIKI=wiki SKILLS=/skills sh -ec "$CHECK_SKILLS"
+          docker run --rm --volume "$PWD/dist:/dist:ro" --volume "$PWD/wiki/skills:/skills:ro" \
+            --volume "$PWD/.github/check_install.sh:/check.sh:ro" --env GITHUB_SHA "$image" sh -ec '
+            apk add --no-cache git
+            python3 -m pip install --no-index /dist/*.whl
+            sh /check.sh "$(command -v wiki)" /skills "$GITHUB_SHA"
           '
-      - name: Check binary's build id is the workflow's commit
-        run: |
-          build=$(jq -r .build "$RUNNER_TEMP/trace/record")
-          if [[ "$build" != "$GITHUB_SHA" ]]; then
-            echo "::error::build id is '$build', expected $GITHUB_SHA"
-            exit 1
-          fi
-          echo "Build id is $build"
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.target }}

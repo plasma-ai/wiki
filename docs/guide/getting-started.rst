@@ -25,10 +25,15 @@ Use uv to install the latest stable version from PyPI.
 If the stable release is still 1.x, you can try a preview by passing the
 path to a 2.0 wheel for your platform to ``uv tool install``.
 
-The installers need Python 3.11 or newer. The 2.0 wheels contain a native binary
-for macOS on Apple silicon and Linux on x86-64 and ARM64 (glibc 2.17+ or musl
-1.2+). Building from source requires Unix, Rust 1.100.0 or newer, a C compiler
-for SQLite and a linker.
+The installers need Python 3.11 or newer. Prebuilt wheels cover macOS 11 or
+newer on Apple silicon and Linux on x86-64 and ARM64 with glibc 2.17+ or
+musl 1.2+.
+
+Without a matching wheel, including on an Intel Mac or with an x86-64 Python
+under Rosetta, the installer may try a source build. This requires Unix,
+Rust 1.100.0 or newer, a C compiler for SQLite and a linker. Other platforms
+are untested. To stay on the Python release, pin ``plasma-wiki==1.11.0`` with
+Python 3.11 through 3.14.
 
 At run time the binary needs ``git``, ``bash`` with the usual POSIX tools for
 merges of ``_index.md`` files (see :doc:`/guide/merge-driver`), and ``curl`` for

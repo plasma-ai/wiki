@@ -131,8 +131,10 @@ Build wheels for distribution with
 build containers too. Any value selects a wheel build. Leave it unset for
 development builds so `wiki install --link` can use the checkout. The
 [build workflow](.github/workflows/build.yaml) checks the binary's build ID
-against the commit, verifies license files and uses the Amazon ECR mirror for
-the musl smoke test.
+against the commit and verifies license files. The ARM64 Linux wheel runs on
+both glibc and musl systems. Build it with the compatibility tags and allocator
+features in the matrix. Test that same wheel on both runtimes. Keep the static
+linkage check and the musl notices for both architectures.
 
 After changing dependencies, run the supply-chain checks and regenerate the
 notices with the version of cargo-about pinned in the workflow.

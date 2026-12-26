@@ -51,10 +51,15 @@ wheel for your platform to `uv tool install`. To build from a checkout, see
 upgrading a script. Version 2.0 removes the Python API and changes the shape of
 `wiki search --json`.
 
-The installers need Python 3.11 or newer. The 2.0 wheels contain a native binary
-for macOS on Apple silicon and Linux on x86-64 and ARM64 (glibc 2.17+ or musl
-1.2+). Building from source requires Unix, Rust 1.100.0 or newer, a C compiler
-for SQLite and a linker.
+The installers need Python 3.11 or newer. Prebuilt wheels cover macOS 11 or
+newer on Apple silicon and Linux on x86-64 and ARM64 with glibc 2.17+ or musl
+1.2+.
+
+Without a matching wheel, including on an Intel Mac or with an x86-64 Python
+under Rosetta, the installer may try a source build. This requires Unix, Rust
+1.100.0 or newer, a C compiler for SQLite and a linker. Other platforms are
+untested. To stay on the Python release, pin `plasma-wiki==1.11.0` with Python
+3.11 through 3.14.
 
 At run time the binary needs `git`, `bash` with the usual POSIX tools for merges
 of `_index.md` files, and `curl` for the Obsidian plugin download in `wiki init`
@@ -304,8 +309,8 @@ LLVM exception. Its license texts are in
 [licenses/compiler-builtins/](https://github.com/plasma-ai/wiki/tree/main/licenses/compiler-builtins),
 which ships with the package.
 
-On Linux with musl, the binary also links [musl](https://musl.libc.org) libc
-statically. It is licensed MIT; its copyright notice is in
+The Linux ARM64 wheel and the x86-64 musllinux wheel link
+[musl](https://musl.libc.org) libc statically. Its MIT copyright notice is in
 [licenses/musl/COPYRIGHT](https://github.com/plasma-ai/wiki/blob/main/licenses/musl/COPYRIGHT),
 which ships with the package.
 
