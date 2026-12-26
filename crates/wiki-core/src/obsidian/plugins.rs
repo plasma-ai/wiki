@@ -44,9 +44,9 @@ pub(super) const BUNDLED: &[&str] = &["wiki-root-links"];
 /// Upstream can replace a release asset. Trust the pinned SHA-256 digest.
 pub(super) const PINNED: &[Pinned] = &[Pinned {
     id: "obsidian-front-matter-title-plugin",
-    url: "https://github.com/snezhig/obsidian-front-matter-title/releases/download/4.1.0/{asset}",
-    code_sha256: "56c4a50a9536a42144902a9e0ba8250db768f6ed92592ab85ae8e98ec3335393",
-    manifest_sha256: "d6df75d19bb005e9b4b05b7f5edc175070420dd85fab11950b9e39f5aebe4648",
+    url: "https://github.com/snezhig/obsidian-front-matter-title/releases/download/4.5.1/{asset}",
+    code_sha256: "f92a9c233a71eae294c66ea897119e7d07ed4869fb4db6f62e3c781b9d1c7514",
+    manifest_sha256: "c4972aa8f6f6bb28389d2592bd55e35a87e580ba51d93008dd5140b48edb0f02",
 }];
 
 /// Curl applies the same timeout to connecting and to a stalled transfer.

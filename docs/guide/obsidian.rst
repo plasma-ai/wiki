@@ -182,18 +182,23 @@ strict reader rejects (an unquoted ``': '`` inside a value, say) displays its
 raw filename instead; ``wiki lint`` reports such a block as an
 ``invalid_yaml`` issue.
 
-The plugin's settings are copied from the staged configuration, but its code
-is downloaded from the pinned upstream GitHub release at setup time — the
-plugin is GPL-3.0 licensed, so ``wiki`` never redistributes it. The
+Front Matter Title requires Obsidian 1.13.4 or later. If you use an older
+Obsidian with a compatible copy of the plugin, set ``OFFLINE_MODE=true`` when
+running ``wiki init`` or ``wiki config`` to keep the installed code and manifest.
+Setup still copies the plugin's settings. To keep custom settings, edit
+``.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json`` before
+running setup.
+
+``wiki`` downloads the plugin from the pinned upstream GitHub release at
+setup time. It never redistributes the GPL-3.0 plugin. The
 download runs ``curl`` from ``PATH``, which macOS and most Linux systems
 ship, and reads no ``.curlrc`` of yours; without ``curl``, the download fails
 with a warning, as it does offline. ``curl`` takes a proxy from an environment
 variable such as ``https_proxy``, not from the system's network settings, so
 behind a proxy that only those settings name the download fails with a
-warning too. Every
-downloaded asset is verified against a sha256 digest pinned in the package
-before anything is installed; a changed upstream asset is refused with a
-warning rather than installed.
+warning too. Setup verifies both downloaded files against SHA-256 digests
+pinned in the package. If either file fails verification, setup warns and
+leaves the installed code and manifest in place.
 
 The Wiki Root Links plugin
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

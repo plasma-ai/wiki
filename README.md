@@ -280,9 +280,9 @@ Pull requests should be branched from `dev`, not `main`, and opened against
 `wiki` sets up the
 [Front Matter Title](https://github.com/snezhig/obsidian-front-matter-title)
 Obsidian plugin by Snezhig, which displays each note's `name` frontmatter as its
-title. The plugin is licensed GPL-3.0; `wiki init`/`wiki config` download
-version 4.1.0 from the upstream GitHub release at setup time rather than
-redistributing it.
+title. The plugin requires Obsidian 1.13.4 or later. `wiki init` and
+`wiki config` download version 4.5.1 from the upstream GitHub release. `wiki`
+does not redistribute this GPL-3.0 plugin.
 
 `wiki` also bundles its own Wiki Root Links Obsidian plugin, licensed Apache-2.0
 with the package: `wiki init`/`wiki config` copy it into the vault so Obsidian
