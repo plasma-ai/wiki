@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::fs::Metadata;
 use std::io;
+use std::io::BufWriter;
+use std::io::Write as _;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -104,10 +106,13 @@ impl Cache {
             error,
         })?;
         cache::ensure_gitignore(&folder, context)?;
-        let mut bytes = serde_json::to_vec(&self.entries)
-            .expect("string keys and integer fields should serialize to JSON");
-        bytes.push(b'\n');
-        filesystem::write_atomic(&folder.join(COUNTS), &bytes, context)
+        let staged = filesystem::write_staged_with(&folder.join(COUNTS), |file| {
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &self.entries)?;
+            writer.write_all(b"\n")?;
+            writer.flush()
+        })?;
+        staged.replace(context)
     }
 }
 
