@@ -15,14 +15,6 @@ use crate::search::SearchError;
 /// The next search rebuilds the index from the wiki.
 const SCHEMA_VERSION: &str = "9";
 
-/// The signatures before version 4 did not hold the rowid.
-const FILES_V3: &str = "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, \
-    size INTEGER NOT NULL)";
-
-/// Versions 4 through 6 recorded only modification time and size.
-const FILES_V4: &str = "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, \
-    size INTEGER NOT NULL, fts_rowid INTEGER)";
-
 /// The schema objects an application declared, excluding automatic indexes.
 const OBJECTS: &str = "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL";
 
@@ -70,15 +62,12 @@ pub(super) fn inspect(connection: &Transaction<'_>) -> Result<Schema, SearchErro
     }
     let expected = index_tables()?;
     let mut tables = BTreeSet::new();
-    let mut legacy = None;
     let mut statement = connection.prepare(OBJECTS)?;
     let mut rows = statement.query(())?;
     while let Some(row) = rows.next()? {
         let name: String = row.get(0)?;
         let sql = definition(&row.get::<_, String>(1)?);
-        if name == "files" && matches!(sql.as_str(), FILES_V3 | FILES_V4) {
-            legacy = Some(sql);
-        } else if expected.get(&name) != Some(&sql) {
+        if expected.get(&name) != Some(&sql) {
             return Err(SearchError::UnknownDatabase);
         }
         tables.insert(name);
@@ -94,13 +83,7 @@ pub(super) fn inspect(connection: &Transaction<'_>) -> Result<Schema, SearchErro
     };
     let version = version.as_deref();
     if !tables.contains("notes_fts") {
-        let known = matches!(
-            (legacy.as_deref(), version),
-            (Some(FILES_V3), Some("3"))
-                | (Some(FILES_V4), Some("4" | "5" | "6"))
-                | (None, Some("7" | "8" | SCHEMA_VERSION))
-        );
-        if !tables.contains("files") || !known {
+        if !tables.contains("files") || version != Some(SCHEMA_VERSION) {
             return Err(SearchError::UnknownDatabase);
         }
         return Ok(Schema::Rebuild);
@@ -122,7 +105,7 @@ pub(super) fn inspect(connection: &Transaction<'_>) -> Result<Schema, SearchErro
         }
         Err(error) => return Err(error.into()),
     }
-    if tables.len() == expected.len() && legacy.is_none() && version == Some(SCHEMA_VERSION) {
+    if tables.len() == expected.len() && version == Some(SCHEMA_VERSION) {
         Ok(Schema::Current)
     } else {
         Ok(Schema::Rebuild)
@@ -218,18 +201,10 @@ pub(super) fn document_count(connection: &Connection) -> rusqlite::Result<i64> {
     })
 }
 
-/// Reads one row of [`SELECT_FILES`]. SQLite integers are signed, so keep
-/// the bits of unsigned file metadata intact in both directions.
+/// Reads one row of [`SELECT_FILES`].
 pub(super) fn file_row<'a>(
     row: &'a rusqlite::Row<'_>,
 ) -> rusqlite::Result<(&'a str, Signature, Option<i64>)> {
     let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-    let signature = Signature {
-        mtime: (row.get(1)?, row.get(2)?),
-        ctime: (row.get(3)?, row.get(4)?),
-        size: row.get::<_, i64>(5)?.cast_unsigned(),
-        dev: row.get::<_, i64>(6)?.cast_unsigned(),
-        ino: row.get::<_, i64>(7)?.cast_unsigned(),
-    };
-    Ok((path, signature, row.get(8)?))
+    Ok((path, Signature::from_row(row)?, row.get(8)?))
 }

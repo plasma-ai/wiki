@@ -153,10 +153,6 @@ where
     })
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "compare the directories the filesystem created"
-)]
 fn prepare_targets(
     destinations: &Destinations,
     checkout: Option<&Checkout>,

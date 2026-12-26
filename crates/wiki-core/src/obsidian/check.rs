@@ -9,7 +9,6 @@ use std::path::PathBuf;
 
 use include_dir::Dir;
 use include_dir::DirEntry;
-use wiki_pytext::codec;
 
 use crate::asset;
 use crate::filesystem::FileId;
@@ -45,11 +44,9 @@ use crate::tracked::TrackedLinks;
 /// - [`ConfigError::NotFolder`] or [`ConfigError::IsFolder`] for a path of
 ///   the wrong kind, [`ConfigError::SharedTarget`] for aliased destinations
 ///   or [`ConfigError::Overlap`] for a destination that is also a source.
-/// - [`ConfigError::NotRegular`] or [`ConfigError::Unreadable`] for a staged
-///   plugin file that cannot be copied.
 /// - [`ConfigError::Io`] or [`ConfigError::NotFile`] for a failed read,
-///   [`ConfigError::MalformedJson`] or [`ConfigError::StagedJson`] for invalid
-///   settings, or [`ConfigError::Merge`] for incompatible settings.
+///   [`ConfigError::MalformedJson`] for invalid settings or
+///   [`ConfigError::Merge`] for incompatible settings.
 /// - [`ConfigError::Interrupted`] if the run is asked to stop.
 pub fn check_vault(
     root: &Path,
@@ -170,7 +167,8 @@ impl<'a> VaultCheck<'a> {
             if from.is_dir() {
                 self.staged_tree(&from, &to)?;
             } else {
-                self.plugin_file(&from)?;
+                obsidian::check_link(self.root, &from, self.links)?;
+                obsidian::open_regular(self.root, &from)?;
                 self.file_target(&to)?;
             }
         }
@@ -202,23 +200,6 @@ impl<'a> VaultCheck<'a> {
                 });
             }
         }
-        Ok(())
-    }
-
-    fn plugin_file(&self, path: &Path) -> Result<(), ConfigError> {
-        obsidian::check_link(self.root, path, self.links)?;
-        let unreadable = |error: io::Error| ConfigError::Unreadable {
-            path: obsidian::below(self.root, path),
-            reason: error
-                .raw_os_error()
-                .map_or_else(|| error.to_string(), codec::strerror),
-        };
-        if !fs::metadata(path).map_err(unreadable)?.is_file() {
-            return Err(ConfigError::NotRegular {
-                path: obsidian::below(self.root, path),
-            });
-        }
-        obsidian::open_nonblocking(path).map_err(unreadable)?;
         Ok(())
     }
 

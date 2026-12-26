@@ -12,7 +12,6 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
-use wiki_pytext::codec;
 use wiki_pytext::path;
 
 use crate::context::Context;
@@ -25,9 +24,8 @@ pub(super) fn has_index(root: &Path, context: Context<'_>) -> Result<bool, Inter
     find(root, context, |folder| Ok(folder.join(INDEX).is_file())).map(|found| found.is_some())
 }
 
-/// Tests each folder's children in listing order before descending into
-/// them in the same order. As in `os.walk`, links to folders are candidates
-/// but the search never descends into them.
+/// Checks siblings in filename order, then visits their subtrees in the
+/// same order. Links to folders are candidates but are never followed.
 pub(super) fn find<E: From<Interrupted>>(
     root: &Path,
     context: Context<'_>,
@@ -69,11 +67,12 @@ fn subfolders(folder: &Path) -> Option<Vec<PathBuf>> {
             children.push(entry.path());
         }
     }
+    children.sort_unstable();
     Some(children)
 }
 
 /// Finds an indexed subtree separated from `root` by an unindexed folder.
-/// Check siblings in name order, then visit the last subtree first.
+/// As in [`find`], visit siblings and then their subtrees in filename order.
 pub(super) fn island(
     root: &Path,
     context: Context<'_>,
@@ -82,18 +81,10 @@ pub(super) fn island(
     while let Some((folder, connected)) = stack.pop() {
         context.check_interrupt()?;
         let mut names = list(&folder).map_err(|error| ResolveWikiError::ListFolder {
-            text: format!(
-                "{}: {}",
-                codec::os_error_text(&error),
-                path::py_repr(&folder)
-            ),
+            text: format!("{}: {error}", path::py_repr(&folder)),
         })?;
-        // Python sorts by code point. An undecodable byte sorts as its
-        // surrogate, so byte order could report a different island.
-        names.sort_by(|left, right| {
-            codec::decode_surrogateescape(left.as_bytes())
-                .cmp(codec::decode_surrogateescape(right.as_bytes()))
-        });
+        names.sort_unstable();
+        let first_child = stack.len();
         for name in names {
             if name.as_bytes().starts_with(b".") {
                 continue;
@@ -108,6 +99,7 @@ pub(super) fn island(
             }
             stack.push((child, connected && indexed));
         }
+        stack[first_child..].reverse();
     }
     Ok(None)
 }

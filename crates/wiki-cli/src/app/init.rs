@@ -21,7 +21,6 @@ use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
 use wiki_core::walk::INDEX;
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Value;
 use wiki_pytext::path;
 
@@ -180,7 +179,7 @@ pub(crate) fn run(
 /// Returns [`CommandError::InvalidSettings`] for invalid JSON and
 /// [`CommandError::SettingsNotObject`] for a non-object value.
 fn parse_settings(value: &str) -> Result<Vec<(String, Value)>, CommandError> {
-    match json::strict_loads(value) {
+    match json::parse(value) {
         Ok(Value::Dict(members)) => Ok(members),
         Ok(_) => Err(CommandError::SettingsNotObject),
         Err(error) => Err(CommandError::InvalidSettings {
@@ -201,14 +200,9 @@ fn warn_unapplied_settings(
     let Some(seed) = seed else {
         return Ok(());
     };
-    let options = DumpOptions {
-        sort_keys: true,
-        ..DumpOptions::default()
-    };
-    let sorted = |members| json::dumps(&Value::Dict(members), options);
     if root.join(SETTINGS).is_file()
         && let Ok(current) = config.settings(root.to_path_buf()).file()
-        && sorted(current.to_vec()) == sorted(seed)
+        && Value::Dict(current.to_vec()).sorted() == Value::Dict(seed).sorted()
     {
         return Ok(());
     }

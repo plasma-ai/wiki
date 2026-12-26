@@ -1,10 +1,10 @@
 //! The fields a page exposes to the index, search and lint.
 
 use test_case::test_case;
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
 use wiki_format::LineKey;
-use wiki_format::ReadFieldError;
 
 use crate::support::TestResult;
 use crate::support::issue;
@@ -153,7 +153,9 @@ fn an_unterminated_last_collection_reports_its_key() {
     let page = Frontmatter::new("---\ntags: [tea]");
     assert_eq!(
         page.read_field("tags"),
-        Err(ReadFieldError::NoKeyLine("tags".to_owned()))
+        Err(FieldError {
+            key: "tags".to_owned()
+        })
     );
 }
 

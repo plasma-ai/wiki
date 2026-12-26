@@ -6,6 +6,7 @@
 
 use std::sync::LazyLock;
 
+use serde::Serialize;
 use wiki_format::Frontmatter;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Match;
@@ -13,14 +14,11 @@ use wiki_pytext::re::Pattern;
 use wiki_pytext::repr;
 use wiki_pytext::text;
 use wiki_pytext::time::DateTime;
-use wiki_pytext::time::Format;
-use wiki_pytext::time::TzInfo;
+use wiki_pytext::time::TimeZone;
 
 use crate::clock::MICROS_PER_DAY;
 use crate::clock::MICROS_PER_SECOND;
 use crate::settings::TimestampPolicy;
-use crate::stamp::StampMoment;
-use crate::stamp::stamp_instant;
 
 mod query;
 mod relative;
@@ -32,7 +30,6 @@ pub(crate) use crate::temporal::query::extract_temporal_intent;
 pub(crate) use crate::temporal::relative::resolve_relative_dates;
 
 const YEAR_WIDTH: usize = "YYYY".len();
-const MAX_DAYS_PER_MONTH: i64 = 31;
 
 /// Dates have a fixed width so a field, heading or query has the same grammar.
 /// The calendar reader checks the actual day, time of day and offset.
@@ -49,9 +46,19 @@ static TIMESTAMP: LazyLock<Pattern> = LazyLock::new(|| {
     .expect("the timestamp pattern should compile")
 });
 
-/// The calendar reader accepts whole seconds. We add the fraction separately.
-static ISO_FORMAT: LazyLock<Format> = LazyLock::new(|| {
-    Format::new("%Y-%m-%dT%H:%M:%S%z").expect("the timestamp format should compile")
+/// An explicit clock needs a complete time and offset. Both timestamp
+/// grammars feed the same calendar and offset checks in `timestamp`.
+static INSTANT: LazyLock<Pattern> = LazyLock::new(|| {
+    Pattern::new(
+        concat!(
+            r"(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})",
+            r"T(?P<time>[0-9]{2}:[0-9]{2}):(?P<seconds>[0-9]{2})",
+            r"(?:\.(?P<fraction>[0-9]{1,6}))?",
+            r"(?P<offset>Z|[+-][0-9]{2}:[0-9]{2})",
+        ),
+        Flags::default(),
+    )
+    .expect("the instant pattern should compile")
 });
 
 /// Temporal boundaries applied to search or match candidates.
@@ -106,6 +113,14 @@ pub struct ParseDateError {
     pub input: String,
 }
 
+/// Parses a complete RFC 3339 instant as UTC microseconds.
+///
+/// Requires uppercase `T` and `Z`, at most six fractional digits and no
+/// leap seconds. Returns `None` for invalid input or an unsupported year.
+pub fn parse_instant(input: &str) -> Option<i64> {
+    timestamp(&INSTANT.fullmatch(input)?).map(|range| range.start)
+}
+
 /// Parses a date or timestamp as UTC microseconds since the Unix epoch.
 ///
 /// A date starts at midnight. An omitted time zone means UTC.
@@ -138,25 +153,28 @@ fn parse_range(input: &str) -> Result<DateRange, ParseDateError> {
         })
 }
 
-/// Returns the UTC range of a date or timestamp matched by [`TIMESTAMP`].
+/// Reads the matched fields once. A date covers its entire UTC day.
 fn timestamp(matched: &Match<'_, '_>) -> Option<DateRange> {
-    let date = matched.name("date")?.replace('/', "-");
+    let mut date = matched.name("date")?.split(['-', '/']);
     let time = matched.name("time");
-    let hour_minute = time.unwrap_or("00:00");
-    let seconds = matched.name("seconds").unwrap_or("00");
-    let offset = match matched.name("offset") {
-        None | Some("z") => "Z",
-        Some(offset) => offset,
-    };
-    let stamp = format!("{date}T{hour_minute}:{seconds}{offset}");
-    let mut instant = DateTime::strptime(&stamp, &ISO_FORMAT)
-        .ok()?
-        .timestamp_micros()?;
+    let (hour, minute) = time.unwrap_or("00:00").split_once(':')?;
+    let stamp = DateTime::new(
+        date.next()?.parse().ok()?,
+        date.next()?.parse().ok()?,
+        date.next()?.parse().ok()?,
+        hour.parse().ok()?,
+        minute.parse().ok()?,
+        matched.name("seconds").unwrap_or("00").parse().ok()?,
+    )?;
+    let mut instant = stamp.naive_micros();
     if time.is_none() {
         return Some(DateRange::day(instant));
     }
-    // An offset can move the UTC date out of the supported years 1 to 9999.
-    if offset != "Z" {
+    if let Some(offset) = matched.name("offset")
+        && !offset.eq_ignore_ascii_case("Z")
+    {
+        instant -= offset_minutes(offset)? * 60 * MICROS_PER_SECOND;
+        // Applying the offset can move the UTC date outside years 1 to 9999.
         utc_day(instant)?;
     }
     // Truncate digits finer than a microsecond, including before the epoch.
@@ -174,9 +192,23 @@ fn timestamp(matched: &Match<'_, '_>) -> Option<DateRange> {
     })
 }
 
+/// Both patterns match a sign and two pairs of ASCII digits, with or
+/// without a colon between the hours and minutes.
+fn offset_minutes(offset: &str) -> Option<i64> {
+    let (sign, digits) = offset.split_at(1);
+    let (hours, minutes) = digits.split_at(2);
+    let hours = hours.parse::<i64>().ok()?;
+    let minutes = minutes.trim_start_matches(':').parse::<i64>().ok()?;
+    if hours >= 24 || minutes >= 60 {
+        return None;
+    }
+    let total = hours * 60 + minutes;
+    Some(if sign == "-" { -total } else { total })
+}
+
 /// Returns the UTC calendar day containing the instant, including before 1970.
 fn utc_day(micros: i64) -> Option<DateTime> {
-    DateTime::fromtimestamp(micros.div_euclid(MICROS_PER_SECOND), &TzInfo::UTC).ok()
+    DateTime::from_unix_seconds(micros.div_euclid(MICROS_PER_SECOND), &TimeZone::UTC).ok()
 }
 
 /// Formats the same UTC date used by the search filters.
@@ -250,12 +282,12 @@ pub(crate) fn extract_page_dates(
     // supply a plain ISO date or timestamp outside that format.
     let stamp = |key| {
         let value = field(key)?;
-        match stamp_instant(&value, policy) {
-            Some(StampMoment::Zoned(moment) | StampMoment::Fixed(moment)) => {
-                moment.timestamp_micros()
-            }
-            None => parse_bound(&value).ok(),
-        }
+        let Some(moment) = policy.parse_stamp(&value) else {
+            return parse_bound(&value).ok();
+        };
+        moment
+            .timestamp_micros()
+            .or_else(|| moment.assume_zone(&policy.zone).timestamp_micros())
     };
     let event = ["event_at", "event_date", "session_date", "date"]
         .into_iter()
@@ -271,7 +303,7 @@ pub(crate) fn extract_page_dates(
 }
 
 /// A phrase resolved against its passage's timestamp.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedDate {
     /// The phrase in lowercase with normalized spaces.
     pub phrase: String,
@@ -294,22 +326,18 @@ impl DateRange {
     }
 
     fn month(year: i16, month: i8) -> Option<Self> {
-        let start = parse_bound(&format!("{year:04}-{month:02}-01")).ok()?;
-        // February can end after 28 days. Only December 9999 ends just
-        // before a midnight outside the supported calendar.
-        let next = (28..=MAX_DAYS_PER_MONTH)
-            .map(|days| start + days * MICROS_PER_DAY)
-            .find(|&midnight| utc_day(midnight).is_none_or(|day| day.day() == 1))?;
+        let first = DateTime::new(year, month, 1, 0, 0, 0)?;
+        let start = first.naive_micros();
         Some(Self {
             start,
-            end: next - 1,
+            end: start + i64::from(first.days_in_month()) * MICROS_PER_DAY - 1,
         })
     }
 
     fn year(year: i16) -> Option<Self> {
         Some(Self {
-            start: parse_bound(&format!("{year:04}-01-01")).ok()?,
-            end: parse_as_of_bound(&format!("{year:04}-12-31")).ok()?,
+            start: Self::month(year, 1)?.start,
+            end: Self::month(year, 12)?.end,
         })
     }
 }
@@ -341,8 +369,8 @@ fn english_day(words: &[&str]) -> Option<(usize, DateRange)> {
         (parse_month_name(next)?, parse_day_number(first)?)
     };
     let year = parse_year_number(year)?;
-    let start = parse_bound(&format!("{year:04}-{month:02}-{day:02}")).ok()?;
-    Some((count, DateRange::day(start)))
+    let date = DateTime::new(year, month, day, 0, 0, 0)?;
+    Some((count, DateRange::day(date.naive_micros())))
 }
 
 /// Parses a full or abbreviated English month name into `1..=12`.
@@ -364,8 +392,9 @@ fn parse_month_name(word: &str) -> Option<i8> {
     }
 }
 
-/// Parses a day of month (`"1"`..`"31"`, optionally with `"st"`/`"nd"`/`"rd"`/`"th"`).
-fn parse_day_number(word: &str) -> Option<i64> {
+/// Reads one or two digits and an optional ordinal suffix. The calendar
+/// checks the day against the month and year.
+fn parse_day_number(word: &str) -> Option<i8> {
     let digits = word
         .strip_suffix("st")
         .or_else(|| word.strip_suffix("nd"))
@@ -375,10 +404,7 @@ fn parse_day_number(word: &str) -> Option<i64> {
     if digits.len() > 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits
-        .parse()
-        .ok()
-        .filter(|day| (1..=MAX_DAYS_PER_MONTH).contains(day))
+    digits.parse().ok()
 }
 
 /// Parses a four-digit calendar year.

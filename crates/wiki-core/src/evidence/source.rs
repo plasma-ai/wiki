@@ -126,7 +126,7 @@ impl<'a> LineMap<'a> {
     /// Returns the byte offset of the first invalid UTF-8 sequence on decode
     /// failure.
     pub(crate) fn from_raw_bytes(raw: &'a [u8]) -> Result<Self, usize> {
-        let text = codec::read_text(raw).map_err(|error| error.start())?;
+        let text = codec::read_text(raw).map_err(|error| error.valid_up_to())?;
         let (block, _) = wiki_format::split_page(&text);
         let skip = block.map_or(0, |(_, count)| count);
         let mut lines = Vec::new();

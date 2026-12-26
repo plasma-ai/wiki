@@ -11,7 +11,6 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
-use std::time::UNIX_EPOCH;
 
 use rusqlite::Connection;
 use rustix::fs::Access;
@@ -51,7 +50,7 @@ fn wiki() -> TestResult<Wiki> {
 
 impl Wiki {
     fn database(&self) -> PathBuf {
-        self.root.join(".wiki/cache/search.v2.db")
+        self.root.join(".wiki/cache/pages.db")
     }
 
     /// Searches with a fresh walk and connection.
@@ -102,8 +101,7 @@ impl Wiki {
 
 /// Checks that a rebuild recovers unchanged pages exactly once and a later edit replaces them.
 #[test_case("DROP TABLE notes_fts"; "full text")]
-#[test_case("UPDATE meta SET value = '8'; UPDATE notes_fts SET desc = ''"; "outdated extraction")]
-#[test_case("UPDATE meta SET value = '7'; DROP TABLE notes_fts"; "prior schema without postings")]
+#[test_case("UPDATE meta SET value = 'stale'; UPDATE notes_fts SET desc = ''"; "outdated extraction")]
 #[test_case("DROP TABLE files"; "signatures")]
 #[test_case("DELETE FROM files"; "missing signature row")]
 #[test_case("DELETE FROM notes_fts"; "missing full text row")]
@@ -127,47 +125,6 @@ fn incomplete_indexes_are_rebuilt_as_a_whole(damage: &str) -> TestResult {
     fs::write(page, "beluga whale\n")?;
     assert!(wiki.paths("walrus")?.is_empty());
     assert_eq!(wiki.paths("beluga")?, ["ice.md"]);
-    Ok(())
-}
-
-/// Checks that upgrading signatures rebuilds missing or outdated postings
-/// even when the size and modification time still match the page.
-#[test_case("3", false; "before row IDs")]
-#[test_case("4", true; "first row IDs")]
-#[test_case("5", false; "missing postings")]
-#[test_case("6", true; "stale postings")]
-fn a_legacy_page_index_is_rebuilt(version: &str, postings: bool) -> TestResult {
-    let wiki = wiki()?;
-    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
-    let index = Connection::open(wiki.database())?;
-    index.execute_batch(
-        "DROP TABLE files;
-         CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);",
-    )?;
-    let page = fs::metadata(wiki.root.join("ice.md"))?;
-    let nanos = page.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
-    index.execute(
-        "INSERT INTO files VALUES ('ice.md', ?, ?)",
-        (i64::try_from(nanos)?, i64::try_from(page.len())?),
-    )?;
-    if version != "3" {
-        index.execute_batch(
-            "ALTER TABLE files ADD COLUMN fts_rowid INTEGER;
-             UPDATE files SET fts_rowid = (SELECT rowid FROM notes_fts);",
-        )?;
-    }
-    if postings {
-        index.execute_batch("UPDATE notes_fts SET body = 'narwhal'")?;
-    } else {
-        index.execute_batch("DROP TABLE notes_fts")?;
-    }
-    index.execute(
-        "UPDATE meta SET value = ? WHERE key = 'schema_version'",
-        [version],
-    )?;
-    drop(index);
-    assert_eq!(wiki.paths("walrus")?, ["ice.md"]);
-    assert!(wiki.paths("narwhal")?.is_empty());
     Ok(())
 }
 
@@ -243,8 +200,9 @@ fn an_unreadable_catalog_prevents_replacement() -> TestResult {
     INSERT INTO meta VALUES ('schema_version', 'external')"; "another tracker")]
 #[test_case(false, "CREATE TABLE files (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, fts_rowid INTEGER);
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
-    INSERT INTO meta VALUES ('schema_version', '7')"; "mismatched signature version")]
+    INSERT INTO meta VALUES ('schema_version', '4')"; "another page index")]
 #[test_case(false, "PRAGMA application_id = 42"; "another application")]
+#[test_case(true, "UPDATE meta SET value = 'external'; DROP TABLE notes_fts"; "unidentified partial index")]
 #[test_case(true, "INSERT INTO meta VALUES ('author', 'Ada')"; "foreign metadata")]
 #[test_case(true, "CREATE TABLE drafts (body TEXT)"; "foreign table")]
 #[test_case(true, "DROP TABLE notes_fts_data; CREATE TABLE notes_fts_data (draft TEXT)"; "foreign backing table")]

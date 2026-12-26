@@ -1,9 +1,8 @@
-//! Escapes and character classes, including the warnings emitted before an error.
+//! Escapes and character classes, including the hints emitted before an error.
 
 use crate::re::CompileError;
 use crate::re::Construct;
 use crate::re::Flags;
-use crate::re::ParseWarningKind;
 use crate::re::parse::Item;
 use crate::re::parse::Parser;
 use crate::re::token;
@@ -113,7 +112,7 @@ impl Parser<'_> {
         let start = self.source.position - 1;
         let mut members: Vec<Member> = Vec::new();
         if self.source.at('[') {
-            self.warn(ParseWarningKind::NestedSet, self.source.position);
+            self.hints.nested_set = true;
         }
         let negated = self.source.eat('^')?;
         let unterminated = |source: &Tokenizer<'_>| {
@@ -129,9 +128,9 @@ impl Parser<'_> {
                 Token::Char(c) => {
                     if !members.is_empty()
                         && self.source.at(c)
-                        && let Some(kind) = set_operation(c)
+                        && matches!(c, '-' | '&' | '~' | '|')
                     {
-                        self.warn(kind, self.source.position - 1);
+                        self.hints.set_operation = true;
                     }
                     Member::Literal(u32::from(c))
                 }
@@ -152,7 +151,7 @@ impl Parser<'_> {
                 Token::Escape(escaped) => self.class_escape(escaped)?,
                 Token::Char(c) => {
                     if c == '-' {
-                        self.warn(ParseWarningKind::SetDifference, self.source.position - 2);
+                        self.hints.set_operation = true;
                     }
                     Member::Literal(u32::from(c))
                 }
@@ -177,7 +176,7 @@ impl Parser<'_> {
                 }
             }
         }
-        // Only the warnings depend on member order. A class that names
+        // Only the hints depend on member order. A class that names
         // one literal several times still follows the literal case rules.
         members.sort_unstable();
         members.dedup();
@@ -206,17 +205,6 @@ fn category(escaped: char) -> Option<Category> {
         'S' => Some(Category::NotSpace),
         'w' => Some(Category::Word),
         'W' => Some(Category::NotWord),
-        _ => None,
-    }
-}
-
-/// Returns the warning for a doubled `c` inside a class.
-fn set_operation(c: char) -> Option<ParseWarningKind> {
-    match c {
-        '-' => Some(ParseWarningKind::SetDifference),
-        '&' => Some(ParseWarningKind::SetIntersection),
-        '~' => Some(ParseWarningKind::SetSymmetricDifference),
-        '|' => Some(ParseWarningKind::SetUnion),
         _ => None,
     }
 }

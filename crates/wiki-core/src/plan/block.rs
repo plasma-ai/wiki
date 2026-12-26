@@ -2,14 +2,12 @@
 
 use std::borrow::Cow;
 
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
-use wiki_format::RepairError;
 use wiki_format::RepairOptions;
 
 use crate::notice::Notice;
 use crate::plan::ChildFields;
-use crate::plan::PlanPageError;
-use crate::plan::ReadChildError;
 use crate::relative::RelativePath;
 
 const NONMAPPING: &str = "not a key: value mapping";
@@ -28,7 +26,7 @@ pub(super) struct BlockPlan {
     pub(super) frontmatter: Frontmatter,
     /// A page needs its heading immediately. An index reports a failure
     /// here only after checking the rows it will prune.
-    pub(super) written: Result<Frontmatter, PlanPageError>,
+    pub(super) written: Result<Frontmatter, FieldError>,
 }
 
 pub(super) fn repair(
@@ -36,7 +34,7 @@ pub(super) fn repair(
     name: &str,
     now: &str,
     titles_required: bool,
-) -> Result<Repair, RepairError> {
+) -> Result<Repair, FieldError> {
     if read.is_nonmapping() {
         return Ok(Repair::Refused(NONMAPPING));
     }
@@ -107,7 +105,7 @@ fn finish(
             restamped = None;
         }
     }
-    let written = as_written(&frontmatter, restamped, now).map_err(PlanPageError::from);
+    let written = as_written(&frontmatter, restamped, now);
     BlockPlan {
         frontmatter,
         written,
@@ -119,7 +117,7 @@ fn as_written(
     frontmatter: &Frontmatter,
     restamped: Option<Frontmatter>,
     now: &str,
-) -> Result<Frontmatter, RepairError> {
+) -> Result<Frontmatter, FieldError> {
     let restamped = match restamped {
         Some(restamped) => restamped,
         None => frontmatter.restamp_updated(now)?,
@@ -159,11 +157,8 @@ pub(super) fn child_fields(
     };
     let description = |block: &Frontmatter| block.desc().map(|desc| desc.map(Cow::into_owned));
     let (category, desc) = match written {
-        Ok(written) => (
-            written.category().map_err(ReadChildError::from),
-            description(&written).map_err(ReadChildError::from),
-        ),
-        Err(error) => (Err(error.clone().into()), Err(error.into())),
+        Ok(written) => (written.category(), description(&written)),
+        Err(error) => (Err(error.clone()), Err(error)),
     };
     ChildFields {
         category,

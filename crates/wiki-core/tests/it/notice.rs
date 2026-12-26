@@ -32,7 +32,7 @@ fn stale_link_suggestions_are_safe_on_one_line() -> TestResult {
         notice.diagnostic(),
         r"'a\nb.md': Stale link [['x\x1b']] (use [['notes/\u202ex']])"
     );
-    let expected = json::strict_loads(
+    let expected = json::parse(
         r#"{
             "severity": "note", "kind": "link_stale", "path": "a\nb.md",
             "target": "x\u001b", "canonical": "notes/\u202ex",

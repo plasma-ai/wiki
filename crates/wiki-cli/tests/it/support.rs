@@ -3,6 +3,7 @@
 use std::env;
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::ExitStatus;
@@ -27,6 +28,11 @@ pub(crate) const NOW: &str = "2026-03-04T05:06:07Z";
 /// The diagnostic emitted on every command with a fixed clock.
 pub(crate) const CLOCK_WARNING: &str =
     "warning: WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.\n";
+
+/// The native error text that the CLI includes in its diagnostics.
+pub(crate) fn os_error(errno: i32) -> String {
+    io::Error::from_raw_os_error(errno).to_string()
+}
 
 /// Returns a TZif file with one UTC+05:45 type and no transitions.
 pub(crate) fn east_zone() -> Vec<u8> {

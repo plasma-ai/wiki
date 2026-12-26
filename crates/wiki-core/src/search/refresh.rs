@@ -11,7 +11,7 @@ use rusqlite::Connection;
 use rusqlite::OptionalExtension as _;
 use rusqlite::Statement;
 use rusqlite::Transaction;
-use wiki_format::ReadFieldError;
+use wiki_format::FieldError;
 use wiki_pytext::path::PurePath;
 
 use crate::cache;
@@ -368,7 +368,7 @@ struct Fields {
     body_start: usize,
 }
 
-fn fields(path: &RelativePath, text: String) -> Result<Fields, ReadFieldError> {
+fn fields(path: &RelativePath, text: String) -> Result<Fields, FieldError> {
     let (frontmatter, body) = wiki_format::parse_page(&text);
     let body_start = text.len() - body.len();
     debug_assert_eq!(&text[body_start..], body);
@@ -385,7 +385,15 @@ fn fields(path: &RelativePath, text: String) -> Result<Fields, ReadFieldError> {
         }
         None => (stem.to_owned(), String::new(), String::new()),
     };
-    let headings = HEADING.findall(body).join(" ");
+    let headings = HEADING
+        .finditer(body)
+        .map(|heading| {
+            heading
+                .get(1)
+                .expect("the heading pattern captures its text")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     Ok(Fields {
         title,
         desc,

@@ -8,8 +8,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wiki_pytext::codec;
-
 use crate::context::Context;
 use crate::link;
 use crate::link::LinkWikiError;
@@ -125,15 +123,10 @@ impl GuestCache {
         match fs::metadata(folder.join(SETTINGS)) {
             Ok(metadata) => Ok(metadata.is_file()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => {
-                let reason = error
-                    .raw_os_error()
-                    .map_or_else(|| error.to_string(), codec::strerror);
-                Err(LinkWikiError::Settings {
-                    folder: link::relpath(folder, host.root),
-                    failure: CheckSettingsError::Unreadable(reason),
-                })
-            }
+            Err(error) => Err(LinkWikiError::Settings {
+                folder: link::relpath(folder, host.root),
+                failure: CheckSettingsError::Unreadable(error.to_string()),
+            }),
         }
     }
 }

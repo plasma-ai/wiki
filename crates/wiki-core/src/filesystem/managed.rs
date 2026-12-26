@@ -56,7 +56,7 @@ pub(crate) fn write_managed(
         remove: true,
     };
     file.write_all(bytes)
-        .map_err(|error| WriteAtomicError::Write { error })?;
+        .map_err(|error| WriteAtomicError::at(path, error))?;
     if write == ManagedWrite::Replace {
         let mode = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(entry) if FileType::from_raw_mode(entry.st_mode) == FileType::RegularFile => {
@@ -67,7 +67,7 @@ pub(crate) fn write_managed(
         };
         rustix::fs::fchmod(&file, mode).map_err(|error| WriteAtomicError::at(&staged, error))?;
     }
-    filesystem::close(file).map_err(|error| WriteAtomicError::Write { error })?;
+    filesystem::close(file).map_err(|error| WriteAtomicError::at(path, error))?;
     context.check_interrupt()?;
     match write {
         ManagedWrite::Create => pending.create(name),

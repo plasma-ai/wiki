@@ -15,7 +15,6 @@ use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::Run;
-use wiki_core::counts;
 use wiki_core::exclusion::Exclusions;
 use wiki_core::git::Git;
 use wiki_core::map;
@@ -457,7 +456,7 @@ fn a_map_checks_ownership_within_its_scope(index: &str, page: &str) -> TestResul
     fs::File::open(wiki.root.join(page))?
         .set_modified(fs::metadata(wiki.root.join(index))?.modified()?)?;
     draw(Some(0), true)?;
-    let cache = wiki.root.join(counts::CACHE).join(counts::COUNTS);
+    let cache = wiki.root.join(support::COUNTS);
     let previous = fs::read(&cache)?;
     fs::remove_file(wiki.root.join(page))?;
     fs::hard_link(wiki.root.join(index), wiki.root.join(page))?;
@@ -499,10 +498,6 @@ fn a_case_variant_must_not_share_the_index_with_a_page() -> TestResult {
         if index == Path::new("_index.md") && file == Path::new(shared)),
         "{error}"
     );
-    let listed = wiki
-        .listing()
-        .find_entries(&RelativePath::root(), support::running());
-    assert!(matches!(listed.result, Err(WalkError::IndexNotOwn { .. })));
     Ok(())
 }
 
@@ -520,14 +515,14 @@ fn a_deleted_page_does_not_hide_an_alias() -> TestResult {
     )?;
     let root = &wiki.root;
     unix::fs::symlink(".hidden.md", root.join("_index.md"))?;
-    unix::fs::symlink("last.md", root.join("docs/_index.md"))?;
     let mut listing = wiki.listing();
     let context = support::running();
-    let docs = listing
-        .find_entries(&RelativePath::new("docs")?, context)
-        .result?
-        .expect("docs exists before the deletion");
-    assert_eq!(paths(&docs.files), ["docs/first.md", "docs/last.md"]);
+    let tree = listing.walk(&RelativePath::new("docs")?, context).result?;
+    assert_eq!(
+        paths(&tree.search_files(false)),
+        ["docs/first.md", "docs/last.md"]
+    );
+    unix::fs::symlink("last.md", root.join("docs/_index.md"))?;
     fs::remove_file(root.join("docs/first.md"))?;
     let error = listing
         .walk(&RelativePath::root(), context)
@@ -615,24 +610,6 @@ mod not_utf8 {
         assert_eq!(
             scoped.excluded,
             [file, dir].map(|path| excluded(path, pattern.clone()))
-        );
-        Ok(())
-    }
-
-    /// Checks that a raw byte sorts as its surrogate before higher Unicode characters.
-    #[test]
-    fn raw_names_sort_by_code_point() -> TestResult {
-        let wiki = Wiki::new(&[(".🙂", ""), (".\u{e000}", "")], &[])?;
-        let raw = OsStr::from_bytes(b".\xff");
-        fs::write(wiki.root.join(raw), "")?;
-        let tree = wiki.walk().result?;
-        assert_eq!(
-            tree.excluded,
-            [
-                excluded(raw, Cause::Dot),
-                excluded(".\u{e000}", Cause::Dot),
-                excluded(".🙂", Cause::Dot),
-            ]
         );
         Ok(())
     }

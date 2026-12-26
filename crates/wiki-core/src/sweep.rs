@@ -1,7 +1,7 @@
-//! Settings and Git checks for commands that plan changes across a wiki.
+//! Shared checks and stamps for commands that plan changes across a wiki.
 //!
-//! A sweep must not adopt pages using defaults if the wiki still has legacy
-//! settings or Git holds a missing settings file. Read-only commands such as
+//! A sweep must not adopt pages using defaults if settings are misplaced
+//! or Git holds a missing settings file. Read-only commands such as
 //! `map` and `search` can still inspect the wiki.
 
 use std::array;
@@ -14,8 +14,10 @@ use std::path::Path;
 use std::str;
 
 use wiki_pytext::path;
+use wiki_pytext::time::OutOfRangeError;
 
 use crate::child::RunChildError;
+use crate::clock;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
@@ -30,6 +32,7 @@ use crate::git::IrregularInput;
 use crate::notice::Notice;
 use crate::settings::CheckSettingsError;
 use crate::settings::SETTINGS;
+use crate::settings::TimestampPolicy;
 use crate::walk::INDEX;
 use crate::walk::Tree;
 
@@ -59,22 +62,25 @@ pub enum Asked {
     NotHeld,
 }
 
-/// A failed settings or Git check during a sweep.
+/// A failed check or stamp during a sweep.
 #[derive(Debug, thiserror::Error)]
 pub enum SweepError {
-    /// A sweep would ignore the legacy settings and index their folder.
+    /// A sweep would ignore these settings and index their folder.
     #[error(
-        "Legacy wiki layout. Please perform the following migration:\n  (1) move \
-        `_config/` -> `.wiki/` (delete `.wiki/` first if present)\n  (2) run `wiki \
-        config`\n  (3) run `wiki update`"
+        "Found {LEGACY_SETTINGS}. Back up `_config/` and any existing `.wiki/` folder. \
+         Move `_config/` to `.wiki/`, merging their contents if both exist. \
+         Then run `wiki config` and `wiki update`."
     )]
-    LegacyLayout,
+    MisplacedSettings,
     /// Default settings could expose pages excluded by the missing file.
     #[error(
         "{SETTINGS} is missing, but git still holds it. Restore it from git and rerun: \
         the file is recreated with default settings only when git does not hold it."
     )]
     LostSettings,
+    /// The run's instant cannot be expressed in the wiki's time zone.
+    #[error("Cannot stamp pages in the wiki's time zone: {0}.")]
+    Clock(#[source] OutOfRangeError),
     /// Git could not start or a pipe failed.
     #[error(transparent)]
     Git(RunChildError),
@@ -82,7 +88,7 @@ pub enum SweepError {
     #[error(transparent)]
     Input(IrregularInput),
     /// A Git ignore record has an invalid decimal line number.
-    #[error("invalid literal for int() with base 10: {0}")]
+    #[error("git check-ignore returned an invalid line number: {0}")]
     PatternLine(String),
     /// The settings file is inaccessible.
     #[error(transparent)]
@@ -100,15 +106,25 @@ pub enum SweepError {
 
 from_interruptible!(SweepError, RunChildError, Git);
 
-/// Checks for settings in the legacy layout.
+/// Formats the run's instant in the wiki's time zone.
 ///
 /// # Errors
 ///
-/// Returns [`SweepError::LegacyLayout`] if `_config/settings.json` is a file
+/// Returns [`SweepError::Clock`] if the local date falls outside years 1 to 9999.
+pub fn stamp(policy: &TimestampPolicy, pinned: Option<i64>) -> Result<String, SweepError> {
+    let now = clock::now(pinned, &policy.zone).map_err(SweepError::Clock)?;
+    Ok(now.strftime(&policy.format))
+}
+
+/// Refuses to index a folder that holds wiki settings.
+///
+/// # Errors
+///
+/// Returns [`SweepError::MisplacedSettings`] if `_config/settings.json` is a file
 /// or a symlink to one.
-pub fn refuse_legacy_layout(root: &Path) -> Result<(), SweepError> {
+pub(crate) fn check_layout(root: &Path) -> Result<(), SweepError> {
     if fs::metadata(root.join(LEGACY_SETTINGS)).is_ok_and(|metadata| metadata.is_file()) {
-        return Err(SweepError::LegacyLayout);
+        return Err(SweepError::MisplacedSettings);
     }
     Ok(())
 }
@@ -148,7 +164,7 @@ pub fn refuse_lost_settings(
 ///
 /// # Errors
 ///
-/// Returns the errors of [`refuse_legacy_layout`] and [`refuse_lost_settings`],
+/// Returns [`SweepError::MisplacedSettings`] or the errors of [`refuse_lost_settings`],
 /// [`SweepError::Settings`] if the path is inaccessible,
 /// [`SweepError::SettingsFolder`] if the folder cannot be created,
 /// [`SweepError::SettingsWrite`] if the file cannot be written, or
@@ -171,13 +187,17 @@ pub(crate) fn restore_settings(
     link: Option<LinkIdentity>,
     context: Context<'_>,
 ) -> Result<Option<Notice>, SweepError> {
-    refuse_legacy_layout(root)?;
+    check_layout(root)?;
     refuse_lost_settings(git, root, asked, context)?;
     let path = root.join(SETTINGS);
     match fs::metadata(&path) {
         Ok(_) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(SweepError::Settings(CheckSettingsError::unreadable(&error))),
+        Err(error) => {
+            return Err(SweepError::Settings(CheckSettingsError::Unreadable(
+                error.to_string(),
+            )));
+        }
     }
 
     context.check_interrupt()?;

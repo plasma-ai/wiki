@@ -16,15 +16,12 @@ use wiki_pytext::time;
 /// The environment, read once at startup.
 #[derive(Debug)]
 pub(crate) struct Config {
-    /// Home for root discovery and skill installation. An empty `HOME` counts.
+    /// Home for root discovery and skill installation.
     pub(crate) user_home: Option<PathBuf>,
     /// Destination for the binary identity record (`WIKI_TRACE`).
     pub(crate) trace: Option<PathBuf>,
     /// Time zone search path from `TZDIR` or the system defaults.
     pub(crate) tzpath: Vec<PathBuf>,
-    #[cfg(feature = "probe")]
-    /// The folder for temporary files, which `TMPDIR` names.
-    pub(crate) temp: PathBuf,
     /// Defer lookup errors until a command needs the working directory.
     /// Commands using absolute paths can still run from a deleted directory.
     pub(crate) cwd: Result<PathBuf, io::Error>,
@@ -52,8 +49,8 @@ impl Config {
     pub(crate) fn from_env() -> Self {
         let env: Vec<(OsString, OsString)> = env::vars_os().collect();
         Self {
-            // std treats an empty HOME as unset. Only use its user database
-            // lookup when the variable is missing.
+            // An explicitly empty HOME must not redirect an install to the
+            // account's home directory. Only look up a missing variable.
             user_home: env::var_os("HOME")
                 .map(PathBuf::from)
                 .or_else(env::home_dir),
@@ -61,8 +58,6 @@ impl Config {
                 .filter(|trace| !trace.is_empty())
                 .map(PathBuf::from),
             tzpath: time::tzpath(env::var_os("TZDIR").as_deref()),
-            #[cfg(feature = "probe")]
-            temp: env::temp_dir(),
             cwd: env::current_dir(),
             pwd: logical_cwd(env::var_os("PWD")),
             freeze_time: env::var_os("WIKI_FREEZE_TIME"),

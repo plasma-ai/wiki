@@ -188,8 +188,8 @@ fn class(body: &str) -> Atom {
             members.push(Member::Range(first, last));
         }
     }
-    // Python's fnmatch translation tests for negation after dropping
-    // reversed ranges. In `[b-a!-z]`, the exposed `!` negates the class
+    // The fnmatch grammar tests for negation after dropping reversed
+    // ranges. In `[b-a!-z]`, the exposed `!` negates the class
     // and leaves the hyphen without a left endpoint.
     if !negated {
         match members.first().copied() {

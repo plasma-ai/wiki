@@ -8,7 +8,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
 
-use crate::clock;
+use wiki_format::FieldError;
+
 use crate::conflict;
 use crate::context::Context;
 use crate::edited;
@@ -26,7 +27,6 @@ use crate::plan::Position;
 use crate::relative::RelativePath;
 use crate::settings::Settings;
 use crate::settings::TimestampPolicy;
-use crate::stamp::StampError;
 use crate::sweep;
 use crate::timing::Stage;
 use crate::update::UpdateError;
@@ -69,7 +69,8 @@ impl<'a> Survey<'a> {
             let tree = walk_scope(listing, scope, context, notices)
                 .inspect_err(|_| abandoned.store(true, Ordering::Release))?;
             // The stamp must not depend on how long we wait for Git.
-            let now = clock::utc_now(policy, pinned);
+            let now = sweep::stamp(policy, pinned)
+                .inspect_err(|_| abandoned.store(true, Ordering::Release))?;
             let status = match worker {
                 Ok(worker) => worker
                     .join()
@@ -187,7 +188,7 @@ pub(crate) fn refuse_irregular_status_inputs(
 fn restamp_edited(
     plan: &mut Plan,
     mut edited: Vec<(Position, RelativePath)>,
-) -> Result<(), StampError> {
+) -> Result<(), FieldError> {
     // Stamping a malformed block can make it look repairable on the next
     // run. Filter those files before mutating the plan or its notices.
     let malformed: HashSet<&str> = plan

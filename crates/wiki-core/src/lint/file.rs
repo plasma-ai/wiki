@@ -3,11 +3,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use similar::TextDiff;
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
 use wiki_format::IssueCause;
-use wiki_format::ReadFieldError;
 use wiki_format::Regions;
-use wiki_pytext::difflib;
 use wiki_pytext::repr;
 use wiki_pytext::text;
 use wiki_pytext::time::DateTime;
@@ -32,24 +32,6 @@ const NO_LINT: &str = "no-lint";
 const ESCAPE_ADVICE: &str = "a backslash starts an escape inside double quotes, so write LaTeX in \
                              single quotes or a block scalar, or double each backslash";
 
-/// A frontmatter read failure during a file check.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CheckFileError {
-    /// A frontmatter field has no key line.
-    #[error("list index out of range")]
-    NoKeyLine {
-        /// The key of the field.
-        key: String,
-    },
-}
-
-impl From<ReadFieldError> for CheckFileError {
-    fn from(error: ReadFieldError) -> Self {
-        let ReadFieldError::NoKeyLine(key) = error;
-        Self::NoKeyLine { key }
-    }
-}
-
 /// Returns the diff that `update` would apply, if the text changes.
 ///
 /// The planner normalizes line endings before comparison. A change of
@@ -62,14 +44,13 @@ pub fn diff(file: &CheckedFile<'_>) -> Option<Issue> {
     let path = file.path.as_str();
     let current: Vec<&str> = text::split_lines(file.text).collect();
     let corrected: Vec<&str> = text::split_lines(file.planned).collect();
-    let lines = difflib::unified_diff(&current, &corrected);
-    // The issue already names the file, so omit the two file headers.
-    let [_, _, body @ ..] = lines.as_slice() else {
+    if current == corrected {
         let line = format!("{path}: Requires update (final newline differs)");
         return Some(Issue::new(IssueKind::RequiresUpdate, path, line));
-    };
+    }
+    let changes = TextDiff::from_slices(&current, &corrected);
     let mut message = format!("{path}: Requires update");
-    for line in body {
+    for line in changes.unified_diff().to_string().lines() {
         message.push('\n');
         if !text::strip(line).is_empty() {
             message.push_str("    ");
@@ -127,13 +108,13 @@ pub fn lint_unrepairable(file: &CheckedFile<'_>) -> Option<Issue> {
 ///
 /// # Errors
 ///
-/// Returns [`CheckFileError::NoKeyLine`] if a description, title or stamp
+/// Returns [`FieldError`] if a description, title or stamp
 /// has no readable key line.
 pub fn lint_block(
     file: &CheckedFile<'_>,
     titles_required: bool,
     timestamp: &TimestampPolicy,
-) -> Run<Vec<Issue>, CheckFileError> {
+) -> Run<Vec<Issue>, FieldError> {
     Run::collect(|notices| {
         let Some(block) = file.block else {
             return Ok(Vec::new());
@@ -278,7 +259,7 @@ fn lint_desc(
     path: &str,
     block: &Frontmatter,
     notices: &mut Vec<Notice>,
-) -> Result<Option<Issue>, CheckFileError> {
+) -> Result<Option<Issue>, FieldError> {
     let Some(desc) = block.desc()?.filter(|desc| !desc.is_empty()) else {
         return Ok(None);
     };
@@ -311,7 +292,7 @@ fn lint_timestamps(
     path: &str,
     block: &Frontmatter,
     timestamp: &TimestampPolicy,
-) -> Result<Vec<Issue>, CheckFileError> {
+) -> Result<Vec<Issue>, FieldError> {
     let mut issues = Vec::new();
     for field in STAMP_FIELDS {
         let Some(value) = stamp_text(block, field)? else {
@@ -324,7 +305,7 @@ fn lint_timestamps(
             "{path}: Unparseable {field}: stamp {} (expected timestamp format {}; a changed \
              timestamp.format needs existing stamps rewritten by hand)",
             repr::py_repr(&value),
-            repr::py_repr(&timestamp.format_text),
+            repr::py_repr(timestamp.format.as_str()),
         );
         let issue = Issue::new(IssueKind::UnparseableStamp, path, line)
             .with("field", field)
@@ -336,10 +317,7 @@ fn lint_timestamps(
 
 /// A collection is diagnosed as written, before folding and comment removal.
 /// Prefer the body when present, then the value on the key line.
-fn stamp_text<'a>(
-    block: &'a Frontmatter,
-    field: &str,
-) -> Result<Option<Cow<'a, str>>, CheckFileError> {
+fn stamp_text<'a>(block: &'a Frontmatter, field: &str) -> Result<Option<Cow<'a, str>>, FieldError> {
     let value = block.read_field(field)?;
     if !block.is_collection_field(field) {
         return Ok(value);
@@ -352,11 +330,9 @@ fn stamp_text<'a>(
     if !body.is_empty() {
         return Ok(Some(Cow::Borrowed(body)));
     }
-    let (_, after) = key_line
-        .split_once(':')
-        .ok_or_else(|| CheckFileError::NoKeyLine {
-            key: field.to_owned(),
-        })?;
+    let (_, after) = key_line.split_once(':').ok_or_else(|| FieldError {
+        key: field.to_owned(),
+    })?;
     Ok(Some(Cow::Borrowed(text::strip(after))))
 }
 

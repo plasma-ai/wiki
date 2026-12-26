@@ -15,7 +15,6 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use wiki_pytext::path;
-use wiki_pytext::text;
 
 use crate::child;
 use crate::child::Finished;
@@ -51,7 +50,7 @@ pub(crate) const OPTIONS: [&str; 2] = ["-c", "safe.bareRepository=explicit"];
 /// A hook can export `GIT_DIR` and other settings that would redirect reads
 /// or writes. Children inherit only `GIT_CEILING_DIRECTORIES` and
 /// `GIT_OPTIONAL_LOCKS` among `GIT_*` variables. The first value of each
-/// variable wins, as in Python's `os.environ`.
+/// variable wins.
 #[derive(Debug, Clone)]
 pub struct Git {
     env: Vec<(OsString, OsString)>,
@@ -155,8 +154,9 @@ impl Git {
         }
     }
 
-    /// Returns stdout with Python's `str.strip` whitespace removed from
-    /// both ends, preserving undecodable bytes.
+    /// Removes one final newline from a successful Git response.
+    /// Leading spaces can be status codes. Other whitespace can be part
+    /// of a path or a quoted configuration value.
     ///
     /// A missing Git binary or an unsuccessful exit gives `None`. A
     /// successful read of an empty value gives `Some` with an empty buffer.
@@ -170,9 +170,12 @@ impl Git {
         args: &[A],
         context: Context<'_>,
     ) -> Result<Option<Vec<u8>>, RunChildError> {
-        Ok(self
-            .stdout(cwd, args, None, context)?
-            .map(|bytes| strip(&bytes).to_vec()))
+        Ok(self.stdout(cwd, args, None, context)?.map(|mut bytes| {
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            bytes
+        }))
     }
 
     /// Returns raw stdout only on success. Paths and binary records can
@@ -200,9 +203,11 @@ impl Git {
     /// Callers check the starting folder separately, even if it is a ceiling.
     fn ancestors_below_ceiling<'p>(&self, path: &'p Path) -> impl Iterator<Item = &'p Path> {
         let ceilings = ceilings(self.var("GIT_CEILING_DIRECTORIES").unwrap_or_default());
-        path.ancestors()
-            .skip(1)
-            .take_while(move |&ancestor| !ceilings.iter().any(|ceiling| ceiling == ancestor))
+        path.ancestors().skip(1).take_while(move |&ancestor| {
+            !ceilings
+                .iter()
+                .any(|ceiling| ceiling == ancestor.as_os_str())
+        })
     }
 }
 
@@ -256,7 +261,7 @@ fn device(path: &Path) -> Option<u64> {
 }
 
 /// Git resolves absolute ceiling entries until the first empty entry.
-fn ceilings(value: &OsStr) -> Vec<PathBuf> {
+fn ceilings(value: &OsStr) -> Vec<OsString> {
     let mut ceilings = Vec::new();
     let mut resolve = true;
     for entry in value.as_bytes().split(|&byte| byte == b':') {
@@ -269,37 +274,17 @@ fn ceilings(value: &OsStr) -> Vec<PathBuf> {
             continue;
         }
         if resolve {
-            ceilings.extend(path::realpath(ceiling, Path::new("/")).ok());
-        } else if !opens_with_two_separators(ceiling) {
-            ceilings.push(ceiling.to_path_buf());
+            if ceiling.is_dir()
+                && let Ok(resolved) = path::realpath(ceiling, Path::new("/"))
+            {
+                ceilings.push(resolved.into_os_string());
+            }
+        } else {
+            // Git ignores one trailing separator but compares the rest
+            // literally. Path equality would also collapse /./ and //.
+            let name = entry.strip_suffix(b"/").unwrap_or(entry);
+            ceilings.push(OsStr::from_bytes(name).to_owned());
         }
     }
     ceilings
-}
-
-/// Python's `pathlib` treats exactly two leading slashes as a distinct
-/// anchor. A literal ceiling with that anchor cannot match a resolved root.
-fn opens_with_two_separators(path: &Path) -> bool {
-    let bytes = path.as_os_str().as_bytes();
-    bytes.starts_with(b"//") && !bytes.starts_with(b"///")
-}
-
-/// Invalid bytes survive Python's `os.fsdecode` as non-whitespace surrogates.
-/// Only valid text at the outer edges can be stripped.
-pub(crate) fn strip(output: &[u8]) -> &[u8] {
-    let mut chunks = output.utf8_chunks();
-    let Some(first) = chunks.next() else {
-        return output;
-    };
-    if first.invalid().is_empty() {
-        return text::strip(first.valid()).as_bytes();
-    }
-    let start = first.valid().len() - text::lstrip(first.valid()).len();
-    let trailing = match chunks.last() {
-        Some(last) if last.invalid().is_empty() => {
-            last.valid().len() - text::rstrip(last.valid()).len()
-        }
-        _ => 0,
-    };
-    &output[start..output.len() - trailing]
 }

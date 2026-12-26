@@ -193,10 +193,6 @@ fn advancing(tree: &Tree, native: &str) -> Result<Option<Engine>, NativeError> {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "only translated Python patterns and filters reach this builder"
-)]
 pub(super) fn automaton(native: &str, size_limit: usize) -> Result<regex::Regex, regex::Error> {
     regex::RegexBuilder::new(native)
         .size_limit(size_limit)
@@ -204,10 +200,6 @@ pub(super) fn automaton(native: &str, size_limit: usize) -> Result<regex::Regex,
         .build()
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "only translated Python patterns reach this builder"
-)]
 fn backtracking(native: &str, size_limit: usize) -> fancy_regex::RegexBuilder {
     let mut builder = fancy_regex::RegexBuilder::new(native);
     // Python has no backtrack limit. Only cancellable line searches set one.

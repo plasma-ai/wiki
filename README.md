@@ -42,11 +42,11 @@ uv tool install plasma-wiki
 wiki --version
 ```
 
-`pipx install plasma-wiki` works too. This guide covers **wiki 2.0**. While 2.0
-is in preview, a plain install selects 1.x. Once the first release candidate is
-available, try `uv tool install plasma-wiki==2.0.0rc1`. To try a local checkout,
-see [Development](#development). Check `wiki --version` in the environment where
-you run it, since a project can pin a different version. See the
+`pipx install plasma-wiki` works too. This guide covers **wiki 2.0**. Check
+`wiki --version` in your project, since it can pin a different version. If the
+stable release is still 1.x, you can try a preview by passing the path to a 2.0
+wheel for your platform to `uv tool install`. To build from a checkout, see
+[Development](#development). Read the
 [migration notes](https://github.com/plasma-ai/wiki/blob/v2/CHANGELOG.md) before
 upgrading a script. Version 2.0 removes the Python API and changes the shape of
 `wiki search --json`.

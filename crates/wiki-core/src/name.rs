@@ -14,9 +14,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::str;
 
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
-use wiki_format::ReadFieldError;
-use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::path::RealpathError;
@@ -27,10 +26,7 @@ use wiki_pytext::unicode;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
-use crate::marker::DELIMITER;
 use crate::notice::Notice;
-use crate::read;
-use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::run::Run;
 use crate::settings::SETTINGS;
@@ -94,7 +90,7 @@ pub enum ResolveNameError {
         /// The scope as given.
         name: String,
     },
-    /// A name holds a NUL, which Python's `realpath` refuses.
+    /// A name contains a NUL and cannot be resolved.
     #[error(transparent)]
     Realpath(#[from] RealpathError),
     /// A listing, suggestion search, exclusion check or name decoding failed.
@@ -133,12 +129,9 @@ pub enum RefuseNestedWikiError {
 /// A failure to read the wiki's name from its index or root folder.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadRootNameError {
-    /// The root's index cannot be read.
-    #[error(transparent)]
-    Read(#[from] ReadError),
     /// The index's `name` cannot be read.
     #[error(transparent)]
-    Field(#[from] ReadFieldError),
+    Field(#[from] FieldError),
     /// The index gives no name, and the root folder's own is not UTF-8.
     #[error(
         "{}: the name of the wiki's folder is not valid UTF-8 at byte {at}; rename it in UTF-8",
@@ -191,7 +184,7 @@ pub fn resolve_path(
         }
         // Append the suffix to the typed name. A link at the stem may point
         // to a folder elsewhere, with a different page beside it.
-        let stem = text::rstrip_chars(name, "/");
+        let stem = name.trim_end_matches('/');
         let page = joined(root, &format!("{stem}{PAGE_SUFFIX}"));
         let target = resolve_inside(root, &page, name)?;
         if page.is_file() {
@@ -232,20 +225,21 @@ fn suggest_leaf_match(
         .folders
         .iter()
         .flat_map(|folder| &folder.files)
-        .filter(|page| {
-            let path = page.as_str();
-            walk::is_page(path) && PurePath::stem_of(path) == leaf
+        .filter_map(|page| {
+            let stem = page_stem(page)?;
+            (PurePath::name_of(stem) == leaf).then_some((page, stem))
         });
-    let (Some(page), None) = (matches.next(), matches.next()) else {
+    let (Some((page, stem)), None) = (matches.next(), matches.next()) else {
         return Ok(None);
     };
     // A hint must read this page. Keep its on-disk spelling and include
     // the suffix where the bare stem could resolve to another entry.
-    let stem = link_target(page).expect("a page should be below the root");
-    if fs::symlink_metadata(listing.root().join(&stem)).is_ok() {
-        return Ok(Some(page.as_str().to_owned()));
-    }
-    Ok(Some(stem))
+    let key = if fs::symlink_metadata(listing.root().join(stem)).is_ok() {
+        page.as_str()
+    } else {
+        stem
+    };
+    Ok(Some(key.to_owned()))
 }
 
 /// With no folder argument, commands start at the root without probing the disk.
@@ -381,7 +375,7 @@ fn is_scope(
     }
     match resolve_folder(listing, name, context).into_result(notices) {
         Ok(_) => Ok(true),
-        // These are the ValueErrors the Python resolver suppresses.
+        // Do not suggest a folder the user cannot address inside the wiki.
         Err(
             ResolveNameError::OutsideRoot { .. }
             | ResolveNameError::ExcludedByPattern { .. }
@@ -425,14 +419,17 @@ fn disk_spelling<'a>(part: &'a [u8], entries: impl Iterator<Item = &'a [u8]> + C
     }
 }
 
-/// Applies Unicode canonical caseless matching to each UTF-8 run.
-/// Undecodable bytes become surrogates, which neither fold nor combine.
-pub(crate) fn casefolded(name: &[u8]) -> Vec<u32> {
+/// Apply canonical caseless matching to each UTF-8 run. Keep the bytes
+/// between runs intact so distinct Unix names never share a replacement character.
+pub(crate) fn casefolded(name: &[u8]) -> Vec<u8> {
+    if name.is_ascii() {
+        return name.to_ascii_lowercase();
+    }
     let mut folded = Vec::with_capacity(name.len());
     for chunk in name.utf8_chunks() {
         let text = text::casefold(&unicode::nfd(chunk.valid()));
-        folded.extend(unicode::nfd(&text).chars().map(u32::from));
-        folded.extend(codec::decode_surrogateescape(chunk.invalid()));
+        folded.extend_from_slice(unicode::nfd(&text).as_bytes());
+        folded.extend_from_slice(chunk.invalid());
     }
     folded
 }
@@ -485,40 +482,9 @@ pub fn refuse_enclosed_wiki(root: &Path, tree: &Tree) -> Result<(), RefuseNested
     Ok(())
 }
 
-/// Returns the wiki's name for the root, or the entry name for a folder or page.
-///
-/// # Errors
-///
-/// Returns [`ReadRootNameError`] if the index or folder name is unreadable.
-pub fn path_to_name(root: &Path, path: &RelativePath) -> Result<String, ReadRootNameError> {
-    if path.is_root() {
-        return root_name(root);
-    }
-    Ok(entry_name(root, path))
-}
-
-/// Returns the NFC spelling of a folder or page, stripping a file's last suffix.
-pub fn entry_name(root: &Path, path: &RelativePath) -> String {
-    let mut spelled = PurePath::new(path.as_str());
-    if root.join(path.as_str()).is_file()
-        && let Some(stem) = spelled.with_suffix("")
-    {
-        spelled = stem;
-    }
-    unicode::nfc(spelled.as_str()).into_owned()
-}
-
-/// A missing index allows a fallback to the folder name. A damaged one fails.
-fn root_name(root: &Path) -> Result<String, ReadRootNameError> {
-    let frontmatter = if root.join(INDEX).exists() {
-        let index =
-            RelativePath::new(INDEX).expect("an index's name should be a path below a root");
-        let text = read::read_text(root, &index)?;
-        wiki_format::parse_index(&text, DELIMITER).frontmatter
-    } else {
-        None
-    };
-    root_name_from(root, frontmatter.as_ref())
+/// Returns the NFC spelling of a folder below the wiki root.
+pub(crate) fn folder_name(folder: &RelativePath) -> String {
+    unicode::nfc(folder.as_str()).into_owned()
 }
 
 /// Uses the index's nonempty `name` before decoding the root folder's name.
@@ -541,11 +507,11 @@ pub(crate) fn root_name_from(
         })
 }
 
-/// Returns the path without its last suffix, or `None` for the root.
-pub fn link_target(path: &RelativePath) -> Option<String> {
-    PurePath::new(path.as_str())
-        .with_suffix("")
-        .map(|target| target.as_str().to_owned())
+/// Returns the full path of a Markdown page without its `.md` suffix.
+/// Preserve the disk spelling in links. Compose Unicode only for display.
+pub fn page_stem(page: &RelativePath) -> Option<&str> {
+    let path = page.as_str();
+    walk::is_page(path).then(|| &path[..path.len() - PAGE_SUFFIX.len()])
 }
 
 /// Returns the Markdown page an index row names, if any.
@@ -565,20 +531,15 @@ pub fn target_page(root: &Path, target: &str) -> Option<PathBuf> {
 
 /// Returns whether a row can omit the suffix without naming another file.
 pub fn links_by_stem(root: &Path, page: &RelativePath) -> bool {
-    let path = page.as_str();
-    if !walk::is_page(path) {
-        return false;
-    }
-    let stem = &path[..path.len() - PAGE_SUFFIX.len()];
-    !root.join(stem).is_file()
+    page_stem(page).is_some_and(|stem| !root.join(stem).is_file())
 }
 
 /// Checks the path prefix by component, keeping `//` distinct from `/`.
 ///
 /// This is a lexical check. Resolve links and `..` before checking a target.
 pub fn inside_root(root: &Path, path: &Path) -> bool {
-    let (root_anchor, mut root_names) = parts(root.as_os_str().as_bytes());
-    let (anchor, mut names) = parts(path.as_os_str().as_bytes());
+    let (root_anchor, mut root_names) = path::parts(root.as_os_str().as_bytes());
+    let (anchor, mut names) = path::parts(path.as_os_str().as_bytes());
     anchor == root_anchor && root_names.all(|name| names.next() == Some(name))
 }
 
@@ -593,9 +554,9 @@ pub fn relpath<'p>(root: &Path, path: &'p Path) -> &'p OsStr {
     OsStr::from_bytes(spelled.get(prefix.len() + 1..).unwrap_or_default())
 }
 
-/// Joins a typed name to a resolved root, following `pathlib` spelling rules.
+/// Joins a typed name to a resolved root, keeping the spelling of the root.
 fn joined(root: &Path, name: &str) -> PathBuf {
-    let (anchor, names) = parts(name.as_bytes());
+    let (anchor, names) = path::parts(name.as_bytes());
     let mut joined = if anchor.is_empty() {
         root.as_os_str().as_bytes().to_vec()
     } else {
@@ -608,22 +569,6 @@ fn joined(root: &Path, name: &str) -> PathBuf {
         joined.extend_from_slice(name);
     }
     PathBuf::from(OsString::from_vec(joined))
-}
-
-/// Splits a POSIX path into its anchor and names, skipping empty and dot
-/// components. Exactly two leading slashes form a distinct anchor.
-pub(crate) fn parts(path: &[u8]) -> (&[u8], impl Iterator<Item = &[u8]>) {
-    let anchor = if path.starts_with(b"//") && !path.starts_with(b"///") {
-        &path[..2]
-    } else if path.starts_with(b"/") {
-        &path[..1]
-    } else {
-        &path[..0]
-    };
-    let names = path[anchor.len()..]
-        .split(|&byte| byte == b'/')
-        .filter(|name| !name.is_empty() && *name != b".");
-    (anchor, names)
 }
 
 #[cfg(test)]

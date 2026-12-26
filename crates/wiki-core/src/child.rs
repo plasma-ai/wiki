@@ -40,13 +40,12 @@ use rustix::process::Pid;
 use rustix::process::Signal;
 use rustix::process::WaitId;
 use rustix::process::WaitIdOptions;
-use wiki_pytext::codec;
-use wiki_pytext::codec::OSError;
+use wiki_pytext::repr;
 
 use crate::context::Context;
 use crate::context::Interrupted;
 
-/// Python's `os.defpath` when the child's environment has no `PATH`.
+/// System executables to search when the child's environment omits `PATH`.
 const DEFAULT_PATH: &[u8] = b"/bin:/usr/bin";
 
 /// Maximum time between interrupt checks while waiting for a child.
@@ -56,7 +55,7 @@ const POLL: Duration = Duration::from_millis(20);
 /// and back off to [`POLL`] if the child or its writer takes longer.
 const FIRST_PAUSE: Duration = Duration::from_micros(50);
 
-/// Python's `subprocess` grace period after a `KeyboardInterrupt`.
+/// Time for a child to handle an interrupt before we stop it.
 const GRACE: Duration = Duration::from_millis(250);
 
 /// Capacity of the signal handler's fixed registry. Children beyond this
@@ -80,12 +79,12 @@ pub struct Finished {
 
 /// The failure of a child process the engine runs.
 ///
-/// The message contains the full Python `OSError` text. Exposing the
-/// `io::Error` as a source would repeat it in the rendered error chain.
+/// Each message includes the OS error. Exposing it as a source would
+/// repeat it in the rendered error chain.
 #[derive(Debug, thiserror::Error)]
 pub enum RunChildError {
     /// The program could not be started.
-    #[error("{}", spawn_text(.program, .error))]
+    #[error("{}: {error}", repr::py_repr(.program))]
     Spawn {
         /// The program, as the caller named it.
         program: String,
@@ -93,7 +92,7 @@ pub enum RunChildError {
         error: io::Error,
     },
     /// The fork, a pipe, a worker thread or the wait failed.
-    #[error("{}", codec::os_error_text(.0))]
+    #[error(transparent)]
     Io(io::Error),
     /// The run stopped before spawning or after reaping the child.
     #[error(transparent)]
@@ -102,8 +101,8 @@ pub enum RunChildError {
 
 /// Runs `program` with `args` and only the supplied environment.
 ///
-/// The child searches `PATH` like Python's `subprocess`. It never falls
-/// back to running a file without an interpreter through `sh`.
+/// The child searches its own `PATH`. An executable without a recognized
+/// format or interpreter is an error. The shell must never run it implicitly.
 ///
 /// Without `input`, stdin reads EOF. A child that closes stdin early
 /// still supplies its own exit status.
@@ -200,14 +199,6 @@ fn communicate(
     })
 }
 
-/// Returns a snapshot of registered child pids, which may be reused after
-/// the lookup. A handler that kills children must use [`kill_live`].
-pub fn live() -> impl Iterator<Item = i32> {
-    LIVE.iter()
-        .map(|slot| slot.load(Ordering::Acquire))
-        .filter(|&pid| pid > 0)
-}
-
 /// Kills the registered children on a second signal. Only atomic operations
 /// and `kill` run in the handler. A slot already taken is left to its owner.
 pub fn kill_live() {
@@ -297,7 +288,7 @@ impl Drop for Held {
 /// `Command::spawn` alongside std's own startup errors.
 #[expect(
     unsafe_code,
-    reason = "Python's path search must run in the child after the fork"
+    reason = "the child must use its own PATH without an implicit shell fallback"
 )]
 fn search_in_child(command: &mut Command, exec: Exec) {
     // SAFETY: the closure runs in the child of a fork, where only calls safe
@@ -408,8 +399,7 @@ struct Exec {
 }
 
 impl Exec {
-    /// An empty `PATH` entry tries the bare name in the working folder,
-    /// following Python's `os.path.join`.
+    /// An empty `PATH` entry tries the bare name in the working folder.
     fn new<A: AsRef<OsStr>>(
         program: &str,
         args: &[A],
@@ -449,7 +439,7 @@ impl Exec {
     /// that starts replaces the process and never returns.
     #[expect(
         unsafe_code,
-        reason = "Python's path search requires an `execve` of each candidate"
+        reason = "execve tries each candidate without falling back to a shell"
     )]
     fn search(&self) -> io::Error {
         let mut errno = libc::ENOENT;
@@ -503,8 +493,8 @@ impl CStrings {
     }
 }
 
-/// Python names the program only for an execution failure marked by
-/// [`Exec::search`].
+/// [`Exec::search`] negates the error number to distinguish an execution
+/// failure from a failure setting up the child.
 fn spawn_failure(program: &str, error: io::Error) -> RunChildError {
     match error.raw_os_error() {
         Some(marked) if marked < 0 => RunChildError::Spawn {
@@ -513,21 +503,6 @@ fn spawn_failure(program: &str, error: io::Error) -> RunChildError {
         },
         _ => RunChildError::Io(error),
     }
-}
-
-/// Returns the text Python gives the `OSError` of a program that cannot be
-/// started: `[Errno 2] No such file or directory: 'git'`.
-fn spawn_text(program: &str, error: &io::Error) -> String {
-    error.raw_os_error().map_or_else(
-        || error.to_string(),
-        |errno| {
-            OSError {
-                errno,
-                filename: program.to_owned(),
-            }
-            .to_string()
-        },
-    )
 }
 
 #[cfg(test)]

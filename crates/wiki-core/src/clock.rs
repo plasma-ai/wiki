@@ -6,9 +6,8 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use wiki_pytext::time::DateTime;
-use wiki_pytext::time::TzInfo;
-
-use crate::settings::TimestampPolicy;
+use wiki_pytext::time::OutOfRangeError;
+use wiki_pytext::time::TimeZone;
 
 /// Microseconds in one second, for converting Unix timestamps.
 pub const MICROS_PER_SECOND: i64 = 1_000_000;
@@ -18,24 +17,12 @@ pub(crate) const MICROS_PER_DAY: i64 = 24 * 60 * 60 * MICROS_PER_SECOND;
 /// Returns the current time in `zone`, rounded down to the second.
 /// A pinned Unix timestamp replaces the wall clock.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if the instant is out of range for Python's `datetime` in UTC
-/// or in `zone`. The CLI limits pinned years to 1001–9998 to allow for
-/// any time zone offset.
-pub fn now(pinned: Option<i64>, zone: &TzInfo) -> DateTime {
-    let instant = pinned.unwrap_or_else(clock_seconds);
-    DateTime::fromtimestamp(instant, zone)
-        .expect("the instant of a run should fall in the years Python's datetime holds")
-}
-
-/// Formats the current instant in the wiki's time zone.
-///
-/// # Panics
-///
-/// Panics if [`now`] does.
-pub fn utc_now(policy: &TimestampPolicy, pinned: Option<i64>) -> String {
-    now(pinned, &policy.zone).strftime(&policy.format)
+/// Returns [`OutOfRangeError`] if the year falls outside 1 to 9999 in UTC
+/// or in `zone`.
+pub fn now(pinned: Option<i64>, zone: &TimeZone) -> Result<DateTime, OutOfRangeError> {
+    DateTime::from_unix_seconds(pinned.unwrap_or_else(clock_seconds), zone)
 }
 
 /// Returns the wall clock's instant, in whole seconds since the epoch.

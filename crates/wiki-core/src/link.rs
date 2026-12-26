@@ -395,9 +395,9 @@ pub fn canonical_link_target(
 /// An absolute target replaces the base. Parent components stop at the
 /// root, and exactly two leading slashes form a distinct root.
 pub fn joined(base: &Path, target: &str) -> PathBuf {
-    let (anchor, names) = name::parts(target.as_bytes());
+    let (anchor, names) = path::parts(target.as_bytes());
     let (anchor, mut kept) = if anchor.is_empty() {
-        let (anchor, base) = name::parts(base.as_os_str().as_bytes());
+        let (anchor, base) = path::parts(base.as_os_str().as_bytes());
         (anchor, base.collect::<Vec<_>>())
     } else {
         (anchor, Vec::new())
@@ -414,7 +414,7 @@ pub fn joined(base: &Path, target: &str) -> PathBuf {
     PathBuf::from(OsString::from_vec(bytes))
 }
 
-/// Spells `path` relative to `start`, as in Python's `os.path.relpath`.
+/// Spells `path` relative to `start`.
 ///
 /// Both paths are normalized and absolute. Their shared prefix can contain
 /// non-UTF-8 names because it never appears in the relative path.
@@ -455,7 +455,7 @@ fn text(path: &OsStr) -> &str {
 /// An unclosed link can swallow a whole page. Walking down from the root
 /// avoids rebuilding thousands of missing ancestors from the end.
 fn existing_prefix(path: &Path, accepts: fn(&Path) -> bool) -> PathBuf {
-    let (anchor, names) = name::parts(path.as_os_str().as_bytes());
+    let (anchor, names) = path::parts(path.as_os_str().as_bytes());
     let mut prefix = PathBuf::from(OsStr::from_bytes(anchor));
     for part in names {
         let candidate = prefix.join(OsStr::from_bytes(part));
@@ -470,7 +470,7 @@ fn existing_prefix(path: &Path, accepts: fn(&Path) -> bool) -> PathBuf {
 /// Preserves the anchor, including a leading `//`, even for the root itself.
 fn parent(path: &Path) -> &Path {
     let bytes = path.as_os_str().as_bytes();
-    let (anchor, _) = name::parts(bytes);
+    let (anchor, _) = path::parts(bytes);
     let cut = bytes
         .iter()
         .rposition(|&byte| byte == b'/')

@@ -51,23 +51,28 @@ pub use crate::frontmatter::issue::BlockIssue;
 pub use crate::frontmatter::issue::IssueCause;
 pub use crate::frontmatter::issue::continues_a_scalar;
 pub use crate::frontmatter::read::LineKey;
-pub use crate::frontmatter::read::ReadFieldError;
 pub use crate::frontmatter::read::field_value;
 pub use crate::frontmatter::read::join_lines;
-pub use crate::frontmatter::resolve::ConstructError;
 pub use crate::frontmatter::resolve::ScalarTag;
-pub use crate::frontmatter::scalar::is_plain_safe;
 pub use crate::frontmatter::scalar::quote;
 pub use crate::frontmatter::scalar::short_escape;
 pub use crate::frontmatter::scalar::unquote;
-pub use crate::frontmatter::write::RepairError;
 pub use crate::frontmatter::write::RepairOptions;
 pub use crate::frontmatter::write::build_frontmatter;
 pub use crate::frontmatter::write::folds_structure;
 pub use crate::frontmatter::write::repair_breaks_frontmatter;
 
 const FENCE: &str = "---";
-const BYTE_ORDER_MARK: &str = "\u{feff}";
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// A field was found, but its source has no complete key line.
+/// This can happen when the field ends an unclosed block.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("cannot find a complete key line for frontmatter field {key:?}")]
+pub struct FieldError {
+    /// The field being read or edited.
+    pub key: String,
+}
 
 /// The original text of a frontmatter block, including both fences.
 ///
@@ -203,7 +208,7 @@ pub(crate) fn block_size<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option
 /// Recognizes a frontmatter opener after leading byte order marks.
 /// The caller chooses the line to inspect.
 pub fn is_opening_fence(line: &str) -> bool {
-    text::strip(text::lstrip_chars(line, BYTE_ORDER_MARK)) == FENCE
+    text::strip(line.trim_start_matches(BYTE_ORDER_MARK)) == FENCE
 }
 
 // An indented fence can be part of a block scalar.

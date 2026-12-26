@@ -99,8 +99,10 @@ The install is safe on a vault you already use:
   download leaves the installed Front Matter Title code and manifest in place.
 - Each staged top-level ``.json`` file (like ``community-plugins.json``) is
   created when absent. For top-level arrays, setup appends missing staged
-  items. It merges objects recursively, with staged values winning,
-  including nested arrays. Staged and installed files read for this step
+  items in order. For example, ``1`` and ``1.0`` count as the same number,
+  while ``true`` is a separate value. The order of object keys does not
+  affect this comparison. Setup merges objects recursively. Staged values
+  win, including nested arrays. Staged and installed files read for this step
   must pass the strict JSON checks in :doc:`/configuration`. Duplicate
   keys, non-finite numbers and nesting 128 levels deep stop setup before
   it writes anything.

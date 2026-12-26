@@ -10,26 +10,39 @@ use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::matching;
-use wiki_core::matching::Hit;
+use wiki_core::matching::FileMatch;
 use wiki_core::matching::MatchError;
+use wiki_core::matching::MatchMode;
 use wiki_core::notice::Notice;
 use wiki_core::read::ReadError;
 use wiki_core::walk::WalkError;
+use wiki_pytext::re::Flags;
+use wiki_pytext::re::LineSearch;
+use wiki_pytext::re::Pattern;
 
 use crate::support;
 use crate::support::TestResult;
 use crate::support::Wiki;
 
 impl Wiki {
+    /// Compiles a pattern with the wiki's settings and default flags.
+    fn compile(&self, pattern: &str) -> Result<LineSearch, MatchError> {
+        matching::compile(
+            &self.settings,
+            Pattern::parse(pattern, Flags::default(), false),
+        )
+    }
+
     /// Searches the whole tree and returns the matching source lines.
-    fn lines(&self, pattern: &str) -> Result<Vec<Hit>, MatchError> {
-        let search = matching::compile(&self.settings, pattern, false)?;
-        matching::match_lines(
+    fn lines(&self, pattern: &str) -> Result<Vec<FileMatch>, MatchError> {
+        let search = self.compile(pattern)?;
+        matching::match_scope(
             &mut self.listing(),
             &search,
             "",
             None,
             false,
+            MatchMode::Lines,
             support::running(),
         )
         .result
@@ -51,7 +64,7 @@ fn changes_after_listing_keep_the_other_hits_in_order() -> TestResult {
         ("moved/sub/page.md", "hit old"),
     ])?;
     let context = support::running();
-    let search = matching::compile(&wiki.settings, "^hit", false)?;
+    let search = wiki.compile("^hit")?;
     let files = wiki.tree()?.search_files(false);
 
     fs::write(wiki.root.join("changed.md"), "miss\r\nhit new\r\n")?;
@@ -75,19 +88,19 @@ fn changes_after_listing_keep_the_other_hits_in_order() -> TestResult {
     fs::write(elsewhere.join("sub/page.md"), "hit outside")?;
     symlink(elsewhere, moved)?;
 
-    let run = matching::find_lines(&wiki.root, &files, &search, None, context);
+    let run = matching::match_files(&wiki.root, files, &search, None, MatchMode::Lines, context);
     assert!(run.notices.is_empty(), "{:?}", run.notices);
-    let hits = run.result?;
-    let rows: Vec<_> = hits
-        .iter()
-        .map(|hit| (hit.path.as_str(), hit.line_number, hit.line.as_str()))
-        .collect();
     assert_eq!(
-        rows,
+        run.result?,
         [
-            ("changed.md", 2, "hit new"),
-            ("kept.md", 1, "hit first"),
-            ("kept.md", 3, "hit last"),
+            FileMatch::Lines {
+                path: RelativePath::new("changed.md")?,
+                lines: vec![(2, "hit new".to_owned())],
+            },
+            FileMatch::Lines {
+                path: RelativePath::new("kept.md")?,
+                lines: vec![(1, "hit first".to_owned()), (3, "hit last".to_owned())],
+            },
         ]
     );
     Ok(())
@@ -104,7 +117,7 @@ fn the_first_unreadable_file_limits_the_warnings(workers: usize) -> TestResult {
         ("notes/pipe.md", "hit"),
     ])?;
     let context = support::running();
-    let search = matching::compile(&wiki.settings, "hit", false)?;
+    let search = wiki.compile("hit")?;
     let files = wiki.tree()?.search_files(false);
     let index = wiki.root.join("notes/_index.md");
     let pipe = wiki.root.join("notes/pipe.md");
@@ -118,7 +131,18 @@ fn the_first_unreadable_file_limits_the_warnings(workers: usize) -> TestResult {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()?;
-    let find = || pool.install(|| matching::find_lines(&wiki.root, &files, &search, None, context));
+    let find = || {
+        pool.install(|| {
+            matching::match_files(
+                &wiki.root,
+                files.clone(),
+                &search,
+                None,
+                MatchMode::Lines,
+                context,
+            )
+        })
+    };
     let first = find();
     let before = Notice::ReadSkip {
         path: "before.md".to_owned(),
@@ -183,9 +207,13 @@ fn a_long_line_is_neither_split_nor_truncated() -> TestResult {
     let wiki = Wiki::new(&[("long.md", &format!("intro\n{line}\n"))])?;
     for pattern in ["needle!$", r"(?<=é )needle\b"] {
         let hits = wiki.lines(pattern)?;
-        assert_eq!(hits.len(), 1, "{pattern}");
-        assert_eq!(hits[0].line_number, 2, "{pattern}");
-        assert!(hits[0].line == line, "{pattern}");
+        let [FileMatch::Lines { lines, .. }] = hits.as_slice() else {
+            anyhow::bail!("expected one matching file for {pattern}");
+        };
+        assert!(
+            matches!(lines.as_slice(), [(2, text)] if text == &line),
+            "{pattern}"
+        );
     }
     Ok(())
 }
@@ -194,12 +222,20 @@ fn a_long_line_is_neither_split_nor_truncated() -> TestResult {
 #[test]
 fn a_cancelled_match_returns_no_partial_results() -> TestResult {
     let wiki = Wiki::new(&[("notes/page.md", "hit")])?;
-    let search = matching::compile(&wiki.settings, "hit", false)?;
+    let search = wiki.compile("hit")?;
     let stop = AtomicBool::new(true);
     let context = Context::new(&stop);
-    let files = [RelativePath::new("notes/page.md")?];
-    let scoped = matching::match_lines(&mut wiki.listing(), &search, "notes", None, false, context);
-    let listed = matching::find_lines(&wiki.root, &files, &search, None, context);
+    let files = vec![RelativePath::new("notes/page.md")?];
+    let scoped = matching::match_scope(
+        &mut wiki.listing(),
+        &search,
+        "notes",
+        None,
+        false,
+        MatchMode::Lines,
+        context,
+    );
+    let listed = matching::match_files(&wiki.root, files, &search, None, MatchMode::Lines, context);
     for run in [scoped, listed] {
         assert!(
             matches!(run.result, Err(MatchError::Interrupted(_))),

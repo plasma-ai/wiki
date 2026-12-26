@@ -1,15 +1,9 @@
 Configuration
 =============
 
-``wiki`` reads configuration from the following places:
-
-- the per-wiki settings file, ``.wiki/settings.json``, at the wiki root —
-  naming policy, timestamp rendering, map presentation, title requirements,
-  indexing exclusions, and external link folders for that wiki;
-- the user's config home, ``~/.wiki`` — never a wiki, and 2.0 keeps nothing
-  there (see `The config home: ~/.wiki`_);
-- the environment variables ``OFFLINE_MODE`` and ``TZDIR``, plus the test
-  switch ``WIKI_FREEZE_TIME``.
+Wiki reads the settings at ``.wiki/settings.json`` and the
+`Environment variables`_ below. Settings control page names, timestamps,
+map presentation, titles, indexing and external links.
 
 The per-wiki file doubles as the *declared-root marker*: its presence tells
 every command where the wiki begins. This page covers each surface, plus how
@@ -140,11 +134,11 @@ no line for them and lists them in the document, with the kind
 ``wiki config`` and the merge driver print none, and a wiki that another
 wiki's ``links.external`` admits keeps its warnings for its own runs.
 
-A file that cannot be read fails the same commands with
-``Cannot read .wiki/settings.json (<reason>).`` The reason is the system's own
-(``Permission denied``, ``Too many levels of symbolic links``), ``not a regular
-file`` for a folder or anything else at the path that is not a file, or ``it
-starts with a byte-order mark; remove the mark``. An untracked
+If the settings file is unreadable, these commands report
+``Cannot read .wiki/settings.json: <reason>.`` A system error includes the
+platform's message and error number. A folder, FIFO or socket at this path
+is reported as ``not a regular file``. If the first bytes are a UTF-8 byte-order
+mark, remove it. An untracked
 ``.wiki/settings.json`` link whose target is missing at startup counts as
 a missing file. When init seeds settings or update restores them, it
 replaces the link itself and leaves the target alone.
@@ -292,74 +286,40 @@ are rendered (see :doc:`/guide/generation` for when they are written).
 ``timestamp.timezone``
    IANA zone name (e.g. ``America/New_York``) or ``null``, default ``null``
    (UTC). An empty string has the same effect as ``null``.
-   An unknown zone name is rejected when the policy loads, and so is a
-   zone whose file cannot write stamps: one that cannot be read, one with no
-   TZif data, one cut short or otherwise malformed, one with an offset of a
-   day or more from UTC, one in which a local time is both skipped and
-   repeated, such as a clock set forward an hour and back a second later,
-   and one Python's ``zoneinfo`` reads otherwise than RFC 8536 specifies.
-   The error names the reason. No zone of the current IANA data is refused,
-   as the ``tzdata`` package holds it or as ``zic`` builds it in full. Two
-   that ``zic`` builds otherwise are, since ``zoneinfo`` writes some stamps
-   from them with the wrong time: a zone whose rules end in daylight time
-   all year, and ``America/Ojinaga`` as ``zic`` 2022g builds it slim.
+   Wiki rejects unknown names and unreadable or malformed zone files.
+   A zone must use offsets of less than a day from UTC. Clock changes
+   must be in order and their local time ranges must not overlap. For a
+   stamp without an offset in a skipped or repeated hour, Wiki uses the
+   offset in force just before the change.
+
    A named zone is read from its zone file in the folder the ``TZDIR``
    environment variable names, or, where ``TZDIR`` is not set or is empty,
    in the system's zone folders, ``/usr/share/zoneinfo``,
    ``/usr/lib/zoneinfo``, ``/usr/share/lib/zoneinfo`` and ``/etc/zoneinfo``,
    so a host with none of them and no ``TZDIR`` refuses every named zone.
-   wiki 1.x reads the folders ``PYTHONTZPATH`` lists instead, and could read
-   a zone from the ``tzdata`` Python package.
 
 ``timestamp.format``
    strftime string, default ``%Y-%m-%dT%H:%M:%SZ``. When a ``timezone`` is
    configured and no ``format`` is authored, the default becomes
    ``%Y-%m-%dT%H:%M:%S%:z``, which writes an RFC 3339 stamp such as
-   ``2026-11-25T23:57:25+01:00`` — the stock default's literal ``Z`` asserts
-   UTC, so the swap keeps the rendered offset honest. wiki 1.x writes this
-   default as ``%Y-%m-%dT%H:%M:%S%z``, ``+0100``; its stamps still read, and
-   a wiki that keeps that form sets it as its format. An authored format always
-   passes through untouched (a literal ``Z`` alongside a non-UTC zone is the
-   author's own claim). Five rules are checked when the policy loads, in
-   this order:
+   ``2026-11-25T23:57:25+01:00``. Both ``%z`` and ``%:z`` read
+   ``+0100`` and ``+01:00``. Choose ``%z`` to write the compact form.
+   A literal ``Z`` stays in the output even when the zone is outside UTC.
 
-   - The format is 1,024 characters long or shorter, counted in characters
-     whatever bytes each takes: far longer than any real format, and well
-     within what every reader of the stamps takes. A longer one is rejected
-     before any other rule is checked: ``timestamp.format must be 1024
-     characters or fewer, got "%Y-%m-%d xxxxxxxx..." in
-     .wiki/settings.json.`` (the value shortened here).
-   - The format renders a single non-empty line: empty or whitespace-only
-     values and literal line breaks are rejected. A NUL character is
-     rejected too: a stamp that holds one never reads back.
-   - The format holds only the directives ``%Y``, ``%m``, ``%d``, ``%H``,
-     ``%M``, ``%S``, ``%z``, ``%:z`` and ``%%`` (a percent sign), with
-     literal text around them. ``%z`` writes the offset from UTC as
-     ``+0100`` and ``%:z`` as ``+01:00``, each with the seconds after the
-     minutes where the zone's offset has them; either reads an offset
-     written with the colons or without. Each renders the same text on every
-     machine. Any other ``%`` sequence is rejected by name, a ``%`` that ends
-     the format included: ``Unsupported timestamp.format directive '%b'
-     (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got "%d %b %Y" in
-     .wiki/settings.json.``
-   - No digit comes straight after ``%z`` or ``%:z``: not ``%Y``, ``%m``,
-     ``%d``, ``%H``, ``%M`` or ``%S``, and not a literal digit. A parser can
-     read two digits after the offset as the offset's seconds, so some stamps
-     of such a format would read back as another instant. Put the offset last
-     or follow it with a separator: ``timestamp.format must not follow %z
-     with a digit ('%z%H' does), got "%z%H%M" in .wiki/settings.json.``
-   - The format reads back the stamp it writes. Two fixed instants are
-     rendered in the wiki's zone, parsed under the format and rendered again;
-     a format whose stamp fails to parse or comes back as other text is
-     rejected with that stamp: ``timestamp.format must read back the stamp it
-     writes ('2023 2023' does not), got "%Y %Y" in .wiki/settings.json.`` A
-     directive named twice never parses. A date-only format passes: the
-     comparison is of text, not of instants. The check reads neither the
-     clock nor ``WIKI_FREEZE_TIME``, so a format gets the same verdict on
-     every run. Two instants are a sample, and one case passes them: a
-     format with ``%m`` and ``%d`` but no ``%Y`` reads its date in the year
-     1900, which has no 29 February, so ``wiki lint`` fails each stamp
-     written on a leap day. Name the year in a format that names the day.
+   A format fits on one line of at most 1,024 characters. It must contain
+   some non-whitespace text and cannot contain a NUL character. Use
+   ``%Y``, ``%m``, ``%d``, ``%H``, ``%M``, ``%S`` and one of ``%z`` or
+   ``%:z`` for the date, time and offset. Each field can appear once.
+   Write ``%%`` for a literal percent sign.
+
+   Offsets can include seconds, as in ``+00:09:21``. Put the offset last
+   or separate it from a following digit with punctuation or a space.
+
+   Include ``%Y`` to date revisions. With a year, omitted month and day
+   default to January and the first of the month. Missing clock fields
+   default to zero. Without a year, Wiki can write and check a stamp such
+   as ``02-29`` or ``14:30``, but the stamp cannot establish which revision
+   came first.
 
 Changing ``timestamp.format`` on an existing wiki requires rewriting the
 existing stamps by hand — ``wiki lint`` flags each stamp that no longer
@@ -471,23 +431,14 @@ generated index link block is the hard surface, body prose is not. Scoping
 ``update``, ``lint``, ``map``, ``search``, or ``match`` at or under an excluded
 directory is refused with an error naming the pattern.
 
-Any ``_index.md`` files already inside an excluded subtree become inert
-unmanaged bytes — never rewritten, never deleted. A nested wiki (a
-directory carrying its own ``.wiki/settings.json``) under an excluded
-directory no longer trips the nested-wiki sweep refusal, so a vendored or
-checked-out wiki can sit inside a host wiki once its subtree is excluded.
-From inside the guest a bare invocation reports an ambiguous root (two
-``.wiki/settings.json`` markers on one path), but an explicit
-``--path <guest>`` names the guest's own wiki — a path that is itself a
-declared root never resolves to the enclosing one — so every command can
-drive the guest in place.
+To exclude a folder that Wiki already indexes, add the pattern, run
+``wiki update``, then run ``wiki lint``. Wiki removes the folder's row
+from its parent index and leaves the excluded files alone. Keep any
+``_index.md`` files in the folder. They can contain authored prose.
 
-To exclude an already-indexed subtree: add the pattern, delete any
-``_index.md`` inside the subtree, run ``wiki update`` once, and
-``wiki lint`` to confirm. Older plasma-wiki versions ignore unknown
-settings blocks, so a wiki carrying ``exclude`` silently re-indexes the
-subtree when driven by an old version — upgrade, delete the stray
-``_index.md`` files, and run ``wiki update`` to recover.
+An excluded folder can contain another wiki with its own
+``.wiki/settings.json``. Inside that wiki, automatic discovery reports
+both roots. Use ``--path <guest>`` to select the inner wiki explicitly.
 
 The enclosing git repository's ignore rules are a second exclusion source
 needing no configuration: a path the repo's gitignore fences is excluded
@@ -512,14 +463,12 @@ applies; inside one, an unreadable fence (git off ``PATH``, a broken install)
 is narrated as a note, since the sweep is about to adopt what the repository
 ignores.
 
-Because the fence reads the repository's own rules alone, a personal
-``core.excludesFile`` never changes what is indexed — but it still decides
-what your ``git add`` accepts. A file only you ignore is indexed here and
-gets a generated row that ships while the file cannot, so every other clone
-reds on a broken link your own ``wiki lint`` never shows. Both the sweep that
-mints such a row and the lint that audits it emit a note naming the path and
-the excluding source; the row is still minted, since refusing it would make
-indexing depend on the machine.
+A personal ``core.excludesFile`` rule can stop ``git add`` from picking up a
+page that Wiki indexes. Committing the index without the page can leave
+other clones with a broken link. Both ``wiki update`` and ``wiki lint``
+name the path and the matching rule. If the page belongs in the repository,
+adjust the rule or add the page explicitly with ``git add -f``. Otherwise,
+exclude the page from the wiki too.
 
 ``links`` — external link folders
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -670,31 +619,16 @@ that word a fix stay inside the wiki or under listed folders. The probes
 never read content and never raise (a path the filesystem cannot stat reads
 as missing), and lint output travels (stderr, ``--json``, CI logs): list the
 narrowest folder that holds what you link. Restoring a deleted settings file
-as ``{}`` drops the list, as it drops every other block. A plasma-wiki 1.4.0
-or 1.5.0 clone reads a ``./`` or ``../`` link from the page's folder. On a
-root page the two readings agree, and that clone notes an unlisted or missing
-target rather than failing it. On a nested page every root-relative
-``[[../x]]`` lands inside the wiki under the page-folder reading and fails as
-``relative_link`` — ``[[../src/main.py]]`` from ``notes/meeting.md`` draws
-``(use [[../../src/main.py]] for the path outside the wiki)``, a spelling
-that climbs one folder too far under the root reading — so upgrade every
-clone of a shared wiki together.
+as ``{}`` drops the list, as it drops every other block.
 
 The config home: ``~/.wiki``
 ----------------------------
 
-The user's config home is ``~/.wiki``. wiki 2.0 reads and writes nothing
-there; wiki 1.x keeps its trust store for ``.wiki/wiki.py`` hooks in its
-``settings.json``, and reads the ``WIKI_CONFIG_DIR`` environment variable as
-another folder for it, which 2.0 ignores. Neither your home directory nor
-the config home can serve as a wiki root. This also rules out any folder
-whose ``.wiki`` resolves to the config home. These checks apply to
-``wiki init`` and to explicit ``--path`` values. ``WIKI_CONFIG_DIR`` grants no
-exemption. If it names a ``.wiki`` that holds 1.x's ``settings.json``,
-2.0 reads the folder above it as a wiki root, and ``wiki update`` run below
-that folder would fill it with indexes and frontmatter: delete that
-``settings.json``, which 2.0 does not read, or make ``~/.wiki`` a link to the
-folder.
+Wiki reserves your home directory and ``~/.wiki``. Neither can be a wiki
+root. A project's ``.wiki`` must also resolve to a different directory
+from ``~/.wiki``. These checks keep a settings file in your home from
+turning every project below it into part of one wiki. They apply even
+with ``--path``.
 
 Environment variables
 ---------------------
@@ -717,17 +651,16 @@ Environment variables
    folders.
 
 ``WIKI_FREEZE_TIME``
-   A test switch, not a setting: an RFC 3339 instant, such as
-   ``2026-01-02T03:04:05Z``, that every clock read returns in place of the
-   current time. Stamps render it through the wiki's own ``timestamp`` policy,
-   so two runs given one value write the same bytes whenever they run. The
-   value takes one form — a capital ``T``,
-   an offset of ``Z``, ``+HH:MM`` or ``-HH:MM``, no leap second, at most six
-   fraction digits, a UTC year from 1001 to 9998 — with surrounding whitespace
-   ignored, and an empty value counts as unset. A command reads the variable as
-   it starts, once its command line has parsed. A value of any other form fails
-   the command with exit 2 before it does anything, whether or not it reads the
-   clock and ahead of its own option checks. While the variable is set, each
+   For tests, set the clock to an RFC 3339 instant such as
+   ``2026-01-02T03:04:05Z``. Use a capital ``T``, an offset of ``Z``,
+   ``+HH:MM`` or ``-HH:MM``, and at most six fractional digits. Leap seconds
+   are invalid. The date must fall in years 0001 to 9999 both as written
+   and in UTC. A command that stamps pages also needs a date in that range
+   in the wiki's time zone. The clock rounds down to the whole second.
+
+   Surrounding whitespace is ignored and a blank value counts as unset.
+   An invalid instant fails with exit 2 as soon as the command line parses,
+   even for a command that reads no clock. While the variable is set, each
    command opens stderr with the warning ``warning: WIKI_FREEZE_TIME is set:
    timestamps use its fixed instant, not the clock.`` — if that line appears
    outside a test, unset the variable. Help, ``--version`` and a command line
@@ -753,59 +686,80 @@ Other files under ``.wiki/``
 indexed, and you should not author content there. Besides ``settings.json``
 it holds:
 
-``.wiki/cache/word_counts.v2.json``
-   The derived word-count cache behind ``wiki map``'s counts. Stale entries
-   recompute lazily; the cache directory writes its own ``.gitignore``
-   (containing ``*``), so it never needs host-repo ignore configuration.
-   Safe to delete at any time; it is rebuilt on demand.
+``.wiki/cache/``
+   Wiki creates ``.gitignore`` here with a single ``*`` rule to keep the
+   contents out of Git. It preserves an existing file. If you supply your
+   own rules, make sure they cover the indexes, journals and snapshots.
+   Use a regular file. Git does not follow a link to an ignore file.
+   A link or directory in its place prevents cache writes. Word counts
+   still work, but a search that needs to write its index will fail.
 
-``.wiki/cache/search.v2.db``
+``.wiki/cache/counts.json``
+   Word counts for ``wiki map``. Wiki recalculates stale counts on demand.
+   You can delete this file while Wiki is idle.
+
+``.wiki/cache/pages.db``
    The SQLite FTS5 index for page search, built on the first query
    and refreshed before each one. Search rebuilds an outdated index
-   automatically. It shares the cache directory's ``.gitignore``.
-   SQLite may leave transient ``search.v2.db-wal``,
-   ``search.v2.db-shm`` and ``search.v2.db-journal`` files beside the
+   automatically.
+   SQLite may leave transient ``pages.db-wal``,
+   ``pages.db-shm`` and ``pages.db-journal`` files beside the
    database. To relocate the cache, move the folder and link the folder
    as a unit. To reset the index, stop all searches and move the database
    and its journals aside together. See :doc:`/guide/structure` for recovery.
 
 ``.wiki/cache/retrieval.v9.db``
-   The separate SQLite index for passage search and entity and topic maps.
-   Wiki refreshes it on demand. Keep its journals with it as for the page
-   index.
+   The SQLite index for passage search and entity and topic maps. The
+   number identifies the database format. Each format has its own file so
+   tools reading different formats can use the same wiki. Wiki refreshes
+   the index on demand. Keep its journals with it as for the page index.
 
 ``.wiki/cache/snapshots/``
    Read-only copies of the passage index created by ``wiki update --snapshot``.
    Save any you need before clearing the cache. See :doc:`/guide/structure`.
 
-``.wiki/cache/word_counts.json`` and ``.wiki/cache/search.db``
-   The word-count cache and ``wiki search`` index of wiki 1.x, present only
-   where 1.x has run. Wiki 2.0 leaves them alone. To reset the 1.x index,
-   stop all searches and move ``search.db`` and its journals aside together.
-
 ``.wiki/obsidian/``
    The staged Obsidian configuration template that ``wiki init`` and
    ``wiki config`` install into ``.obsidian/``. See :doc:`/guide/obsidian`.
-
-``.wiki/wiki.py``
-   A hook of wiki 1.x, which ran its Python class in place of the engine once
-   you trusted the wiki. wiki 2.0 runs no hook: every command refuses a wiki
-   that holds one, with exit 2, naming it (``the wiki has a hook, "<path>",
-   and this version of wiki runs no hook``). Only the git merge driver merges
-   such a wiki, without the hook (see :doc:`/guide/merge-driver`). Remove the
-   file, or stay on 1.x for a wiki that needs it.
 
 The settings marker also drives the git merge driver: ``wiki _merge``
 dispatches an ``_index.md`` to the index-aware merge, and settles a page's
 stamps before its text merge, only when the file sits below a declared root
 — see :doc:`/guide/merge-driver`.
 
-Legacy layout
-~~~~~~~~~~~~~
+.. _upgrade-wiki:
 
-A wiki whose settings live at the legacy ``_config/settings.json`` location
-makes every sweep-planning command (``init``, ``update``, ``update --check``,
-``new``, ``lint``, ``config``) refuse with a migration message:
-move ``_config/`` to ``.wiki/``, run ``wiki config``, then ``wiki update``.
-Read paths (``read``, ``search``, ``match``, ``map``) keep working in the
-meantime — a half-working wiki is the migration signature.
+Upgrading an existing wiki
+--------------------------
+
+Keep your Markdown and ``.wiki/settings.json`` in place. Wiki builds its
+own caches on demand. If you also run Wiki 1.x, its ``word_counts.json``
+and ``search.db`` files can stay in the same cache directory.
+
+Upgrade the writers on a shared wiki together. Wiki quotes generated
+names such as ``007`` and ``off`` to keep them strings in YAML readers.
+Alternating with a 1.x writer can toggle the quotes on each update.
+
+If you set ``WIKI_CONFIG_DIR`` for the 1.x hook trust store, check the
+directory before running Wiki. The variable has no effect on root
+discovery. A trust store at ``somewhere/.wiki/settings.json`` outside
+your home configuration can make ``somewhere`` look like a wiki. Back
+up the trust store and move it outside any ``.wiki`` directory. If you
+still run 1.x, point its ``WIKI_CONFIG_DIR`` at the new location.
+
+For named time zones, set ``TZDIR`` if you relied on ``PYTHONTZPATH``
+or the Python ``tzdata`` package. Choose a single directory containing
+the zone files.
+
+A ``.wiki/wiki.py`` hook can change how a wiki is processed. Commands
+refuse a wiki with a hook and report its location. The Git merge driver
+can still merge pages without running the hook (see :doc:`/guide/merge-driver`).
+Keep using 1.x if the wiki depends on the hook. Otherwise back up the file
+and move it outside the wiki.
+
+If the wiki contains ``_config/settings.json``, Wiki stops before it can
+apply default settings or index the configuration folder. Back up
+``_config/`` and any existing ``.wiki/`` folder outside the wiki. If
+``.wiki/`` is absent, rename ``_config/`` to ``.wiki/``. If both exist,
+reconcile their settings and staged files in ``.wiki/``, then move
+``_config/`` outside the wiki. Run ``wiki config`` and ``wiki update``.

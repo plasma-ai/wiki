@@ -8,7 +8,6 @@ mod index;
 mod markdown;
 mod page;
 mod read;
-mod resolve;
 mod scalar;
 mod scan;
 mod span;

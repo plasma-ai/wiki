@@ -12,7 +12,11 @@ fn quoting_protects_text_a_reader_could_misinterpret() {
     for (text, written) in [
         ("rock 'n roll", "rock 'n roll"),
         ("https://example.com/a#b", "https://example.com/a#b"),
-        ("2000-02-29", "2000-02-29"),
+        ("2000-02-29", "'2000-02-29'"),
+        ("2026-2-4", "'2026-2-4'"),
+        ("09", "'09'"),
+        ("0o12", "'0o12'"),
+        ("1e9", "'1e9'"),
         ("1900-02-29", "'1900-02-29'"),
         ("a: b", "'a: b'"),
         ("ends:", "'ends:'"),
@@ -47,5 +51,6 @@ proptest! {
             return Err(TestCaseError::fail(format!("{quoted:?}: {:?}", block.issues)));
         };
         prop_assert_eq!(&scalar.text, &text);
+        prop_assert_eq!(&scalar.tag, "tag:yaml.org,2002:str");
     }
 }

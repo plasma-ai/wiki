@@ -118,6 +118,12 @@ root index's ``name:`` field (falling back to the folder name). ``wiki
 update`` owns each entry's ``name:`` field and rewrites the H1 heading to
 match — to rename an entry, move its file rather than editing ``name:``.
 
+When Wiki writes a name, seeds a title from a heading or creates a
+description, it quotes text that a YAML reader could treat as a different
+type. For example, ``name: '007'`` keeps its leading zeros and
+``title: 'Yes'`` stays a word. A timestamp such as
+``created: 2026-01-01T00:00:00Z`` stays a date and time.
+
 Names are lenient by default: spaces, dashes, mixed case, and Unicode are all
 valid. Only characters that would break the wiki's structure are always
 rejected — ``/``, ``*``, ``\``, ``[``, ``]``, ``|``, and ``#`` — along with

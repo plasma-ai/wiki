@@ -174,8 +174,8 @@ impl NamingPolicy {
                 pattern
                     .try_fullmatch(name)
                     .map_err(|source| ValidateNameError::Search {
-                        pattern: settings::quoted(pattern.as_str()),
-                        name: settings::quoted(name),
+                        pattern: settings::as_json(pattern.as_str()),
+                        name: settings::as_json(name),
                         source,
                     })?;
             if matched.is_none() {
@@ -203,8 +203,7 @@ fn characters(value: &Value, key: &'static str) -> Result<BTreeSet<char>, CheckS
 
 fn compile(pattern: &str) -> Result<Pattern, CheckSettingsError> {
     Pattern::new(pattern, Flags::default()).map_err(|error| match error {
-        CompileError::Invalid { .. } => CheckSettingsError::InvalidPattern(error.to_string()),
-        CompileError::Digits(_) => CheckSettingsError::PatternDigits(error.to_string()),
+        CompileError::Invalid(_) => CheckSettingsError::InvalidPattern(error.to_string()),
         CompileError::Unsupported { .. } | CompileError::Native(_) => {
             CheckSettingsError::UnsupportedPattern(Arc::new(error))
         }

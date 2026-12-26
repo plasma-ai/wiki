@@ -167,7 +167,7 @@ impl FileSearch<'_> {
             LineKey::Composed(_) => false,
             LineKey::Unkeyed => true,
             LineKey::Grammar => {
-                let line = text::lstrip_chars(lines[number - 1], "\u{feff}");
+                let line = lines[number - 1].trim_start_matches('\u{feff}');
                 wiki_format::key_of(line).is_none()
             }
         };

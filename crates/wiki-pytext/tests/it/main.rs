@@ -7,8 +7,6 @@
 )]
 
 mod codec;
-mod difflib;
-mod float;
 mod json;
 mod path;
 mod re;

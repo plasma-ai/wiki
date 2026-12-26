@@ -10,6 +10,8 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
+use wiki_format::FieldError;
+
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::filesystem;
@@ -22,7 +24,6 @@ use crate::read;
 use crate::read::ReadError;
 use crate::relative::RelativePath;
 use crate::run::Run;
-use crate::stamp::StampError;
 
 /// A failure while applying a plan.
 #[derive(Debug, thiserror::Error)]
@@ -32,7 +33,7 @@ pub enum ApplyError {
     Read(#[from] ReadError),
     /// The frontmatter cannot be stamped.
     #[error(transparent)]
-    Stamp(#[from] StampError),
+    Stamp(#[from] FieldError),
     /// The write fails while the parent folder still exists.
     #[error(transparent)]
     Write(WriteAtomicError),
@@ -177,7 +178,7 @@ pub(crate) fn write_changes(
     Ok(())
 }
 
-fn stamped<'t>(planned: &'t str, now: &str) -> Result<Cow<'t, str>, StampError> {
+fn stamped<'t>(planned: &'t str, now: &str) -> Result<Cow<'t, str>, FieldError> {
     let (Some(block), _) = wiki_format::parse_page(planned) else {
         return Ok(Cow::Borrowed(planned));
     };
@@ -204,9 +205,9 @@ fn publish(
         WriteAtomicError::Interrupted(interrupted) => {
             return Err(ApplyError::Interrupted(*interrupted));
         }
-        WriteAtomicError::Os { error, .. }
-        | WriteAtomicError::Write { error }
-        | WriteAtomicError::Replace { error, .. } => error.kind() == io::ErrorKind::NotFound,
+        WriteAtomicError::Os { error, .. } | WriteAtomicError::Replace { error, .. } => {
+            error.kind() == io::ErrorKind::NotFound
+        }
     };
     if missing || rustix::fs::fstat(parent).is_ok_and(|stat| stat.st_nlink == 0) {
         Ok(missing_parent(write))

@@ -109,7 +109,13 @@ fn an_unwritable_stdout_is_an_error() -> TestResult {
         let output = sandbox.observe(command)?;
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
         if !closed {
-            assert_eq!(output.stderr, "error: [Errno 9] Bad file descriptor\n");
+            assert_eq!(
+                output.stderr,
+                format!(
+                    "error: cannot write to stdout: {}\n",
+                    io::Error::from_raw_os_error(libc::EBADF)
+                )
+            );
         }
     }
     Ok(())
@@ -124,7 +130,13 @@ fn a_full_device_is_an_error() -> TestResult {
     command.stdout(fs::File::create("/dev/full")?);
     let output = sandbox.observe(command)?;
     assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(output.stderr, "error: [Errno 28] No space left on device\n");
+    assert_eq!(
+        output.stderr,
+        format!(
+            "error: cannot write to stdout: {}\n",
+            io::Error::from_raw_os_error(libc::ENOSPC)
+        )
+    );
     Ok(())
 }
 
@@ -147,8 +159,8 @@ fn a_partial_write_reports_would_block() -> TestResult {
     assert_eq!(
         String::from_utf8(output.stderr)?,
         format!(
-            "error: [Errno {}] write could not complete without blocking\n",
-            libc::EAGAIN
+            "error: cannot write to stdout: {}\n",
+            io::Error::from_raw_os_error(libc::EAGAIN)
         )
     );
     let mut prefix = Vec::new();
@@ -345,23 +357,6 @@ fn an_index_refusal_quotes_both_names() -> TestResult {
     assert_eq!(
         output.stderr,
         "error: Cannot read 'sub\\nerror: fake/_index.md' (the same file as 'page\\tname.md').\n"
-    );
-    Ok(())
-}
-
-/// Checks that a failed probe read prints its OS cause once on a separate line.
-#[cfg(feature = "probe")]
-#[test]
-fn a_failed_stdin_read_names_its_cause() -> TestResult {
-    let sandbox = Sandbox::new()?;
-    let mut command = sandbox.command(&["_probe"]);
-    command.stdin(fs::File::open(sandbox.work())?);
-    let output = sandbox.observe(command)?;
-    assert_eq!(output.status.code(), Some(2), "{output}");
-    assert_eq!(output.stdout, "");
-    assert_eq!(
-        output.stderr,
-        "error: cannot read from stdin\ncaused by: Is a directory (os error 21)\n"
     );
     Ok(())
 }

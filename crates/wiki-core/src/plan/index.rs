@@ -11,6 +11,7 @@ use std::path::Path;
 
 use rayon::iter::IndexedParallelIterator as _;
 use rayon::iter::IntoParallelRefIterator as _;
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
 use wiki_format::Index;
 use wiki_format::IndexDelimiter;
@@ -32,7 +33,6 @@ use crate::plan::Listed;
 use crate::plan::PageStage;
 use crate::plan::Plan;
 use crate::plan::PlanError;
-use crate::plan::PlanPageError;
 use crate::plan::Position;
 use crate::plan::Retain;
 use crate::plan::Source;
@@ -92,7 +92,7 @@ enum IndexAction {
 struct Header {
     frontmatter: Frontmatter,
     // Report a failed title read only when rendering needs the heading.
-    heading: Result<String, PlanPageError>,
+    heading: Result<String, FieldError>,
 }
 
 /// A folder and its index while both source and proposed text are available.
@@ -321,14 +321,9 @@ fn draft_index(
         .and_then(|text| wiki_format::parse_page(text).0);
     // Use the block already read so a concurrent edit cannot change the name.
     let name = if folder.is_root() {
-        name::root_name_from(root, block.as_ref()).map_err(|error| match error {
-            name::ReadRootNameError::Field(error) => {
-                PlanError::Index(PlanPageError::from_field(error))
-            }
-            error => PlanError::RootName(error),
-        })?
+        name::root_name_from(root, block.as_ref()).map_err(PlanError::RootName)?
     } else {
-        name::entry_name(root, folder)
+        name::folder_name(folder)
     };
     let conflicted = source.text.as_deref().is_some_and(conflict::is_conflicted);
     let file = IndexFile {
@@ -369,9 +364,7 @@ impl IndexFile {
             return Ok(unchanged(IndexAction::Skip(notice)));
         }
         let plan = if let Some(read) = &self.block {
-            match block::repair(read, &name, now, titles_required)
-                .map_err(|error| PlanError::Index(error.into()))?
-            {
+            match block::repair(read, &name, now, titles_required)? {
                 Repair::Refused(reason) => {
                     return Ok(unchanged(IndexAction::RefuseRepair(reason)));
                 }
@@ -394,7 +387,7 @@ impl IndexFile {
         );
         let heading = plan
             .written
-            .and_then(|written| written.title().map_err(PlanPageError::from_field))
+            .and_then(|written| written.title())
             .map(|title| if title.is_empty() { name } else { title });
         Ok((
             IndexAction::Render(Box::new(Header {

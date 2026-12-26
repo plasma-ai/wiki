@@ -35,8 +35,6 @@ fn scripts_complete_only_public_commands(shell: &str, registration: &str) -> Tes
     ] {
         assert!(script.contains(word), "{shell} lacks {word}");
     }
-    for name in ["_merge", "_probe"] {
-        assert!(!script.contains(name), "{shell} exposes {name}");
-    }
+    assert!(!script.contains("_merge"), "{shell} exposes _merge");
     Ok(())
 }

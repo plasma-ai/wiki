@@ -8,10 +8,9 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
-use wiki_pytext::text;
+use wiki_format::FieldError;
 
 use crate::child::RunChildError;
-use crate::clock;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
@@ -21,7 +20,6 @@ use crate::link::FenceOwner;
 use crate::link::LinkWikiError;
 use crate::link::Links;
 use crate::link::SharedFence;
-use crate::lint::CheckFileError;
 use crate::lint::Checks;
 use crate::lint::Findings;
 use crate::lint::FolderFindings;
@@ -71,7 +69,7 @@ pub enum LintError {
     /// The scope lies inside a nested wiki.
     #[error(transparent)]
     Nested(#[from] RefuseNestedWikiError),
-    /// The layout, tracked settings or untrackable rows failed a sweep check.
+    /// A sweep check, stamp or settings restore fails.
     #[error(transparent)]
     Sweep(SweepError),
     /// Git could not run a merge driver probe.
@@ -88,7 +86,7 @@ pub enum LintError {
     Plan(PlanError),
     /// A frontmatter field lacks a key line.
     #[error(transparent)]
-    File(#[from] CheckFileError),
+    File(#[from] FieldError),
     /// Checking a link failed.
     #[error(transparent)]
     Links(LinkWikiError),
@@ -126,10 +124,6 @@ from_interruptible!(LintError, LinkWikiError, Links);
 /// sweep checks, Git probes, the walk or planning. If those succeed, [`pass`]
 /// returns the first check failure in walk order. Earlier notices stay in the
 /// [`Run`].
-///
-/// # Panics
-///
-/// Panics if `pinned` falls outside the range of [`clock::now`].
 pub fn lint(
     listing: &mut Listing<'_>,
     settings: &Settings,
@@ -173,7 +167,7 @@ fn check_scope(
     link::refuse_aliased_link_folders(root, links.folders()).map_err(LintError::Settings)?;
     let scope = name::resolve_scope(listing, name, context, notices)?;
     name::refuse_enclosing_wiki(root, &scope)?;
-    sweep::refuse_legacy_layout(root)?;
+    sweep::check_layout(root)?;
     sweep::refuse_lost_settings(git, root, Asked::NotYet, context)?;
     warn_merge_wiring(listing, context, notices)?;
 
@@ -190,7 +184,7 @@ fn check_scope(
     let policy = settings.timestamp().map_err(LintError::Settings)?;
     let titles_required = settings.titles_required().map_err(LintError::Settings)?;
     let strict = settings.lint_strict().map_err(LintError::Settings)?;
-    let now = clock::utc_now(policy, pinned);
+    let now = sweep::stamp(policy, pinned)?;
     let tree = match walked {
         Some(tree) => tree,
         None => listing.timed_walk(&scope, context, notices)?,
@@ -392,13 +386,15 @@ fn warn_merge_wiring(
     };
     // git answers one `<path>: merge: <value>` line for each path.
     let attributes = String::from_utf8_lossy(&attributes);
-    let lines: Vec<&str> = text::splitlines(&attributes).collect();
-    let mapped = |path: &str| lines.contains(&format!("{path}: merge: wiki").as_str());
+    let mapped = |path: &str| {
+        let expected = format!("{path}: merge: wiki");
+        attributes.lines().any(|line| line == expected)
+    };
     if !mapped(INDEX) {
         return Ok(());
     }
     let driver = git.read(root, &["config", "--get", "merge.wiki.driver"], context)?;
-    if driver.is_none_or(|driver| driver.is_empty()) {
+    if driver.is_none_or(|driver| driver.trim_ascii().is_empty()) {
         notices.push(Notice::MergeDriverUnconfigured);
     }
     if !mapped(PAGE_PROBE) && !listing.ignores_wiki(context, notices)? {

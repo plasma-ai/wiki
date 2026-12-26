@@ -49,9 +49,6 @@ pub use crate::map::indexes::Indexes;
 pub use crate::map::row::CATEGORY_LABEL;
 pub(crate) use crate::map::row::parse_category;
 
-/// Both passes stop at CPython's default recursion limit, counting the scope.
-const RECURSION_LIMIT: u64 = 1_000;
-
 /// The entries and details to show in a map.
 #[derive(Debug, Clone, Default)]
 pub struct MapOptions {
@@ -94,11 +91,11 @@ pub struct Map {
 /// The size of the rendered tree (`map --stat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapStat {
-    /// Line count matching Python `splitlines()`.
+    /// Number of lines in the rendered map.
     pub lines: usize,
-    /// Unicode code-point count matching Python `len()`.
+    /// Number of Unicode code points.
     pub chars: usize,
-    /// Whitespace-separated word count matching Python `split()`.
+    /// Number of whitespace-separated words.
     pub words: usize,
     /// Whether the scope's index lacks a clear delimiter.
     pub markerless: bool,
@@ -125,9 +122,6 @@ pub enum MapError {
     /// The name of an unindexed scope cannot be read.
     #[error(transparent)]
     RootName(ReadRootNameError),
-    /// The rows lead deeper than the recursion limit.
-    #[error("maximum recursion depth exceeded")]
-    Recursion,
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -228,8 +222,8 @@ fn build<R: Rows>(
 ///
 /// Returns [`MapError::Walk`] for a failed listing or invalid index,
 /// [`MapError::Read`] for an unreadable index, [`MapError::RootName`] when
-/// an unindexed root's name is not UTF-8, [`MapError::Recursion`] at the
-/// recursion limit, or [`MapError::Interrupted`] when the run is asked to stop.
+/// an unindexed root's name is not UTF-8, or [`MapError::Interrupted`] when
+/// the run is asked to stop.
 ///
 /// # Panics
 ///
@@ -264,10 +258,10 @@ fn render_rows<R: Rows>(
             matching: HashSet::new(),
         };
         if tree.view.options.category.is_some() {
-            tree.find_matches(scope, 0)?;
+            tree.find_matches(scope)?;
         }
         let mut rows = R::default();
-        tree.render_folder(scope, 0, &mut String::new(), &mut rows)?;
+        tree.render(scope, &mut rows)?;
         let markerless = tree.warn_markerless(scope)?;
         tree.indexes.checks.verify(tree.listing, context)?;
         Ok(rows.finish(markerless))
@@ -282,81 +276,95 @@ struct Tree<'a, 'l> {
     notices: &'a mut Vec<Notice>,
     view: View<'a>,
     /// Folders with at least one matching row anywhere below them.
-    matching: HashSet<String>,
+    matching: HashSet<Box<str>>,
 }
 
 impl Tree<'_, '_> {
-    fn find_matches(&mut self, folder: &str, depth: u64) -> Result<bool, MapError> {
-        let Some(index) = self.open(folder, depth)? else {
-            return Ok(false);
-        };
-        let mut found = false;
-        for row in &index.rows {
-            self.context.check_interrupt()?;
-            // Keep visiting children after a match. They need their own
-            // entries in the set, and a later index can still fail.
-            found |= row.matches(self.view.options);
-            if let Some(child) = row.child_to_visit() {
-                found |= self.find_matches(&child.path, depth + 1)?;
+    fn find_matches(&mut self, scope: &str) -> Result<(), MapError> {
+        let mut pending = vec![Box::<str>::from(scope)];
+        while let Some(folder) = pending.pop() {
+            let Some(index) = self.open(&folder)? else {
+                continue;
+            };
+            // Push in reverse so an unreadable child fails in index order.
+            let mut found = false;
+            for row in index.rows.iter().rev() {
+                self.context.check_interrupt()?;
+                found |= row.matches(self.view.options);
+                if let Some(child) = row.child_to_visit() {
+                    pending.push(child.path.clone());
+                }
             }
-        }
-        if found {
-            self.matching.insert(folder.to_owned());
-        }
-        Ok(found)
-    }
-
-    fn render_folder(
-        &mut self,
-        folder: &str,
-        depth: u64,
-        indent: &mut String,
-        rows: &mut impl Rows,
-    ) -> Result<(), MapError> {
-        let Some(index) = self.open(folder, depth)? else {
-            if depth == 0 {
-                let path =
-                    RelativePath::new(folder).expect("the scope should be a path below the root");
-                let name = if path.is_root() {
-                    name::root_name_from(self.listing.root(), None).map_err(MapError::RootName)?
-                } else {
-                    name::entry_name(self.listing.root(), &path)
-                };
-                rows.row(|out| {
-                    let _ = write!(out, "{name}/ (unindexed)");
-                });
-            }
-            return Ok(());
-        };
-        for row in &index.rows {
-            self.context.check_interrupt()?;
-            if row.matches(self.view.options)
-                || matches!(&row.target, Target::Folder(Some(child))
-                    if child.has_index && self.matching.contains(child.path.as_ref()))
-            {
-                rows.row(|out| self.view.write_row(out, indent, row));
-            }
-
-            // A hidden folder still gives its delimiter warning.
-            if let Some(child) = row.child_to_visit()
-                && self.view.options.depth.is_none_or(|limit| depth < limit)
-            {
-                self.warn_markerless(&child.path)?;
-                if child.has_index {
-                    let start = indent.len();
-                    indent.push_str(&self.view.policy.indent);
-                    self.render_folder(&child.path, depth + 1, indent, rows)?;
-                    indent.truncate(start);
+            if found {
+                // Every match makes the folders leading to it visible.
+                let mut path = folder.as_ref();
+                while path != scope && self.matching.insert(path.into()) {
+                    let Some((parent, _)) = path.rsplit_once('/') else {
+                        break;
+                    };
+                    path = parent;
                 }
             }
         }
         Ok(())
     }
 
-    fn open(&mut self, folder: &str, depth: u64) -> Result<Option<Arc<Parsed>>, MapError> {
-        if depth >= RECURSION_LIMIT {
-            return Err(MapError::Recursion);
+    fn render(&mut self, scope: &str, rows: &mut impl Rows) -> Result<(), MapError> {
+        let Some(index) = self.open(scope)? else {
+            let path = RelativePath::new(scope).expect("the scope should be a path below the root");
+            let name = if path.is_root() {
+                name::root_name_from(self.listing.root(), None).map_err(MapError::RootName)?
+            } else {
+                name::folder_name(&path)
+            };
+            rows.row(|out| {
+                let _ = write!(out, "{name}/ (unindexed)");
+            });
+            return Ok(());
+        };
+
+        // Each parent resumes at the row after the folder we descended into.
+        let mut stack = vec![(index, 0)];
+        let mut indent = String::new();
+        while let Some((index, start)) = stack.pop() {
+            let depth = stack.len();
+            indent.truncate(depth * self.view.policy.indent.len());
+            for (position, row) in index.rows.iter().enumerate().skip(start) {
+                self.context.check_interrupt()?;
+                if row.matches(self.view.options)
+                    || matches!(&row.target, Target::Folder(Some(child))
+                        if child.has_index && self.matching.contains(&child.path))
+                {
+                    rows.row(|out| self.view.write_row(out, &indent, row));
+                }
+
+                let Some(child) = row.child_to_visit() else {
+                    continue;
+                };
+                if self
+                    .view
+                    .options
+                    .depth
+                    .is_some_and(|limit| depth as u64 >= limit)
+                {
+                    continue;
+                }
+                // A hidden folder still gives its delimiter warning.
+                self.warn_markerless(&child.path)?;
+                if child.has_index
+                    && let Some(child) = self.open(&child.path)?
+                {
+                    stack.push((index, position + 1));
+                    stack.push((child, 0));
+                    indent.push_str(&self.view.policy.indent);
+                    break;
+                }
+            }
         }
+        Ok(())
+    }
+
+    fn open(&mut self, folder: &str) -> Result<Option<Arc<Parsed>>, MapError> {
         self.context.check_interrupt()?;
         self.indexed(folder)?.open()
     }

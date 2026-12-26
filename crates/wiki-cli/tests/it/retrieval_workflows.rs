@@ -190,17 +190,32 @@ fn changing_the_stamp_format_refreshes_unchanged_pages() -> TestResult {
         "report.md",
         "---\ncreated: 2024-03-04T01:00:00Z\n---\nBudget.\n",
     )])?;
+    let settings = sandbox.work().join(".wiki/settings.json");
+    fs::write(
+        &settings,
+        r#"{"timestamp":{"format":"%Y-%m-%dT%H:%M:%S%z"}}"#,
+    )?;
     let first = sandbox.run(&["update", "--snapshot"])?;
     assert!(first.status.success(), "{first}");
     let id = first.stdout.strip_suffix('\n').expect("snapshot ID");
     let query = ["search", "budget", "--as-of", "2024-03-31"];
     assert_eq!(paths(&document(&sandbox, &query)?), ["report.md"]);
 
-    // With the day before the month, the same bytes now name April 3.
+    // The stamp supplies its own offset. Changing the zone for future
+    // writes leaves the saved index reusable.
+    fs::write(sandbox.home().join("East"), east_zone())?;
     fs::write(
-        sandbox.work().join(".wiki/settings.json"),
-        r#"{"timestamp":{"format":"%Y-%d-%mT%H:%M:%SZ"}}"#,
+        &settings,
+        r#"{"timestamp":{"format":"%Y-%m-%dT%H:%M:%S%z","timezone":"East"}}"#,
     )?;
+    let mut command = sandbox.command(&["update", "--snapshot"]);
+    command.env("TZDIR", sandbox.home());
+    let unchanged = sandbox.observe(command)?;
+    assert!(unchanged.status.success(), "{unchanged}");
+    assert_eq!(unchanged.stdout, first.stdout);
+
+    // With the day before the month, the same bytes now name April 3.
+    fs::write(settings, r#"{"timestamp":{"format":"%Y-%d-%mT%H:%M:%SZ"}}"#)?;
     let live = sandbox.run(&query)?;
     assert_eq!(live.status.code(), Some(1), "{live}");
     let second = sandbox.run(&["update", "--snapshot"])?;
