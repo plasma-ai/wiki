@@ -263,8 +263,15 @@ fn between(
     ))
 }
 
-/// Reads a date at the start of the phrase and counts the words it used.
+/// Counts the optional article as part of a complete date phrase.
 fn leading_date(words: &[&str], reference: Option<i64>) -> Option<(usize, DateRange)> {
+    let rest = words.strip_prefix(&["the"]).unwrap_or(words);
+    let (count, date) = date_range(rest, reference)?;
+    Some((words.len() - rest.len() + count, date))
+}
+
+/// Reads an ISO, English or relative date at the start of the phrase.
+fn date_range(words: &[&str], reference: Option<i64>) -> Option<(usize, DateRange)> {
     const DATE_WIDTH: usize = "YYYY-MM-DD".len();
     let first = *words.first()?;
     if first.len() >= DATE_WIDTH
@@ -290,15 +297,11 @@ fn leading_date(words: &[&str], reference: Option<i64>) -> Option<(usize, DateRa
             temporal::parse_range(&words[..count].join(" ")).ok()?,
         ));
     }
-    let skip = usize::from(first == "the");
-    let rest = &words[skip..];
-    if let [first, second, ..] = rest
+    if let [first, second, ..] = words
         && let Some(month) = temporal::parse_month_name(first)
         && let Some(year) = temporal::parse_year_number(second)
     {
-        return Some((2 + skip, DateRange::month(year, month)?));
+        return Some((2, DateRange::month(year, month)?));
     }
-    let (count, date) =
-        temporal::english_day(rest).or_else(|| relative::leading_date(rest, reference?))?;
-    Some((count + skip, date))
+    temporal::english_day(words).or_else(|| relative::leading_date(words, reference?))
 }
