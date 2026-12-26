@@ -48,18 +48,12 @@ pub struct RetrievalBuildStats {
     pub entities: usize,
     /// Total links between chunks.
     pub edges: usize,
-    /// Whether the secondary stemmed index is populated.
-    pub porter_enabled: bool,
     /// The identifier of the snapshot, if requested.
     pub snapshot_id: Option<String>,
 }
 
 impl RetrievalBuildStats {
-    fn read(
-        connection: &Connection,
-        porter_enabled: bool,
-        snapshot_id: Option<String>,
-    ) -> Result<Self, SearchError> {
+    fn read(connection: &Connection, snapshot_id: Option<String>) -> Result<Self, SearchError> {
         let count = |sql| {
             connection
                 .query_row(sql, (), |row| row.get::<_, i64>(0))
@@ -70,7 +64,6 @@ impl RetrievalBuildStats {
             chunks: count("SELECT count(*) FROM chunks")?,
             entities: count("SELECT count(*) FROM entities")?,
             edges: count("SELECT count(*) FROM edges")?,
-            porter_enabled,
             snapshot_id,
         })
     }
@@ -174,7 +167,7 @@ pub(crate) fn rebuild(
     let snapshot_id = folder
         .map(|folder| store::publish(&folder, &connection, context))
         .transpose()?;
-    RetrievalBuildStats::read(&connection, include_porter, snapshot_id)
+    RetrievalBuildStats::read(&connection, snapshot_id)
 }
 
 /// Pins a read transaction before releasing the retrieval lock.

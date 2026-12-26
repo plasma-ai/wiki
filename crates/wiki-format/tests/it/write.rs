@@ -1,8 +1,9 @@
 //! Repair, initial values and edits to an existing block.
 
 use test_case::test_case;
+use wiki_format::FieldError;
+use wiki_format::FieldValue;
 use wiki_format::Frontmatter;
-use wiki_format::RepairError;
 use wiki_format::RepairOptions;
 use wiki_format::build_frontmatter;
 use wiki_format::repair_breaks_frontmatter;
@@ -23,6 +24,30 @@ fn repair(before: &Frontmatter, name: &str) -> TestResult<Frontmatter> {
     assert!(after.issues().is_empty(), "{:?}", after.issues());
     assert_eq!(after.repair(name, "later", REPAIR)?, after);
     Ok(after)
+}
+
+/// Checks the YAML types a reader sees after creation and repair.
+#[test_case("007", "Yes", "2024-02-29"; "number boolean and date")]
+#[test_case("null", "12:34", "false"; "null time and boolean")]
+fn generated_text_and_stamps_keep_their_types(name: &str, title: &str, desc: &str) -> TestResult {
+    let created = "2024-02-29T12:34:56Z";
+    let custom = "2026-31-01";
+    let page = build_frontmatter(name, created, custom, desc).seed_title(title);
+    let page = repair(&page, name)?;
+    for (key, expected, tag) in [
+        ("name", name, "str"),
+        ("title", title, "str"),
+        ("desc", desc, "str"),
+        ("created", created, "timestamp"),
+        ("updated", custom, "str"),
+    ] {
+        let Some(FieldValue::Scalar(value)) = page.block().field(key) else {
+            panic!("missing {key} in {}", page.as_str());
+        };
+        assert_eq!(value.tag, format!("tag:yaml.org,2002:{tag}"), "{key}");
+        assert_eq!(value.text, expected, "{key}");
+    }
+    Ok(())
 }
 
 /// Checks that repair moves whole fields in schema order and leaves the page body untouched.
@@ -265,7 +290,9 @@ fn fallback_finds_a_marked_stamp() -> TestResult {
 fn an_open_final_field_names_the_key_that_cannot_be_edited() {
     for key in ["name", "desc", "created", "updated", "title", "category"] {
         let page = Frontmatter::new(format!("---\nk: v\n{key}:"));
-        let error = Err(RepairError::NoKeyLine(key.to_owned()));
+        let error = Err(FieldError {
+            key: key.to_owned(),
+        });
         assert_eq!(page.repair("p", "now", REPAIR), error, "{key}");
         if matches!(key, "created" | "updated") {
             assert_eq!(page.restamp(key, "now"), error);

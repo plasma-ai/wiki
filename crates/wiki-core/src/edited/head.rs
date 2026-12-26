@@ -95,23 +95,21 @@ fn read_batch<'n>(
         let end = output
             .iter()
             .position(|&byte| byte == b'\n')
-            .ok_or(EditedError::BatchCutShort)?;
+            .ok_or(EditedError::InvalidBatch)?;
         let header = &output[..end];
         output = &output[end + 1..];
-        let Some([_, kind, size]) = fields(header) else {
-            continue;
-        };
-        if size.is_empty() || !size.iter().all(u8::is_ascii_digit) {
+        if header.ends_with(b" missing") {
             continue;
         }
-        // Python slices truncate at the end of the buffer even when the
-        // reported size is too large to fit in a machine index.
+        let [_, kind, size] = fields(header).ok_or(EditedError::InvalidBatch)?;
         let size = str::from_utf8(size)
-            .expect("ASCII digits are valid UTF-8")
-            .parse::<usize>()
-            .unwrap_or(usize::MAX);
-        let (data, rest) = output.split_at(size.min(output.len()));
-        output = rest.get(1..).unwrap_or_default();
+            .ok()
+            .and_then(|digits| digits.parse().ok())
+            .ok_or(EditedError::InvalidBatch)?;
+        let (data, rest) = output
+            .split_at_checked(size)
+            .ok_or(EditedError::InvalidBatch)?;
+        output = rest.strip_prefix(b"\n").ok_or(EditedError::InvalidBatch)?;
         if kind == b"blob" {
             // A non-UTF-8 body can still have a readable ASCII stamp.
             texts.insert(name, String::from_utf8_lossy(data).into_owned());

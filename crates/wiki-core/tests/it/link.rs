@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::os::unix;
 #[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt as _;
@@ -220,10 +221,10 @@ fn hints_and_verdicts_share_a_guest_policy() -> TestResult {
 
 /// Checks that a broken guest marker prevents a spelling suggestion,
 /// but fails a verdict that actually needs the guest's policy.
-#[test_case("loop", "Too many levels of symbolic links"; "marker symlink loop")]
-#[test_case("file", "Permission denied"; "unreadable file")]
-#[test_case("folder", "Permission denied"; "unsearchable control folder")]
-fn an_unreadable_guest_is_named_relative_to_the_host(fault: &str, reason: &str) -> TestResult {
+#[test_case("loop", libc::ELOOP; "marker symlink loop")]
+#[test_case("file", libc::EACCES; "unreadable file")]
+#[test_case("folder", libc::EACCES; "unsearchable control folder")]
+fn an_unreadable_guest_is_named_relative_to_the_host(fault: &str, errno: i32) -> TestResult {
     let wiki = with_guest()?;
     let target = wiki.root.with_file_name("manual").join("guides");
     let prose = format!("[[{}]] [[../manual/guides]]", target.display());
@@ -251,10 +252,11 @@ fn an_unreadable_guest_is_named_relative_to_the_host(fault: &str, reason: &str) 
             canonical: None,
         }]
     );
-    assert_eq!(
-        run.result.expect_err("unreadable guest policy").to_string(),
-        format!("links.external wiki '../manual': Cannot read .wiki/settings.json ({reason}).")
-    );
+    let error = run.result.expect_err("unreadable guest policy");
+    let reason = io::Error::from_raw_os_error(errno);
+    let expected =
+        format!("links.external wiki '../manual': Cannot read .wiki/settings.json: {reason}");
+    assert!(error.to_string().starts_with(&expected), "{error}");
     Ok(())
 }
 

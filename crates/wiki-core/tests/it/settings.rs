@@ -1,15 +1,16 @@
 //! How a wiki reads its settings and reports ineffective policy.
 
 use std::fs;
+use std::io;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 
+use serde_json::Value;
 use test_case::test_case;
-use wiki_core::clock;
 use wiki_core::lint::Issue;
 use wiki_core::notice::Notice;
-use wiki_core::settings::CheckSettingsError;
 use wiki_core::settings::Settings;
+use wiki_core::sweep;
 
 use crate::support::TestResult;
 use crate::support::Wiki;
@@ -48,14 +49,14 @@ fn defaults_protect_index_and_link_syntax(file: Option<&str>) -> TestResult {
     };
     settings.validate()?;
     assert!(settings.warnings()?.is_empty());
-    assert!(settings.validate_name("3 Café-au-lait.md")?);
+    assert!(settings.name_violation("3 Café-au-lait.md")?.is_none());
     for name in [
         "", ".hidden", "a\nb", "_index", "a/b", "*", "\\", "[", "]", "|", "#",
     ] {
-        assert!(!settings.validate_name(name)?, "{name:?}");
+        assert!(settings.name_violation(name)?.is_some(), "{name:?}");
     }
     assert_eq!(
-        clock::utc_now(settings.timestamp()?, Some(0)),
+        sweep::stamp(settings.timestamp()?, Some(0))?,
         "1970-01-01T00:00:00Z"
     );
     assert_eq!(wiki.root.join(FILE).exists(), file.is_some());
@@ -72,22 +73,27 @@ fn unreadable_settings_name_the_filesystem_error() -> TestResult {
         let error = Settings::new(wiki.root.clone(), Vec::new())
             .validate()
             .expect_err("unreadable settings");
-        assert_eq!(error.to_string(), format!("Cannot read {FILE} ({reason})."));
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("Cannot read {FILE}: {reason}")),
+            "{error}"
+        );
     };
 
     fs::write(&folder, "{}")?;
-    check("Not a directory");
+    check(&io::Error::from_raw_os_error(libc::ENOTDIR).to_string());
     fs::remove_file(&folder)?;
     fs::create_dir_all(&file)?;
     check("not a regular file");
     fs::remove_dir(&file)?;
     unix::fs::symlink("settings.json", &file)?;
-    check("Too many levels of symbolic links");
+    check(&io::Error::from_raw_os_error(libc::ELOOP).to_string());
     fs::remove_file(&file)?;
     fs::write(&file, "{}")?;
     fs::set_permissions(&file, fs::Permissions::from_mode(0o000))?;
     if fs::File::open(&file).is_err() {
-        check("Permission denied");
+        check(&io::Error::from_raw_os_error(libc::EACCES).to_string());
     }
     Ok(())
 }
@@ -132,7 +138,7 @@ fn validation_checks_each_block_in_order() -> TestResult {
     let settings = wiki.write_settings(r#"{"map": null, "titles": {"required": true}}"#)?;
     assert!(settings.titles_required()?);
     assert!(settings.validate().is_err());
-    assert!(settings.validate_name("Page")?);
+    assert!(settings.name_violation("Page")?.is_none());
     Ok(())
 }
 
@@ -166,10 +172,15 @@ fn invalid_values_name_the_rule_and_value() -> TestResult {
         ("links", "external", r#""x""#, "a list of folder paths"),
     ] {
         let file = format!(r#"{{"{block}": {{"{key}": {value}}}}}"#);
+        let error = wiki.rejection(&file)?;
+        let shown = error
+            .strip_prefix(&format!("{block}.{key} must be {rule}, got "))
+            .and_then(|text| text.strip_suffix(&format!(" in {FILE}.")))
+            .unwrap_or_else(|| panic!("{file}: {error}"));
         assert_eq!(
-            wiki.rejection(&file)?,
-            format!("{block}.{key} must be {rule}, got {value} in {FILE}."),
-            "{file}"
+            serde_json::from_str::<Value>(shown)?,
+            serde_json::from_str::<Value>(value)?,
+            "{error}"
         );
     }
     Ok(())
@@ -189,18 +200,17 @@ fn lists_name_the_non_string_entry(file: &str, key: &str, value: &str) -> TestRe
     Ok(())
 }
 
-/// Checks that a long value is cut only after the first 80 characters of its JSON spelling.
+/// Keeps a long setting recognizable and prevents it from changing the
+/// order or line breaks of the diagnostic.
 #[test]
 fn a_diagnostic_bounds_the_rejected_value() -> TestResult {
     let wiki = Wiki::new(&[])?;
-    let file = format!(r#"{{"map":{{"desc_limit":"{}"}}}}"#, "x".repeat(80));
-    assert_eq!(
-        wiki.rejection(file)?,
-        format!(
-            "map.desc_limit must be an int >= -1 or null, got \"{}... in {FILE}.",
-            "x".repeat(79)
-        )
-    );
+    let value = format!("café\u{202e}\u{2028}{}", "🌱".repeat(100));
+    let file = format!(r#"{{"map":{{"desc_limit":"{value}"}}}}"#);
+    let error = wiki.rejection(file)?;
+    assert!(error.contains(r"café\u202e\u2028🌱"), "{error}");
+    assert!(error.ends_with(&format!("... in {FILE}.")), "{error}");
+    assert!(error.len() < value.len(), "{error}");
     Ok(())
 }
 
@@ -223,13 +233,13 @@ fn invalid_naming_rules_are_diagnosed_before_use(naming: &str, reason: &str) -> 
 #[test]
 fn naming_reports_regex_limits() -> TestResult {
     let wiki = Wiki::new(&[])?;
-    let file = format!(r#"{{"naming":{{"pattern":"a{{{}}}"}}}}"#, "9".repeat(5_000));
-    let error = wiki
-        .write_settings(file)?
-        .validate()
-        .expect_err("oversized integer");
-    assert!(matches!(error, CheckSettingsError::PatternDigits(_)));
-    assert!(error.to_string().contains("value has 5000 digits"));
+    let error = wiki.rejection(r#"{"naming":{"pattern":"a{99999999999999999999}"}}"#)?;
+    assert!(
+        error.contains("naming.pattern")
+            && error.contains(FILE)
+            && error.contains("repetition number is too large"),
+        "{error}"
+    );
 
     let settings = wiki.write_settings(r#"{"naming":{"pattern":"(?:(?=a)a|b)*c"}}"#)?;
     let name = "a".repeat(500_000) + "c";
@@ -289,8 +299,8 @@ fn predicates_apply_to_the_remaining_characters(
 ) -> TestResult {
     let wiki = Wiki::new(&[])?;
     let settings = wiki.write_settings(format!(r#"{{"naming":{naming}}}"#))?;
-    assert!(settings.validate_name(valid)?);
-    assert!(!settings.validate_name(invalid)?);
+    assert!(settings.name_violation(valid)?.is_none());
+    assert!(settings.name_violation(invalid)?.is_some());
     assert!(settings.warnings()?.is_empty());
     Ok(())
 }
@@ -324,7 +334,7 @@ fn timestamps_use_the_named_zone_and_the_authored_format() -> TestResult {
     ] {
         let settings = wiki.write_settings(format!(r#"{{"timestamp":{timestamp}}}"#))?;
         assert_eq!(
-            clock::utc_now(settings.timestamp()?, Some(23 * 3_600)),
+            sweep::stamp(settings.timestamp()?, Some(23 * 3_600))?,
             stamp,
             "{timestamp}"
         );
@@ -341,21 +351,14 @@ fn a_zone_must_be_available_and_usable() -> TestResult {
     fs::write(zones.join("zone.tab"), "# zone table\n")?;
     let error = wiki.rejection(r#"{"timestamp":{"timezone":"zone.tab"}}"#)?;
     assert!(
-        error.contains("timestamp.timezone 'zone.tab'") && error.contains("no TZif data"),
+        error.contains("timestamp.timezone 'zone.tab'") && error.contains("TZif"),
         "{error}"
     );
-    for (zone, absent) in [("UTC", true), ("../UTC", false)] {
+    for zone in ["UTC", "../UTC"] {
         let file = format!(r#"{{"timestamp":{{"timezone":"{zone}"}}}}"#);
-        let error = wiki
-            .write_settings(file)?
-            .validate()
-            .expect_err("unknown zone");
         assert_eq!(
-            error.to_string(),
+            wiki.rejection(&file)?,
             format!("Unknown timestamp.timezone '{zone}' in {FILE}.")
-        );
-        assert!(
-            matches!(error, CheckSettingsError::UnknownZone { missing, .. } if missing == absent)
         );
     }
     Ok(())
@@ -365,12 +368,13 @@ fn a_zone_must_be_available_and_usable() -> TestResult {
 #[test_case(" ", "render a single non-empty line"; "blank")]
 #[test_case(r"a\nb", "render a single non-empty line"; "line break")]
 #[test_case(r"a\u0000", "not hold a NUL character"; "nul")]
-#[test_case("%z%H%j", "Unsupported timestamp.format directive '%j'"; "directive before offset")]
-#[test_case("%Y%", "Unsupported timestamp.format directive '%'"; "trailing percent")]
-#[test_case("%Y %:x", "Unsupported timestamp.format directive '%:'"; "unknown colon directive")]
-#[test_case("%z5", "must not follow %z with a digit ('%z5' does)"; "literal digit")]
-#[test_case("%:z%H", "must not follow %:z with a digit ('%:z%H' does)"; "numeric directive")]
-#[test_case("%Y %Y", "must read back the stamp it writes"; "duplicate year")]
+#[test_case("%z%H%j", "unsupported directive '%j'"; "directive before offset")]
+#[test_case("%Y%", "unsupported directive '%'"; "trailing percent")]
+#[test_case("%Y %:x", "unsupported directive '%:'"; "unknown colon directive")]
+#[test_case("%z5", "separator between the UTC offset and a following digit"; "literal digit")]
+#[test_case("%:z%H", "separator between the UTC offset and a following digit"; "numeric directive")]
+#[test_case("%Y %Y", "the year field appears twice"; "duplicate year")]
+#[test_case("%:z %z", "the UTC offset field appears twice"; "both offset spellings")]
 fn bad_stamp_formats_explain_the_failure(format: &str, reason: &str) -> TestResult {
     let wiki = Wiki::new(&[])?;
     let file = format!(r#"{{"timestamp":{{"format":"{format}"}}}}"#);

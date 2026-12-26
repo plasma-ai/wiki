@@ -213,20 +213,20 @@ never author content there. Contents:
    ``wiki init`` and ``wiki config``. See :doc:`/guide/obsidian`.
 
 ``wiki.py``
-   A hook of wiki 1.x, which ran its Python class in place of the engine. wiki
-   2.0 runs no hook, so every command refuses a wiki that holds one, naming
-   the file; only the git merge driver merges such a wiki, without the hook.
-   See :doc:`/configuration`.
+   Wiki refuses to open a wiki with this hook. The Git merge driver
+   can still merge files without running it. See :ref:`upgrade-wiki`.
 
-The user-global ``~/.wiki/settings.json`` is a different file with the same
-basename: wiki 1.x keeps its trust store for hooks there. It holds no wiki
-policy and never declares your home directory a wiki root. See
-:doc:`/configuration`.
+A file at ``~/.wiki/settings.json`` cannot declare your home directory a
+wiki or change project settings. See :doc:`/configuration`.
 
 The cache
 ---------
 
 ``wiki map`` shows word counts — ``(N)`` per page, ``(page/tree)`` per folder.
+Counts of 1,000 words or more use ``k``, ``m``, ``b`` or ``t`` for thousands
+through trillions. Wiki rounds to the nearest tenth, with ties rounded up.
+For example, 1,250 words display as ``1.3k`` and 999,950 as ``1.0m``.
+
 Counts cover the body only, including the H1 and an index's link block. This
 is the region the ``wiki read`` slice options select and ``wiki match`` scans.
 An unsliced read also returns the frontmatter.
@@ -236,14 +236,14 @@ device and inode. This catches replacements and edits that restore a file's
 modification time. A filesystem with coarse timestamps can hide a same-size
 edit made within one clock tick if all these values stay the same.
 
-The word counts live in ``.wiki/cache/word_counts.v2.json``, keyed by
+The word counts live in ``.wiki/cache/counts.json``, keyed by
 root-relative path. Wiki recalculates stale counts and rejects counts below
 zero or greater than the number of bytes in the file. It rebuilds a damaged
 or incompatible cache on demand. A failed cache write leaves the command's
 result intact. The cache directory carries its own ``.gitignore``. You can
 delete the word-count cache while Wiki is idle.
 
-Page search refreshes ``.wiki/cache/search.v2.db`` before each query and
+Page search refreshes ``.wiki/cache/pages.db`` before each query and
 ranks pages using the same snapshot it checked. A permission change can make
 Wiki reread a page. If the searchable fields are unchanged, Wiki updates
 the file signature and keeps the existing full-text entry.
@@ -256,7 +256,7 @@ reuse the index between searches.
 
 If Wiki cannot identify the database or finds a journal without its
 database, it leaves the files in place. Stop all searches and move
-``search.v2.db`` and its ``-wal``, ``-shm`` and ``-journal`` files together
+``pages.db`` and its ``-wal``, ``-shm`` and ``-journal`` files together
 to a backup folder. The next search builds a fresh index.
 
 Passage search, topic maps and entity maps share a separate index at
@@ -267,8 +267,9 @@ replace an unrecognized database.
 For recovery, stop all users of the cache, move the database and its
 journals aside together and run ``wiki update --rebuild-retrieval``.
 
-The first query after an index format change builds the new passage
-index alongside the old one. Allow space for both. A live passage
+The number in ``retrieval.v9.db`` identifies the database format. Each
+format builds its own index on first use. Allow space for both indexes
+if you switch between formats. A live passage
 query waits up to 30 seconds for a refresh or rebuild to finish.
 If Wiki reports that the index is busy, retry after the other command
 finishes. Page searches and searches of saved snapshots use separate
@@ -276,8 +277,11 @@ files and can continue during the rebuild.
 
 ``wiki update --snapshot`` saves a read-only copy of the passage index
 under ``.wiki/cache/snapshots/<id>.v9.db``. The ID identifies the indexed source
-paths, their contents and the indexing settings. Each distinct ID takes
-space for a full copy. Wiki reuses an existing copy for the same ID.
+paths, their contents and the settings used to interpret them. For local
+timestamps the ID includes the time zone rules. If each stamp supplies
+its own UTC offset, changing the zone for future writes leaves the ID
+alone. Each distinct ID takes space for a full copy. Wiki reuses an
+existing copy for the same ID.
 A snapshot belongs to the index format that created it. To query a
 snapshot from a different format, use the matching Wiki build. To save the current
 pages in the new format, run ``wiki update --snapshot`` again.

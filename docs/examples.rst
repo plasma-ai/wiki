@@ -22,9 +22,8 @@ The ``hello`` tree
 A wiki is a folder tree of markdown pages indexed at every level by
 ``_index.md`` files; ``hello`` is the smallest interesting instance — one
 level, one index, one page. The ``.wiki/`` directory is the tool's namespace
-at the root. The committed tree keeps only what the format requires; the
-staged Obsidian configuration and the derived counts cache that ``wiki init``
-and later runs produce are local by-products, not part of the sample.
+at the root. This example includes the settings marker. The staged
+Obsidian configuration and local caches are optional.
 
 The root index: ``_index.md``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -102,9 +101,9 @@ The quickstart from ``examples/README.md``:
 
 ``wiki map`` renders the index rows, not a directory listing — one line per
 entry, with the description from the link row and the page's body word count
-in parentheses. The first run materializes ``.wiki/cache/word_counts.v2.json``;
-the cache directory writes its own ``.gitignore`` so the derived state never
-appears as untracked noise, and deleting it is always safe. The companion
+in parentheses. The first run writes ``.wiki/cache/counts.json``. Wiki can
+rebuild that file. The cache directory also holds any saved snapshots,
+so back those up before clearing the directory. The companion
 ``--stat`` flag sizes the dump instead of printing it:
 
 .. code-block:: console

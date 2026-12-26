@@ -157,10 +157,6 @@ struct LiteralFilter {
 }
 
 impl LiteralFilter {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the filter compiles only translated literal runs"
-    )]
     fn new(tree: &Tree) -> Option<Self> {
         let groups = translate::literal_groups(&tree.root)?;
         let words = regex::RegexSetBuilder::new(groups.iter().flatten())

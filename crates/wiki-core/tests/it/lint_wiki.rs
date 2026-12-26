@@ -1,7 +1,9 @@
 //! Tests for findings across a wiki and changes while lint reads it.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::os::unix;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::AtomicBool;
@@ -136,6 +138,43 @@ fn an_index_without_a_delimiter_identifies_formatter_damage(
     assert_eq!(findings(&issues), expected);
     assert_eq!(issues[1].text().contains("thematic break"), mangled);
     assert_eq!(run.notices, notices);
+    Ok(())
+}
+
+/// Checks that two changed rows far apart in a long index produce
+/// separate, readable excerpts and leave the file untouched.
+#[test]
+fn lint_shows_context_around_each_stale_index_row() -> TestResult {
+    let wiki = wiki("{}", &[])?;
+    let mut rows = String::new();
+    for number in 0..12 {
+        let page = format!("note{number:02}");
+        let file = wiki.root.join(format!("{page}.md"));
+        fs::write(file, header(&page, "Current."))?;
+        let description = if matches!(number, 0 | 11) {
+            "Stale."
+        } else {
+            "Current."
+        };
+        writeln!(rows, "[[{page}|{page}]]: {description}\n")?;
+    }
+    let root = index(&rows, "Overview.");
+    fs::write(wiki.root.join("_index.md"), &root)?;
+    let issues = wiki.lint("").result?;
+    assert_eq!(findings(&issues), [("requires_update", "_index.md")]);
+    let diff = issues[0].text();
+    for page in ["note00", "note11"] {
+        assert!(
+            diff.contains(&format!("-[[{page}|{page}]]: Stale.")),
+            "{diff}"
+        );
+        assert!(
+            diff.contains(&format!("+[[{page}|{page}]]: Current.")),
+            "{diff}"
+        );
+    }
+    assert!(!diff.contains("note06"), "{diff}");
+    assert_eq!(fs::read_to_string(wiki.root.join("_index.md"))?, root);
     Ok(())
 }
 
@@ -320,7 +359,7 @@ fn a_displaced_settings_file_stops_lint_before_the_walk() -> TestResult {
     fs::rename(wiki.root.join(".wiki"), &legacy)?;
     assert!(matches!(
         wiki.lint("").result,
-        Err(LintError::Sweep(SweepError::LegacyLayout))
+        Err(LintError::Sweep(SweepError::MisplacedSettings))
     ));
     fs::rename(legacy, wiki.root.join("../saved"))?;
     assert!(matches!(
@@ -344,8 +383,9 @@ fn an_unreadable_folder_stops_the_walk() -> TestResult {
         anyhow::bail!("expected the walk to fail, got {:?}", run.result);
     };
     let message = error.to_string();
+    let denied = io::Error::from_raw_os_error(libc::EACCES).to_string();
     assert!(
-        message.contains("Permission denied") && message.contains("notes"),
+        message.contains(&denied) && message.contains("notes"),
         "{message}"
     );
     Ok(())

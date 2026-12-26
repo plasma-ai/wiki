@@ -130,7 +130,7 @@ impl ReadBuffer {
         relative: &RelativePath,
     ) -> Result<Cow<'_, str>, ReadError> {
         self.read_page(root, Path::new(relative.as_str()))?;
-        codec::read_text(&self.bytes).map_err(|error| ReadError::decode(relative, &error))
+        codec::read_text(&self.bytes).map_err(|error| ReadError::decode(relative, error))
     }
 
     /// Explicit reads resolve aliases first. A link found here could redirect

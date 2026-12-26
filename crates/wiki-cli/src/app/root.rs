@@ -15,7 +15,6 @@ use wiki_core::root::ResolveRootError;
 use wiki_core::tracked;
 use wiki_core::tracked::TrackedLinks;
 use wiki_core::tracked::Writes;
-use wiki_pytext::codec;
 
 use crate::app::outcome::CommandError;
 use crate::app::output::Output;
@@ -70,7 +69,7 @@ pub(super) fn cwd(config: &Config) -> Result<&Path, ResolveRootError> {
         .cwd
         .as_deref()
         .map_err(|error| ResolveRootError::Cwd {
-            text: codec::os_error_text(error),
+            text: error.to_string(),
         })
 }
 

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use rusqlite::Connection;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
+use serde::Serialize;
 
 use super::Eligibility;
 use super::VersionFilter;
@@ -23,18 +24,19 @@ use crate::temporal::format_date;
 use crate::walk::Listing;
 
 /// A source location in an entity map.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EntityMention {
     /// Page path below wiki root.
     pub path: String,
     /// 1-based physical line number of the mention.
     pub line: usize,
     /// Normalized event date (`YYYY-MM-DD`) when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event_date: Option<String>,
 }
 
 /// An entity and its sources in `wiki map --entities` or `--entity`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EntitySummary {
     /// Entity kind (`wikilink`, `email`, `handle`, `ticket`, `identifier`, `proper`).
     pub kind: String,
@@ -49,16 +51,16 @@ pub struct EntitySummary {
 }
 
 /// A topic ranked by frequency and specificity in `wiki map --topics`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TopicSummary {
     /// Topic keyword.
     pub term: String,
+    /// TF-IDF weight: `ln(1 + occurrences) * ln((1 + total_pages) / (1 + pages))`.
+    pub score: f64,
     /// Total occurrences across matching pages.
     pub occurrences: usize,
     /// Distinct pages mentioning `term`.
     pub pages: usize,
-    /// TF-IDF weight: `ln(1 + occurrences) * ln((1 + total_pages) / (1 + pages))`.
-    pub score: f64,
 }
 
 /// Lists the most frequently mentioned entities in scope.

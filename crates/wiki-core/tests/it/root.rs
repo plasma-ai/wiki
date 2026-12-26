@@ -200,16 +200,12 @@ fn nested_markers_are_ambiguous_below_the_inner_root() -> TestResult {
     let guest = project.cwd.join("vendor/guest");
     let notes = guest.join("notes");
     let places = project.at(&notes);
-    for error in [
-        root::resolve_wiki_root(None, &[], &places, support::running()).unwrap_err(),
-        root::enclosing_wiki_root(&notes, &places).unwrap_err(),
-    ] {
-        assert!(
-            matches!(&error, ResolveRootError::Ambiguous { nearest, farthest }
-            if nearest == &guest && farthest == &project.cwd),
-            "{error}"
-        );
-    }
+    let error = root::resolve_wiki_root(None, &[], &places, support::running()).unwrap_err();
+    assert!(
+        matches!(&error, ResolveRootError::Ambiguous { nearest, farthest }
+        if nearest == &guest && farthest == &project.cwd),
+        "{error}"
+    );
     assert_eq!(project.resolve(&guest).result?.root, guest);
     Ok(())
 }
@@ -223,7 +219,6 @@ fn home_and_config_home_are_exempt() -> TestResult {
     unix::fs::symlink("../.wiki", project.cwd.join(".wiki"))?;
     let discover = || root::resolve_wiki_root(None, &[], &places, support::running());
     assert!(matches!(discover(), Err(ResolveRootError::NotFound)));
-    assert_eq!(root::enclosing_wiki_root(&docs, &places)?, None);
     fs::write(docs.join("_index.md"), "")?;
     assert_eq!(discover()?, docs);
     // A contiguous index chain must not make the user's settings wiki policy.
@@ -313,15 +308,15 @@ fn island_search_reports_the_inaccessible_folder() -> TestResult {
     fs::set_permissions(&raw, fs::Permissions::from_mode(0o755))?;
     assert!(
         matches!(run.result, Err(ResolveWikiError::ListFolder { text })
-        if text == format!("[Errno 13] Permission denied: '{}'", raw.display()))
+        if text == format!("'{}': {}", raw.display(), io::Error::from_raw_os_error(libc::EACCES)))
     );
     Ok(())
 }
 
-/// Checks that island selection orders undecodable names by surrogate code point.
+/// Checks that the first disconnected subtree follows filename order even for raw bytes.
 #[cfg(target_os = "linux")]
 #[test]
-fn island_order_uses_surrogate_escapes() -> TestResult {
+fn an_undecodable_name_can_be_the_first_disconnected_subtree() -> TestResult {
     let project = Project::new(&[("_index.md", ""), ("é/island/_index.md", "")])?;
     let folder = project.cwd.join(OsStr::from_bytes(b"\x80"));
     support::files(&folder, &[("island/_index.md", "")])?;
@@ -369,7 +364,7 @@ fn resolution_reads_the_working_folder_only_when_needed() -> TestResult {
     ));
     assert!(
         matches!(resolve(Path::new("wiki")), Err(ResolveRootError::Cwd { text })
-        if text == "[Errno 2] No such file or directory")
+        if text == lost.to_string())
     );
     Ok(())
 }

@@ -1,8 +1,8 @@
 //! Tests for wiki setup, editor configuration and the paths a vault can share.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::fs::Permissions;
-#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
@@ -18,6 +18,7 @@ use test_case::test_case;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 use crate::support::git::real_git;
+use crate::support::os_error;
 use crate::support::tree::tree;
 
 const TITLE: &str = "obsidian-front-matter-title-plugin";
@@ -121,11 +122,11 @@ fn refreshing_a_custom_vault_is_repeatable() -> TestResult {
     fs::write(staged.join(enabled), json!([TITLE, "notes"]).to_string())?;
     fs::write(
         vault.join("app.json"),
-        r#"{"newLinkFormat":"shortest","editor":{"font":12,"wrap":true}}"#,
+        r#"{"newLinkFormat":"shortest","editor":{"font":12,"wrap":true,"tabs":[2,4]}}"#,
     )?;
     fs::write(
         staged.join("app.json"),
-        r#"{"editor":{"font":14,"indent":2}}"#,
+        r#"{"editor":{"font":14,"indent":2,"tabs":[8]}}"#,
     )?;
     fs::write(
         staged.join("appearance.json"),
@@ -140,7 +141,7 @@ fn refreshing_a_custom_vault_is_repeatable() -> TestResult {
     );
     assert_eq!(
         settings(vault.join("app.json"))?,
-        json!({"newLinkFormat":"shortest","editor":{"font":14,"wrap":true,"indent":2}})
+        json!({"newLinkFormat":"shortest","editor":{"font":14,"wrap":true,"indent":2,"tabs":[8]}})
     );
     assert_eq!(
         settings(vault.join("appearance.json"))?,
@@ -161,6 +162,33 @@ fn refreshing_a_custom_vault_is_repeatable() -> TestResult {
     assert_eq!(tree(&vault)?, installed);
     assert_eq!(tree(&staged)?, source);
     assert_eq!(fs::read(outside)?, b"unrelated");
+    Ok(())
+}
+
+/// Checks that repeated configuration preserves distinct JSON values.
+/// The two IDs differ by one beyond the range of exact floating-point integers.
+#[test]
+fn vault_lists_merge_by_json_value() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    let vault = root.join(".obsidian/filters.json");
+    write(
+        &vault,
+        r#"[1, 0, {"enabled": 1, "order": [2]}, 9007199254740992.0]"#,
+    )?;
+    write(
+        root.join(".wiki/obsidian/filters.json"),
+        r#"[true, false, 1.0, -0.0, {"order": [2.0], "enabled": 1},
+            {"enabled": true, "order": [2]}, 9007199254740993, true]"#,
+    )?;
+    let expected = json!([
+        1, 0, {"enabled": 1, "order": [2]}, 9_007_199_254_740_992.0,
+        true, false, {"enabled": true, "order": [2]}, 9_007_199_254_740_993_u64
+    ]);
+    for _ in 0..2 {
+        success(&sandbox, sandbox.command(&["config", "--quiet"]))?;
+        assert_eq!(settings(&vault)?, expected);
+    }
     Ok(())
 }
 
@@ -382,13 +410,13 @@ fn init_rejects_tracked_links(path: &str) -> TestResult {
 #[test_case(&["init", "--settings", "[1]"], "--settings must be a JSON object" ; "wrong seed type")]
 #[test_case(&["init", "--path", "../home"], "Cannot initialize a wiki at the home directory" ; "home")]
 #[test_case(&["init", "--path", "outer/inner"], "Cannot initialize inside the wiki at" ; "nested")]
-#[test_case(&["init"], "OFFLINE_MODE must be" ; "invalid offline mode")]
+#[test_case(&["init"], r"got 'MAYBE\udcff'" ; "invalid offline mode")]
 fn invalid_setup_does_not_create_a_wiki(args: &[&str], error: &str) -> TestResult {
     let sandbox = Sandbox::new()?;
     write(sandbox.work().join("outer/.wiki/settings.json"), "{}")?;
     let mut command = sandbox.command(args);
     command
-        .env("OFFLINE_MODE", "maybe")
+        .env("OFFLINE_MODE", OsStr::from_bytes(b"MAYBE\xff"))
         .env("PATH", curl(&sandbox, Some("exit 1"))?);
     sandbox.assert_refused(command, &[error])
 }
@@ -398,7 +426,7 @@ fn invalid_setup_does_not_create_a_wiki(args: &[&str], error: &str) -> TestResul
 fn init_cannot_default_to_a_deleted_directory() -> TestResult {
     let sandbox = Sandbox::new()?;
     let command = sandbox.shell(r#"mkdir gone && cd gone && rmdir ../gone && exec "$0" init"#);
-    sandbox.assert_refused(command, &["No such file or directory"])
+    sandbox.assert_refused(command, &[&os_error(libc::ENOENT)])
 }
 
 /// Checks that the first settings warning precedes a warning about Git ignore rules.
@@ -464,10 +492,10 @@ fn init_validates_the_name_with_the_seed() -> TestResult {
 #[test_case(".wiki/obsidian/app.json", b"{\xff}", ".wiki/obsidian/app.json: not valid UTF-8 at byte 1" ; "staged bytes")]
 #[test_case(".obsidian/app.json", b"{bad", "Malformed JSON in .obsidian/app.json" ; "vault settings")]
 #[test_case(".obsidian/community-plugins.json", b"[\"\xff\"]", ".obsidian/community-plugins.json: not valid UTF-8 at byte 2" ; "vault bytes")]
-#[test_case(".obsidian/app.json", b"[]", "Cannot merge dict into list: .obsidian/app.json" ; "vault settings are an array")]
-#[test_case(".obsidian/community-plugins.json", b"{}", "Cannot merge list into dict: .obsidian/community-plugins.json" ; "plugin list is an object")]
+#[test_case(".obsidian/app.json", b"[]", "Cannot merge object into array: .obsidian/app.json" ; "vault settings are an array")]
+#[test_case(".obsidian/community-plugins.json", b"{}", "Cannot merge array into object: .obsidian/community-plugins.json" ; "plugin list is an object")]
 #[test_case(".wiki/obsidian/app.json", format!("{}{}", "[".repeat(128), "]".repeat(128)).as_bytes(), ".wiki/obsidian/app.json: nested more than" ; "nesting")]
-#[test_case(".wiki/obsidian/app.json", &b"9".repeat(4301), "Exceeds the limit (4300 digits)" ; "integer")]
+#[test_case(".wiki/obsidian/app.json", br#"{"zoom":1e400}"#, ".wiki/obsidian/app.json: number too large" ; "staged overflow")]
 fn malformed_settings_stop_the_refresh(path: &str, bytes: &[u8], error: &str) -> TestResult {
     let sandbox = repository()?;
     let wiki = sandbox.work().join("wiki");
@@ -574,10 +602,10 @@ fn an_offline_install_skips_the_download_destination(folder: &str) -> TestResult
 }
 
 /// Checks that config reports unreadable files before changing the wiki.
-#[test_case(".wiki/obsidian/plugins/notes/data.json", "data.json cannot be read (Permission denied)" ; "plugin data")]
-#[test_case(".obsidian/app.json", "Permission denied" ; "vault settings")]
-#[test_case(".gitattributes", "Permission denied" ; "attributes")]
-fn unreadable_files_stop_setup(path: &str, error: &str) -> TestResult {
+#[test_case(".wiki/obsidian/plugins/notes/data.json"; "plugin data")]
+#[test_case(".obsidian/app.json"; "vault settings")]
+#[test_case(".gitattributes"; "attributes")]
+fn unreadable_files_stop_setup(path: &str) -> TestResult {
     let sandbox = repository()?;
     let input = sandbox.work().join("wiki").join(path);
     write(&input, "{}")?;
@@ -585,7 +613,7 @@ fn unreadable_files_stop_setup(path: &str, error: &str) -> TestResult {
     if fs::File::open(&input).is_ok() {
         return Ok(());
     }
-    preflight(&sandbox, &["config"], error)
+    preflight(&sandbox, &["config"], &os_error(libc::EACCES))
 }
 
 /// Checks that both the plugin copy and the JSON reader refuse special files
@@ -606,12 +634,11 @@ fn special_inputs_do_not_block_config(path: &str, socket: bool) -> TestResult {
     } else {
         assert!(Command::new("mkfifo").arg(&input).status()?.success());
     }
-    let error = if path.contains("/plugins/") {
-        format!("{path} is not a regular file")
-    } else {
-        format!("Cannot read {path} (not a regular file)")
-    };
-    preflight(&sandbox, &["config"], &error)
+    preflight(
+        &sandbox,
+        &["config"],
+        &format!("Cannot read {path} (not a regular file)"),
+    )
 }
 
 /// Checks that a clone cannot redirect a settings read or a plugin write

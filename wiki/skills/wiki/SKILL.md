@@ -17,9 +17,9 @@ another location, pass `--path` with the folder holding `.wiki/settings.json`.
 Page and folder names are relative to that root, even from a subfolder.
 
 Start with the smallest view that answers the question. For a fact in a long
-page, search for a few distinctive words. On Wiki 2.0, rank passages and check
-the source using the result's `path` and the passage's `line_start` and
-`line_end`. This example assumes a match on lines 10 through 15 of `first.md`.
+page, search for a few distinctive words. Rank passages and check the source
+using the result's `path` and the passage's `line_start` and `line_end`. This
+example assumes a match on lines 10 through 15 of `first.md`.
 
 ```bash
 wiki search 'project plans' --unit passage --relaxed --passages 2 \
@@ -39,7 +39,7 @@ wiki read --range first.md 10:15
   includes both endpoints. Repeat it to check several excerpts in one call. For
   whole files use `wiki read --batch first second --json`.
 
-For a quick overview or on Wiki 1.x, use the page commands.
+For a quick overview, use the page commands.
 
 ```bash
 wiki map --depth 0 --no-words
@@ -51,8 +51,8 @@ wiki read first --lines :20
 - **Browse** with `wiki map`. It reads the indexes, so a page added since the
   last update can be missing. `--no-words` skips the word-count cache.
 - **Rank pages** with `wiki search`. Ordinary queries require all terms. Search
-  skips indexes and maintains a local cache. Wiki 2.0 puts the ranked pages
-  under `results` in the JSON object. Wiki 1.x returns the list directly.
+  skips indexes and maintains a local cache. Read the ranked pages from
+  `results` in the JSON object.
 - **Locate a line** with `wiki match`. It searches page bodies and index rows
   with a regex. Try `wiki match -i -f desc,tags 'draft'` for frontmatter or
   `wiki match '\[\[guides/' --lines` for links into a folder.
@@ -116,7 +116,7 @@ at the same time.
 - **Respect the wiki's scope.** Keep pages outside `.wiki/`. Check
   `exclude.patterns` and git's ignore rules if a file is missing from the index.
   If a tracked settings file is missing, recover it from git before updating.
-  Unknown settings keys fail lint on 2.0 and draw a note on 1.x.
+  Unknown settings keys fail lint.
 - **Resolve authored conflicts.** The git driver handles generated links and
   timestamps. Two branches creating the same folder can still conflict on its
   introduction. Coordinate who writes that prose. After merging, check
@@ -129,10 +129,13 @@ install the package with `uv tool install plasma-wiki` or
 `pipx install plasma-wiki` when the latest stable version suits the project. Use
 `wiki --help` and `wiki <command> --help` for options.
 
+If the project pins Wiki 1.x, use the page commands. Page search returns a JSON
+list directly. Lint reports unknown settings keys as notes.
+
 - **Start a wiki** with `wiki init` in the project root. It creates `wiki/` and
   adopts Markdown files already there. For an existing wiki in a fresh clone,
   `wiki config` registers the git merge driver and refreshes the Obsidian
   integration. Review any changes to `.gitattributes`.
-- **Handle hooks explicitly.** Wiki 2.0 refuses a wiki with a `.wiki/wiki.py`
-  hook. The merge driver works without running it. Report the refusal and let
-  the user choose whether to keep that wiki on 1.x or remove the hook.
+- **Preserve hooks.** If Wiki refuses a wiki with a `.wiki/wiki.py` hook, report
+  the file to the user and leave it in place. The project may depend on it. The
+  Git merge driver works without running it.

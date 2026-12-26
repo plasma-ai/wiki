@@ -9,16 +9,19 @@ use test_case::test_case;
 use crate::support::CLOCK_WARNING;
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::retrieval::document;
+use crate::support::retrieval::paths;
 use crate::support::tree::tree;
 
-const ERROR: &str = "error: WIKI_FREEZE_TIME must be an RFC 3339 instant in the UTC years \
-    1001 to 9998, like 2026-01-02T03:04:05Z, got";
+const ERROR: &str = "error: WIKI_FREEZE_TIME must be an RFC 3339 instant in UTC years \
+    0001 to 9999, like 2026-01-02T03:04:05Z, got";
 
 /// Checks that even a quiet update warns and stamps every file at the fixed UTC second.
 #[test_case("\u{2028} 2000-03-01T00:02:03.999999+05:30\n", "2000-02-29T18:32:03Z"; "leap century")]
+#[test_case("1969-12-31T23:59:59.999999Z", "1969-12-31T23:59:59Z"; "before the epoch")]
 #[test_case("2024-02-29T00:00:00Z", "2024-02-29T00:00:00Z"; "leap day")]
-#[test_case("1000-12-31T23:00:00-01:00", "1001-01-01T00:00:00Z"; "first UTC second")]
-#[test_case("9999-01-01T00:59:59+01:00", "9998-12-31T23:59:59Z"; "last UTC second")]
+#[test_case("0001-01-01T01:00:00+01:00", "0001-01-01T00:00:00Z"; "first UTC second")]
+#[test_case("9999-12-31T22:59:59-01:00", "9999-12-31T23:59:59Z"; "last UTC second")]
 fn an_offset_applies_before_the_utc_year_check(value: &str, expected: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
@@ -39,6 +42,43 @@ fn an_offset_applies_before_the_utc_year_check(value: &str, expected: &str) -> T
         let page = fs::read_to_string(root.join(path))?;
         assert!(page.contains(&stamps), "{path}: {page}");
     }
+    Ok(())
+}
+
+/// Checks that a yearless stamp passes lint without inventing a revision date in search.
+#[test_case("%m-%d", "02-29"; "leap day without a year")]
+#[test_case("%H:%M", "09:00"; "clock without a date")]
+fn yearless_stamps_are_display_only(format: &str, stamp: &str) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    fs::write(
+        root.join(".wiki/settings.json"),
+        format!(r#"{{"timestamp":{{"format":"{format}"}}}}"#),
+    )?;
+    fs::write(
+        root.join("_index.md"),
+        "---\nname: work\ndesc: Notes.\n---\n\n# work\n\n***\n\nA log of the trip.\n",
+    )?;
+    fs::write(
+        root.join("log.md"),
+        "---\ndesc: Travel.\n---\n\n# Log\n\nCobalt ferry.\n",
+    )?;
+    let mut update = sandbox.command(&["update"]);
+    update.env("WIKI_FREEZE_TIME", "2024-02-29T09:00:00Z");
+    let output = sandbox.observe(update)?;
+    assert!(output.status.success(), "{output}");
+    assert!(fs::read_to_string(root.join("log.md"))?.contains(stamp));
+    let lint = sandbox.run(&["lint"])?;
+    assert!(lint.status.success(), "{lint}");
+
+    let data = document(
+        &sandbox,
+        &["search", "cobalt", "--unit", "passage", "--show-meta"],
+    )?;
+    assert_eq!(paths(&data), ["log.md"]);
+    let meta = &data["results"][0]["meta"];
+    assert!(meta.is_object());
+    assert!(meta.get("created_at").is_none() && meta.get("updated_at").is_none());
     Ok(())
 }
 
@@ -65,10 +105,9 @@ fn a_bad_clock_leaves_the_wiki_untouched() -> TestResult {
         "2026-13-01T00:00:00Z",
         "2026-00-10T00:00:00Z",
         "2026-01-00T00:00:00Z",
-        "1000-12-31T23:59:59Z",
-        "1001-01-01T00:00:00+00:01",
-        "9998-12-31T23:59:59-00:01",
-        "9999-01-01T00:00:00Z",
+        "0000-12-31T23:59:59Z",
+        "0001-01-01T00:00:00+00:01",
+        "9999-12-31T23:59:59-00:01",
     ] {
         let mut command = sandbox.command(&["update"]);
         command.env("WIKI_FREEZE_TIME", value);
@@ -83,11 +122,11 @@ fn a_bad_clock_leaves_the_wiki_untouched() -> TestResult {
 
 /// Checks that the clock is validated before a command's own option checks.
 #[test]
-fn clock_errors_quote_the_trimmed_environment_value() -> TestResult {
+fn clock_errors_quote_the_original_environment_value() -> TestResult {
     let sandbox = Sandbox::new()?;
     for (value, shown) in [
-        (OsStr::new(" it's \"q\" "), r#"'it\'s "q"'"#),
-        (OsStr::from_bytes(b" \xff2026 "), r"'\udcff2026'"),
+        (OsStr::new(" it's \"q\" "), r#"' it\'s "q" '"#),
+        (OsStr::from_bytes(b" \xff2026 "), r"' \udcff2026 '"),
     ] {
         let mut command = sandbox.command(&["update", "--path", ""]);
         command.env("WIKI_FREEZE_TIME", value);

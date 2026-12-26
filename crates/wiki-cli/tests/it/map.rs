@@ -35,6 +35,25 @@ fn drifting_wiki() -> TestResult<Sandbox> {
     ])
 }
 
+/// Checks whole words, decimal rounding and promotion to a larger unit.
+#[test]
+fn map_rounds_counts_once_at_the_displayed_scale() -> TestResult {
+    let sandbox = wiki(&[(
+        "_index.md",
+        "# work\n\n[[short|Short]]\n[[draft|Draft]]\n[[book|Book]]\n***\n",
+    )])?;
+    for (file, words) in [("short", 999), ("draft", 1_250), ("book", 999_950)] {
+        fs::write(
+            sandbox.work().join(format!("{file}.md")),
+            "x ".repeat(words),
+        )?;
+    }
+    let output = sandbox.run(&["map", "--no-desc"])?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(output.stdout, "Short (999)\nDraft (1.3k)\nBook (1.0m)\n");
+    Ok(())
+}
+
 /// Checks both streams of a map without word counts.
 fn check_map(sandbox: &Sandbox, args: &[&str], text: &str, warnings: &str) -> TestResult {
     let mut command = sandbox.command(&["map", "--no-words"]);
@@ -136,9 +155,9 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
     let root = sandbox.work();
     let cache = root.join(".wiki/cache");
     fs::create_dir(&cache)?;
-    let legacy = cache.join("word_counts.json");
-    fs::write(&legacy, r#"{"notes/p.md": 99}"#)?;
-    let counts = cache.join("word_counts.v2.json");
+    let unrelated = cache.join("word_counts.json");
+    fs::write(&unrelated, r#"{"notes/p.md": 99}"#)?;
+    let counts = cache.join("counts.json");
     let unlinked = root.join("notes/unlinked.md");
     let start = SystemTime::UNIX_EPOCH;
     let page = fs::File::options().write(true).open(&unlinked)?;
@@ -185,7 +204,7 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
     check(18)?;
     assert_eq!(fs::read(counts.join("keep"))?, b"sentinel");
     assert_eq!(fs::read_dir(&cache)?.count(), 3);
-    assert_eq!(fs::read(legacy)?, br#"{"notes/p.md": 99}"#);
+    assert_eq!(fs::read(unrelated)?, br#"{"notes/p.md": 99}"#);
     Ok(())
 }
 

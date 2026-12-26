@@ -216,7 +216,7 @@ fn a_scope_repairs_a_renamed_page_and_preserves_placeholder_descriptions() -> Te
             "{CLOCK_WARNING}Pruned link: [[notes/gone|gone]] from notes/_index.md\n\
              warning: Overwrote desc: [[notes/zinc|[element] zinc]] in notes/_index.md \
              (the page frontmatter desc wins; edit it in notes/zinc.md)\n\
-             Recreated .wiki/cache/ (derived counts cache)\nUpdated 3 files.\n"
+             Recreated .wiki/cache/\nUpdated 3 files.\n"
         )
     );
     assert_eq!(
@@ -628,7 +628,7 @@ fn an_unreachable_scope_leaves_pending_work_alone(scope: &str, hint: &str) -> Te
 /// Checks that a refusal after reading a good page suppresses all planned changes.
 #[test_case("z.md", b"\xff", "z.md: not valid UTF-8 at byte 0" ; "invalid bytes")]
 #[test_case("z/.wiki/settings.json", b"{}", "Path encloses the wiki at: [ROOT]/work/wiki/z" ; "nested root")]
-#[test_case("_config/settings.json", b"{}", "Legacy wiki layout" ; "legacy settings")]
+#[test_case("_config/settings.json", b"{}", "Found _config/settings.json" ; "legacy settings")]
 #[test_case("z.md", b"<<<<<<< HEAD\n", "Merge conflict markers in: y.md, z.md" ; "conflicts")]
 fn refused_sweeps_report_earlier_warnings_and_write_nothing(
     name: &str,
@@ -816,9 +816,7 @@ fn a_named_zone_uses_tzdir() -> TestResult {
     fs::write(zones.join("Test/Zone"), crate::support::east_zone())?;
 
     let before = tree(&root)?;
-    let mut command = sandbox.command(&["update"]);
-    command.env("PYTHONTZPATH", &zones);
-    let refused = sandbox.observe(command)?;
+    let refused = sandbox.run(&["update"])?;
     assert_eq!(refused.status.code(), Some(2), "{refused}");
     assert!(
         refused
@@ -826,6 +824,15 @@ fn a_named_zone_uses_tzdir() -> TestResult {
             .contains("Unknown timestamp.timezone 'Test/Zone'"),
         "{refused}"
     );
+    assert_eq!(tree(&root)?, before);
+
+    let mut command = sandbox.command(&["update"]);
+    command
+        .env("TZDIR", &zones)
+        .env("WIKI_FREEZE_TIME", "9999-12-31T22:00:00Z");
+    let refused = sandbox.observe(command)?;
+    assert_eq!(refused.status.code(), Some(2), "{refused}");
+    assert!(refused.stderr.contains("time zone"), "{refused}");
     assert_eq!(tree(&root)?, before);
 
     let mut command = sandbox.command(&["update"]);
@@ -859,7 +866,9 @@ fn a_file_size_limit_keeps_earlier_writes_and_removes_the_temporary_file() -> Te
     assert_eq!(
         error,
         format!(
-            "{CLOCK_WARNING}Adopted 1 bare page (frontmatter added)\nerror: [Errno 27] File too large\n"
+            "{CLOCK_WARNING}Adopted 1 bare page (frontmatter added)\nerror: '{}': {}\n",
+            root.join("big.md").display(),
+            io::Error::from_raw_os_error(libc::EFBIG)
         )
     );
     assert_eq!(

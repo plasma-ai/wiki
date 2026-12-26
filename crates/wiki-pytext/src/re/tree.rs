@@ -1,7 +1,6 @@
 //! The pattern syntax tree shared by parsing, translation and engine selection.
 
-/// Python's `getwidth` caps the minimum and maximum match lengths at `MAXWIDTH`.
-const MAX_WIDTH: u128 = 1 << 64;
+use std::collections::HashMap;
 
 /// A parsed pattern with its capture numbering and match constraints.
 #[derive(Debug)]
@@ -9,9 +8,8 @@ pub(super) struct Tree {
     pub(super) root: Node,
     /// How many capturing groups the pattern has.
     pub(super) groups: usize,
-    /// Each group name with the number of its group, in the order of the
-    /// pattern.
-    pub(super) names: Vec<(String, usize)>,
+    /// Number assigned to each named capture when its group opens.
+    pub(super) names: HashMap<String, usize>,
     /// The fewest and the most code points a match holds.
     pub(super) width: Width,
     pub(super) uses: Uses,
@@ -120,11 +118,13 @@ pub(super) enum At {
     NotBoundary,
 }
 
-/// Minimum and maximum match lengths in code points.
+/// Minimum and maximum match lengths in code points. Only look-behinds
+/// need exact widths, and only up to 32 bits. Saturate larger bounds and
+/// use `u64::MAX` for unbounded repeats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Width {
-    pub(super) lo: u128,
-    pub(super) hi: u128,
+    pub(super) lo: u64,
+    pub(super) hi: u64,
 }
 
 impl Width {
@@ -133,8 +133,8 @@ impl Width {
 
     pub(super) fn plus(self, other: Self) -> Self {
         Self {
-            lo: self.lo.saturating_add(other.lo).min(MAX_WIDTH),
-            hi: self.hi.saturating_add(other.hi).min(MAX_WIDTH),
+            lo: self.lo.saturating_add(other.lo),
+            hi: self.hi.saturating_add(other.hi),
         }
     }
 
@@ -147,12 +147,12 @@ impl Width {
 
     pub(super) fn repeated(self, min: u32, max: Option<u32>) -> Self {
         let hi = match max {
-            None if self.hi > 0 => MAX_WIDTH,
+            None if self.hi > 0 => u64::MAX,
             None => 0,
-            Some(max) => self.hi.saturating_mul(u128::from(max)),
+            Some(max) => self.hi.saturating_mul(u64::from(max)),
         };
         Self {
-            lo: self.lo.saturating_mul(u128::from(min)),
+            lo: self.lo.saturating_mul(u64::from(min)),
             hi,
         }
     }

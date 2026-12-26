@@ -9,7 +9,6 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use wiki_pytext::path;
-use wiki_pytext::text;
 
 use crate::child::RunChildError;
 use crate::context::Context;
@@ -87,12 +86,11 @@ impl Attributes {
     ) -> Result<Option<String>, MergeDriverError> {
         let existing = self.read()?;
         let data = existing.as_deref().unwrap_or_default();
-        // Decode only for matching. Invalid bytes cannot be line breaks
-        // or part of an ASCII rule, and the write keeps them verbatim.
-        let current = String::from_utf8_lossy(data);
+        // Git reads LF-delimited records. Keep other bytes, including invalid UTF-8.
         let mut missing = self.blocks.to_vec();
-        for line in text::splitlines(&current) {
-            missing.retain(|[_, mapping]| *mapping != line);
+        for line in data.split(|&byte| byte == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            missing.retain(|[_, mapping]| mapping.as_bytes() != line);
             if missing.is_empty() {
                 return Ok(None);
             }

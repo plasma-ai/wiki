@@ -1,6 +1,7 @@
 //! Tests for the file and policy changes that can race section creation.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -8,7 +9,6 @@ use std::path::Path;
 use test_case::test_case;
 use wiki_core::RelativePath;
 use wiki_core::Run;
-use wiki_core::counts;
 use wiki_core::new;
 use wiki_core::new::Draft;
 use wiki_core::new::NewError;
@@ -87,7 +87,7 @@ fn a_replaced_parent_cannot_widen_the_sweep() -> TestResult {
         matches!(run.result, Err(UpdateError::FolderChanged { .. })),
         "{run:?}"
     );
-    assert!(!wiki.root.join(".wiki/cache").exists());
+    assert!(!wiki.root.join(support::CACHE).exists());
     Ok(())
 }
 
@@ -343,8 +343,8 @@ fn the_count_refresh_includes_the_new_section() -> TestResult {
     wiki.on_git("status", r#"echo 'one two' > "$root/late.md""#)?;
     wiki.create("notes/fresh").result?;
     assert!(wiki.root.join("late.md").is_file());
-    let cache = fs::read_to_string(wiki.root.join(counts::CACHE).join(counts::COUNTS))?;
-    let Value::Dict(entries) = json::loads(&cache)? else {
+    let cache = fs::read_to_string(wiki.root.join(support::COUNTS))?;
+    let Value::Dict(entries) = json::parse(&cache)? else {
         anyhow::bail!("expected a count for each surveyed page");
     };
     let mut paths: Vec<_> = entries.iter().map(|(path, _)| path.as_str()).collect();
@@ -412,10 +412,8 @@ fn a_permission_error_leaves_the_sweep_pending(path: &str, mode: u32, name: &str
     let run = wiki.create(name);
     fs::set_permissions(&locked, original)?;
     let error = run.result.expect_err("the path is locked").to_string();
-    assert!(
-        error.contains("Permission denied") && error.contains(path),
-        "{error}"
-    );
+    let denied = io::Error::from_raw_os_error(libc::EACCES).to_string();
+    assert!(error.contains(&denied) && error.contains(path), "{error}");
     assert!(!wiki.root.join("notes/fresh").exists());
     assert!(!wiki.root.join("notes/raw/_index.md").exists());
     wiki.assert_pending()
@@ -468,7 +466,7 @@ impl Wiki {
             fs::read_to_string(self.root.join("notes/bare.md"))?,
             "Bare.\n"
         );
-        assert!(!self.root.join(".wiki/cache").exists());
+        assert!(!self.root.join(support::CACHE).exists());
         Ok(())
     }
 

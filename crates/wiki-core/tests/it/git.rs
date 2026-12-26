@@ -23,7 +23,6 @@ use rustix::process;
 use rustix::process::Pid;
 use test_case::test_case;
 use wiki_core::Context;
-use wiki_core::child;
 use wiki_core::child::RunChildError;
 use wiki_core::git;
 use wiki_core::git::Git;
@@ -57,8 +56,8 @@ fn a_stopped_run_never_starts_git() -> TestResult {
     Ok(())
 }
 
-/// Checks that a descendant holding stdin open cannot block cancellation or
-/// leave the reaped parent's pid visible to a second signal.
+/// Checks that Git is reaped and cancellation still works when a descendant
+/// keeps the input pipe open.
 #[test_case(false; "interrupted run")]
 #[test_case(true; "abandoned request")]
 fn an_inherited_input_pipe_stays_interruptible(abandon: bool) -> TestResult {
@@ -90,21 +89,20 @@ exec 3<&0 >/dev/null 2>&1
         let _ = sender.send(result);
     });
     let start = Instant::now();
-    let pid = loop {
+    loop {
         if let Ok(text) = fs::read_to_string(&ready)
             && let Ok(raw) = text.trim().parse()
             && let Some(pid) = Pid::from_raw(raw)
             && process::test_kill_process(pid) == Err(Errno::SRCH)
         {
-            break raw;
+            break;
         }
         anyhow::ensure!(
             start.elapsed() < Duration::from_secs(10),
             "git was not reaped"
         );
         thread::sleep(Duration::from_millis(10));
-    };
-    assert!(!child::live().any(|registered| registered == pid));
+    }
     stop.store(true, Ordering::Release);
     let result = receiver.recv_timeout(Duration::from_secs(10))?;
     drop(gate);
@@ -182,11 +180,9 @@ fn lookup_reports_the_relevant_failure(entries: &[&str], errno: Option<i32>) -> 
     let result = git.run(root, &[raw], None, support::running());
     match (result.as_ref(), errno) {
         (Ok(None), None) => {}
-        (Err(failure @ RunChildError::Spawn { error, .. }), Some(expected)) => {
+        (Err(RunChildError::Spawn { error, program }), Some(expected)) => {
             assert_eq!(error.raw_os_error(), Some(expected));
-            if expected == libc::EACCES {
-                assert_eq!(failure.to_string(), "[Errno 13] Permission denied: 'git'");
-            }
+            assert_eq!(program, "git");
         }
         (result, _) => anyhow::bail!("{entries:?}: {result:?}"),
     }
@@ -206,8 +202,8 @@ fn a_nul_byte_prevents_execution(path: &str, arg: &str, value: &str) {
     ));
 }
 
-/// Checks that reading Git config trims Unicode whitespace, preserves
-/// undecodable bytes and distinguishes an empty setting from a missing one.
+/// Checks that a Git value keeps its whitespace and undecodable bytes.
+/// A blank value and a missing key must remain distinguishable.
 #[test]
 fn a_read_preserves_the_bytes_inside_the_value() -> TestResult {
     let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
@@ -224,8 +220,11 @@ fn a_read_preserves_the_bytes_inside_the_value() -> TestResult {
             support::running(),
         )
     };
-    assert_eq!(read("merge.wiki.driver")?, Some(b"x \xff".to_vec()));
-    assert_eq!(read("merge.wiki.name")?, Some(Vec::new()));
+    assert_eq!(
+        read("merge.wiki.driver")?,
+        Some(b"\xc2\x85x \xff\xe3\x80\x80".to_vec())
+    );
+    assert_eq!(read("merge.wiki.name")?, Some(b"   ".to_vec()));
     assert_eq!(read("merge.wiki.recursive")?, None);
     Ok(())
 }
@@ -294,33 +293,49 @@ fn ignore_matches_round_trip_raw_names() -> TestResult {
     Ok(())
 }
 
-/// Checks that a failed probe warns only about a repository visible below
-/// the discovery ceiling. An empty entry disables resolving later links.
-#[test_case("repo", "{top}/repo", true; "at the repository root")]
-#[test_case("repo/a/b", "{top}/repo/a:{top}", false; "nearest ceiling")]
-#[test_case("repo/a/b", "repo/a", true; "relative entry")]
-#[test_case("repo/a/b", "{top}/alias", false; "resolved symlink")]
-#[test_case("repo/a/b", ":{top}/alias", true; "literal symlink")]
-#[test_case("repo/a/b", ":{top}/repo/./a/", false; "literal folder")]
-#[test_case("repo/a/b", "/{top}/repo/a", false; "resolved double slash")]
-#[test_case("repo/a/b", ":/{top}/repo/a", true; "literal double slash")]
-fn discovery_respects_the_ceiling(root: &str, ceiling: &str, visible: bool) -> TestResult {
+/// Checks that the fallback when Git is unavailable finds the same
+/// enclosing repository as Git, including literal discovery ceilings.
+#[test]
+fn discovery_respects_the_ceiling() -> TestResult {
     let temp = tempfile::Builder::new().prefix("wiki-test-").tempdir()?;
     let top = temp.path().canonicalize()?;
+    let context = support::running();
+    let git = Git::new(support::vars(&top, support::path()));
+    assert!(git.read(&top, &["init", "-q", "repo"], context)?.is_some());
     fs::create_dir_all(top.join("repo/a/b"))?;
-    fs::write(top.join("repo/.git"), "broken")?;
     unix::fs::symlink("repo/a", top.join("alias"))?;
-    let ceiling = ceiling.replace("{top}", &top.to_string_lossy());
-    let git = Git::new([
-        ("PATH".into(), top.join("empty").into_os_string()),
-        ("GIT_CEILING_DIRECTORIES".into(), ceiling.into()),
-    ]);
-    let probe = git::check_ignore(&git, &top.join(root), ["page.md"], support::running())?;
-    let expected = if visible {
-        IgnoreProbe::Unavailable
-    } else {
-        IgnoreProbe::NoRepository
-    };
-    assert_eq!(probe, expected);
+
+    for (root, ceiling) in [
+        ("repo", "{top}/repo"),
+        ("repo/a/b", "{top}/repo/a:{top}"),
+        ("repo/a/b", "repo/a"),
+        ("repo/a/b", "{top}/alias"),
+        ("repo/a/b", ":{top}/alias"),
+        ("repo/a/b", "{top}/missing/../repo/a"),
+        ("repo/a/b", ":{top}/repo/a/"),
+        ("repo/a/b", ":{top}/repo/./a/"),
+        ("repo/a/b", ":{top}/repo//a"),
+        ("repo/a/b", "/{top}/repo/a"),
+        ("repo/a/b", ":/{top}/repo/a"),
+    ] {
+        let root = top.join(root);
+        let ceiling = ceiling.replace("{top}", &top.to_string_lossy());
+        let runner = |path| {
+            let mut vars = support::vars(&top, path);
+            vars.push(("GIT_CEILING_DIRECTORIES".into(), ceiling.clone().into()));
+            Git::new(vars)
+        };
+        let expected = match runner(support::path()).read(
+            &root,
+            &["rev-parse", "--show-toplevel"],
+            context,
+        )? {
+            Some(_) => IgnoreProbe::Unavailable,
+            None => IgnoreProbe::NoRepository,
+        };
+        let unavailable = runner(top.join("empty").into_os_string());
+        let probe = git::check_ignore(&unavailable, &root, ["page.md"], context)?;
+        assert_eq!(probe, expected, "{ceiling}");
+    }
     Ok(())
 }

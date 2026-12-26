@@ -16,6 +16,7 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::retrieval::PASSAGE_INDEX;
 use crate::support::retrieval::document;
 use crate::support::retrieval::paths;
 use crate::support::retrieval::wiki;
@@ -235,7 +236,7 @@ fn search_keeps_the_spelling_of_each_walked_path() -> TestResult {
 
 /// Checks that a refresh picks up simultaneous edits, additions, deletions and moves.
 #[test]
-fn a_mixed_refresh_leaves_the_legacy_index_alone() -> TestResult {
+fn a_mixed_refresh_preserves_unrelated_files() -> TestResult {
     let sandbox = wiki(&[
         ("draft.md", "before"),
         ("gone.md", "before"),
@@ -244,8 +245,13 @@ fn a_mixed_refresh_leaves_the_legacy_index_alone() -> TestResult {
     let root = sandbox.work();
     let cache = root.join(".wiki/cache");
     fs::create_dir(&cache)?;
-    let legacy = ["search.db", "search.db-wal", "search.db-shm"];
-    for name in legacy {
+    let unrelated = [
+        "search.db",
+        "search.db-wal",
+        "search.db-shm",
+        "search.db-journal",
+    ];
+    for name in unrelated {
         fs::write(cache.join(name), name)?;
     }
     search(
@@ -269,7 +275,7 @@ fn a_mixed_refresh_leaves_the_legacy_index_alone() -> TestResult {
     search(&sandbox, &["before"], &["trip.md"])?;
     let edited = || search(&sandbox, &["edited"], &["draft.md", "notes/new.md"]);
     let warm = edited()?;
-    for name in legacy {
+    for name in unrelated {
         assert_eq!(fs::read(cache.join(name))?, name.as_bytes());
     }
     fs::rename(cache, sandbox.home().join("cache"))?;
@@ -456,7 +462,7 @@ fn a_linked_database_member_and_its_target_are_untouched(suffix: &str, hard: boo
     let sandbox = Sandbox::wiki()?;
     let cache = sandbox.work().join(".wiki/cache");
     fs::create_dir(&cache)?;
-    let link = cache.join(format!("search.v2.db{suffix}"));
+    let link = cache.join(format!("pages.db{suffix}"));
     let outside = sandbox.home().join("draft");
     fs::write(&outside, "a draft at the cache path")?;
     if hard {
@@ -474,9 +480,9 @@ fn a_linked_database_member_and_its_target_are_untouched(suffix: &str, hard: boo
 }
 
 /// Checks that SQLite never opens or removes a FIFO at the rollback journal path.
-#[test_case("search.v2.db", &["search", "walrus"], false; "empty page index")]
-#[test_case("search.v2.db", &["search", "walrus"], true; "populated page index")]
-#[test_case("retrieval.v9.db", &["search", "walrus", "--unit", "passage"], false; "passage index")]
+#[test_case("pages.db", &["search", "walrus"], false; "empty page index")]
+#[test_case("pages.db", &["search", "walrus"], true; "populated page index")]
+#[test_case(PASSAGE_INDEX, &["search", "walrus", "--unit", "passage"], false; "passage index")]
 fn a_fifo_at_the_rollback_journal_is_refused(name: &str, args: &[&str], warm: bool) -> TestResult {
     let sandbox = wiki(&[("a.md", "walrus\n")])?;
     let cache = sandbox.work().join(".wiki/cache");

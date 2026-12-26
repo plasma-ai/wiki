@@ -23,9 +23,7 @@ use crate::plan::ChildFields;
 use crate::plan::Children;
 use crate::plan::Kept;
 use crate::plan::PlanError;
-use crate::plan::PlanPageError;
 use crate::plan::Position;
-use crate::plan::ReadChildError;
 use crate::plan::Retain;
 use crate::plan::Staged;
 use crate::plan::block;
@@ -237,7 +235,7 @@ impl<'a> RowPlanner<'a> {
             let Some(fields) = self.visible_fields(&child.field_path())? else {
                 continue;
             };
-            let category = fields.category.as_deref().map_err(child_error)?;
+            let category = fields.category.as_deref().map_err(Clone::clone)?;
             if !category.is_empty() {
                 labels.insert(child.target(), child.label(category));
             }
@@ -294,7 +292,7 @@ impl<'a> RowPlanner<'a> {
                 });
             }
         }
-        let heading = header.heading.map_err(PlanError::Index)?;
+        let heading = header.heading?;
         let text = wiki_format::render_index(
             &heading,
             &header.frontmatter,
@@ -334,7 +332,7 @@ impl<'a> RowPlanner<'a> {
             let Some(fields) = self.visible_fields(&page)? else {
                 continue;
             };
-            let desc = fields.desc.as_ref().map_err(child_error)?;
+            let desc = fields.desc.as_ref().map_err(Clone::clone)?;
             let Some(desc) = desc
                 .as_deref()
                 .filter(|desc| wiki_format::is_authored(desc))
@@ -396,13 +394,6 @@ pub(crate) fn row_page(target: &str, child: &Path) -> RelativePath {
     };
     RelativePath::new(page)
         .expect("a row's target should be a path the walk spells, in one normal form or another")
-}
-
-fn child_error(error: &ReadChildError) -> PlanError {
-    match error {
-        ReadChildError::Stamp(error) => PlanError::Index(error.clone().into()),
-        ReadChildError::Field(error) => PlanError::Index(PlanPageError::from_field(error.clone())),
-    }
 }
 
 /// A regular file in a directory that resolves to itself needs no second

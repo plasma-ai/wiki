@@ -231,7 +231,7 @@ fn user_content(mut preamble: Vec<&str>, prose: &[&str]) -> String {
     let preamble = skip_blank(&preamble);
     // Only trim line feeds below the delimiter. Spaces can be significant.
     let prose = prose.join("\n");
-    let prose = text::strip_chars(&prose, "\n");
+    let prose = prose.trim_matches('\n');
     if preamble.is_empty() {
         return prose.to_owned();
     }

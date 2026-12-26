@@ -1,6 +1,7 @@
 //! Tests for hand edits, policy changes and files that move during a sweep.
 
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -195,8 +196,8 @@ impl Wiki {
 
     /// Reads the paths that reached the cache without refreshing it.
     fn cached(&self) -> TestResult<Vec<String>> {
-        let path = self.root.join(counts::CACHE).join(counts::COUNTS);
-        let Value::Dict(entries) = json::loads(&fs::read_to_string(path)?)? else {
+        let path = self.root.join(support::COUNTS);
+        let Value::Dict(entries) = json::parse(&fs::read_to_string(path)?)? else {
             anyhow::bail!("expected counts by page");
         };
         let mut paths: Vec<_> = entries.into_iter().map(|(path, _)| path).collect();
@@ -384,6 +385,7 @@ fn an_excluded_edit_cannot_restamp_a_local_draft() -> TestResult {
 #[test_case("status", r"printf ' M %s\0' wiki/.wiki/settings.json; exit 0" ; "only settings changed")]
 #[test_case("ls-tree", r"printf '160000 commit oid\tnotes/p.md\0'; exit 0" ; "submodule")]
 #[test_case("cat-file", r"printf 'oid tree 0\n\n'; exit 0" ; "directory")]
+#[test_case("cat-file", r"printf 'oid missing\n'; exit 0" ; "missing object")]
 #[test_case("cat-file", r#"rm "$root/notes/p.md""# ; "page removed during lookup")]
 fn an_unconfirmed_edit_keeps_its_stamp(operation: &str, action: &str) -> TestResult {
     let mut wiki = Wiki::edited()?;
@@ -391,6 +393,29 @@ fn an_unconfirmed_edit_keeps_its_stamp(operation: &str, action: &str) -> TestRes
     let Run { result, notices } = wiki.check();
     assert!(result?.is_empty());
     assert!(notices.is_empty(), "{notices:?}");
+    Ok(())
+}
+
+/// Checks that an unusual parent path does not hide an edit inside the wiki.
+#[test]
+fn restamping_keeps_the_wiki_relative_path() -> TestResult {
+    let mut wiki = Wiki::new()?;
+    let parent = wiki.top.join("records\narchive");
+    fs::create_dir(&parent)?;
+    let root = parent.join("wiki");
+    fs::rename(&wiki.root, &root)?;
+    wiki.root = root;
+    wiki.git(&["init", "-q"])?;
+    wiki.git(&["add", "records\narchive"])?;
+    wiki.git(&["commit", "-qm", "Publish nested wiki"])?;
+    edit(
+        &wiki.root.join("notes/p.md"),
+        &PAGE.replace("Draft.", "Edited."),
+        120,
+    )?;
+    let Run { result, notices } = wiki.check();
+    assert_eq!(result?, [RelativePath::new("notes/p.md")?]);
+    assert_eq!(restamped(&notices), ["notes/p.md"]);
     Ok(())
 }
 
@@ -473,8 +498,12 @@ fn personal_ignores_warn_without_hiding_pages() -> TestResult {
 
 /// Checks that incomplete Git data fails before a write, retaining already discovered warnings.
 #[test_case("-v", r"printf '%s\0' src 1 kept.md ./notes/kept.md src x secret.md ./notes/secret.md; exit 0",
-    "invalid literal for int() with base 10: 'x'" ; "invalid ignore line")]
-#[test_case("cat-file", "printf 'cut blob 5'; exit 0", "subsection not found" ; "truncated object header")]
+    "git check-ignore returned an invalid line number: 'x'" ; "invalid ignore line")]
+#[test_case("cat-file", "printf 'cut blob 5'; exit 0", "invalid or incomplete response from git cat-file --batch" ; "truncated object header")]
+#[test_case("cat-file", r"printf 'oid blob 10\nshort\n'; exit 0",
+    "invalid or incomplete response from git cat-file --batch" ; "short object body")]
+#[test_case("cat-file", r"printf 'oid blob 5\nshort'; exit 0",
+    "invalid or incomplete response from git cat-file --batch" ; "missing object terminator")]
 fn malformed_git_answers_preserve_earlier_notices(
     operation: &str,
     action: &str,
@@ -620,7 +649,7 @@ fn a_fifo_in_git_rules_protects_pending_files(name: &str, shown: &str) -> TestRe
         fs::read_to_string(wiki.root.join("notes/_index.md"))?,
         NOTES
     );
-    assert!(!wiki.root.join(counts::CACHE).exists());
+    assert!(!wiki.root.join(support::CACHE).exists());
     Ok(())
 }
 
@@ -695,7 +724,7 @@ fn lost_settings_stop_default_adoption(committed: bool) -> TestResult {
     assert!(!marker.try_exists()?);
     assert_eq!(fs::read(wiki.root.join("private/p.md"))?, b"Personal.\n");
     assert!(!wiki.root.join("private/_index.md").try_exists()?);
-    assert!(!wiki.root.join(counts::CACHE).exists());
+    assert!(!wiki.root.join(support::CACHE).exists());
 
     // Even a missing root must not hide the copy above it in the repository.
     fs::remove_dir_all(&wiki.root)?;
@@ -765,7 +794,7 @@ fn a_competing_save_controls_which_pages_can_be_adopted(
         assert_eq!(page, "Private.\n");
         assert_eq!(fs::read_to_string(wiki.root.join("_index.md"))?, ROOT);
         assert!(!wiki.root.join("private/_index.md").exists());
-        assert!(!wiki.root.join(counts::CACHE).exists());
+        assert!(!wiki.root.join(support::CACHE).exists());
     }
     Ok(())
 }
@@ -826,7 +855,7 @@ fn a_late_policy_change_stops_both_writes() -> TestResult {
         fs::read_to_string(wiki.root.join("notes/_index.md"))?,
         NOTES
     );
-    assert!(!wiki.root.join(counts::CACHE).exists());
+    assert!(!wiki.root.join(support::CACHE).exists());
     Ok(())
 }
 
@@ -846,7 +875,7 @@ fn a_replacement_wiki_receives_neither_writes_nor_counts() -> TestResult {
         assert_eq!(fs::read(root.join("draft.md"))?, b"Draft.\n");
         assert_eq!(fs::read_to_string(root.join("_index.md"))?, ROOT);
         assert!(!root.join("fresh/_index.md").try_exists()?);
-        assert!(!root.join(counts::CACHE).try_exists()?);
+        assert!(!root.join(support::CACHE).try_exists()?);
     }
     assert!(result.is_err(), "{result:?}");
     assert!(notices.is_empty(), "{notices:?}");
@@ -876,7 +905,7 @@ fn a_conflict_defers_settings_restoration_until_retry(dangling: bool) -> TestRes
         ]
     );
     assert_eq!(marker.is_symlink(), dangling);
-    assert!(!marker.exists() && !wiki.root.join(counts::CACHE).exists());
+    assert!(!marker.exists() && !wiki.root.join(support::CACHE).exists());
 
     let conflict = wiki.root.join("notes/p.md");
     fs::write(&conflict, "<<<<<<< HEAD\n")?;
@@ -889,7 +918,7 @@ fn a_conflict_defers_settings_restoration_until_retry(dangling: bool) -> TestRes
         assert!(!wiki.root.join(".wiki").try_exists()?);
     }
     assert_eq!(fs::read(&bare)?, b"Draft.\n");
-    assert!(!wiki.root.join(counts::CACHE).exists());
+    assert!(!wiki.root.join(support::CACHE).exists());
 
     fs::write(conflict, PAGE)?;
     let Run { result, notices } = wiki.write("");
@@ -915,10 +944,12 @@ fn a_failed_restore_does_not_leave_a_file(mode: u32) -> TestResult {
     let result = sweep::ensure_settings(&wiki.git, &wiki.root, Asked::NotYet, support::running());
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
     match mode {
-        0 => assert_eq!(
-            result.expect_err("unreadable marker").to_string(),
-            "Cannot read .wiki/settings.json (Permission denied)."
-        ),
+        0 => {
+            let error = result.expect_err("unreadable marker");
+            let reason = io::Error::from_raw_os_error(libc::EACCES);
+            let expected = format!("Cannot read .wiki/settings.json: {reason}");
+            assert!(error.to_string().starts_with(&expected), "{error}");
+        }
         _ => assert!(
             matches!(result, Err(SweepError::SettingsWrite(_))),
             "{result:?}"
@@ -970,7 +1001,7 @@ fn an_interrupted_sweep_leaves_the_tree_alone(scope: &str, missing: bool) -> Tes
     );
     assert_eq!(fs::read(wiki.root.join("notes/q.md"))?, b"Draft.\n");
     assert_eq!(marker.exists(), !missing);
-    assert!(!wiki.root.join(counts::CACHE).exists());
+    assert!(!wiki.root.join(support::CACHE).exists());
     Ok(())
 }
 
@@ -1046,9 +1077,9 @@ fn a_replaced_root_is_never_written_through(replacement: &str) -> TestResult {
     let other = wiki.top.join("other");
     fs::rename(&wiki.root, &other)?;
     fs::write(other.join("notes/p.md"), "Private.\n")?;
-    let cache = other.join(counts::CACHE).join(counts::COUNTS);
+    let cache = other.join(support::COUNTS);
     if replacement == "cached" {
-        fs::create_dir(other.join(counts::CACHE))?;
+        fs::create_dir(other.join(support::CACHE))?;
         fs::write(&cache, "Private cache.\n")?;
     }
     if replacement == "file" {
@@ -1085,7 +1116,7 @@ fn a_replaced_root_is_never_written_through(replacement: &str) -> TestResult {
     if replacement == "cached" {
         assert_eq!(fs::read(cache)?, b"Private cache.\n");
     } else {
-        assert!(!other.join(counts::CACHE).exists());
+        assert!(!other.join(support::CACHE).exists());
     }
     Ok(())
 }
@@ -1192,7 +1223,11 @@ fn a_failed_refresh_keeps_the_published_subtree() -> TestResult {
     fs::set_permissions(&other, fs::Permissions::from_mode(0o700))?;
     assert_eq!(
         run.result.expect_err("unreadable sibling").to_string(),
-        format!("[Errno 13] Permission denied: '{}'", other.display())
+        format!(
+            "'{}': {}",
+            other.display(),
+            io::Error::from_raw_os_error(libc::EACCES)
+        )
     );
     assert!(
         fs::read_to_string(wiki.root.join("notes/new.md"))?.starts_with("---\nname: notes/new\n")
@@ -1212,7 +1247,7 @@ fn a_read_only_cache_parent_is_not_reported_as_restored() -> TestResult {
     let run = wiki.write("");
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))?;
     assert!(run.result?.is_empty());
-    assert!(!wiki.root.join(counts::CACHE).exists());
+    assert!(!wiki.root.join(support::CACHE).exists());
     assert!(
         !run.notices
             .iter()
@@ -1225,11 +1260,11 @@ fn a_read_only_cache_parent_is_not_reported_as_restored() -> TestResult {
 #[test]
 fn a_fifo_in_place_of_the_cache_is_replaced() -> TestResult {
     let wiki = Wiki::new()?;
-    let cache = wiki.root.join(counts::CACHE);
-    fs::create_dir(&cache)?;
-    support::fifo(&cache.join(counts::COUNTS))?;
+    let counts = wiki.root.join(support::COUNTS);
+    fs::create_dir(wiki.root.join(support::CACHE))?;
+    support::fifo(&counts)?;
     assert!(wiki.write("").result?.is_empty());
-    assert!(cache.join(counts::COUNTS).is_file());
+    assert!(counts.is_file());
     assert_eq!(
         wiki.cached()?,
         ["_index.md", "notes/_index.md", "notes/p.md"]

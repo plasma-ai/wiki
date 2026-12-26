@@ -8,7 +8,6 @@
 
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::os::unix::process::ExitStatusExt as _;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -74,9 +73,8 @@ pub struct MergeEnvironment<'a> {
 /// The result returned to Git.
 #[derive(Debug)]
 pub struct Merged {
-    /// The merge process's exit code, except for exit 128 and unreadable
-    /// inputs (255), binary conflicts (1) and signals (the low byte of
-    /// the negated signal number).
+    /// Binary conflicts return 1. Unreadable inputs, fatal Git errors and
+    /// signals return 255. Other statuses pass through to Git.
     pub code: u8,
     /// What the merge wrote on stdout.
     pub stdout: Vec<u8>,
@@ -249,8 +247,7 @@ fn merge_stamps(
     let Ok(policy) = settings.timestamp() else {
         return Ok(());
     };
-    let Ok((ours_settled, theirs_settled)) = stamp::settle_parsed(blocks, ours, theirs, policy)
-    else {
+    let Ok((ours_settled, theirs_settled)) = stamp::settle(blocks, ours, theirs, policy) else {
         return Ok(());
     };
     // A multiline stamp can move the closing fence. The script must get
@@ -290,14 +287,11 @@ fn text_args(paths: [&Path; 3], marker_size: &OsStr) -> Vec<OsString> {
     args
 }
 
-/// `git merge-file` counts conflicts up to 127. Its exit 128 means failure,
-/// which Git would mistake for a conflict from a driver. Signal exits
-/// follow Python's `SystemExit` convention modulo 256.
+/// Git treats a driver exit above 128 as fatal. A terminated child and
+/// `git merge-file`'s own fatal exit (128) must never look like conflicts.
 fn driver_code(status: ExitStatus) -> u8 {
     match status.code() {
-        Some(128) => FATAL_EXIT,
-        code => code
-            .or_else(|| status.signal().map(i32::wrapping_neg))
-            .map_or(1, |code| code.to_le_bytes()[0]),
+        Some(128) | None => FATAL_EXIT,
+        Some(code) => u8::try_from(code).expect("a Unix exit status fits in a byte"),
     }
 }

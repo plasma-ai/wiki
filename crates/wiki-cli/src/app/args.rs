@@ -28,8 +28,6 @@ use crate::app::new;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
-#[cfg(feature = "probe")]
-use crate::app::probe;
 use crate::app::read;
 use crate::app::search;
 use crate::app::update;
@@ -165,33 +163,9 @@ pub(crate) enum Command {
     Completion(completion::CompletionArgs),
     #[command(name = "_merge", hide = true)]
     Merge(merge::MergeArgs),
-    #[cfg(feature = "probe")]
-    #[command(name = "_probe", hide = true)]
-    Probe(probe::ProbeArgs),
 }
 
 impl Command {
-    /// Returns whether the command is a public one, whose name opens with no
-    /// underscore.
-    pub(crate) fn is_public(&self) -> bool {
-        match self {
-            Self::Install(_)
-            | Self::Init(_)
-            | Self::Config(_)
-            | Self::Read(_)
-            | Self::Search(_)
-            | Self::Match(_)
-            | Self::Update(_)
-            | Self::New(_)
-            | Self::Lint(_)
-            | Self::Map(_)
-            | Self::Completion(_) => true,
-            Self::Merge(_) => false,
-            #[cfg(feature = "probe")]
-            Self::Probe(_) => false,
-        }
-    }
-
     /// Runs the command and returns its outcome.
     pub(crate) fn run(
         &self,
@@ -214,8 +188,6 @@ impl Command {
             Self::Map(args) => map::run(output, args, config, context),
             Self::Completion(args) => completion::run(output, args),
             Self::Merge(args) => merge::run(output, args, config, context),
-            #[cfg(feature = "probe")]
-            Self::Probe(args) => probe::run(output, args, config, context),
         }
     }
 }
