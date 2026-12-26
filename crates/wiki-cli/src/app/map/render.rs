@@ -40,10 +40,10 @@ pub(super) fn list<T: MapEntry>(
     json: bool,
 ) -> Result<(), WriteError> {
     if json {
-        return output.data(&counted_list(T::NAME, &entries));
+        return output.data(counted_list(T::NAME, &entries));
     }
     if entries.is_empty() {
-        return output.data(&format!("No {} found.", T::NAME));
+        return output.data(format!("No {} found.", T::NAME));
     }
     let mut out = String::new();
     for entry in entries {

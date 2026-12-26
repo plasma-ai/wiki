@@ -258,7 +258,7 @@ pub(crate) fn run(
         for notice in &notices {
             output.event(notice)?;
         }
-        output.data(&render::summary(result?))?;
+        output.data(render::summary(result?))?;
     } else {
         let Run { result, notices } = map::map(&mut listing, &settings, name, &options, context);
         for notice in &notices {
@@ -267,7 +267,7 @@ pub(crate) fn run(
         let map = result?;
         // The warning for a missing delimiter already explains an empty tree.
         if !map.text.is_empty() {
-            output.data(&map.text)?;
+            output.data(map.text)?;
         } else if !map.markerless {
             let filtered =
                 !name.is_empty() || options.category.is_some() || options.markdown.is_some();

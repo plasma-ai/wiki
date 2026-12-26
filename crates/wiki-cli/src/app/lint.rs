@@ -102,7 +102,7 @@ pub(crate) fn run(
     let mut notes = resolved.notices;
     notes.extend(notices);
     if args.json {
-        output.data(&json::pretty(&document(&issues, &notes)))?;
+        output.data(json::pretty(&document(&issues, &notes)))?;
         return Ok(outcome(&issues));
     }
     let note_count = notes.len();
@@ -113,7 +113,7 @@ pub(crate) fn run(
         } else {
             format!("No issues found ({note_count} note{note_suffix}).")
         };
-        output.data(&summary)?;
+        output.data(summary)?;
         return Ok(CommandOutcome::Success);
     }
     if !args.count {
@@ -129,9 +129,9 @@ pub(crate) fn run(
         format!("{issue_count} issue{issue_suffix}, {note_count} note{note_suffix}.")
     };
     if args.count {
-        output.data(&summary)?;
+        output.data(summary)?;
     } else {
-        output.data(&format!("\n{summary}"))?;
+        output.data(format!("\n{summary}"))?;
     }
     Ok(CommandOutcome::Negative)
 }

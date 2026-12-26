@@ -147,7 +147,7 @@ pub(crate) fn run(
         return Ok(CommandOutcome::Success);
     }
     for path in &files {
-        output.data(&format!("Would update: {path}"))?;
+        output.data(format!("Would update: {path}"))?;
     }
     output.status(&format!(
         "\n{count} file{suffix} would change (run without --check to apply)."
@@ -166,7 +166,7 @@ fn rebuild(
     let run = retrieval::rebuild_retrieval(listing, settings, true, snapshot, context);
     output.warnings(&run.notices)?;
     let stats = run.result?;
-    if let Some(snapshot_id) = &stats.snapshot_id {
+    if let Some(snapshot_id) = stats.snapshot_id {
         output.data(snapshot_id)?;
     }
     output.status(&format!(

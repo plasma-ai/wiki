@@ -27,10 +27,10 @@ const INDENT: &str = "         ";
 /// Prints one snippet per page. JSON always includes the results list.
 pub(super) fn pages(output: &mut Output, found: Vec<Found>, json: bool) -> Result<(), WriteError> {
     if json {
-        return output.data(&counted_list("results", &found));
+        return output.data(counted_list("results", &found));
     }
     for page in found {
-        output.data(&format!(
+        output.data(format!(
             "{:>7.3}  {}\n{INDENT}{}",
             page.score, page.path, page.snippet
         ))?;
