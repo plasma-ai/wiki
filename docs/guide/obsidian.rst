@@ -187,7 +187,9 @@ Obsidian with a compatible copy of the plugin, set ``OFFLINE_MODE=true`` when
 running ``wiki init`` or ``wiki config`` to keep the installed code and manifest.
 Setup still copies the plugin's settings. To keep custom settings, edit
 ``.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json`` before
-running setup.
+running setup. If the plugin shows the same release notes after each
+``wiki config``, set ``version`` in that file to the installed plugin version
+after reviewing the update. New wikis include this field.
 
 ``wiki`` downloads the plugin from the pinned upstream GitHub release at
 setup time. It never redistributes the GPL-3.0 plugin. The
