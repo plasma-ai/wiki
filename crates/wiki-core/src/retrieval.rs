@@ -358,7 +358,7 @@ impl PassageQuery<'_> {
         };
         let (weights, literals) = if (options.focused || options.support_aware) && !words.is_empty()
         {
-            let weights = terms::Weights::from_index(self.connection, &words, self.tables())?;
+            let weights = terms::Weights::from_index(self.connection, words, self.tables())?;
             (weights, Vec::new())
         } else {
             (terms::Weights::default(), terms::literal_terms(words))
@@ -374,16 +374,9 @@ impl PassageQuery<'_> {
         )?;
         let outline = options.outline && !self.subject.raw && terms::outline(self.subject.text);
         let conversation = live_dialogue.then(|| {
-            passages::Conversation::new(self, root, &literals, &weights, outline, pages.len())
+            passages::Conversation::new(self, root, &literals, weights, outline, pages.len())
         });
-        report.hits = passages::select(
-            self,
-            &candidates,
-            pages,
-            limits,
-            conversation.as_ref(),
-            context,
-        )?;
+        report.hits = passages::select(self, &candidates, pages, limits, conversation, context)?;
         report.order_chronologically = outline
             || match options.order {
                 ResultOrder::Relevance => false,

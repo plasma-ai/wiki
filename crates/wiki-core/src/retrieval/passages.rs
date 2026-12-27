@@ -99,7 +99,7 @@ pub(super) fn select(
     candidates: &Candidates,
     pages: Vec<RankedPage<'_>>,
     limits: Limits,
-    conversation: Option<&Conversation<'_>>,
+    mut conversation: Option<Conversation<'_>>,
     context: Context<'_>,
 ) -> Result<Vec<EvidenceHit>, SearchError> {
     let options = search.options;
@@ -145,7 +145,7 @@ pub(super) fn select(
             };
             indexed_passages(search, rows, limit, budget, source, highlights)
         };
-        let passages = if let Some(conversation) = conversation
+        let passages = if let Some(conversation) = &mut conversation
             && first.match_field.is_none()
         {
             conversation.passages(anchors, &meta, budget, &matches, indexed)?
@@ -234,7 +234,7 @@ pub(super) struct Conversation<'a> {
     root: &'a Path,
     connection: &'a Connection,
     version: VersionFilter,
-    weights: &'a terms::Weights,
+    weights: terms::Weights,
     options: ConversationOptions<'a>,
 }
 
@@ -243,7 +243,7 @@ impl<'a> Conversation<'a> {
         search: &PassageQuery<'a>,
         root: &'a Path,
         literals: &'a [(ConversationTerm, f64)],
-        weights: &'a terms::Weights,
+        weights: terms::Weights,
         outline: bool,
         pages: usize,
     ) -> Self {
@@ -281,7 +281,7 @@ impl<'a> Conversation<'a> {
     /// A changed page must use the stored passages so the reported offsets
     /// still agree with the text.
     fn passages(
-        &self,
+        &mut self,
         anchors: &[ScoredChunk<'_>],
         meta: &PageMeta,
         budget: usize,

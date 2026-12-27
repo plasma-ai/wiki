@@ -21,6 +21,11 @@ pub(super) struct Word {
 }
 
 impl Word {
+    /// ASCII letters and digits form one complete token in both indexes.
+    fn is_complete_ascii_word(&self) -> bool {
+        !self.prefix && self.text.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+
     fn expression(&self) -> String {
         let mut expression = quoted(&self.text);
         if self.prefix {

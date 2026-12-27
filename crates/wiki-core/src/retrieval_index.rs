@@ -25,6 +25,12 @@ mod schema;
 mod store;
 mod writer;
 
+/// Indexed passages and query words must have the same token boundaries and stems.
+pub(crate) fn tokenizer(use_porter: bool) -> String {
+    let stemmer = if use_porter { "porter " } else { "" };
+    format!("{stemmer}unicode61 remove_diacritics 2")
+}
+
 /// The directory of immutable passage indexes in the cache folder.
 pub(crate) const SNAPSHOTS_DIR: &str = "snapshots";
 
