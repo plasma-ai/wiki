@@ -182,7 +182,10 @@ fn read_index(
 }
 
 fn read_rows<'t>(lines: &[&'t str]) -> (Vec<Link>, Vec<&'t str>) {
-    let mut links = Vec::new();
+    // Every row has a pipe between target and label. Estimating the row
+    // count limits spare capacity when a map keeps many indexes in memory.
+    let capacity = lines.iter().filter(|line| line.contains('|')).count();
+    let mut links = Vec::with_capacity(capacity);
     let mut preamble = Vec::new();
     let mut pending_blanks = 0;
     for &line in lines {

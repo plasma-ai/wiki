@@ -170,23 +170,33 @@ fn a_partial_write_reports_would_block() -> TestResult {
     Ok(())
 }
 
-/// Checks that a preview flushes the data between its notices and its closing status.
+/// Checks that a preview keeps its notices, data and closing status in
+/// order on both a terminal and a redirected stream.
 #[test]
 fn combined_streams_keep_write_order() -> TestResult {
     let sandbox = draft()?;
+    let args = ["update", "--check", "--color", "never"];
     let path = sandbox.home().join("combined");
     let file = fs::File::create(&path)?;
-    let mut command = sandbox.command(&["update", "--check"]);
+    let mut command = sandbox.command(&args);
     command.stdout(file.try_clone()?).stderr(file);
     assert_eq!(command.status()?.code(), Some(1));
+    let report = fs::read_to_string(path)?;
     assert_eq!(
-        fs::read_to_string(path)?,
+        report,
         "Would adopt 1 bare page\n\
          Would add 1 new link\n\
          Would update: b.md\n\
          Would update: _index.md\n\
          \n\
          2 files would change (run without --check to apply).\n"
+    );
+    let terminal = sandbox.observe(sandbox.terminal(&args))?;
+    assert_eq!(terminal.status.code(), Some(1), "{terminal}");
+    // The terminal can echo EOF before the report and translate LF to CRLF.
+    assert!(
+        terminal.stdout.replace("\r\n", "\n").ends_with(&report),
+        "{terminal}"
     );
     Ok(())
 }

@@ -1,22 +1,21 @@
 //! Corpus frequencies, attribute support and conversation matches for query terms.
 
+mod positions;
+
 use std::collections::HashMap;
 use std::collections::HashSet;
 
 use rusqlite::Connection;
 use wiki_pytext::text;
 
+use self::positions::WordGroups;
 use super::Word;
 use crate::evidence::ConversationTerm;
 use crate::evidence::LineMap;
-use crate::evidence::choose_sentinels;
-use crate::evidence::locate_highlighted_spans;
 use crate::retrieval::CHUNKS_FTS;
 use crate::retrieval::ChunkRow;
 use crate::retrieval::PORTER_FTS;
 use crate::retrieval::VersionFilter;
-use crate::retrieval::coordinate;
-use crate::retrieval::lookup::BODY_COLUMN;
 use crate::search::SearchError;
 
 /// How strongly each query term distinguishes pages in this wiki.
@@ -24,10 +23,11 @@ use crate::search::SearchError;
 pub(in crate::retrieval) struct Weights {
     tables: &'static [&'static str],
     terms: Vec<WeightedTerm>,
+    groups: Option<WordGroups>,
 }
 
 struct WeightedTerm {
-    expression: String,
+    word: Word,
     weight: f64,
     is_attribute: bool,
 }
@@ -36,7 +36,7 @@ impl Weights {
     /// Weighs terms by the share of the wiki's pages matching each expression.
     pub(in crate::retrieval) fn from_index(
         connection: &Connection,
-        words: &[Word],
+        words: Vec<Word>,
         tables: &'static [&'static str],
     ) -> Result<Self, SearchError> {
         const COMMON_PAGE_SHARE: f64 = 0.55;
@@ -50,15 +50,9 @@ impl Weights {
         // Porter stems each unicode61 token without moving its byte boundaries.
         // For single complete tokens it covers every exact match. Prefixes can
         // change under stemming, and highlight() merges overlapping phrases.
-        let tables = if tables == [CHUNKS_FTS, PORTER_FTS]
-            && words
-                .iter()
-                .all(|word| !word.prefix && word.text.bytes().all(|b| b.is_ascii_alphanumeric()))
-        {
-            &[PORTER_FTS]
-        } else {
-            tables
-        };
+        let whole_words = words.iter().all(Word::is_complete_ascii_word);
+        let stemmed = whole_words && tables == [CHUNKS_FTS, PORTER_FTS];
+        let tables = if stemmed { &[PORTER_FTS] } else { tables };
         let hits = matching_chunks(tables);
         let mut stmt = connection.prepare(&format!(
             "SELECT COUNT(DISTINCT c.page_id) FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
@@ -77,13 +71,19 @@ impl Weights {
             if word.text.bytes().any(|b| b.is_ascii_digit()) {
                 weight += DIGIT_BONUS;
             }
+            let is_attribute = is_attribute(&word.text, share);
             terms.push(WeightedTerm {
-                expression,
+                word,
                 weight,
-                is_attribute: is_attribute(&word.text, share),
+                is_attribute,
             });
         }
-        Ok(Self { tables, terms })
+        let groups = (whole_words && terms.len() > 1).then(|| WordGroups::new(stemmed));
+        Ok(Self {
+            tables,
+            terms,
+            groups,
+        })
     }
 
     /// Finds candidates missing all the requested attributes.
@@ -100,7 +100,7 @@ impl Weights {
             .terms
             .iter()
             .filter(|term| term.is_attribute)
-            .map(|term| term.expression.as_str())
+            .map(|term| term.word.expression())
             .collect();
         if attributes.is_empty() {
             return Ok(HashSet::new());
@@ -138,7 +138,7 @@ impl Weights {
 
     /// Locates matching byte ranges on one page for turn and sentence scoring.
     pub(in crate::retrieval) fn conversation_terms(
-        &self,
+        &mut self,
         connection: &Connection,
         page: i64,
         map: &LineMap<'_>,
@@ -146,44 +146,12 @@ impl Weights {
         if self.terms.is_empty() {
             return Ok(Vec::new());
         }
-        let (first, last): (i64, i64) = connection.query_row(
-            "SELECT min(id), max(id) FROM chunks WHERE page_id = ?",
-            [page],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let (start, end) = choose_sentinels(&[&map.text]);
-        let mut terms = Vec::with_capacity(self.terms.len());
-        let mut statements = Vec::new();
-        for table in self.tables {
-            statements.push(connection.prepare(&format!(
-                "SELECT c.byte_start, highlight({table}, {BODY_COLUMN}, ?, ?)
-                 FROM {table} JOIN chunks c ON c.id = {table}.rowid
-                 WHERE {table} MATCH ? AND {table}.rowid BETWEEN ? AND ? AND c.page_id = ?"
-            ))?);
-        }
-        for term in &self.terms {
-            let mut spans = Vec::new();
-            let expression = format!("body:{}", term.expression);
-            for stmt in &mut statements {
-                let mut hits = stmt.query((&start, &end, &expression, first, last, page))?;
-                while let Some(hit) = hits.next()? {
-                    let Some(base) = map.decoded_offset(coordinate(hit, 0)?) else {
-                        return Err(SearchError::MissingDocument);
-                    };
-                    let highlighted = hit.get::<_, String>(1)?;
-                    for (left, right) in locate_highlighted_spans(&highlighted, &start, &end) {
-                        if map.text.get(base + left..base + right).is_some() {
-                            spans.push((base + left, base + right));
-                        }
-                    }
-                }
-            }
-            // Overlapping chunks and the second tokenizer can report the same match.
-            spans.sort_unstable();
-            spans.dedup();
-            terms.push((ConversationTerm::Indexed(spans), term.weight));
-        }
-        Ok(terms)
+        let matches = positions::locate(self, connection, page, map)?;
+        Ok(matches
+            .into_iter()
+            .zip(&self.terms)
+            .map(|(spans, term)| (ConversationTerm::Indexed(spans), term.weight))
+            .collect())
     }
 }
 

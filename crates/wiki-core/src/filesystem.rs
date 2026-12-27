@@ -210,7 +210,8 @@ pub(crate) fn write_seed(
     context: Context<'_>,
 ) -> Result<bool, WriteAtomicError> {
     let file = temporary_file(path, NEW_FILE_MODE, None)?;
-    let staged = write_and_close(file, bytes).map_err(|error| WriteAtomicError::at(path, error))?;
+    let staged = write_and_close(file, |file| file.write_all(bytes))
+        .map_err(|error| WriteAtomicError::at(path, error))?;
     context.check_interrupt()?;
     if link.is_none() {
         return match staged.persist_noclobber(path) {
@@ -259,6 +260,14 @@ pub(crate) struct Staged {
 
 /// Stages one replacement so the caller can prepare several before publishing any.
 pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<Staged, WriteAtomicError> {
+    write_staged_with(path, |file| file.write_all(bytes))
+}
+
+/// Writes a replacement directly to the staged file.
+pub(crate) fn write_staged_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<Staged, WriteAtomicError> {
     // An inconclusive lookup requires private staging. The final lookup
     // reports any error that persists through the write.
     let (file, new_mode) = match fs::metadata(path) {
@@ -270,7 +279,7 @@ pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<Staged, WriteAto
         _ => (temporary_file(path, STAGED_MODE, None)?, None),
     };
     let temporary =
-        write_and_close(file, bytes).map_err(|error| WriteAtomicError::at(path, error))?;
+        write_and_close(file, write).map_err(|error| WriteAtomicError::at(path, error))?;
     Ok(Staged {
         destination: path.to_path_buf(),
         temporary,
@@ -386,9 +395,12 @@ fn mode_of(file: &NamedTempFile) -> Result<u32, WriteAtomicError> {
 }
 
 /// Closes the file even after a failed write, keeping the first error.
-fn write_and_close(file: NamedTempFile, bytes: &[u8]) -> io::Result<TempPath> {
+fn write_and_close(
+    file: NamedTempFile,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<TempPath> {
     let (mut file, staged) = file.into_parts();
-    file.write_all(bytes).and(close(file))?;
+    write(&mut file).and(close(file))?;
     Ok(staged)
 }
 

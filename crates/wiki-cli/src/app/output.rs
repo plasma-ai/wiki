@@ -163,14 +163,25 @@ impl Output {
     }
 
     /// Writes one line of the command's product to stdout.
-    pub(crate) fn data(&mut self, line: &str) -> Result<(), WriteError> {
-        self.write_stdout(line, "\n")
+    ///
+    /// Keep the terminator in the same write so a reader closing after a
+    /// long line cannot leave just the newline to fail on the next flush.
+    pub(crate) fn data(&mut self, line: impl Into<String>) -> Result<(), WriteError> {
+        let mut line = line.into();
+        // Avoid doubling the capacity of a full map for a single byte.
+        line.reserve_exact(1);
+        line.push('\n');
+        self.data_text(&line)
     }
 
     /// Writes text of the command's product to stdout as it is, with no
     /// newline added.
     pub(crate) fn data_text(&mut self, text: &str) -> Result<(), WriteError> {
-        self.write_stdout(text, "")
+        self.stdout.write_all(text.as_bytes()).map_err(WriteError)?;
+        if self.interactive {
+            self.flush()?;
+        }
+        Ok(())
     }
 
     /// Writes one line of narration, what a command says it did, to stderr,
@@ -289,23 +300,6 @@ impl Output {
         } else {
             text.to_owned()
         }
-    }
-
-    /// Writes `text` and then `end` to stdout, and flushes it on a terminal.
-    ///
-    /// Keep the terminator in the same write so a reader closing after a
-    /// long line cannot leave just the newline to fail on the next flush.
-    fn write_stdout(&mut self, text: &str, end: &str) -> Result<(), WriteError> {
-        let written = if end.is_empty() {
-            self.stdout.write_all(text.as_bytes())
-        } else {
-            self.stdout.write_all([text, end].concat().as_bytes())
-        };
-        written.map_err(WriteError)?;
-        if self.interactive {
-            self.flush()?;
-        }
-        Ok(())
     }
 
     /// A failed stderr write has nowhere to report its own error.

@@ -204,13 +204,13 @@ fn write_batch(
             output.data("")?;
         }
         match &entry.lines {
-            Some(lines) => output.data(&format!(
+            Some(lines) => output.data(format!(
                 "==> {}:{}-{} <==",
                 entry.path,
                 lines.start(),
                 lines.end()
             ))?,
-            None => output.data(&format!("==> {} <==", entry.path))?,
+            None => output.data(format!("==> {} <==", entry.path))?,
         }
         write_text(output, &entry.text, context)?;
         // A final newline in a range starts a blank line that still needs its end.

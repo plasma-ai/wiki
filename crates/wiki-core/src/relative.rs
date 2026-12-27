@@ -54,6 +54,11 @@ impl RelativePath {
         &self.0
     }
 
+    /// Returns the owned path as text.
+    pub(crate) fn into_string(self) -> String {
+        self.0
+    }
+
     /// Returns whether the path is the root's own.
     pub fn is_root(&self) -> bool {
         self.0.is_empty()

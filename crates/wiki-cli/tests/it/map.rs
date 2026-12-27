@@ -162,7 +162,7 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
     let start = SystemTime::UNIX_EPOCH;
     let page = fs::File::options().write(true).open(&unlinked)?;
     page.set_modified(start)?;
-    let check = |total: u32| -> TestResult {
+    let check = |total: u32| -> TestResult<String> {
         let output = sandbox.run(&["map", "--no-desc"])?;
         assert!(output.status.success(), "{output}");
         assert_eq!(
@@ -171,7 +171,7 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
                 "z (broken)\nnotes/ (11/{total})\n  [docs] p (4)\n  [raw] raw.txt (0)\nloose/ (unindexed)\n"
             )
         );
-        Ok(())
+        Ok(output.stdout)
     };
     // The index contributes the two heading words, one parent link, seven
     // words in the child rows and the delimiter. The two pages add 4 and 1.
@@ -183,9 +183,19 @@ fn subtree_counts_include_unlinked_pages_and_survive_a_broken_cache() -> TestRes
     fs::write(&unlinked, "a b\n")?;
     page.set_modified(later)?;
     check(17)?;
+
+    // A failed cache write must leave the last complete file in place.
+    let previous = fs::read(&counts)?;
     fs::write(&unlinked, "a b c\n")?;
     page.set_modified(later)?;
-    check(18)?;
+    let limited = sandbox
+        .shell("ulimit -f 0 && exec \"$0\" map --no-desc")
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .output()?;
+    assert!(limited.status.success(), "{limited:?}");
+    assert_eq!(fs::read(&counts)?, previous);
+    let retried = check(18)?;
+    assert_eq!(limited.stdout, retried.as_bytes());
 
     let current = fs::read(&counts)?;
     let stale = json!({"notes/unlinked.md": {

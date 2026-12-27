@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::fs::Metadata;
 use std::io;
+use std::io::BufWriter;
+use std::io::Write as _;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -104,10 +106,13 @@ impl Cache {
             error,
         })?;
         cache::ensure_gitignore(&folder, context)?;
-        let mut bytes = serde_json::to_vec(&self.entries)
-            .expect("string keys and integer fields should serialize to JSON");
-        bytes.push(b'\n');
-        filesystem::write_atomic(&folder.join(COUNTS), &bytes, context)
+        let staged = filesystem::write_staged_with(&folder.join(COUNTS), |file| {
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &self.entries)?;
+            writer.write_all(b"\n")?;
+            writer.flush()
+        })?;
+        staged.replace(context)
     }
 }
 
@@ -301,18 +306,18 @@ pub fn count(
         &survey.files,
         context,
         ReadBuffer::default,
-        |buffer, file| file.count(root, &cache, buffer),
+        |buffer, file| Ok::<_, Interrupted>(file.count(root, &cache, buffer)),
     );
     let mut dirty = false;
     let mut counts = Counts::with_capacity(survey.files.len());
     for (file, result) in survey.files.into_iter().zip(results) {
-        let key = file.path.as_str();
+        let key = file.path.into_string();
         let words = match result? {
             WordCount::Cached(words) => words,
             WordCount::Read(words) => {
                 dirty = true;
                 cache.entries.insert(
-                    key.to_owned(),
+                    key.clone(),
                     CachedEntry {
                         signature: file.signature,
                         words,
@@ -321,8 +326,9 @@ pub fn count(
                 words
             }
             WordCount::Gone => continue,
+            WordCount::Failed(error) => return Err(CountsError::Read(*error)),
         };
-        counts.insert(key.to_owned(), words);
+        counts.insert(key, words);
     }
     if let Some(stopped) = survey.stopped {
         return Err(CountsError::Walk(stopped));
@@ -348,12 +354,7 @@ pub struct Surveyed {
 }
 
 impl Surveyed {
-    fn count(
-        &self,
-        root: &Path,
-        cache: &Cache,
-        buffer: &mut ReadBuffer,
-    ) -> Result<WordCount, CountsError> {
+    fn count(&self, root: &Path, cache: &Cache, buffer: &mut ReadBuffer) -> WordCount {
         // A link to the original index has its signature. Let the reader
         // refuse it as it would with an empty cache.
         let path = Path::new(self.path.as_str());
@@ -362,18 +363,18 @@ impl Surveyed {
             && entry.words <= self.signature.size
             && (!path.ends_with(INDEX) || !root.join(path).is_symlink())
         {
-            return Ok(WordCount::Cached(entry.words));
+            return WordCount::Cached(entry.words);
         }
         match buffer.read_text(root, &self.path) {
-            Ok(text) => Ok(WordCount::Read(
+            Ok(text) => WordCount::Read(
                 u64::try_from(wiki_format::body_words(&text))
                     .expect("a count of words should fit 64 bits"),
-            )),
-            Err(ReadError::Decode { .. }) => Ok(WordCount::Read(0)),
+            ),
+            Err(ReadError::Decode { .. }) => WordCount::Read(0),
             Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
-                Ok(WordCount::Gone)
+                WordCount::Gone
             }
-            Err(error) => Err(CountsError::Read(error)),
+            Err(error) => WordCount::Failed(Box::new(error)),
         }
     }
 }
@@ -382,6 +383,8 @@ enum WordCount {
     Cached(u64),
     Read(u64),
     Gone,
+    // Keep the error out of the result slot reserved for each file.
+    Failed(Box<ReadError>),
 }
 
 /// Replaces the cache if an entry changed, creating the directory and its

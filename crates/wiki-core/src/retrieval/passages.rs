@@ -30,6 +30,7 @@ use super::terms;
 use crate::context::Context;
 use crate::evidence::ConversationEvidence;
 use crate::evidence::ConversationOptions;
+use crate::evidence::ConversationTerm;
 use crate::evidence::EvidenceHit;
 use crate::evidence::LineMap;
 use crate::evidence::PageMeta;
@@ -98,7 +99,7 @@ pub(super) fn select(
     candidates: &Candidates,
     pages: Vec<RankedPage<'_>>,
     limits: Limits,
-    conversation: Option<&Conversation<'_>>,
+    mut conversation: Option<Conversation<'_>>,
     context: Context<'_>,
 ) -> Result<Vec<EvidenceHit>, SearchError> {
     let options = search.options;
@@ -144,7 +145,7 @@ pub(super) fn select(
             };
             indexed_passages(search, rows, limit, budget, source, highlights)
         };
-        let passages = if let Some(conversation) = conversation
+        let passages = if let Some(conversation) = &mut conversation
             && first.match_field.is_none()
         {
             conversation.passages(anchors, &meta, budget, &matches, indexed)?
@@ -233,8 +234,7 @@ pub(super) struct Conversation<'a> {
     root: &'a Path,
     connection: &'a Connection,
     version: VersionFilter,
-    query_terms: Vec<String>,
-    weights: &'a terms::Weights,
+    weights: terms::Weights,
     options: ConversationOptions<'a>,
 }
 
@@ -242,8 +242,8 @@ impl<'a> Conversation<'a> {
     pub(super) fn new(
         search: &PassageQuery<'a>,
         root: &'a Path,
-        query_terms: Vec<String>,
-        weights: &'a terms::Weights,
+        literals: &'a [(ConversationTerm, f64)],
+        weights: terms::Weights,
         outline: bool,
         pages: usize,
     ) -> Self {
@@ -265,12 +265,11 @@ impl<'a> Conversation<'a> {
             root,
             connection: search.connection,
             version: search.eligibility.version,
-            query_terms,
             weights,
             options: ConversationOptions {
                 max_passages: options.passages,
                 resolve_dates: options.resolve_dates,
-                weighted_terms: &[],
+                weighted_terms: literals,
                 focused: options.focused,
                 prefer_operands: options.focused && terms::operand(text),
                 prefer_assistant: options.focused && terms::assistant_recall(text),
@@ -282,7 +281,7 @@ impl<'a> Conversation<'a> {
     /// A changed page must use the stored passages so the reported offsets
     /// still agree with the text.
     fn passages(
-        &self,
+        &mut self,
         anchors: &[ScoredChunk<'_>],
         meta: &PageMeta,
         budget: usize,
@@ -322,7 +321,7 @@ impl<'a> Conversation<'a> {
             })
             .collect();
         let evidence = ConversationEvidence {
-            query_terms: &self.query_terms,
+            meta,
             chunk_start: first.span.byte_start,
             matches,
             scored_spans: &scored_spans,
@@ -330,20 +329,16 @@ impl<'a> Conversation<'a> {
         let Ok(map) = LineMap::from_raw_bytes(&raw) else {
             return indexed(None);
         };
-        let terms = self
-            .weights
-            .conversation_terms(self.connection, first.page_id, &map)?;
-        let options = ConversationOptions {
-            weighted_terms: &terms,
-            ..self.options
-        };
         build_conversation_passages(
             &map,
             &evidence,
             indexed,
-            meta,
+            || {
+                self.weights
+                    .conversation_terms(self.connection, first.page_id, &map)
+            },
             budget.min(raw.len()),
-            &options,
+            &self.options,
             |date| self.version.includes_event(date.or(meta.timestamp())),
         )
     }

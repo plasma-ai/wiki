@@ -24,6 +24,10 @@ for settings, hooks and shared wikis.
 - The wheels contain a native executable. Check the
   [supported platforms](README.md#installation) before upgrading. Without a
   matching wheel, installation can require a Rust toolchain and a C compiler.
+- Removing the 1.x Python package breaks skill links into it. Save any edits
+  before upgrading. With 2.0, run `wiki install` or `wiki install --project`
+  without `--link` to install copies. This replaces the `wiki` skill for both
+  agents in the selected location.
 - `wiki init` and `wiki config` install Front Matter Title 4.5.1, which requires
   Obsidian 1.13.4 or later. On older clients, `OFFLINE_MODE=true` can keep an
   existing compatible copy of the plugin. It cannot install one in a new vault.

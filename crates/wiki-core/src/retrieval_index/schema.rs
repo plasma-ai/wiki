@@ -7,10 +7,15 @@ use rusqlite::Connection;
 
 use crate::retrieval_index::RETRIEVAL_SCHEMA_VERSION;
 use crate::retrieval_index::RetrievalFileError;
+use crate::retrieval_index::tokenizer;
 use crate::search::SearchError;
 
 /// The exact catalog used both to create and to recognize a passage index.
-const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+fn tables() -> String {
+    let plain = tokenizer(false);
+    let porter = tokenizer(true);
+    format!(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE pages (
         id INTEGER PRIMARY KEY,
         path TEXT NOT NULL UNIQUE,
@@ -57,7 +62,7 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         tags,
         body,
         desc,
-        tokenize='unicode61 remove_diacritics 2',
+        tokenize='{plain}',
         prefix='2 3'
     );
 
@@ -67,7 +72,7 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         tags,
         body,
         desc,
-        tokenize='porter unicode61 remove_diacritics 2'
+        tokenize='{porter}'
     );
 
     CREATE TABLE wikilinks (
@@ -107,11 +112,13 @@ const TABLES: &str = "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NU
         weight REAL NOT NULL,
         PRIMARY KEY(src, dst, kind)
     );
-    CREATE INDEX edges_reverse ON edges(dst, kind, src);";
+    CREATE INDEX edges_reverse ON edges(dst, kind, src);"
+    )
+}
 
 pub(super) fn create(connection: &Connection) -> rusqlite::Result<()> {
     let transaction = connection.unchecked_transaction()?;
-    transaction.execute_batch(TABLES)?;
+    transaction.execute_batch(&tables())?;
     transaction.execute(
         "INSERT INTO meta(key, value) VALUES('schema_version', ?), ('porter_enabled', '0')",
         [RETRIEVAL_SCHEMA_VERSION],
@@ -126,7 +133,7 @@ pub(super) fn validate(connection: &Connection, path: &Path) -> Result<(), Searc
         tables
     } else {
         let reference = Connection::open_in_memory()?;
-        reference.execute_batch(TABLES)?;
+        reference.execute_batch(&tables())?;
         let tables = definitions(&reference)?;
         EXPECTED.get_or_init(|| tables)
     };

@@ -169,14 +169,13 @@ pub(crate) fn fts_text(source: &str) -> Cow<'_, str> {
 /// Chooses highlight markers absent from all the columns being highlighted.
 #[must_use]
 pub(crate) fn choose_sentinels(columns: &[&str]) -> (String, String) {
+    // SQLite scans the growing highlight on each append.
+    // Prefer the one-byte ASCII start and end of text markers.
     for suffix in 0_u32.. {
         let (start, end) = if suffix == 0 {
-            ("\u{E000}\u{00AB}".to_owned(), "\u{00BB}\u{E001}".to_owned())
+            ("\x02".to_owned(), "\x03".to_owned())
         } else {
-            (
-                format!("\u{E000}S{suffix}\u{00AB}"),
-                format!("\u{00BB}E{suffix}\u{E001}"),
-            )
+            (format!("\x02{suffix}:"), format!("\x03{suffix}:"))
         };
         if columns
             .iter()

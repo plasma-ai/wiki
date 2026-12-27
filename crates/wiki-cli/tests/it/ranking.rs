@@ -225,10 +225,12 @@ fn support_requires_an_eligible_title(date: &str, bound: &str, cutoff: &str) -> 
 
 /// The rare term gives the passage full support and selects the turn
 /// containing the fact, even when the spelling differs from the query.
+/// To outweigh "Busy harbor", "runs" must count for both "run" and "running".
 #[test_case("Élan", "Élan", &[]; "capital")]
 #[test_case("cafe", "Café", &[]; "accent")]
 #[test_case("rail", "railway", &["--prefix"]; "prefix")]
 #[test_case("run", "running", &["--stem"]; "stem")]
+#[test_case("busy run running", "runs", &["--stem"]; "one spelling supports two stemmed terms")]
 #[test_case("cafe", "Café", &["--stem"]; "accent with stemming")]
 #[test_case("runn", "running", &["--prefix", "--stem"]; "literal prefix with stemming")]
 fn support_and_focus_use_the_indexed_match(
