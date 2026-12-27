@@ -78,7 +78,7 @@ impl Weights {
                 is_attribute,
             });
         }
-        let groups = (whole_words && terms.len() > 1).then(|| WordGroups::new(&terms, stemmed));
+        let groups = (whole_words && terms.len() > 1).then(|| WordGroups::new(stemmed));
         Ok(Self {
             tables,
             terms,

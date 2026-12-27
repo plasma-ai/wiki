@@ -22,28 +22,33 @@ type Spans = Vec<(usize, usize)>;
 /// FTS5 highlights a complete word only once, even when it matches
 /// several terms. Use the same tokenizer to look up all the terms.
 pub(super) struct WordGroups {
-    expressions: Vec<String>,
     stemmed: bool,
+    expressions: Option<Vec<String>>,
     reverse_index: Option<Connection>,
 }
 
 impl WordGroups {
-    pub(super) fn new(terms: &[WeightedTerm], stemmed: bool) -> Self {
-        // FTS5 checks each phrase for every hit. Bound that scan on long
-        // lists and share one highlight pass on ordinary queries.
-        const WORDS_PER_GROUP: usize = 32;
-        let expressions = terms
-            .chunks(WORDS_PER_GROUP)
-            .map(|chunk| {
-                let words: Vec<_> = chunk.iter().map(|term| term.word.expression()).collect();
-                format!("body:({})", words.join(" OR "))
-            })
-            .collect();
+    pub(super) fn new(stemmed: bool) -> Self {
         Self {
-            expressions,
             stemmed,
+            expressions: None,
             reverse_index: None,
         }
+    }
+
+    fn expressions(&mut self, terms: &[WeightedTerm]) -> &[String] {
+        self.expressions.get_or_insert_with(|| {
+            // FTS5 checks each phrase for every hit. Bound that scan on long
+            // lists and share one highlight pass on ordinary queries.
+            const WORDS_PER_GROUP: usize = 32;
+            terms
+                .chunks(WORDS_PER_GROUP)
+                .map(|chunk| {
+                    let words: Vec<_> = chunk.iter().map(|term| term.word.expression()).collect();
+                    format!("body:({})", words.join(" OR "))
+                })
+                .collect()
+        })
     }
 
     /// Preserve source order within each term and query order between terms.
@@ -104,8 +109,8 @@ pub(super) fn locate(
     for table in weights.tables {
         statements.push(connection.prepare(&format!(
             "SELECT c.byte_start, highlight({table}, {BODY_COLUMN}, ?, ?)
-                 FROM {table} JOIN chunks c ON c.id = {table}.rowid
-                 WHERE {table} MATCH ? AND {table}.rowid BETWEEN ? AND ? AND c.page_id = ?"
+             FROM {table} JOIN chunks c ON c.id = {table}.rowid
+             WHERE {table} MATCH ? AND {table}.rowid BETWEEN ? AND ? AND c.page_id = ?"
         ))?);
     }
     let mut find_spans = |expressions: &[String]| -> Result<Spans, SearchError> {
@@ -123,7 +128,7 @@ pub(super) fn locate(
     };
 
     let matches = if let Some(groups) = &mut weights.groups {
-        let spans = find_spans(&groups.expressions)?;
+        let spans = find_spans(groups.expressions(&weights.terms))?;
         groups.assign(&weights.terms, &map.text, spans)?
     } else {
         weights
