@@ -196,8 +196,8 @@ impl Indexes {
             let entries = listed.as_ref().ok().and_then(Option::as_ref);
             let index = input.parse(&root, folder, entries);
             Ok::<_, Interrupted>(Indexed {
-                listing_error: listed.err(),
-                index,
+                listing_error: listed.err().map(Box::new),
+                index: index.map_err(Box::new),
             })
         })?;
         self.folders.extend(folders.iter().cloned().zip(indexes));
@@ -276,8 +276,8 @@ fn read_index(root: &Path, folder: &str) -> Result<Option<String>, MapError> {
 /// failures in opposite orders. Keep both until a pass needs one.
 #[derive(Debug)]
 pub(super) struct Indexed {
-    listing_error: Option<WalkError>,
-    index: Result<Option<Arc<Parsed>>, MapError>,
+    listing_error: Option<Box<WalkError>>,
+    index: Result<Option<Arc<Parsed>>, Box<MapError>>,
 }
 
 impl Indexed {
@@ -296,7 +296,7 @@ impl Indexed {
 
     fn check_listing(&mut self) -> Result<(), MapError> {
         if let Some(error) = self.listing_error.take() {
-            return Err(error.into());
+            return Err((*error).into());
         }
         Ok(())
     }
@@ -306,7 +306,7 @@ impl Indexed {
     fn parsed(&mut self) -> Result<Option<Arc<Parsed>>, MapError> {
         match &self.index {
             Ok(index) => Ok(index.clone()),
-            Err(_) => mem::replace(&mut self.index, Ok(None)),
+            Err(_) => mem::replace(&mut self.index, Ok(None)).map_err(|error| *error),
         }
     }
 }
