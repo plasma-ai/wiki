@@ -736,6 +736,8 @@ Dates and versions
   or creation stamp excludes the whole page, even if a heading describes
   an earlier event. Use ``--before`` to filter by event alone.
   ``--auto-as-of`` detects cutoffs such as “as of” and “up to” in the query.
+  For example, “budget as of the 2024-02-29 meeting” and “budget as of the
+  February 29, 2024 meeting” both exclude records from March 1 onward.
 - ``--changed-since`` selects pages changed on or after a date or
   timestamp. It checks ``updated``, falling back to the event date or
   ``created``.
@@ -747,7 +749,9 @@ Dates and versions
   Without a historical cutoff, the latest version remains current even
   if a folder, tag or date filter excludes it from the results.
 - ``--temporal-intent`` interprets dates in a query. “Before 2026-03-01”
-  sets a strict cutoff. “On”, “after” and “between” affect ranking.
+  and “before the 2026-03-01 meeting” exclude March 1. When the event
+  comes first, as in “before the meeting on 2026-03-01”, Wiki includes
+  that day. “On”, “after” and “between” affect ranking.
   Wiki searches for the remaining words. A date alone can find a session,
   but a date match cannot replace a requested subject. An explicit
   ``--as-of`` replaces an inferred cutoff. Other filters apply alongside

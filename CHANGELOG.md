@@ -84,7 +84,8 @@ for settings, hooks and shared wikis.
 - `wiki search` can broaden a query with `--relaxed` or `--any`, return passages
   with source positions and cap the output with `--max-bytes`. `--unit passage`
   ranks passages in long pages using a separate local index. It supports date
-  and revision filters, related passages and conversation excerpts.
+  and revision filters, related passages and conversation excerpts. Use
+  `--auto-as-of` to apply a cutoff such as “as of the 2024-02-29 meeting”.
 - `wiki match` can show surrounding lines, headings and dates. Use
   `wiki read --range` with line numbers from a match or search result, or
   `wiki read --batch` to read several entries at once.

@@ -39,6 +39,17 @@ fn historical_cutoffs_apply_across_the_whole_query() -> TestResult {
         assert_eq!(paths(&search(query, &[])?), ["original.md"], "{query}");
     }
 
+    let inferred = document(
+        &sandbox,
+        &[
+            "search",
+            "budget as of the 2024-02-29",
+            "--auto-as-of",
+            "--current-only",
+        ],
+    )?;
+    assert_eq!(paths(&inferred), ["original.md"]);
+
     let query = "budget before 2024-03-01";
     let mut options = vec!["--auto-as-of", "--after", "2024-01-01"];
     assert_eq!(paths(&search(query, &options)?), ["original.md"]);
@@ -118,7 +129,12 @@ fn calendar_lookups_use_metadata() -> TestResult {
             &["jan.md", "feb.md", "leap.md", "march.md"],
         ),
         ("since 2024-03-01", &["march.md", "april.md"]),
+        ("after the 2024-03-01", &["march.md", "april.md"]),
         ("before 2024-03-01", &["jan.md", "feb.md", "leap.md"]),
+        (
+            "budget before the 2024-02-29 conference",
+            &["jan.md", "feb.md"],
+        ),
         ("as of yesterday", &["jan.md", "feb.md", "leap.md"]),
         ("budget before last Thursday", &["jan.md", "feb.md"]),
         (
