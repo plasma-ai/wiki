@@ -512,8 +512,8 @@ fn an_empty_report_is_distinct_from_an_impossible_byte_limit(
 }
 
 /// Checks that marker text in the indexed title cannot displace a description match.
-#[test_case("trip.md", r#""\uE000«ghost»\uE001""#; "decoded YAML")]
-#[test_case("\u{E000}«ghost»\u{E001}.md", "Trip"; "filename")]
+#[test_case("trip.md", r#""\u00021:ghost\u00031:""#; "decoded YAML")]
+#[test_case("\x02ghost\x03.md", "Trip"; "filename")]
 fn literal_markers_do_not_count_as_title_matches(path: &str, title: &str) -> TestResult {
     let source = format!("---\ntitle: {title}\ndesc: ferry\n---\n");
     let sandbox = wiki(&[(path, &source)])?;
