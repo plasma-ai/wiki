@@ -225,6 +225,14 @@ pub(crate) fn format_date(micros: i64) -> Option<String> {
 /// Reads an ISO timestamp or a spelled-out date in a heading or title.
 /// A malformed timestamp must not turn into a midnight event.
 pub(crate) fn extract_inline_date(line: &str) -> Option<(String, i64)> {
+    // ISO and English dates both require a four-digit year.
+    if !line
+        .as_bytes()
+        .windows(YEAR_WIDTH)
+        .any(|year| year.iter().all(u8::is_ascii_digit))
+    {
+        return None;
+    }
     if let Some(date) = TIMESTAMP.finditer(line).find_map(|matched| {
         if line[..matched.start()].ends_with(|ch: char| ch.is_ascii_digit()) {
             return None;
@@ -236,9 +244,6 @@ pub(crate) fn extract_inline_date(line: &str) -> Option<(String, i64)> {
     }
     // A session heading can also spell out a calendar day. A month and
     // year alone have no unambiguous day to use as the event timestamp.
-    if !line.contains(|ch: char| ch.is_ascii_digit()) {
-        return None;
-    }
     let lower = line.to_ascii_lowercase();
     let words: Vec<_> = text::split(&lower).map(date_word).collect();
     for index in 0..words.len() {
