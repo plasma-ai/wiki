@@ -63,7 +63,8 @@ into both agents' skill directories — ``.claude/skills/`` (Claude Code) and
 
 Each run replaces any prior install at the destinations, so re-running
 ``wiki install`` after upgrading the package refreshes the copied skill.
-A ``--link`` install tracks the checkout and needs no refresh.
+Links to a development checkout follow edits there. If you linked to an
+installed Python package, see :ref:`upgrade-wiki` before upgrading.
 
 ``wiki install`` touches only the skill directories — it never reads or
 modifies a wiki.

@@ -740,6 +740,17 @@ Upgrade the writers on a shared wiki together. Wiki quotes generated
 names such as ``007`` and ``off`` to keep them strings in YAML readers.
 Alternating with a 1.x writer can toggle the quotes on each update.
 
+If you used ``wiki install --link``, check where ``.claude/skills/wiki`` and
+``.agents/skills/wiki`` point in your home directory and each project.
+Edits made through a link live in its target. Back them up before upgrading.
+Removing the 1.x Python package can remove those edits and leave a broken
+link. Links to a separate checkout still work if it stays in place.
+
+To replace broken links after upgrading, use the 2.0 command without
+``--link``. Run ``wiki install`` for a home install or ``wiki install --project``
+in the affected project. This installs copies for both agents in that
+location, even if one has a working link or an edited copy.
+
 If you use Obsidian, check the :doc:`plugin requirements </guide/obsidian>`
 before running ``wiki config``. On older clients, keep your existing copy
 of Front Matter Title by running ``OFFLINE_MODE=true wiki config``.
