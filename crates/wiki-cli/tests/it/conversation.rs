@@ -76,16 +76,17 @@ fn a_named_speaker_keeps_the_assistants_role(log: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that an exact fit keeps both speakers, even when the question
-/// consists entirely of common words.
-#[test_case("who are you", "--focused", ""; "common words")]
-#[test_case("librarian", "--focused", "\n"; "matching reply")]
-#[test_case("who are you", "--conversation", "\n"; "final newline")]
-fn an_exact_fit_keeps_the_reply(query: &str, mode: &str, ending: &str) -> TestResult {
-    let exchange = "user: Who are you?\nassistant: I am the café librarian.";
+/// Checks that an exact fit keeps both speakers, even when a relaxed
+/// search matches only the common words in the question.
+#[test_case(&["who are you", "--focused"], ""; "common words")]
+#[test_case(&["tell me your job title", "--relaxed", "--focused"], ""; "rephrased question")]
+#[test_case(&["librarian", "--focused"], "\n"; "matching reply")]
+#[test_case(&["who are you", "--conversation"], "\n"; "final newline")]
+fn an_exact_fit_keeps_the_reply(args: &[&str], ending: &str) -> TestResult {
+    let exchange = "user: Tell me, who are you?\nassistant: I am the café librarian.";
     let budget = exchange.chars().count().to_string();
     let page = format!("{exchange}{ending}");
-    let hits = passages(&page, &[query, mode, "--turn-budget", &budget])?;
+    let hits = passages(&page, &[args, &["--turn-budget", &budget]].concat())?;
     assert_eq!(texts(&hits), [exchange]);
     assert_eq!(hits[0]["role"], "mixed");
     Ok(())
