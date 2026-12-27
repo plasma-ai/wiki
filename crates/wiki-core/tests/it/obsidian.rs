@@ -3,7 +3,6 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use test_case::test_case;
@@ -11,70 +10,11 @@ use wiki_core::notice::Notice;
 use wiki_core::obsidian;
 use wiki_core::tracked::TrackedLinks;
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
 
 use crate::support;
 use crate::support::TestResult;
 use crate::support::Wiki;
 use crate::support::files;
-
-/// Checks that list unions follow Python equality and that object merges
-/// replace nested arrays while preserving the order of existing keys.
-#[test_case(
-    "[1, 1.0, -0.0]",
-    "[true, false, 1, 0.5, 0.5, null]",
-    "[1, 1.0, -0.0, 0.5, null]" ; "equal booleans and numbers"
-)]
-#[test_case(
-    "[9007199254740992.0]",
-    "[9007199254740992, 9007199254740993]",
-    "[9007199254740992.0, 9007199254740993]" ; "integers beyond float precision"
-)]
-#[test_case(
-    r#"[{"a": [NaN, 2], "b": null}]"#,
-    r#"[{"b": null, "a": [NaN, 2.0]}, [2, NaN], NaN, NaN]"#,
-    r#"[{"a": [NaN, 2], "b": null}, [2, NaN], NaN]"# ; "unordered objects and nested NaN"
-)]
-#[test_case(
-    r#"{"tabs": {"open": [1, 2], "size": 4}, "style": null}"#,
-    r#"{"style": {"dark": true}, "tabs": {"open": [3], "split": 2}}"#,
-    r#"{"tabs": {"open": [3], "size": 4, "split": 2}, "style": {"dark": true}}"# ; "nested array"
-)]
-fn merging_settings_preserves_order(vault: &str, staged: &str, expected: &str) -> TestResult {
-    let merged = obsidian::merge_settings(
-        &json::loads(vault)?,
-        &json::loads(staged)?,
-        "workspace.json",
-    )?;
-    // NaN does not compare equal to itself in a Rust value.
-    assert_eq!(json::dumps(&merged, DumpOptions::default()), expected);
-    Ok(())
-}
-
-/// Checks that incompatible settings name both types and the affected vault file.
-#[test_case("true", "[1]", "list into bool")]
-#[test_case("1", "null", "NoneType into int")]
-#[test_case("1.5", r#""text""#, "str into float")]
-fn incompatible_settings_are_refused(vault: &str, staged: &str, kinds: &str) -> TestResult {
-    let error = obsidian::merge_settings(&json::loads(vault)?, &json::loads(staged)?, "theme.json")
-        .expect_err("incompatible settings");
-    assert_eq!(
-        error.to_string(),
-        format!("Cannot merge {kinds}: .obsidian/theme.json")
-    );
-    Ok(())
-}
-
-/// Checks that invalid bytes are escaped and stop context-sensitive lowercasing.
-#[test_case(b"\t\xffAB \xffC\n", r"\udcffab \udcffc" ; "internal spaces")]
-#[test_case(b"A\xce\xa3\xff\xce\xa3", "a\u{3c2}\\udcff\u{3c3}" ; "final sigma")]
-fn invalid_offline_mode_preserves_the_bad_bytes(value: &[u8], shown: &str) {
-    let error = obsidian::is_offline(Some(OsStr::from_bytes(value))).expect_err("invalid mode");
-    assert_eq!(
-        error.to_string(),
-        format!("OFFLINE_MODE must be \"true\" or \"false\", got '{shown}'.")
-    );
-}
 
 /// Checks that an alias cannot let one plugin block another's files.
 #[test]
@@ -156,17 +96,17 @@ fn vault_defaults_respect_case_aliases(shared: bool) -> TestResult {
     obsidian::check_vault(&wiki.root, offline, &TrackedLinks::new(&wiki.git, context))?;
     obsidian::update_config(&wiki.git, &wiki.root, offline, &[], context).result?;
 
-    let app = json::loads(&fs::read_to_string(vault.join("app.json"))?)?;
-    let plugins = json::loads(&fs::read_to_string(vault.join("community-plugins.json"))?)?;
+    let app = json::parse(&fs::read_to_string(vault.join("app.json"))?)?;
+    let plugins = json::parse(&fs::read_to_string(vault.join("community-plugins.json"))?)?;
     if staged.join("app.json").is_file() {
         assert_eq!(
             app,
-            json::loads(r#"{"showLineNumber": true, "newLinkFormat": "absolute"}"#)?
+            json::parse(r#"{"showLineNumber": true, "newLinkFormat": "absolute"}"#)?
         );
-        assert_eq!(plugins, json::loads(r#"["notes", "wiki-root-links"]"#)?);
+        assert_eq!(plugins, json::parse(r#"["notes", "wiki-root-links"]"#)?);
     } else {
-        assert_eq!(app, json::loads(r#"{"newLinkFormat": "absolute"}"#)?);
-        assert_eq!(plugins, json::loads(r#"["wiki-root-links"]"#)?);
+        assert_eq!(app, json::parse(r#"{"newLinkFormat": "absolute"}"#)?);
+        assert_eq!(plugins, json::parse(r#"["wiki-root-links"]"#)?);
         for name in ["App.json", "Community-plugins.json"] {
             assert_eq!(fs::read(vault.join(name))?, fs::read(staged.join(name))?);
         }

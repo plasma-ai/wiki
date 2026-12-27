@@ -1098,6 +1098,7 @@ Apache License 2.0 (Apache-2.0), used by:
 - rustix 1.1.6
 - signal-hook-registry 1.4.8
 - signal-hook 0.4.6
+- similar 3.2.1
 - smallvec 1.16.6
 - tempfile 3.27.0
 - unicode-normalization 0.1.24
@@ -2207,7 +2208,6 @@ THE SOFTWARE.
 MIT License (MIT), used by:
 - aho-corasick 1.1.5
 - jiff-core 1.0.2
-- jiff 1.0.3
 - memchr 2.8.3
 
 The MIT License (MIT)

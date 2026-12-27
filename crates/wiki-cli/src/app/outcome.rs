@@ -25,14 +25,11 @@ use wiki_core::skill::ProjectLinkError;
 use wiki_core::temporal::ParseDateError;
 use wiki_core::tracked::LinkedWikiError;
 use wiki_core::update::UpdateError;
-use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::repr;
 
 use crate::app::clock::PinnedClockError;
 use crate::app::output::WriteError;
-#[cfg(feature = "probe")]
-use crate::app::probe::ReadStdinError;
 use crate::app::threads::ThreadsError;
 
 /// A command's answer before conversion to an exit status.
@@ -49,8 +46,7 @@ pub(crate) enum CommandOutcome {
 
 /// Failures reported by the CLI.
 ///
-/// Argument checks performed after parsing retain the `Invalid value:`
-/// wording and option order of the Python CLI.
+/// Argument checks after parsing report invalid values in option order.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CommandError {
     /// Clap renders its own usage errors.
@@ -59,10 +55,6 @@ pub(crate) enum CommandError {
     /// A write to stdout failed.
     #[error(transparent)]
     Write(#[from] WriteError),
-    /// A read of stdin failed.
-    #[cfg(feature = "probe")]
-    #[error(transparent)]
-    Stdin(#[from] ReadStdinError),
     /// The bundled skills could not be installed.
     #[error(transparent)]
     InstallSkills(#[from] InstallSkillsError),
@@ -83,7 +75,7 @@ pub(crate) enum CommandError {
     JsonWithOutputMode,
     #[error(
         "Invalid value: Invalid slice format: {} (expected n:m, n:, or :m).",
-        repr::py_repr_code_points(codec::decode_surrogateescape(.value.as_bytes()))
+        repr::py_repr_bytes(.value.as_bytes())
     )]
     InvalidSlice { value: OsString },
     #[error("Invalid value: {option} must be >= {bound}.")]
@@ -158,7 +150,7 @@ pub(crate) enum CommandError {
 /// How to present a failure after the top-level message.
 #[derive(Debug)]
 pub(crate) struct Diagnostic {
-    /// Keep the Python CLI's single-line diagnostics for commands that share its format.
+    /// Print short causes on the same line as the error.
     pub(crate) inline_causes: bool,
     pub(crate) hint: Option<String>,
 }
@@ -207,8 +199,6 @@ impl CommandError {
             Self::LinkedWiki(LinkedWikiError::TrackedLink { .. }) => {
                 with_hint("share a folder through a symlink git does not track".to_owned())
             }
-            #[cfg(feature = "probe")]
-            Self::Stdin(_) => SEPARATE_CAUSES,
             Self::Threads(_) | Self::WatchSignals(_) => SEPARATE_CAUSES,
             Self::Usage(_)
             | Self::Write(_)

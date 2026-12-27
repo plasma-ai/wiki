@@ -11,6 +11,7 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::os_error;
 use crate::support::tree::tree;
 
 const CLAUDE: &str = ".claude/skills/wiki";
@@ -122,7 +123,8 @@ fn a_refresh_can_be_retried_after_a_permission_failure(args: &[&str], verb: &str
         fs::set_permissions(&first, fs::Permissions::from_mode(0o755))?;
         return Ok(());
     }
-    let result = sandbox.assert_refused(sandbox.command(args), &["Permission denied"]);
+    let denied = os_error(libc::EACCES);
+    let result = sandbox.assert_refused(sandbox.command(args), &[&denied]);
     fs::set_permissions(&first, fs::Permissions::from_mode(0o755))?;
     result?;
 
@@ -146,7 +148,7 @@ fn a_refresh_can_be_retried_after_a_permission_failure(args: &[&str], verb: &str
         .and_then(|text| text.split_once(" after installing "))
         .expect("the warning should name the backup");
     assert!(backup.starts_with(folder), "{output}");
-    assert!(warning.contains("Permission denied"), "{output}");
+    assert!(warning.contains(&denied), "{output}");
     for agent in [CLAUDE, CODEX] {
         let skill = home.join(agent);
         assert_eq!(skill.is_symlink(), verb == "Linked");
@@ -321,9 +323,9 @@ fn an_alias_does_not_hide_the_projects_tracked_link(shell: bool) -> TestResult {
 
 /// Checks that a broken route to the second agent, or one that would
 /// break on refresh, stops both installs before the first replacement.
-#[test_case("../missing/../shared", &[".agents/skills", "No such file or directory"] ; "missing folder before parent")]
-#[test_case("../file/../shared", &[".agents/skills", "Not a directory"] ; "file before parent")]
-#[test_case("skills", &[".agents/skills", "Too many levels of symbolic links"] ; "loop")]
+#[test_case("../missing/../shared", &[".agents/skills", &os_error(libc::ENOENT)] ; "missing folder before parent")]
+#[test_case("../file/../shared", &[".agents/skills", &os_error(libc::ENOTDIR)] ; "file before parent")]
+#[test_case("skills", &[".agents/skills", &os_error(libc::ELOOP)] ; "loop")]
 #[test_case("../.claude/skills/wiki/nested", OVERLAP ; "inside the first skill")]
 #[test_case("../.claude/skills/wiki/..", OVERLAP ; "through the first skill")]
 #[test_case("../.claude/skills/wiki/stale/../../../shared", OVERLAP ; "through a subdirectory")]
@@ -381,7 +383,7 @@ fn a_file_in_place_of_a_directory_stops_the_install() -> TestResult {
         &[
             "cannot prepare the skills directory",
             "[ROOT]/home/.agents/skills",
-            "Not a directory",
+            &os_error(libc::ENOTDIR),
         ],
     )
 }
@@ -392,5 +394,5 @@ fn a_removed_working_directory_prevents_a_project_install() -> TestResult {
     let sandbox = Sandbox::new()?;
     let command =
         sandbox.shell("mkdir gone && cd gone && rmdir ../gone && exec \"$0\" install --project");
-    sandbox.assert_refused(command, &["No such file or directory"])
+    sandbox.assert_refused(command, &[&os_error(libc::ENOENT)])
 }

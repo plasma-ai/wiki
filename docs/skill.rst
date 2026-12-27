@@ -129,7 +129,6 @@ the parts that ``wiki update`` generates.
 Wikis with a hook
 -----------------
 
-Wiki 2.0 refuses to open a wiki with a ``.wiki/wiki.py`` hook. The merge
-driver can merge it without running the hook. The skill directs the agent
-to report the refusal and let you choose whether to remove the hook or keep
-the wiki on 1.x. See :doc:`/configuration`.
+Wiki refuses to open a wiki with a ``.wiki/wiki.py`` hook. The skill
+directs the agent to report the refusal and leave the hook in place for
+you to review. See :ref:`upgrade-wiki`.

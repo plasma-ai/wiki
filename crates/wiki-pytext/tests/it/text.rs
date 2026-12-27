@@ -1,18 +1,8 @@
-//! Tests for Python string operations on page text.
+//! Tests for character classes and offsets in wiki text.
 
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::text;
-
-/// Checks that wiki lines split only at LF while Python also recognizes Unicode breaks.
-#[test_case("", &[], &[]; "empty input")]
-#[test_case("\n\n", &["", ""], &["", ""]; "two empty lines")]
-#[test_case("a\r\nb\rc\u{2028}d\n", &["a\r", "b\rc\u{2028}d"], &["a", "b", "c", "d"]; "mixed breaks and final newline")]
-#[test_case("a\x0bb\u{85}c", &["a\x0bb\u{85}c"], &["a", "b", "c"]; "unterminated last line")]
-fn line_boundaries_depend_on_the_reader(input: &str, wiki: &[&str], python: &[&str]) {
-    assert_eq!(text::split_lines(input).collect::<Vec<_>>(), wiki);
-    assert_eq!(text::splitlines(input).collect::<Vec<_>>(), python);
-}
 
 /// Checks that lowering uses the context of sigma while folding expands letters for comparison.
 #[test_case("Σ ΟΣ ΟΣΑ", "σ ος οσα", "σ οσ οσα"; "isolated final and medial sigma")]
@@ -47,8 +37,6 @@ fn whitespace_and_indentation_have_different_rules() {
         text::dedent("  \tfirst\n\u{a0}\n   next\n"),
         "\tfirst\n\n next\n"
     );
-    assert_eq!(text::expandtabs("é\tX\r\tX\n\t", 4), "é   X\r    X\n    ");
-    assert_eq!(text::expandtabs("a\tb", 0), "ab");
 }
 
 proptest! {

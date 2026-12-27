@@ -4,8 +4,6 @@
 //! name. For pages and indexes, `write_managed` keeps the directory open from
 //! the last read through publication and cleanup.
 
-use std::ffi::OsStr;
-use std::ffi::OsString;
 use std::fs;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -14,7 +12,6 @@ use std::io;
 use std::io::Write as _;
 use std::os::fd::IntoRawFd as _;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -27,7 +24,6 @@ use tempfile::Builder;
 use tempfile::NamedTempFile;
 use tempfile::PathPersistError;
 use tempfile::TempPath;
-use wiki_pytext::codec;
 use wiki_pytext::path;
 
 use crate::context::Context;
@@ -47,9 +43,6 @@ const NEW_FILE_MODE: u32 = 0o666;
 
 /// Keep replacement bytes private until we know the destination's permissions.
 const STAGED_MODE: u32 = 0o600;
-
-/// The random suffix in `.<filename>.<suffix>` keeps the Python writer's length.
-const RANDOM_CHARACTERS: usize = 8;
 
 /// A file's identity across different names on the same filesystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,28 +68,21 @@ impl FileId {
 
 /// A failure while staging or publishing a file.
 ///
-/// Diagnostics name the paths passed to the failing operation, as Python's
-/// `OSError` does. Writes and closes use a descriptor and have no path.
+/// Errors name the destination for a failed write or close and both paths
+/// for a failed publication.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteAtomicError {
-    /// Creating a temporary file or accessing file metadata failed.
-    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+    /// Creating, writing, closing or inspecting a file failed.
+    #[error("{}: {error}", path::py_repr(.path))]
     Os {
         /// The path passed to the operation.
         path: PathBuf,
         /// The filesystem error.
         error: io::Error,
     },
-    /// Writing or closing the temporary file failed.
-    #[error("{}", codec::os_error_text(.error))]
-    Write {
-        /// The write or close error.
-        error: io::Error,
-    },
     /// Publishing the temporary file failed.
     #[error(
-        "{}: {} -> {}",
-        codec::os_error_text(.error),
+        "{} -> {}: {error}",
         path::py_repr(.from),
         path::py_repr(.to)
     )]
@@ -132,7 +118,7 @@ impl WriteAtomicError {
 
 /// A failure to create or open a folder.
 #[derive(Debug, thiserror::Error)]
-#[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+#[error("{}: {error}", path::py_repr(.path))]
 pub struct MakeFoldersError {
     /// The folder that failed, possibly a parent of the requested folder.
     pub path: PathBuf,
@@ -152,8 +138,7 @@ pub struct MakeFoldersError {
 ///
 /// # Errors
 ///
-/// Returns [`WriteAtomicError::Os`] for creation or permission errors,
-/// [`WriteAtomicError::Write`] on write or close failure,
+/// Returns [`WriteAtomicError::Os`] if staging the file fails,
 /// [`WriteAtomicError::Interrupted`] if cancelled before the rename, or
 /// [`WriteAtomicError::Replace`] if the rename fails. An error leaves the
 /// destination intact and drops the temporary file.
@@ -175,8 +160,7 @@ pub fn write_atomic(
 ///
 /// # Errors
 ///
-/// Returns [`WriteAtomicError::Os`] for creation or lookup errors,
-/// [`WriteAtomicError::Write`] on write or close failure,
+/// Returns [`WriteAtomicError::Os`] if staging the file fails,
 /// [`WriteAtomicError::Interrupted`] if cancelled before publication, or
 /// [`WriteAtomicError::Replace`] if publication fails.
 pub fn write_new(
@@ -226,7 +210,7 @@ pub(crate) fn write_seed(
     context: Context<'_>,
 ) -> Result<bool, WriteAtomicError> {
     let file = temporary_file(path, NEW_FILE_MODE, None)?;
-    let staged = write_and_close(file, bytes)?;
+    let staged = write_and_close(file, bytes).map_err(|error| WriteAtomicError::at(path, error))?;
     context.check_interrupt()?;
     if link.is_none() {
         return match staged.persist_noclobber(path) {
@@ -285,7 +269,8 @@ pub(crate) fn write_staged(path: &Path, bytes: &[u8]) -> Result<Staged, WriteAto
         }
         _ => (temporary_file(path, STAGED_MODE, None)?, None),
     };
-    let temporary = write_and_close(file, bytes)?;
+    let temporary =
+        write_and_close(file, bytes).map_err(|error| WriteAtomicError::at(path, error))?;
     Ok(Staged {
         destination: path.to_path_buf(),
         temporary,
@@ -326,7 +311,7 @@ impl Staged {
 }
 
 /// Creates missing parents only after the first attempt fails, so an error
-/// names the first folder we could not create, as with Python's `Path.mkdir`.
+/// names the first folder we could not create.
 pub(crate) fn make_folders(folder: &Path) -> Result<(), MakeFoldersError> {
     match (fs::create_dir(folder), folder.parent()) {
         (Err(error), Some(parent)) if error.kind() == io::ErrorKind::NotFound => {
@@ -346,8 +331,8 @@ fn check_mkdir(folder: &Path, result: io::Result<()>) -> Result<(), MakeFoldersE
     let Err(error) = result else {
         return Ok(());
     };
-    // Filesystems can report errors other than EEXIST first. Python's
-    // `exist_ok` still accepts a directory unless a parent was missing.
+    // Some filesystems report a permission error before checking whether
+    // the directory already exists. A missing parent still needs attention.
     if error.kind() != io::ErrorKind::NotFound && folder.is_dir() {
         return Ok(());
     }
@@ -357,68 +342,26 @@ fn check_mkdir(folder: &Path, result: io::Result<()>) -> Result<(), MakeFoldersE
     })
 }
 
-/// Creates a hidden sibling, retrying with a shorter name if the full
-/// destination name plus the random suffix exceeds the filesystem limit.
+/// Stage under a short hidden name in the same directory. A page can
+/// already use the full filename allowance of its filesystem.
 fn temporary_file(
     path: &Path,
     mode: u32,
     parent: Option<&OwnedFd>,
 ) -> Result<NamedTempFile, WriteAtomicError> {
     let folder = path.parent().unwrap_or(Path::new(""));
-    let prefix = temporary_prefix(path.file_name().unwrap_or_default());
-    let result = make_named(folder, &prefix, mode, parent);
-    if let Err(WriteAtomicError::Os { error, .. }) = &result
-        && error.kind() == io::ErrorKind::InvalidFilename
-        && let Some(shorter) = shortened(&prefix)
-    {
-        return make_named(folder, &shorter, mode, parent);
-    }
-    result
-}
-
-fn temporary_prefix(name: &OsStr) -> OsString {
-    let mut prefix = OsString::from(".");
-    prefix.push(name);
-    prefix.push(".");
-    prefix
-}
-
-/// Removes enough whole characters to fit the dots and random suffix.
-/// The result fits wherever the destination fits, whether the filesystem
-/// counts bytes or characters.
-fn shortened(prefix: &OsStr) -> Option<OsString> {
-    let bytes = prefix.as_bytes();
-    let name = bytes.strip_prefix(b".")?.strip_suffix(b".")?;
-    let overhead = bytes.len() - name.len() + RANDOM_CHARACTERS;
-    let mut cut = name.len();
-    for _ in 0..overhead {
-        cut = cut.checked_sub(1)?;
-        // A UTF-8 continuation byte belongs to the character before it.
-        while cut > 0 && matches!(name[cut], 0x80..=0xbf) {
-            cut -= 1;
-        }
-    }
-    Some(temporary_prefix(OsStr::from_bytes(&name[..cut])))
-}
-
-/// Opens the file directly so errors retain the OS code and attempted path.
-fn make_named(
-    folder: &Path,
-    prefix: &OsStr,
-    mode: u32,
-    parent: Option<&OwnedFd>,
-) -> Result<NamedTempFile, WriteAtomicError> {
-    let mut attempted = None;
-    let result = Builder::new()
-        .prefix(prefix)
-        .rand_bytes(RANDOM_CHARACTERS)
+    Builder::new()
+        .prefix(".wiki-")
         // The managed writer owns cleanup through the open directory.
         // TempPath must never follow a replacement link on drop.
         .disable_cleanup(parent.is_some())
         .make_in(folder, |name| {
-            attempted = Some(name.to_path_buf());
+            let leaf = name.file_name().expect("a temporary file has a name");
+            // Never stage in the destination itself, even on a case-insensitive volume.
+            if leaf.eq_ignore_ascii_case(path.file_name().unwrap_or_default()) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
             if let Some(parent) = parent {
-                let leaf = name.file_name().expect("a temporary file has a name");
                 let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
                 let mode = Mode::from_raw_mode(
                     rustix::fs::RawMode::try_from(mode).expect("a file mode fits mode_t"),
@@ -430,8 +373,8 @@ fn make_named(
                 .create_new(true)
                 .mode(mode)
                 .open(name)
-        });
-    result.map_err(|error| WriteAtomicError::at(attempted.as_deref().unwrap_or(folder), error))
+        })
+        .map_err(|error| WriteAtomicError::at(path, error))
 }
 
 fn mode_of(file: &NamedTempFile) -> Result<u32, WriteAtomicError> {
@@ -443,11 +386,9 @@ fn mode_of(file: &NamedTempFile) -> Result<u32, WriteAtomicError> {
 }
 
 /// Closes the file even after a failed write, keeping the first error.
-fn write_and_close(file: NamedTempFile, bytes: &[u8]) -> Result<TempPath, WriteAtomicError> {
+fn write_and_close(file: NamedTempFile, bytes: &[u8]) -> io::Result<TempPath> {
     let (mut file, staged) = file.into_parts();
-    file.write_all(bytes)
-        .and(close(file))
-        .map_err(|error| WriteAtomicError::Write { error })?;
+    file.write_all(bytes).and(close(file))?;
     Ok(staged)
 }
 
@@ -523,7 +464,7 @@ mod tests {
         let (path, error) = match failure {
             WriteAtomicError::Os { path, error } => (path, error),
             WriteAtomicError::Replace { to, error, .. } => (to, error),
-            other => anyhow::bail!("unexpected failure: {other}"),
+            WriteAtomicError::Interrupted(error) => return Err(error.into()),
         };
         assert_eq!(path, target);
         assert_eq!(error.raw_os_error(), Some(expected));
@@ -566,31 +507,21 @@ mod tests {
         Ok(())
     }
 
-    /// Checks that two writers offered the same temporary name each keep their own bytes.
+    /// Checks that two pending replacements can each publish their own bytes.
     #[test]
-    fn a_temporary_name_collision_never_overwrites_another_writer() -> anyhow::Result<()> {
+    fn overlapping_saves_keep_their_contents_separate() -> anyhow::Result<()> {
         let top = TempDir::new()?;
         let target = top.path().join("page.md");
-        // Replay the first draw without assuming how tempfile generates the name.
-        fastrand::seed(7);
-        let first = write_staged(&target, b"private")?;
-        fastrand::seed(7);
         let stopped = AtomicBool::new(false);
-        write_atomic(&target, b"published", Context::new(&stopped))?;
-        assert_eq!(fs::read(&target)?, b"published");
-        assert_eq!(fs::read(&first.temporary)?, b"private");
-        drop(first);
+        let context = Context::new(&stopped);
+
+        let pending = write_staged(&target, b"first")?;
+        write_atomic(&target, b"second", context)?;
+        assert_eq!(fs::read(&target)?, b"second");
+        pending.replace(context)?;
+        assert_eq!(fs::read(&target)?, b"first");
         assert_eq!(fs::read_dir(top.path())?.count(), 1);
         Ok(())
-    }
-
-    /// Checks that a shorter temporary name never splits a character on a character-limited volume.
-    #[test_case("語語語語語語語語語.md", Some(".語語."); "multibyte characters")]
-    #[test_case("abcdefg.md", Some(".."); "just enough room")]
-    #[test_case("abcdef.md", None; "too short to cut")]
-    fn shortening_a_prefix_counts_characters(name: &str, expected: Option<&str>) {
-        let prefix = format!(".{name}.");
-        assert_eq!(shortened(OsStr::new(&prefix)), expected.map(OsString::from));
     }
 
     /// Checks that only recursive creation makes parents and neither call replaces a file.

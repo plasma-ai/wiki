@@ -65,12 +65,9 @@ journals together as regular files. Read-only commands still enforce
 the rules for index files and paths outside the wiki. See
 :doc:`/guide/structure`.
 
-If the resolved wiki carries a ``.wiki/wiki.py`` hook, every command that
-resolves the wiki — reads included — refuses to run with exit 2, naming the
-hook: ``the wiki has a hook, "<path>", and this version of wiki runs no hook``.
-wiki 1.x ran a trusted hook's code; 2.0 runs none and never ignores one
-silently. Only the git merge driver merges such a wiki, without the hook (see
-:doc:`/guide/merge-driver`).
+Commands that open a wiki with a ``.wiki/wiki.py`` hook stop with exit 2
+and name the file. The Git merge driver can merge these files without
+running the hook. See :ref:`upgrade-wiki` and :doc:`/guide/merge-driver`.
 
 Subtree scope
 ~~~~~~~~~~~~~
@@ -213,12 +210,13 @@ Rust's panic message and exits 101.
    wiki install [--project] [--link]
 
 Installs the bundled agent skill into both ``.claude/skills/`` (Claude Code)
-and ``.agents/skills/`` (Codex) under the target root — the home directory by
-default (``HOME``, or your entry in the user database where ``HOME`` is not
-set), the current directory with ``--project``. Each replacement is prepared
-before the previous install is moved aside. If a later install fails, earlier
-replacements stand. After upgrading the package, run the command again to
-refresh the copied skill. See :doc:`/skill` for what the skill does.
+and ``.agents/skills/`` (Codex). A home install uses ``HOME`` or, if unset,
+your account's home directory. An empty ``HOME`` or a literal ``~`` stops
+the install. Use ``--project`` to install under the current directory.
+
+Wiki prepares each replacement before moving the installed copy aside.
+If a later install fails, earlier replacements stand. After upgrading the
+package, run the command again to refresh the copied skill. See :doc:`/skill`.
 
 Both agents may share a skills folder. Installation stops if replacing a
 skill would remove a directory needed to reach the other agent or the
@@ -533,7 +531,7 @@ and ``line_end``. The count is in ``summary.results``. You cannot combine
                [--max-bytes <n>]
 
 By default, search ranks Markdown pages using a local SQLite FTS5 index.
-The page index lives at ``.wiki/cache/search.v2.db``, where the cache's
+The page index lives at ``.wiki/cache/pages.db``, where the cache's
 own ``.gitignore`` keeps it out of commits. Page search refreshes the whole
 wiki before ranking results. It checks file identity, size, modification
 time and change time to find added, changed and removed pages.
@@ -1197,9 +1195,9 @@ wiki, or under a ``links.external`` folder present on this machine; the note
 suggests the root-relative form of the target, or the root-relative spelling
 of an allowlisted file, when one resolves), a ``links.external`` entry naming no
 folder on this machine (noted once per run; links into it go unchecked), an
-indexed path this machine's git ignores (a personal ``core.excludesFile`` rule
-— the row ships where the file cannot, so every other clone reds on a broken
-link), a gitignore fence the probe cannot read inside an enclosing repository
+indexed path that a personal Git rule ignores (committing the index alone
+can leave other clones with a broken link), a gitignore fence the probe
+cannot read inside an enclosing repository
 (``git check-ignore`` failed — git off ``PATH`` or a broken install — so
 indexing proceeds unfenced and adopts what the repository ignores), a
 ``.gitattributes`` mapping ``merge=wiki`` with no ``merge.wiki.driver``

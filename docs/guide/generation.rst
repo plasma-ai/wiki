@@ -269,8 +269,8 @@ the error code, never ``--check``'s pending-changes 1):
   unsupported, unless the nested root sits under an ``exclude.patterns``
   subtree — an excluded nested root drops out of the sweep entirely (see
   :doc:`/configuration`).
-- **A legacy** ``_config/settings.json`` **layout**, refused with a migration
-  message.
+- **Misplaced settings.** See :doc:`/configuration` if Wiki reports
+  ``_config/settings.json``.
 - **A lost settings file**: ``.wiki/settings.json`` is missing from the
   working tree while git still holds it, in the ``HEAD`` commit or in the
   index. The sweep would run on default settings and adopt every page the
@@ -659,14 +659,11 @@ notes is clean — lint exits 0.
        block's broken-link check is the hard surface — unless the wiki sets
        ``lint.strict``, which makes each one a hard issue (above). A target
        notes once per file, however often the prose repeats it.
-   * - ``<path>: indexed, but this machine's git ignores it (<source>:<line> '<pattern>'); its generated row ships where the file cannot, so every other clone reds on a broken link``
-     - The gitignore fence reads only the repository's own rules (pinned, so
-       indexing is identical on every clone), but the named ignore rule —
-       typically a personal ``core.excludesFile`` pattern — stops this
-       machine's ``git add`` from tracking the file, so its generated row
-       would be committed without it. Drop the rule, or keep the path out of
-       the index with ``exclude.patterns``. Only emitted inside a git
-       repository.
+   * - ``<path>: indexed, but Git ignores it locally (<source>:<line> '<pattern>'). Other clones may have a broken link.``
+     - Wiki uses repository rules for indexing. A personal Git rule can
+       prevent ``git add`` from picking up the page along with its index.
+       Check the rule and decide whether to track the file or exclude the
+       page from the wiki with ``exclude.patterns``.
    * - ``.gitattributes maps merge=wiki but merge.wiki.driver is not configured; run `wiki config` to register the driver (index and page merges fall back to a plain text merge until then)``
      - A fresh clone carries the committed ``.gitattributes`` map but not the
        per-clone ``merge.wiki.driver`` config, so git text-merges
@@ -813,12 +810,10 @@ print the kind's count line, and the narration then ends with ``Run with
      - ``N empty or truncated indexes (restore from git or delete to rebuild)``
      - Left untouched; restore or delete.
 
-The note for an indexed path this machine's git ignores condenses the same
-way. One path prints its line (``<path>: indexed, but this machine's git
-ignores it (<source>:<line> '<pattern>'); its generated row ships where the
-file cannot, so every other clone reds on a broken link``). Two or more print
-``N indexed paths this machine's git ignores; their rows ship where the files
-cannot``, the count line ``wiki lint`` prints for them.
+For a single indexed path that Git ignores locally, Wiki prints the path
+and the matching rule. For two or more it prints the same summary as
+``wiki lint``, ``Git ignores N indexed paths locally. Other clones may have
+broken links.``
 
 ``wiki new`` narrates its sweep the same way. It takes no ``--full``, so its
 pointer names a dry run: ``Run `wiki update --check --full` to list each
@@ -867,7 +862,7 @@ mode:
   a space and for a ``naming.leading_digits`` that has no effect (see
   :doc:`/configuration`)
 - ``Restored missing .wiki/settings.json ({} -- all defaults)``
-- ``Recreated .wiki/cache/ (derived counts cache)``
+- ``Recreated .wiki/cache/``
 - ``Gitignore fence unavailable: `git check-ignore` failed inside the
   enclosing repository (is git installed?); indexing proceeds unfenced, so
   paths the repository ignores are adopted``

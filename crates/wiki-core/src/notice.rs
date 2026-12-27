@@ -8,7 +8,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
-use wiki_pytext::codec;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 use wiki_pytext::path;
@@ -118,9 +117,8 @@ pub enum Notice {
         source: Vec<u8>,
         /// The line of that pattern in the file, counted from 1.
         line: usize,
-        /// The pattern, as git gives it: bytes that need not be UTF-8, which
-        /// the line writes as the `repr` of the text Python decodes them to,
-        /// and the row of `lint --json` as stderr writes that text.
+        /// The raw pattern from Git. Diagnostics quote it, while `lint --json`
+        /// stores the text with escapes for undecodable bytes.
         pattern: Vec<u8>,
     },
     /// `.gitattributes` maps `merge=wiki`, and no merge driver is
@@ -264,8 +262,7 @@ pub enum Level {
 enum Field<'a> {
     /// A text.
     Text(&'a str),
-    /// Bytes that need not be UTF-8, written as stderr writes the text
-    /// Python decodes them to.
+    /// Bytes from Git, displayed with escapes for invalid UTF-8.
     Bytes(&'a [u8]),
     /// A number.
     Count(usize),
@@ -471,10 +468,10 @@ impl Notice {
                     }
                 };
                 format!(
-                    "{}: indexed, but this machine's git ignores it ({}:{line} {}); its generated row ships where the file cannot, so every other clone reds on a broken link",
+                    "{}: indexed, but Git ignores it locally ({}:{line} {}). Other clones may have a broken link.",
                     show(path),
                     show(source),
-                    repr::py_repr_code_points(codec::decode_surrogateescape(pattern))
+                    repr::py_repr_bytes(pattern)
                 )
             }
             Self::MergeDriverUnconfigured => ".gitattributes maps merge=wiki but merge.wiki.driver is not configured; run `wiki config` to register the driver (index and page merges fall back to a plain text merge until then)".to_owned(),
@@ -499,7 +496,7 @@ impl Notice {
             }
             Self::SettingsRestore { path } => format!("Restored missing {} ({{}} -- all defaults)", show(path)),
             Self::SettingsWarning { path, reason, .. } => format!("{}: {reason}", show(path)),
-            Self::CacheRestore { path } => format!("Recreated {}/ (derived counts cache)", show(path)),
+            Self::CacheRestore { path } => format!("Recreated {}/", show(path)),
             Self::TemporaryRetrievalIndex { path, reason } => {
                 format!("Using a temporary passage index because {} {reason}", show(path))
             }

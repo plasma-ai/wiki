@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::mem;
 
-use wiki_pytext::codec;
 use wiki_yaml::Event;
 use wiki_yaml::EventKind;
 use wiki_yaml::Mark;
@@ -166,7 +165,7 @@ fn document(events: &mut Reader<'_>) -> Result<Graph, ComposeError> {
                     second: start,
                 });
             }
-            explicit_tag(tag)
+            explicit_tag(tag, start)
         };
         let composed = match kind {
             EventKind::Alias { anchor } => *anchors
@@ -257,14 +256,14 @@ struct Open {
 }
 
 /// Decodes a node's explicit tag, if any, before visiting its children.
-fn explicit_tag(tag: Option<TagText>) -> Result<Option<String>, ComposeError> {
+fn explicit_tag(tag: Option<TagText>, mark: Mark) -> Result<Option<String>, ComposeError> {
     match tag {
         None => Ok(None),
         Some(TagText::Text(tag)) if tag == NON_SPECIFIC_TAG => Ok(None),
         Some(TagText::Text(tag)) => Ok(Some(tag)),
-        Some(TagText::Undecodable(error)) => match codec::decode_utf8(error.as_bytes()) {
-            Err(error) => Err(ComposeError::Tag(error)),
-            Ok(_) => unreachable!("bytes that are no UTF-8 should not decode as Python reads them"),
-        },
+        Some(TagText::Undecodable(error)) => Err(ComposeError::Tag {
+            mark,
+            offset: error.utf8_error().valid_up_to(),
+        }),
     }
 }

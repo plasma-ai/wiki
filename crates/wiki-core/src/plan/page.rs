@@ -7,10 +7,10 @@ use std::path::Path;
 
 use rayon::iter::IndexedParallelIterator as _;
 use rayon::iter::IntoParallelIterator as _;
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
-use wiki_format::ReadFieldError;
-use wiki_format::RepairError;
 use wiki_pytext::text;
+use wiki_pytext::unicode;
 
 use crate::conflict;
 use crate::context::Context;
@@ -60,31 +60,6 @@ impl PagePlan {
     }
 }
 
-/// A failure to plan a page.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PlanPageError {
-    /// A frontmatter field has no key line.
-    #[error("list index out of range")]
-    NoKeyLine {
-        /// The key of the field.
-        key: String,
-    },
-}
-
-impl PlanPageError {
-    pub(super) fn from_field(error: ReadFieldError) -> Self {
-        let ReadFieldError::NoKeyLine(key) = error;
-        Self::NoKeyLine { key }
-    }
-}
-
-impl From<RepairError> for PlanPageError {
-    fn from(error: RepairError) -> Self {
-        let RepairError::NoKeyLine(key) = error;
-        Self::NoKeyLine { key }
-    }
-}
-
 /// A page's record and the fields its parent index will read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageStage {
@@ -109,7 +84,7 @@ pub struct PageStage {
 ///
 /// # Errors
 ///
-/// Returns [`PlanPageError::NoKeyLine`] if a frontmatter reader or writer
+/// Returns [`FieldError`] if a frontmatter reader or writer
 /// encounters a field whose first line has no colon.
 pub fn plan_page(
     path: &RelativePath,
@@ -117,7 +92,7 @@ pub fn plan_page(
     text: &str,
     now: &str,
     titles_required: bool,
-) -> Result<PagePlan, PlanPageError> {
+) -> Result<PagePlan, FieldError> {
     let (block, content) = wiki_format::parse_page(text);
     // A second heading line would become authored content on the next run.
     if name.contains(['\r', '\n']) {
@@ -153,7 +128,7 @@ pub fn plan_page(
         }
     };
     let written = plan.written?;
-    let title = written.title().map_err(PlanPageError::from_field)?;
+    let title = written.title()?;
     let heading = if title.is_empty() { name } else { &title };
     let content = wiki_format::replace_heading(&content, heading);
     let text = wiki_format::render_page(&plan.frontmatter, &content);
@@ -185,7 +160,7 @@ pub(crate) fn has_opening_fence(text: &str) -> bool {
 /// Prepares a bare page's body and a title from any nonblank, authored heading.
 fn adopt(text: &str, name: &str) -> (String, Option<String>) {
     // Leading byte order marks would hide the heading and end up in the body.
-    let content = format!("\n{}", text::lstrip_chars(text, "\u{feff}"));
+    let content = format!("\n{}", text.trim_start_matches('\u{feff}'));
     let Some(heading) = wiki_format::find_heading(&content) else {
         return (format!("\n# {name}\n{content}"), None);
     };
@@ -205,7 +180,7 @@ fn adopt(text: &str, name: &str) -> (String, Option<String>) {
 /// # Errors
 ///
 /// Returns the first failure in walk order. [`PlanError::Read`] covers
-/// unreadable files and invalid UTF-8, [`PlanError::Page`] covers failures
+/// unreadable files and invalid UTF-8, [`PlanError::Field`] covers failures
 /// of [`plan_page`], and [`PlanError::Interrupted`] indicates cancellation.
 pub fn stage_pages(
     root: &Path,
@@ -251,7 +226,8 @@ pub(crate) fn stage_checked_pages<T: Send>(
             return Ok(None);
         };
         let conflicted = conflict::is_conflicted(text);
-        let name = name::entry_name(root, path);
+        let stem = name::page_stem(path).expect("the walk selected Markdown pages");
+        let name = unicode::nfc(stem);
         let plan = plan_page(path, &name, text, now, titles_required)?;
         let refusal = plan.refusal();
         let checked = check(&CheckedFile {

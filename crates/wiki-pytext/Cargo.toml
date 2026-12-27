@@ -11,8 +11,10 @@ workspace = true
 
 [dependencies]
 fancy-regex.workspace = true
-jiff.workspace = true
+jiff-core.workspace = true
 regex.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 unicode-normalization.workspace = true
 

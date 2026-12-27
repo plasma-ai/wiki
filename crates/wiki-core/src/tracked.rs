@@ -17,16 +17,14 @@ use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 
-use wiki_pytext::codec;
 use wiki_pytext::path;
-use wiki_pytext::unicode;
 
+use crate::cache::CACHE;
 use crate::child::Finished;
 use crate::child::RunChildError;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
-use crate::counts::CACHE;
 use crate::filesystem::FileId;
 use crate::filesystem::MAX_SYMLINKS;
 use crate::git;
@@ -88,7 +86,7 @@ impl Writes {
 #[derive(Debug, thiserror::Error)]
 pub enum LinkedWikiError {
     /// A filesystem error prevented the check.
-    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+    #[error("{}: {error}", path::py_repr(.path))]
     Io {
         /// The part of the path that failed.
         path: PathBuf,
@@ -97,8 +95,8 @@ pub enum LinkedWikiError {
     },
     /// A repository tracks a link on the route to the wiki.
     ///
-    /// The repository can control both paths, so diagnostics quote each
-    /// with Python's `repr` to escape line breaks and control characters.
+    /// Quote repository-controlled paths so line breaks and control
+    /// characters cannot alter the diagnostic.
     #[error(
         "Cannot write to the wiki: {} is a symlink git tracks.",
         path::py_repr(.path)
@@ -411,17 +409,13 @@ fn git_failure(finished: Option<&Finished>) -> String {
     };
     // A byte that does not decode is neither white space nor a line
     // break. Keep it for the diagnostic instead of replacing it.
-    let stderr = git::strip(&finished.stderr);
+    let stderr = finished.stderr.trim_ascii();
     if stderr.is_empty() {
         return format!("git ended with {}", finished.status);
     }
-    let mut end = 0;
-    for chunk in stderr.utf8_chunks() {
-        if let Some(at) = chunk.valid().find(|c| unicode::LINE_BREAK.contains(c)) {
-            end += at;
-            break;
-        }
-        end += chunk.valid().len() + chunk.invalid().len();
-    }
-    path::diagnostic(OsStr::from_bytes(git::strip(&stderr[..end]))).into_owned()
+    let line = stderr
+        .split(|&byte| matches!(byte, b'\r' | b'\n'))
+        .next()
+        .unwrap_or_default();
+    path::diagnostic(OsStr::from_bytes(line.trim_ascii_end())).into_owned()
 }

@@ -7,6 +7,13 @@ use serde_json::Value;
 use crate::support::Sandbox;
 use crate::support::TestResult;
 
+/// The documented passage index and snapshot names, for file safety tests.
+pub(crate) const PASSAGE_INDEX: &str = "retrieval.v9.db";
+
+pub(crate) fn snapshot_file(id: &str) -> String {
+    format!("{id}.v9.db")
+}
+
 /// Creates a declared wiki containing the given pages.
 pub(crate) fn wiki(pages: &[(&str, &str)]) -> TestResult<Sandbox> {
     let sandbox = Sandbox::wiki()?;

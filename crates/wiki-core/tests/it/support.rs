@@ -28,6 +28,9 @@ pub(crate) use git::intercept_git;
 pub(crate) use git::path;
 pub(crate) use git::vars;
 
+pub(crate) const CACHE: &str = ".wiki/cache";
+pub(crate) const COUNTS: &str = ".wiki/cache/counts.json";
+
 /// The result a fallible test returns.
 pub(crate) type TestResult<T = ()> = anyhow::Result<T>;
 

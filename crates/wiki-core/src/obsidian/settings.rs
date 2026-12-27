@@ -13,8 +13,6 @@ use std::path::PathBuf;
 use include_dir::DirEntry;
 use wiki_pytext::codec;
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
-use wiki_pytext::json::LoadError;
 use wiki_pytext::json::Value;
 use wiki_pytext::path;
 
@@ -38,15 +36,15 @@ const APP_DEFAULTS: &[(&str, &str)] = &[("newLinkFormat", "absolute")];
 
 /// Merges a staged JSON value into the vault's settings for `name`.
 ///
-/// Top-level arrays append missing items in staged order, using Python's
-/// membership rules. Objects merge recursively in the vault's key order.
+/// Top-level arrays append missing items in staged order.
+/// Objects merge recursively in the vault's key order.
 /// Staged values replace existing ones, including nested arrays.
 ///
 /// # Errors
 ///
 /// Returns [`ConfigError::Merge`] unless both values are arrays or both
 /// are objects.
-pub fn merge_settings(
+fn merge_settings(
     target: &Value,
     source: &Value,
     name: impl AsRef<OsStr>,
@@ -55,7 +53,7 @@ pub fn merge_settings(
         (Value::List(target), Value::List(source)) => {
             let mut merged = target.clone();
             for item in source {
-                if !merged.iter().any(|kept| python_eq(kept, item)) {
+                if !merged.iter().any(|kept| same_item(kept, item)) {
                     merged.push(item.clone());
                 }
             }
@@ -225,18 +223,7 @@ impl StagedConfig<'_> {
         };
         let name = Path::new(STAGED).join(name);
         let text = decode(bytes, &name)?;
-        let source = json::strict_loads(&text).map_err(|error| {
-            // Preserve Python's distinct digit-limit error for staged integers.
-            if error == json::StrictLoadError::TooLarge
-                && let Err(error @ LoadError::Digits(_)) = json::loads(&text)
-            {
-                return ConfigError::StagedJson(error);
-            }
-            ConfigError::MalformedJson {
-                name,
-                reason: error.to_string(),
-            }
-        })?;
+        let source = parse(&text, name)?;
         Ok((text, source))
     }
 }
@@ -247,7 +234,11 @@ fn read_vault(root: &Path, path: &Path, planned: Option<&str>) -> Result<Value, 
         Some(text) => Cow::Borrowed(text),
         None => Cow::Owned(decode(obsidian::read_regular(root, path)?, &name)?),
     };
-    json::strict_loads(&text).map_err(|error| ConfigError::MalformedJson {
+    parse(&text, name)
+}
+
+fn parse(text: &str, name: PathBuf) -> Result<Value, ConfigError> {
+    json::parse(text).map_err(|error| ConfigError::MalformedJson {
         name,
         reason: error.to_string(),
     })
@@ -256,19 +247,13 @@ fn read_vault(root: &Path, path: &Path, planned: Option<&str>) -> Result<Value, 
 fn decode(bytes: Vec<u8>, name: &Path) -> Result<String, ConfigError> {
     codec::read_text_owned(bytes).map_err(|error| ConfigError::MalformedJson {
         name: name.to_path_buf(),
-        reason: format!("not valid UTF-8 at byte {}", error.start()),
+        reason: format!("not valid UTF-8 at byte {}", error.valid_up_to()),
     })
 }
 
 /// Merged vault files use two-space indentation and a final newline.
 fn json_text(value: &Value) -> String {
-    let mut text = json::dumps(
-        value,
-        DumpOptions {
-            indent: Some(2),
-            ..DumpOptions::default()
-        },
-    );
+    let mut text = json::pretty(value);
     text.push('\n');
     text
 }
@@ -311,58 +296,46 @@ fn vault_folds_case(root: &Path, vault: &Path) -> bool {
     false
 }
 
-/// Python checks container membership by identity before equality. Its JSON
-/// reader reuses one NaN object, so even nested NaNs compare equal here.
-fn python_eq(first: &Value, second: &Value) -> bool {
+/// Objects compare by key and arrays by position. A number can have
+/// different spellings, but a boolean is a distinct JSON value.
+fn same_item(first: &Value, second: &Value) -> bool {
     match (first, second) {
-        (Value::Null, Value::Null) => true,
-        (Value::Str(first), Value::Str(second)) => first == second,
-        (Value::Float(first), Value::Float(second)) => {
-            first == second || (first.is_nan() && second.is_nan())
+        (Value::Int(integer), Value::Float(number))
+        | (Value::Float(number), Value::Int(integer)) => {
+            // Converting the integer to a float would round large IDs.
+            if *number == 0.0 {
+                integer.as_str() == "0"
+            } else {
+                number.fract() == 0.0 && integer.as_str() == format!("{number:.0}")
+            }
         }
         (Value::List(first), Value::List(second)) => {
             (first.len() == second.len())
                 && first
                     .iter()
                     .zip(second)
-                    .all(|(first, second)| python_eq(first, second))
+                    .all(|(first, second)| same_item(first, second))
         }
         (Value::Dict(first), Value::Dict(second)) => {
             (first.len() == second.len())
                 && first.iter().all(|(key, value)| {
                     second
                         .iter()
-                        .any(|(other, held)| (other == key) && python_eq(value, held))
+                        .any(|(other, held)| (other == key) && same_item(value, held))
                 })
         }
-        _ => matches!((integer(first), integer(second)), (Some(a), Some(b)) if a == b),
+        _ => first == second,
     }
 }
 
-/// Python compares booleans and integral floats as integers. Comparing
-/// decimal text avoids rounding a large integer to the nearest float.
-fn integer(value: &Value) -> Option<Cow<'_, str>> {
-    match value {
-        Value::Bool(true) => Some(Cow::Borrowed("1")),
-        Value::Bool(false) => Some(Cow::Borrowed("0")),
-        Value::Int(int) => Some(Cow::Borrowed(int.as_str())),
-        Value::Float(value) if *value == 0.0 => Some(Cow::Borrowed("0")),
-        Value::Float(value) if value.is_finite() && value.fract() == 0.0 => {
-            Some(Cow::Owned(format!("{value:.0}")))
-        }
-        _ => None,
-    }
-}
-
-/// Returns the name Python gives the type of `value`.
+/// Names the JSON type in a merge diagnostic.
 fn kind(value: &Value) -> &'static str {
     match value {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "str",
-        Value::List(_) => "list",
-        Value::Dict(_) => "dict",
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Int(_) | Value::Float(_) => "number",
+        Value::Str(_) => "string",
+        Value::List(_) => "array",
+        Value::Dict(_) => "object",
     }
 }

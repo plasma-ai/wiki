@@ -6,20 +6,23 @@
 //! order. Writers reread the file to check the plan against current policy.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+use serde::Serialize;
 use wiki_pytext::codec;
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Int;
 use wiki_pytext::json::Value;
 use wiki_pytext::path;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::repr;
+use wiki_pytext::time::InvalidFormatError;
+use wiki_pytext::unicode;
 
 use crate::lint::Issue;
 use crate::lint::IssueKind;
@@ -39,8 +42,6 @@ pub use crate::settings::paths::ExcludePolicy;
 pub use crate::settings::paths::ExcludeReason;
 pub use crate::settings::paths::LinkFolder;
 pub use crate::settings::paths::LinkReason;
-pub use crate::settings::timestamp::TIMESTAMP_DIRECTIVE;
-pub use crate::settings::timestamp::TIMESTAMP_TOKEN;
 pub use crate::settings::timestamp::TimestampPolicy;
 
 /// The control folder that declares a wiki's root.
@@ -268,15 +269,6 @@ impl Settings {
         self.naming()?.violation(name)
     }
 
-    /// Returns whether `name` follows the naming policy.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`ValidateNameError`] from [`Self::name_violation`].
-    pub fn validate_name(&self, name: &str) -> Result<bool, ValidateNameError> {
-        Ok(self.name_violation(name)?.is_none())
-    }
-
     /// Returns notices for unknown keys, patterns with leading or trailing
     /// spaces, and ineffective `naming.leading_digits` settings in file order.
     ///
@@ -501,7 +493,7 @@ pub enum CheckSettingsError {
     #[error("{SETTINGS} changed during the run. Check or restore it before rerunning.")]
     Changed,
     /// The file cannot be read or starts with a byte-order mark.
-    #[error("Cannot read {SETTINGS} ({0}).")]
+    #[error("Cannot read {SETTINGS}: {0}.")]
     Unreadable(String),
     /// The file is not UTF-8 or fails strict JSON parsing.
     #[error("Malformed JSON in {SETTINGS}: {0}")]
@@ -541,45 +533,14 @@ pub enum CheckSettingsError {
     /// `naming.pattern` is invalid under Python's regex syntax.
     #[error("naming.pattern in {SETTINGS} is not a valid regex: {}", path::diagnostic(.0))]
     InvalidPattern(String),
-    /// An integer in `naming.pattern` exceeds Python's digit limit. Python
-    /// reports this separately from a regex syntax error.
-    #[error("{0}")]
-    PatternDigits(String),
     /// Python accepts `naming.pattern`, but the regex engine cannot run it.
     #[error("naming.pattern of {SETTINGS} is a regex this engine does not run")]
     UnsupportedPattern(#[source] Arc<CompileError>),
-    /// An unsupported directive in `timestamp.format`.
-    #[error(
-        "Unsupported timestamp.format directive {} (must be one of %Y, %m, %d, %H, %M, %S, %z, %:z, %%), got {format} in {SETTINGS}.",
-        repr::py_repr(.directive)
-    )]
-    Directive {
-        /// The `%` and the following character, if any.
-        directive: String,
-        /// The format as abbreviated JSON.
-        format: String,
-    },
-    /// A digit, or a directive that writes one, follows `%z` or `%:z`.
-    #[error(
-        "timestamp.format must not follow {offset} with a digit ({} does), got {format} in {SETTINGS}.",
-        repr::py_repr(.pair)
-    )]
-    OffsetDigit {
-        /// The directive that writes the offset.
-        offset: String,
-        /// The directive and what follows it.
-        pair: String,
-        /// The format as abbreviated JSON.
-        format: String,
-    },
-    /// A stamp in `timestamp.format` does not read back as itself.
-    #[error(
-        "timestamp.format must read back the stamp it writes ({} does not), got {format} in {SETTINGS}.",
-        repr::py_repr(.stamp)
-    )]
-    ReadBack {
-        /// The stamp.
-        stamp: String,
+    /// A format that cannot be read unambiguously.
+    #[error("Invalid timestamp.format: {reason}, got {format} in {SETTINGS}.")]
+    TimestampFormat {
+        /// The invalid directive or combination.
+        reason: InvalidFormatError,
         /// The format as abbreviated JSON.
         format: String,
     },
@@ -588,13 +549,10 @@ pub enum CheckSettingsError {
     UnknownZone {
         /// The key.
         key: String,
-        /// A well-formed key with no file on the zone search path. Python
-        /// may still find this zone in its optional `tzdata` package.
-        missing: bool,
     },
     /// The zone file of `timestamp.timezone` cannot write stamps.
     #[error(
-        "timestamp.timezone {} names a zone file that cannot be used ({reason}) in {SETTINGS}.",
+        "Cannot use timestamp.timezone {} in {SETTINGS}: {reason}.",
         repr::py_repr(.key)
     )]
     UnusableZone {
@@ -621,15 +579,6 @@ pub enum CheckSettingsError {
     },
 }
 
-impl CheckSettingsError {
-    pub(crate) fn unreadable(error: &io::Error) -> Self {
-        let reason = error
-            .raw_os_error()
-            .map_or_else(|| error.to_string(), codec::strerror);
-        Self::Unreadable(reason)
-    }
-}
-
 /// Caches failures too, so every reader sees the same policy or the same error.
 fn cached<T>(
     cache: &Cached<T>,
@@ -640,15 +589,11 @@ fn cached<T>(
 
 /// A concurrent restore writes `{}` while `init` writes explicit naming
 /// defaults. These agree, as do objects differing only in key order.
-fn canonical_policy(mut members: Members) -> String {
+fn canonical_policy(mut members: Members) -> Value {
     if get(&members, Block::Naming.name()).is_none() {
         members.extend(naming::naming_defaults());
     }
-    let sorted = DumpOptions {
-        sort_keys: true,
-        ..DumpOptions::default()
-    };
-    json::dumps(&Value::Dict(members), sorted)
+    Value::Dict(members).sorted()
 }
 
 /// Reads the marker afresh, returning `None` only for a missing file.
@@ -663,7 +608,7 @@ fn read(root: &Path) -> Result<Option<Members>, CheckSettingsError> {
         Err(ReadError::Os { error, .. })
             if !matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) =>
         {
-            return Err(CheckSettingsError::unreadable(&error));
+            return Err(CheckSettingsError::Unreadable(error.to_string()));
         }
         Err(_) => {
             return Err(CheckSettingsError::Unreadable(
@@ -672,14 +617,14 @@ fn read(root: &Path) -> Result<Option<Members>, CheckSettingsError> {
         }
     };
     let text = codec::read_text(&bytes).map_err(|error| {
-        CheckSettingsError::Malformed(format!("not valid UTF-8 at byte {}", error.start()))
+        CheckSettingsError::Malformed(format!("not valid UTF-8 at byte {}", error.valid_up_to()))
     })?;
     if text.starts_with('\u{feff}') {
         return Err(CheckSettingsError::Unreadable(
             "it starts with a byte-order mark; remove the mark".to_owned(),
         ));
     }
-    match json::strict_loads(&text) {
+    match json::parse(&text) {
         Ok(Value::Dict(members)) => Ok(Some(members)),
         Ok(_) => Err(CheckSettingsError::NotAnObject),
         Err(error) => Err(CheckSettingsError::Malformed(error.to_string())),
@@ -727,16 +672,22 @@ fn wrong(key: &'static str, rule: &'static str, value: &Value) -> CheckSettingsE
     }
 }
 
-fn quoted(text: &str) -> String {
-    as_json(&Value::Str(text.to_owned()))
-}
-
-fn as_json(value: &Value) -> String {
-    let mut text = json::dumps(value, DumpOptions::default());
-    // The default JSON encoding escapes non-ASCII characters, so each byte
-    // is a whole character.
-    if text.len() > VALUE_CHARS {
-        text.truncate(VALUE_CHARS);
+/// Keep a rejected setting readable on one line. Escape invisible
+/// separators and direction controls even when JSON allows them.
+fn as_json(value: &(impl Serialize + ?Sized)) -> String {
+    let json = serde_json::to_string(value).expect("valid settings serialize to JSON");
+    let mut text = String::new();
+    for c in json.chars().take(VALUE_CHARS + 1) {
+        if unicode::PRINTABLE.contains(c) {
+            text.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(text, "\\u{unit:04x}");
+            }
+        }
+    }
+    if let Some((end, _)) = text.char_indices().nth(VALUE_CHARS) {
+        text.truncate(end);
         text.push_str("...");
     }
     text

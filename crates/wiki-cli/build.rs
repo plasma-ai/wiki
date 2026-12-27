@@ -103,10 +103,6 @@ impl Checkout {
     }
 
     /// Asks cargo to rerun the script when any file it read changes.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "git's files are read as git writes them, and no rule of a wiki covers them"
-    )]
     fn read_file(&mut self, path: PathBuf) -> Option<String> {
         let value = fs::read_to_string(&path).ok()?;
         self.watched.push(path);

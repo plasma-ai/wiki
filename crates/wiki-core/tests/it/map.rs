@@ -30,8 +30,6 @@ use crate::support::TestResult;
 use crate::support::Wiki;
 use crate::support::running;
 
-const CACHE: &str = ".wiki/cache/word_counts.v2.json";
-
 /// The two listed pages contribute three words to the notes folder.
 fn wiki() -> TestResult<Wiki> {
     Wiki::new(&[
@@ -152,9 +150,7 @@ fn a_saved_listing_cannot_send_the_count_outside_the_tree() -> TestResult {
     )?;
     fs::write(wiki.root.join("keep.md"), [0xff])?;
     let mut listing = wiki.listing();
-    listing
-        .find_entries(&RelativePath::root(), running())
-        .result?;
+    listing.walk(&RelativePath::root(), running()).result?;
     fs::remove_dir_all(wiki.root.join("doomed"))?;
     let outside = wiki.root.with_file_name("outside");
     fs::rename(wiki.root.join("notes"), &outside)?;
@@ -205,7 +201,7 @@ fn counting_checks_indexes_outside_the_visible_tree(scope: &str) -> TestResult {
         );
     };
     check();
-    fs::remove_file(wiki.root.join(CACHE))?;
+    fs::remove_file(wiki.root.join(support::COUNTS))?;
     check();
     Ok(())
 }
@@ -312,7 +308,7 @@ fn a_unicode_alias_yields_to_a_later_exact_row() -> TestResult {
 
 /// Checks that distinct paths with one composed spelling keep their counts and both add to the tree.
 #[test]
-fn unicode_counts_agree_after_cache_migration_and_rebuild() -> TestResult {
+fn distinct_unicode_paths_keep_independent_counts() -> TestResult {
     let wiki = wiki()?;
     let one = wiki.root.join("notes/café.md");
     let many = wiki.root.join("notes/cafe\u{301}.md");
@@ -328,16 +324,10 @@ fn unicode_counts_agree_after_cache_migration_and_rebuild() -> TestResult {
     }
     support::files(
         &wiki.root,
-        &[
-            (
-                "notes/_index.md",
-                "[[notes/café|one]]\n[[notes/cafe\u{301}|many]]\n***\n",
-            ),
-            (
-                CACHE,
-                r#"{"notes/café.md":{"mtime":100,"size":5,"words":3}}"#,
-            ),
-        ],
+        &[(
+            "notes/_index.md",
+            "[[notes/café|one]]\n[[notes/cafe\u{301}|many]]\n***\n",
+        )],
     )?;
     let options = MapOptions {
         words: true,
@@ -346,7 +336,7 @@ fn unicode_counts_agree_after_cache_migration_and_rebuild() -> TestResult {
     let expected = "notes/ (3/10)\n  one (1)\n  many (3)\nkeep (1)";
     assert_eq!(wiki.map("", &options)?, expected);
     assert_eq!(wiki.map("", &options)?, expected);
-    fs::remove_file(wiki.root.join(CACHE))?;
+    fs::remove_file(wiki.root.join(support::COUNTS))?;
     assert_eq!(wiki.map("", &options)?, expected);
     Ok(())
 }
@@ -434,17 +424,17 @@ fn description_limits_use_the_configured_ellipsis(
     Ok(())
 }
 
-/// Checks that a damaged or obsolete cache is repaired once and reused on a warm read.
+/// Checks that a damaged cache is repaired once and reused on a warm read.
 #[test]
 fn damaged_word_counts_are_recomputed() -> TestResult {
     let wiki = wiki()?;
     let expected = wiki.counts()?;
-    let cache = wiki.root.join(CACHE);
+    let cache = wiki.root.join(support::COUNTS);
     let original = fs::read(&cache)?;
     let mut entries: Value = serde_json::from_slice(&original)?;
     let bytes = i64::try_from(fs::metadata(wiki.root.join("notes/live.md"))?.len())?;
     let mut corrupt = vec![
-        br#"{"notes/live.md":{"mtime":100,"size":8,"words":3}}"#.to_vec(),
+        br#"{"notes/live.md":{"words":3}}"#.to_vec(),
         b"{".to_vec(),
         vec![0xff],
     ];
@@ -471,14 +461,14 @@ fn a_failed_save_never_leaves_partial_counts() -> TestResult {
     wiki.counts()?;
     let cache = wiki.root.join(".wiki/cache");
     let entries = fs::read_dir(&cache)?.count();
-    let original = fs::read(wiki.root.join(CACHE))?;
+    let original = fs::read(wiki.root.join(support::COUNTS))?;
     fs::write(wiki.root.join("keep.md"), "new text\n")?;
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o555))?;
     if access(&cache, Access::WRITE_OK).is_err() {
         let read = wiki.counts();
         fs::set_permissions(&cache, fs::Permissions::from_mode(0o755))?;
         assert_eq!(read?.get("keep.md"), Some(&2));
-        assert_eq!(fs::read(wiki.root.join(CACHE))?, original);
+        assert_eq!(fs::read(wiki.root.join(support::COUNTS))?, original);
     }
 
     let survey = counts::survey(&mut wiki.listing(), running()).result?;
@@ -491,7 +481,7 @@ fn a_failed_save_never_leaves_partial_counts() -> TestResult {
     let stopped = AtomicBool::new(true);
     let context = Context::new(&stopped);
     assert!(counts::store(&wiki.root, &counted, context).is_err());
-    assert_eq!(fs::read(wiki.root.join(CACHE))?, original);
+    assert_eq!(fs::read(wiki.root.join(support::COUNTS))?, original);
     assert_eq!(fs::read_dir(&cache)?.count(), entries);
 
     // Cancellation at the earlier survey stage must also reach the map caller.

@@ -101,9 +101,9 @@ Frontmatter
    date and time. Include ``%:z`` in the format to distinguish the two
    occurrences of a repeated hour when the clocks go back.
 
-   If either side has an unreadable stamp, the driver keeps the current
-   branch's value for that key. A ``.wiki/wiki.py`` hook or settings that
-   cannot load leave both stamps at the current branch's values.
+   If either stamp is unreadable or lacks a year, the driver keeps the
+   current branch's value for that key. A ``.wiki/wiki.py`` hook or settings
+   that cannot load leave both stamps at the current branch's values.
    The remaining, authored keys —
    ``title:``, ``desc:``, ``category:``, ``tags:``, ``sources:``,
    ``created:`` (ordinarily), and any custom keys — get a normal three-way
@@ -165,9 +165,9 @@ the two sides' stamps, and over a base with no ``created:`` (an add/add
 merge) ``created:`` the earlier. The same comparison rules apply to pages
 and indexes. A page whose sides differ only in their stamps merges cleanly
 when both stamps can be settled. A real text conflict remains, with the
-stamps already settled. If either side has an unreadable stamp, that key
-goes through the text merge unchanged on each side. The driver still
-settles the other key when it can.
+stamps already settled. If either stamp is unreadable or lacks a year,
+that key goes through the text merge unchanged on each side. The driver
+still settles the other key when it can.
 
 An unmanaged Markdown file inside the wiki — one ``exclude.patterns`` or
 the repository's gitignore keeps out of the index, or one under a dot

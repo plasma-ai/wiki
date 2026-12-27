@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use jiff_core::civil::DateTime;
 use wiki_pytext::re::Match;
 use wiki_pytext::text;
 
@@ -15,7 +16,7 @@ use crate::patterns;
 const INDICATOR_CHARS: &str = ",[]{}#&*!|>'\"%@`";
 
 /// The values that read as structure where they stand alone.
-const STRUCTURE: [&str; 5] = ["-", "?", ":", "<<", "="];
+const STRUCTURE: [&str; 3] = ["-", "?", ":"];
 
 /// The openings that read as structure: an item, a complex key and a value.
 const STRUCTURE_OPENERS: [&str; 3] = ["- ", "? ", ": "];
@@ -47,11 +48,11 @@ const ESCAPES: [(char, char); 18] = [
 /// tab is written `\t`, and the others need no escape.
 const UNWRITTEN_ESCAPES: [char; 5] = ['\t', ' ', '"', '/', '\\'];
 
-/// Quotes a scalar so [`unquote`] can recover its original text.
+/// Writes text as a YAML string, even when it looks like a typed value.
 ///
 /// Controls and line separators require double quotes and escapes. Other
-/// values that fail [`is_plain_safe`] use single quotes, with each internal
-/// single quote doubled. Plain values are returned unchanged.
+/// ambiguous values use single quotes, with internal single quotes doubled.
+/// Plain text is returned unchanged.
 pub fn quote(value: &str) -> Cow<'_, str> {
     match required_quote(value) {
         Some(Quote::Double) => {
@@ -90,19 +91,45 @@ pub fn unquote(value: &str) -> Cow<'_, str> {
     Cow::Borrowed(body)
 }
 
-/// Returns whether `value` can be written without quotes.
-///
-/// Plain text must survive YAML tokenization, whitespace handling and the
-/// implicit constructor. A valid date retains its spelling, for example,
-/// but a date such as `1900-02-29` needs quotes to prevent a loader error.
-pub fn is_plain_safe(value: &str) -> bool {
-    required_quote(value).is_none()
+/// Keep real timestamps usable as dates. A custom format can also produce a
+/// string that only resembles a date, such as `2026-31-01` for January 31.
+pub(super) fn stamp(value: &str) -> Cow<'_, str> {
+    if !value.contains(['\n', '\t'])
+        && let Some(parts) = patterns::TIMESTAMP_REGEXP.match_start(value)
+        && valid_timestamp(&parts)
+    {
+        return Cow::Borrowed(value);
+    }
+    quote(value)
+}
+
+fn valid_timestamp(parts: &Match<'_, '_>) -> bool {
+    let year: i16 = parts
+        .name("year")
+        .expect("required year")
+        .parse()
+        .expect("four digits");
+    let number = |name| {
+        parts
+            .name(name)
+            .map_or(0, |digits| digits.parse::<i8>().expect("one or two digits"))
+    };
+    year != 0
+        && number("tz_hour") < 24
+        && number("tz_minute") < 60
+        && DateTime::new(
+            year,
+            number("month"),
+            number("day"),
+            number("hour"),
+            number("minute"),
+            number("second"),
+            0,
+        )
+        .is_ok()
 }
 
 fn required_quote(value: &str) -> Option<Quote> {
-    if value.is_empty() {
-        return None;
-    }
     // Only double quotes can escape controls and Unicode line separators.
     if patterns::ESCAPED_CHARS.search(value).is_some() {
         return Some(Quote::Double);
@@ -117,11 +144,22 @@ fn required_quote(value: &str) -> Option<Quote> {
         || STRUCTURE_OPENERS
             .iter()
             .any(|opener| value.starts_with(opener))
-        || ScalarTag::construct(value).is_err()
+        || ScalarTag::resolve(value) != ScalarTag::Str
+        || looks_numeric(value)
     {
         return Some(Quote::Single);
     }
     None
+}
+
+/// Other readers can recognize numbers and short dates that have no
+/// implicit tag in YAML 1.1.
+fn looks_numeric(value: &str) -> bool {
+    matches!(
+        value.as_bytes().first(),
+        Some(b'0'..=b'9' | b'.' | b'+' | b'-')
+    ) && (patterns::NUMERIC_TEXT.match_start(value).is_some()
+        || patterns::TIMESTAMP_REGEXP.match_start(value).is_some())
 }
 
 /// Returns the letter the writer spells `character` with after a backslash

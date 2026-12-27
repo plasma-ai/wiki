@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 use clap::ArgAction;
 use clap::Args;
+use serde::Serialize;
 use wiki_core::Context;
 use wiki_core::Run;
 use wiki_core::read;
@@ -17,15 +18,11 @@ use wiki_core::read::SourceLines;
 use wiki_core::read::Unit;
 use wiki_core::root::Inside;
 use wiki_core::walk::Listing;
-use wiki_pytext::json;
-use wiki_pytext::json::Int;
-use wiki_pytext::json::Value;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
-use crate::app::output::JSON;
 use crate::app::output::Output;
 use crate::app::output::counted_list;
 use crate::app::root;
@@ -141,8 +138,8 @@ pub(crate) fn run(
     output.warnings(&notices)?;
     let results = result?;
     if args.json {
-        let entries = results.into_iter().map(entry_document).collect();
-        let document = json::dumps(&counted_list("results", entries), JSON);
+        let entries: Vec<_> = results.iter().map(Entry::from).collect();
+        let document = counted_list("results", &entries);
         write_text(output, &document, context)?;
         output.data("")?;
     } else {
@@ -175,17 +172,26 @@ fn parse_ranges(raw: &[String]) -> Result<Vec<ReadRequest<'_>>, CommandError> {
         .collect()
 }
 
-fn entry_document(entry: ReadResult) -> Value {
-    let mut fields = vec![("path".to_owned(), Value::Str(entry.path))];
-    if let Some(lines) = entry.lines {
-        fields.push((
-            "line_start".to_owned(),
-            Value::Int(Int::from(*lines.start())),
-        ));
-        fields.push(("line_end".to_owned(), Value::Int(Int::from(*lines.end()))));
+#[derive(Serialize)]
+struct Entry<'a> {
+    path: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line_start: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line_end: Option<usize>,
+    text: &'a str,
+}
+
+impl<'a> From<&'a ReadResult> for Entry<'a> {
+    fn from(entry: &'a ReadResult) -> Self {
+        let lines = entry.lines.as_ref();
+        Self {
+            path: &entry.path,
+            line_start: lines.map(|lines| *lines.start()),
+            line_end: lines.map(|lines| *lines.end()),
+            text: &entry.text,
+        }
     }
-    fields.push(("text".to_owned(), Value::Str(entry.text)));
-    Value::Dict(fields)
 }
 
 fn write_batch(

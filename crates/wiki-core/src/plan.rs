@@ -13,8 +13,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::mem;
 
-use wiki_format::ReadFieldError;
-use wiki_format::RepairError;
+use wiki_format::FieldError;
 use wiki_pytext::unicode;
 
 use crate::context::Interrupted;
@@ -53,7 +52,6 @@ pub use crate::plan::index::stage_index_blocks;
 pub use crate::plan::index::stage_index_rows;
 pub use crate::plan::page::PagePlan;
 pub use crate::plan::page::PageStage;
-pub use crate::plan::page::PlanPageError;
 pub(crate) use crate::plan::page::has_opening_fence;
 pub use crate::plan::page::plan_page;
 pub(crate) use crate::plan::page::stage_checked_pages;
@@ -335,23 +333,12 @@ impl Listed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildFields {
     /// The category for the row label after stamping.
-    pub category: Result<String, ReadChildError>,
+    pub category: Result<String, FieldError>,
     /// The description for the row after stamping.
-    pub desc: Result<Option<String>, ReadChildError>,
+    pub desc: Result<Option<String>, FieldError>,
     /// The proposed description before stamping. Lint uses this to
     /// distinguish an authored description from a placeholder.
-    pub planned_desc: Result<Option<String>, ReadFieldError>,
-}
-
-/// A failure to read the value a child would contribute after writing.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ReadChildError {
-    /// The block could not be stamped.
-    #[error(transparent)]
-    Stamp(#[from] RepairError),
-    /// The field could not be read.
-    #[error(transparent)]
-    Field(#[from] ReadFieldError),
+    pub planned_desc: Result<Option<String>, FieldError>,
 }
 
 /// A lookup of planned fields by the exact path spelling used by the walk.
@@ -393,12 +380,9 @@ pub enum PlanError {
     /// A file could not be read as text.
     #[error(transparent)]
     Read(#[from] ReadError),
-    /// A page could not be planned.
+    /// A frontmatter field could not be read or edited.
     #[error(transparent)]
-    Page(#[from] PlanPageError),
-    /// A field in an index or one of its children has no key line.
-    #[error(transparent)]
-    Index(PlanPageError),
+    Field(#[from] FieldError),
     /// The root index supplies no name and the folder name is not UTF-8.
     #[error(transparent)]
     RootName(ReadRootNameError),

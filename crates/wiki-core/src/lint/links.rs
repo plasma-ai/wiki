@@ -12,7 +12,6 @@ use std::sync::LazyLock;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
 use wiki_pytext::repr;
-use wiki_pytext::text;
 
 use crate::context::Context;
 use crate::link;
@@ -384,8 +383,8 @@ pub(crate) fn link_prose(content: &str) -> (Cow<'_, str>, BTreeSet<usize>) {
 
 /// Returns the target without a table's pipe escape, its page and its anchor.
 pub(crate) fn wikilink_parts(written: &str) -> (&str, &str, &str) {
-    let target = text::rstrip_chars(written, "\\");
-    let trimmed = text::strip_chars(target, " \t");
+    let target = written.trim_end_matches('\\');
+    let trimmed = target.trim_matches([' ', '\t']);
     let (page, anchor) = trimmed.split_at(trimmed.find('#').unwrap_or(trimmed.len()));
     (target, page, anchor)
 }

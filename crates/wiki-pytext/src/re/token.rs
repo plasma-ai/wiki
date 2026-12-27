@@ -1,16 +1,11 @@
-//! CPython's tokenizer and the escapes shared by patterns and replacements.
+//! Tokens and escapes in a regular expression.
 
 use std::fmt;
 
-use crate::json::INT_MAX_STR_DIGITS;
-use crate::re::CompileError;
-use crate::re::InvalidReplacementError;
-use crate::re::LineColumn;
+use crate::re::SyntaxError;
+use crate::re::pattern::LineColumn;
 use crate::repr;
 use crate::text;
-
-/// Python's `MAXGROUPS`, the exclusive upper bound on an explicit group number.
-const MAX_GROUPS: u64 = (1 << 30) - 1;
 
 /// One character, or a backslash and the character after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,14 +37,8 @@ pub(super) enum NumericEscape {
     Group { number: usize, digits: usize },
 }
 
-pub(super) enum GroupRef<'a> {
-    Number(usize),
-    Name(&'a str),
-}
-
 /// Reads one token ahead. A trailing backslash fails the call that reads
-/// the preceding token, which determines how far Python gets before it
-/// stops emitting warnings.
+/// the preceding token, before the parser can emit hints for it.
 #[derive(Clone)]
 pub(super) struct Tokenizer<'a> {
     pub(super) text: &'a str,
@@ -156,32 +145,7 @@ impl<'a> Tokenizer<'a> {
         Ok(name)
     }
 
-    /// Reads a conditional or replacement reference and its diagnostic offset.
-    pub(super) fn group_reference(
-        &mut self,
-        terminator: char,
-    ) -> Result<(GroupRef<'a>, usize), SyntaxError> {
-        let position = self.position;
-        let name = self.get_until(terminator, "group name")?;
-        let offset = self.position - position;
-        if !name.bytes().all(|byte| byte.is_ascii_digit()) {
-            self.check_group_name(name)?;
-            return Ok((GroupRef::Name(name), offset));
-        }
-        let number = integer(name)?;
-        if number >= MAX_GROUPS {
-            return Err(self.error(
-                format!("invalid group reference {}", name.trim_start_matches('0')),
-                offset,
-            ));
-        }
-        Ok((
-            GroupRef::Number(usize::try_from(number).unwrap_or(usize::MAX)),
-            offset,
-        ))
-    }
-
-    fn check_group_name(&self, name: &str) -> Result<(), SyntaxError> {
+    pub(super) fn check_group_name(&self, name: &str) -> Result<(), SyntaxError> {
         if text::isidentifier(name) {
             return Ok(());
         }
@@ -244,15 +208,15 @@ impl<'a> Tokenizer<'a> {
     /// Locates an error `offset` code points before the next token.
     pub(super) fn error(&self, message: impl Into<String>, offset: usize) -> SyntaxError {
         let position = self.position.saturating_sub(offset);
-        SyntaxError::Invalid {
+        SyntaxError {
             message: message.into(),
-            position,
+            position: Some(position),
             line_column: line_column(self.text, position),
         }
     }
 }
 
-/// Only classes and replacements read `\b` as backspace.
+/// Inside a character class `\b` means backspace.
 pub(super) fn control(escaped: char) -> Option<char> {
     match escaped {
         'a' => Some('\x07'),
@@ -265,15 +229,6 @@ pub(super) fn control(escaped: char) -> Option<char> {
         '\\' => Some('\\'),
         _ => None,
     }
-}
-
-/// Python checks the length including leading zeros before the value.
-/// Every caller rejects numbers as large as `u64::MAX`.
-pub(super) fn integer(digits: &str) -> Result<u64, SyntaxError> {
-    if digits.len() > INT_MAX_STR_DIGITS {
-        return Err(SyntaxError::Digits(digits.len()));
-    }
-    Ok(digits.parse().unwrap_or(u64::MAX))
 }
 
 /// Python reports a line and column only for multiline input.
@@ -291,48 +246,4 @@ pub(super) fn line_column(text: &str, position: usize) -> Option<LineColumn> {
         }
     }
     Some(place)
-}
-
-#[derive(Debug)]
-pub(super) enum SyntaxError {
-    Invalid {
-        message: String,
-        position: usize,
-        line_column: Option<LineColumn>,
-    },
-    Digits(usize),
-}
-
-impl From<SyntaxError> for CompileError {
-    fn from(error: SyntaxError) -> Self {
-        match error {
-            SyntaxError::Invalid {
-                message,
-                position,
-                line_column,
-            } => Self::Invalid {
-                message,
-                position: Some(position),
-                line_column,
-            },
-            SyntaxError::Digits(count) => Self::Digits(count),
-        }
-    }
-}
-
-impl From<SyntaxError> for InvalidReplacementError {
-    fn from(error: SyntaxError) -> Self {
-        match error {
-            SyntaxError::Invalid {
-                message,
-                position,
-                line_column,
-            } => Self::Invalid {
-                message,
-                position: Some(position),
-                line_column,
-            },
-            SyntaxError::Digits(count) => Self::Digits(count),
-        }
-    }
 }

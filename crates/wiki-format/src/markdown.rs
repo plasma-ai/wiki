@@ -52,7 +52,7 @@ impl CommentBlock {
     /// block, including its opening and closing lines.
     pub fn visit(&mut self, line: &str) -> bool {
         if !self.open
-            && (line.starts_with(CODE_INDENT) || !text::lstrip_chars(line, " ").starts_with("<!--"))
+            && (line.starts_with(CODE_INDENT) || !line.trim_start_matches(' ').starts_with("<!--"))
         {
             return false;
         }
@@ -212,10 +212,12 @@ pub fn mask_indented_code(text: &str) -> Cow<'_, str> {
             after_blank = true;
             continue;
         }
-        let expanded = text::expandtabs(line, CODE_INDENT.len());
-        if !expanded.starts_with(CODE_INDENT) {
+        // A tab in the leading spaces reaches at least the first tab stop.
+        let indented =
+            line.starts_with(CODE_INDENT) || line.trim_start_matches(' ').starts_with('\t');
+        if !indented {
             in_code = false;
-            in_list = patterns::LIST_MARKER_LINE.match_start(&expanded).is_some();
+            in_list = patterns::LIST_MARKER_LINE.match_start(line).is_some();
         } else if after_blank && !in_list {
             in_code = true;
         }

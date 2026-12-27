@@ -12,10 +12,10 @@ use std::ops::RangeInclusive;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::path::PathBuf;
+use std::str::Utf8Error;
 use std::sync::LazyLock;
 
 use wiki_pytext::codec;
-use wiki_pytext::codec::UnicodeDecodeError;
 use wiki_pytext::path;
 use wiki_pytext::re::Flags;
 use wiki_pytext::re::Pattern;
@@ -58,7 +58,7 @@ pub enum Unit {
 
 /// A zero-based, half-open range in the body of an entry.
 ///
-/// As in Python, negative bounds count from the end and bounds outside
+/// Negative bounds count from the end and bounds outside
 /// the body clamp to the nearest end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slice {
@@ -120,7 +120,7 @@ pub enum ReadEntryError {
     #[error(transparent)]
     Read(#[from] ReadError),
     /// Both the resolved path and the content contain invalid UTF-8.
-    /// The diagnostic uses Python's surrogate escapes for the path.
+    /// The diagnostic escapes undecodable bytes in the path.
     #[error(
         "{}: not valid UTF-8 at byte {start}; re-save the file as UTF-8",
         path::diagnostic(.path)
@@ -153,7 +153,7 @@ pub enum ReadError {
         start: usize,
     },
     /// The operating system failed to open or read the file.
-    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+    #[error("{}: {error}", path::py_repr(.path))]
     Os {
         /// The file.
         path: PathBuf,
@@ -175,10 +175,10 @@ pub enum ReadError {
 }
 
 impl ReadError {
-    fn decode(path: &RelativePath, error: &UnicodeDecodeError) -> Self {
+    fn decode(path: &RelativePath, error: Utf8Error) -> Self {
         Self::Decode {
             path: path.clone(),
-            start: error.start(),
+            start: error.valid_up_to(),
         }
     }
 }
@@ -192,20 +192,7 @@ impl ReadError {
 /// managed index and [`ReadError::Os`] for other I/O errors.
 pub fn read_text(root: &Path, relative: &RelativePath) -> Result<String, ReadError> {
     let bytes = read_bytes(root, relative)?;
-    codec::read_text_owned(bytes).map_err(|error| ReadError::decode(relative, &error))
-}
-
-/// Checks for any carriage return in the original bytes, including a lone CR.
-///
-/// A missing file returns `false`. This check does not require valid UTF-8.
-///
-/// # Errors
-///
-/// Returns [`ReadError::NotFile`] for a non-regular file, [`ReadError::IndexLink`]
-/// for a symlink at a managed index and [`ReadError::Os`] for other I/O errors.
-pub fn has_crlf(root: &Path, relative: &RelativePath) -> Result<bool, ReadError> {
-    let bytes = if_present(read_bytes(root, relative))?;
-    Ok(bytes.is_some_and(|bytes| bytes.contains(&b'\r')))
+    codec::read_text_owned(bytes).map_err(|error| ReadError::decode(relative, error))
 }
 
 /// Returns the plan's staged text when available, otherwise the text on disk.
@@ -258,7 +245,7 @@ fn source(relative: &RelativePath, read: Result<Vec<u8>, ReadError>) -> Result<S
         });
     };
     let (text, crlf) =
-        codec::read_text_with_crlf(bytes).map_err(|error| ReadError::decode(relative, &error))?;
+        codec::read_text_with_crlf(bytes).map_err(|error| ReadError::decode(relative, error))?;
     Ok(Source {
         text: Some(text),
         crlf,
@@ -400,7 +387,7 @@ fn read_entry(root: &Path, relative: &Path) -> Result<String, ReadEntryError> {
     let bytes = file::read_page(root, relative)?;
     codec::read_text_owned(bytes).map_err(|error| ReadEntryError::UndecodedName {
         path: relative.to_path_buf(),
-        start: error.start(),
+        start: error.valid_up_to(),
     })
 }
 

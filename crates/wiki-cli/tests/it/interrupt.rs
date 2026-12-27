@@ -1,4 +1,4 @@
-//! Signals delivered to wiki while it waits on a child or input.
+//! Signals delivered to wiki during a child process or a diagnostic.
 
 use std::fs;
 use std::io::Read as _;
@@ -97,93 +97,4 @@ fn sigterm_during_config_reaps_curl_without_reporting_success() -> TestResult {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     Ok(())
-}
-
-#[cfg(feature = "probe")]
-mod probe {
-    use std::io::Write as _;
-    use std::process::Command;
-
-    use test_case::test_case;
-
-    use super::*;
-
-    const REQUEST: &[u8] = b"{\"name\":\"py_repr\",\"args\":{\"text\":\"x\"}}\n";
-    const REPLY: &[u8] = b"{\"returned\":\"'x'\"}\n";
-
-    /// Starts a probe with its signal handlers installed and its input still open.
-    fn ready(mut command: Command) -> TestResult<(Spawned, UnixStream)> {
-        let (mut reader, writer) = UnixStream::pair()?;
-        reader.set_read_timeout(Some(signal::DEADLINE))?;
-        command
-            .stdin(Stdio::piped())
-            .stdout(OwnedFd::from(writer))
-            .stderr(Stdio::piped());
-        let mut run = Spawned::new(command)?;
-        run.child()
-            .stdin
-            .as_mut()
-            .expect("piped input")
-            .write_all(REQUEST)?;
-        let mut reply = vec![0; REPLY.len()];
-        reader.read_exact(&mut reply)?;
-        assert_eq!(reply, REPLY);
-        Ok((run, reader))
-    }
-
-    /// Checks that a pending signal stops the next request without answering it.
-    #[test_case("INT", libc::SIGINT ; "interrupt")]
-    #[test_case("TERM", libc::SIGTERM ; "termination")]
-    #[test_case("HUP", libc::SIGHUP ; "hangup")]
-    #[test_case("QUIT", libc::SIGQUIT ; "quit")]
-    fn a_signal_cancels_the_next_request(name: &str, number: i32) -> TestResult {
-        let sandbox = Sandbox::new()?;
-        let (mut run, mut reader) = ready(sandbox.command(&["_probe"]))?;
-        signal::send(run.child(), name)?;
-        let mut input = run.child().stdin.take().expect("piped input");
-        input.write_all(REQUEST)?;
-        drop(input);
-        let output = run.finish()?;
-        assert_eq!(output.status.signal(), Some(number), "{output:?}");
-        assert!(output.stderr.is_empty(), "{output:?}");
-        assert_eq!(reader.read(&mut [0])?, 0);
-        Ok(())
-    }
-
-    /// Checks that the second signal ends the probe even while stdin remains open.
-    #[test]
-    fn a_second_signal_stops_the_blocked_reader() -> TestResult {
-        let sandbox = Sandbox::new()?;
-        let (mut run, _reader) = ready(sandbox.command(&["_probe"]))?;
-        let _input = run.child().stdin.take().expect("piped input");
-        drop(run.child().stderr.take());
-        signal::send(run.child(), "INT")?;
-        signal::send(run.child(), "TERM")?;
-        let output = run.finish()?;
-        assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{output:?}");
-        Ok(())
-    }
-
-    /// Checks that a shell's ignored signals leave subsequent requests intact.
-    #[test]
-    fn inherited_ignored_signals_stay_ignored() -> TestResult {
-        let sandbox = Sandbox::new()?;
-        let (mut run, mut reader) =
-            ready(sandbox.shell("trap '' INT HUP TERM QUIT; exec \"$0\" _probe"))?;
-        for name in ["INT", "HUP", "TERM", "QUIT"] {
-            signal::send(run.child(), name)?;
-        }
-        run.child()
-            .stdin
-            .take()
-            .expect("piped input")
-            .write_all(REQUEST)?;
-        let output = run.finish()?;
-        assert!(output.status.success(), "{output:?}");
-        assert!(output.stderr.is_empty(), "{output:?}");
-        let mut reply = Vec::new();
-        reader.read_to_end(&mut reply)?;
-        assert_eq!(reply, REPLY);
-        Ok(())
-    }
 }

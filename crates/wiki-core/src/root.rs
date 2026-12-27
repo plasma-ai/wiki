@@ -12,7 +12,6 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
-use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::RealpathError;
 
@@ -20,7 +19,6 @@ use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
 use crate::filesystem::FileId;
-use crate::name;
 use crate::notice::Notice;
 use crate::run::Run;
 use crate::settings::SETTINGS;
@@ -32,7 +30,7 @@ mod descendants;
 /// The last fallback for a command run from a project folder.
 const DEFAULT_WIKI_NAME: &str = "wiki";
 
-/// A Python engine hook that the Rust engine cannot run.
+/// Opening a wiki with a custom hook would silently skip its behavior.
 pub(crate) const HOOK: &str = ".wiki/wiki.py";
 
 /// The process locations used during root discovery.
@@ -53,7 +51,7 @@ pub enum Inside {
     Refuse,
 }
 
-/// A failure of [`resolve_wiki_root`] or [`enclosing_wiki_root`].
+/// A failure of [`resolve_wiki_root`].
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveRootError {
     /// Multiple folders along one path declare a wiki.
@@ -76,7 +74,7 @@ pub enum ResolveRootError {
     /// The working folder cannot be read.
     #[error("{text}")]
     Cwd {
-        /// Python's text for the error.
+        /// The operating system's error message.
         text: String,
     },
     /// The user's home is unavailable or the path names another user's home.
@@ -152,11 +150,14 @@ pub enum ResolveWikiError {
     /// A folder cannot be listed while checking for disconnected indexes.
     #[error("{text}")]
     ListFolder {
-        /// Python's text for the error.
+        /// The operating system's error message.
         text: String,
     },
     /// The wiki has a hook, which this engine never runs.
-    #[error("the wiki has a hook, {path:?}, and this version of wiki runs no hook")]
+    #[error(
+        "the wiki has a hook at {path:?}. Wiki cannot apply its rules. \
+             Back up the hook before moving it outside the wiki."
+    )]
     Hook {
         /// The hook file.
         path: PathBuf,
@@ -308,20 +309,6 @@ pub fn resolve_wiki_root(
     Err(ResolveRootError::NotFound)
 }
 
-/// Returns the declared wiki root strictly above `path`, if any.
-///
-/// # Errors
-///
-/// Returns [`ResolveRootError::Ambiguous`] for multiple declared ancestors
-/// or a [`ResolveRootError`] if the global configuration cannot be located.
-pub fn enclosing_wiki_root(
-    path: &Path,
-    places: &Places<'_>,
-) -> Result<Option<PathBuf>, ResolveRootError> {
-    let exempt = places.exempt()?;
-    places.declared_root(path.ancestors().skip(1), &exempt)
-}
-
 /// Returns the absolute paths a writer must check for symlinks.
 ///
 /// A relative argument or automatic discovery also uses the working folder.
@@ -364,9 +351,9 @@ pub fn named_paths(
 /// The refusal of [`refuse_nested_init`].
 #[derive(Debug, thiserror::Error)]
 pub enum RefuseInitError {
-    /// The user's home directory holds the global settings.
+    /// The home directory cannot enclose every project as one wiki.
     #[error(
-        "Cannot initialize a wiki at the home directory: {} ({SETTINGS} there is the user-global trust store).",
+        "Cannot initialize a wiki at the home directory: {}. Choose a project folder.",
         path::diagnostic(.path)
     )]
     Home {
@@ -468,7 +455,7 @@ pub fn refuse_hook(root: &Path) -> Result<(), ResolveWikiError> {
 impl Places<'_> {
     fn cwd(&self) -> Result<&Path, ResolveRootError> {
         self.cwd.map_err(|error| ResolveRootError::Cwd {
-            text: codec::os_error_text(error),
+            text: error.to_string(),
         })
     }
 
@@ -482,25 +469,16 @@ impl Places<'_> {
         Ok(path::realpath(path, cwd)?)
     }
 
-    /// Python's `expanduser` removes trailing slashes and treats an empty
-    /// `HOME` as the filesystem root.
-    fn home(&self) -> Result<PathBuf, ResolveRootError> {
-        let home = self.home.ok_or(ResolveRootError::NoHome)?;
-        let bytes = home.as_os_str().as_bytes();
-        let end = bytes
-            .iter()
-            .rposition(|&byte| byte != b'/')
-            .map_or(0, |last| last + 1);
-        Ok(if end == 0 {
-            PathBuf::from("/")
-        } else {
-            PathBuf::from(OsStr::from_bytes(&bytes[..end]))
-        })
+    /// Never resolve a missing home directory against the working folder or root.
+    fn home(&self) -> Result<&Path, ResolveRootError> {
+        self.home
+            .filter(|home| !home.as_os_str().is_empty() && *home != Path::new("~"))
+            .ok_or(ResolveRootError::NoHome)
     }
 
-    /// Expands a leading `~` even after dot components, as `pathlib` does.
+    /// Expands a leading `~` even after dot components.
     fn expanduser(&self, path: &Path) -> Result<PathBuf, ResolveRootError> {
-        let (anchor, mut parts) = name::parts(path.as_os_str().as_bytes());
+        let (anchor, mut parts) = path::parts(path.as_os_str().as_bytes());
         let first = parts.next().unwrap_or_default();
         if !anchor.is_empty() || !first.starts_with(b"~") {
             return Ok(path.to_path_buf());
@@ -509,7 +487,7 @@ impl Places<'_> {
         if first != b"~" {
             return Err(ResolveRootError::NoHome);
         }
-        let mut expanded = self.home()?;
+        let mut expanded = self.home()?.to_path_buf();
         if expanded.as_os_str().as_bytes().starts_with(b"~") {
             return Err(ResolveRootError::NoHome);
         }
@@ -522,11 +500,8 @@ impl Places<'_> {
     /// Resolves the user's global settings folder separately in case it is a link.
     pub(crate) fn exempt(&self) -> Result<Exempt, ResolveRootError> {
         let home = self.home()?;
-        if home.as_os_str() == "~" {
-            return Err(ResolveRootError::NoHome);
-        }
         Ok(Exempt {
-            home: self.realpath(&home)?,
+            home: self.realpath(home)?,
             config_home: self.realpath(&home.join(WIKI_DIR))?,
         })
     }

@@ -1,4 +1,4 @@
-//! File signatures shared by the word-count, search and retrieval caches.
+//! Directory, ignore rules and file signatures shared by all three caches.
 
 use std::fs;
 use std::fs::Metadata;
@@ -8,6 +8,38 @@ use std::path::Path;
 
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::context::Context;
+use crate::filesystem;
+use crate::filesystem::WriteAtomicError;
+
+/// Cache directory relative to the wiki root.
+pub(crate) const CACHE: &str = ".wiki/cache";
+
+/// Leave an existing ignore file alone. Git ignores symlinked ignore
+/// files, so neither replace a link nor publish cache data beside one.
+pub(crate) fn ensure_gitignore(
+    directory: &Path,
+    context: Context<'_>,
+) -> Result<(), WriteAtomicError> {
+    let path = directory.join(".gitignore");
+    let metadata = match path.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if filesystem::write_new(&path, b"*\n", context)? {
+                return Ok(());
+            }
+            // Another writer claimed the name first.
+            path.symlink_metadata()
+        }
+        result => result,
+    };
+    let error = match metadata {
+        Ok(file) if file.is_file() => return Ok(()),
+        Ok(_) => io::Error::other("the cache needs a regular .gitignore file"),
+        Err(error) => error,
+    };
+    Err(WriteAtomicError::Os { path, error })
+}
 
 /// The metadata persisted with a cached file.
 ///
@@ -36,10 +68,22 @@ impl Signature {
             ino: metadata.ino(),
         }
     }
+
+    /// Both indexes select the path first, then the signature in the
+    /// order used by `signature_params!`. SQLite integers are signed,
+    /// so preserve the bits of unsigned metadata in both directions.
+    pub(crate) fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            mtime: (row.get(1)?, row.get(2)?),
+            ctime: (row.get(3)?, row.get(4)?),
+            size: row.get::<_, i64>(5)?.cast_unsigned(),
+            dev: row.get::<_, i64>(6)?.cast_unsigned(),
+            ino: row.get::<_, i64>(7)?.cast_unsigned(),
+        })
+    }
 }
 
-/// Both indexes write the same seven signature columns before their own
-/// fields. Each reader keeps its own column order for SQLite diagnostics.
+/// Binds the signature followed by the index-specific fields.
 /// For example, `signature_params![signature, id]` binds a metadata-only update.
 macro_rules! signature_params {
     ($signature:ident, $($field:expr),+ $(,)?) => {

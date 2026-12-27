@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use test_case::test_case;
@@ -168,8 +169,12 @@ fn existing_settings_and_root_prose_survive_the_sweep() -> TestResult {
 }
 
 /// Checks that an inaccessible or old settings path never counts as an empty root.
-#[test_case(".wiki", "Cannot read .wiki/settings.json (Not a directory)" ; "a blocked settings path")]
-#[test_case("_config/settings.json", "Legacy wiki layout" ; "a legacy wiki")]
+#[test_case(
+    ".wiki",
+    &format!("Cannot read .wiki/settings.json: {}", io::Error::from_raw_os_error(libc::ENOTDIR));
+    "a blocked settings path"
+)]
+#[test_case("_config/settings.json", "Found _config/settings.json" ; "a legacy wiki")]
 fn an_unusable_marker_stops_the_sweep(path: &str, cause: &str) -> TestResult {
     let wiki = Wiki::new(&[(path, "{}\n"), ("notes.md", "Unadopted.")])?;
     let root = &wiki.root;
@@ -186,7 +191,7 @@ fn an_unusable_marker_stops_the_sweep(path: &str, cause: &str) -> TestResult {
 
 /// Initializes a wiki offline at the start of 2026.
 fn initialize(git: &Git, root: &Path, seed: Option<&str>) -> TestResult<Run<(), InitError>> {
-    let seed = match seed.map(json::loads).transpose()? {
+    let seed = match seed.map(json::parse).transpose()? {
         Some(Value::Dict(members)) => Some(members),
         None => None,
         Some(_) => anyhow::bail!("the settings fixture must be an object"),

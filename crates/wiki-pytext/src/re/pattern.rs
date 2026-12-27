@@ -1,20 +1,17 @@
-//! The compiled pattern, and Python's operations on it.
+//! Compiling, matching and replacing regular expressions.
 
 use std::borrow::Cow;
 use std::error::Error;
 use std::fmt;
 use std::ops::Range;
 
-use crate::json;
+use crate::re::Parsed;
 use crate::re::SearchError;
 use crate::re::engine::Anchor;
 use crate::re::engine::Compiled;
 use crate::re::engine::Engine;
 use crate::re::engine::Spans;
 use crate::re::parse;
-use crate::re::template;
-use crate::re::template::Piece;
-use crate::repr;
 
 /// The infallible operations require bounded input. See [`Pattern`].
 const FINISHED: &str = "the backtracking engine should finish a search of the text a caller passes";
@@ -44,57 +41,58 @@ const SPECIAL: &str = "()[]{}?*+-|^$\\.&~# \t\n\r\x0B\x0C";
 #[derive(Debug)]
 pub struct Pattern {
     text: String,
-    flags: Flags,
     pub(super) compiled: Compiled,
 }
 
+impl<'a> Parsed<'a> {
+    /// Returns the pattern as written, including any inline flags.
+    pub fn as_str(&self) -> &'a str {
+        self.text
+    }
+
+    /// Compiles the parsed pattern without reading its source a second time.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Pattern::new`].
+    pub fn compile(self) -> Result<Pattern, CompileError> {
+        let compiled = Compiled::new(self.tree?)?;
+        Ok(Pattern {
+            text: self.text.to_owned(),
+            compiled,
+        })
+    }
+}
+
 impl Pattern {
+    /// Parses `text` once so callers can show hints even if compilation fails.
+    /// With `normalize_flags` and `flags.ignore_case`, the parser accepts
+    /// redundant `(?i)` groups where case is already ignored.
+    #[must_use]
+    pub fn parse(text: &str, flags: Flags, normalize_flags: bool) -> Parsed<'_> {
+        parse::parse(text, flags, normalize_flags)
+    }
+
     /// Compiles `text` with the supplied Python regex flags.
     ///
     /// # Errors
     ///
-    /// Returns [`CompileError::Invalid`] for Python syntax errors,
-    /// [`CompileError::Digits`] for integers past Python's digit limit and
+    /// Returns [`CompileError::Invalid`] for syntax errors and
     /// [`CompileError::Unsupported`] for unsupported constructs, including
     /// named Unicode characters. [`CompileError::Native`] means the translation
     /// exceeds 100 MiB or the native engine rejected it.
     pub fn new(text: &str, flags: Flags) -> Result<Self, CompileError> {
-        let tree = parse::parse(text, flags).tree?;
-        Ok(Self {
-            text: text.to_owned(),
-            flags,
-            compiled: Compiled::new(tree)?,
-        })
+        Self::parse(text, flags, false).compile()
     }
 
-    /// Returns the Python text of the pattern.
+    /// Returns the text of the pattern.
     pub fn as_str(&self) -> &str {
         &self.text
-    }
-
-    /// Returns the flags the pattern was compiled under.
-    pub fn flags(&self) -> Flags {
-        self.flags
     }
 
     /// Returns how many capturing groups the pattern has.
     pub fn groups(&self) -> usize {
         self.compiled.tree.groups
-    }
-
-    /// Returns the number of the group named `name`.
-    pub fn group_index(&self, name: &str) -> Option<usize> {
-        self.group_names()
-            .find_map(|(known, index)| (known == name).then_some(index))
-    }
-
-    /// Returns names and group numbers in the order the groups open.
-    pub fn group_names(&self) -> impl Iterator<Item = (&str, usize)> {
-        self.compiled
-            .tree
-            .names
-            .iter()
-            .map(|(name, index)| (name.as_str(), *index))
     }
 
     /// Returns whether [`Self::search`] finds a match in `text`.
@@ -199,100 +197,6 @@ impl Pattern {
         }
     }
 
-    /// Returns Python's `Pattern.findall` results as a flat list.
-    ///
-    /// With no groups, each entry is a whole match. Otherwise, each match
-    /// contributes one entry per group in numerical order. A group that
-    /// did not participate contributes an empty string.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the backtracking stack fills.
-    /// [`Self::try_findall`] returns the error.
-    pub fn findall<'t>(&self, text: &'t str) -> Vec<&'t str> {
-        self.try_findall(text).expect(FINISHED)
-    }
-
-    /// Returns what [`Self::findall`] lists for `text`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SearchError`] if the backtracking stack fills.
-    pub fn try_findall<'t>(&self, text: &'t str) -> Result<Vec<&'t str>, SearchError> {
-        let mut found = Vec::new();
-        for matched in self.try_finditer(text) {
-            let matched = matched?;
-            if self.groups() == 0 {
-                found.push(matched.as_str());
-            }
-            found.extend((1..=self.groups()).map(|group| matched.get(group).unwrap_or("")));
-        }
-        Ok(found)
-    }
-
-    /// Splits `text` at matches, as `Pattern.split` does.
-    ///
-    /// Each separator contributes its captured groups in order between
-    /// the pieces of text. A group that did not participate gives `None`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the backtracking stack fills.
-    /// [`Self::try_split`] returns the error.
-    pub fn split<'t>(&self, text: &'t str) -> Vec<Option<&'t str>> {
-        self.try_split(text).expect(FINISHED)
-    }
-
-    /// Returns the pieces of `text` that [`Self::split`] returns.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SearchError`] if the backtracking stack fills.
-    pub fn try_split<'t>(&self, text: &'t str) -> Result<Vec<Option<&'t str>>, SearchError> {
-        let mut pieces = Vec::new();
-        let mut last = 0;
-        for matched in self.try_finditer(text) {
-            let matched = matched?;
-            pieces.push(Some(&text[last..matched.start()]));
-            pieces.extend((1..=self.groups()).map(|group| matched.get(group)));
-            last = matched.end();
-        }
-        pieces.push(Some(&text[last..]));
-        Ok(pieces)
-    }
-
-    /// Returns `text` with each match replaced by `replacement`, as
-    /// `Pattern.sub` does with a replacement text.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the backtracking stack fills.
-    /// [`Self::try_sub`] returns the error.
-    pub fn sub<'t>(&self, replacement: &Replacement, text: &'t str) -> Cow<'t, str> {
-        self.try_sub(replacement, text).expect(FINISHED)
-    }
-
-    /// Returns `text` with each match replaced by `replacement`, as
-    /// [`Self::sub`] does.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SearchError`] if the backtracking stack fills.
-    pub fn try_sub<'t>(
-        &self,
-        replacement: &Replacement,
-        text: &'t str,
-    ) -> Result<Cow<'t, str>, SearchError> {
-        self.substitute(text, |written, matched| {
-            for piece in &replacement.pieces {
-                match piece {
-                    Piece::Text(text) => written.push_str(text),
-                    Piece::Group(group) => written.push_str(matched.get(*group).unwrap_or("")),
-                }
-            }
-        })
-    }
-
     /// Returns `text` with each match replaced by what `replace` returns for
     /// it, as `Pattern.sub` does with a function.
     ///
@@ -319,25 +223,13 @@ impl Pattern {
         text: &'t str,
         mut replace: impl FnMut(&Match<'_, 't>) -> R,
     ) -> Result<Cow<'t, str>, SearchError> {
-        self.substitute(text, |written, matched| {
-            written.push_str(replace(matched).as_ref());
-        })
-    }
-
-    /// Both replacement forms write directly into the result. If nothing
-    /// matches, return the original text without allocating.
-    fn substitute<'t>(
-        &self,
-        text: &'t str,
-        mut append: impl FnMut(&mut String, &Match<'_, 't>),
-    ) -> Result<Cow<'t, str>, SearchError> {
         let mut written: Option<String> = None;
         let mut last = 0;
         for matched in self.try_finditer(text) {
             let matched = matched?;
             let written = written.get_or_insert_with(|| String::with_capacity(text.len()));
             written.push_str(&text[last..matched.start()]);
-            append(written, &matched);
+            written.push_str(replace(&matched).as_ref());
             last = matched.end();
         }
         Ok(match written {
@@ -417,23 +309,24 @@ impl fmt::Display for Construct {
     }
 }
 
+/// A syntax error in a pattern.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", located(.message, *.position, *.line_column))]
+pub struct SyntaxError {
+    /// What made the expression invalid.
+    pub(super) message: String,
+    /// Code-point offset for an error at a particular token.
+    pub position: Option<usize>,
+    /// Line and column for multiline input.
+    pub(super) line_column: Option<LineColumn>,
+}
+
 /// The reason a pattern does not compile.
 #[derive(Debug, thiserror::Error)]
 pub enum CompileError {
-    /// Python rejects the pattern with a regex error.
-    #[error("{}", located(.message, *.position, *.line_column))]
-    Invalid {
-        /// Python's error message.
-        message: String,
-        /// Code-point offset in the pattern, if Python specifies one.
-        position: Option<usize>,
-        /// Line and column for multiline input.
-        line_column: Option<LineColumn>,
-    },
-    /// The number of digits in an integer that exceeds Python's limit.
-    /// Python raises `ValueError` before checking the integer's value.
-    #[error("{}", json::digit_limit_message(*.0))]
-    Digits(usize),
+    /// The pattern has invalid syntax.
+    #[error(transparent)]
+    Invalid(#[from] SyntaxError),
     /// An unsupported construct or a named Unicode character.
     #[error("unsupported construct: {construct}")]
     Unsupported {
@@ -446,39 +339,13 @@ pub enum CompileError {
     Native(#[source] Box<dyn Error + Send + Sync>),
 }
 
-/// The reason a replacement template is invalid for a pattern.
-#[derive(Debug, thiserror::Error)]
-pub enum InvalidReplacementError {
-    /// Python rejects the replacement with a regex error.
-    #[error("{}", located(.message, *.position, *.line_column))]
-    Invalid {
-        /// Python's error message.
-        message: String,
-        /// Code-point offset in the replacement, if Python specifies one.
-        position: Option<usize>,
-        /// Line and column for multiline input.
-        line_column: Option<LineColumn>,
-    },
-    /// The number of digits in a group number that exceeds Python's
-    /// integer conversion limit, raising `ValueError`.
-    #[error("{}", json::digit_limit_message(*.0))]
-    Digits(usize),
-    /// The replacement names a group the pattern does not have, which Python
-    /// rejects with an `IndexError`.
-    #[error("unknown group name {}", repr::py_repr(.name))]
-    UnknownGroup {
-        /// The name.
-        name: String,
-    },
-}
-
 /// A position in multiline input, as reported by Python's `re.error`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineColumn {
+pub(super) struct LineColumn {
     /// The line, counted from 1.
-    pub line: usize,
+    pub(super) line: usize,
     /// The column, counted in code points from 1.
-    pub column: usize,
+    pub(super) column: usize,
 }
 
 /// A regex match and its captures in the original text.
@@ -530,7 +397,8 @@ impl<'t> Match<'_, 't> {
     /// Returns the text of the group named `name`, or `None` for a group
     /// that took no part in the match or that the pattern does not have.
     pub fn name(&self, name: &str) -> Option<&'t str> {
-        self.get(self.pattern.group_index(name)?)
+        let group = self.pattern.compiled.tree.names.get(name)?;
+        self.get(*group)
     }
 }
 
@@ -599,30 +467,6 @@ impl<'p, 't> Iterator for TryMatches<'p, 't> {
             text: self.text,
             spans,
         }))
-    }
-}
-
-/// A parsed replacement template containing literal text and group references.
-#[derive(Debug)]
-pub struct Replacement {
-    pieces: Vec<Piece>,
-}
-
-impl Replacement {
-    /// Parses a replacement for `pattern` using Python's `Pattern.sub` rules.
-    ///
-    /// `\1` and `\g<1>` refer to a group by number, `\g<name>` by name.
-    /// An unmatched group contributes an empty string.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InvalidReplacementError::Invalid`] for invalid syntax or
-    /// group numbers, [`InvalidReplacementError::Digits`] for numbers past
-    /// Python's digit limit and [`InvalidReplacementError::UnknownGroup`]
-    /// for a name missing from the pattern.
-    pub fn new(text: &str, pattern: &Pattern) -> Result<Self, InvalidReplacementError> {
-        let pieces = template::parse(text, pattern)?;
-        Ok(Self { pieces })
     }
 }
 

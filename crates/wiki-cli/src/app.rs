@@ -28,8 +28,6 @@ mod merge;
 mod new;
 pub(crate) mod outcome;
 pub(crate) mod output;
-#[cfg(feature = "probe")]
-mod probe;
 mod read;
 mod root;
 mod search;
@@ -41,7 +39,7 @@ const PINNED_CLOCK_NOTICE: &str =
     "WIKI_FREEZE_TIME is set: timestamps use its fixed instant, not the clock.";
 
 /// Handle help, version and usage errors before starting workers or
-/// reading the clock. Private commands keep their own exit protocols.
+/// reading the clock.
 pub(crate) fn run(
     output: &mut Output,
     config: &Config,
@@ -54,16 +52,11 @@ pub(crate) fn run(
     };
     output.configure(cli.global.color, cli.global.quiet);
     interrupt.watch().map_err(CommandError::WatchSignals)?;
-    // The merge driver runs no parallel work and ignores WIKI_THREADS.
-    let pool_warning = if matches!(cli.command, Command::Merge(_)) {
-        None
+    // Git's merge driver uses neither the thread pool nor the clock.
+    let (pool_warning, pinned) = if matches!(cli.command, Command::Merge(_)) {
+        (None, None)
     } else {
-        threads::build_pool(config)?
-    };
-    let pinned = if cli.command.is_public() {
-        clock::pinned_now(config)?
-    } else {
-        None
+        (threads::build_pool(config)?, clock::pinned_now(config)?)
     };
     if pinned.is_some() {
         output.warning(PINNED_CLOCK_NOTICE)?;

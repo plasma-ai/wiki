@@ -85,7 +85,9 @@ impl<'a> Child<'a> {
             Self::File {
                 path,
                 by_stem: true,
-            } => name::link_target(path).expect("a file should be below the root"),
+            } => name::page_stem(path)
+                .expect("only pages link by stem")
+                .to_owned(),
             Self::File {
                 path,
                 by_stem: false,

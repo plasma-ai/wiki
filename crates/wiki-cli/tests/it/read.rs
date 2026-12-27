@@ -9,6 +9,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::process::Stdio;
 
 use serde_json::json;
+use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
@@ -189,16 +190,18 @@ fn invalid_read_requests_report_the_offending_argument() -> TestResult {
     Ok(())
 }
 
-/// Checks that an explicitly empty HOME expands a leading tilde to the filesystem root.
+/// Checks that a missing home cannot redirect a tilde path to the filesystem root.
 #[test]
-fn an_empty_home_expands_a_tilde_to_the_root_folder() -> TestResult {
-    let sandbox = Sandbox::new()?;
+fn an_empty_home_cannot_expand_a_tilde() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
     let mut command = sandbox.command(&["read", "page", "--path", "~"]);
     command.env("HOME", "");
     let output = sandbox.observe(command)?;
     assert_eq!(output.status.code(), Some(2), "{output}");
     assert!(
-        output.stderr.starts_with("error: No wiki at: / "),
+        output
+            .stderr
+            .contains("Could not determine home directory."),
         "{output}"
     );
     Ok(())
@@ -378,35 +381,49 @@ fn a_failed_page_allocation_is_an_ordinary_file_error() -> TestResult {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output}");
         assert_eq!(output.stdout, "");
         assert!(
-            output
-                .stderr
-                .ends_with("out of memory: '[ROOT]/work/large.md'\n"),
+            output.stderr.contains("large.md") && output.stderr.contains("out of memory"),
             "{args:?}: {output}"
         );
     }
     Ok(())
 }
 
-/// Checks that a signal ends a read blocked on output, with only a prefix of the page delivered.
-#[test]
-fn an_interrupted_write_to_a_stalled_reader_exits_by_signal() -> TestResult {
+/// Checks that a blocked read respects the signal disposition inherited from the shell.
+#[test_case(false; "terminate after a prefix")]
+#[test_case(true; "finish when the shell ignores signals")]
+fn signals_during_a_blocked_read(ignored: bool) -> TestResult {
     let prefix = "begin\n";
     // The page must exceed the socket buffer so the child still has output pending.
     let page = format!("{prefix}{}\n", "é".repeat(2_000_000));
     let sandbox = wiki(&[("long.md", &page)])?;
     let (mut reader, writer) = UnixStream::pair()?;
     reader.set_read_timeout(Some(signal::DEADLINE))?;
-    let mut command = sandbox.command(&["read", "long"]);
+    let mut command = if ignored {
+        sandbox.shell(r#"trap '' INT HUP TERM QUIT; exec "$0" read long"#)
+    } else {
+        sandbox.command(&["read", "long"])
+    };
     command.stdout(OwnedFd::from(writer)).stderr(Stdio::piped());
     let mut run = Spawned::new(command)?;
     let mut shown = vec![0; prefix.len()];
     reader.read_exact(&mut shown)?;
-    signal::send(run.child(), "TERM")?;
-    let output = run.finish()?;
-    assert_eq!(output.status.signal(), Some(libc::SIGTERM));
-    assert!(output.stderr.is_empty());
-    reader.read_to_end(&mut shown)?;
-    assert!(page.as_bytes().starts_with(&shown));
-    assert!(shown.len() < page.len());
+    if ignored {
+        for name in ["INT", "HUP", "TERM", "QUIT"] {
+            signal::send(run.child(), name)?;
+        }
+        reader.read_to_end(&mut shown)?;
+        let output = run.finish()?;
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        assert_eq!(shown, page.as_bytes());
+    } else {
+        signal::send(run.child(), "TERM")?;
+        let output = run.finish()?;
+        assert_eq!(output.status.signal(), Some(libc::SIGTERM));
+        assert!(output.stderr.is_empty());
+        reader.read_to_end(&mut shown)?;
+        assert!(page.as_bytes().starts_with(&shown));
+        assert!(shown.len() < page.len());
+    }
     Ok(())
 }

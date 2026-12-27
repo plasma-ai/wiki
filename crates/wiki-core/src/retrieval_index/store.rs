@@ -21,11 +21,9 @@ use sha2::Sha256;
 use tempfile::NamedTempFile;
 use wiki_pytext::path;
 
+use crate::cache;
+use crate::cache::CACHE;
 use crate::context::Context;
-use crate::counts::CACHE;
-use crate::counts::GITIGNORE;
-use crate::filesystem;
-use crate::filesystem::WriteAtomicError;
 use crate::notice::Notice;
 use crate::retrieval_index::PageDigest;
 use crate::retrieval_index::RETRIEVAL_SCHEMA_VERSION;
@@ -126,17 +124,7 @@ impl LockedCache {
         populated: bool,
         context: Context<'_>,
     ) -> Result<Connection, SearchError> {
-        let gitignore = self.dir.join(".gitignore");
-        if !gitignore.exists() {
-            filesystem::write_new(&gitignore, GITIGNORE.as_bytes(), context).map_err(|error| {
-                match error {
-                    WriteAtomicError::Interrupted(interrupted) => {
-                        SearchError::Interrupted(interrupted)
-                    }
-                    error => SearchError::Gitignore(error),
-                }
-            })?;
-        }
+        cache::ensure_gitignore(&self.dir, context).map_err(SearchError::gitignore)?;
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if !populated {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
@@ -303,12 +291,23 @@ pub(super) fn snapshot_dir(cache: &Path) -> Result<PathBuf, SearchError> {
     }
 }
 
-/// A wiki's settings and zone file together determine the instant a stamp names.
+/// Identifies the rules for converting stored stamps to indexed instants.
 pub(super) fn timestamp_key(policy: &TimestampPolicy) -> String {
     let mut hash = Sha256::new();
-    hash.update(&policy.format_text);
-    hash.update([0]);
-    hash.update(policy.zone.tzif());
+    // Without a year, only independent ISO dates can supply an instant.
+    // Neither the display format nor the zone affects their interpretation.
+    if policy.format.has_year() {
+        hash.update(policy.format.as_str());
+        hash.update([0]);
+        // Local stamps depend on both the zone file and the rule for
+        // skipped or repeated times in `DateTime::assume_zone`.
+        if !policy.format.has_offset()
+            && let Some(data) = policy.zone.tzif()
+        {
+            hash.update(b"prefer-offset-before-transition\0");
+            hash.update(data);
+        }
+    }
     hex(hash)
 }
 

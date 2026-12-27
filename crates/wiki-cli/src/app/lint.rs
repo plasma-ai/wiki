@@ -17,7 +17,6 @@ use crate::app::condense;
 use crate::app::condense::Summary;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
-use crate::app::output::JSON;
 use crate::app::output::Line;
 use crate::app::output::Output;
 use crate::app::output::plural;
@@ -103,7 +102,7 @@ pub(crate) fn run(
     let mut notes = resolved.notices;
     notes.extend(notices);
     if args.json {
-        output.data(&json::dumps(&document(&issues, &notes), JSON))?;
+        output.data(&json::pretty(&document(&issues, &notes)))?;
         return Ok(outcome(&issues));
     }
     let note_count = notes.len();

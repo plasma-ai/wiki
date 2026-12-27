@@ -1,15 +1,15 @@
 //! Python `str` patterns, following CPython 3.14's `re._parser`.
 //!
 //! Parse unsupported constructs too. A later syntax error takes priority,
-//! and the caller needs all warnings up to the first parse error.
+//! and the caller needs hints up to the first parse error.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fmt;
+use std::mem;
 
 use crate::re::CompileError;
 use crate::re::Construct;
 use crate::re::Flags;
+use crate::re::SyntaxError;
 use crate::re::token;
 use crate::re::token::Token;
 use crate::re::token::Tokenizer;
@@ -26,97 +26,38 @@ mod group;
 /// Python's `MAXREPEAT`, which no stated count may reach.
 const MAX_REPEAT: u32 = u32::MAX;
 
-/// A warning of Python's parser about a character class, which `re.compile`
-/// raises as a `FutureWarning`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParseWarning {
-    /// What the parser warns about.
-    pub kind: ParseWarningKind,
-    /// Where in the pattern, as a count of code points.
-    pub position: usize,
+/// Ambiguous character classes found before the first syntax error.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Hints {
+    /// An unescaped `[` immediately inside a class.
+    pub nested_set: bool,
+    /// A doubled `-`, `&`, `~` or `|` inside a class.
+    pub set_operation: bool,
 }
 
-/// What a [`ParseWarning`] is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParseWarningKind {
-    /// A `[` straight after the `[` that opens a class.
-    NestedSet,
-    /// A doubled `-` inside a class.
-    SetDifference,
-    /// A doubled `&` inside a class.
-    SetIntersection,
-    /// A doubled `~` inside a class.
-    SetSymmetricDifference,
-    /// A doubled `|` inside a class.
-    SetUnion,
-}
-
-impl fmt::Display for ParseWarning {
-    /// Writes the message of Python's warning.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let what = match self.kind {
-            ParseWarningKind::NestedSet => "nested set",
-            ParseWarningKind::SetDifference => "set difference",
-            ParseWarningKind::SetIntersection => "set intersection",
-            ParseWarningKind::SetSymmetricDifference => "set symmetric difference",
-            ParseWarningKind::SetUnion => "set union",
-        };
-        write!(f, "Possible {what} at position {}", self.position)
-    }
-}
-
-/// Warnings survive a parse error.
+/// A pattern ready for compilation, with hints available even on failure.
 #[derive(Debug)]
-pub(super) struct Parsed {
+pub struct Parsed<'a> {
+    pub(super) text: &'a str,
     pub(super) tree: Result<Tree, CompileError>,
-    pub(super) warnings: Vec<ParseWarning>,
+    /// Hints for ambiguous character classes.
+    pub hints: Hints,
 }
 
-/// Replaces standalone `(?i)` flags with empty comments under ignore-case.
-/// The replacement preserves token boundaries and character offsets so a
-/// diagnostic still points to the right place in the original pattern.
-/// Only the parser knows which occurrences are flags in the current scope.
-#[must_use]
-pub fn normalize_inline_ignore_case(text: &str) -> Cow<'_, str> {
-    let mut ends = Vec::new();
-    let flags = Flags {
-        ignore_case: true,
-        ..Flags::default()
-    };
-    parse_pattern(text, flags, Some(&mut ends));
-    if ends.is_empty() {
-        return Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut start = 0;
-    for end in ends {
-        out.push_str(&text[start..end - "(?i)".len()]);
-        // A comment keeps tokens apart in a{2(?i)} but, like the flag,
-        // leaves the preceding item for a quantifier in a(?i){2}.
-        out.push_str("(?#)");
-        start = end;
-    }
-    out.push_str(&text[start..]);
-    Cow::Owned(out)
-}
-
-pub(super) fn parse(text: &str, flags: Flags) -> Parsed {
-    parse_pattern(text, flags, None)
-}
-
-fn parse_pattern(text: &str, flags: Flags, redundant: Option<&mut Vec<usize>>) -> Parsed {
+pub(super) fn parse(text: &str, flags: Flags, normalize_flags: bool) -> Parsed<'_> {
     let source = match Tokenizer::new(text) {
         Ok(source) => source,
         Err(error) => {
             return Parsed {
+                text,
                 tree: Err(error.into()),
-                warnings: Vec::new(),
+                hints: Hints::default(),
             };
         }
     };
     let mut parser = Parser {
         source,
-        redundant,
+        normalize_flags: normalize_flags && flags.ignore_case,
         flags,
         ascii: false,
         unicode: false,
@@ -126,22 +67,21 @@ fn parse_pattern(text: &str, flags: Flags, redundant: Option<&mut Vec<usize>>) -
         conditions: Vec::new(),
         depth: 0,
         uses: Uses::default(),
-        warnings: Vec::new(),
+        hints: Hints::default(),
         unsupported: None,
         compiler_error: None,
         named_character: false,
     };
     let tree = match parser.pattern() {
-        Err(CompileError::Invalid { .. } | CompileError::Digits(_)) if parser.named_character => {
-            Err(CompileError::Unsupported {
-                construct: Construct::NamedCharacter,
-            })
-        }
+        Err(CompileError::Invalid(_)) if parser.named_character => Err(CompileError::Unsupported {
+            construct: Construct::NamedCharacter,
+        }),
         tree => tree,
     };
     Parsed {
+        text,
         tree,
-        warnings: parser.warnings,
+        hints: parser.hints,
     }
 }
 
@@ -196,8 +136,8 @@ struct Sub {
 
 struct Parser<'a> {
     source: Tokenizer<'a>,
-    /// Byte offsets past redundant `(?i)` flags when normalizing a pattern.
-    redundant: Option<&'a mut Vec<usize>>,
+    /// Allow redundant `(?i)` groups under the command's ignore-case flag.
+    normalize_flags: bool,
     /// The initial flags plus global inline flags.
     flags: Flags,
     ascii: bool,
@@ -212,7 +152,7 @@ struct Parser<'a> {
     conditions: Vec<(usize, usize)>,
     depth: usize,
     uses: Uses,
-    warnings: Vec<ParseWarning>,
+    hints: Hints,
     /// The first construct outside the supported set.
     unsupported: Option<Construct>,
     /// The first error of Python's compiler, which runs after the parser.
@@ -236,11 +176,12 @@ impl Parser<'_> {
         let groups = self.widths.len() - 1;
         for &(group, position) in &self.conditions {
             if group > groups {
-                return Err(CompileError::Invalid {
+                return Err(SyntaxError {
                     message: format!("invalid group reference {group}"),
                     position: Some(position),
                     line_column: token::line_column(self.source.text, position),
-                });
+                }
+                .into());
             }
         }
         if let Some(message) = self.compiler_error {
@@ -249,13 +190,10 @@ impl Parser<'_> {
         if let Some(construct) = self.unsupported {
             return Err(CompileError::Unsupported { construct });
         }
-        // Group numbers follow opening order, including unnamed groups.
-        let mut names: Vec<_> = self.names.drain().collect();
-        names.sort_unstable_by_key(|&(_, index)| index);
         Ok(Tree {
             root: sub.node,
             groups,
-            names,
+            names: mem::take(&mut self.names),
             width: sub.width,
             uses: self.uses,
         })
@@ -268,10 +206,6 @@ impl Parser<'_> {
 
     fn refuse(&mut self, construct: Construct) {
         self.unsupported.get_or_insert(construct);
-    }
-
-    fn warn(&mut self, kind: ParseWarningKind, position: usize) {
-        self.warnings.push(ParseWarning { kind, position });
     }
 
     /// Parses alternatives. Global flags in the first branch apply to
@@ -441,18 +375,18 @@ impl Parser<'_> {
 
 /// Reads a repeat count, which may not reach [`MAX_REPEAT`].
 fn count(digits: &str) -> Result<u32, CompileError> {
-    let number = token::integer(digits)?;
-    match u32::try_from(number) {
+    match digits.parse::<u32>() {
         Ok(number) if number < MAX_REPEAT => Ok(number),
         _ => Err(invalid("the repetition number is too large")),
     }
 }
 
-/// Some of Python's diagnostics have no source position.
+/// An error that applies to the whole pattern.
 fn invalid(message: &str) -> CompileError {
-    CompileError::Invalid {
+    SyntaxError {
         message: message.to_owned(),
         position: None,
         line_column: None,
     }
+    .into()
 }

@@ -1,8 +1,7 @@
 //! Word counts for Markdown files, cached by path as spelled on disk.
 //!
 //! A survey records each file's signature before workers read stale files.
-//! Keeping that signature lets the next run detect edits during the read. The
-//! cache lives beside the 1.x `word_counts.json`, which stays untouched.
+//! Keeping that signature lets the next run detect edits during the read.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -15,6 +14,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::cache;
+use crate::cache::CACHE;
 use crate::cache::Signature;
 use crate::context::Context;
 use crate::context::Interrupted;
@@ -34,14 +35,8 @@ use crate::walk::Listing;
 use crate::walk::Tree;
 use crate::walk::WalkError;
 
-/// The cache directory relative to the wiki root.
-pub const CACHE: &str = ".wiki/cache";
-
 /// The word count file in the cache directory.
-pub const COUNTS: &str = "word_counts.v2.json";
-
-/// The cache directory's `.gitignore` excludes all its contents.
-pub(crate) const GITIGNORE: &str = "*\n";
+const COUNTS: &str = "counts.json";
 
 /// The word count of each Markdown file by its path as the walk spells it.
 pub type Counts = HashMap<String, u64>;
@@ -108,10 +103,7 @@ impl Cache {
             path: folder.clone(),
             error,
         })?;
-        let gitignore = folder.join(".gitignore");
-        if !gitignore.exists() {
-            filesystem::write_atomic(&gitignore, GITIGNORE.as_bytes(), context)?;
-        }
+        cache::ensure_gitignore(&folder, context)?;
         let mut bytes = serde_json::to_vec(&self.entries)
             .expect("string keys and integer fields should serialize to JSON");
         bytes.push(b'\n');
@@ -404,12 +396,7 @@ pub fn store(root: &Path, counted: &Counted, context: Context<'_>) -> Result<(),
     }
     match counted.cache.write(root, context) {
         Err(WriteAtomicError::Interrupted(interrupted)) => Err(interrupted),
-        Ok(())
-        | Err(
-            WriteAtomicError::Os { .. }
-            | WriteAtomicError::Write { .. }
-            | WriteAtomicError::Replace { .. },
-        ) => Ok(()),
+        Ok(()) | Err(WriteAtomicError::Os { .. } | WriteAtomicError::Replace { .. }) => Ok(()),
     }
 }
 

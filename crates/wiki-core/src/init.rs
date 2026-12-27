@@ -12,13 +12,11 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use wiki_pytext::json;
-use wiki_pytext::json::DumpOptions;
 use wiki_pytext::json::Value;
 use wiki_pytext::repr;
 
 use crate::apply;
 use crate::apply::ApplyError;
-use crate::clock;
 use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
@@ -66,8 +64,7 @@ pub enum InitError {
     /// `OFFLINE_MODE` holds a value other than `true` or `false`.
     #[error(transparent)]
     Offline(#[from] OfflineModeError),
-    /// The wiki uses the legacy layout, Git tracks a missing settings file
-    /// or the Git check failed.
+    /// A sweep check, stamp or settings restore fails.
     #[error(transparent)]
     Sweep(SweepError),
     /// The settings are unreadable, invalid or changed during setup, or an
@@ -153,10 +150,6 @@ pub struct InitOptions<'a> {
 /// Returns the first [`InitError`] encountered during setup or the sweep.
 /// The notices emitted before it stay in the [`Run`]. A failed preflight
 /// leaves the tree untouched. A later failure leaves earlier writes in place.
-///
-/// # Panics
-///
-/// Panics if the chosen instant is outside the range of [`clock::utc_now`].
 pub fn init(
     git: &Git,
     root: &Path,
@@ -165,7 +158,7 @@ pub fn init(
 ) -> Run<(), InitError> {
     Run::collect(|notices| {
         obsidian::is_offline(options.offline)?;
-        sweep::refuse_legacy_layout(root)?;
+        sweep::check_layout(root)?;
         sweep::refuse_lost_settings(git, root, Asked::NotYet, context)?;
         let (settings, settings_file) =
             prepare_settings(root, options.tzpath, options.seed).map_err(InitError::Settings)?;
@@ -177,7 +170,7 @@ pub fn init(
             });
         }
         let policy = settings.timestamp().map_err(InitError::Settings)?;
-        let now = clock::utc_now(policy, options.pinned);
+        let now = sweep::stamp(policy, options.pinned)?;
         let index = SeedFile::new(root, INDEX);
         let root_text = fs::metadata(&index.path).is_err().then(|| {
             let frontmatter =
@@ -251,7 +244,7 @@ fn prepare_settings(
             let settings = Settings::seeded(root.to_path_buf(), tzpath, seed);
             (settings, Some(file))
         }
-        Err(error) => return Err(CheckSettingsError::unreadable(&error)),
+        Err(error) => return Err(CheckSettingsError::Unreadable(error.to_string())),
     };
     settings.validate()?;
     link::refuse_aliased_link_folders(root, settings.links()?)?;
@@ -266,13 +259,7 @@ fn write_settings(
     let folder = file.path.parent().expect("the settings file has a parent");
     filesystem::make_folders(folder)?;
     let seed = settings.file().map_err(InitError::Settings)?;
-    let mut text = json::dumps(
-        &Value::Dict(seed.to_vec()),
-        DumpOptions {
-            indent: Some(2),
-            ..DumpOptions::default()
-        },
-    );
+    let mut text = json::pretty(&Value::Dict(seed.to_vec()));
     text.push('\n');
     file.write(&text, context)
 }

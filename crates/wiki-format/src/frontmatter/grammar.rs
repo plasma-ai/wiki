@@ -90,7 +90,7 @@ impl BlockScalar {
 
 /// Counts the leading ASCII spaces. Other white space is scalar content.
 pub(super) fn indentation(line: &str) -> usize {
-    line.len() - text::lstrip_chars(line, " ").len()
+    line.len() - line.trim_start_matches(' ').len()
 }
 
 /// Which spellings count as an empty field.
@@ -314,7 +314,7 @@ pub fn is_valueless(indicator: &str, body: &str, nulls: Nulls) -> bool {
 
 /// Classifies the line as the composer sees it, keeping the original for writes.
 pub(super) fn is_comment_line(line: &str, comments: Comments) -> bool {
-    let line = text::lstrip_chars(line, BYTE_ORDER_MARK);
+    let line = line.trim_start_matches(BYTE_ORDER_MARK);
     match comments {
         Comments::Any => text::lstrip(line).starts_with('#'),
         Comments::Unindented => line.starts_with('#'),
@@ -344,10 +344,10 @@ pub(super) fn plain_comments(indicator: &str, body: &str) -> (String, String) {
     let tail = comment(value).map_or_else(String::new, |at| format!(" {}", &value[at..]));
     let mut comments = String::new();
     for line in body.split('\n') {
-        let content = text::lstrip_chars(line, BYTE_ORDER_MARK);
+        let content = line.trim_start_matches(BYTE_ORDER_MARK);
         if let Some(at) = comment(content) {
             // An inline comment becomes a standalone one at the same indent.
-            let indent = line.len() - text::lstrip_chars(content, " \t").len();
+            let indent = line.len() - content.trim_start_matches([' ', '\t']).len();
             comments.push_str(&line[..indent]);
             comments.push_str(&content[at..]);
             comments.push('\n');
@@ -438,7 +438,7 @@ pub(super) fn end_line_by<'a>(count: usize, line: impl Fn(usize) -> &'a str) -> 
     let end = count
         .checked_sub(1)
         .expect("a text split at its newlines should be one line at least");
-    let unmarked = |index| text::lstrip_chars(line(index), BYTE_ORDER_MARK);
+    let unmarked = |index| line(index).trim_start_matches(BYTE_ORDER_MARK);
     let marker = (1..end).rev().find(|&index| {
         patterns::COMMENT_LINE
             .match_start(unmarked(index))
@@ -446,7 +446,7 @@ pub(super) fn end_line_by<'a>(count: usize, line: impl Fn(usize) -> &'a str) -> 
     });
     if let Some(index) = marker
         && patterns::DOCUMENT_END
-            .fullmatch(text::rstrip_chars(unmarked(index), "\r"))
+            .fullmatch(unmarked(index).trim_end_matches('\r'))
             .is_some()
     {
         return index;

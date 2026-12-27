@@ -87,7 +87,8 @@ fn setup_appends_to_the_latest_committed_attributes() -> TestResult {
     let context = support::running();
     let wiring = merge_driver::read_wiring(&repo.git, &repo.top, context)?;
 
-    let current = b"# caf\xe9\n**/_index.md merge=wiki\n*.svg binary\n";
+    // A Unicode separator in a comment does not start a new Git rule.
+    let current = b"# caf\xe9\xe2\x80\xa8*.md merge=wiki\n**/_index.md merge=wiki\n*.svg binary\n";
     fs::write(&path, current)?;
     repo.commit()?;
     let skipped = merge_driver::write_wiring(&repo.git, wiring.as_ref(), context)?;
@@ -261,7 +262,10 @@ fn personal_rules_are_optional(kind: Input, name: &str) -> TestResult {
 /// resolves a relative global file from its own top directory.
 #[test]
 fn preflight_follows_the_worktrees_git_paths() -> TestResult {
-    let repo = Repository::new()?;
+    let mut repo = Repository::new()?;
+    let top = repo.top.with_file_name("two\nlines");
+    fs::rename(&repo.top, &top)?;
+    repo.top = top;
     repo.commit()?;
     repo.run(&["worktree", "add", "-q", "--detach", "../tree"])?;
     repo.run(&["config", "core.attributesFile", "rules"])?;
@@ -279,7 +283,10 @@ fn preflight_follows_the_worktrees_git_paths() -> TestResult {
     let inputs = repo.git.inputs(&root, true, support::running())?;
     let empty: &[&[u8]] = &[];
     let private = inputs.refuse(Input::Ignores, empty, true).unwrap_err();
-    assert_eq!(fs::canonicalize(private.shown)?, exclude);
+    assert!(
+        private.shown.contains(r"two\nlines/.git/info/exclude"),
+        "{private}"
+    );
     let global = inputs.refuse(Input::Attributes, empty, true).unwrap_err();
     assert_eq!(fs::canonicalize(global.shown)?, tree.join("rules"));
     inputs.refuse(Input::Attributes, empty, false)?;

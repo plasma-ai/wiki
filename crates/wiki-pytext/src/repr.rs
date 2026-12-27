@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use crate::codec;
 use crate::unicode;
 
 /// Returns the text Python's `repr` writes for `text`.
@@ -14,9 +15,15 @@ pub fn py_repr(text: &str) -> String {
     py_repr_code_points(text.chars().map(u32::from))
 }
 
+/// Quotes bytes from an OS or Git value. Each invalid UTF-8 byte gets
+/// a distinct escape, so the diagnostic still identifies the input.
+pub fn py_repr_bytes(bytes: &[u8]) -> String {
+    py_repr_code_points(codec::decode_surrogateescape(bytes))
+}
+
 /// Quotes Python code points, including unpaired surrogates, as [`py_repr`]
 /// quotes UTF-8 text. Surrogates always use `\uhhhh`.
-pub fn py_repr_code_points(points: impl Iterator<Item = u32> + Clone) -> String {
+fn py_repr_code_points(points: impl Iterator<Item = u32> + Clone) -> String {
     let quote = if points.clone().any(|point| point == u32::from('\''))
         && !points.clone().any(|point| point == u32::from('"'))
     {

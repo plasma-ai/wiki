@@ -24,7 +24,6 @@ pub use crate::lint::driver::check_folders;
 pub use crate::lint::driver::check_pages;
 pub use crate::lint::driver::lint;
 pub use crate::lint::driver::pass;
-pub use crate::lint::file::CheckFileError;
 pub use crate::lint::file::diff;
 pub use crate::lint::file::lint_block;
 pub use crate::lint::file::lint_content_controls;

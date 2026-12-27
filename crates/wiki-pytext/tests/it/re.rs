@@ -6,15 +6,12 @@ use std::thread;
 use anyhow::Context as _;
 use proptest::prelude::*;
 use test_case::test_case;
-use wiki_pytext::re;
 use wiki_pytext::re::CompileError;
 use wiki_pytext::re::Construct;
 use wiki_pytext::re::Flags;
-use wiki_pytext::re::Hint;
-use wiki_pytext::re::InvalidReplacementError;
 use wiki_pytext::re::LineSearch;
 use wiki_pytext::re::Pattern;
-use wiki_pytext::re::Replacement;
+use wiki_pytext::re::SyntaxError;
 
 use crate::support::TestResult;
 
@@ -34,58 +31,6 @@ fn named_captures_point_into_the_original_utf8() -> TestResult {
         matches,
         [(3..10, Some("猫"), None), (12..16, Some("a"), Some("!"))]
     );
-    Ok(())
-}
-
-/// Checks that a replacement expands captures from each match and decodes its own escapes.
-#[test_case(r"[\g<clé>:\2/\g<0>]", "é! + é", "[é:!/é!] + [é:/é]"; "named optional and whole match")]
-#[test_case(r"\g<1>0\1", "é", "é0é"; "digit after an explicit group number")]
-#[test_case(r"\101\377\011\08", "é", "Aÿ\t\x008"; "three octal digits and leading zero")]
-#[test_case(r"\a\b\f\n\r\t\v\\\-", "é", "\x07\x08\x0c\n\r\t\x0b\\\\-"; "controls backslash and literal punctuation")]
-fn replacements_expand_groups_and_escapes(
-    template: &str,
-    text: &str,
-    expected: &str,
-) -> TestResult {
-    let pattern = Pattern::new("(?P<clé>é)([!?])?", Flags::default())?;
-    let replacement = Replacement::new(template, &pattern)?;
-    assert_eq!(pattern.try_sub(&replacement, text)?, expected);
-    Ok(())
-}
-
-/// Checks that replacement syntax errors locate the bad escape or group in the template.
-#[test_case(r"\g", "missing < at position 2"; "missing opening bracket")]
-#[test_case("é\n\\g<", "missing group name at position 5 (line 2, column 4)"; "missing group after newline")]
-#[test_case(r"\g<1", "missing >, unterminated name at position 3"; "missing closing bracket")]
-#[test_case(r"\g<a-b>", "bad character in group name 'a-b' at position 3"; "invalid identifier")]
-#[test_case(r"\g<007>", "invalid group reference 7 at position 3"; "explicit missing group")]
-#[test_case(r"\12", "invalid group reference 12 at position 1"; "two digits are a group number")]
-#[test_case(r"\g<0099999999999999999999999>", "invalid group reference 99999999999999999999999 at position 3"; "group beyond machine word")]
-#[test_case(r"\400", r"octal escape value \400 outside of range 0-0o377 at position 0"; "octal overflow")]
-#[test_case(r"\x41", r"bad escape \x at position 0"; "hex escapes only in patterns")]
-#[test_case(r"\", "bad escape (end of pattern) at position 0"; "incomplete escape")]
-fn invalid_replacements_use_python_locations(template: &str, expected: &str) -> TestResult {
-    let pattern = Pattern::new("(a)", Flags::default())?;
-    let error = Replacement::new(template, &pattern).expect_err("invalid replacement");
-    assert_eq!(error.to_string(), expected);
-    assert!(matches!(error, InvalidReplacementError::Invalid { .. }));
-    Ok(())
-}
-
-/// Checks that an unknown name and an oversized group number have distinct errors.
-#[test]
-fn replacement_references_require_a_known_group() -> TestResult {
-    let pattern = Pattern::new("(?P<word>a)!", Flags::default())?;
-    let unknown = Replacement::new(r"\g<other>", &pattern).unwrap_err();
-    assert!(matches!(unknown, InvalidReplacementError::UnknownGroup { name } if name == "other"));
-
-    let zeros = "0".repeat(4_299);
-    let valid = Replacement::new(&format!(r"\g<{zeros}1>"), &pattern)?;
-    assert_eq!(pattern.try_sub(&valid, "a!")?, "a");
-    assert!(matches!(
-        Replacement::new(&format!(r"\g<{zeros}01>"), &pattern),
-        Err(InvalidReplacementError::Digits(4_301))
-    ));
     Ok(())
 }
 
@@ -149,7 +94,8 @@ fn iteration_keeps_the_last_capture(
 #[test_case(r"\w+\z", "é\n", &[]; "strict end after final newline")]
 fn python_classes_and_flags(source: &str, text: &str, expected: &[&str]) -> TestResult {
     let pattern = Pattern::new(source, Flags::default())?;
-    assert_eq!(pattern.findall(text), expected);
+    let actual: Vec<_> = pattern.finditer(text).map(|found| found.as_str()).collect();
+    assert_eq!(actual, expected);
     Ok(())
 }
 
@@ -225,7 +171,7 @@ fn threads_share_one_pattern_across_line_endings() -> TestResult {
 fn invalid_patterns_use_python_locations(source: &str, expected: &str) {
     let error = Pattern::new(source, Flags::default()).expect_err("rejected pattern");
     assert_eq!(error.to_string(), expected);
-    assert!(matches!(error, CompileError::Invalid { .. }));
+    assert!(matches!(error, CompileError::Invalid(_)));
 }
 
 /// Checks that the first unsupported construct is identified separately from a syntax error.
@@ -250,52 +196,14 @@ fn unsupported_constructs_are_named(source: &str, expected: &str) {
     );
 }
 
-/// Checks that warnings keep their source order while hints are grouped even for invalid syntax.
+/// Checks that repeat counts depend on the value and require a complete quantifier.
 #[test]
-fn warnings_survive_a_later_syntax_error() -> TestResult {
-    let source = "[a&&b][[x][b||c][x~~z][a--b]";
-    let warnings: Vec<_> = re::warnings(source, Flags::default())
-        .into_iter()
-        .map(|warning| warning.to_string())
-        .collect();
-    assert_eq!(
-        warnings,
-        [
-            "Possible set intersection at position 2",
-            "Possible nested set at position 7",
-            "Possible set union at position 12",
-            "Possible set symmetric difference at position 18",
-            "Possible set difference at position 24",
-        ]
-    );
-    assert_eq!(re::hints(source)?, [Hint::NestedSet, Hint::SetOperation]);
-    Ok(())
-}
-
-/// Checks that only a complete number counts toward Python's digit limit, including initial zeros.
-#[test]
-fn numeric_errors_precede_hints_and_group_validation() -> TestResult {
-    let zeros = "0".repeat(4_300);
-    let count = format!("{zeros}1");
-    let pattern = Pattern::new(&format!("a{{{zeros}}}"), Flags::default())?;
-    assert!(pattern.fullmatch("").is_some());
-    for source in [
-        format!("[[a]a{{{count}}}"),
-        format!("a{{5,{count}}}"),
-        format!("(a)(?({count})a)"),
-    ] {
-        let error = Pattern::new(&source, Flags::default()).unwrap_err();
-        assert!(matches!(error, CompileError::Digits(4_301)), "{error:?}");
-        assert!(matches!(
-            re::hints(&source),
-            Err(CompileError::Digits(4_301))
-        ));
-    }
-    let too_large = format!("a{{99999999999,{count}}}");
-    let error = Pattern::new(&too_large, Flags::default()).unwrap_err();
-    assert_eq!(error.to_string(), "the repetition number is too large");
-    let unfinished = format!("a{{{count},");
-    assert!(Pattern::new(&unfinished, Flags::default())?.is_match(&unfinished));
+fn repeats_count_only_complete_quantifiers() -> TestResult {
+    let padded = format!("a{{{}2}}", "0".repeat(5_000));
+    let pattern = Pattern::new(&padded, Flags::default())?;
+    assert!(pattern.fullmatch("aa").is_some());
+    let unfinished = "a{99999999999999999999,";
+    assert!(Pattern::new(unfinished, Flags::default())?.is_match(unfinished));
     Ok(())
 }
 
@@ -315,25 +223,25 @@ fn nested_groups_compile_to_depth_twenty(leaf: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that syntax and warnings beyond the compile limit survive until the parser's own limit.
+/// Checks that syntax and hints survive beyond the engine's compile limit.
 #[test]
-fn parsing_continues_through_a_hundred_levels() -> TestResult {
+fn parsing_continues_through_a_hundred_levels() {
     let source = format!("{}a{}[[b](", "(".repeat(100), ")".repeat(100));
+    let parsed = Pattern::parse(&source, Flags::default(), false);
+    assert!(parsed.hints.nested_set);
     assert!(matches!(
-        Pattern::new(&source, Flags::default()),
-        Err(CompileError::Invalid {
+        parsed.compile(),
+        Err(CompileError::Invalid(SyntaxError {
             position: Some(205),
             ..
-        })
+        }))
     ));
-    assert_eq!(re::hints(&source)?, [Hint::NestedSet]);
     assert!(matches!(
         Pattern::new(&format!("({source}"), Flags::default()),
         Err(CompileError::Unsupported {
             construct: Construct::Nesting
         })
     ));
-    Ok(())
 }
 
 /// Checks that large supported expressions still find their matches.
@@ -495,11 +403,8 @@ proptest! {
     ) {
         let source = pieces.concat();
         let flags = Flags { ignore_case, verbose, ..Flags::default() };
-        if let Err(CompileError::Invalid { position: Some(at), .. }) = Pattern::new(&source, flags) {
+        if let Err(CompileError::Invalid(SyntaxError { position: Some(at), .. })) = Pattern::new(&source, flags) {
             prop_assert!(at <= source.chars().count());
-        }
-        for warning in re::warnings(&source, flags) {
-            prop_assert!(warning.position < source.chars().count());
         }
     }
 

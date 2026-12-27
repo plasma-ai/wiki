@@ -13,15 +13,8 @@ use crate::glob::segment::Segment;
 mod segment;
 
 /// A run of stars that collapses to one inside a segment.
-pub static STAR_RUN: LazyLock<Pattern> = LazyLock::new(|| {
+static STAR_RUN: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(r"\*{2,}", Flags::default()).expect("the gateway should compile the star run")
-});
-
-/// Characters escaped in Python's regex translation to avoid set operations.
-/// The comparison probe exposes this pattern. Native classes treat these
-/// characters as literals.
-pub static SET_OPERATOR: LazyLock<Pattern> = LazyLock::new(|| {
-    Pattern::new(r"([&~|])", Flags::default()).expect("the gateway should compile the set operator")
 });
 
 /// A compiled glob that matches a path from start to end.

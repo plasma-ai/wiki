@@ -7,22 +7,21 @@ use crate::re::parse::Item;
 use crate::re::parse::ItemKind;
 use crate::re::parse::Parser;
 use crate::re::parse::Sub;
-use crate::re::token::GroupRef;
 use crate::re::token::Token;
 use crate::re::tree::Node;
 use crate::re::tree::Width;
 use crate::repr;
 use crate::unicode;
 
-/// CPython's `MAXCODE` is the largest look-behind width `_sre` accepts.
-const MAX_CODE: u32 = u32::MAX;
+/// The Python regex dialect limits look-behind distances to 32 bits.
+const MAX_LOOK_BEHIND: u32 = u32::MAX;
 
 /// The backtracking parser allows 63 nested groups. Each Python group
 /// can need three levels (an optional capturing group with alternatives),
 /// plus one outer alternation and two levels for a boundary or `$`.
 const NESTING_LIMIT: usize = 20;
 
-/// Keep parsing beyond the compile limit to collect warnings and syntax
+/// Keep parsing beyond the compile limit to collect hints and syntax
 /// errors. This separate limit bounds the recursive parser's stack use.
 const PARSE_LIMIT: usize = 100;
 
@@ -77,11 +76,12 @@ impl Parser<'_> {
                 Token::Char(letter @ ('i' | 'L' | 'm' | 's' | 'x' | 'a' | 'u' | '-')) => {
                     match self.inline_flags(letter, *scope)? {
                         InlineFlags::Global => {
-                            if scope.ignore_case
-                                && let Some(ends) = &mut self.redundant
+                            // Ignore only a complete flag in an already insensitive scope.
+                            // It consumes input without separating a repeat from its atom.
+                            if self.normalize_flags
+                                && scope.ignore_case
                                 && self.source.text[..self.source.start].ends_with("(?i)")
                             {
-                                ends.push(self.source.start);
                                 return Ok(None);
                             }
                             if !first {
@@ -141,7 +141,7 @@ impl Parser<'_> {
 
     fn descend(&mut self) -> Result<(), CompileError> {
         // Remember the first unsupported construct in source order, but
-        // keep parsing for syntax errors and warnings up to the stack limit.
+        // keep parsing for syntax errors and hints up to the stack limit.
         if self.depth == NESTING_LIMIT {
             self.refuse(Construct::Nesting);
         }
@@ -263,7 +263,7 @@ impl Parser<'_> {
         // Python checks the outer width before nested look-behinds.
         // Its error overrides one from inside, but never an earlier sibling.
         if behind && !recorded {
-            if sub.width.lo > u128::from(MAX_CODE) {
+            if sub.width.lo > u64::from(MAX_LOOK_BEHIND) {
                 self.compiler_error = Some("looks too much behind");
             } else if sub.width.lo != sub.width.hi {
                 self.compiler_error = Some("look-behind requires fixed-width pattern");
@@ -282,18 +282,27 @@ impl Parser<'_> {
     }
 
     /// Conditionals are unsupported, but both branches still contribute
-    /// syntax errors, warnings and captures.
+    /// syntax errors, hints and captures.
     fn conditional(&mut self, scope: Flags, start: usize) -> Result<Item, CompileError> {
         self.refuse(Construct::ConditionalGroup);
-        let (reference, offset) = self.source.group_reference(')')?;
-        let group = match reference {
-            GroupRef::Number(0) => return Err(self.error("bad group number", offset)),
-            GroupRef::Number(number) => {
-                self.conditions
-                    .push((number, self.source.position - offset));
-                number
+        let position = self.source.position;
+        let name = self.source.get_until(')', "group name")?;
+        let offset = self.source.position - position;
+        let group = if name.bytes().all(|byte| byte.is_ascii_digit()) {
+            let group = name.parse().map_err(|_error| {
+                self.error(
+                    format!("invalid group reference {}", name.trim_start_matches('0')),
+                    offset,
+                )
+            })?;
+            if group == 0 {
+                return Err(self.error("bad group number", offset));
             }
-            GroupRef::Name(name) => self.group_number(name, offset)?,
+            self.conditions.push((group, position));
+            group
+        } else {
+            self.source.check_group_name(name)?;
+            self.group_number(name, offset)?
         };
         self.check_look_behind_group(group)?;
         self.descend()?;

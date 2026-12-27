@@ -1,17 +1,15 @@
-//! Which stamp survives a merge and which writes count as edits.
+//! How the wiki clock and a file's timestamp distinguish edits from generated writes.
 
 use std::fs;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
-use test_case::test_case;
 use wiki_core::clock;
 use wiki_core::settings::TimestampPolicy;
 use wiki_core::stamp;
-use wiki_core::stamp::StampMoment;
 use wiki_pytext::time::Format;
-use wiki_pytext::time::TzInfo;
+use wiki_pytext::time::TimeZone;
 
 use crate::support::TestResult;
 
@@ -22,9 +20,7 @@ const OFFSET: &str = "%Y-%m-%dT%H:%M:%S%:z";
 fn utc(format: &str) -> TestResult<TimestampPolicy> {
     Ok(TimestampPolicy {
         format: Format::new(format)?,
-        format_text: format.to_owned(),
-        zone: TzInfo::UTC,
-        zone_key: None,
+        zone: TimeZone::UTC,
     })
 }
 
@@ -47,8 +43,7 @@ fn mountain(format: &str) -> TestResult<TimestampPolicy> {
     data.extend(b"MST\0MDT\0");
     fs::write(folder.path().join("Mountain"), data)?;
     Ok(TimestampPolicy {
-        zone: TzInfo::zoneinfo("Mountain", &[folder.path().to_owned()])?,
-        zone_key: Some("Mountain".to_owned()),
+        zone: TimeZone::load("Mountain", &[folder.path().to_owned()])?,
         ..utc(format)?
     })
 }
@@ -57,7 +52,7 @@ fn mountain(format: &str) -> TestResult<TimestampPolicy> {
 #[test]
 fn an_unpinned_run_uses_the_current_second() -> TestResult {
     let before = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let instant = clock::now(None, &TzInfo::UTC);
+    let instant = clock::now(None, &TimeZone::UTC)?;
     let after = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let micros = instant.timestamp_micros().expect("UTC has an offset");
     assert_eq!(micros % 1_000_000, 0);
@@ -65,20 +60,13 @@ fn an_unpinned_run_uses_the_current_second() -> TestResult {
     Ok(())
 }
 
-/// Checks that only a closed frontmatter block can supply or receive a stamp.
+/// Checks that only a closed frontmatter block can supply a stamp.
 #[test]
 fn a_stamp_in_prose_or_an_unclosed_block_is_ignored() -> TestResult {
     let page = "---\nupdated: '2026-01-01' # note\n---\nupdated: body\n";
-    assert_eq!(
-        stamp::updated_stamp(Some(page))?.as_deref(),
-        Some("2026-01-01")
-    );
-    assert_eq!(stamp::updated_stamp(None)?, None);
+    assert_eq!(stamp::updated_stamp(page)?.as_deref(), Some("2026-01-01"));
     for text in ["updated: 2026-02-01\n", "---\nupdated: 2026-02-01\n"] {
-        assert_eq!(stamp::updated_stamp(Some(text))?, None, "{text:?}");
-        let (left, right) = stamp::settle_stamps("", text, page, &utc("%Y-%m-%d")?)?;
-        assert_eq!(left, text);
-        assert_eq!(right, page);
+        assert_eq!(stamp::updated_stamp(text)?, None, "{text:?}");
     }
     Ok(())
 }
@@ -110,13 +98,19 @@ fn write_grace_is_half_open_after_microsecond_rounding() -> TestResult {
             "{stamp} at {time:?}"
         );
     }
-    // CPython's fused multiply-add on aarch64 rounds this write up to
-    // the start of grace. Two separate roundings put it one microsecond early.
-    let before = UNIX_EPOCH - Duration::new(1, 500);
-    assert_eq!(
-        stamp::last_write_stamped("1969-12-31T23:59:59Z", before, &policy)?,
-        cfg!(target_arch = "aarch64")
-    );
+    // A tie just before the epoch rounds to the even microsecond on either side.
+    let before = "1969-12-31T23:59:59Z";
+    let start = UNIX_EPOCH - Duration::from_secs(1);
+    assert!(stamp::last_write_stamped(
+        before,
+        start - Duration::from_nanos(500),
+        &policy
+    )?);
+    assert!(!stamp::last_write_stamped(
+        before,
+        start - Duration::from_nanos(501),
+        &policy
+    )?);
     Ok(())
 }
 
@@ -125,12 +119,14 @@ fn write_grace_is_half_open_after_microsecond_rounding() -> TestResult {
 fn a_date_stamp_expires_at_local_midnight() -> TestResult {
     let policy = mountain("%Y-%m-%d")?;
     let midnight = UNIX_EPOCH + Duration::from_secs(1_577_948_400); // Jan 2, 07:00 UTC
-    assert!(stamp::last_write_stamped(
-        "2020-01-01",
-        midnight - Duration::from_secs(1),
-        &policy
-    )?);
-    assert!(!stamp::last_write_stamped("2020-01-01", midnight, &policy)?);
+    for (nanos, covered) in [(501, true), (500, false), (0, false)] {
+        let write = midnight - Duration::from_nanos(nanos);
+        assert_eq!(
+            stamp::last_write_stamped("2020-01-01", write, &policy)?,
+            covered,
+            "{write:?}"
+        );
+    }
     Ok(())
 }
 
@@ -158,9 +154,9 @@ fn the_second_occurrence_is_in_grace_only_on_the_local_clock() -> TestResult {
     Ok(())
 }
 
-/// Checks that an exact match succeeds even when its grace would exceed year 9999.
+/// Checks that writes within the last minute of year 9999 still get their grace period.
 #[test]
-fn a_grace_period_can_overflow_the_last_year() -> TestResult {
+fn write_grace_applies_through_the_last_year() -> TestResult {
     let policy = utc(OFFSET)?;
     let stamp = "9999-12-31T23:59:30+00:00";
     let time = UNIX_EPOCH + Duration::from_secs(253_402_300_770);
@@ -170,108 +166,12 @@ fn a_grace_period_can_overflow_the_last_year() -> TestResult {
         &policy
     )?);
     assert!(stamp::last_write_stamped(stamp, time, &policy)?);
-    assert!(stamp::last_write_stamped(stamp, time + Duration::from_secs(1), &policy).is_err());
+    assert!(stamp::last_write_stamped(
+        stamp,
+        time + Duration::from_secs(1),
+        &policy
+    )?);
     let outside = UNIX_EPOCH + Duration::from_secs(i64::MAX.unsigned_abs());
     assert!(stamp::last_write_stamped(stamp, outside, &policy).is_err());
-    Ok(())
-}
-
-/// Checks that a merge over an empty base takes the earliest creation and latest update.
-#[test]
-fn offsets_can_reverse_the_order_on_the_clock() -> TestResult {
-    let policy = utc(OFFSET)?;
-    // 10:30 on our clock is 08:30 UTC, half an hour before their stamp.
-    let ours = "---\r\ncreated: 2026-01-01T10:30:00+02:00\r\n\
-        updated: >- # keep\r\n  2026-01-01T10:30:00+02:00\r\n---\r\nOurs.";
-    let theirs = "---\ncreated: 2026-01-01T09:00:00Z\n\
-        updated: 2026-01-01T09:00:00Z\n---\nTheirs.\n";
-    let updated = "---\r\ncreated: 2026-01-01T10:30:00+02:00\r\n\
-        updated: 2026-01-01T09:00:00Z # keep\r\n---\r\nOurs.";
-    let created = "---\ncreated: 2026-01-01T10:30:00+02:00\n\
-        updated: 2026-01-01T09:00:00Z\n---\nTheirs.\n";
-
-    let (left, right) = stamp::settle_stamps("", ours, theirs, &policy)?;
-    assert_eq!(left, updated);
-    assert_eq!(right, created);
-
-    let base = "---\ncreated: 2025-01-01T00:00:00Z\n---\n";
-    let (left, right) = stamp::settle_stamps(base, ours, theirs, &policy)?;
-    assert_eq!(left, updated);
-    assert_eq!(right, theirs);
-    Ok(())
-}
-
-/// Checks that a merge changes only the stamp, preserving marks, anchors and comments.
-#[test_case("2026-01-01", "'2026-01-02'", "2026-01-02"; "theirs later")]
-#[test_case("'2026-01-02'", "2026-01-01", "2026-01-02"; "ours later")]
-#[test_case("'2026-01-02'", "2026-01-02", "2026-01-02"; "same date")]
-#[test_case("'2026-01-02'", "'2026-01-02'", "'2026-01-02'"; "same spelling")]
-fn competing_stamps_merge_despite_different_quotes(
-    ours: &str,
-    theirs: &str,
-    expected: &str,
-) -> TestResult {
-    let page = |prefix: &str, stamp: &str| {
-        format!(
-            "---\n{prefix}name: page\ndesc: Keep \u{feff}this.\n\
-             updated: &day {stamp} # keep\nwhen: *day\n---\n"
-        )
-    };
-    let marks = "\u{feff}\u{feff}\u{feff}\n";
-    let (left, right) =
-        stamp::settle_stamps("", &page(marks, ours), &page("", theirs), &utc("%Y-%m-%d")?)?;
-    assert_eq!(left, page(marks, expected));
-    assert_eq!(right, page("", expected));
-    Ok(())
-}
-
-/// Checks that a comment edit on a shared stamp stays a one-sided change for Git.
-#[test]
-fn a_comment_alone_keeps_the_original_quotes() -> TestResult {
-    let base = "---\nupdated: '2026-01-01'\n---\n";
-    let ours = "---\nupdated: '2026-01-01' # note\n---\n";
-    let (left, right) = stamp::settle_stamps(base, ours, base, &utc("%Y-%m-%d")?)?;
-    assert_eq!(left, ours);
-    assert_eq!(right, base);
-    Ok(())
-}
-
-/// Checks that an equal instant keeps our spelling on both sides.
-#[test]
-fn a_tie_keeps_our_offset_spelling() -> TestResult {
-    let ours = "---\nupdated: 2026-01-01T10:00:00+0100\n---\nLeft";
-    let theirs = "---\nupdated: 2026-01-01T09:00:00Z\n---\nRight";
-    let (left, right) = stamp::settle_stamps("", ours, theirs, &utc(OFFSET)?)?;
-    assert_eq!(left, ours);
-    assert_eq!(right, "---\nupdated: 2026-01-01T10:00:00+0100\n---\nRight");
-    Ok(())
-}
-
-/// Checks that an absent or invalid stamp leaves only its own key unsettled.
-#[test_case(""; "missing update")]
-#[test_case("updated: yesterday\n"; "invalid update")]
-fn one_bad_stamp_does_not_block_the_other(update: &str) -> TestResult {
-    let ours = format!("---\ncreated: 2026-01-02\n{update}---\nLeft");
-    let theirs = "---\ncreated: 2026-01-01\nupdated: 2026-01-03\n---\nRight";
-    let (left, right) = stamp::settle_stamps("", &ours, theirs, &utc("%Y-%m-%d")?)?;
-    assert_eq!(left, format!("---\ncreated: 2026-01-01\n{update}---\nLeft"));
-    assert_eq!(right, theirs);
-    Ok(())
-}
-
-/// Checks that local stamps compare by wall time even across a skipped hour.
-#[test]
-fn a_later_local_time_can_be_an_earlier_instant() -> TestResult {
-    let policy = mountain(LOCAL)?;
-    let skipped = "2020-03-08T02:30:00";
-    let Some(StampMoment::Zoned(time)) = stamp::stamp_instant(skipped, &policy) else {
-        anyhow::bail!("a skipped time belongs to the wiki's zone");
-    };
-    assert_eq!(time.timestamp_micros(), Some(1_583_659_800_000_000)); // 09:30 UTC
-    let ours = "---\nupdated: 2020-03-08T03:10:00\n---\nLeft"; // 09:10 UTC
-    let theirs = format!("---\nupdated: {skipped}\n---\nRight");
-    let (left, right) = stamp::settle_stamps("", ours, &theirs, &policy)?;
-    assert_eq!(left, ours);
-    assert_eq!(right, "---\nupdated: 2020-03-08T03:10:00\n---\nRight");
     Ok(())
 }

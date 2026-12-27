@@ -48,9 +48,7 @@ fn help_describes_the_public_interface() -> TestResult {
             "{name}: {root}"
         );
     }
-    for private in ["_merge", "_probe"] {
-        assert!(!root.contains(private), "{root}");
-    }
+    assert!(!root.contains("_merge"), "{root}");
     assert_eq!(help(&["-h"])?, root);
     assert_eq!(help(&["help"])?, root);
 
@@ -122,8 +120,6 @@ fn a_bad_argument_precedes_startup_errors() -> TestResult {
     let sandbox = Sandbox::new()?;
     for (args, reason) in [
         (&["unknown"][..], "unrecognized subcommand"),
-        #[cfg(not(feature = "probe"))]
-        (&["_probe", "--list"], "unrecognized subcommand"),
         (&["install", "--version"], "--version"),
         (&["--install-completion"], "--install-completion"),
         (&["--show-completion"], "--show-completion"),

@@ -18,6 +18,7 @@ rustix = { workspace = true, features = ["fs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+similar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 wiki-format.workspace = true
@@ -25,6 +26,5 @@ wiki-pytext.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true
-fastrand.workspace = true
 proptest.workspace = true
 test-case.workspace = true

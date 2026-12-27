@@ -19,7 +19,6 @@ use crate::context::Context;
 use crate::filesystem::FileId;
 use crate::link::Noticed;
 use crate::link::SkipCause;
-use crate::lint::CheckFileError;
 use crate::lint::CheckedFile;
 use crate::lint::Issue;
 use crate::lint::IssueKind;
@@ -270,7 +269,7 @@ impl<'a> Checks<'a> {
     }
 
     fn wiki_name(&self, path: &str, block: &Frontmatter) -> Result<Option<Issue>, LintError> {
-        let name = block.name().map_err(CheckFileError::from)?;
+        let name = block.name()?;
         let Some(name) = name.filter(|name| !name.is_empty()) else {
             return Ok(None);
         };
@@ -337,10 +336,7 @@ impl<'a> Checks<'a> {
             };
             fields
         };
-        let desc = fields
-            .planned_desc
-            .as_ref()
-            .map_err(|error| CheckFileError::from(error.clone()))?;
+        let desc = fields.planned_desc.as_ref().map_err(Clone::clone)?;
         Ok(desc.as_deref().is_some_and(wiki_format::is_authored))
     }
 }

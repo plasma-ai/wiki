@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use serde::Serialize;
+
 use crate::temporal::ResolvedDate;
 
 mod body;
@@ -31,16 +33,16 @@ pub(crate) use source::parse_atx_heading;
 /// Byte offsets are half-open (`[byte_start, byte_end)`) against the original
 /// UTF-8 file on disk (before CRLF normalization). Line numbers are 1-based
 /// and inclusive (`line_start..=line_end`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct SourceSpan {
-    /// Start byte offset in the original file (inclusive).
-    pub byte_start: u64,
-    /// End byte offset in the original file (exclusive).
-    pub byte_end: u64,
     /// First physical line number (1-based, inclusive).
     pub line_start: usize,
     /// Last physical line number (1-based, inclusive).
     pub line_end: usize,
+    /// Start byte offset in the original file (inclusive).
+    pub byte_start: u64,
+    /// End byte offset in the original file (exclusive).
+    pub byte_end: u64,
 }
 
 impl SourceSpan {
@@ -54,17 +56,21 @@ impl SourceSpan {
 }
 
 /// Structured page metadata surfaced alongside retrieval evidence.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PageMeta {
     /// Display title (frontmatter `title`/`name` or page stem).
     pub title: String,
     /// Normalized event date (`YYYY-MM-DD`) when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event_date: Option<String>,
     /// Event timestamp in UTC microseconds when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event_at: Option<i64>,
     /// Document `created` timestamp in UTC microseconds when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
     /// Document `updated` timestamp in UTC microseconds when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
 }
 

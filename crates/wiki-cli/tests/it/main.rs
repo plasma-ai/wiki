@@ -19,8 +19,6 @@ mod map;
 mod matching;
 mod merge;
 mod new;
-#[cfg(feature = "probe")]
-mod probe;
 mod ranking;
 mod read;
 mod relations;

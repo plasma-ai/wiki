@@ -1,8 +1,7 @@
 //! Full-text page search over a cached SQLite FTS5 index.
 //!
 //! Every search refreshes the whole wiki, then ranks only pages in scope.
-//! The page index is separate from the passage index and from the 1.x
-//! database and its journals.
+//! The page and passage indexes refresh independently.
 
 use std::io;
 use std::num::NonZeroU64;
@@ -15,8 +14,9 @@ use std::sync::LazyLock;
 use rusqlite::Connection;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
+use serde::Serialize;
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
-use wiki_format::ReadFieldError;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
 use wiki_pytext::re::Flags;
@@ -24,10 +24,10 @@ use wiki_pytext::re::Pattern;
 use wiki_pytext::repr;
 use wiki_pytext::text;
 
+use crate::cache::CACHE;
 use crate::context::Context;
 use crate::context::Interrupted;
 use crate::context::from_interruptible;
-use crate::counts::CACHE;
 use crate::evidence::EvidenceHit;
 use crate::evidence::PageMeta;
 use crate::filesystem::WriteAtomicError;
@@ -71,7 +71,7 @@ pub const DEFAULT_SNIPPET_TOKENS: u32 = 12;
 pub const MAX_SNIPPET_TOKENS: u32 = 64;
 
 /// The page database in the cache directory.
-pub(crate) const DATABASE: &str = "search.v2.db";
+pub(crate) const DATABASE: &str = "pages.db";
 
 /// BM25 weights in FTS5 column order. Title, description, headings and
 /// tags each outweigh the body.
@@ -103,7 +103,7 @@ pub struct Query<'a> {
 }
 
 /// A page a search finds.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Found {
     /// The page below the wiki's root, as spelled on disk.
     pub path: String,
@@ -229,7 +229,7 @@ pub enum SearchError {
         path: RelativePath,
         /// Why its field cannot be read.
         #[source]
-        error: ReadFieldError,
+        error: FieldError,
     },
     /// Preparing, locking or removing a cache file failed.
     #[error("cannot prepare the search index at {}", path::diagnostic(.path))]
@@ -283,6 +283,15 @@ pub enum SearchError {
 
 from_interruptible!(SearchError, ResolveNameError, Scope);
 from_interruptible!(SearchError, WalkError, Walk);
+
+impl SearchError {
+    pub(crate) fn gitignore(error: WriteAtomicError) -> Self {
+        match error {
+            WriteAtomicError::Interrupted(interrupted) => Self::Interrupted(interrupted),
+            error => Self::Gitignore(error),
+        }
+    }
+}
 
 /// Returns up to `limit` matching pages, best first, breaking ties by path.
 ///
@@ -603,7 +612,7 @@ struct IndexedTitle {
 }
 
 /// Joins the stem, name and title once each. Equal fields share a range.
-fn indexed_title(stem: &str, block: &Frontmatter) -> Result<IndexedTitle, ReadFieldError> {
+fn indexed_title(stem: &str, block: &Frontmatter) -> Result<IndexedTitle, FieldError> {
     let name = block.name()?.unwrap_or_default();
     let title = block.title()?;
     let mut text = stem.to_owned();

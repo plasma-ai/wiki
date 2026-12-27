@@ -10,7 +10,6 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use test_case::test_case;
-use wiki_pytext::json::INT_MAX_STR_DIGITS;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
@@ -472,7 +471,7 @@ fn regex_hints_precede_the_error_and_do_not_change_the_answer() -> TestResult {
     let hints = "hint: An unescaped '[[' opens a character class; match a wikilink with '\\[\\['.\n\
                  hint: A doubled '--', '&&', '~~' or '||' inside a character class is not a \
                  set operation; escape each character to match it as written.\n";
-    check_match(&sandbox, &["[[][a&&b]"], "page.md\n", hints)?;
+    check_match(&sandbox, &["[a||b]?[[][a&&b]"], "page.md\n", hints)?;
 
     let bad = "[[][a&&b](";
     let error =
@@ -503,13 +502,10 @@ fn regex_hints_precede_the_error_and_do_not_change_the_answer() -> TestResult {
 fn refused_patterns_produce_one_safe_diagnostic() -> TestResult {
     let sandbox = wiki(&[("pair.md", "[aa\n")])?;
     let pair = r"[[](a)\1";
-    let digits = INT_MAX_STR_DIGITS + 1;
-    let count = format!("[[]a{{{}}}", "9".repeat(digits));
-    let too_long = format!("value has {digits} digits");
     check_match(&sandbox, &[pair, "--quiet"], "pair.md\n", "")?;
     for (pattern, reason) in [
         (pair, "unsupported construct: backreference under flag i"),
-        (count.as_str(), too_long.as_str()),
+        ("a{99999999999999999999}", "repetition number is too large"),
         ("[z-\n]", "bad character range"),
         ("[z-\x1b]", "bad character range"),
     ] {

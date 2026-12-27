@@ -222,15 +222,20 @@ fn an_unused_tag_prefix_cannot_hide_deep_nesting(prefix: &str) {
 fn node_tags_and_depth_errors_follow_source_order() {
     let nest = |depth| format!("{}x{}", "[".repeat(depth), "]".repeat(depth));
     let directive = "%TAG !e! tag:%C0%80\n---";
-    for body in [
-        format!("{directive} !e!map {{k: {}}}", nest(102)),
-        format!("{directive} {{k: !<%C0%80> {}}}", nest(101)),
-        format!("k: {}!<%C0%80> [x{}", "[".repeat(100), "]".repeat(101)),
+    for (body, line, offset) in [
+        (format!("{directive} !e!map {{k: {}}}", nest(102)), 3, 4),
+        (format!("{directive} {{k: !<%C0%80> {}}}", nest(101)), 3, 0),
+        (
+            format!("k: {}!<%C0%80> [x{}", "[".repeat(100), "]".repeat(101)),
+            2,
+            0,
+        ),
     ] {
         let block = Block::compose(&format!("---\n{body}\n---"));
+        let reason = format!("invalid UTF-8 at byte {offset} of the expanded YAML tag");
         assert_eq!(
             block.issues,
-            [issue(1, IssueCause::Parse, "invalid start byte")],
+            [issue(line, IssueCause::Parse, &reason)],
             "{body:?}"
         );
     }

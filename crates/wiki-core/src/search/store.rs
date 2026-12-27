@@ -18,12 +18,10 @@ use rustix::fs::Access;
 use rustix::fs::access;
 use rustix::io::Errno;
 
+use crate::cache;
+use crate::cache::CACHE;
 use crate::context::Context;
-use crate::counts::CACHE;
-use crate::counts::GITIGNORE;
-use crate::filesystem;
 use crate::filesystem::FileId;
-use crate::filesystem::WriteAtomicError;
 use crate::notice::Notice;
 use crate::relative::RelativePath;
 use crate::search::DATABASE;
@@ -166,15 +164,7 @@ fn open(cache: &Path, context: Context<'_>) -> Result<Connection, SearchError> {
             schema::inspect(&connection.transaction()?)?;
         }
     }
-    let gitignore = cache.join(".gitignore");
-    if !gitignore.exists() {
-        filesystem::write_atomic(&gitignore, GITIGNORE.as_bytes(), context).map_err(|error| {
-            match error {
-                WriteAtomicError::Interrupted(interrupted) => SearchError::Interrupted(interrupted),
-                error => SearchError::Gitignore(error),
-            }
-        })?;
-    }
+    cache::ensure_gitignore(cache, context).map_err(SearchError::gitignore)?;
     if files.readonly {
         return Ok(Connection::open("")?);
     }

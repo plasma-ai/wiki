@@ -20,10 +20,10 @@ Use uv to install the latest stable version from PyPI.
    $ uv tool install plasma-wiki
    $ wiki --version
 
-``pipx install plasma-wiki`` works too. This guide covers **wiki 2.0**. While
-2.0 is in preview, an unpinned install selects 1.x. Once the first release
-candidate is available, try ``uv tool install plasma-wiki==2.0.0rc1``. Check
-``wiki --version`` in your project too, since it can pin a different version.
+``pipx install plasma-wiki`` works too. This guide covers **wiki 2.0**. Check
+``wiki --version`` in your project, since it can pin a different version.
+If the stable release is still 1.x, you can try a preview by passing the
+path to a 2.0 wheel for your platform to ``uv tool install``.
 
 The installers need Python 3.11 or newer. The 2.0 wheels contain a native binary
 for macOS on Apple silicon and Linux on x86-64 and ARM64 (glibc 2.17+ or musl
@@ -101,9 +101,9 @@ The command sets up:
   community plugin downloaded at setup time and the bundled Wiki Root Links
   plugin copied from the package. The Restricted Mode step in the hint above
   is the one manual action Obsidian requires. See :doc:`/guide/obsidian`.
-- ``wiki/.wiki/cache/`` — a word-count cache with its own ``.gitignore``.
-  Search indexes and optional snapshots also live here. See
-  :doc:`/guide/structure` before clearing the cache.
+- ``wiki/.wiki/cache/`` — word counts, search indexes and any saved
+  snapshots share this directory. Wiki gives it its own ``.gitignore``.
+  See :doc:`/guide/structure` before clearing it.
 - In a git repository, the merge driver for ``_index.md`` files and pages,
   registered in the local git config and named in ``.gitattributes`` — the
   repository root's for indexes, ``wiki/.gitattributes`` for pages. See

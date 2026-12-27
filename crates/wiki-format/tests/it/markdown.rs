@@ -80,10 +80,10 @@ fn an_unfinished_comment_cannot_expose_a_code_sample() {
 /// Checks that a four-column indentation after a blank line starts code only outside a list.
 #[test]
 fn indented_list_and_paragraph_continuations_remain_visible() {
-    let text = "\tcode\n    more\n\n1. Tea\n\n\titem\nParagraph\n    wraps\n\n  \tcode\nEnd";
+    let text = "\tcode\n    more\n\n1.\tTea\n\n\titem\nParagraph\n    wraps\n\n  \tcode\nEnd";
     assert_eq!(
         mask_indented_code(text),
-        "\n\n\n1. Tea\n\n\titem\nParagraph\n    wraps\n\n\nEnd"
+        "\n\n\n1.\tTea\n\n\titem\nParagraph\n    wraps\n\n\nEnd"
     );
 }
 

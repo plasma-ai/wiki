@@ -76,12 +76,10 @@ impl GitInputs {
             "--is-inside-work-tree",
             "--show-cdup",
             "--git-path",
-            "info/attributes",
-            "--git-path",
-            "info/exclude",
+            "info",
         ];
         let worktree = git
-            .stdout(start, &args, None, context)?
+            .read(start, &args, context)?
             .and_then(|output| Worktree::from_rev_parse(path, start, &output));
         Ok(Self { worktree })
     }
@@ -200,7 +198,9 @@ struct Worktree {
 
 impl Worktree {
     fn from_rev_parse(path: &Path, start: &Path, output: &[u8]) -> Option<Self> {
-        let mut lines = output.split(|&byte| byte == b'\n');
+        // Only the first two fields are line-oriented. The shared info
+        // directory of a linked worktree can itself contain newlines.
+        let mut lines = output.splitn(3, |&byte| byte == b'\n');
         // Inside the Git directory itself there is no worktree root.
         if lines.next()? != b"true" {
             return None;
@@ -211,14 +211,15 @@ impl Worktree {
                 .take_while(|&folder| folder != start)
                 .count(),
         );
-        let private_file = |name: &[u8]| {
-            let name = Path::new(OsStr::from_bytes(name));
-            let shown = path::diagnostic(&Path::new(&lead).join(name)).into_owned();
-            (start.join(name), shown)
+        let info = Path::new(OsStr::from_bytes(lines.next()?));
+        let private_file = |name: &str| {
+            let file = info.join(name);
+            let shown = path::diagnostic(&Path::new(&lead).join(&file)).into_owned();
+            (start.join(file), shown)
         };
         let private = RuleFiles {
-            attributes: private_file(lines.next()?),
-            ignores: private_file(lines.next()?),
+            attributes: private_file("attributes"),
+            ignores: private_file("exclude"),
         };
         Some(Self {
             path: path.to_path_buf(),

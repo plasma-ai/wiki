@@ -5,15 +5,14 @@ use std::thread;
 use proptest::prelude::*;
 use test_case::test_case;
 use wiki_pytext::time::DateTime;
-use wiki_pytext::time::Directive;
 use wiki_pytext::time::Format;
 use wiki_pytext::time::InvalidFormatError;
 use wiki_pytext::time::StrptimeError;
-use wiki_pytext::time::TzInfo;
+use wiki_pytext::time::TimeZone;
 
 use crate::support::TestResult;
 
-/// Checks that either offset directive reads old and new stamps at the same instant.
+/// Checks that either offset directive accepts both compact and colon-separated offsets.
 #[test_case("%z"; "compact directive")]
 #[test_case("%:z"; "colon directive")]
 fn offsets_locate_midnight_at_the_epoch(directive: &str) -> TestResult {
@@ -30,7 +29,7 @@ fn offsets_locate_midnight_at_the_epoch(directive: &str) -> TestResult {
         ("-23:59:59.999999", 86_399_999_999, "-23:59:59.999999"),
     ] {
         let stamp = format!("1970-01-01T00:00:00{offset}");
-        let moment = DateTime::strptime(&stamp, &format)?;
+        let moment = DateTime::strptime(&stamp, &format)?.expect("a full timestamp");
         assert_eq!(moment.timestamp_micros(), Some(micros), "{stamp}");
         assert_eq!(moment.strftime(&colon), expected, "{stamp}");
         assert_eq!(
@@ -42,21 +41,22 @@ fn offsets_locate_midnight_at_the_epoch(directive: &str) -> TestResult {
     Ok(())
 }
 
-/// Checks that literal punctuation, Unicode digits and omitted fields follow strptime.
-#[test_case("%Y [%m.%d] %%", "２０２４\t[2.29] %", "2024-02-29T00:00:00"; "leap day")]
-#[test_case("It's (%H:%M)", "IT\u{2bc}S\u{3000}( 8:٥)", "1900-01-01T08:05:00"; "clock alone")]
-#[test_case("%d %% %%", " 3 % %", "1900-01-03T00:00:00"; "repeated literal percent")]
-fn missing_fields_take_the_python_defaults(
-    format: &str,
-    stamp: &str,
-    expected: &str,
-) -> TestResult {
-    let moment = DateTime::strptime(stamp, &Format::new(format)?)?;
-    assert_eq!(moment.timestamp_micros(), None);
+/// Checks that missing clock fields default to midnight but a missing year never dates a page.
+#[test]
+fn partial_stamps_only_yield_a_date_when_the_year_is_known() -> TestResult {
+    let date = DateTime::strptime("２０２４\t[2.29] %", &Format::new("%Y [%m.%d] %%")?)?
+        .expect("a calendar date");
+    assert_eq!(date.timestamp_micros(), None);
     assert_eq!(
-        moment.strftime(&Format::new("%Y-%m-%dT%H:%M:%S%z")?),
-        expected
+        date.strftime(&Format::new("%Y-%m-%dT%H:%M:%S%z")?),
+        "2024-02-29T00:00:00"
     );
+    for (format, stamp) in [
+        ("It's (%H:%M)", "IT\u{2bc}S\u{3000}( 8:٥)"),
+        ("%d %% %%", " 3 % %"),
+    ] {
+        assert!(DateTime::strptime(stamp, &Format::new(format)?)?.is_none());
+    }
     Ok(())
 }
 
@@ -67,11 +67,12 @@ fn missing_fields_take_the_python_defaults(
 #[test_case("%:x", "%:"; "unknown colon directive")]
 #[test_case("%Y%:", "%:"; "terminal colon")]
 fn unsupported_directives_are_named(text: &str, expected: &str) {
-    let InvalidFormatError::Unsupported { directive } = Format::new(text).expect_err("bad format");
-    assert_eq!(directive, expected);
+    assert!(
+        matches!(Format::new(text), Err(InvalidFormatError::Unsupported { directive }) if directive == expected)
+    );
 }
 
-/// Checks that a malformed offset or a repeated offset directive is diagnosed.
+/// Checks that an offset has consistent separators and is shorter than a day.
 #[test]
 fn offset_colons_and_ranges_are_checked() -> TestResult {
     let offset = Format::new("%z")?;
@@ -86,10 +87,6 @@ fn offset_colons_and_ranges_are_checked() -> TestResult {
         );
     }
     assert!(matches!(read("z"), Err(StrptimeError::Unmatched)));
-    assert!(matches!(
-        DateTime::strptime("+0530 +05:30", &Format::new("%z %:z")?),
-        Err(StrptimeError::Repeated(Directive::ColonOffset))
-    ));
     Ok(())
 }
 
@@ -110,7 +107,7 @@ fn a_period_is_literal_and_a_final_newline_is_extra_text() -> TestResult {
 
 /// Checks that a syntactically valid date or time may still be outside the calendar.
 #[test_case("%Y", "0000"; "year zero")]
-#[test_case("%m-%d", "02-29"; "default year 1900")]
+#[test_case("%m-%d", "02-30"; "no year makes February this long")]
 #[test_case("%Y-%m-%d", "2023-02-29"; "not a leap year")]
 #[test_case("%S", "60"; "leap second")]
 fn impossible_dates_are_refused(format: &str, stamp: &str) -> TestResult {
@@ -139,11 +136,19 @@ fn a_shared_format_keeps_each_readers_instant() -> TestResult {
         let before = scope.spawn(move || read("1969-12-31T23:59:59Z"));
         let after = scope.spawn(move || read("1970-01-01T05:30:01+05:30"));
         assert_eq!(
-            before.join().expect("reader panicked")?.timestamp_micros(),
+            before
+                .join()
+                .expect("reader panicked")?
+                .expect("a full timestamp")
+                .timestamp_micros(),
             Some(-1_000_000)
         );
         assert_eq!(
-            after.join().expect("reader panicked")?.timestamp_micros(),
+            after
+                .join()
+                .expect("reader panicked")?
+                .expect("a full timestamp")
+                .timestamp_micros(),
             Some(1_000_000)
         );
         Ok(())
@@ -165,8 +170,8 @@ proptest! {
     ) {
         let separator = parts.concat();
         let format = Format::new(&format!("%Y-%m-%d{separator}%H:%M:%S%:z"))?;
-        let text = DateTime::fromtimestamp(seconds, &TzInfo::UTC)?.strftime(&format);
-        let read = DateTime::strptime(&text, &format)?;
+        let text = DateTime::from_unix_seconds(seconds, &TimeZone::UTC)?.strftime(&format);
+        let read = DateTime::strptime(&text, &format)?.expect("a full timestamp");
         prop_assert_eq!(read.timestamp_micros(), Some(seconds * 1_000_000));
     }
 }

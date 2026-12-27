@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use wiki_pytext::float;
 use wiki_pytext::text;
+use wiki_pytext::unicode;
 
 use crate::counts;
 use crate::counts::Counts;
@@ -48,40 +48,41 @@ impl Rows for Text {
     }
 }
 
-/// Defers the last row until its separator is known. This lets `splitlines`
-/// recognize a trailing CR and the next separator as a single CRLF.
+/// Counts the displayed text a row at a time, including separators between rows.
 #[derive(Default)]
 pub(super) struct Summary {
-    pending: String,
+    buffer: String,
     lines: usize,
     chars: usize,
     words: usize,
-    has_row: bool,
-}
-
-impl Summary {
-    fn count_pending(&mut self) {
-        self.lines += text::splitlines(&self.pending).count();
-        self.chars += text::len(&self.pending);
-        self.words += text::split(&self.pending).count();
-        self.pending.clear();
-    }
+    last: Option<char>,
 }
 
 impl Rows for Summary {
     type Output = MapStat;
 
     fn row(&mut self, write: impl FnOnce(&mut String)) {
-        if self.has_row {
-            self.pending.push('\n');
-            self.count_pending();
+        self.buffer.clear();
+        if self.last.is_some() {
+            self.buffer.push('\n');
         }
-        write(&mut self.pending);
-        self.has_row = true;
+        write(&mut self.buffer);
+        self.words += text::split(&self.buffer).count();
+        for c in self.buffer.chars() {
+            // A CR at the end of the truncation mark can pair with the row separator.
+            let crlf = c == '\n' && self.last == Some('\r');
+            if !crlf && unicode::LINE_BREAK.contains(c) {
+                self.lines += 1;
+            }
+            self.chars += 1;
+            self.last = Some(c);
+        }
     }
 
     fn finish(mut self, markerless: bool) -> MapStat {
-        self.count_pending();
+        if self.last.is_some_and(|c| !unicode::LINE_BREAK.contains(c)) {
+            self.lines += 1;
+        }
         MapStat {
             lines: self.lines,
             chars: self.chars,
@@ -133,16 +134,11 @@ impl<'a> View<'a> {
                     .get(child.path.as_ref())
                     .copied()
                     .unwrap_or_default();
-                let _ = write!(
-                    out,
-                    " ({}/{})",
-                    float::format_words(index),
-                    float::format_words(tree)
-                );
+                let _ = write!(out, " ({}/{})", word_count(index), word_count(tree));
             }
             Target::File { page, .. } if self.options.words => {
                 let words = page.as_deref().map_or(0, count);
-                let _ = write!(out, " ({})", float::format_words(words));
+                let _ = write!(out, " ({})", word_count(words));
             }
             _ => {}
         }
@@ -186,5 +182,31 @@ impl<'a> View<'a> {
         };
         out.truncate(start + text::offset(&out[start..], keep));
         out.push_str(mark);
+    }
+}
+
+/// Abbreviates word counts to the nearest tenth, rounding halfway up.
+/// Round from the original count at each scale so that 999,950 becomes
+/// `1.0m` without rounding a second time from thousands.
+fn word_count(words: u64) -> String {
+    const STEP: u128 = 1_000;
+    const TENTHS: u128 = 10;
+
+    let raw = u128::from(words) * TENTHS;
+    let mut rounded = raw;
+    let mut scale = 1;
+    let mut suffix = "";
+    for unit in ["k", "m", "b", "t"] {
+        if rounded < STEP * TENTHS {
+            break;
+        }
+        suffix = unit;
+        scale *= STEP;
+        rounded = (raw + scale / 2) / scale;
+    }
+    if suffix.is_empty() {
+        words.to_string()
+    } else {
+        format!("{}.{}{suffix}", rounded / TENTHS, rounded % TENTHS)
     }
 }

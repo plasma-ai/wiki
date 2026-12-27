@@ -1,6 +1,5 @@
 //! YAML errors and findings with line numbers in the original file.
 
-use wiki_pytext::codec::UnicodeDecodeError;
 use wiki_pytext::text;
 use wiki_yaml::Mark;
 use wiki_yaml::ReadError;
@@ -8,7 +7,7 @@ use wiki_yaml::ReadError;
 use crate::frontmatter::FENCE;
 use crate::patterns;
 
-// PyYAML's composer reports these problems independently of libyaml.
+// Errors detected while composing nodes from the parser's events.
 const UNDEFINED_ALIAS: &str = "found undefined alias";
 const DUPLICATE_ANCHOR: &str = "found duplicate anchor";
 const SINGLE_DOCUMENT: &str = "expected a single document in the stream";
@@ -86,14 +85,19 @@ pub(super) enum ComposeError {
         second: Mark,
     },
     /// A tag's percent escapes decode to invalid UTF-8.
-    #[error("the tag of a node is no UTF-8 text")]
-    Tag(#[source] UnicodeDecodeError),
+    #[error("invalid UTF-8 at byte {offset} of the expanded YAML tag")]
+    Tag {
+        /// The node that uses this tag.
+        mark: Mark,
+        /// Byte offset in the tag after expanding directives and escapes.
+        offset: usize,
+    },
 }
 
 impl ComposeError {
     /// Maps a parser position in the YAML body to a one-based file line.
     pub(super) fn into_issue(self, body: &str, offset: usize) -> BlockIssue {
-        let end = text::rstrip_chars(body, "\n").len();
+        let end = body.trim_end_matches('\n').len();
         // At end of input a problem mark points beyond the faulty construct.
         // Use its opening mark instead, when the loader supplies one.
         let location =
@@ -126,7 +130,7 @@ impl ComposeError {
             }
             Self::Read(ReadError::Reader { problem, .. }) => (problem, None),
             Self::Read(error @ ReadError::Memory) => (error.to_string(), None),
-            Self::Tag(error) => (error.reason().to_string(), None),
+            error @ Self::Tag { mark, .. } => (error.to_string(), Some(mark)),
             Self::UndefinedAlias { mark } => (UNDEFINED_ALIAS.to_owned(), Some(mark)),
             Self::DuplicateAnchor { first, second } => {
                 let line = newlines(&body[..first.offset]) + offset + 1;

@@ -214,10 +214,6 @@ fn shares_skills(
 /// route still needs, including those elided by `..`. A missing suffix can
 /// be created, but a missing component before `..` would leave the route
 /// broken even after creating the destination.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "compare physical directories even on case-insensitive volumes"
-)]
 pub(super) fn resolve<E: From<PathError>>(
     path: &Path,
     required: &mut Vec<PathBuf>,

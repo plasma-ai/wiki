@@ -140,10 +140,6 @@ pub static FORMATTER_ESCAPE: LazyLock<Pattern> =
 /// A top-level heading at column zero in an index.
 pub static H1_LINE: LazyLock<Pattern> = LazyLock::new(|| compiled(r"^#\s", Flags::default()));
 
-/// Leading node properties, each followed by whitespace.
-pub static PROPERTIES_THEN_SPACE: LazyLock<Pattern> =
-    LazyLock::new(|| compiled(r"^(?:[&!]\S*\s+)+", Flags::default()));
-
 /// A block scalar header with optional comment, capturing the indicators
 /// and the indentation digit.
 pub static BLOCK_HEADER: LazyLock<Pattern> =
@@ -241,10 +237,6 @@ pub static KEY_PREFIX: LazyLock<Pattern> = LazyLock::new(|| {
 pub static BARE_BLOCK_HEADER: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"[|>][-+0-9]*", Flags::default()));
 
-/// A trailing comment starting at the beginning of a value or after whitespace.
-pub static COMMENT_TAIL: LazyLock<Pattern> =
-    LazyLock::new(|| compiled(r"(?:^|\s)(#.*)$", Flags::default()));
-
 /// A comment after blanks.
 pub static COMMENT_LINE: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"[ \t]*#", Flags::default()));
@@ -292,15 +284,7 @@ pub fn valued_extent(key: &str) -> Arc<Pattern> {
     })
 }
 
-/// Returns the pattern for a quoted or bare key after optional node properties.
-///
-/// The match ends at the colon and requires a blank or end of line after
-/// it. Patterns for whole blocks avoid this lookahead as in [`field_extent`].
-pub fn key_pattern(key: &str) -> String {
-    format!(r"{}(?=[ \t]|$)", key_colon(key))
-}
-
-/// The shared prefix of [`key_pattern`] and the whole-block patterns.
+/// Matches a quoted or bare key after optional node properties.
 fn key_colon(key: &str) -> String {
     let spelled = re::escape(key);
     format!(r#"^\ufeff*(?:[&!]\S*[ \t]+)*(?:"{spelled}"|\'{spelled}\'|{spelled})[ \t]*:"#)
@@ -482,7 +466,19 @@ pub static IMPLICIT_VALUE: LazyLock<Pattern> =
 pub static IMPLICIT_YAML: LazyLock<Pattern> =
     LazyLock::new(|| compiled(r"^(?:!|&|\*)$", Flags::default()));
 
-/// Named captures for dates and times accepted by [`IMPLICIT_TIMESTAMP`].
+/// Numeric spellings other YAML readers can assign a type even when
+/// the YAML 1.1 resolver treats them as text. This includes leading zeros,
+/// exponent notation without a decimal point and explicit octal prefixes.
+pub(crate) static NUMERIC_TEXT: LazyLock<Pattern> = LazyLock::new(|| {
+    compiled(
+        r"^[-+]?(?:0[bB][01_]+ | 0[oO][0-7_]+ | 0[xX][0-9a-fA-F_]+
+                   |(?:[0-9][0-9_]*(?:\.[0-9_]*)? | \.[0-9][0-9_]*)(?:[eE][-+]?[0-9_]+)?)$",
+        VERBOSE,
+    )
+});
+
+/// Components of a plain timestamp. A reader can also recognize a short
+/// date such as `2024-2-1` without the time.
 ///
 /// The date has year, month and day. A time adds hour, minute, second,
 /// optional fractional digits and an optional UTC offset (`Z` or signed

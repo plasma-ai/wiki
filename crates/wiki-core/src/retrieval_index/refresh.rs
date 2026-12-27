@@ -93,30 +93,23 @@ impl<'a> Survey<'a> {
         context: Context<'_>,
     ) -> Result<(), SearchError> {
         let mut statement = connection.prepare(
-            "SELECT id, path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
-             dev, ino, size, digest FROM pages",
+            "SELECT path, mtime_sec, mtime_nsec, ctime_sec, ctime_nsec,
+             size, dev, ino, id, digest FROM pages",
         )?;
         let mut rows = statement.query(())?;
         while let Some(row) = rows.next()? {
             context.check_interrupt()?;
-            let path = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
             let Some(entry) = self.pending.get_mut(path) else {
                 if !self.skipped.contains(path) {
-                    self.removed.push(row.get(0)?);
+                    self.removed.push(row.get(8)?);
                 }
                 continue;
             };
-            let signature = Signature {
-                mtime: (row.get(2)?, row.get(3)?),
-                ctime: (row.get(4)?, row.get(5)?),
-                dev: row.get::<_, i64>(6)?.cast_unsigned(),
-                ino: row.get::<_, i64>(7)?.cast_unsigned(),
-                size: row.get::<_, i64>(8)?.cast_unsigned(),
-            };
-            if signature == entry.signature {
+            if Signature::from_row(row)? == entry.signature {
                 self.pending.remove(path);
             } else {
-                entry.previous = Some((row.get(0)?, row.get(9)?));
+                entry.previous = Some((row.get(8)?, row.get(9)?));
             }
         }
 

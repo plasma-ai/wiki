@@ -69,7 +69,7 @@ fn a_page_becomes_a_section() -> TestResult {
         output.stderr,
         format!(
             "{CLOCK_WARNING}Added 2 new links\nPruned 1 broken link\n\
-             Recreated .wiki/cache/ (derived counts cache)\nCreated topics/tools/_index.md.\n"
+             Recreated .wiki/cache/\nCreated topics/tools/_index.md.\n"
         )
     );
 
@@ -147,7 +147,7 @@ fn creation_sweeps_the_parent_once() -> TestResult {
         output.stderr,
         format!(
             "{EXTRA}Adopted 1 bare page (frontmatter added)\nAdded 3 new links\n\
-             Recreated .wiki/cache/ (derived counts cache)\nCreated topics/raw data/_index.md.\n"
+             Recreated .wiki/cache/\nCreated topics/raw data/_index.md.\n"
         )
     );
     let index = fs::read_to_string(folder.join("_index.md"))?;
@@ -208,7 +208,7 @@ fn repeated_skips_point_to_the_preview_unless_quiet(args: &[&str], ending: &str)
         output.stderr,
         format!(
             "warning: Skipped 2 invalid names\nAdded 1 new link\n\
-             Recreated .wiki/cache/ (derived counts cache)\n{ending}"
+             Recreated .wiki/cache/\n{ending}"
         )
     );
     Ok(())
@@ -331,7 +331,7 @@ fn nested_wikis_stop_the_sweep_before_conflict_checks() -> TestResult {
     )?;
     fs::create_dir(root.join("_config"))?;
     fs::write(root.join("_config/settings.json"), "{}")?;
-    refused(&sandbox, "topics/tools", "Legacy wiki layout")
+    refused(&sandbox, "topics/tools", "Found _config/settings.json")
 }
 
 /// Checks that a symlink is identified even if the same path is also excluded.

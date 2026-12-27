@@ -17,8 +17,6 @@ use std::path::PathBuf;
 
 use include_dir::Dir;
 use include_dir::DirEntry;
-use wiki_pytext::codec;
-use wiki_pytext::json::LoadError;
 use wiki_pytext::path;
 use wiki_pytext::repr;
 use wiki_pytext::text;
@@ -46,7 +44,6 @@ mod plugins;
 mod settings;
 
 pub use crate::obsidian::check::check_vault;
-pub use crate::obsidian::settings::merge_settings;
 
 /// The environment variable that disables plugin downloads.
 pub const OFFLINE_MODE: &str = "OFFLINE_MODE";
@@ -59,7 +56,7 @@ const PLUGINS: &str = "plugins";
 #[derive(Debug, thiserror::Error)]
 #[error("{OFFLINE_MODE} must be \"true\" or \"false\", got {shown}.")]
 pub struct OfflineModeError {
-    /// The value, as Python's `repr` writes it.
+    /// The original value, quoted for display.
     shown: String,
 }
 
@@ -76,7 +73,7 @@ pub enum ConfigError {
     #[error(transparent)]
     Folder(#[from] MakeFoldersError),
     /// A filesystem operation failed while reading, checking or restoring a path.
-    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+    #[error("{}: {error}", path::py_repr(.path))]
     Io {
         /// The file or folder the failed call names.
         path: PathBuf,
@@ -88,26 +85,6 @@ pub enum ConfigError {
     NotFile {
         /// The file, below the root.
         path: PathBuf,
-    },
-    /// Preflight found a non-regular file in a staged plugin.
-    #[error(
-        "Cannot install the Obsidian config: {} is not a regular file.",
-        path::diagnostic(.path)
-    )]
-    NotRegular {
-        /// The file, below the root.
-        path: PathBuf,
-    },
-    /// Preflight could not open a staged plugin file for reading.
-    #[error(
-        "Cannot install the Obsidian config: {} cannot be read ({reason}).",
-        path::diagnostic(.path)
-    )]
-    Unreadable {
-        /// The file, below the root.
-        path: PathBuf,
-        /// Why it cannot be read, as Python's `strerror` gives it.
-        reason: String,
     },
     /// A file or broken link occupies a required folder.
     #[error(
@@ -171,9 +148,6 @@ pub enum ConfigError {
     /// A file cannot be written.
     #[error(transparent)]
     Write(WriteAtomicError),
-    /// A staged integer exceeds Python's digit limit. The message omits the path.
-    #[error("{0}")]
-    StagedJson(LoadError),
     /// A staged or installed file is not UTF-8 or does not parse as JSON.
     #[error("Malformed JSON in {}: {reason}", path::diagnostic(.name))]
     MalformedJson {
@@ -182,7 +156,7 @@ pub enum ConfigError {
         /// Why decoding or parsing failed.
         reason: String,
     },
-    /// The top-level JSON values have incompatible types, named as in Python.
+    /// The top-level JSON values have incompatible types.
     #[error("Cannot merge {source_kind} into {target_kind}: {}", path::diagnostic(.name))]
     Merge {
         /// The kind of the staged value.
@@ -218,40 +192,16 @@ from_interruptible!(ConfigError, WriteAtomicError, Write);
 /// # Errors
 ///
 /// Returns [`OfflineModeError`] for any other value.
-pub fn is_offline(value: Option<&OsStr>) -> Result<bool, OfflineModeError> {
-    let bytes = value.unwrap_or_default().as_bytes();
-    let Ok(value) = str::from_utf8(bytes) else {
-        return Err(OfflineModeError {
-            shown: repr::py_repr_code_points(stripped_lower(bytes).into_iter()),
-        });
-    };
-    let value = text::lower(text::strip(value));
-    match value.as_str() {
-        "true" => Ok(true),
-        "false" | "" => Ok(false),
+pub(crate) fn is_offline(value: Option<&OsStr>) -> Result<bool, OfflineModeError> {
+    let value = value.unwrap_or_default();
+    match value.to_str().map(text::strip) {
+        Some("") => Ok(false),
+        Some(word) if word.eq_ignore_ascii_case("true") => Ok(true),
+        Some(word) if word.eq_ignore_ascii_case("false") => Ok(false),
         _ => Err(OfflineModeError {
-            shown: repr::py_repr(&value),
+            shown: repr::py_repr_bytes(value.as_bytes()),
         }),
     }
-}
-
-/// Undecodable bytes in an environment value are Python surrogate escapes.
-/// Each one stops whitespace stripping and breaks the context for lowering
-/// a Greek capital sigma.
-fn stripped_lower(bytes: &[u8]) -> Vec<u32> {
-    let mut points = Vec::new();
-    for (index, chunk) in bytes.utf8_chunks().enumerate() {
-        let mut valid = chunk.valid();
-        if index == 0 {
-            valid = text::lstrip(valid);
-        }
-        if chunk.invalid().is_empty() {
-            valid = text::rstrip(valid);
-        }
-        points.extend(text::lower(valid).chars().map(u32::from));
-        points.extend(codec::decode_surrogateescape(chunk.invalid()));
-    }
-    points
 }
 
 /// Seeds a missing `.wiki/obsidian/` from the bundled template.
@@ -277,7 +227,7 @@ pub fn seed_template(root: &Path, context: Context<'_>) -> Result<(), ConfigErro
 /// Call [`check_vault`] before writing. Setup restores a missing wiki settings
 /// file, seeds the template, then copies the staged plugins and installs their
 /// managed releases. It reads and merges all top-level JSON files before
-/// writing any of them (see [`merge_settings`]). It enables the bundled plugins
+/// writing any of them. It enables the bundled plugins
 /// and supplies missing `app.json` defaults without overriding user choices.
 ///
 /// `offline` is the value of [`OFFLINE_MODE`]. `curl` runs in `env`.
@@ -345,7 +295,7 @@ fn visible<'a>(dir: &Dir<'a>) -> impl Iterator<Item = (&'a OsStr, &'a DirEntry<'
     })
 }
 
-/// Sorts visible names by Python code point, including surrogate escapes.
+/// Returns visible entries in filename order.
 fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
     let mut names = Vec::new();
     for entry in fs::read_dir(folder).with_path(folder)? {
@@ -354,10 +304,7 @@ fn sorted_names(folder: &Path) -> Result<Vec<OsString>, ConfigError> {
             names.push(name);
         }
     }
-    names.sort_by(|first, second| {
-        codec::decode_surrogateescape(first.as_bytes())
-            .cmp(codec::decode_surrogateescape(second.as_bytes()))
-    });
+    names.sort_unstable();
     Ok(names)
 }
 
@@ -389,19 +336,17 @@ fn check_link(root: &Path, path: &Path, links: &TrackedLinks<'_>) -> Result<(), 
     })
 }
 
-/// Opens without waiting for a FIFO writer. Regular reads ignore `O_NONBLOCK`.
-fn open_nonblocking(path: &Path) -> io::Result<fs::File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-}
-
-fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
+/// Uses the same open and file-type checks for preflight and copying.
+/// Regular files ignore `O_NONBLOCK`. A FIFO cannot make setup wait for a writer.
+fn open_regular(root: &Path, path: &Path) -> Result<fs::File, ConfigError> {
     let not_file = || ConfigError::NotFile {
         path: below(root, path),
     };
-    let mut file = match open_nonblocking(path) {
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path);
+    let file = match opened {
         // Opening a Unix socket fails with ENXIO on Linux and EOPNOTSUPP on macOS.
         Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EOPNOTSUPP)) => {
             return Err(not_file());
@@ -412,6 +357,11 @@ fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
     if !file.metadata().with_path(path)?.is_file() {
         return Err(not_file());
     }
+    Ok(file)
+}
+
+fn read_regular(root: &Path, path: &Path) -> Result<Vec<u8>, ConfigError> {
+    let mut file = open_regular(root, path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).with_path(path)?;
     Ok(bytes)

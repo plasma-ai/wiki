@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::str;
 
-use wiki_pytext::path::PurePath;
+use wiki_format::FieldError;
 use wiki_pytext::text;
 use wiki_pytext::time::OutOfRangeError;
 use wiki_pytext::unicode;
@@ -27,7 +27,6 @@ use crate::plan::Position;
 use crate::relative::RelativePath;
 use crate::settings::TimestampPolicy;
 use crate::stamp;
-use crate::stamp::StampError;
 
 mod head;
 
@@ -53,17 +52,16 @@ impl Status {
 pub enum EditedError {
     /// The `updated` stamp of the working file or HEAD cannot be read.
     #[error(transparent)]
-    Stamp(#[from] StampError),
-    /// The last write time or the end of the stamp's grace period falls
-    /// outside the range of Python's `datetime`.
-    #[error("date value out of range")]
+    Stamp(#[from] FieldError),
+    /// The file's modification time cannot be expressed as a wiki timestamp.
+    #[error("file modification time is outside years 1–9999")]
     OutOfRange(OutOfRangeError),
     /// A startup or I/O failure from [`Git::run`].
     #[error(transparent)]
     Git(RunChildError),
-    /// A requested object has no complete `git cat-file --batch` header.
-    #[error("subsection not found")]
-    BatchCutShort,
+    /// Git did not return a complete header and payload for an object.
+    #[error("invalid or incomplete response from git cat-file --batch")]
+    InvalidBatch,
     /// The run was asked to stop.
     #[error(transparent)]
     Interrupted(#[from] Interrupted),
@@ -74,9 +72,9 @@ from_interruptible!(EditedError, RunChildError, Git);
 /// Lists tracked changes in `scope` relative to the wiki at `root`.
 ///
 /// Includes staged and unstaged changes. Omits deleted paths even if a
-/// local draft now occupies the path. The plan cannot use names with a
-/// newline or a non-UTF-8 wiki path. A missing repository, missing Git
-/// or unsuccessful command gives an empty list.
+/// local draft now occupies the path. Only the wiki-relative path needs
+/// to be UTF-8. A missing repository, missing Git or an unsuccessful
+/// command gives an empty list.
 ///
 /// # Errors
 ///
@@ -119,21 +117,16 @@ pub fn status(
     if entries.peek().is_none() {
         return Ok(Status::default());
     }
-    // Git names paths from the repository root. Count components before
-    // decoding the wiki-relative suffix, since the prefix can be non-UTF-8.
+    // Status paths start at the repository root. Git ends every nonempty
+    // prefix with a slash. Count separators so neither Unicode normalization
+    // nor a newline in an enclosing folder can change which path we read.
     let Some(prefix) = git.read(root, &["rev-parse", "--show-prefix"], context)? else {
         return Ok(Status::default());
     };
-    let depth = PurePath::new(&String::from_utf8_lossy(&prefix))
-        .parts()
-        .count();
+    let depth = prefix.iter().filter(|&&byte| byte == b'/').count();
     let names = entries
-        .filter(|entry| !entry.contains(&b'\n'))
         .filter_map(|entry| {
-            let name = entry
-                .splitn(depth + 1, |&byte| byte == b'/')
-                .nth(depth)
-                .unwrap_or_default();
+            let name = entry.splitn(depth + 1, |&byte| byte == b'/').nth(depth)?;
             str::from_utf8(name).ok().map(str::to_owned)
         })
         .collect();
@@ -150,7 +143,7 @@ pub fn status(
 ///
 /// Returns [`EditedError::Stamp`] for an unreadable stamp,
 /// [`EditedError::OutOfRange`] for an unrepresentable time, or
-/// [`EditedError::BatchCutShort`], [`EditedError::Git`] or
+/// [`EditedError::InvalidBatch`], [`EditedError::Git`] or
 /// [`EditedError::Interrupted`] if the read of HEAD fails.
 pub(crate) fn edited_since_stamp(
     git: &Git,
@@ -199,10 +192,10 @@ impl Candidate<'_> {
         if head == self.text {
             return Ok(false);
         }
-        let Some(stamp) = stamp::updated_stamp(Some(self.text))? else {
+        let Some(stamp) = stamp::updated_stamp(self.text)? else {
             return Ok(false);
         };
-        if stamp::updated_stamp(Some(&head))?.as_deref() != Some(stamp.as_str()) {
+        if stamp::updated_stamp(&head)?.as_deref() != Some(stamp.as_str()) {
             return Ok(false);
         }
         // The writer skips files that disappeared after planning.

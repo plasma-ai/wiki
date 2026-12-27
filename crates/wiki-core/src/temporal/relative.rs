@@ -8,12 +8,12 @@ use wiki_pytext::unicode;
 use crate::clock::MICROS_PER_DAY;
 use crate::temporal;
 use crate::temporal::DateRange;
-use crate::temporal::MAX_DAYS_PER_MONTH;
 use crate::temporal::ResolvedDate;
 use crate::temporal::TemporalIntent;
 
 const DAYS_PER_WEEK: i64 = 7;
 const MONTHS_PER_YEAR: i64 = 12;
+const MAX_DAYS_PER_MONTH: i64 = 31;
 const MAX_DAYS_PER_YEAR: i64 = 366;
 
 /// Only ranking extends beyond the longest possible calendar period.

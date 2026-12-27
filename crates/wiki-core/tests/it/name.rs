@@ -11,10 +11,8 @@ use test_case::test_case;
 use wiki_core::Context;
 use wiki_core::RelativePath;
 use wiki_core::name;
-use wiki_core::name::ReadRootNameError;
 use wiki_core::name::RefuseNestedWikiError;
 use wiki_core::name::ResolveNameError;
-use wiki_core::read::ReadError;
 use wiki_core::walk::WalkError;
 
 use crate::support;
@@ -113,8 +111,8 @@ fn row_targets_distinguish_files_and_directory_aliases() -> TestResult {
         assert_eq!(name::target_page(root, target), Some(root.join("tool.md")));
     }
     let page = RelativePath::new("app.config.md")?;
-    assert_eq!(name::path_to_name(root, &page)?, "app.config");
-    assert_eq!(name::link_target(&page).as_deref(), Some("app.config"));
+    assert_eq!(name::page_stem(&page), Some("app.config"));
+    assert_eq!(name::page_stem(&RelativePath::root()), None);
     assert_eq!(
         name::target_page(root, "../notes/app.config"),
         Some(root.join("../notes/app.config.md"))
@@ -376,29 +374,8 @@ fn managed_paths_require_plain_relative_names() -> TestResult {
     Ok(())
 }
 
-/// Checks that a missing name falls back to the folder while a damaged index fails.
-#[test]
-fn root_name_prefers_the_index() -> TestResult {
-    let wiki = Wiki::named("notes", &[])?;
-    let index = wiki.root.join("_index.md");
-    let root = RelativePath::root();
-    let name = || name::path_to_name(&wiki.root, &root);
-    assert_eq!(name()?, "notes");
-    fs::write(&index, "---\ndesc: unnamed\n---\n")?;
-    assert_eq!(name()?, "notes");
-    fs::write(&index, "---\nname: Library\n---\n")?;
-    assert_eq!(name()?, "Library");
-    fs::write(&index, b"---\nname: \xe9\n---\n")?;
-    assert!(matches!(
-        name(),
-        Err(ReadRootNameError::Read(ReadError::Decode { start: 10, .. }))
-    ));
-    assert_eq!(name::link_target(&root), None);
-    Ok(())
-}
-
 /// Checks that a link to an undecodable path permits a direct read but cannot
-/// supply a managed scope or an implicit root name.
+/// supply a managed scope.
 #[cfg(target_os = "linux")]
 #[test]
 fn undecodable_folder_can_be_read_but_not_named() -> TestResult {
@@ -415,12 +392,5 @@ fn undecodable_folder_can_be_read_but_not_named() -> TestResult {
         matches!(wiki.scope("cafe"), Err(ResolveNameError::Walk(WalkError::NotUtf8 { path, at: 3 }))
         if path == Path::new(name))
     );
-    let root = RelativePath::root();
-    assert!(
-        matches!(name::path_to_name(&folder, &root), Err(ReadRootNameError::NotUtf8 { path, at: 3 })
-        if path == folder)
-    );
-    fs::write(folder.join("_index.md"), "---\nname: Cafe\n---\n")?;
-    assert_eq!(name::path_to_name(&folder, &root)?, "Cafe");
     Ok(())
 }

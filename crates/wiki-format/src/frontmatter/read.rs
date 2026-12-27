@@ -7,6 +7,7 @@ use wiki_pytext::text;
 use wiki_yaml::ScalarStyle;
 
 use crate::frontmatter::BYTE_ORDER_MARK;
+use crate::frontmatter::FieldError;
 use crate::frontmatter::Frontmatter;
 use crate::frontmatter::ScalarTag;
 use crate::frontmatter::block;
@@ -36,15 +37,6 @@ pub enum LineKey<'a> {
     Unkeyed,
     /// The key from YAML composition, regardless of its spelling in the file.
     Composed(&'a str),
-}
-
-/// An error reading a field from its source lines.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ReadFieldError {
-    /// A collection's field has no key line, as when the last line of an
-    /// open block holds the whole collection.
-    #[error("the field of {0:?} holds no key line")]
-    NoKeyLine(String),
 }
 
 impl Frontmatter {
@@ -176,7 +168,7 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`ReadFieldError::NoKeyLine`] when a collection's field
+    /// Returns [`FieldError`] when a collection's field
     /// has no key line.
     ///
     /// # Panics
@@ -184,7 +176,7 @@ impl Frontmatter {
     /// Panics where the line grammar reads the block and the pattern built
     /// for `key` is past the gateway's size limit, as it is for a key of
     /// about 514,000 bytes or more.
-    pub fn read_field(&self, key: &str) -> Result<Option<Cow<'_, str>>, ReadFieldError> {
+    pub fn read_field(&self, key: &str) -> Result<Option<Cow<'_, str>>, FieldError> {
         let Some(block) = self.readable_block() else {
             return Ok(self
                 .read_field_lines(key)
@@ -201,7 +193,9 @@ impl Frontmatter {
                 };
                 let key_line = text.split('\n').next().unwrap_or_default();
                 if !key_line.contains(':') {
-                    return Err(ReadFieldError::NoKeyLine(key.to_owned()));
+                    return Err(FieldError {
+                        key: key.to_owned(),
+                    });
                 }
                 let Some(text) = grammar::collection_text(text) else {
                     return Ok(None);
@@ -211,7 +205,7 @@ impl Frontmatter {
             FieldValue::Scalar(scalar) => match scalar.style {
                 // The final line breaks of a block scalar are its chomping.
                 ScalarStyle::Literal | ScalarStyle::Folded => {
-                    Cow::Borrowed(text::rstrip_chars(&scalar.text, "\n"))
+                    Cow::Borrowed(scalar.text.trim_end_matches('\n'))
                 }
                 // A bare key with no value reads as no value.
                 ScalarStyle::Plain if scalar.text.is_empty() => return Ok(None),
@@ -230,8 +224,8 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
-    pub fn name(&self) -> Result<Option<String>, ReadFieldError> {
+    /// Returns [`FieldError`] where [`Self::read_field`] does.
+    pub fn name(&self) -> Result<Option<String>, FieldError> {
         Ok(self.read_field("name")?.map(|value| join_lines(&value)))
     }
 
@@ -242,8 +236,8 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
-    pub fn title(&self) -> Result<String, ReadFieldError> {
+    /// Returns [`FieldError`] where [`Self::read_field`] does.
+    pub fn title(&self) -> Result<String, FieldError> {
         self.label("title")
     }
 
@@ -253,8 +247,8 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
-    pub fn desc(&self) -> Result<Option<Cow<'_, str>>, ReadFieldError> {
+    /// Returns [`FieldError`] where [`Self::read_field`] does.
+    pub fn desc(&self) -> Result<Option<Cow<'_, str>>, FieldError> {
         self.read_field("desc")
     }
 
@@ -265,14 +259,14 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`ReadFieldError::NoKeyLine`] where [`Self::read_field`] does.
-    pub fn category(&self) -> Result<String, ReadFieldError> {
+    /// Returns [`FieldError`] where [`Self::read_field`] does.
+    pub fn category(&self) -> Result<String, FieldError> {
         self.label("category")
     }
 
     /// Headings and index labels occupy one line. Check the reset spelling
     /// before reading the text, while quotes still distinguish `'null'`.
-    fn label(&self, key: &str) -> Result<String, ReadFieldError> {
+    fn label(&self, key: &str) -> Result<String, FieldError> {
         if self.is_unset_field(key) {
             return Ok(String::new());
         }
@@ -333,7 +327,7 @@ impl Frontmatter {
 /// line grammar, including spaces and escaped or doubled quotes. A composed
 /// key with an empty name has the same effect as [`LineKey::Unkeyed`].
 pub fn field_value<'l>(line: &'l str, key: LineKey<'_>) -> Cow<'l, str> {
-    let line = text::lstrip_chars(line, BYTE_ORDER_MARK);
+    let line = line.trim_start_matches(BYTE_ORDER_MARK);
     let opened = match key {
         LineKey::Unkeyed | LineKey::Composed("") => return Cow::Borrowed(text::strip(line)),
         LineKey::Grammar => None,

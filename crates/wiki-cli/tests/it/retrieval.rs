@@ -446,12 +446,7 @@ fn stemming_and_snapshots_use_a_separate_index() -> TestResult {
         assert_eq!(invalid.status.code(), Some(2), "{invalid}");
         assert_eq!(invalid.stdout, "");
     }
-    assert!(
-        !sandbox
-            .work()
-            .join(".wiki/cache/search.v2.db")
-            .try_exists()?
-    );
+    assert!(!sandbox.work().join(".wiki/cache/pages.db").try_exists()?);
     Ok(())
 }
 

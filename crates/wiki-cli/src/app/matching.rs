@@ -1,6 +1,5 @@
 //! The `match` command for regex searches over page bodies or frontmatter.
 
-use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::num::NonZeroUsize;
@@ -18,14 +17,16 @@ use wiki_core::matching::MatchOptions;
 use wiki_core::matching::MatchSort;
 use wiki_core::root::Inside;
 use wiki_core::walk::Listing;
-use wiki_pytext::re;
-use wiki_pytext::re::Hint;
+use wiki_pytext::re::Flags;
+use wiki_pytext::re::Hints;
+use wiki_pytext::re::Pattern;
 use wiki_pytext::text;
 
 use crate::app::args::time_filter;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
 use crate::app::output::Output;
+use crate::app::output::WriteError;
 use crate::app::root;
 use crate::app::root::RootArgs;
 use crate::config::Config;
@@ -184,17 +185,6 @@ impl MatchArgs {
             time: time_filter(self.after.as_deref(), self.before.as_deref())?,
         })
     }
-
-    /// Normalization preserves character offsets, so errors can show the input.
-    fn restore_pattern(&self, mut error: MatchError) -> MatchError {
-        if let MatchError::Invalid { pattern, .. }
-        | MatchError::Unsupported { pattern, .. }
-        | MatchError::Search { pattern, .. } = &mut error
-        {
-            pattern.clone_from(&self.pattern);
-        }
-        error
-    }
 }
 
 /// Matches the requested fields or body and reports a miss even in quiet mode.
@@ -207,22 +197,20 @@ pub(crate) fn run(
     let path = args.root.checked_path()?;
     let options = args.options()?;
     let resolved = root::resolve(output, config, path, Inside::Resolve, context)?;
-    let pattern = if args.normalize_flags && args.ignore_case {
-        re::normalize_inline_ignore_case(&args.pattern)
-    } else {
-        Cow::Borrowed(args.pattern.as_str())
+    let flags = Flags {
+        ignore_case: args.ignore_case,
+        ..Flags::default()
     };
-    let hints = re::hints(&pattern).map_err(MatchError::Digits)?;
+    let parsed = Pattern::parse(&args.pattern, flags, args.normalize_flags);
+    let hints = parsed.hints;
     let settings = config.settings(resolved.root);
-    let compiled = matching::compile(&settings, &pattern, args.ignore_case);
+    let compiled = matching::compile(&settings, parsed);
     // Hints precede syntax and settings errors. An unsupported pattern gets
     // only the engine's refusal.
     if !matches!(compiled, Err(MatchError::Unsupported { .. })) {
-        for hint in hints {
-            output.hint(hint_line(hint))?;
-        }
+        class_hints(output, hints)?;
     }
-    let search = compiled.map_err(|error| args.restore_pattern(error))?;
+    let search = compiled?;
     // Keep the simple scans for ordinary output, even with a byte limit.
     let mode = if options != MatchOptions::default() {
         MatchMode::Context(options, settings.timestamp().map_err(MatchError::Settings)?)
@@ -236,7 +224,7 @@ pub(crate) fn run(
     let fields = args.field.as_deref().map(fields);
     let mut listing = Listing::from_settings(&settings, &config.git);
     let name = args.name.as_deref().unwrap_or_default();
-    let Run { result, notices } = matching::match_mode(
+    let Run { result, notices } = matching::match_scope(
         &mut listing,
         &search,
         name,
@@ -246,7 +234,7 @@ pub(crate) fn run(
         context,
     );
     output.warnings(&notices)?;
-    let matched = result.map_err(|error| args.restore_pattern(error))?;
+    let matched = result?;
     if matched.is_empty() {
         output.notice("No matches found.")?;
         return Ok(CommandOutcome::Negative);
@@ -255,17 +243,19 @@ pub(crate) fn run(
     Ok(CommandOutcome::Success)
 }
 
-/// Returns the diagnostic shared by `match` and the regex probe.
-pub(super) fn hint_line(hint: Hint) -> &'static str {
-    match hint {
-        Hint::NestedSet => {
-            "An unescaped '[[' opens a character class; match a wikilink with '\\[\\['."
-        }
-        Hint::SetOperation => {
-            "A doubled '--', '&&', '~~' or '||' inside a character class is not a \
-                set operation; escape each character to match it as written."
-        }
+/// Explains how to match ambiguous character class syntax literally.
+fn class_hints(output: &mut Output, hints: Hints) -> Result<(), WriteError> {
+    if hints.nested_set {
+        output
+            .hint("An unescaped '[[' opens a character class; match a wikilink with '\\[\\['.")?;
     }
+    if hints.set_operation {
+        output.hint(
+            "A doubled '--', '&&', '~~' or '||' inside a character class is not a \
+             set operation; escape each character to match it as written.",
+        )?;
+    }
+    Ok(())
 }
 
 /// Keeps empty keys and skips undecodable ones. An explicit field list always

@@ -2,22 +2,21 @@
 
 use std::fmt::Write as _;
 
+use serde::Serialize;
 use wiki_core::evidence::EvidenceHit;
 use wiki_core::evidence::PageMeta;
 use wiki_core::evidence::Passage;
+use wiki_core::evidence::SourceSpan;
 use wiki_core::evidence::enforce_byte_budget;
 use wiki_core::retrieval;
 use wiki_core::search::EvidenceReport;
 use wiki_core::search::Found;
 use wiki_core::search::QueryMode;
-use wiki_pytext::json;
-use wiki_pytext::json::Int;
-use wiki_pytext::json::Value;
+use wiki_core::temporal::ResolvedDate;
 use wiki_pytext::text;
 
 use super::SearchArgs;
 use crate::app::outcome::CommandError;
-use crate::app::output::JSON;
 use crate::app::output::Output;
 use crate::app::output::WriteError;
 use crate::app::output::counted_list;
@@ -28,17 +27,7 @@ const INDENT: &str = "         ";
 /// Prints one snippet per page. JSON always includes the results list.
 pub(super) fn pages(output: &mut Output, found: Vec<Found>, json: bool) -> Result<(), WriteError> {
     if json {
-        let results = found
-            .into_iter()
-            .map(|page| {
-                Value::Dict(vec![
-                    ("path".to_owned(), Value::Str(page.path)),
-                    ("snippet".to_owned(), Value::Str(page.snippet)),
-                    ("score".to_owned(), Value::Float(page.score)),
-                ])
-            })
-            .collect();
-        return output.data(&json::dumps(&counted_list("results", results), JSON));
+        return output.data(&counted_list("results", &found));
     }
     for page in found {
         output.data(&format!(
@@ -58,7 +47,8 @@ pub(super) fn evidence(
     let render = |hits: &[EvidenceHit], truncated| {
         if args.json {
             let doc = evidence_document(args, hits, report.candidates, report.mode_used, truncated);
-            let mut rendered = json::dumps(&doc, JSON);
+            let mut rendered =
+                serde_json::to_string_pretty(&doc).expect("evidence serializes to JSON");
             rendered.push('\n');
             rendered
         } else {
@@ -87,118 +77,92 @@ pub(super) fn evidence(
     Ok(())
 }
 
-fn evidence_document(
+#[derive(Serialize)]
+struct Document<'a> {
+    results: Vec<Hit<'a>>,
+    summary: Summary,
+}
+
+#[derive(Serialize)]
+struct Summary {
+    results: usize,
+    candidates: usize,
+    mode: &'static str,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct Hit<'a> {
+    path: &'a str,
+    score: f64,
+    normalized_score: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<&'a PageMeta>,
+    passages: Vec<Excerpt<'a>>,
+}
+
+#[derive(Serialize)]
+struct Excerpt<'a> {
+    #[serde(flatten)]
+    span: SourceSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heading: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heading_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_date: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_field: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[ResolvedDate]>::is_empty")]
+    resolved_dates: &'a [ResolvedDate],
+    text: &'a str,
+}
+
+fn evidence_document<'a>(
     args: &SearchArgs,
-    hits: &[EvidenceHit],
+    hits: &'a [EvidenceHit],
     candidates: usize,
     mode_used: QueryMode,
     truncated: bool,
-) -> Value {
+) -> Document<'a> {
     let results = hits
         .iter()
-        .map(|hit| {
-            let mut fields = vec![
-                ("path".to_owned(), Value::Str(hit.path.clone())),
-                ("score".to_owned(), Value::Float(hit.score)),
-                (
-                    "normalized_score".to_owned(),
-                    Value::Float(hit.normalized_score),
-                ),
-            ];
-            if args.show_meta {
-                fields.push(("meta".to_owned(), metadata(&hit.meta)));
-            }
-            let passages = hit
+        .map(|hit| Hit {
+            path: &hit.path,
+            score: hit.score,
+            normalized_score: hit.normalized_score,
+            meta: args.show_meta.then_some(&hit.meta),
+            passages: hit
                 .passages
                 .iter()
-                .map(|passage| passage_document(passage, args.with_heading))
-                .collect();
-            fields.push(("passages".to_owned(), Value::List(passages)));
-            Value::Dict(fields)
+                .map(|passage| excerpt(passage, args.with_heading))
+                .collect(),
         })
         .collect();
-    Value::Dict(vec![
-        ("results".to_owned(), Value::List(results)),
-        (
-            "summary".to_owned(),
-            Value::Dict(vec![
-                ("results".to_owned(), Value::Int(Int::from(hits.len()))),
-                ("candidates".to_owned(), Value::Int(Int::from(candidates))),
-                ("mode".to_owned(), Value::Str(mode_used.as_str().to_owned())),
-                ("truncated".to_owned(), Value::Bool(truncated)),
-            ]),
-        ),
-    ])
+    Document {
+        results,
+        summary: Summary {
+            results: hits.len(),
+            candidates,
+            mode: mode_used.as_str(),
+            truncated,
+        },
+    }
 }
 
-fn metadata(meta: &PageMeta) -> Value {
-    let mut fields = vec![("title".to_owned(), Value::Str(meta.title.clone()))];
-    if let Some(date) = &meta.event_date {
-        fields.push(("event_date".to_owned(), Value::Str(date.clone())));
+fn excerpt(passage: &Passage, with_heading: bool) -> Excerpt<'_> {
+    Excerpt {
+        span: passage.span,
+        heading: passage.heading.as_deref().filter(|_| with_heading),
+        heading_line: passage.heading_line.filter(|_| with_heading),
+        event_date: passage.event_date.as_deref(),
+        match_field: passage.match_field.as_deref(),
+        role: passage.role.as_deref(),
+        resolved_dates: &passage.resolved_dates,
+        text: &passage.text,
     }
-    for (key, timestamp) in [
-        ("event_at", meta.event_at),
-        ("created_at", meta.created_at),
-        ("updated_at", meta.updated_at),
-    ] {
-        if let Some(timestamp) = timestamp {
-            fields.push((key.to_owned(), Value::Int(Int::from(timestamp))));
-        }
-    }
-    Value::Dict(fields)
-}
-
-fn passage_document(passage: &Passage, with_heading: bool) -> Value {
-    let mut fields = vec![
-        (
-            "line_start".to_owned(),
-            Value::Int(Int::from(passage.span.line_start)),
-        ),
-        (
-            "line_end".to_owned(),
-            Value::Int(Int::from(passage.span.line_end)),
-        ),
-        (
-            "byte_start".to_owned(),
-            Value::Int(Int::from(passage.span.byte_start)),
-        ),
-        (
-            "byte_end".to_owned(),
-            Value::Int(Int::from(passage.span.byte_end)),
-        ),
-    ];
-    if with_heading {
-        if let Some(heading) = &passage.heading {
-            fields.push(("heading".to_owned(), Value::Str(heading.clone())));
-        }
-        if let Some(line) = passage.heading_line {
-            fields.push(("heading_line".to_owned(), Value::Int(Int::from(line))));
-        }
-    }
-    for (key, value) in [
-        ("event_date", &passage.event_date),
-        ("match_field", &passage.match_field),
-        ("role", &passage.role),
-    ] {
-        if let Some(value) = value {
-            fields.push((key.to_owned(), Value::Str(value.clone())));
-        }
-    }
-    if !passage.resolved_dates.is_empty() {
-        let anchors = passage
-            .resolved_dates
-            .iter()
-            .map(|anchor| {
-                Value::Dict(vec![
-                    ("phrase".to_owned(), Value::Str(anchor.phrase.clone())),
-                    ("date".to_owned(), Value::Str(anchor.date.clone())),
-                ])
-            })
-            .collect();
-        fields.push(("resolved_dates".to_owned(), Value::List(anchors)));
-    }
-    fields.push(("text".to_owned(), Value::Str(passage.text.clone())));
-    Value::Dict(fields)
 }
 
 fn evidence_text(args: &SearchArgs, hits: &[EvidenceHit]) -> String {

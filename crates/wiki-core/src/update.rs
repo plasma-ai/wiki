@@ -8,10 +8,12 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use wiki_format::FieldError;
 use wiki_pytext::path;
 
 use crate::apply;
 use crate::apply::ApplyError;
+use crate::cache::CACHE;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
 use crate::context::Interrupted;
@@ -36,7 +38,6 @@ use crate::run::Run;
 use crate::settings::CheckSettingsError;
 use crate::settings::SETTINGS;
 use crate::settings::Settings;
-use crate::stamp::StampError;
 use crate::sweep;
 use crate::sweep::Asked;
 use crate::sweep::SweepError;
@@ -68,8 +69,7 @@ pub enum UpdateError {
     /// The scope crosses another wiki.
     #[error(transparent)]
     Nested(#[from] RefuseNestedWikiError),
-    /// A layout, settings or Git tracking check fails, or missing settings
-    /// cannot be restored.
+    /// A sweep check, stamp or settings restore fails.
     #[error(transparent)]
     Sweep(SweepError),
     /// Walking the tree fails.
@@ -89,7 +89,7 @@ pub enum UpdateError {
     Edited(EditedError),
     /// An edited file cannot be restamped.
     #[error(transparent)]
-    Stamp(#[from] StampError),
+    Stamp(#[from] FieldError),
     /// A planned write fails.
     #[error(transparent)]
     Apply(ApplyError),
@@ -190,7 +190,7 @@ pub fn refresh(
     walked: Option<&Tree>,
     context: Context<'_>,
 ) -> Run<Counts, CountsError> {
-    let cache = listing.root().join(counts::CACHE);
+    let cache = listing.root().join(CACHE);
     let missing = !cache.exists();
     let mut run = match walked {
         Some(tree) => counts::load_counts(listing, Some(tree), context),
@@ -200,7 +200,7 @@ pub fn refresh(
     // now exists and the root is still a plain folder.
     if run.result.is_ok() && missing && FileId::folder(listing.root()).is_some() && cache.is_dir() {
         run.notices.push(Notice::CacheRestore {
-            path: counts::CACHE.to_owned(),
+            path: CACHE.to_owned(),
         });
     }
     run
@@ -306,7 +306,7 @@ fn resolve_scope(
     };
     let root = listing.root();
     name::refuse_enclosing_wiki(root, &scope)?;
-    sweep::refuse_legacy_layout(root)?;
+    sweep::check_layout(root)?;
     let asked = sweep::refuse_lost_settings(listing.git(), root, asked, context)?;
     Ok((scope, asked))
 }
@@ -353,7 +353,7 @@ impl Publication<'_> {
     ) -> Result<Tree, UpdateError> {
         let root = listing.root();
         if self.restore.is_none() {
-            sweep::refuse_legacy_layout(root)?;
+            sweep::check_layout(root)?;
         }
         if tree.folders.is_empty() {
             check_folders(root, self.root_id, self.draft)?;

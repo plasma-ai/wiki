@@ -47,9 +47,7 @@ fn a_plan_sees_its_staged_pages_and_the_rest_of_the_tree() -> TestResult {
         error.to_string(),
         "price.md: not valid UTF-8 at byte 5; re-save the file as UTF-8"
     );
-    assert!(read::has_crlf(root, &edited)?);
     assert_eq!(read::current_text(root, &new, None)?, None);
-    assert!(!read::has_crlf(root, &new)?);
     assert!(matches!(
         read::read_text(root, &new),
         Err(ReadError::Os { error, .. }) if error.kind() == io::ErrorKind::NotFound
@@ -59,7 +57,7 @@ fn a_plan_sees_its_staged_pages_and_the_rest_of_the_tree() -> TestResult {
 
 /// Checks that a read refuses a directory and a FIFO without waiting for a writer.
 #[test]
-fn only_regular_files_can_supply_page_text_or_line_endings() -> TestResult {
+fn only_regular_files_can_supply_page_text() -> TestResult {
     let wiki = Wiki::new(&[])?;
     let root = &wiki.root;
     fs::create_dir(root.join("folder"))?;
@@ -68,7 +66,6 @@ fn only_regular_files_can_supply_page_text_or_line_endings() -> TestResult {
         let path = RelativePath::new(name)?;
         for result in [
             read::read_text(root, &path).map(drop),
-            read::has_crlf(root, &path).map(drop),
             read::current_text(root, &path, None).map(drop),
         ] {
             let error = result.expect_err("only regular files are readable");
@@ -95,7 +92,6 @@ fn a_link_cannot_redirect_a_resolved_page(replaced: &str) -> TestResult {
     symlink(outside, replaced)?;
     for result in [
         read::read_text(root, &path).map(drop),
-        read::has_crlf(root, &path).map(drop),
         read::current_text(root, &path, None).map(drop),
     ] {
         assert!(matches!(

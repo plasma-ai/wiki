@@ -1,7 +1,7 @@
 //! The one path from a command to stdout and stderr.
 
+use std::collections::BTreeMap;
 use std::error::Error as _;
-use std::fmt;
 use std::fs::File;
 use std::io;
 use std::io::BufWriter;
@@ -16,24 +16,14 @@ use anstyle::AnsiColor;
 use anstyle::Effects;
 use anstyle::Style;
 use clap::ColorChoice;
+use serde::Serialize;
 use wiki_core::notice::Level;
 use wiki_core::notice::Notice;
-use wiki_pytext::codec;
-use wiki_pytext::json::DumpOptions;
-use wiki_pytext::json::Int;
-use wiki_pytext::json::Value;
 
 use crate::app::outcome::CommandError;
 use crate::app::output::stream::Stream;
 
 mod stream;
-
-/// Public JSON reports use two-space indentation, original key order and UTF-8.
-pub(crate) const JSON: DumpOptions = DumpOptions {
-    indent: Some(2),
-    sort_keys: false,
-    ensure_ascii: false,
-};
 
 /// The style of the `error:` and `caused by:` labels.
 const ERROR: Style = AnsiColor::Red.on_default().effects(Effects::BOLD);
@@ -44,16 +34,21 @@ const WARNING: Style = AnsiColor::Yellow.on_default().effects(Effects::BOLD);
 /// The style of the `hint:` label.
 const HINT: Style = AnsiColor::Cyan.on_default().effects(Effects::BOLD);
 
-/// A list and its count under the same key in the summary.
-pub(crate) fn counted_list(key: &str, items: Vec<Value>) -> Value {
-    let count = Value::Int(Int::from(items.len()));
-    Value::Dict(vec![
-        (key.to_owned(), Value::List(items)),
-        (
-            "summary".to_owned(),
-            Value::Dict(vec![(key.to_owned(), count)]),
-        ),
-    ])
+/// Reports the list at the top level and its count under the same
+/// name in `summary`.
+pub(crate) fn counted_list<T: Serialize>(key: &str, items: &[T]) -> String {
+    #[derive(Serialize)]
+    struct Report<'a, T> {
+        #[serde(flatten)]
+        items: BTreeMap<&'a str, &'a [T]>,
+        summary: BTreeMap<&'a str, usize>,
+    }
+
+    let report = Report {
+        items: BTreeMap::from([(key, items)]),
+        summary: BTreeMap::from([(key, items.len())]),
+    };
+    serde_json::to_string_pretty(&report).expect("list entries serialize to JSON")
 }
 
 pub(crate) fn plural(count: usize) -> &'static str {
@@ -319,26 +314,15 @@ impl Output {
     }
 }
 
-/// A failed stdout write with Python-compatible OS error text.
+/// A failed stdout write with its operating system error.
 #[derive(Debug, thiserror::Error)]
+#[error("cannot write to stdout: {0}")]
 pub(crate) struct WriteError(io::Error);
 
 impl WriteError {
     /// Returns whether the reader closed the pipe, which is not a failure.
     pub(crate) fn is_closed_pipe(&self) -> bool {
         self.0.kind() == io::ErrorKind::BrokenPipe
-    }
-}
-
-impl fmt::Display for WriteError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.raw_os_error() {
-            Some(errno) if self.0.kind() == io::ErrorKind::WouldBlock => write!(
-                formatter,
-                "[Errno {errno}] write could not complete without blocking"
-            ),
-            _ => formatter.write_str(&codec::os_error_text(&self.0)),
-        }
     }
 }
 

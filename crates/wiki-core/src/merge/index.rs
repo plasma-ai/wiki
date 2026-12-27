@@ -9,10 +9,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
+use wiki_format::FieldError;
 use wiki_format::Frontmatter;
 use wiki_format::Index;
 use wiki_format::IndexDelimiter;
-use wiki_format::ReadFieldError;
 use wiki_format::patterns::H1_LINE;
 use wiki_pytext::text;
 use wiki_pytext::unicode;
@@ -116,8 +116,8 @@ fn can_copy(block: &Frontmatter, key: &str) -> bool {
         .split('\n')
         .enumerate()
         .filter_map(|(i, line)| {
-            let (name, value) = text::lstrip_chars(line, "\u{feff}").split_once(':')?;
-            (text::rstrip_chars(name, " \t") == key
+            let (name, value) = line.trim_start_matches('\u{feff}').split_once(':')?;
+            (name.trim_end_matches([' ', '\t']) == key
                 && (value.is_empty() || value.starts_with([' ', '\t', '\r'])))
             .then_some(i + 1)
         });
@@ -135,8 +135,8 @@ fn can_copy(block: &Frontmatter, key: &str) -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`ReadFieldError`] if the title or name cannot be read.
-pub fn canonicalize_index(text: &str) -> Result<Cow<'_, str>, ReadFieldError> {
+/// Returns [`FieldError`] if the title or name cannot be read.
+pub fn canonicalize_index(text: &str) -> Result<Cow<'_, str>, FieldError> {
     let lines: Vec<&str> = text.split('\n').collect();
     let start = wiki_format::split_page(text)
         .0

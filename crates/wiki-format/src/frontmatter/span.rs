@@ -58,7 +58,7 @@ impl Frontmatter {
         let key_at = self.key_at();
         let mut selected = false;
         for (index, line) in lines.iter().enumerate().take(end).skip(1) {
-            let line = text::lstrip_chars(line, BYTE_ORDER_MARK);
+            let line = line.trim_start_matches(BYTE_ORDER_MARK);
             let key = match &key_at {
                 Some(keys) => keys.get(&index).copied(),
                 None => grammar::key_of(line),

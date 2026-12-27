@@ -8,7 +8,6 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::path::PathBuf;
 
-use wiki_pytext::codec;
 use wiki_pytext::path;
 
 use crate::child::RunChildError;
@@ -57,7 +56,7 @@ pub enum MergeDriverError {
     #[error(transparent)]
     Git(RunChildError),
     /// An attributes file could not be read.
-    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+    #[error("{}: {error}", path::py_repr(.path))]
     Read {
         /// The file.
         path: PathBuf,
@@ -149,12 +148,9 @@ pub fn read_wiring(
 ) -> Result<Option<Wiring>, MergeDriverError> {
     let start = git::existing_ancestor(path);
     let rev_parse = |flag| -> Result<Option<PathBuf>, RunChildError> {
-        let output = git.stdout(start, &["rev-parse", flag], None, context)?;
-        Ok(output.map(|bytes| {
-            // A folder name may end in whitespace, even a newline.
-            let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
-            PathBuf::from(OsStr::from_bytes(path))
-        }))
+        Ok(git
+            .read(start, &["rev-parse", flag], context)?
+            .map(|bytes| PathBuf::from(OsStr::from_bytes(&bytes))))
     };
     let Some(repo) = rev_parse("--show-toplevel")? else {
         return Ok(None);
@@ -273,7 +269,7 @@ fn set(
     let (code, stderr) = finished.map_or((-1, Vec::new()), |call| {
         (
             call.status.code().unwrap_or(-1),
-            git::strip(&call.stderr).to_vec(),
+            call.stderr.trim_ascii().to_vec(),
         )
     });
     Err(MergeDriverError::Config {

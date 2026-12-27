@@ -148,7 +148,7 @@ fn note_row(note: &Notice) -> Option<Row> {
              checked"
         }
         Notice::PathUntrackable { .. } => {
-            "{n} indexed paths this machine's git ignores; their rows ship where the files cannot"
+            "Git ignores {n} indexed paths locally. Other clones may have broken links."
         }
         _ => return None,
     };
@@ -194,9 +194,7 @@ fn change_row(notice: &Notice) -> Option<Row> {
             check_one: "Would overwrite 1 link desc (page frontmatter descs win)",
             check_many: "Would overwrite {n} link descs (page frontmatter descs win)",
         },
-        Notice::PathUntrackable { .. } => Row::Note(
-            "{n} indexed paths this machine's git ignores; their rows ship where the files cannot",
-        ),
+        Notice::PathUntrackable { .. } => return note_row(notice),
         Notice::NameSkip { .. } => Row::Note("Skipped {n} invalid names"),
         Notice::WriteSkip { .. } => {
             Row::Note("Skipped {n} concurrently-edited files (re-run `wiki update`)")

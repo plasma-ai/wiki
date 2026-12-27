@@ -9,6 +9,7 @@ use test_case::test_case;
 
 use crate::support::Sandbox;
 use crate::support::TestResult;
+use crate::support::os_error;
 use crate::support::tree::tree;
 
 /// Checks that explicit paths and local directory links cannot turn the
@@ -145,9 +146,10 @@ fn an_update_requires_a_directory_at_each_hop() -> TestResult {
     fs::write(wiki.join(".wiki/settings.json"), "{}")?;
     fs::write(wiki.join("notes.md"), "Draft.\n")?;
     unix::fs::symlink("missing/../wiki", work.join("alias"))?;
+    let missing = os_error(libc::ENOENT);
     for (path, reason) in [
-        ("missing/../wiki", "No such file or directory"),
-        ("alias", "No such file or directory"),
+        ("missing/../wiki", missing.as_str()),
+        ("alias", missing.as_str()),
         (
             "wiki/notes.md",
             "No wiki at: [ROOT]/work/wiki/notes.md (not a directory)",
@@ -186,6 +188,36 @@ fn writers_refuse_a_second_link_inside_the_wiki(args: &[&str], directory: &str) 
     )
 }
 
+/// A broken ignore link must survive. Do not create an index that Git
+/// might add to the next commit while that link is in the way.
+#[test_case(&["map"]; "counts")]
+#[test_case(&["search", "walrus"]; "pages")]
+#[test_case(&["search", "walrus", "--unit", "passage"]; "passages")]
+fn cache_writers_preserve_local_ignore_rules(args: &[&str]) -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    let root = sandbox.work();
+    fs::write(root.join("notes.md"), "A walrus.\n")?;
+    let cache = root.join(".wiki/cache");
+    fs::create_dir(&cache)?;
+    let ignore = cache.join(".gitignore");
+    unix::fs::symlink("local-rules", &ignore)?;
+
+    let output = sandbox.run(args)?;
+    // Map can still report word counts without caching them.
+    assert_eq!(output.status.success(), args[0] == "map", "{output}");
+    assert_eq!(fs::read_link(&ignore)?, Path::new("local-rules"));
+    assert_eq!(fs::read_dir(&cache)?.count(), 1);
+
+    fs::remove_file(&ignore)?;
+    let rules = "# Local rules\n*\n";
+    fs::write(&ignore, rules)?;
+    let output = sandbox.run(args)?;
+    assert!(output.status.success(), "{output}");
+    assert_eq!(fs::read_to_string(&ignore)?, rules);
+    assert!(fs::read_dir(cache)?.count() > 1);
+    Ok(())
+}
+
 /// Checks that the count cache is protected only when map will write it.
 #[test]
 fn a_tracked_cache_blocks_word_counts_but_not_a_plain_map() -> TestResult {
@@ -222,7 +254,7 @@ fn search_refuses_every_tracked_database_link(suffix: &str) -> TestResult {
     fs::write(root.join("draft.md"), "Widgets.\n")?;
     sandbox.git(&root, &["init", "-q"])?;
     fs::create_dir(root.join(".wiki/cache"))?;
-    let file = format!(".wiki/cache/search.v2.db{suffix}");
+    let file = format!(".wiki/cache/pages.db{suffix}");
     let outside = sandbox.home().join("data");
     fs::write(&outside, b"\0other database\xff")?;
     unix::fs::symlink(outside, root.join(&file))?;
@@ -268,8 +300,8 @@ fn local_links_can_move_the_wiki_and_its_cache() -> TestResult {
         search.status.success() && search.stdout.contains("draft"),
         "{search}"
     );
-    assert!(cache.join("word_counts.v2.json").is_file());
-    assert!(cache.join("search.v2.db").is_file());
+    assert!(cache.join("counts.json").is_file());
+    assert!(cache.join("pages.db").is_file());
     assert_eq!(fs::read_link(wiki)?, Path::new("notes"));
     assert_eq!(fs::read_link(notes.join(".wiki/cache"))?, cache);
     Ok(())
@@ -433,19 +465,16 @@ fn a_tracked_vault_link_is_refused_while_it_is_still_dangling(name: &str) -> Tes
 }
 
 /// Checks that a vault settings link must resolve before plugins are installed.
-#[test_case("app.json", "Too many levels of symbolic links" ; "loop")]
-#[test_case("plugins/wiki-root-links/main.js", "No such file or directory" ; "missing bundled asset")]
-fn a_vault_settings_link_must_resolve_before_installation(
-    target: &str,
-    reason: &str,
-) -> TestResult {
+#[test_case("app.json", libc::ELOOP ; "loop")]
+#[test_case("plugins/wiki-root-links/main.js", libc::ENOENT ; "missing bundled asset")]
+fn a_vault_settings_link_must_resolve_before_installation(target: &str, errno: i32) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let root = sandbox.work();
     fs::create_dir(root.join(".obsidian"))?;
     unix::fs::symlink(target, root.join(".obsidian/app.json"))?;
     sandbox.assert_refused(
         sandbox.command(&["config"]),
-        &[".obsidian/app.json", reason],
+        &[".obsidian/app.json", &os_error(errno)],
     )
 }
 

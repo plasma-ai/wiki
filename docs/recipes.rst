@@ -410,9 +410,9 @@ Six environment notes ride along and count in the closing summary: a
 configured in the clone (the fresh-clone state — run ``wiki config``); index
 files mapped to ``merge=wiki`` while the wiki's pages are not (the pages merge
 as plain text — run ``wiki config`` and commit the file it writes); an
-indexed path this machine's personal ``core.excludesFile`` ignores (its
-generated row ships where the file cannot, so every other clone reds on a
-broken link); a ``git check-ignore`` probe that fails inside the enclosing
+indexed path that a personal Git rule ignores (committing the index alone
+can leave other clones with a broken link); a ``git check-ignore`` probe
+that fails inside the enclosing
 repository (git missing or broken), so indexing proceeds unfenced; a
 ``links.external`` entry naming no folder on this machine (links into it go
 unchecked); and any root-resolution diagnostic the command printed while

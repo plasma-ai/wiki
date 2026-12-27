@@ -14,7 +14,6 @@ use wiki_pytext::repr;
 use wiki_pytext::text;
 
 use crate::child::RunChildError;
-use crate::clock;
 use crate::conflict;
 use crate::conflict::ConflictedError;
 use crate::context::Context;
@@ -162,7 +161,7 @@ pub enum NewError {
     /// The authored text introduces a merge conflict marker.
     #[error("Merge conflict markers in the authored input; resolve them and rerun.")]
     AuthoredConflict,
-    /// A layout check, settings check or settings restore fails.
+    /// A sweep check, stamp or settings restore fails.
     #[error(transparent)]
     Sweep(SweepError),
     /// Walking the tree fails.
@@ -289,7 +288,7 @@ pub fn new(
             )?);
             settings.refuse_changed().map_err(NewError::Settings)?;
         } else {
-            sweep::refuse_legacy_layout(&draft.root)?;
+            sweep::check_layout(&draft.root)?;
         }
 
         let new_folder = !draft.root.join(draft.folder.as_str()).exists();
@@ -350,8 +349,8 @@ pub fn prepare(
         let index = target::index(&root, &folder)?;
 
         let policy = settings.timestamp().map_err(NewError::Settings)?;
-        let now = clock::utc_now(policy, pinned);
-        let display = name::entry_name(&root, &folder);
+        let now = sweep::stamp(policy, pinned)?;
+        let display = name::folder_name(&folder);
         let text = render_index(&display, &now, desc, content)?;
         let (asked, walked) = preflight(listing, settings, &scope, now, context, notices)?;
         Ok(Draft {
@@ -416,7 +415,7 @@ fn preflight(
     context: Context<'_>,
     notices: &mut Vec<Notice>,
 ) -> Result<(Asked, Option<Tree>), NewError> {
-    sweep::refuse_legacy_layout(listing.root())?;
+    sweep::check_layout(listing.root())?;
     let asked = sweep::refuse_lost_settings(listing.git(), listing.root(), Asked::NotYet, context)?;
     let tree = listing.timed_walk(scope, context, notices)?;
     name::refuse_enclosed_wiki(listing.root(), &tree)?;

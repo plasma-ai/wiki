@@ -2,14 +2,11 @@
 
 use std::fmt::Write as _;
 
+use serde::Serialize;
 use wiki_core::map::MapStat;
 use wiki_core::retrieval::EntitySummary;
 use wiki_core::retrieval::TopicSummary;
-use wiki_pytext::json;
-use wiki_pytext::json::Int;
-use wiki_pytext::json::Value;
 
-use crate::app::output::JSON;
 use crate::app::output::Output;
 use crate::app::output::WriteError;
 use crate::app::output::counted_list;
@@ -31,11 +28,10 @@ pub(super) fn summary(stat: MapStat) -> String {
 }
 
 /// An entity or topic has the same plural name in JSON and in the empty message.
-pub(super) trait MapEntry {
+pub(super) trait MapEntry: Serialize {
     const NAME: &'static str;
 
     fn write_text(&self, out: &mut String);
-    fn into_json(self) -> Value;
 }
 
 pub(super) fn list<T: MapEntry>(
@@ -44,8 +40,7 @@ pub(super) fn list<T: MapEntry>(
     json: bool,
 ) -> Result<(), WriteError> {
     if json {
-        let items = entries.into_iter().map(T::into_json).collect();
-        return output.data(&json::dumps(&counted_list(T::NAME, items), JSON));
+        return output.data(&counted_list(T::NAME, &entries));
     }
     if entries.is_empty() {
         return output.data(&format!("No {} found.", T::NAME));
@@ -76,33 +71,6 @@ impl MapEntry for EntitySummary {
             let _ = writeln!(out, "  {}:{}", mention.path, mention.line);
         }
     }
-
-    fn into_json(self) -> Value {
-        let mentions = self
-            .mentions
-            .into_iter()
-            .map(|mention| {
-                let mut fields = vec![
-                    ("path".to_owned(), Value::Str(mention.path)),
-                    ("line".to_owned(), Value::Int(Int::from(mention.line))),
-                ];
-                if let Some(date) = mention.event_date {
-                    fields.push(("event_date".to_owned(), Value::Str(date)));
-                }
-                Value::Dict(fields)
-            })
-            .collect();
-        Value::Dict(vec![
-            ("kind".to_owned(), Value::Str(self.kind)),
-            ("normalized".to_owned(), Value::Str(self.normalized)),
-            ("display".to_owned(), Value::Str(self.display)),
-            (
-                "mentions_count".to_owned(),
-                Value::Int(Int::from(self.mentions_count)),
-            ),
-            ("mentions".to_owned(), Value::List(mentions)),
-        ])
-    }
 }
 
 impl MapEntry for TopicSummary {
@@ -118,17 +86,5 @@ impl MapEntry for TopicSummary {
             self.pages,
             plural(self.pages)
         );
-    }
-
-    fn into_json(self) -> Value {
-        Value::Dict(vec![
-            ("term".to_owned(), Value::Str(self.term)),
-            ("score".to_owned(), Value::Float(self.score)),
-            (
-                "occurrences".to_owned(),
-                Value::Int(Int::from(self.occurrences)),
-            ),
-            ("pages".to_owned(), Value::Int(Int::from(self.pages))),
-        ])
     }
 }

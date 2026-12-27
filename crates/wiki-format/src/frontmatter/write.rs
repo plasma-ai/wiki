@@ -9,6 +9,7 @@ use wiki_yaml::ScalarStyle;
 use crate::PLACEHOLDER;
 use crate::frontmatter::BYTE_ORDER_MARK;
 use crate::frontmatter::FENCE;
+use crate::frontmatter::FieldError;
 use crate::frontmatter::Frontmatter;
 use crate::frontmatter::block::BlockKind;
 use crate::frontmatter::block::FieldValue;
@@ -43,15 +44,6 @@ pub struct RepairOptions {
     pub order: bool,
 }
 
-/// An error editing a frontmatter field or checking a proposed repair.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RepairError {
-    /// The field has no key line with a separating colon. This can happen
-    /// when the last line of an unclosed block is itself the key line.
-    #[error("the field of {0:?} holds no key line")]
-    NoKeyLine(String),
-}
-
 impl Frontmatter {
     /// Refreshes the name and fills missing or blank descriptions and stamps.
     ///
@@ -70,17 +62,17 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`RepairError::NoKeyLine`] if the key of a field the repair
+    /// Returns [`FieldError`] if the key of a field the repair
     /// edits is the last line of a block with no closing fence.
     pub fn repair(
         &self,
         name: &str,
         now: &str,
         options: RepairOptions,
-    ) -> Result<Self, RepairError> {
+    ) -> Result<Self, FieldError> {
         let block = self.unmarked().strip_blank_lines();
         let (mut block, name_end) = block.refresh_name(name)?;
-        block = block.fill_blank("desc", PLACEHOLDER, || name_end)?;
+        block = block.fill_blank("desc", || Cow::Borrowed(PLACEHOLDER), || name_end)?;
         block = block.fill_stamp("created", now, Some("updated"))?;
         block = block.fill_stamp("updated", now, None)?;
         if options.category {
@@ -97,7 +89,7 @@ impl Frontmatter {
 
     /// Keep the insertion point. Replacing a name that closed an earlier
     /// quote can change how the line grammar reads the new field.
-    fn refresh_name(&self, name: &str) -> Result<(Self, usize), RepairError> {
+    fn refresh_name(&self, name: &str) -> Result<(Self, usize), FieldError> {
         let (span, fresh) = if let Some(span) = self.field_span("name") {
             let (spelling, indicator, body) = key_line(&self.as_str()[span.clone()], "name")?;
             let (tail, lines) = self.field_comments("name", indicator, body);
@@ -114,7 +106,7 @@ impl Frontmatter {
     }
 
     /// Readers use the first occurrence. Stop as soon as that value is set.
-    fn remove_unset(mut self, key: &str) -> Result<Self, RepairError> {
+    fn remove_unset(mut self, key: &str) -> Result<Self, FieldError> {
         while let Some(span) = self.field_span(key) {
             let (_, indicator, body) = key_line(&self.as_str()[span.clone()], key)?;
             if !grammar::is_valueless(indicator, body, Nulls::Null) {
@@ -136,19 +128,13 @@ impl Frontmatter {
     /// Inserts an authored title if the block has no `title` field.
     ///
     /// The field goes immediately after `name`, or at [`Self::block_end`]
-    /// when the name is absent. The title uses [`scalar::quote`] and also
-    /// quotes the word `null` to distinguish it from a placeholder.
+    /// when the name is absent. Even a title like `null` is text.
     #[must_use = "a writer returns the block it writes and leaves this one as it is"]
     pub fn seed_title(&self, title: &str) -> Self {
         if self.field_span("title").is_some() {
             return self.clone();
         }
-        let value = if title == "null" {
-            Cow::Borrowed("'null'")
-        } else {
-            scalar::quote(title)
-        };
-        self.seeded_title(&value)
+        self.seeded_title(&scalar::quote(title))
     }
 
     /// Inserts `title: null` in the same place as [`Self::seed_title`] if absent.
@@ -164,8 +150,8 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`RepairError::NoKeyLine`] where [`Self::restamp`] does.
-    pub fn restamp_updated(&self, now: &str) -> Result<Self, RepairError> {
+    /// Returns [`FieldError`] where [`Self::restamp`] does.
+    pub fn restamp_updated(&self, now: &str) -> Result<Self, FieldError> {
         self.restamp("updated", now)
     }
 
@@ -176,19 +162,19 @@ impl Frontmatter {
     /// properties, the key line's line ending and all comments. A missing
     /// stamp is added as in [`Self::fill_stamp`].
     ///
-    /// [`scalar::quote`] protects the timestamp text, including any literal
+    /// YAML quoting protects the timestamp text, including any literal
     /// backslashes in the format.
     ///
     /// # Errors
     ///
-    /// Returns [`RepairError::NoKeyLine`] where the first line of the field
+    /// Returns [`FieldError`] where the first line of the field
     /// of `key` has no separating colon, as in an unclosed block whose
     /// final line is the key line.
     ///
     /// # Panics
     ///
     /// Panics where [`Self::field_span`] does on `key`.
-    pub fn restamp(&self, key: &str, now: &str) -> Result<Self, RepairError> {
+    pub fn restamp(&self, key: &str, now: &str) -> Result<Self, FieldError> {
         let Some(span) = self.field_span(key) else {
             return self.fill_stamp(key, now, None);
         };
@@ -209,8 +195,8 @@ impl Frontmatter {
                 .map(|line| grammar::uncommented(line, None));
             grammar::properties(&lines.collect::<Vec<_>>().join(" "))
         };
-        let now = scalar::quote(now);
-        let spelling = text::lstrip_chars(spelling, BYTE_ORDER_MARK);
+        let now = scalar::stamp(now);
+        let spelling = spelling.trim_start_matches(BYTE_ORDER_MARK);
         let stamp = format!("{spelling}: {properties}{now}{tail}{eol}{comments}");
         Ok(self.splice(span, &stamp))
     }
@@ -225,7 +211,7 @@ impl Frontmatter {
     ///
     /// # Errors
     ///
-    /// Returns [`RepairError::NoKeyLine`] where the first line of the field
+    /// Returns [`FieldError`] where the first line of the field
     /// of `key` holds no colon, as [`Self::restamp`] does.
     ///
     /// # Panics
@@ -236,24 +222,29 @@ impl Frontmatter {
         key: &str,
         now: &str,
         before: Option<&str>,
-    ) -> Result<Self, RepairError> {
-        self.fill_blank(key, now, || {
-            before
-                .and_then(|before| self.field_span(before))
-                .map_or_else(|| self.block_end(), |span| span.start)
-        })
+    ) -> Result<Self, FieldError> {
+        self.fill_blank(
+            key,
+            || scalar::stamp(now),
+            || {
+                before
+                    .and_then(|before| self.field_span(before))
+                    .map_or_else(|| self.block_end(), |span| span.start)
+            },
+        )
     }
 
-    /// Only look for an insertion point when the field is missing.
-    fn fill_blank(
+    /// Format a replacement only for a blank or missing field. Only look
+    /// for an insertion point when the field is missing.
+    fn fill_blank<'a>(
         &self,
         key: &str,
-        value: &str,
+        value: impl FnOnce() -> Cow<'a, str>,
         insert_at: impl FnOnce() -> usize,
-    ) -> Result<Self, RepairError> {
+    ) -> Result<Self, FieldError> {
         let Some(span) = self.field_span(key) else {
             let at = insert_at();
-            let value = scalar::quote(value);
+            let value = value();
             return Ok(self.splice(at..at, &format!("{key}: {value}\n")));
         };
         let (spelling, indicator, body) = key_line(&self.as_str()[span.clone()], key)?;
@@ -262,7 +253,7 @@ impl Frontmatter {
         }
         let (tail, comments) = self.field_comments(key, indicator, body);
         let properties = grammar::properties(indicator);
-        let value = scalar::quote(value);
+        let value = value();
         let field = format!("{spelling}: {properties}{value}{tail}\n{comments}");
         Ok(self.splice(span, &field))
     }
@@ -289,14 +280,14 @@ impl Frontmatter {
 
 /// Creates a page's frontmatter with empty tags and sources.
 ///
-/// Values use [`scalar::quote`]. Multiline descriptions use a literal block
+/// Names and descriptions stay strings. Multiline descriptions use a literal block
 /// unless a character requires a double-quoted escape. Supply `...` as the
 /// placeholder when there is no description.
 pub fn build_frontmatter(name: &str, created: &str, updated: &str, desc: &str) -> Frontmatter {
     let name = scalar::quote(name);
     let desc = description(desc);
-    let created = scalar::quote(created);
-    let updated = scalar::quote(updated);
+    let created = scalar::stamp(created);
+    let updated = scalar::stamp(updated);
     Frontmatter::new(format!(
         "{FENCE}\n\
          name: {name}\n\
@@ -348,12 +339,12 @@ fn description(desc: &str) -> Cow<'_, str> {
 ///
 /// # Errors
 ///
-/// Returns [`RepairError::NoKeyLine`] if a quoted field being checked lacks
+/// Returns [`FieldError`] if a quoted field being checked lacks
 /// a separating colon. Checks stop at the first unsafe edit.
 pub fn repair_breaks_frontmatter(
     before: &Frontmatter,
     after: &Frontmatter,
-) -> Result<bool, RepairError> {
+) -> Result<bool, FieldError> {
     let read = before.block();
     let written = after.block();
     if !written.issues.is_empty() && read.issues.is_empty() {
@@ -399,8 +390,8 @@ pub fn repair_breaks_frontmatter(
 ///
 /// # Errors
 ///
-/// Returns [`RepairError::NoKeyLine`] if the key line has no separating colon.
-pub fn folds_structure(key: &str, field: &str) -> Result<bool, RepairError> {
+/// Returns [`FieldError`] if the key line has no separating colon.
+pub fn folds_structure(key: &str, field: &str) -> Result<bool, FieldError> {
     let (_, indicator, body) = key_line(field, key)?;
     let after_colon = grammar::after_colon(indicator);
     let value = grammar::without_properties(text::strip(after_colon));
@@ -428,17 +419,19 @@ pub fn folds_structure(key: &str, field: &str) -> Result<bool, RepairError> {
 ///
 /// # Errors
 ///
-/// Returns [`RepairError::NoKeyLine`] where the first line of `field` holds
+/// Returns [`FieldError`] where the first line of `field` holds
 /// no separating colon.
-fn key_line<'f>(field: &'f str, key: &str) -> Result<(&'f str, &'f str, &'f str), RepairError> {
+fn key_line<'f>(field: &'f str, key: &str) -> Result<(&'f str, &'f str, &'f str), FieldError> {
     let (line, body) = field.split_once('\n').unwrap_or((field, ""));
     // A key can have its own anchor and tag. A colon in a tag is
     // not the one that separates the key from its value.
     let Some(prefix) = patterns::KEYED_LINE.match_start(line.strip_suffix('\r').unwrap_or(line))
     else {
-        return Err(RepairError::NoKeyLine(key.to_owned()));
+        return Err(FieldError {
+            key: key.to_owned(),
+        });
     };
-    let colon = text::rstrip_chars(prefix.as_str(), " \t").len() - 1;
+    let colon = prefix.as_str().trim_end_matches([' ', '\t']).len() - 1;
     let (spelling, indicator) = line.split_at(colon);
     Ok((spelling, indicator, body))
 }

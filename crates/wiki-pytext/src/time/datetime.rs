@@ -1,38 +1,37 @@
-//! Python-compatible timestamps with optional UTC offsets.
+//! Wiki timestamps with optional UTC offsets.
 
 use std::fmt;
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use jiff::Timestamp;
-use jiff::civil;
-use jiff::tz::Offset;
+use jiff_core::Timestamp;
+use jiff_core::civil;
+use jiff_core::tz::Offset;
 
 use crate::re::CompileError;
 use crate::time;
 use crate::time::CYCLE_YEARS;
-use crate::time::Directive;
-use crate::time::EPOCH;
 use crate::time::Format;
 use crate::time::SECONDS_PER_DAY;
-use crate::time::TzInfo;
+use crate::time::TimeZone;
+use crate::time::format::Directive;
 use crate::time::format::Item;
 use crate::unicode::DECIMAL_VALUE;
 
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
-/// Python's `datetime` excludes year zero and all negative years.
+/// Stamps have four-digit years and no year zero.
 const YEARS: RangeInclusive<i16> = 1..=9999;
 
-/// Python's `strptime` takes omitted fields from this naive datetime.
-const STRPTIME_DEFAULT: civil::DateTime = civil::datetime(1900, 1, 1, 0, 0, 0, 0);
+/// February 29 is a valid month and day when no year is given. Use a leap
+/// year only for the calendar check. Never attach it to the stamp.
+const LEAP_YEAR: i16 = 2000;
 
 /// A civil date and time to the second, with an optional UTC offset.
 ///
-/// Python can compare datetimes by local time or by instant, depending on
-/// whether they share a `tzinfo`. Callers choose [`Self::naive_micros`] or
-/// [`Self::timestamp_micros`] explicitly.
+/// Compare local clocks with [`Self::naive_micros`] or instants with
+/// [`Self::timestamp_micros`].
 #[derive(Debug, Clone, Copy)]
 pub struct DateTime {
     civil: civil::DateTime,
@@ -40,13 +39,26 @@ pub struct DateTime {
 }
 
 impl DateTime {
-    /// Converts Unix seconds to local time in `tz`, like `datetime.fromtimestamp`.
+    /// Returns a local date and time without an offset, or `None` for
+    /// invalid fields or a year outside 1 to 9999.
+    pub fn new(year: i16, month: i8, day: i8, hour: i8, minute: i8, second: i8) -> Option<Self> {
+        if !YEARS.contains(&year) {
+            return None;
+        }
+        let civil = civil::DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
+        Some(Self {
+            civil,
+            offset: None,
+        })
+    }
+
+    /// Converts Unix seconds to local time in the given zone.
     ///
     /// # Errors
     ///
     /// Returns [`OutOfRangeError`] if either the UTC or the local year falls
-    /// outside Python's range of 1 to 9999.
-    pub fn fromtimestamp(timestamp: i64, tz: &TzInfo) -> Result<Self, OutOfRangeError> {
+    /// outside the range 1 to 9999.
+    pub fn from_unix_seconds(timestamp: i64, zone: &TimeZone) -> Result<Self, OutOfRangeError> {
         // Jiff reserves room for all offsets at the end of year 9999.
         // Look up the remaining seconds one Gregorian cycle earlier. TZif
         // validation rules out explicit transitions between the two dates.
@@ -55,25 +67,20 @@ impl DateTime {
         } else {
             (timestamp, 0)
         };
-        let instant = Timestamp::from_second(seconds)
-            .ok()
-            .ok_or(OutOfRangeError)?;
-        let offset = tz.offset_at(instant);
+        let instant = Timestamp::from_second(seconds).map_err(|_error| OutOfRangeError)?;
+        let offset = zone.offset_at(instant);
         let local = offset.to_datetime(instant);
-        let year = local.year() + years;
-        let utc_year = Offset::UTC.to_datetime(instant).year() + years;
+        let year = local.date().year() + years;
+        let utc_year = Offset::UTC.to_datetime(instant).date().year() + years;
         if !YEARS.contains(&year) || !YEARS.contains(&utc_year) {
             return Err(OutOfRangeError);
         }
         let civil = if years == 0 {
             local
         } else {
-            local
-                .with()
-                .year(year)
-                .build()
-                .ok()
-                .ok_or(OutOfRangeError)?
+            let date = civil::Date::new(year, local.date().month(), local.date().day())
+                .expect("a date repeats after a full Gregorian cycle");
+            civil::DateTime::from_parts(date, local.time())
         };
         Ok(Self {
             civil,
@@ -81,21 +88,18 @@ impl DateTime {
         })
     }
 
-    /// Parses a complete stamp using Python's `datetime.strptime` defaults.
-    ///
-    /// The [pattern](Format::pattern) matches case-insensitively and accepts
-    /// Unicode decimal digits where Python uses `\d`. Missing fields default
-    /// to midnight on January 1, 1900 with no UTC offset.
+    /// Validates the fields of a stamp. Without a year, returns `Ok(None)`.
+    /// With a year, omitted month and day default to January and the first
+    /// day of the month. Omitted clock fields default to zero.
     ///
     /// # Errors
     ///
-    /// Returns [`StrptimeError::Repeated`] for duplicate capture groups or
-    /// [`StrptimeError::Uncompiled`] if the regex engine rejects the pattern.
+    /// Returns [`StrptimeError::Uncompiled`] if the regex engine rejects the pattern.
     /// A failed match gives [`StrptimeError::Unmatched`] and a partial match
     /// gives [`StrptimeError::Unconverted`]. Inconsistent offset separators
     /// give [`StrptimeError::Colons`]. Invalid offsets and calendar fields give
     /// [`StrptimeError::OffsetOutOfRange`] and [`StrptimeError::OutOfRange`].
-    pub fn strptime(text: &str, format: &Format) -> Result<Self, StrptimeError> {
+    pub fn strptime(text: &str, format: &Format) -> Result<Option<Self>, StrptimeError> {
         // The fixed directives and escaped literals need no lookaround or
         // backreferences, so matching cannot exhaust a backtracking stack.
         let found = format
@@ -108,28 +112,22 @@ impl DateTime {
         let offset = found.name("z").map(UtcOffset::parse).transpose()?;
         let year = found
             .name("Y")
-            .map_or(i64::from(STRPTIME_DEFAULT.year()), decimal);
-        let year = i16::try_from(year)
-            .ok()
-            .filter(|year| YEARS.contains(year))
-            .ok_or(StrptimeError::OutOfRange)?;
+            .map(|digits| i16::try_from(decimal(digits)).expect("the year is four digits"));
         let field = |name, default| {
             found.name(name).map_or(default, |digits| {
                 i8::try_from(decimal(digits)).expect("the pattern matches at most two digits")
             })
         };
-        let civil = civil::DateTime::new(
-            year,
-            field("m", STRPTIME_DEFAULT.month()),
-            field("d", STRPTIME_DEFAULT.day()),
-            field("H", STRPTIME_DEFAULT.hour()),
-            field("M", STRPTIME_DEFAULT.minute()),
-            field("S", STRPTIME_DEFAULT.second()),
-            0,
+        let stamp = Self::new(
+            year.unwrap_or(LEAP_YEAR),
+            field("m", 1),
+            field("d", 1),
+            field("H", 0),
+            field("M", 0),
+            field("S", 0),
         )
-        .ok()
         .ok_or(StrptimeError::OutOfRange)?;
-        Ok(Self { civil, offset })
+        Ok(year.map(|_| Self { offset, ..stamp }))
     }
 
     /// Writes a stamp with a four-digit year and two-digit date and time
@@ -158,34 +156,33 @@ impl DateTime {
                     };
                     offset.write(&mut text, separator)
                 }
-                Item::Directive(Directive::Percent) => text.write_char('%'),
             };
         }
         text
     }
 
-    /// Attaches `tz` without changing the date or time of day.
+    /// Attaches `zone` without changing the date or time of day.
     ///
-    /// Like Python's `replace(tzinfo=tz)` with `fold=0`, a skipped or
-    /// repeated local time takes the offset in force before the change.
+    /// A skipped or repeated local time takes the offset in force before
+    /// the clock changes.
     #[must_use]
-    pub fn replace_tzinfo(&self, tz: &TzInfo) -> Self {
+    pub fn assume_zone(&self, zone: &TimeZone) -> Self {
         Self {
             civil: self.civil,
-            offset: Some(UtcOffset::from_seconds(tz.wall_offset(self.civil))),
+            offset: Some(UtcOffset::from_seconds(zone.wall_offset(self.civil))),
         }
     }
 
-    /// Returns local microseconds since midnight on 1970-01-01, ignoring
-    /// the offset. Python compares naive datetimes and datetimes sharing
-    /// a `tzinfo` this way.
+    /// Returns microseconds since local midnight on 1970-01-01, ignoring the offset.
     pub fn naive_micros(&self) -> i64 {
-        let micros = self.civil.duration_since(EPOCH).as_micros();
-        i64::try_from(micros).expect("the years 1 to 9999 fit in 64 bits of microseconds")
+        // A civil date can include the last full day of year 9999, beyond
+        // the last instant that can be converted to every time zone.
+        let days = self.civil.date().to_unix_epoch_day().day();
+        let seconds = self.civil.time().to_second().second();
+        (i64::from(days) * i64::from(SECONDS_PER_DAY) + i64::from(seconds)) * MICROS_PER_SECOND
     }
 
-    /// Returns Unix microseconds, or `None` for a naive datetime. Python
-    /// compares aware datetimes with different `tzinfo` values this way.
+    /// Returns Unix microseconds, or `None` for a local time without an offset.
     pub fn timestamp_micros(&self) -> Option<i64> {
         self.offset
             .map(|offset| self.naive_micros() - offset.microseconds())
@@ -193,32 +190,37 @@ impl DateTime {
 
     /// Returns the year, from 1 to 9999.
     pub fn year(&self) -> i16 {
-        self.civil.year()
+        self.civil.date().year()
     }
 
     /// Returns the month, from 1 to 12.
     pub fn month(&self) -> i8 {
-        self.civil.month()
+        self.civil.date().month()
+    }
+
+    /// Number of days in this calendar month.
+    pub fn days_in_month(&self) -> i8 {
+        self.civil.date().days_in_month()
     }
 
     /// Returns the day of the month, from 1.
     pub fn day(&self) -> i8 {
-        self.civil.day()
+        self.civil.date().day()
     }
 
     /// Returns the hour, from 0 to 23.
     pub fn hour(&self) -> i8 {
-        self.civil.hour()
+        self.civil.time().hour()
     }
 
     /// Returns the minute, from 0 to 59.
     pub fn minute(&self) -> i8 {
-        self.civil.minute()
+        self.civil.time().minute()
     }
 
     /// Returns the second, from 0 to 59.
     pub fn second(&self) -> i8 {
-        self.civil.second()
+        self.civil.time().second()
     }
 
     /// Returns the offset from UTC, or `None` for a naive datetime.
@@ -245,9 +247,8 @@ impl UtcOffset {
         self.0
     }
 
-    /// Parses the matched `%z` group. The grammar admits an optional colon
-    /// before each field, but Python requires either both colons or neither
-    /// when seconds are present.
+    /// Parses the matched `%z` group. An offset with seconds uses either
+    /// two colons or none.
     fn parse(text: &str) -> Result<Self, StrptimeError> {
         if text == "Z" {
             return Ok(Self(0));
@@ -298,9 +299,6 @@ impl UtcOffset {
 /// A failure to parse a timestamp using [`DateTime::strptime`].
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum StrptimeError {
-    /// The format names a capture group twice.
-    #[error("the format names the directive {0:?} twice")]
-    Repeated(Directive),
     /// The text does not match the format from its start.
     #[error("the text does not match the format")]
     Unmatched,
@@ -310,7 +308,7 @@ pub enum StrptimeError {
     /// The offset has only one colon between three clock fields.
     #[error("the offset puts a colon in one place and not the other")]
     Colons,
-    /// The date or time falls outside Python's range, for example year
+    /// The date or time falls outside the supported range, for example year
     /// zero, February 30 or a leap second.
     #[error("the date or the time is out of range")]
     OutOfRange,
@@ -322,7 +320,7 @@ pub enum StrptimeError {
     Uncompiled(#[source] Arc<CompileError>),
 }
 
-/// An instant outside the years supported by Python's `datetime`.
+/// An instant outside years 1 through 9999.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the instant falls outside the years 1 to 9999")]
 pub struct OutOfRangeError;

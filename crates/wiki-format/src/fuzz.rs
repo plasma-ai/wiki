@@ -159,12 +159,8 @@ fn read_line(line: &str, key: Option<&str>) {
         frontmatter::closing_quote(line, 0),
         frontmatter::flow_close(line, 0),
     ));
-    ran((
-        frontmatter::quote(line),
-        frontmatter::unquote(line),
-        frontmatter::is_plain_safe(line),
-    ));
-    ran((ScalarTag::resolve(line), ScalarTag::construct(line)));
+    ran((frontmatter::quote(line), frontmatter::unquote(line)));
+    ran(ScalarTag::resolve(line));
     for character in line.chars() {
         ran(frontmatter::short_escape(character));
     }

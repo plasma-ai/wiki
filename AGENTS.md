@@ -72,11 +72,14 @@ and change it in one place?
 - [wiki-format](crates/wiki-format/src) handles frontmatter, page text and index
   rows in memory. Keep byte offsets distinct from character counts. Preserve
   line endings, final newlines and untouched text.
-- [wiki-pytext](crates/wiki-pytext/src) supplies the text, path, regex,
-  timestamp and JSON behavior shared with the Python release. Consult
-  [clippy.toml](clippy.toml) for differences from standard library calls.
-  Regenerate `src/unicode/tables.rs` and `tests/fixtures/unicode.txt` together
-  with the comparison tool's `tables --write` command.
+- [wiki-pytext](crates/wiki-pytext/src) handles Unicode, paths, regex syntax,
+  timestamps and JSON. Use its text and path helpers for wiki content and
+  logical page names. Compile user patterns through `re::Pattern` so syntax and
+  resource limits are consistent. For internal formats such as Git output or
+  ASCII headers, follow the format's own rules. To update Unicode, run
+  `python3.14 crates/wiki-pytext/generate_unicode.py` with a Python release
+  whose Unicode version matches `unicode-normalization`. The checked-in tables
+  keep that step out of the build.
 - [wiki-yaml](crates/wiki-yaml) wraps the vendored translation of libyaml.
   Preserve the documented simple-key limit when updating the vendor source.
   Check changes to the reader with Miri and run the YAML and format fuzz targets
@@ -98,21 +101,20 @@ and change it in one place?
   plan. Keep notices, the first error and writes in deterministic order,
   including with `WIKI_THREADS=1`. Read the clock through `clock` so one run
   uses a consistent timestamp.
-- **Search and counts.** Treat the caches as disposable. Keep the 2.x files
-  separate from those of 1.x. Compare a warm query after an edit, rename or
-  deletion with a fresh build. Measure time and memory on a representative tree
-  before adding a fast path.
+- **Search and counts.** Name caches for their contents. Keep format versions
+  with the data that depends on them. Rebuild derived entries from source files.
+  Preserve saved snapshots and unfamiliar databases. Compare a warm query after
+  an edit, rename or deletion with a fresh build. Measure time and memory on a
+  representative tree before adding a fast path.
 - **Git.** Use `git::Git` and `child` for subprocesses so repository discovery,
   paths with unusual bytes and interrupts are handled consistently. The hidden
   `_merge` driver also runs the embedded `wiki/_assets/git/merge_index.sh`. Test
   actual merges, including conflicts in authored text and the fallback when the
   binary is absent.
-- **Compatibility.** Preserve the bytes written to a wiki, machine-readable data
-  and command exit codes unless a change is intentional. Check
-  [the changelog](CHANGELOG.md) for version differences. For a focused
-  comparison of individual operations, use
-  `cargo run --features probe -- _probe --list`. The test-only command is absent
-  from normal builds.
+- **Compatibility.** Test the contracts people depend on, including Markdown,
+  settings, machine-readable output and exit codes. Keep upgrade checks at the
+  boundary where old data enters. Explain any intentional changes in
+  [the changelog](CHANGELOG.md).
 
 ## Packaging
 

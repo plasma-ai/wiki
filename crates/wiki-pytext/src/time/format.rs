@@ -14,6 +14,7 @@ use crate::unicode::WHITESPACE;
 /// `%m`, `%d`, `%H`, `%M`, `%S`, `%z`, `%:z` and `%%`.
 #[derive(Debug)]
 pub struct Format {
+    text: String,
     items: Vec<Item>,
     /// Formatting alone never needs to compile the pattern.
     compiled: OnceLock<Result<Pattern, StrptimeError>>,
@@ -24,8 +25,8 @@ impl Format {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidFormatError::Unsupported`] for the first unknown
-    /// directive or a trailing `%`.
+    /// Returns [`InvalidFormatError`] for unknown directives, repeated fields
+    /// and digits that could be mistaken for part of a UTC offset.
     pub fn new(text: &str) -> Result<Self, InvalidFormatError> {
         let mut items = Vec::new();
         let mut literal = String::new();
@@ -45,7 +46,10 @@ impl Format {
                 Some('S') => Directive::Second,
                 Some('z') => Directive::Offset,
                 Some(':') if chars.next_if_eq(&'z').is_some() => Directive::ColonOffset,
-                Some('%') => Directive::Percent,
+                Some('%') => {
+                    literal.push('%');
+                    continue;
+                }
                 _ => {
                     return Err(InvalidFormatError::Unsupported {
                         directive: next.map_or_else(|| "%".to_owned(), |next| format!("%{next}")),
@@ -60,26 +64,34 @@ impl Format {
         if !literal.is_empty() {
             items.push(Item::Literal(literal));
         }
+        validate(&items)?;
         Ok(Self {
+            text: text.to_owned(),
             items,
             compiled: OnceLock::new(),
         })
     }
 
-    /// Returns the regular expression for reading a stamp in this format.
-    ///
-    /// As in CPython 3.14's `TimeRE.pattern`, literal whitespace matches
-    /// runs of whitespace and an apostrophe also matches U+02BC. Other
-    /// regex syntax is escaped. The two offset directives share one group.
-    pub fn pattern(&self) -> String {
-        let mut pattern = String::new();
-        for item in &self.items {
-            match item {
-                Item::Literal(text) => push_literal(&mut pattern, text),
-                Item::Directive(directive) => pattern.push_str(directive.group()),
-            }
-        }
-        pattern
+    /// Returns the format text as written, including escaped percent signs.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// A yearless stamp can be displayed and checked but cannot date a revision.
+    pub fn has_year(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, Item::Directive(Directive::Year)))
+    }
+
+    /// A stamp with an explicit offset needs no zone file to locate it in UTC.
+    pub fn has_offset(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item,
+                Item::Directive(Directive::Offset | Directive::ColonOffset)
+            )
+        })
     }
 
     pub(super) fn items(&self) -> &[Item] {
@@ -94,28 +106,18 @@ impl Format {
     }
 
     fn compile(&self) -> Result<Pattern, StrptimeError> {
-        // A group can only be named once. %% has no capture and the two
-        // offset directives name the same group.
-        let mut seen = Vec::new();
+        let mut pattern = String::new();
         for item in &self.items {
-            let Item::Directive(directive) = item else {
-                continue;
-            };
-            if *directive == Directive::Percent {
-                continue;
+            match item {
+                Item::Literal(text) => push_literal(&mut pattern, text),
+                Item::Directive(directive) => pattern.push_str(directive.group()),
             }
-            let group = directive.group();
-            if seen.contains(&group) {
-                return Err(StrptimeError::Repeated(*directive));
-            }
-            seen.push(group);
         }
         let flags = Flags {
             ignore_case: true,
             ..Flags::default()
         };
-        Pattern::new(&self.pattern(), flags)
-            .map_err(|error| StrptimeError::Uncompiled(Arc::new(error)))
+        Pattern::new(&pattern, flags).map_err(|error| StrptimeError::Uncompiled(Arc::new(error)))
     }
 }
 
@@ -127,7 +129,7 @@ pub(super) enum Item {
 
 /// A directive of a timestamp format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Directive {
+pub(super) enum Directive {
     /// `%Y`, the year with its century, of four digits.
     Year,
     /// `%m`, the month, of two digits.
@@ -143,15 +145,13 @@ pub enum Directive {
     /// `%z` writes an offset like `+HHMM`, adding seconds and microseconds
     /// when necessary.
     Offset,
-    /// `%:z` writes a colon between the offset fields. Python's
-    /// `_strptime` lacks this directive, so it reads the same forms as `%z`.
+    /// `%:z` writes a colon between the offset fields. Both spellings
+    /// accept an offset with or without colons.
     ColonOffset,
-    /// `%%`, a percent sign.
-    Percent,
 }
 
 impl Directive {
-    /// Returns the capture pattern from CPython 3.14's `_strptime.TimeRE`.
+    /// Reads the field written by this directive, accepting unpadded input.
     fn group(self) -> &'static str {
         match self {
             Self::Year => r"(?P<Y>\d\d\d\d)",
@@ -163,23 +163,68 @@ impl Directive {
             Self::Offset | Self::ColonOffset => {
                 r"(?P<z>[+-]\d\d:?[0-5]\d(:?[0-5]\d(\.\d{1,6})?)?|(?-i:Z))"
             }
-            Self::Percent => "%",
         }
     }
+}
+
+fn validate(items: &[Item]) -> Result<(), InvalidFormatError> {
+    let mut fields = Vec::new();
+    for item in items {
+        let field = match item {
+            Item::Literal(_) => continue,
+            Item::Directive(Directive::Year) => "year",
+            Item::Directive(Directive::Month) => "month",
+            Item::Directive(Directive::Day) => "day",
+            Item::Directive(Directive::Hour) => "hour",
+            Item::Directive(Directive::Minute) => "minute",
+            Item::Directive(Directive::Second) => "second",
+            Item::Directive(Directive::Offset | Directive::ColonOffset) => "UTC offset",
+        };
+        if fields.contains(&field) {
+            return Err(InvalidFormatError::Repeated(field));
+        }
+        fields.push(field);
+    }
+
+    // Offset seconds are optional. An adjacent digit can silently change
+    // the offset when reading a stamp back.
+    for pair in items.windows(2) {
+        if let [
+            Item::Directive(Directive::Offset | Directive::ColonOffset),
+            next,
+        ] = pair
+        {
+            let digit = match next {
+                Item::Literal(text) => text.starts_with(|c: char| c.is_ascii_digit()),
+                Item::Directive(_) => true,
+            };
+            if digit {
+                return Err(InvalidFormatError::OffsetDigit);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A failure to parse a timestamp format.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidFormatError {
     /// A percent sign starts an unsupported directive.
-    #[error("unsupported directive {}", repr::py_repr(.directive))]
+    #[error("unsupported directive {} (expected %Y, %m, %d, %H, %M, %S, %z, %:z or %%)", repr::py_repr(.directive))]
     Unsupported {
         /// The percent sign and the next character, if present.
         directive: String,
     },
+    /// Two directives represent the same field.
+    #[error("the {0} field appears twice")]
+    Repeated(&'static str),
+    /// The next character could be interpreted as part of the offset.
+    #[error("put a separator between the UTC offset and a following digit")]
+    OffsetDigit,
 }
 
-/// Writes the literal text `text` into `pattern` as `TimeRE.pattern` does.
+/// Permit runs of whitespace and either apostrophe in the literal
+/// portions of a stamp. Escape other characters with a regex meaning.
 fn push_literal(pattern: &mut String, text: &str) {
     let mut blank = false;
     for char in text.chars() {

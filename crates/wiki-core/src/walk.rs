@@ -18,7 +18,6 @@ use std::path::PathBuf;
 use std::str;
 use std::sync::Arc;
 
-use wiki_pytext::codec;
 use wiki_pytext::path;
 use wiki_pytext::path::PurePath;
 
@@ -148,8 +147,8 @@ pub enum WalkError {
         /// Byte offset of the first decoding error in the path.
         at: usize,
     },
-    /// A directory listing failed. The diagnostic follows Python's `OSError`.
-    #[error("{}: {}", codec::os_error_text(.error), path::py_repr(.path))]
+    /// A directory listing failed.
+    #[error("{}: {error}", path::py_repr(.path))]
     ListFolder {
         /// The folder.
         path: PathBuf,
@@ -422,33 +421,6 @@ impl<'a> Listing<'a> {
         }
     }
 
-    /// Lists one folder's managed entries, or returns `None` if it is gone.
-    ///
-    /// Reuses the first listing of the folder. A folder with read permission
-    /// but no search permission appears empty.
-    ///
-    /// # Errors
-    ///
-    /// Returns the errors of [`Self::walk`] for this folder. A symlink
-    /// to a regular index file is left for the reader to check. Notices
-    /// emitted before the failure stay in the [`Run`].
-    pub fn find_entries(
-        &mut self,
-        folder: &RelativePath,
-        context: Context<'_>,
-    ) -> Run<Option<Folder>, WalkError> {
-        Run::collect(|notices| {
-            let mut aliases = Vec::new();
-            let found = self
-                .list_folder(folder, context, &mut aliases)
-                .into_result(notices)?;
-            if aliases.iter().any(|index| !index.link) {
-                index::verify(&self.root, found.as_slice(), &aliases)?;
-            }
-            Ok(found)
-        })
-    }
-
     /// Single-folder callers need the kept entries and any suspect index,
     /// but only a full walk reports the excluded paths.
     fn list_folder(
@@ -668,7 +640,7 @@ impl Entry {
     }
 }
 
-/// Sorts entries by the code points Python sees after `os.fsdecode`.
+/// Lists entries in filename order, including names that are not UTF-8.
 fn read(path: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for entry in fs::read_dir(path)? {
@@ -678,20 +650,7 @@ fn read(path: &Path) -> io::Result<Vec<Entry>> {
             kind: entry.file_type().ok(),
         });
     }
-    // Byte order agrees with code-point order only when every name is
-    // UTF-8. Python maps each undecodable byte to a surrogate.
-    let all_utf8 = entries.iter().all(|entry| {
-        let bytes = entry.name.as_bytes();
-        bytes.is_ascii() || str::from_utf8(bytes).is_ok()
-    });
-    if all_utf8 {
-        entries.sort_unstable_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
-    } else {
-        entries.sort_by(|left, right| {
-            codec::decode_surrogateescape(left.name.as_bytes())
-                .cmp(codec::decode_surrogateescape(right.name.as_bytes()))
-        });
-    }
+    entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     Ok(entries)
 }
 
@@ -709,7 +668,7 @@ pub(crate) fn index_stem() -> &'static str {
     INDEX.strip_suffix(PAGE_SUFFIX).expect("an index is a page")
 }
 
-/// Uses the same suffix rules as Python's `pathlib`, including leading dots.
+/// A page needs a stem before its `.md` suffix.
 pub(crate) fn is_page(path: &str) -> bool {
     PurePath::suffix_of(path) == PAGE_SUFFIX
 }

@@ -384,6 +384,70 @@ fn only_managed_pages_settle_stamps(
     Ok(())
 }
 
+/// Checks that two authors creating a page take the earliest creation and
+/// latest edit by instant. With an existing creation, that key belongs to Git.
+#[test]
+fn the_driver_settles_creation_only_for_a_new_page() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join(".wiki/settings.json"), POLICY)?;
+    let page = |created: &str, updated: &str| {
+        format!("---\r\ncreated: {created}\r\nupdated: {updated} # keep\r\n---\r\n")
+    };
+    let first = "2026-01-01T10:30:00+02:00"; // 08:30 UTC
+    let last = "2026-01-01T09:00:00Z";
+    let ours = format!("---\r\ncreated: {first}\r\nupdated: >- # keep\r\n  {first}\r\n---\r\n");
+    let theirs = page(last, last);
+    let result = merge(&sandbox, "notes.md", ["", &ours, &theirs], 0)?;
+    assert_eq!(result, page(first, last));
+
+    let base = page(BASE, BASE);
+    let result = merge(&sandbox, "notes.md", [&base, &ours, &theirs], 1)?;
+    assert!(result.contains(&format!("created: {first}")), "{result}");
+    assert!(result.contains(&format!("created: {last}")), "{result}");
+    assert_eq!(result.matches("updated:").count(), 1, "{result}");
+    assert!(
+        result.contains(&format!("updated: {last} # keep")),
+        "{result}"
+    );
+    Ok(())
+}
+
+/// Checks that an equal instant preserves our spelling and that a one-sided
+/// comment does not change a shared quoted value.
+#[test]
+fn a_tie_keeps_the_authors_stamp_spelling() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join(".wiki/settings.json"), POLICY)?;
+    let page = |stamp: &str| format!("---\nupdated: {stamp}\n---\n");
+    let ours = page("2026-01-01T10:00:00+0100");
+    let theirs = page("2026-01-01T09:00:00Z");
+    assert_eq!(merge(&sandbox, "notes.md", ["", &ours, &theirs], 0)?, ours);
+    let base = page(&format!("'{BASE}'"));
+    let note = page(&format!("'{BASE}' # reviewed"));
+    assert_eq!(merge(&sandbox, "notes.md", [&base, &note, &base], 0)?, note);
+    Ok(())
+}
+
+/// Checks that a clock alone cannot decide which side edited the page last.
+#[test]
+fn yearless_stamps_cannot_resolve_a_conflict() -> TestResult {
+    let sandbox = Sandbox::wiki()?;
+    fs::write(
+        sandbox.work().join(".wiki/settings.json"),
+        r#"{"timestamp":{"format":"%H:%M"}}"#,
+    )?;
+    let sides = ["12:00", "00:01", "23:59"]
+        .map(|time| format!("---\nupdated: {time}\n---\n\n# Notes\n\n***\n"));
+    let sides = sides.each_ref().map(String::as_str);
+    let result = merge(&sandbox, "notes.md", sides, 1)?;
+    assert!(
+        result.contains("updated: 23:59") && result.contains("updated: 00:01"),
+        "{result}"
+    );
+    assert_eq!(merge(&sandbox, "_index.md", sides, 0)?, sides[1]);
+    Ok(())
+}
+
 /// Checks that a merged stamp keeps its key and value aliases and any comment.
 #[test_case("notes.md", "&field updated", " # reviewed\n  &day ", " # reviewed"; "continued value")]
 #[test_case("_index.md", "!<tag:yaml.org,2002:str> &field 'updated'", " &day ", ""; "tagged index key")]
@@ -1060,12 +1124,12 @@ exec "$REAL_GIT" "$@""#
 
 /// Checks that a failed merge program cannot turn an empty result into
 /// lost text, a conflict count or a clean merge.
-#[test_case("page.md", "exit 128", 255; "git fatal error")]
-#[test_case("_index.md", "exit 126", 255; "index program not executable")]
-#[test_case("_index.md", "exit 127", 255; "index program missing")]
-#[test_case("_index.md", "exit 128", 255; "index fatal error")]
-#[test_case("page.md", "kill -TERM $$", 241; "terminated program")]
-fn a_failure_without_output_is_fatal(path: &str, script: &str, code: i32) -> TestResult {
+#[test_case("page.md", "exit 128"; "git fatal error")]
+#[test_case("_index.md", "exit 126"; "index program not executable")]
+#[test_case("_index.md", "exit 127"; "index program missing")]
+#[test_case("_index.md", "exit 128"; "index fatal error")]
+#[test_case("page.md", "kill -TERM $$"; "terminated program")]
+fn a_failure_without_output_is_fatal(path: &str, script: &str) -> TestResult {
     let sandbox = Sandbox::wiki()?;
     let ours = "# w\n\n***\n\nOurs.\n";
     let mut command = driver(
@@ -1075,7 +1139,7 @@ fn a_failure_without_output_is_fatal(path: &str, script: &str, code: i32) -> Tes
     )?;
     sandbox.substitute_git(&mut command, script)?;
     let run = sandbox.observe(command)?;
-    assert_eq!(run.status.code(), Some(code), "{run}");
+    assert_eq!(run.status.code(), Some(255), "{run}");
     assert_eq!(fs::read_to_string(sandbox.work().join(".A"))?, ours);
     Ok(())
 }
