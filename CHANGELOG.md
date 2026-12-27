@@ -19,6 +19,12 @@ for settings, hooks and shared wikis.
 
 ### Breaking
 
+#### Installation
+
+- The wheels contain a native executable. Check the
+  [supported platforms](README.md#installation) before upgrading. Without a
+  matching wheel, installation can require a Rust toolchain and a C compiler.
+
 #### Scripts and integrations
 
 - The package exposes the CLI only. Replace imports of `wiki`, Python event

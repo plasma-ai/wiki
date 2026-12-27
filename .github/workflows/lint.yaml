@@ -7,10 +7,6 @@ on:
       - dev
       - v2
   pull_request:
-    branches:
-      - main
-      - dev
-      - v2
   schedule:
     - cron: "0 6 * * 1"
   # NOTE: unlike the template, a dispatch runs the advisories, so the nightly can reach a long-lived branch

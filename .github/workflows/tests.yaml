@@ -7,10 +7,6 @@ on:
       - dev
       - v2
   pull_request:
-    branches:
-      - main
-      - dev
-      - v2
   schedule:
     - cron: "59 23 * * *"
       timezone: "America/New_York"
