@@ -32,28 +32,35 @@ const DESCRIPTION_COLUMN: usize = 4;
 // Each possible copy needs at most two IDs, the description and the body.
 const COPY_BATCH: usize = CHUNK_ID_BATCH / 2;
 
-/// Completes a `scored(id, page_id, path, ordinal, score)` query.
+/// Completes a `scored(id, page_id, ordinal, score)` query.
 /// Lower scores come first, whether they are BM25 ranks or negated timestamps.
 /// Reserve one passage per page before filling spare slots, then restore
-/// the original order for ranking.
+/// the original order for ranking. Only ties between pages need the path.
+/// Fetch it after the per-page sort to avoid copying it for every match.
 const PAGE_CANDIDATES: &str = "), ranked AS (
     SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score, ordinal) AS position
     FROM scored
 ), selected AS (
-    SELECT * FROM ranked ORDER BY position > 1, score, path, ordinal LIMIT ?
+    SELECT r.id, r.score, p.path, r.ordinal
+    FROM ranked r JOIN pages p ON p.id = r.page_id
+    ORDER BY r.position > 1, r.score, p.path, r.ordinal LIMIT ?
 )";
 
 const RANKED_CHUNKS: &str = " SELECT id, score FROM selected ORDER BY score, path, ordinal";
 
 /// A short description can outrank the passage it quotes. Pair selected
 /// descriptions with eligible hits on the same page, in rank order.
-/// Only hits containing the description get a candidate body ID.
+/// Check for copies inside the left join so an unmatched description
+/// still appears once, even on a page with many other hits.
 const RANKED_EXCERPTS: &str = "
-    SELECT s.id, s.score, body.id
+    SELECT s.id, s.score, hit.id
     FROM selected s JOIN chunks c ON c.id = s.id
     LEFT JOIN scored hit ON hit.page_id = CASE WHEN c.match_field = 'desc' THEN c.page_id END
-    LEFT JOIN chunks body ON body.id = hit.id
-        AND body.match_field IS NULL AND instr(body.text, c.text) > 0
+        AND EXISTS (
+            SELECT 1 FROM chunks body
+            WHERE body.id = hit.id AND body.match_field IS NULL
+              AND instr(body.text, c.text) > 0
+        )
     ORDER BY s.score, s.path, s.ordinal, hit.score, hit.ordinal";
 
 /// Chunk IDs and BM25 scores in rank order for each tokenizer.
@@ -89,7 +96,7 @@ fn full_text(
 ) -> rusqlite::Result<Vec<(i64, f64)>> {
     let mut sql = format!(
         "WITH scored AS MATERIALIZED (
-                SELECT c.id, c.page_id, p.path, c.ordinal, \
+                SELECT c.id, c.page_id, c.ordinal, \
                        bm25({table}, {CHUNK_BM25_WEIGHTS}) AS score \
                 FROM {table} JOIN chunks c ON c.id = {table}.rowid \
                 JOIN pages p ON p.id = c.page_id WHERE {table} MATCH ?"
@@ -144,7 +151,7 @@ fn full_text(
 pub(super) fn calendar(search: &PassageQuery<'_>, limit: i64) -> Result<Vec<i64>, SearchError> {
     let mut sql = String::from(
         "WITH scored AS (
-            SELECT c.id, c.page_id, p.path, c.ordinal,
+            SELECT c.id, c.page_id, c.ordinal,
                    -COALESCE(c.event_us, p.event_us, p.created_us) AS score
             FROM chunks c JOIN pages p ON p.id = c.page_id
             WHERE c.match_field IS NULL",

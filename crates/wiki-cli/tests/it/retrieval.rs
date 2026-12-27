@@ -177,6 +177,42 @@ fn metadata_is_evidence_in_its_own_right() -> TestResult {
     Ok(())
 }
 
+/// A distinct description and both sections can match. If a second page
+/// ties for the only candidate slot, the earlier path wins even when added last.
+#[test]
+fn a_new_page_can_win_a_tie_at_the_candidate_limit() -> TestResult {
+    let schedule = "---\ndesc: Ferry timetable\n---\n\
+                    ## Monday\nFerry at noon.\n## Sunday\nFerry at dawn.\n";
+    let sandbox = wiki(&[("west.md", schedule)])?;
+    let first = document(
+        &sandbox,
+        &["search", "ferry", "--unit", "passage", "--passages", "3"],
+    )?;
+    let mut passages: Vec<_> = first["results"][0]["passages"]
+        .as_array()
+        .expect("passages")
+        .iter()
+        .map(|passage| passage["text"].as_str().expect("text"))
+        .collect();
+    passages.sort_unstable();
+    assert_eq!(
+        passages,
+        [
+            "## Monday\nFerry at noon.",
+            "## Sunday\nFerry at dawn.",
+            "Ferry timetable"
+        ]
+    );
+
+    fs::write(sandbox.work().join("east.md"), schedule)?;
+    let capped = document(
+        &sandbox,
+        &["search", "ferry", "--unit", "passage", "--candidates", "1"],
+    )?;
+    assert_eq!(paths(&capped), ["east.md"]);
+    Ok(())
+}
+
 /// A description copied from the body keeps its rank but the reader gets
 /// the passage that continues it, even with room for only one candidate.
 #[test]
