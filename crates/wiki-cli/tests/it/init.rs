@@ -1052,15 +1052,17 @@ fn a_mount_inside_a_clone_does_not_hide_its_index() -> TestResult {
     commit(&sandbox, &work)?;
     let before = tree(&victim)?;
     let image = sandbox.home().join("volume.dmg");
+    // Mount a single device so teardown need not eject a separate APFS container.
     let made = Command::new("hdiutil")
-        .args(["create", "-quiet", "-size", "20m", "-fs", "APFS"])
+        .args(["create", "-size", "20m", "-fs", "HFS+"])
+        .args(["-layout", "NONE", "-nospotlight"])
         .arg(&image)
         .status()?;
     anyhow::ensure!(made.success(), "hdiutil should make a disk image");
     fs::rename(&wiki, sandbox.home().join("original"))?;
     fs::create_dir(&wiki)?;
     let attached = Command::new("hdiutil")
-        .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+        .args(["attach", "-nobrowse", "-mountpoint"])
         .arg(&wiki)
         .arg(&image)
         .status()?;
@@ -1069,7 +1071,7 @@ fn a_mount_inside_a_clone_does_not_hide_its_index() -> TestResult {
         .git(&work, &["checkout", "-q", "--", "wiki"])
         .and_then(|_| sandbox.observe(sandbox.command(&["config", "--path", "wiki"])));
     let detached = Command::new("hdiutil")
-        .args(["detach", "-quiet", "-force"])
+        .args(["detach", "-force"])
         .arg(&wiki)
         .status()?;
     anyhow::ensure!(detached.success(), "hdiutil should detach the image");
