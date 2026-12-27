@@ -25,8 +25,11 @@ for settings, hooks and shared wikis.
   [supported platforms](README.md#installation) before upgrading. Without a
   matching wheel, installation can require a Rust toolchain and a C compiler.
 - `wiki init` and `wiki config` install Front Matter Title 4.5.1, which requires
-  Obsidian 1.13.4 or later. If you use an older Obsidian release, set
-  `OFFLINE_MODE=true` to keep an existing compatible copy of the plugin.
+  Obsidian 1.13.4 or later. On older clients, `OFFLINE_MODE=true` can keep an
+  existing compatible copy of the plugin. It cannot install one in a new vault.
+  If release notes reappear after each `wiki config`, set `version` in the
+  [staged plugin settings](docs/guide/obsidian.rst) to the installed version
+  after reviewing the update.
 
 #### Scripts and integrations
 

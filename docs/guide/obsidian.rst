@@ -9,6 +9,12 @@ that vault configuration, installing a curated plugin setup that makes the
 wiki's naming scheme render properly inside Obsidian and makes Obsidian read
 wikilinks as ``wiki lint`` does, from the wiki root.
 
+Front Matter Title requires Obsidian 1.13.4 or later. On older clients,
+set ``OFFLINE_MODE=true`` each time you run ``wiki init`` or ``wiki config`` to
+keep an existing compatible copy of the plugin. Offline setup leaves the
+code and manifest in place. A fresh vault or clone needs a compatible
+Obsidian release before you run setup online.
+
 ``wiki init`` runs the same setup on a fresh wiki, so a wiki you just
 scaffolded needs nothing more. Run ``wiki config`` when you clone an existing
 wiki, adopt a tree that predates the integration, or want to refresh the
@@ -182,10 +188,7 @@ strict reader rejects (an unquoted ``': '`` inside a value, say) displays its
 raw filename instead; ``wiki lint`` reports such a block as an
 ``invalid_yaml`` issue.
 
-Front Matter Title requires Obsidian 1.13.4 or later. If you use an older
-Obsidian with a compatible copy of the plugin, set ``OFFLINE_MODE=true`` when
-running ``wiki init`` or ``wiki config`` to keep the installed code and manifest.
-Setup still copies the plugin's settings. To keep custom settings, edit
+Offline setup still copies the plugin's settings. To keep custom settings, edit
 ``.wiki/obsidian/plugins/obsidian-front-matter-title-plugin/data.json`` before
 running setup. If the plugin shows the same release notes after each
 ``wiki config``, set ``version`` in that file to the installed plugin version

@@ -740,6 +740,10 @@ Upgrade the writers on a shared wiki together. Wiki quotes generated
 names such as ``007`` and ``off`` to keep them strings in YAML readers.
 Alternating with a 1.x writer can toggle the quotes on each update.
 
+If you use Obsidian, check the :doc:`plugin requirements </guide/obsidian>`
+before running ``wiki config``. On older clients, keep your existing copy
+of Front Matter Title by running ``OFFLINE_MODE=true wiki config``.
+
 If you set ``WIKI_CONFIG_DIR`` for the 1.x hook trust store, check the
 directory before running Wiki. The variable has no effect on root
 discovery. A trust store at ``somewhere/.wiki/settings.json`` outside

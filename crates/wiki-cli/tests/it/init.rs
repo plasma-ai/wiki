@@ -26,8 +26,8 @@ const OFFLINE: &str = "warning: Skipped obsidian-front-matter-title-plugin downl
     Re-run `wiki config` online to finish setup.\n";
 const SHARE_HINT: &str = "hint: share a folder or file through a symlink git does not track";
 
-/// Checks that init seeds a shared vault with the bundled files and
-/// preserves the user's settings without attempting a download.
+/// Checks that offline init preserves local settings and records the
+/// same plugin release that a later online config requests.
 #[test]
 fn offline_init_installs_the_bundled_plugins() -> TestResult {
     let sandbox = Sandbox::new()?;
@@ -43,8 +43,9 @@ fn offline_init_installs_the_bundled_plugins() -> TestResult {
     fs::create_dir(&wiki)?;
     symlink(&vault, wiki.join(".obsidian"))?;
 
+    let bin = curl(&sandbox, Some("exit 1"))?;
     let mut command = sandbox.command(&["init"]);
-    command.env("PATH", curl(&sandbox, Some("exit 1"))?);
+    command.env("PATH", &bin);
     assert_eq!(
         success(&sandbox, command)?,
         format!("Initialized wiki at: [ROOT]/work/wiki\n{OFFLINE}")
@@ -72,10 +73,8 @@ fn offline_init_installs_the_bundled_plugins() -> TestResult {
         settings(vault.join(enabled))?,
         json!([TITLE, "wiki-root-links"])
     );
-    assert_eq!(
-        settings(vault.join(&data))?["templates"]["common"]["main"],
-        "name"
-    );
+    let title = settings(vault.join(&data))?;
+    assert_eq!(title["templates"]["common"]["main"], "name");
     assert_eq!(fs::read(vault.join(&data))?, fs::read(staged.join(&data))?);
     assert!(!staged.join(bundled).exists());
     let manifest = settings(vault.join(bundled).join("manifest.json"))?;
@@ -89,6 +88,16 @@ fn offline_init_installs_the_bundled_plugins() -> TestResult {
         );
         assert!(!vault.join("plugins").join(TITLE).join(name).exists());
     }
+
+    let mut command = sandbox.command(&["config", "--path", "wiki"]);
+    command.env_remove("OFFLINE_MODE").env("PATH", bin);
+    success(&sandbox, command)?;
+    let requested = fs::read_to_string(sandbox.home().join("downloaded"))?;
+    let version = title["version"].as_str().expect("title plugin version");
+    assert!(
+        requested.contains(&format!("/download/{version}/")),
+        "{requested}"
+    );
     Ok(())
 }
 
@@ -1126,7 +1135,7 @@ fn curl(sandbox: &Sandbox, script: Option<&str>) -> TestResult<PathBuf> {
     if let Some(script) = script {
         executable(
             &bin.join("curl"),
-            &format!("echo called >> \"$HOME/downloaded\"\n{script}"),
+            &format!("printf '%s\\n' \"$@\" >> \"$HOME/downloaded\"\n{script}"),
         )?;
     }
     Ok(bin)
