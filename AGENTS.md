@@ -131,10 +131,13 @@ Build wheels for distribution with
 build containers too. Any value selects a wheel build. Leave it unset for
 development builds so `wiki install --link` can use the checkout. The
 [build workflow](.github/workflows/build.yaml) checks the binary's build ID
-against the commit and verifies license files. The ARM64 Linux wheel runs on
-both glibc and musl systems. Build it with the compatibility tags and allocator
-features in the matrix. Test that same wheel on both runtimes. Keep the static
-linkage check and the musl notices for both architectures.
+against the commit and verifies license files. Build both static musl wheels
+with the allocator features in the matrix. Using mimalloc for both Rust and C
+speeds up searches. Skipping explicit requests for huge pages reduces peak
+memory. Keep the static linkage check and the musl notices for both
+architectures. The ARM64 Linux wheel runs on both glibc and musl systems. Build
+it with both sets of compatibility tags and test that same wheel on both
+runtimes.
 
 After changing dependencies, run the supply-chain checks and regenerate the
 notices with the version of cargo-about pinned in the workflow.
