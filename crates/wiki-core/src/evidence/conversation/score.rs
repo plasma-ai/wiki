@@ -2,37 +2,9 @@
 
 use crate::evidence::conversation::ConversationEvidence;
 use crate::evidence::conversation::ConversationOptions;
-use crate::evidence::conversation::ConversationTerm;
 use crate::evidence::conversation::Role;
 use crate::evidence::conversation::Score;
 use crate::evidence::conversation::Turn;
-
-/// Without corpus frequencies, favor longer terms, names and numbers.
-pub(super) fn literal_terms(query_terms: &[String]) -> Vec<(ConversationTerm, f64)> {
-    const MIN_TERM_BYTES: usize = 2;
-    const LONG_TERM_BYTES: usize = 6;
-    const LONG_TERM_WEIGHT: f64 = 1.5;
-    const NAME_OR_NUMBER_BONUS: f64 = 0.5;
-
-    query_terms
-        .iter()
-        .filter(|term| term.len() >= MIN_TERM_BYTES)
-        .map(|term| {
-            let mut weight = if term.len() >= LONG_TERM_BYTES {
-                LONG_TERM_WEIGHT
-            } else {
-                1.0
-            };
-            if term
-                .bytes()
-                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-            {
-                weight += NAME_OR_NUMBER_BONUS;
-            }
-            (ConversationTerm::Literal(term.to_ascii_lowercase()), weight)
-        })
-        .collect()
-}
 
 /// Scores only the turns still eligible after excluding indexed passages.
 pub(super) fn turns(

@@ -7,13 +7,16 @@ use std::collections::BTreeSet;
 use wiki_pytext::text;
 use wiki_pytext::unicode;
 
+use crate::evidence::ConversationTerm;
 pub(super) use crate::retrieval::terms::weights::Weights;
 use crate::search::quoted;
 use crate::temporal::TemporalIntent;
 
+const MIN_WORD_BYTES: usize = 2;
+
 /// A content word keeps its prefix flag for every index lookup.
 pub(super) struct Word {
-    pub(super) text: String,
+    text: String,
     prefix: bool,
 }
 
@@ -61,12 +64,39 @@ impl Word {
     }
 }
 
+/// Without corpus frequencies, favor longer terms, names and numbers.
+pub(super) fn literal_terms(words: Vec<Word>) -> Vec<(ConversationTerm, f64)> {
+    const LONG_TERM_BYTES: usize = 6;
+    const LONG_TERM_WEIGHT: f64 = 1.5;
+    const NAME_OR_NUMBER_BONUS: f64 = 0.5;
+
+    words
+        .into_iter()
+        .map(|word| word.text)
+        .filter(|term| term.len() >= MIN_WORD_BYTES)
+        .map(|mut term| {
+            let mut weight = if term.len() >= LONG_TERM_BYTES {
+                LONG_TERM_WEIGHT
+            } else {
+                1.0
+            };
+            if term
+                .bytes()
+                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+            {
+                weight += NAME_OR_NUMBER_BONUS;
+            }
+            term.make_ascii_lowercase();
+            (ConversationTerm::Literal(term), weight)
+        })
+        .collect()
+}
+
 /// Extracts distinct terms for conversation scoring and facets.
 ///
 /// Negations and time operators such as `not` and `before` are significant.
 /// Keep the final prefix even if it repeats a word or matches a stopword.
 pub(super) fn content_words(query_text: &str, prefix: bool) -> Vec<Word> {
-    const MIN_WORD_BYTES: usize = 2;
     // Keep sorted for binary search.
     const STOPWORDS: &[&str] = &[
         "a", "about", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been",

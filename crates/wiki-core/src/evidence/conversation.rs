@@ -2,7 +2,6 @@
 //! Selection favors the match. The caller restores reading order after
 //! applying the byte limit to the complete response.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::ops::Range;
@@ -27,7 +26,7 @@ const CONTEXT_CHARS: usize = 480;
 /// The tokenizer reports matches relative to the decoded chunk, while
 /// chunk offsets are raw file bytes.
 pub(crate) struct ConversationEvidence<'a> {
-    pub(crate) query_terms: &'a [String],
+    pub(crate) meta: &'a PageMeta,
     pub(crate) chunk_start: u64,
     pub(crate) matches: &'a [(usize, usize)],
     /// Ranked chunks as (start, end, relevance).
@@ -58,7 +57,8 @@ impl ConversationTerm {
 /// How to choose, clip and group speaker turns for one page.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ConversationOptions<'a> {
-    /// Corpus weights override the fallback literal term weights.
+    /// Literal weights are shared by the query. Indexed positions replace
+    /// them for one page when scoring uses the corpus.
     pub(crate) weighted_terms: &'a [(ConversationTerm, f64)],
     /// Prefer direct matches and allow several excerpts from one turn.
     pub(crate) focused: bool,
@@ -79,7 +79,7 @@ pub(crate) fn build_conversation_passages(
     map: &LineMap<'_>,
     evidence: &ConversationEvidence<'_>,
     indexed: impl FnOnce(Option<(usize, &[SourceSpan])>) -> Result<Vec<Passage>, SearchError>,
-    meta: &PageMeta,
+    locate_terms: impl FnOnce() -> Result<Vec<(ConversationTerm, f64)>, SearchError>,
     max_chars: usize,
     options: &ConversationOptions<'_>,
     eligible: impl Fn(Option<i64>) -> bool,
@@ -89,21 +89,22 @@ pub(crate) fn build_conversation_passages(
         return indexed(None);
     }
 
+    let indexed_terms = locate_terms()?;
+    let options = ConversationOptions {
+        weighted_terms: if indexed_terms.is_empty() {
+            options.weighted_terms
+        } else {
+            &indexed_terms
+        },
+        ..*options
+    };
+
     let limit = options.max_passages.map_or(usize::MAX, NonZeroUsize::get);
     let may_add_prose = options.focused && limit > 1 && evidence.scored_spans.len() > 1;
     let dialogue = |turns: &mut [Turn<'_>], budget| {
-        let terms = if options.weighted_terms.is_empty() {
-            Cow::Owned(score::literal_terms(evidence.query_terms))
-        } else {
-            Cow::Borrowed(options.weighted_terms)
-        };
-        let options = ConversationOptions {
-            weighted_terms: &terms,
-            ..*options
-        };
         score::turns(turns, evidence, &options);
         let selected = selection::select(turns, budget, max_chars, &options, may_add_prose);
-        passages(turns, selected, meta, options.resolve_dates)
+        passages(turns, selected, evidence.meta, options.resolve_dates)
     };
 
     if transcript::anchor(map, &mut turns, evidence) {

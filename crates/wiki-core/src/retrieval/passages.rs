@@ -30,6 +30,7 @@ use super::terms;
 use crate::context::Context;
 use crate::evidence::ConversationEvidence;
 use crate::evidence::ConversationOptions;
+use crate::evidence::ConversationTerm;
 use crate::evidence::EvidenceHit;
 use crate::evidence::LineMap;
 use crate::evidence::PageMeta;
@@ -233,7 +234,6 @@ pub(super) struct Conversation<'a> {
     root: &'a Path,
     connection: &'a Connection,
     version: VersionFilter,
-    query_terms: Vec<String>,
     weights: &'a terms::Weights,
     options: ConversationOptions<'a>,
 }
@@ -242,7 +242,7 @@ impl<'a> Conversation<'a> {
     pub(super) fn new(
         search: &PassageQuery<'a>,
         root: &'a Path,
-        query_terms: Vec<String>,
+        literals: &'a [(ConversationTerm, f64)],
         weights: &'a terms::Weights,
         outline: bool,
         pages: usize,
@@ -265,12 +265,11 @@ impl<'a> Conversation<'a> {
             root,
             connection: search.connection,
             version: search.eligibility.version,
-            query_terms,
             weights,
             options: ConversationOptions {
                 max_passages: options.passages,
                 resolve_dates: options.resolve_dates,
-                weighted_terms: &[],
+                weighted_terms: literals,
                 focused: options.focused,
                 prefer_operands: options.focused && terms::operand(text),
                 prefer_assistant: options.focused && terms::assistant_recall(text),
@@ -322,7 +321,7 @@ impl<'a> Conversation<'a> {
             })
             .collect();
         let evidence = ConversationEvidence {
-            query_terms: &self.query_terms,
+            meta,
             chunk_start: first.span.byte_start,
             matches,
             scored_spans: &scored_spans,
@@ -330,20 +329,16 @@ impl<'a> Conversation<'a> {
         let Ok(map) = LineMap::from_raw_bytes(&raw) else {
             return indexed(None);
         };
-        let terms = self
-            .weights
-            .conversation_terms(self.connection, first.page_id, &map)?;
-        let options = ConversationOptions {
-            weighted_terms: &terms,
-            ..self.options
-        };
         build_conversation_passages(
             &map,
             &evidence,
             indexed,
-            meta,
+            || {
+                self.weights
+                    .conversation_terms(self.connection, first.page_id, &map)
+            },
             budget.min(raw.len()),
-            &options,
+            &self.options,
             |date| self.version.includes_event(date.or(meta.timestamp())),
         )
     }
