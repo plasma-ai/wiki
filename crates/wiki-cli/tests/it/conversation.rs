@@ -82,6 +82,7 @@ fn a_named_speaker_keeps_the_assistants_role(log: &str) -> TestResult {
 #[test_case(&["tell me your job title", "--relaxed", "--focused"], ""; "rephrased question")]
 #[test_case(&["librarian", "--focused"], "\n"; "matching reply")]
 #[test_case(&["who are you", "--conversation"], "\n"; "final newline")]
+#[test_case(&["who are you", "--conversation"], "\nuser: Where is the cafe?"; "another question")]
 fn an_exact_fit_keeps_the_reply(args: &[&str], ending: &str) -> TestResult {
     let exchange = "user: Tell me, who are you?\nassistant: I am the café librarian.";
     let budget = exchange.chars().count().to_string();
@@ -100,6 +101,10 @@ fn a_short_excerpt_can_include_part_of_the_reply() -> TestResult {
     let answer = "assistant: Tickets cost $12.50.  Book on boats.example.com.";
     let log = format!("{question}\n{answer} {}", "Bring ID. ".repeat(500));
     let tiny = focused(&log, "ferry", 25)?;
+    assert_eq!(texts(&tiny), [question]);
+    let clarification =
+        format!("{question}\nassistant: Should I book the train instead?\nuser: Yes.");
+    let tiny = focused(&clarification, "ferry", 31)?;
     assert_eq!(texts(&tiny), [question]);
     let short = focused(&log, "ferry", 150)?;
     assert_eq!(short[0]["role"], "mixed");
@@ -154,6 +159,9 @@ fn focused_context_keeps_the_reply_and_the_users_decision(query: &str) -> TestRe
     );
     let hits = focused(&log, query, booking.len())?;
     assert_eq!(texts(&hits), [booking.as_str()]);
+    let next = format!("{booking}\nuser: Where is the station?");
+    let hits = focused(&next, query, booking.len())?;
+    assert_eq!(texts(&hits), [booking.as_str()]);
     let hits = focused(&log, query, log.len())?;
     let text = texts(&hits).join("\n");
     assert!(text.contains(&format!("{booking}\n{decision}")), "{text}");
@@ -163,9 +171,10 @@ fn focused_context_keeps_the_reply_and_the_users_decision(query: &str) -> TestRe
 
 /// A suggestion is not the user's choice. When a long reply needs
 /// clipping, keep the decision that followed it in the same passage.
-#[test_case("assistant: Reserve the theater."; "suggestion")]
-#[test_case("assistant: Reserve the theater for the reunion."; "repeated topic")]
-fn a_clipped_suggestion_keeps_the_users_correction(answer: &str) -> TestResult {
+#[test_case("reunion", "assistant: Reserve the theater."; "matching question")]
+#[test_case("theater", "assistant: Reserve the theater."; "matching suggestion")]
+#[test_case("reunion", "assistant: Reserve the theater for the reunion."; "repeated topic")]
+fn a_clipped_suggestion_keeps_the_users_correction(query: &str, answer: &str) -> TestResult {
     let question = "user: Where should I book the reunion?";
     let decision = "user: I chose the park instead.";
     let log = format!(
@@ -173,7 +182,7 @@ fn a_clipped_suggestion_keeps_the_users_correction(answer: &str) -> TestResult {
         "There is ample seating. ".repeat(20)
     );
     let budget = question.len() + answer.len() + decision.len() + 20;
-    let hits = focused(&log, "reunion", budget)?;
+    let hits = focused(&log, query, budget)?;
     let quoted = hits[0]["text"].as_str().expect("exchange");
     assert!(
         quoted.starts_with(&format!("{question}\n{answer}")),
@@ -181,6 +190,20 @@ fn a_clipped_suggestion_keeps_the_users_correction(answer: &str) -> TestResult {
     );
     assert!(quoted.ends_with(decision), "{quoted}");
     assert!(quoted.len() <= budget);
+    Ok(())
+}
+
+/// A long matching turn can introduce a clarification or supply the update.
+#[test_case("user: My ferry ticket is wrong.", "\nassistant: Where?\nuser: The return date.", "The return date."; "long request")]
+#[test_case("user: Is the ferry booked?\nassistant: Yes.\nuser: The ferry was cancelled.", "", "The ferry was cancelled."; "long correction")]
+fn a_long_turn_keeps_the_users_update(before: &str, after: &str, update: &str) -> TestResult {
+    let log = format!(
+        "{before} {}{after}",
+        "We need to change our plans. ".repeat(24)
+    );
+    let hits = focused(&log, "ferry", 160)?;
+    let text = texts(&hits).join("\n");
+    assert!(text.contains(update), "{text}");
     Ok(())
 }
 
@@ -254,7 +277,10 @@ fn another_session_leaves_room_for_the_users_answer(policy: &str) -> TestResult 
     )?;
     let text = texts(&hits).join("\n");
     assert!(text.contains(exchange), "{text}");
-    assert!(text.contains("get to the studio"), "{text}");
+    assert!(
+        text.contains("get to the studio?\nassistant: Take the train"),
+        "{text}"
+    );
     Ok(())
 }
 
@@ -822,14 +848,21 @@ fn a_later_exchange_leaves_the_policy_intact() -> TestResult {
 
 /// Checks that a short outline still reaches the final stop and that an
 /// allowance for the entire voyage preserves every turn.
-#[test_case("--conversation")]
-#[test_case("--focused")]
-fn an_outline_uses_the_whole_trip(mode: &str) -> TestResult {
+#[test_case("--conversation", false; "conversation")]
+#[test_case("--focused", false; "short departure")]
+#[test_case("--focused", true; "long account of departure")]
+fn an_outline_uses_the_whole_trip(mode: &str, long_reply: bool) -> TestResult {
     let details = "The crew took readings of the wind and tides. ".repeat(8);
     let crossing = format!("user: We kept sailing south. {details}\nassistant: Duly noted.\n");
+    let departure = if long_reply {
+        format!(
+            "user: When did we leave?\nassistant: Our voyage began in Lisbon. {details}{details}"
+        )
+    } else {
+        "user: Our voyage began in Lisbon.\nassistant: Safe travels.".to_owned()
+    };
     let log = format!(
-        "user: Our voyage began in Lisbon.\nassistant: Safe travels.\n\
-         {}user: We finally arrived in Dakar. {details}\nassistant: Welcome ashore.",
+        "{departure}\n{}user: We finally arrived in Dakar. {details}\nassistant: Welcome ashore.",
         crossing.repeat(8)
     );
     let args = [
