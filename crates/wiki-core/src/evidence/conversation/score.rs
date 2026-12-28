@@ -37,9 +37,10 @@ pub(super) fn turns(
             }
         };
         if let Some(prior) = previous
+            && !options.focused
             && turn.follows(prior)
         {
-            boost_neighbors(prior, turn, options);
+            boost_neighbors(prior, turn);
         }
         previous = Some(turn);
     }
@@ -84,32 +85,15 @@ pub(super) fn has_digit(lower: &str) -> bool {
     lower.bytes().any(|b| b.is_ascii_digit())
 }
 
-/// Only direct matches boost their neighbors. Focused search preserves the
-/// full bonus for the original question and for explicitly requested replies.
-fn boost_neighbors(
-    previous: &mut Turn<'_>,
-    current: &mut Turn<'_>,
-    options: &ConversationOptions<'_>,
-) {
+/// Boost a match's context without propagating the bonus to later turns.
+fn boost_neighbors(previous: &mut Turn<'_>, current: &mut Turn<'_>) {
     const PREVIOUS_BONUS: f64 = 2.0;
     const NEXT_BONUS: f64 = 2.5;
-    const FOCUSED_PREVIOUS_BONUS: f64 = 1.2;
-    const FOCUSED_NEXT_BONUS: f64 = 1.6;
 
     if current.score.direct {
-        let question = previous.role == Role::User && current.role == Role::Assistant;
-        previous.score.total += if options.focused && !question {
-            FOCUSED_PREVIOUS_BONUS
-        } else {
-            PREVIOUS_BONUS
-        };
+        previous.score.total += PREVIOUS_BONUS;
     }
     if previous.score.direct {
-        let reply = options.prefer_assistant && current.role == Role::Assistant;
-        current.score.total += if options.focused && !reply {
-            FOCUSED_NEXT_BONUS
-        } else {
-            NEXT_BONUS
-        };
+        current.score.total += NEXT_BONUS;
     }
 }

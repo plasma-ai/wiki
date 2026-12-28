@@ -104,11 +104,14 @@ pub(super) fn select(
 ) -> Result<Vec<EvidenceHit>, SearchError> {
     let options = search.options;
     let anchor_limit = limits.anchors_per_page(pages.len());
-    let budgets = page_budgets(pages.len(), options);
+    let cap = options
+        .turn_budget
+        .map_or(DEFAULT_TURN_BUDGET, NonZeroUsize::get);
+    let budgets = page_budgets(&pages, cap, options.context_budget);
     let mut hits = Vec::with_capacity(pages.len());
     for (page, budget) in pages.into_iter().zip(budgets) {
         if budget == 0 {
-            continue;
+            break;
         }
         context.check_interrupt()?;
         let mut chunks = page.chunks;
@@ -148,7 +151,10 @@ pub(super) fn select(
         let passages = if let Some(conversation) = &mut conversation
             && first.match_field.is_none()
         {
-            conversation.passages(anchors, &meta, budget, &matches, indexed)?
+            // Scale supporting dialogue from the original page cap. The shared
+            // limit already favors stronger pages, so don't scale its share twice.
+            let context_chars = portion(cap, anchors[0].normalized);
+            conversation.passages(anchors, &meta, budget, context_chars, &matches, indexed)?
         } else {
             indexed(None)?
         };
@@ -193,39 +199,40 @@ fn diversify(chunks: &mut [ScoredChunk<'_>], limit: usize) {
     }
 }
 
-/// Splits the character budget in relevance order. Each page that reaches
-/// its cap leaves the surplus for lower ranks. Rounding up from the remaining
-/// budget gives earlier pages priority without exceeding the total.
-fn page_budgets(pages: usize, options: &PassageSearchOptions) -> Vec<usize> {
-    const TOP_END: usize = 10;
-    const MIDDLE_END: usize = 15;
-    const TOP_WEIGHT: u128 = 100;
-    const MIDDLE_WEIGHT: u128 = 68;
-    const TAIL_WEIGHT: u128 = 45;
+/// Round a fraction of a character up, within the caller's integer limit.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a nonnegative share rounded to whole characters"
+)]
+fn portion(chars: usize, fraction: f64) -> usize {
+    chars.min((chars as f64 * fraction).ceil() as usize)
+}
 
-    let cap = options
-        .turn_budget
-        .map_or(DEFAULT_TURN_BUDGET, NonZeroUsize::get);
-    let mut budgets = vec![cap; pages];
-    let Some(total) = options.context_budget else {
+/// Split a shared limit by relevance. When a page reaches its own cap,
+/// leave the surplus for lower ranks. Round up so earlier pages go first.
+fn page_budgets(pages: &[RankedPage<'_>], cap: usize, total: Option<NonZeroUsize>) -> Vec<usize> {
+    let mut budgets = vec![cap; pages.len()];
+    let Some(total) = total else {
         return budgets;
     };
-    // Both the page cap and the count can span the full usize range.
-    let mut remaining = total.get() as u128;
-    if remaining >= cap as u128 * pages as u128 {
+    if total.get() / cap >= pages.len() {
         return budgets;
     }
-    let weights = (0..pages).map(|rank| match rank {
-        0..TOP_END => TOP_WEIGHT,
-        TOP_END..MIDDLE_END => MIDDLE_WEIGHT,
-        _ => TAIL_WEIGHT,
-    });
-    let mut sum = weights.clone().sum::<u128>();
-    for (budget, weight) in budgets.iter_mut().zip(weights) {
-        let share = (remaining * weight).div_ceil(sum).min(cap as u128);
+
+    let weights = pages.iter().map(|page| page.chunks[0].score);
+    let mut sum = weights.clone().sum::<f64>();
+    let mut remaining = total.get();
+    for (rank, (budget, weight)) in budgets.iter_mut().zip(weights).enumerate() {
+        // Leave one character for each later hit when possible. Facet
+        // coverage can put a weaker page first, so also take any excess
+        // that would put the remaining pages above their caps.
+        let later = pages.len() - rank - 1;
+        let minimum = remaining.saturating_sub(cap.saturating_mul(later));
+        let maximum = remaining.saturating_sub(later).max(1).min(cap);
+        *budget = portion(remaining, weight / sum).clamp(minimum, maximum);
+        remaining -= *budget;
         sum -= weight;
-        remaining -= share;
-        *budget = usize::try_from(share).expect("a share fits the requested budget");
     }
     budgets
 }
@@ -285,6 +292,7 @@ impl<'a> Conversation<'a> {
         anchors: &[ScoredChunk<'_>],
         meta: &PageMeta,
         budget: usize,
+        context_chars: usize,
         highlights: &Highlights,
         indexed: impl FnOnce(Option<(usize, &[SourceSpan])>) -> Result<Vec<Passage>, SearchError>,
     ) -> Result<Vec<Passage>, SearchError> {
@@ -322,6 +330,7 @@ impl<'a> Conversation<'a> {
             .collect();
         let evidence = ConversationEvidence {
             meta,
+            context_chars,
             chunk_start: first.span.byte_start,
             matches,
             scored_spans: &scored_spans,

@@ -27,6 +27,8 @@ const CONTEXT_CHARS: usize = 480;
 /// chunk offsets are raw file bytes.
 pub(crate) struct ConversationEvidence<'a> {
     pub(crate) meta: &'a PageMeta,
+    /// Soft limit for surrounding dialogue in a focused search.
+    pub(crate) context_chars: usize,
     pub(crate) chunk_start: u64,
     pub(crate) matches: &'a [(usize, usize)],
     /// Ranked chunks as (start, end, relevance).
@@ -100,46 +102,94 @@ pub(crate) fn build_conversation_passages(
     };
 
     let limit = options.max_passages.map_or(usize::MAX, NonZeroUsize::get);
-    let may_add_prose = options.focused && limit > 1 && evidence.scored_spans.len() > 1;
+    let render = |turns: &[Turn<'_>], selection: Selection| {
+        passages(
+            turns,
+            selection.excerpts,
+            evidence.meta,
+            options.resolve_dates,
+        )
+    };
     let dialogue = |turns: &mut [Turn<'_>], budget| {
         score::turns(turns, evidence, &options);
-        let selected = selection::select(turns, budget, max_chars, &options, may_add_prose);
-        passages(turns, selected, evidence.meta, options.resolve_dates)
+        selection::select(turns, budget, evidence.context_chars, &options)
     };
 
-    if transcript::anchor(map, &mut turns, evidence) {
-        let mut result = dialogue(&mut turns, max_chars);
-        result.truncate(limit);
-        if may_add_prose && let Some(budget) = supplement_budget(&result, limit, max_chars) {
+    if transcript::anchor(map, &mut turns, evidence, &options) {
+        let mut selection = dialogue(&mut turns, max_chars);
+        let mut extra = Vec::new();
+        if options.focused
+            && limit > 1
+            && evidence.scored_spans.len() > 1
+            && let Some((budget, slots)) = selection.room_for_prose(&turns, max_chars, limit)
+        {
             let prose = transcript::prose_spans(map, &turns);
-            result.extend(indexed(Some((budget, &prose)))?);
-            result.truncate(limit);
+            extra = indexed(Some((budget, &prose)))?;
+            extra.truncate(slots);
+            if let Some(i) = selection.optional_response
+                && remaining_chars(&extra, budget) < turns[i].char_count()
+            {
+                selection.excerpts.remove(&i);
+            }
         }
+        let mut result = render(&turns, selection);
+        result.extend(extra);
+        result.truncate(limit);
         return Ok(result);
     }
 
     // A heading or introduction supplied part of the match. Keep its
     // indexed citation and skip any turns already quoted there.
     let mut result = indexed(None)?;
-    if options.focused
-        && let Some(budget) = supplement_budget(&result, limit, max_chars)
-    {
-        turns.retain(|turn| !result.iter().any(|passage| turn.overlaps(&passage.span)));
-        result.extend(dialogue(&mut turns, budget));
-        result.truncate(limit);
+    if options.focused && result.len() < limit {
+        let remaining = remaining_chars(&result, max_chars);
+        if remaining > 0 {
+            turns.retain(|turn| !result.iter().any(|passage| turn.overlaps(&passage.span)));
+            let selection = dialogue(&mut turns, remaining);
+            result.extend(render(&turns, selection));
+            result.truncate(limit);
+        }
     }
     Ok(result)
 }
 
-/// Reserves a separator before each additional excerpt, if another can fit.
-fn supplement_budget(passages: &[Passage], limit: usize, max_chars: usize) -> Option<usize> {
-    if passages.len() >= limit {
-        return None;
+/// Charge the separator before any additional text.
+fn remaining_chars(passages: &[Passage], budget: usize) -> usize {
+    passages.iter().fold(budget, |left, passage| {
+        left.saturating_sub(passage.text.chars().count() + 1)
+    })
+}
+
+#[derive(Default)]
+struct Selection {
+    excerpts: BTreeMap<usize, Excerpt>,
+    /// A user's response without a match can yield to a separate citation.
+    optional_response: Option<usize>,
+}
+
+impl Selection {
+    /// A citation with no slot must never displace a follow-up.
+    /// Only a response at the end of a group is optional.
+    fn room_for_prose(
+        &self,
+        turns: &[Turn<'_>],
+        mut budget: usize,
+        mut slots: usize,
+    ) -> Option<(usize, usize)> {
+        let mut previous = None;
+        for (&i, excerpt) in &self.excerpts {
+            if Some(i) == self.optional_response {
+                continue;
+            }
+            if previous.is_none_or(|prior| !turns[i].follows(prior)) {
+                slots = slots.checked_sub(1)?;
+            }
+            previous = Some(&turns[i]);
+            // A newline inside one group costs as much as a separator between two.
+            budget = budget.checked_sub(excerpt.text.chars().count() + 1)?;
+        }
+        (budget > 0 && slots > 0).then_some((budget, slots))
     }
-    let remaining = passages.iter().fold(max_chars, |budget, passage| {
-        budget.saturating_sub(passage.text.chars().count() + 1)
-    });
-    (remaining > 0).then_some(remaining)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +235,14 @@ struct Turn<'a> {
 }
 
 impl Turn<'_> {
+    fn matched(&self) -> bool {
+        !self.anchor.is_empty() || self.score.direct
+    }
+
+    fn char_count(&self) -> usize {
+        self.text.chars().count()
+    }
+
     fn follows(&self, previous: &Self) -> bool {
         self.ordinal == previous.ordinal + 1 && self.heading == previous.heading
     }
@@ -193,10 +251,13 @@ impl Turn<'_> {
         self.span.byte_start < span.byte_end && self.span.byte_end > span.byte_start
     }
 
+    fn anchor_chars(&self) -> usize {
+        self.text[self.anchor.clone()].chars().count()
+    }
+
     /// Keeps the complete indexed word whenever the caller's limit permits.
     fn excerpt_limit(&self, budget: usize, cap: usize) -> usize {
-        let matched = self.text[self.anchor.clone()].chars().count();
-        budget.min(cap.max(matched))
+        budget.min(cap.max(self.anchor_chars()))
     }
 
     /// Includes the space or newline after the colon when present.

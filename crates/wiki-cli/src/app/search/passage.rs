@@ -78,14 +78,14 @@ pub(super) struct PassageArgs {
     #[arg(
         long,
         value_name = "INTEGER",
-        help = format!("Limit dialogue characters per page \
+        help = format!("Limit excerpt text in characters per page \
             (default {DEFAULT_TURN_BUDGET}, implies --conversation)")
     )]
     turn_budget: Option<NonZeroUsize>,
     #[arg(
         long,
         value_name = "INTEGER",
-        help = "Limit dialogue characters across all hits (implies --conversation)"
+        help = "Share a character limit across all excerpts (implies --conversation)"
     )]
     context_budget: Option<NonZeroUsize>,
     #[arg(long, help = "Resolve relative dates using each passage's timestamp")]
@@ -98,7 +98,7 @@ pub(super) struct PassageArgs {
     auto_as_of: bool,
     #[arg(
         long,
-        help = "Select relevant excerpts from long turns (implies --conversation)"
+        help = "Favor the matching exchange when shortening long turns (implies --conversation)"
     )]
     focused: bool,
     #[arg(

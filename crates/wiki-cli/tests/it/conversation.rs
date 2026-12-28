@@ -137,6 +137,53 @@ fn a_long_identifier_keeps_as_much_of_the_match_as_fits() -> TestResult {
     Ok(())
 }
 
+/// Checks that an unrelated answer cannot displace the matching exchange
+/// or the user's decision after a suggestion.
+#[test_case("luthier"; "matching question")]
+#[test_case("workshop"; "matching answer")]
+fn focused_context_keeps_the_reply_and_the_users_decision(query: &str) -> TestResult {
+    let booking = format!(
+        "user: How do I book the luthier?\nassistant: Call the workshop. {}Ask for Mara.",
+        "Bring the instrument. ".repeat(32)
+    );
+    let decision = "user: I booked a different place near the river.";
+    let log = format!(
+        "user: Is the pool open?\nassistant: {}\n{booking}\n\
+         {decision}\nassistant: Good choice.",
+        "Open on weekdays. ".repeat(20)
+    );
+    let hits = focused(&log, query, booking.len())?;
+    assert_eq!(texts(&hits), [booking.as_str()]);
+    let hits = focused(&log, query, log.len())?;
+    let text = texts(&hits).join("\n");
+    assert!(text.contains(&format!("{booking}\n{decision}")), "{text}");
+    assert!(!text.contains("weekdays"), "{text}");
+    Ok(())
+}
+
+/// A suggestion is not the user's choice. When a long reply needs
+/// clipping, keep the decision that followed it in the same passage.
+#[test_case("assistant: Reserve the theater."; "suggestion")]
+#[test_case("assistant: Reserve the theater for the reunion."; "repeated topic")]
+fn a_clipped_suggestion_keeps_the_users_correction(answer: &str) -> TestResult {
+    let question = "user: Where should I book the reunion?";
+    let decision = "user: I chose the park instead.";
+    let log = format!(
+        "{question}\n{answer} {}\n{decision}",
+        "There is ample seating. ".repeat(20)
+    );
+    let budget = question.len() + answer.len() + decision.len() + 20;
+    let hits = focused(&log, "reunion", budget)?;
+    let quoted = hits[0]["text"].as_str().expect("exchange");
+    assert!(
+        quoted.starts_with(&format!("{question}\n{answer}")),
+        "{quoted}"
+    );
+    assert!(quoted.ends_with(decision), "{quoted}");
+    assert!(quoted.len() <= budget);
+    Ok(())
+}
+
 /// Checks that unrelated dialogue cannot displace a complete exchange
 /// even when the questions have several words in common.
 #[test_case("submitted", "## Transport\n"; "matched question")]
@@ -185,6 +232,47 @@ fn spare_room_keeps_the_conclusion_of_the_best_reply(query: &str) -> TestResult 
     Ok(())
 }
 
+/// A second session and a policy outside the passage limit should not
+/// displace the answer to a clarification.
+#[test_case(""; "two sessions")]
+#[test_case("## Terms\nThe studio closes at noon on weekends. Please contact the manager before booking a place."; "no slot for policy")]
+fn another_session_leaves_room_for_the_users_answer(policy: &str) -> TestResult {
+    let exchange = "user: Can we reschedule my studio visit?\nassistant: Which day is best?\nuser: Friday afternoons.";
+    let log = format!(
+        "## Booking\n{exchange}\n## Travel\nuser: How do I get to the studio?\nassistant: Take the train to the last stop."
+    );
+    let hits = passages(
+        &format!("{log}\n{policy}"),
+        &[
+            "studio",
+            "--focused",
+            "--passages",
+            "2",
+            "--turn-budget",
+            &log.len().to_string(),
+        ],
+    )?;
+    let text = texts(&hits).join("\n");
+    assert!(text.contains(exchange), "{text}");
+    assert!(text.contains("get to the studio"), "{text}");
+    Ok(())
+}
+
+/// A matching answer needs its question. A new question needs its reply.
+#[test_case("", "assistant: When is the workshop?\nuser: Friday.", "\nassistant: Thanks.", "Friday"; "clarification")]
+#[test_case("", "Alice: When is the workshop?\nBob: Friday.", "\nAlice: Thanks.", "Friday"; "named speakers")]
+#[test_case("assistant: Is it ready?\n", "user: Who leads the expedition?\nassistant: The guide is Laura.", "", "expedition"; "new question")]
+fn a_short_excerpt_keeps_the_right_exchange(
+    before: &str,
+    exchange: &str,
+    after: &str,
+    query: &str,
+) -> TestResult {
+    let hits = focused(&format!("{before}{exchange}{after}"), query, exchange.len())?;
+    assert_eq!(texts(&hits), [exchange]);
+    Ok(())
+}
+
 /// A matching policy has priority over a follow-up that only supplies context.
 #[test]
 fn an_answer_to_a_clarification_cannot_clip_a_policy() -> TestResult {
@@ -196,12 +284,27 @@ fn an_answer_to_a_clarification_cannot_clip_a_policy() -> TestResult {
     Ok(())
 }
 
-/// Checks that a short answer to a clarification stays in its own exchange.
+/// A clarification and confirmation form one passage, leaving the
+/// second slot for the written policy.
+#[test]
+fn a_connected_exchange_leaves_a_slot_for_the_policy() -> TestResult {
+    let exchange =
+        "user: Ferry booking?\nassistant: Which day?\nuser: Friday.\nassistant: Ferry confirmed.";
+    let policy =
+        "## Terms\nFerry ticket sales end at the end of this month, subject to availability.";
+    let log = format!("{exchange}\n{policy}");
+    let hits = passages(&log, &["ferry", "--focused", "--passages", "2"])?;
+    assert_eq!(texts(&hits), [exchange, policy]);
+    Ok(())
+}
+
+/// Users can answer a question or counter a suggestion without
+/// repeating the topic. Keep that decision in the same exchange.
 #[test_case("Which day works?", "", 0, true; "clarification")]
 #[test_case("Which day works?", "", 1, false; "one character short")]
 #[test_case("Which day works?", "## Other plans\n", 0, false; "new topic")]
-#[test_case("I will check.", "", 0, false; "no clarification")]
-fn a_clarification_keeps_the_users_answer(
+#[test_case("I suggest Monday.", "", 0, true; "counterproposal")]
+fn a_follow_up_keeps_the_users_decision(
     reply: &str,
     heading: &str,
     shortfall: usize,
@@ -260,10 +363,10 @@ fn a_generous_context_budget_keeps_long_replies() -> TestResult {
 }
 
 /// Checks that conversations and unlabelled prose share one character budget.
-#[test]
-fn context_budget_counts_passages_across_pages() -> TestResult {
-    const BUDGET: usize = 400;
-    let details = "雪".repeat(BUDGET);
+#[test_case(400; "room for both excerpts")]
+#[test_case(2; "one character per source")]
+fn context_budget_counts_passages_across_pages(budget: usize) -> TestResult {
+    let details = "雪".repeat(400);
     let sandbox = wiki(&[
         (
             "chat.md",
@@ -275,7 +378,7 @@ fn context_budget_counts_passages_across_pages() -> TestResult {
         "search",
         "forecast",
         "--context-budget",
-        &BUDGET.to_string(),
+        &budget.to_string(),
     ];
     let report = document(&sandbox, &args)?;
     let hits = report["results"].as_array().expect("results");
@@ -283,10 +386,14 @@ fn context_budget_counts_passages_across_pages() -> TestResult {
     let mut characters = 0;
     for hit in hits {
         let text = texts(&hit["passages"]).join("\n");
-        assert!(text.to_lowercase().contains("forecast"), "{hit}");
+        if budget >= "forecast".len() * hits.len() {
+            assert!(text.to_lowercase().contains("forecast"), "{hit}");
+        } else {
+            assert!(!text.is_empty(), "{hit}");
+        }
         characters += text.chars().count();
     }
-    assert!(characters <= BUDGET, "{report}");
+    assert!(characters <= budget, "{report}");
     Ok(())
 }
 

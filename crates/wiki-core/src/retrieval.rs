@@ -52,7 +52,7 @@ use crate::walk::Listing;
 /// Maximum graph depth for passage search.
 pub const MAX_HOPS: u8 = 2;
 
-/// Default conversation budget in characters per page.
+/// Default excerpt budget in characters per page.
 pub const DEFAULT_TURN_BUDGET: usize = 4_000;
 
 // Leave room for filters and other bindings below SQLite's parameter limit.
@@ -161,7 +161,7 @@ pub struct PassageSearchOptions {
     pub facets: bool,
     /// Reconstruct speaker turns around matches in dialogue.
     pub conversation: bool,
-    /// Maximum conversation characters per page (defaults to [`DEFAULT_TURN_BUDGET`]).
+    /// Maximum excerpt characters per page in conversation mode (defaults to [`DEFAULT_TURN_BUDGET`]).
     pub turn_budget: Option<NonZeroUsize>,
     /// Presentation order after ranking and applying output limits.
     pub order: ResultOrder,
@@ -179,7 +179,7 @@ pub struct PassageSearchOptions {
     pub support_aware: bool,
     /// Include chronological outlines for ordering and summary queries.
     pub outline: bool,
-    /// Total conversation characters to share among pages by rank.
+    /// Excerpt characters to share by relevance across pages in conversation mode.
     pub context_budget: Option<NonZeroUsize>,
     /// Locate the first hit's matching text so a byte limit can clip around it.
     pub anchor_first: bool,

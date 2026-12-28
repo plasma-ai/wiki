@@ -1,6 +1,7 @@
 //! Speaker labels, turn boundaries and indexed matches in a transcript.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use wiki_pytext::text;
 use wiki_pytext::unicode;
@@ -9,6 +10,8 @@ use crate::evidence::HeadingRecord;
 use crate::evidence::LineMap;
 use crate::evidence::SourceSpan;
 use crate::evidence::conversation::ConversationEvidence;
+use crate::evidence::conversation::ConversationOptions;
+use crate::evidence::conversation::ConversationTerm;
 use crate::evidence::conversation::Role;
 use crate::evidence::conversation::Score;
 use crate::evidence::conversation::Turn;
@@ -152,6 +155,7 @@ pub(super) fn anchor(
     map: &LineMap<'_>,
     turns: &mut [Turn<'_>],
     evidence: &ConversationEvidence<'_>,
+    options: &ConversationOptions<'_>,
 ) -> bool {
     let Some(base) = map.decoded_offset(evidence.chunk_start) else {
         return false;
@@ -167,11 +171,51 @@ pub(super) fn anchor(
         if base + first < turn.offset {
             return false;
         }
-        let hit = match_anchor(&map.text[base..], matches);
+        let hit = turn_anchor(&map.text[base..], base, matches, options);
         turn.anchor = base + hit.start - turn.offset..base + hit.end - turn.offset;
         remaining = rest;
     }
     !evidence.matches.is_empty() && remaining.is_empty()
+}
+
+/// Prefer stronger query words when the highlights have comparable
+/// weights. Keep the local anchor on ties and for compound identifiers
+/// whose individual words were scored separately.
+fn turn_anchor(
+    text: &str,
+    base: usize,
+    matches: &[(usize, usize)],
+    options: &ConversationOptions<'_>,
+) -> Range<usize> {
+    let mut hit = match_anchor(text, matches);
+    if !options.focused || matches.len() == 1 {
+        return hit;
+    }
+    let weight = |start: usize, end: usize| {
+        let span = (base + start, base + end);
+        options
+            .weighted_terms
+            .iter()
+            .filter_map(|(term, weight)| {
+                let ConversationTerm::Indexed(spans) = term else {
+                    return None;
+                };
+                spans.binary_search(&span).ok().map(|_| *weight)
+            })
+            .max_by(f64::total_cmp)
+    };
+    let Some(mut best) = weight(hit.start, hit.end) else {
+        return hit;
+    };
+    for &(start, end) in matches {
+        if let Some(score) = weight(start, end)
+            && score > best
+        {
+            best = score;
+            hit = start..end;
+        }
+    }
+    hit
 }
 
 /// Finds gaps where a second indexed passage can add non-dialogue evidence.
