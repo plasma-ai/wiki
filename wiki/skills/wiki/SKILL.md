@@ -27,14 +27,22 @@ wiki search 'project plans' --unit passage --relaxed --passages 2 \
 wiki read --range first.md 10:15
 ```
 
-- **Check the evidence.** `--relaxed` tries all terms first. If `summary.mode`
-  is `any`, Wiki retried with any significant term. Even a partial match can
-  have a `normalized_score` of 1. Verify the claim in the text.
+- **Check the evidence.** `--relaxed` tries all terms first. A `summary.mode` of
+  `any` means Wiki ran the wider search, including when `--blend` ran both. Even
+  a partial match can have a `normalized_score` of 1. Verify the claim in the
+  text.
 - **Check for omissions.** If `summary.truncated` is true, narrow the query or
   raise `--max-bytes`. A hit can leave `results` empty if nothing fits.
-- **Search a conversation.** Add `--focused` to keep a question with its reply.
-  Add `--stem` for related word forms. Read the surrounding lines if the result
-  cuts off a turn.
+- **Find an exchange.** Try
+  `wiki search 'ferry booking' --focused --limit 3 --context-budget 3000 --json`.
+  Add `--stem` for related word forms or `--blend` for details spread across
+  sessions. Read the source if an excerpt cuts off a turn.
+- **Check preferences.** Look for the user's own words and later corrections. An
+  assistant's suggestion alone does not establish a preference.
+- **Find a dated session.** Try
+  `wiki search 'booking on March 6, 2025' --temporal-intent --focused` if that
+  is when the conversation happened. Omit `--temporal-intent` to find mentions
+  of a date in conversations from other days.
 - **Read related lines together.** `--range` counts physical lines from 1 and
   includes both endpoints. Repeat it to check several excerpts in one call. For
   whole files use `wiki read --batch first second --json`.
