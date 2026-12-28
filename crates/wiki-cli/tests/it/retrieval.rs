@@ -213,8 +213,23 @@ fn a_new_page_can_win_a_tie_at_the_candidate_limit() -> TestResult {
     Ok(())
 }
 
-/// A description copied from the body keeps its rank but the reader gets
-/// the passage that continues it, even with room for only one candidate.
+/// Checks that quoting a passage in the description cannot break a tie between identical passages.
+#[test]
+fn a_quoted_passage_keeps_its_own_rank() -> TestResult {
+    let body = "Island ferry departs at noon.";
+    let quoted = format!("---\ndesc: Island ferry\n---\n{body}\n");
+    let sandbox = wiki(&[("east.md", &format!("{body}\n")), ("west.md", &quoted)])?;
+    for candidates in ["2", "3"] {
+        let args = ["search", "ferry", "--stem", "--candidates", candidates];
+        let result = document(&sandbox, &args)?;
+        assert_eq!(paths(&result), ["east.md", "west.md"]);
+        assert_eq!(result["results"][1]["passages"][0]["text"], body);
+    }
+    Ok(())
+}
+
+/// The reader gets the passage that continues a quoted description,
+/// even with room for only one candidate.
 #[test]
 fn a_repeated_description_keeps_the_rest_of_the_passage() -> TestResult {
     let sandbox = wiki(&[(
