@@ -219,12 +219,10 @@ pub(super) fn select(
         let limit = exchange.leave_room(turns, i, available, limit);
         let limit = turn.excerpt_limit(available, limit);
         if i != first && turn.char_count() > limit {
-            let needed =
-                Some(i) == exchange.reply || (turn.matched() && Some(i) == exchange.follow_up);
-            if !needed && (!turn.matched() || limit < MIN_PARTIAL_CHARS) {
-                continue;
-            }
-            if excerpt::body_budget(turn.speaker(), limit) == 0 {
+            let can_clip = Some(i) == exchange.reply
+                || (turn.matched()
+                    && (Some(i) == exchange.follow_up || limit >= MIN_PARTIAL_CHARS));
+            if !can_clip || excerpt::body_budget(turn.speaker(), limit) == 0 {
                 continue;
             }
         }

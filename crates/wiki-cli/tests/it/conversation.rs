@@ -299,6 +299,67 @@ fn a_short_excerpt_keeps_the_right_exchange(
     Ok(())
 }
 
+/// A separate exchange can complete a match, but its confirmations
+/// should not displace a policy when neither matching reply is visible.
+#[test_case("user: Cancel it, please. Thanks for checking with me before proceeding."; "one turn")]
+#[test_case("user: Cancel it, please.\nuser: How do I get a refund for the return trip?"; "two turns")]
+fn a_confirmation_needs_its_exchange(answer: &str) -> TestResult {
+    let first = "user: Does the ferry run today?\nassistant: Yes.";
+    let question =
+        "assistant: Should I cancel the ferry reservation or move it to next Monday instead?";
+    let reply =
+        "assistant: I can refund the ferry reservation after the agent confirms the cancellation.";
+    let policy = "## Terms\nThe ferry runs weekdays except on public holidays.";
+    let log = format!("{first}\n## Change\n{question}\n{answer}\n{reply}\n{policy}");
+    let budget = (first.len() + 1 + answer.len()).to_string();
+    let hits = passages(
+        &log,
+        &[
+            "ferry",
+            "--focused",
+            "--passages",
+            "2",
+            "--turn-budget",
+            &budget,
+        ],
+    )?;
+    assert_eq!(texts(&hits), [first, policy]);
+    Ok(())
+}
+
+/// The excerpt budget belongs to the passages that the reader can see.
+#[test_case(1, ""; "only the primary exchange")]
+#[test_case(2, "user: The timeline includes a stop at every major port, starting with London."; "another match")]
+fn an_outline_preserves_the_visible_exchanges(limit: usize, stop: &str) -> TestResult {
+    let trip = format!(
+        "user: Where did we go?\nassistant: Timeline of the trip. {}We arrived in Lisbon.",
+        "We sailed overnight. ".repeat(26)
+    );
+    let mut log = trip.clone();
+    let mut expected = vec![trip.as_str()];
+    if !stop.is_empty() {
+        log.push_str("\n## Ports\n");
+        log.push_str(stop);
+        expected.push(stop);
+    }
+    log.push_str("\n## Later\nuser: It was warm.\nassistant: OK.\nuser: We waited at the station before heading to the port.");
+    let budget = expected.join("\n").len().to_string();
+    let hits = passages(
+        &log,
+        &[
+            "timeline",
+            "--focused",
+            "--outline",
+            "--passages",
+            &limit.to_string(),
+            "--turn-budget",
+            &budget,
+        ],
+    )?;
+    assert_eq!(texts(&hits), expected);
+    Ok(())
+}
+
 /// A matching policy has priority over a follow-up that only supplies context.
 #[test]
 fn an_answer_to_a_clarification_cannot_clip_a_policy() -> TestResult {

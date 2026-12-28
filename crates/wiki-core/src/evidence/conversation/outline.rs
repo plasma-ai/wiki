@@ -25,6 +25,7 @@ pub(super) fn add(
 ) -> usize {
     let buckets = options
         .outline_buckets
+        .min(options.max_passages)
         .min(turns.len().div_ceil(TURNS_PER_SAMPLE))
         .min(allowance / MIN_SHARE_CHARS);
     if buckets == 0 {
@@ -40,6 +41,11 @@ pub(super) fn add(
     for bucket in 0..buckets {
         let start = bucket * turns.len() / buckets;
         let end = (bucket + 1) * turns.len() / buckets;
+        // When each interval needs its own passage, the primary hit already
+        // represents its interval. A discarded sample would shorten that hit.
+        if buckets == options.max_passages && (start..end).contains(&first) {
+            continue;
+        }
         let mut best = None;
         for (i, turn) in turns[start..end].iter().enumerate() {
             // Prefer a direct match. On equal evidence, take the later turn

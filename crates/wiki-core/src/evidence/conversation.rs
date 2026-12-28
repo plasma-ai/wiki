@@ -3,7 +3,7 @@
 //! applying the byte limit to the complete response.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
+use std::mem;
 use std::ops::Range;
 
 use crate::evidence::HeadingRecord;
@@ -57,7 +57,7 @@ impl ConversationTerm {
 }
 
 /// How to choose, clip and group speaker turns for one page.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct ConversationOptions<'a> {
     /// Literal weights are shared by the query. Indexed positions replace
     /// them for one page when scoring uses the corpus.
@@ -72,8 +72,8 @@ pub(crate) struct ConversationOptions<'a> {
     pub(crate) outline_buckets: usize,
     /// Resolve dates against the unclipped speaker turns.
     pub(crate) resolve_dates: bool,
-    /// Explicit per-page limit on groups of adjacent turns.
-    pub(crate) max_passages: Option<NonZeroUsize>,
+    /// Available passages, each of which can hold several adjacent turns.
+    pub(crate) max_passages: usize,
 }
 
 /// Gives the source of the match first claim on the page budget.
@@ -92,7 +92,7 @@ pub(crate) fn build_conversation_passages(
     }
 
     let indexed_terms = locate_terms()?;
-    let options = ConversationOptions {
+    let mut options = ConversationOptions {
         weighted_terms: if indexed_terms.is_empty() {
             options.weighted_terms
         } else {
@@ -101,53 +101,45 @@ pub(crate) fn build_conversation_passages(
         ..*options
     };
 
-    let limit = options.max_passages.map_or(usize::MAX, NonZeroUsize::get);
-    let render = |turns: &[Turn<'_>], selection: Selection| {
-        passages(
-            turns,
-            selection.excerpts,
-            evidence.meta,
-            options.resolve_dates,
-        )
-    };
-    let dialogue = |turns: &mut [Turn<'_>], budget| {
-        score::turns(turns, evidence, &options);
-        selection::select(turns, budget, evidence.context_chars, &options)
+    let dialogue = |turns: &mut [Turn<'_>], budget, options: &ConversationOptions<'_>| {
+        score::turns(turns, evidence, options);
+        selection::select(turns, budget, evidence.context_chars, options)
     };
 
     if transcript::anchor(map, &mut turns, evidence, &options) {
-        let mut selection = dialogue(&mut turns, max_chars);
-        let mut extra = Vec::new();
-        if options.focused
-            && limit > 1
-            && evidence.scored_spans.len() > 1
-            && let Some((budget, slots)) = selection.room_for_prose(&turns, max_chars, limit)
-        {
-            let prose = transcript::prose_spans(map, &turns);
-            extra = indexed(Some((budget, &prose)))?;
-            extra.truncate(slots);
-            if let Some(i) = selection.optional_response
-                && remaining_chars(&extra, budget) < turns[i].char_count()
-            {
-                selection.excerpts.remove(&i);
-            }
-        }
-        let mut result = render(&turns, selection);
+        let mut selection = dialogue(&mut turns, max_chars, &options);
+        let extra =
+            if options.focused && options.max_passages > 1 && evidence.scored_spans.len() > 1 {
+                selection.add_prose(&turns, max_chars, &options, |budget| {
+                    let prose = transcript::prose_spans(map, &turns);
+                    indexed(Some((budget, &prose)))
+                })?
+            } else {
+                Vec::new()
+            };
+        options.max_passages -= extra.len();
+        let budget = remaining_chars(&extra, max_chars);
+        let mut result = passages(&turns, selection.excerpts, evidence.meta, &options, budget);
         result.extend(extra);
-        result.truncate(limit);
         return Ok(result);
     }
 
     // A heading or introduction supplied part of the match. Keep its
     // indexed citation and skip any turns already quoted there.
     let mut result = indexed(None)?;
-    if options.focused && result.len() < limit {
+    if options.focused && result.len() < options.max_passages {
         let remaining = remaining_chars(&result, max_chars);
         if remaining > 0 {
             turns.retain(|turn| !result.iter().any(|passage| turn.overlaps(&passage.span)));
-            let selection = dialogue(&mut turns, remaining);
-            result.extend(render(&turns, selection));
-            result.truncate(limit);
+            options.max_passages -= result.len();
+            let selection = dialogue(&mut turns, remaining, &options);
+            result.extend(passages(
+                &turns,
+                selection.excerpts,
+                evidence.meta,
+                &options,
+                remaining,
+            ));
         }
     }
     Ok(result)
@@ -168,27 +160,60 @@ struct Selection {
 }
 
 impl Selection {
-    /// A citation with no slot must never displace a follow-up.
-    /// Only a response at the end of a group is optional.
-    fn room_for_prose(
-        &self,
+    /// A matching citation can displace a follow-up or a statement without
+    /// its exchange. Count the passages we can actually show before clipping.
+    fn add_prose(
+        &mut self,
         turns: &[Turn<'_>],
         mut budget: usize,
-        mut slots: usize,
-    ) -> Option<(usize, usize)> {
-        let mut previous = None;
-        for (&i, excerpt) in &self.excerpts {
-            if Some(i) == self.optional_response {
+        options: &ConversationOptions<'_>,
+        indexed: impl FnOnce(usize) -> Result<Vec<Passage>, SearchError>,
+    ) -> Result<Vec<Passage>, SearchError> {
+        let mut slots = options.max_passages;
+        // The response shares a passage. A detached group needs its own.
+        let mut deferred = Vec::new();
+        if self.optional_response.is_some() {
+            deferred.push((self.optional_response.as_slice(), 0));
+        }
+        let indices: Vec<_> = self
+            .excerpts
+            .keys()
+            .copied()
+            .filter(|&i| Some(i) != self.optional_response)
+            .collect();
+        for group in indices.chunk_by(|&a, &b| turns[b].follows(&turns[a])) {
+            if options.outline_buckets == 0 && !group.iter().any(|&i| turns[i].matched()) {
+                deferred.push((group, 1));
                 continue;
             }
-            if previous.is_none_or(|prior| !turns[i].follows(prior)) {
-                slots = slots.checked_sub(1)?;
+            slots -= 1;
+            for i in group {
+                budget = budget.saturating_sub(self.excerpts[i].cost());
             }
-            previous = Some(&turns[i]);
-            // A newline inside one group costs as much as a separator between two.
-            budget = budget.checked_sub(excerpt.text.chars().count() + 1)?;
+            if slots == 0 || budget == 0 {
+                return Ok(Vec::new());
+            }
         }
-        (budget > 0 && slots > 0).then_some((budget, slots))
+        let mut extra = indexed(budget)?;
+        if extra.is_empty() {
+            return Ok(extra);
+        }
+        extra.truncate(slots);
+        slots -= extra.len();
+        // The last citation needs no trailing separator.
+        budget = remaining_chars(&extra, budget.saturating_add(1));
+        for (group, slot) in deferred {
+            let cost: usize = group.iter().map(|i| self.excerpts[i].cost()).sum();
+            if cost <= budget && slot <= slots {
+                budget -= cost;
+                slots -= slot;
+            } else {
+                for i in group {
+                    self.excerpts.remove(i);
+                }
+            }
+        }
+        Ok(extra)
     }
 }
 
@@ -289,59 +314,109 @@ struct Excerpt {
     windows: Vec<Range<usize>>,
 }
 
-/// Coalesces adjacent turns in source order without crossing a heading.
+impl Excerpt {
+    /// A newline within a passage costs as much as a separator between passages.
+    fn cost(&self) -> usize {
+        self.text.chars().count() + 1
+    }
+}
+
+/// Rank groups before rendering. A stable sort keeps earlier groups first on ties.
 fn passages(
     turns: &[Turn<'_>],
     selected: BTreeMap<usize, Excerpt>,
     meta: &PageMeta,
-    resolve_dates: bool,
+    options: &ConversationOptions<'_>,
+    budget: usize,
 ) -> Vec<Passage> {
-    let mut groups: Vec<(f64, Passage)> = Vec::new();
-    let mut previous = None;
-    for (index, excerpt) in selected {
-        let turn = &turns[index];
-        let role = turn.role.as_str();
-        let Excerpt {
-            text,
-            anchor,
-            windows,
-        } = excerpt;
-        let passage = if let Some((score, last)) = groups.last_mut()
-            && previous.is_some_and(|prior| turn.follows(prior))
-        {
-            if !anchor.is_empty() && (last.anchor.is_empty() || turn.score.total > *score) {
-                let base = last.text.len() + 1;
-                last.anchor = base + anchor.start..base + anchor.end;
+    let mut selected: Vec<_> = selected.into_iter().collect();
+    let mut groups: Vec<_> = selected
+        .chunk_by_mut(|(a, _), (b, _)| turns[*b].follows(&turns[*a]))
+        .map(|group| {
+            let anchored = group.iter().any(|(_, excerpt)| !excerpt.anchor.is_empty());
+            let score = group
+                .iter()
+                .map(|(i, _)| turns[*i].score.total)
+                .fold(0.0, f64::max);
+            (anchored, score, group)
+        })
+        .collect();
+    groups.sort_by(|(a, left, _), (b, right, _)| b.cmp(a).then_with(|| right.total_cmp(left)));
+    if groups.len() > options.max_passages {
+        groups.truncate(options.max_passages);
+        // Return space from discarded groups to the visible turns.
+        let cost: usize = groups
+            .iter()
+            .flat_map(|(_, _, group)| group.iter())
+            .map(|(_, excerpt)| excerpt.cost())
+            .sum();
+        let mut spare = budget - cost.saturating_sub(1);
+        for (i, excerpt) in groups.iter_mut().flat_map(|(_, _, group)| group.iter_mut()) {
+            if excerpt.windows.is_empty() {
+                continue;
             }
-            *score = score.max(turn.score.total);
-            last.text.push('\n');
-            last.text.push_str(&text);
-            last.span.line_end = turn.span.line_end;
-            last.span.byte_end = turn.span.byte_end;
-            if last.role.as_deref() != Some(role) {
-                last.role = Some("mixed".to_owned());
+            let extra = turns[*i]
+                .char_count()
+                .saturating_sub(excerpt.text.chars().count());
+            if extra <= spare {
+                *excerpt = turns[*i].whole();
+                spare -= extra;
             }
-            last
-        } else {
-            let passage =
-                Passage::from_body(turn.span, turn.heading, meta, text, anchor, Some(role));
-            &mut groups.push_mut((turn.score.total, passage)).1
-        };
-        previous = Some(turn);
-
-        // Resolve against intact phrases, reporting only fully visible dates.
-        if resolve_dates && let Some(timestamp) = passage.event_at.or(meta.created_at) {
-            resolve_relative_dates(turn.text, timestamp, &windows, &mut passage.resolved_dates);
         }
     }
+    groups
+        .into_iter()
+        .map(|(_, _, group)| passage(turns, group, meta, options.resolve_dates))
+        .collect()
+}
 
-    // Apply byte limits to matching groups before context. A stable sort
-    // keeps earlier groups first on ties.
-    groups.sort_by(|(left_score, left), (right_score, right)| {
-        left.anchor
-            .is_empty()
-            .cmp(&right.anchor.is_empty())
-            .then_with(|| right_score.total_cmp(left_score))
-    });
-    groups.into_iter().map(|(_, passage)| passage).collect()
+/// Coalesce adjacent turns in source order without crossing a heading.
+fn passage(
+    turns: &[Turn<'_>],
+    group: &mut [(usize, Excerpt)],
+    meta: &PageMeta,
+    resolve_dates: bool,
+) -> Passage {
+    let first = &turns[group[0].0];
+    let mut passage = Passage::from_body(
+        first.span,
+        first.heading,
+        meta,
+        String::new(),
+        0..0,
+        Some(first.role.as_str()),
+    );
+    let mut score: f64 = 0.0;
+    for (i, excerpt) in group {
+        let turn = &turns[*i];
+        let base = if passage.text.is_empty() {
+            passage.text = mem::take(&mut excerpt.text);
+            0
+        } else {
+            passage.text.push('\n');
+            let start = passage.text.len();
+            passage.text.push_str(&excerpt.text);
+            start
+        };
+        let anchor = &excerpt.anchor;
+        if !anchor.is_empty() && (passage.anchor.is_empty() || turn.score.total > score) {
+            passage.anchor = base + anchor.start..base + anchor.end;
+        }
+        score = score.max(turn.score.total);
+        passage.span.line_end = turn.span.line_end;
+        passage.span.byte_end = turn.span.byte_end;
+        if passage.role.as_deref() != Some(turn.role.as_str()) {
+            passage.role = Some("mixed".to_owned());
+        }
+        // Resolve against intact phrases, reporting only fully visible dates.
+        if resolve_dates && let Some(timestamp) = passage.event_at.or(meta.created_at) {
+            resolve_relative_dates(
+                turn.text,
+                timestamp,
+                &excerpt.windows,
+                &mut passage.resolved_dates,
+            );
+        }
+    }
+    passage
 }

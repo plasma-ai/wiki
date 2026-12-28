@@ -274,7 +274,7 @@ impl<'a> Conversation<'a> {
             version: search.eligibility.version,
             weights,
             options: ConversationOptions {
-                max_passages: options.passages,
+                max_passages: options.passages.map_or(usize::MAX, NonZeroUsize::get),
                 resolve_dates: options.resolve_dates,
                 weighted_terms: literals,
                 focused: options.focused,
