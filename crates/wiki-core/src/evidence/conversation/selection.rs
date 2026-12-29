@@ -148,7 +148,7 @@ pub(super) fn select(
                 .enumerate()
                 .map(|(i, t)| (i, t.whole()))
                 .collect(),
-            optional_response: None,
+            ..Selection::default()
         };
     }
 
@@ -205,10 +205,14 @@ pub(super) fn select(
                 .map(|j| turns[j].char_count() + 1)
                 .filter(|&cost| cost <= available.saturating_sub(CONTEXT_CHARS))
                 .sum::<usize>();
-            support
+            let limit = support
                 .saturating_sub(reserve)
                 .max(CONTEXT_CHARS)
-                .min(available)
+                .min(available);
+            if limit < support {
+                selection.reply_limit = Some((i, support));
+            }
+            limit
         } else if i == first && turn.char_count() > available {
             (available / 2).max(MIN_PARTIAL_CHARS).min(available)
         } else if options.focused && turn.role == Role::Assistant && !options.prefer_assistant {

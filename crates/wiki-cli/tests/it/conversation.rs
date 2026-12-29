@@ -526,6 +526,36 @@ fn a_larger_budget_keeps_the_answer() -> TestResult {
     Ok(())
 }
 
+/// A second match outside the only citation cannot use the reply's space.
+#[test_case("## Return trip"; "another section")]
+#[test_case("user: Lunch?\nassistant: At the cafe."; "intervening exchange")]
+fn a_hidden_match_leaves_room_for_the_reply(between: &str) -> TestResult {
+    let budget = 1_000;
+    let instructions = "Bring your ticket. ".repeat(32);
+    let log = format!(
+        "## Booking\nuser: When does the harbor ferry leave?\n\
+         assistant: {instructions}Boarding starts at noon. {instructions}\n\
+         {between}\nuser: Does the ferry take bikes? {}",
+        "We are a large group. ".repeat(16)
+    );
+    let hits = passages(
+        &log,
+        &[
+            "harbor ferry",
+            "--blend",
+            "--focused",
+            "--passages",
+            "1",
+            "--turn-budget",
+            &budget.to_string(),
+        ],
+    )?;
+    let text = hits[0]["text"].as_str().expect("exchange");
+    assert!(text.contains("Boarding starts at noon"), "{text}");
+    assert!(text.chars().count() <= budget, "{text}");
+    Ok(())
+}
+
 /// Checks that a long answer keeps its speaker and the match near the end
 /// of a single sentence. Even a tiny excerpt must end at a character boundary.
 #[test_case("Remind me which Torx screwdriver you recommended", 150, "Torx screwdriver"; "matched tool")]

@@ -119,7 +119,7 @@ pub(crate) fn build_conversation_passages(
             };
         options.max_passages -= extra.len();
         let budget = remaining_chars(&extra, max_chars);
-        let mut result = passages(&turns, selection.excerpts, evidence.meta, &options, budget);
+        let mut result = passages(&turns, selection, evidence.meta, &options, budget);
         result.extend(extra);
         return Ok(result);
     }
@@ -135,7 +135,7 @@ pub(crate) fn build_conversation_passages(
             let selection = dialogue(&mut turns, remaining, &options);
             result.extend(passages(
                 &turns,
-                selection.excerpts,
+                selection,
                 evidence.meta,
                 &options,
                 remaining,
@@ -157,6 +157,8 @@ struct Selection {
     excerpts: BTreeMap<usize, Excerpt>,
     /// A user's response without a match can yield to a separate citation.
     optional_response: Option<usize>,
+    /// Reply index and character allowance before reserving space for user turns.
+    reply_limit: Option<(usize, usize)>,
 }
 
 impl Selection {
@@ -324,12 +326,12 @@ impl Excerpt {
 /// Rank groups before rendering. A stable sort keeps earlier groups first on ties.
 fn passages(
     turns: &[Turn<'_>],
-    selected: BTreeMap<usize, Excerpt>,
+    selection: Selection,
     meta: &PageMeta,
     options: &ConversationOptions<'_>,
     budget: usize,
 ) -> Vec<Passage> {
-    let mut selected: Vec<_> = selected.into_iter().collect();
+    let mut selected: Vec<_> = selection.excerpts.into_iter().collect();
     let mut groups: Vec<_> = selected
         .chunk_by_mut(|(a, _), (b, _)| turns[*b].follows(&turns[*a]))
         .map(|group| {
@@ -351,16 +353,36 @@ fn passages(
             .map(|(_, excerpt)| excerpt.cost())
             .sum();
         let mut spare = budget - cost.saturating_sub(1);
+        let mut reply = None;
         for (i, excerpt) in groups.iter_mut().flat_map(|(_, _, group)| group.iter_mut()) {
             if excerpt.windows.is_empty() {
                 continue;
             }
-            let extra = turns[*i]
-                .char_count()
-                .saturating_sub(excerpt.text.chars().count());
+            let turn = &turns[*i];
+            let used = excerpt.text.chars().count();
+            let extra = turn.char_count().saturating_sub(used);
             if extra <= spare {
-                *excerpt = turns[*i].whole();
+                *excerpt = turn.whole();
                 spare -= extra;
+            } else if let Some((index, limit)) = selection.reply_limit
+                && index == *i
+            {
+                reply = Some((turn, excerpt, used, limit));
+            }
+        }
+        // Finish whole turns first. A larger allowance can select different
+        // sentences, so widen the reply only if every quoted range stays.
+        if spare > 0
+            && let Some((turn, excerpt, used, limit)) = reply
+        {
+            let wider = excerpt::clip(turn, (used + spare).min(limit), options);
+            if excerpt.windows.iter().all(|old| {
+                wider
+                    .windows
+                    .iter()
+                    .any(|new| new.start <= old.start && old.end <= new.end)
+            }) {
+                *excerpt = wider;
             }
         }
     }
