@@ -1,7 +1,6 @@
 //! Candidate queries and source highlights from the passage index.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ops::Range;
 
 use rusqlite::Connection;
@@ -37,7 +36,8 @@ const COPY_BATCH: usize = CHUNK_ID_BATCH / 2;
 /// Reserve one passage per page before filling spare slots, then restore
 /// the original order for ranking. Only ties between pages need the path.
 /// Fetch it after the per-page sort to avoid copying it for every match.
-const PAGE_CANDIDATES: &str = "), ranked AS (
+/// Only the limited selection needs to be read twice to resolve quotes.
+const PAGE_CANDIDATES: &str = "), ranked AS NOT MATERIALIZED (
     SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score, ordinal) AS position
     FROM scored
 ), selected AS (
@@ -46,22 +46,21 @@ const PAGE_CANDIDATES: &str = "), ranked AS (
     ORDER BY r.position > 1, r.score, p.path, r.ordinal LIMIT ?
 )";
 
-const RANKED_CHUNKS: &str = " SELECT id, score FROM selected ORDER BY score, path, ordinal";
+const RANKED_CHUNKS: &str = " SELECT id, score, NULL FROM selected ORDER BY score, path, ordinal";
 
-/// A short description can outrank the passage it quotes. Pair selected
-/// descriptions with eligible hits on the same page, in rank order.
-/// Check for copies inside the left join so an unmatched description
-/// still appears once, even on a page with many other hits.
+/// Rank a description and the passages it may quote at their own scores.
+/// Look for copies among all eligible hits on the page, even when only
+/// the description made the candidate limit.
 const RANKED_EXCERPTS: &str = "
-    SELECT s.id, s.score, hit.id
+    SELECT id, score, NULL AS quoted_description, path, ordinal FROM selected
+    UNION ALL
+    SELECT hit.id, hit.score, s.id, s.path, hit.ordinal
     FROM selected s JOIN chunks c ON c.id = s.id
-    LEFT JOIN scored hit ON hit.page_id = CASE WHEN c.match_field = 'desc' THEN c.page_id END
-        AND EXISTS (
-            SELECT 1 FROM chunks body
-            WHERE body.id = hit.id AND body.match_field IS NULL
-              AND instr(body.text, c.text) > 0
-        )
-    ORDER BY s.score, s.path, s.ordinal, hit.score, hit.ordinal";
+    JOIN scored hit ON hit.page_id = c.page_id
+    JOIN chunks body ON body.id = hit.id
+    WHERE c.match_field = 'desc' AND body.match_field IS NULL
+      AND instr(body.text, c.text) > 0
+    ORDER BY score, path, ordinal";
 
 /// Chunk IDs and BM25 scores in rank order for each tokenizer.
 pub(super) struct Matches {
@@ -118,32 +117,26 @@ fn full_text(
     let mut copies = Vec::new();
     while let Some(row) = rows.next()? {
         let id = row.get(0)?;
-        if hits.last().is_none_or(|&(previous, _)| previous != id) {
-            hits.push((id, row.get(1)?));
-        }
-        if !search.subject.raw
-            && let Some(body) = row.get::<_, Option<i64>>(2)?
-        {
+        let quoted = row.get(2)?;
+        hits.push((id, row.get(1)?, quoted));
+        if let Some(description) = quoted {
             copies.push(QuoteCandidate {
-                description: id,
-                body,
+                description,
+                body: id,
                 rank: copies.len(),
             });
         }
     }
     if !copies.is_empty() {
         let replacements = find_copies(search.connection, table, expression, &mut copies)?;
-        // The full passage can also rank on its own. Count it
-        // once, at the stronger of the two ranks.
-        let mut seen = HashSet::new();
-        hits.retain_mut(|(id, _)| {
-            if let Some(&(_, body)) = replacements.get(id) {
-                *id = body;
-            }
-            seen.insert(*id)
+        hits.retain(|&(id, _, quoted)| match quoted {
+            Some(desc) => replacements.get(&desc).is_some_and(|&(_, body)| body == id),
+            None => !replacements.contains_key(&id),
         });
+        // Both rows for a passage have the same score, path and ordinal.
+        hits.dedup_by_key(|hit| hit.0);
     }
-    Ok(hits)
+    Ok(hits.into_iter().map(|(id, score, _)| (id, score)).collect())
 }
 
 /// Queries body passages inside the calendar window and active version snapshot.

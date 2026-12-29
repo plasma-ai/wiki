@@ -45,8 +45,9 @@ for settings, hooks and shared wikis.
   the wiki depends on the hook. Otherwise back it up and move it outside the
   wiki. There is no `wiki trust` command.
 - `wiki search --json` returns an object. Read the list from `results` and the
-  count from `summary.results`. Each page result includes `path`, `snippet` and
-  `score`.
+  count from `summary.results`. By default, each result includes `path`,
+  `snippet` and `score`. Searches with source locations return a `passages`
+  array in place of `snippet`.
 - Read command results from stdout and progress, warnings, hints and errors from
   stderr. `wiki update --check` prints only the proposed changes on stdout.
   Errors start with `error:` and can include a cause or hint on another line.
@@ -89,7 +90,9 @@ for settings, hooks and shared wikis.
   with source positions and cap the output with `--max-bytes`. `--unit passage`
   ranks passages in long pages using a separate local index. It supports date
   and revision filters, related passages and conversation excerpts. Use
-  `--auto-as-of` to apply a cutoff such as “as of the 2024-02-29 meeting”.
+  `--focused` to favor the matching exchange and `--context-budget` to share a
+  character limit across pages. Use `--auto-as-of` to apply a cutoff such as “as
+  of the 2024-02-29 meeting”.
 - `wiki match` can show surrounding lines, headings and dates. Use
   `wiki read --range` with line numbers from a match or search result, or
   `wiki read --batch` to read several entries at once.

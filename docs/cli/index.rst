@@ -694,7 +694,9 @@ page, even when a dated section supplies the matching text.
 
 When a description quotes a matching passage, Wiki can show the passage
 in its place. The passage must contain the same matched words and pass
-the filters on its own. Use ``--raw 'desc:ferry'`` to search the description
+the filters on its own. A short description can get the page into the
+candidate pool. Once Wiki verifies the quote, it ranks the passage by
+the passage's own score. Use ``--raw 'desc:ferry'`` to search the description
 itself.
 
 Wiki ranks passages in a separate index. It considers the best passage
@@ -777,22 +779,59 @@ first and accepts a unique case-insensitive match.
 Conversation excerpts
 ~~~~~~~~~~~~~~~~~~~~~
 
-``--conversation`` selects dialogue turns around a match. It falls back
-to indexed passages for raw queries, snapshots and pages without dialogue.
-Each of these options also enables conversation mode.
+Start with a few distinctive words from one exchange. ``--focused`` favors
+the matching exchange and the user's own statements. It can shorten a
+reply around a distinctive word to leave room for a correction. Weaker
+matches get less surrounding dialogue.
 
-- ``--turn-budget N`` caps dialogue at N characters per page (default 4000).
-  ``--context-budget N`` shares a character budget across pages by rank.
-  Use ``--max-bytes`` for a strict limit on the whole response.
-- ``--focused`` selects relevant excerpts from long turns. When relevant
-  exchanges compete for space, Wiki can shorten a reply to keep the
-  question that prompted it.
-  If a match falls outside the dialogue, Wiki keeps the indexed passages
-  and uses the remaining space for related turns. A heading starts a new
-  section, so the text beneath it stays separate from the preceding speaker.
-- ``--outline`` spreads excerpts across the conversation for queries
-  about sequence or summaries. Wiki tries to keep short events whole
-  while leaving room for excerpts from other parts of the conversation.
+.. code-block:: console
+
+   $ wiki search 'ferry booking' --focused --limit 1
+
+If the booking and refund came up in different sessions, include partial
+matches with ``--blend``. Set a total allowance for the excerpts.
+
+.. code-block:: console
+
+   $ wiki search 'booking refund' --focused --blend --context-budget 3000
+
+Use ``--temporal-intent`` when the date identifies the session. For a trip
+discussed on March 6, search the session. For a trip scheduled for March 6
+but discussed earlier, search the text for the date instead.
+
+.. code-block:: console
+
+   $ wiki search 'trip on March 6, 2025' --temporal-intent --focused
+   $ wiki search 'trip March 6' --focused
+
+For a preference, check who said what and whether the person changed
+their mind. A passage can include several speakers. Read the source
+lines with ``wiki read --range`` if the exchange is incomplete.
+Chronological order sorts the selected hits. Raise ``--limit`` if you
+need to check more sessions.
+
+.. code-block:: console
+
+   $ wiki search 'seat' --focused --order chronological --json
+
+``--focused``, ``--outline`` and either character limit enable
+``--conversation``, which selects turns around a match. Wiki looks for
+speaker labels such as ``user:`` and ``assistant:`` at the start of a line.
+A heading starts a new section. When a match falls outside the dialogue,
+``--focused`` keeps the indexed passage and can add related turns.
+Raw queries, snapshots and pages without dialogue use indexed passages
+alone.
+
+- ``--turn-budget N`` caps excerpt text at N characters per page
+  (default 4000). Dialogue and prose share this limit.
+- ``--context-budget N`` shares N characters among the selected pages.
+  Stronger matches get more room, up to the per-page limit.
+- ``--outline`` samples different parts of a conversation for sequence
+  and summary queries. Wiki tries to keep short events whole.
+
+Use ``--max-bytes`` to cap the whole response, including paths and JSON
+formatting. ``summary.truncated`` reports only cuts made by this byte limit.
+An excerpt can be shorter than the source even when the flag is false.
 
 ``wiki match``
 --------------

@@ -1,39 +1,124 @@
-//! Allocates dialogue characters by relevance, returning turns in source order.
-
-use std::collections::BTreeMap;
+//! Selects dialogue in relevance order and returns it in reading order.
 
 use wiki_pytext::text;
 
 use crate::evidence::conversation::CONTEXT_CHARS;
 use crate::evidence::conversation::ConversationOptions;
-use crate::evidence::conversation::Excerpt;
 use crate::evidence::conversation::Role;
+use crate::evidence::conversation::Selection;
 use crate::evidence::conversation::Turn;
 use crate::evidence::conversation::excerpt;
 use crate::evidence::conversation::outline;
 
-/// Soft caps for competing turns. A complete indexed word can exceed
-/// a turn's share, but never the remaining character budget.
-const REPLY_PERCENT: usize = 30;
-const FIRST_TURN_PERCENT: usize = 65;
-const USER_PERCENT: usize = 70;
-const USER_PERCENT_FOR_ASSISTANT_RECALL: usize = 55;
+/// Avoid starting an unrelated fragment when space is tight.
 const MIN_PARTIAL_CHARS: usize = 256;
 
-/// Outlines take a share of the original page budget, including any prose.
-const OUTLINE_PERCENT: usize = 45;
+fn asks(turn: &Turn<'_>) -> bool {
+    text::rstrip(turn.text).ends_with('?')
+}
 
-/// Reserves the strongest match, then samples the outline, includes whole
-/// user statements and fills in their replies.
-pub(super) fn select(
-    turns: &[Turn<'_>],
-    budget: usize,
-    page_budget: usize,
-    options: &ConversationOptions<'_>,
-    may_add_prose: bool,
-) -> BTreeMap<usize, Excerpt> {
-    // Prioritize indexed matches and break score ties by source order.
-    let mut order: Vec<_> = (0..turns.len()).collect();
+/// A new question belongs to the next exchange.
+fn follows_reply(turn: &Turn<'_>, reply: &Turn<'_>) -> bool {
+    reply.role == Role::Assistant && turn.role == Role::User && turn.follows(reply) && !asks(turn)
+}
+
+/// Named participants can both have the user role. A new question starts
+/// its own exchange, even if the previous speaker asked a question too.
+fn reply_to(turns: &[Turn<'_>], i: usize) -> Option<usize> {
+    let prompt = &turns[i];
+    let next = turns.get(i + 1)?;
+    let responds = match next.role {
+        Role::Assistant => prompt.role == Role::User,
+        Role::User => prompt.role != Role::System && asks(prompt) && !asks(next),
+        Role::System => false,
+    };
+    (responds && next.follows(prompt)).then_some(i + 1)
+}
+
+/// The strongest hit may be the prompt or the reply. A user's answer to
+/// a clarification can finish the exchange without repeating the topic.
+struct Exchange {
+    first: usize,
+    partner: Option<usize>,
+    reply: Option<usize>,
+    follow_up: Option<usize>,
+}
+
+impl Exchange {
+    fn around(turns: &[Turn<'_>], first: usize, options: &ConversationOptions<'_>) -> Self {
+        let prompt = first
+            .checked_sub(1)
+            .filter(|&i| reply_to(turns, i).is_some());
+        let reply = match turns[first].role {
+            Role::Assistant => Some(first),
+            Role::User if prompt.is_none() => reply_to(turns, first),
+            _ => None,
+        };
+        let partner = prompt.or(reply.filter(|&i| i != first));
+        let follow_up = reply.and_then(|i| {
+            let next = turns.get(i + 1)?;
+            (options.focused && options.outline_buckets == 0 && follows_reply(next, &turns[i]))
+                .then_some(i + 1)
+        });
+        Self {
+            first,
+            partner,
+            reply,
+            follow_up,
+        }
+    }
+
+    /// Keep the user's decision when shortening a prompt or reply. The
+    /// selected turn still needs its speaker and the complete indexed word.
+    fn leave_room(&self, turns: &[Turn<'_>], i: usize, available: usize, limit: usize) -> usize {
+        let Some(j) = self.follow_up else {
+            return limit;
+        };
+        let turn = &turns[i];
+        if (i != self.first && Some(i) != self.reply) || turn.char_count() <= limit {
+            return limit;
+        }
+        let spare = excerpt::body_budget(turn.speaker(), available)
+            .saturating_sub(turn.anchor_chars().max(1));
+        let mut cost = turns[j].char_count() + 1;
+        if cost > spare {
+            // Two long matches can share the space. Unmatched context
+            // is useful only when it fits as a whole statement.
+            if !turns[j].matched() {
+                return limit;
+            }
+            cost = spare.min(available / 2);
+        }
+        if i == self.first
+            && let Some(k) = self.partner
+        {
+            let pair = cost + turns[k].char_count() + 1;
+            if pair <= spare {
+                cost = pair;
+            }
+        }
+        limit.min(available - cost)
+    }
+}
+
+/// Look for the user's own account on either side of a matching assistant.
+fn beside_match(turns: &[Turn<'_>], i: usize) -> bool {
+    (i > 0 && turns[i - 1].matched() && follows_reply(&turns[i], &turns[i - 1]))
+        || turns.get(i + 1).is_some_and(|next| {
+            next.role == Role::Assistant && next.matched() && next.follows(&turns[i])
+        })
+}
+
+/// Indexed matches come first. Score ties keep source order.
+fn ranked(turns: &[Turn<'_>], focused: bool) -> Vec<usize> {
+    let mut order: Vec<_> = (0..turns.len())
+        .filter(|&i| {
+            let turn = &turns[i];
+            turn.matched()
+                || (!focused && turn.score.total > 0.0)
+                || (turn.role == Role::User && beside_match(turns, i))
+        })
+        .collect();
     order.sort_by(|&a, &b| {
         turns[a]
             .anchor
@@ -41,219 +126,134 @@ pub(super) fn select(
             .cmp(&turns[b].anchor.is_empty())
             .then_with(|| turns[b].score.total.total_cmp(&turns[a].score.total))
     });
-    let Some(&first) = order
-        .iter()
-        .find(|&&i| !turns[i].anchor.is_empty() || turns[i].score.direct)
-    else {
-        return BTreeMap::new();
-    };
-    if options.outline_buckets > 0 && turns_fit(turns.iter(), budget) {
-        return turns
-            .iter()
-            .enumerate()
-            .map(|(i, turn)| (i, turn.whole()))
-            .collect();
-    }
-
-    let reply_limit = reply_limit(turns, budget, options);
-    let turn = &turns[first];
-    let len = turn.text.chars().count();
-    let cap = if turn.role == Role::Assistant && len > reply_limit {
-        reply_limit
-    } else if len <= budget {
-        budget
-    } else {
-        share(budget, FIRST_TURN_PERCENT).max(MIN_PARTIAL_CHARS)
-    };
-    let excerpt = excerpt::clip(turn, turn.excerpt_limit(budget, cap), options);
-    let mut used = excerpt.text.chars().count();
-    let mut selected = BTreeMap::from([(first, excerpt)]);
-    let allowance = share(page_budget, OUTLINE_PERCENT).min(budget - used);
-    used += outline::add(turns, first, allowance, options, &mut selected);
-
-    // User statements can fill an outline. Otherwise leave space for replies.
-    let user_budget = if options.prefer_assistant {
-        share(budget, USER_PERCENT_FOR_ASSISTANT_RECALL)
-    } else if selected.len() > 1 {
-        budget
-    } else {
-        share(budget, USER_PERCENT)
-    };
-    for i in order {
-        let turn = &turns[i];
-        if turn.score.total <= 0.0 || turn.role != Role::User || selected.contains_key(&i) {
-            continue;
-        }
-        let cost = turn.text.chars().count() + 1;
-        if used + cost <= user_budget {
-            selected.insert(i, turn.whole());
-            used += cost;
-        }
-    }
-
-    let remaining = add_context(turns, budget - used, reply_limit, options, &mut selected);
-    // Another matching section has priority over extra context for this exchange.
-    if options.focused
-        && !may_add_prose
-        && options.outline_buckets == 0
-        && !turn.anchor.is_empty()
-        && remaining > 0
-    {
-        complete_exchange(turns, first, remaining.min(CONTEXT_CHARS), &mut selected);
-    }
-    selected
+    order
 }
 
-fn share(chars: usize, percent: usize) -> usize {
-    chars.saturating_mul(percent) / 100
-}
-
-/// Charges one separator per turn except the first.
-fn turns_fit<'a>(turns: impl Iterator<Item = &'a Turn<'a>>, budget: usize) -> bool {
-    let mut remaining = budget + 1;
-    for turn in turns {
-        let cost = turn.text.chars().count() + 1;
-        if cost > remaining {
-            return false;
-        }
-        remaining -= cost;
-    }
-    true
-}
-
-/// Keeps replies whole when relevant exchanges fit or the query asks
-/// for a recommendation. Otherwise leave room for statements and events.
-fn reply_limit(turns: &[Turn<'_>], budget: usize, options: &ConversationOptions<'_>) -> usize {
-    let relevant = turns
-        .iter()
-        .filter(|turn| turn.score.direct || turn.score.total > 0.0);
-    if !options.focused
-        || options.prefer_assistant
-        || (options.outline_buckets == 0 && turns_fit(relevant, budget))
-    {
-        usize::MAX
-    } else {
-        share(budget, REPLY_PERCENT).max(CONTEXT_CHARS)
-    }
-}
-
-/// Completes exchanges before clipping another oversized turn. In focused
-/// mode, sharing a chunk alone cannot start a new exchange.
-fn add_context(
+pub(super) fn select(
     turns: &[Turn<'_>],
-    mut remaining: usize,
-    reply_limit: usize,
+    budget: usize,
+    context_chars: usize,
     options: &ConversationOptions<'_>,
-    selected: &mut BTreeMap<usize, Excerpt>,
-) -> usize {
-    const ADJACENT_BONUS: f64 = 1.5;
+) -> Selection {
+    let order = ranked(turns, options.focused);
+    let Some(&first) = order.iter().find(|&&i| turns[i].matched()) else {
+        return Selection::default();
+    };
+    if options.outline_buckets > 0
+        && turns.iter().map(Turn::char_count).sum::<usize>() + turns.len() - 1 <= budget
+    {
+        return Selection {
+            excerpts: turns
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i, t.whole()))
+                .collect(),
+            ..Selection::default()
+        };
+    }
 
-    let adjacent = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
-        (i > 0 && selected.contains_key(&(i - 1)) && turns[i].follows(&turns[i - 1]))
-            || (selected.contains_key(&(i + 1)) && turns[i + 1].follows(&turns[i]))
+    let exchange = Exchange::around(turns, first, options);
+    let primary = [Some(first), exchange.partner, exchange.follow_up];
+    let users = order
+        .iter()
+        .copied()
+        .filter(|&i| options.focused && turns[i].role == Role::User && !primary.contains(&Some(i)));
+    let context = if options.focused {
+        context_chars.max(CONTEXT_CHARS).min(budget)
+    } else {
+        budget
     };
-    let paired_score = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
-        turns[i].score.total
-            + if adjacent(i, selected) {
-                ADJACENT_BONUS
-            } else {
-                0.0
-            }
-    };
-    let relevant = |i: usize, selected: &BTreeMap<usize, Excerpt>| {
-        !options.focused
-            || options.prefer_assistant
-            || turns[i].score.direct
-            || !turns[i].anchor.is_empty()
-            || adjacent(i, selected)
-    };
-    let mut order: Vec<_> = (0..turns.len())
-        .filter(|i| !selected.contains_key(i))
-        .collect();
-    order.sort_by(|&a, &b| paired_score(b, selected).total_cmp(&paired_score(a, selected)));
-    for &i in &order {
-        let turn = &turns[i];
-        if turn.score.total <= 0.0 || !relevant(i, selected) {
+
+    // Each outline sample pays for its own separator. Keep space for the hit.
+    let mut selection = Selection::default();
+    let selected = &mut selection.excerpts;
+    let allowance = (budget / 2).min(budget.saturating_sub(turns[first].anchor_chars()));
+    let mut used = outline::add(turns, first, allowance, options, selected);
+
+    // Complete the exchange, then add user statements before other matches.
+    let sequence = primary
+        .into_iter()
+        .flatten()
+        .chain(users.clone())
+        .chain(order.iter().copied());
+    for i in sequence {
+        if selected.contains_key(&i) {
             continue;
         }
-        let len = turn.text.chars().count();
-        if len < remaining && (turn.role != Role::Assistant || len <= reply_limit) {
-            remaining -= len + 1;
-            selected.insert(i, turn.whole());
+        let turn = &turns[i];
+        // An answer without its clarification can reverse the meaning.
+        if Some(i) == exchange.follow_up && !turn.matched() && !selected.contains_key(&(i - 1)) {
+            continue;
         }
-    }
-
-    // Recompute adjacency after adding whole turns. Give any spare space
-    // to the strongest remaining turn, breaking ties by source order.
-    if remaining <= 1 {
-        return remaining;
-    }
-    let Some(i) = order
-        .into_iter()
-        .filter(|&i| !selected.contains_key(&i) && relevant(i, selected))
-        .max_by(|&a, &b| {
-            paired_score(a, selected)
-                .total_cmp(&paired_score(b, selected))
-                .then(b.cmp(&a))
-        })
-        .filter(|&i| paired_score(i, selected) > 0.0)
-    else {
-        return remaining;
-    };
-    let turn = &turns[i];
-    let cap = if turn.role == Role::Assistant {
-        turn.excerpt_limit(remaining - 1, reply_limit)
-    } else {
-        remaining - 1
-    };
-    // A short reply can complete a question if its text fits after the label.
-    let reply = options.focused
-        && turn.role == Role::Assistant
-        && i > 0
-        && turns[i - 1].role == Role::User
-        && turn.follows(&turns[i - 1])
-        && selected.contains_key(&(i - 1));
-    if remaining > MIN_PARTIAL_CHARS || (reply && excerpt::body_budget(turn.speaker(), cap) > 0) {
-        let excerpt = excerpt::clip(turn, cap, options);
-        remaining -= excerpt.text.chars().count() + 1;
+        let charged = used + usize::from(i != first);
+        let support = context.saturating_sub(charged);
+        let available = if primary.contains(&Some(i)) || turn.role == Role::User {
+            budget.saturating_sub(charged)
+        } else {
+            support
+        };
+        if available == 0 {
+            continue;
+        }
+        let limit = if Some(i) == exchange.reply && options.focused {
+            // A long reply should leave room for the user's own statements.
+            let reserve = exchange
+                .partner
+                .into_iter()
+                .chain(users.clone().filter(|_| !options.prefer_assistant))
+                .filter(|&j| j != i && !selected.contains_key(&j))
+                .map(|j| turns[j].char_count() + 1)
+                .filter(|&cost| cost <= available.saturating_sub(CONTEXT_CHARS))
+                .sum::<usize>();
+            let limit = support
+                .saturating_sub(reserve)
+                .max(CONTEXT_CHARS)
+                .min(available);
+            if limit < support {
+                selection.reply_limit = Some((i, support));
+            }
+            limit
+        } else if i == first && turn.char_count() > available {
+            (available / 2).max(MIN_PARTIAL_CHARS).min(available)
+        } else if options.focused && turn.role == Role::Assistant && !options.prefer_assistant {
+            CONTEXT_CHARS
+        } else {
+            available
+        };
+        let limit = exchange.leave_room(turns, i, available, limit);
+        let limit = turn.excerpt_limit(available, limit);
+        if i != first && turn.char_count() > limit {
+            let can_clip = Some(i) == exchange.reply
+                || (turn.matched()
+                    && (Some(i) == exchange.follow_up || limit >= MIN_PARTIAL_CHARS));
+            if !can_clip || excerpt::body_budget(turn.speaker(), limit) == 0 {
+                continue;
+            }
+        }
+        let excerpt = excerpt::clip(turn, limit, options);
+        used = charged + excerpt.text.chars().count();
         selected.insert(i, excerpt);
     }
-    remaining
-}
 
-/// Finishes the strongest exchange without displacing any selected sentences.
-fn complete_exchange(
-    turns: &[Turn<'_>],
-    first: usize,
-    mut remaining: usize,
-    selected: &mut BTreeMap<usize, Excerpt>,
-) {
-    // The indexed match can be the question or the reply.
-    let i = first + usize::from(turns[first].role == Role::User);
-    let Some(excerpt) = selected.get_mut(&i) else {
-        return;
-    };
-    let reply = &turns[i];
-    if reply.role != Role::Assistant || (i != first && !reply.follows(&turns[first])) {
-        return;
-    }
-    if !excerpt.windows.is_empty() {
-        remaining += excerpt.text.chars().count();
-        let cost = reply.text.chars().count();
-        if cost > remaining {
-            return;
+    // Secondary questions can have short answers with no search terms.
+    for i in order {
+        if used >= context {
+            break;
         }
-        *excerpt = reply.whole();
-        remaining -= cost;
+        if turns[i].matched()
+            && selected.contains_key(&i)
+            && let Some(j) = reply_to(turns, i)
+            && !selected.contains_key(&j)
+            && turns[j].char_count() <= CONTEXT_CHARS.min(context - used - 1)
+        {
+            used += turns[j].char_count() + 1;
+            selected.insert(j, turns[j].whole());
+        }
     }
-
-    // The user can answer a clarification without repeating the topic.
-    if text::rstrip(reply.text).ends_with('?')
-        && let Some(answer) = turns.get(i + 1)
-        && answer.role == Role::User
-        && answer.follows(reply)
-        && answer.text.chars().count() < remaining
-    {
-        selected.entry(i + 1).or_insert_with(|| answer.whole());
-    }
+    // Dropping a response between two selected turns would split the citation.
+    selection.optional_response = exchange.follow_up.filter(|&i| {
+        let connected = selected.contains_key(&(i + 1)) && turns[i + 1].follows(&turns[i]);
+        !connected && !turns[i].matched() && selected.contains_key(&i)
+    });
+    selection
 }

@@ -266,6 +266,35 @@ fn support_and_focus_use_the_indexed_match(
     Ok(())
 }
 
+/// Checks that a short excerpt keeps the distinguishing word or identifier
+/// when a generic topic appears first.
+#[test_case("harbor cafe", "The harbor is under repair.", "Café beside the pier"; "folded accent")]
+#[test_case("report AB/123", "The report cites an earlier report", "AB/123"; "compound identifier")]
+fn focused_clipping_keeps_the_distinguishing_match(
+    query: &str,
+    start: &str,
+    detail: &str,
+) -> TestResult {
+    let log = format!(
+        "user: What is the reference?\r\nassistant: {start} {}{detail}.",
+        "with details in the notes ".repeat(12)
+    );
+    let sandbox = wiki(&[
+        ("log.md", &log),
+        ("other.md", "Harbor tickets."),
+        ("third.md", "Harbor visitors."),
+    ])?;
+    let result = document(
+        &sandbox,
+        &["search", query, "--focused", "--turn-budget", "60"],
+    )?;
+    let text = result["results"][0]["passages"][0]["text"]
+        .as_str()
+        .expect("excerpt");
+    assert!(text.contains(detail), "{text}");
+    Ok(())
+}
+
 /// Checks that a date range favors matching reports within the window.
 /// Without a subject the same range finds every report in it.
 #[test]
