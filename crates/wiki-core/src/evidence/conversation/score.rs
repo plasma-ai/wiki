@@ -12,14 +12,29 @@ pub(super) fn turns(
     evidence: &ConversationEvidence<'_>,
     options: &ConversationOptions<'_>,
 ) {
+    let monotonic = turns
+        .windows(2)
+        .all(|pair| pair[0].offset <= pair[1].offset);
+    let mut cursors = if monotonic {
+        vec![0usize; options.weighted_terms.len()]
+    } else {
+        Vec::new()
+    };
     let mut previous: Option<&mut Turn<'_>> = None;
     for turn in turns {
-        let lexical = options
-            .weighted_terms
-            .iter()
-            .filter(|(term, _)| term.find(&turn.lower, turn.offset).is_some())
-            .map(|(_, weight)| *weight)
-            .sum::<f64>();
+        let mut lexical = 0.0;
+        let mut terms = Vec::new();
+        for (index, (term, weight)) in options.weighted_terms.iter().enumerate() {
+            let matched = if monotonic {
+                term.find_in_monotonic(turn, &mut cursors[index])
+            } else {
+                term.find_in(turn, 0..turn.text.len()).is_some()
+            };
+            if matched {
+                lexical += *weight;
+                terms.push(index);
+            }
+        }
         let overlap = evidence
             .scored_spans
             .iter()
@@ -27,13 +42,14 @@ pub(super) fn turns(
             .map(|&(_, _, score)| score)
             .fold(0.0, f64::max);
         turn.score = if options.focused {
-            focused(turn, options, lexical, overlap)
+            focused(turn, options, lexical, overlap, terms)
         } else {
             const CHUNK_BONUS: f64 = 6.0;
             Score {
                 lexical,
                 total: lexical + if overlap > 0.0 { CHUNK_BONUS } else { 0.0 },
                 direct: overlap > 0.0,
+                terms,
             }
         };
         if let Some(prior) = previous
@@ -52,6 +68,7 @@ fn focused(
     options: &ConversationOptions<'_>,
     lexical: f64,
     overlap: f64,
+    terms: Vec<usize>,
 ) -> Score {
     const MATCH_WEIGHT: f64 = 2.5;
     const CONTEXT_WEIGHT: f64 = 0.45;
@@ -60,7 +77,7 @@ fn focused(
 
     let total = if lexical > 0.0 {
         let mut total = lexical + MATCH_WEIGHT * overlap;
-        if options.prefer_operands && has_digit(&turn.lower) {
+        if options.prefer_operands && has_operand(turn.text) {
             total += OPERAND_BONUS;
         }
         if options.prefer_assistant && turn.role == Role::Assistant {
@@ -78,11 +95,12 @@ fn focused(
         total,
         // Filtering query terms can leave only the tokenizer's match.
         direct: lexical > 0.0 || (options.weighted_terms.is_empty() && !turn.anchor.is_empty()),
+        terms,
     }
 }
 
-pub(super) fn has_digit(lower: &str) -> bool {
-    lower.bytes().any(|b| b.is_ascii_digit())
+pub(super) fn has_operand(text: &str) -> bool {
+    text.bytes().any(|b| b.is_ascii_digit())
 }
 
 /// Boost a match's context without propagating the bonus to later turns.

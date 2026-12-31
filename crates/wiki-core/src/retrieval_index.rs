@@ -317,4 +317,54 @@ mod tests {
         assert_eq!(notices, [warning.clone(), warning]);
         Ok(())
     }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test writes temporary pages in a fresh tempdir"
+    )]
+    fn open_and_refresh_populates_porter_atomically_on_demand() -> anyhow::Result<()> {
+        let running = AtomicBool::new(false);
+        let context = Context::new(&running);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("on_demand_porter");
+        fs::create_dir(&root)?;
+        let p1 = RelativePath::new("s1.md")?;
+        let p2 = RelativePath::new("s2.md")?;
+        fs::write(root.join(p1.as_str()), "user: I attended jazz concerts.\n")?;
+        fs::write(root.join(p2.as_str()), "user: Orchard invoice ready.\n")?;
+        let mut notices = Vec::new();
+        let settings = Settings::new(root.clone(), Vec::new());
+        let policy = settings.timestamp()?;
+
+        let read_ids = |conn: &Connection, table: &str| -> rusqlite::Result<Vec<i64>> {
+            let mut stmt = conn.prepare(&format!("SELECT rowid FROM {table} ORDER BY rowid"))?;
+            stmt.query_map((), |r| r.get(0))?.collect()
+        };
+
+        let cold = open_and_refresh(&root, &[&p1, &p2], policy, false, context, &mut notices)?;
+        assert!(!is_porter_enabled(&cold)?);
+        assert!(read_ids(&cold, "notes_porter_fts")?.is_empty());
+        drop(cold);
+
+        let populated = open_and_refresh(&root, &[&p1, &p2], policy, true, context, &mut notices)?;
+        assert!(is_porter_enabled(&populated)?);
+        let exact_ids = read_ids(&populated, "notes_chunks_fts")?;
+        assert!(!exact_ids.is_empty());
+        assert_eq!(read_ids(&populated, "notes_porter_fts")?, exact_ids);
+
+        // Removing a page while keeping the earlier reader open must leave the
+        // earlier pinned view intact and keep both tables in sync on the new view.
+        fs::remove_file(root.join(p2.as_str()))?;
+        let after_delete = open_and_refresh(&root, &[&p1], policy, false, context, &mut notices)?;
+        assert!(is_porter_enabled(&after_delete)?);
+        assert_eq!(read_ids(&populated, "notes_porter_fts")?, exact_ids);
+        let remaining_exact = read_ids(&after_delete, "notes_chunks_fts")?;
+        assert!(remaining_exact.len() < exact_ids.len());
+        assert_eq!(
+            read_ids(&after_delete, "notes_porter_fts")?,
+            remaining_exact
+        );
+        Ok(())
+    }
 }

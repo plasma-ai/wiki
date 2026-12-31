@@ -4,16 +4,17 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::num::NonZeroU64;
 
 use super::ChunkRow;
 use super::PassageQuery;
 use super::PassageSearchOptions;
-use super::ResultOrder;
 use super::graph;
 use super::lookup;
 use super::terms;
+use super::terms::SupportReport;
+use super::trace::MAX_TRACED_PAGES;
+use super::trace::PageTrace;
 use crate::clock::MICROS_PER_DAY;
 use crate::context::Context;
 use crate::search::MatchPlan;
@@ -32,7 +33,6 @@ const WEIGHT_RELATIVE_BM25: f64 = 0.65;
 const WEIGHT_FACET: f64 = 0.35;
 const WEIGHT_GRAPH: f64 = 0.30;
 const WEIGHT_RECENCY: f64 = 0.20;
-const WEIGHT_CURRENT_STATE: f64 = 0.15;
 
 // Filtering and grouping can discard many chunks from a single page.
 // Blended and faceted searches use a larger pool per channel.
@@ -50,12 +50,15 @@ struct Candidate {
     // Either tokenizer matched the query itself, beyond individual facets.
     direct: bool,
     strict: bool,
+    // Chunk admitted solely by `--adaptive-stem` missing-attribute fallback.
+    porter_only: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Candidates {
     chunks: HashMap<i64, Candidate>,
     facet_expressions: Vec<String>,
+    porter_rescue_expression: Option<String>,
     pub(super) mode_used: QueryMode,
 }
 
@@ -115,42 +118,96 @@ impl Candidates {
         self.chunks.keys().copied().collect()
     }
 
-    pub(super) fn rank<'a>(
+    pub(super) fn is_porter_only(&self, id: i64) -> bool {
+        self.chunks.get(&id).is_some_and(|chunk| chunk.porter_only)
+    }
+
+    /// Ranks the baseline candidate pool and freezes its scores, admission,
+    /// normalization scale, and page order before any adaptive fallback runs.
+    pub(super) fn rank_baseline<'a>(
         &mut self,
         search: &PassageQuery<'_>,
         rows: &'a [ChunkRow],
-        support: Option<&terms::Weights>,
+        support: Option<&SupportReport>,
         page_limit: usize,
         anchor_pool: usize,
-    ) -> Result<Vec<RankedPage<'a>>, SearchError> {
+    ) -> RankedBaseline<'a> {
         let options = search.options;
-        let version = search.eligibility.version;
-        // Adaptive queries about the current state give a smaller recency
-        // bonus to direct matches, even without an explicit cutoff.
-        let current_state = options.order == ResultOrder::Adaptive
-            && search.intent.is_none()
-            && !options.version.has_bounds()
-            && terms::current_state(search.subject.text);
-        if version.has_bounds() || current_state {
-            self.add_recency(rows, current_state);
+        let has_bounds = search.eligibility.version.has_bounds();
+        let support_evaluated = support.is_some();
+        let empty_support = SupportReport::default();
+        let support = support.unwrap_or(&empty_support);
+        if has_bounds {
+            self.add_recency(rows);
         }
-        let unsupported = match support {
-            Some(weights) => weights.unsupported(search.connection, rows, version)?,
-            None => HashSet::new(),
-        };
-        let chunks = self.score_chunks(
+        let (chunks, baseline_scale) = self.score_chunks(
             rows,
             search.intent.as_ref(),
             options.min_score,
-            &unsupported,
+            &support.unsupported,
         );
-        Ok(rank_pages(chunks, self, page_limit, anchor_pool))
+        let mut pages = Vec::new();
+        let mut positions = HashMap::new();
+        let mut facets = 0;
+        for chunk in chunks {
+            let candidate = &self.chunks[&chunk.row.chunk_id];
+            let chunk_supported = !support.unsupported.contains(&chunk.row.chunk_id);
+            let index = positions.entry(chunk.row.page_id).or_insert_with(|| {
+                pages.push(RankedPage {
+                    chunks: Vec::new(),
+                    strict: candidate.strict,
+                    facets: 0,
+                    porter_only: candidate.porter_only,
+                    supported: false,
+                    support_evaluated,
+                    lead_relative_bm25: candidate.relative_bm25,
+                });
+                pages.len() - 1
+            });
+            let page = &mut pages[*index];
+            page.strict |= candidate.strict;
+            page.porter_only &= candidate.porter_only;
+            page.supported |= chunk_supported;
+            // Only the leading chunks count toward facet coverage. Keep the
+            // rest so repeated citations of one heading cannot displace other hits.
+            if page.chunks.len() < anchor_pool {
+                page.facets |= candidate.facets;
+                facets |= candidate.facets;
+            }
+            page.chunks.push(chunk);
+        }
+        if facets != 0 {
+            prioritize_coverage(&mut pages, page_limit);
+        }
+        let total_ranked = pages.len();
+        let overflow_trace =
+            if options.capture_trace && pages.len() > page_limit && page_limit < MAX_TRACED_PAGES {
+                pages[page_limit..pages.len().min(MAX_TRACED_PAGES)]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, page)| overflow_page_trace(page, page_limit + offset + 1))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        pages.truncate(page_limit);
+        RankedBaseline {
+            pages,
+            total_ranked,
+            overflow_trace,
+            baseline_scale,
+        }
     }
 
     /// Highlights the contributing facets and any direct match. Each facet
     /// is already a disjunction, as is the fallback for partial hits.
-    pub(super) fn expression<'a>(&self, id: i64, plan: &'a MatchPlan) -> Cow<'a, str> {
+    pub(super) fn expression<'a>(&'a self, id: i64, plan: &'a MatchPlan) -> Cow<'a, str> {
         let chunk = &self.chunks[&id];
+        if chunk.porter_only
+            && let Some(expr) = self.porter_rescue_expression.as_deref()
+        {
+            return Cow::Borrowed(expr);
+        }
         let query = if chunk.strict {
             &plan.primary
         } else {
@@ -204,26 +261,17 @@ impl Candidates {
         Ok(())
     }
 
-    fn add_recency(&mut self, rows: &[ChunkRow], direct_only: bool) {
+    fn add_recency(&mut self, rows: &[ChunkRow]) {
         let mut dated: Vec<_> = rows
             .iter()
             .filter_map(|row| Some((row.timestamp()?, row.chunk_id)))
             .collect();
         dated.sort_unstable_by_key(|&(timestamp, _)| Reverse(timestamp));
-        let weight = if direct_only {
-            WEIGHT_CURRENT_STATE
-        } else {
-            WEIGHT_RECENCY
-        };
-        // Tied timestamps share one rank. All dated chunks occupy a rank
-        // even if the bonus only applies to direct matches.
+        // Tied timestamps share one rank.
         let mut rank = 1;
         for group in dated.chunk_by(|a, b| a.0 == b.0) {
             for &(_, id) in group {
-                let chunk = self.chunks.entry(id).or_default();
-                if !direct_only || chunk.direct {
-                    chunk.rank_score += rank_score(weight, rank);
-                }
+                self.chunks.entry(id).or_default().rank_score += rank_score(WEIGHT_RECENCY, rank);
             }
             rank += group.len();
         }
@@ -234,8 +282,8 @@ impl Candidates {
         rows: &'a [ChunkRow],
         intent: Option<&TemporalIntent>,
         min_score: Option<f64>,
-        unsupported: &HashSet<i64>,
-    ) -> Vec<ScoredChunk<'a>> {
+        unsupported: &std::collections::HashSet<i64>,
+    ) -> (Vec<ScoredChunk<'a>>, f64) {
         const UNSUPPORTED_FACTOR: f64 = 0.62;
 
         let mut scores = Vec::with_capacity(rows.len());
@@ -268,7 +316,11 @@ impl Candidates {
             .into_iter()
             .filter_map(|(score, strict, row)| {
                 let score = if strict { best_other + score } else { score };
-                let normalized = score / max_score;
+                let normalized = if max_score > 0.0 {
+                    score / max_score
+                } else {
+                    0.0
+                };
                 min_score
                     .is_none_or(|floor| normalized >= floor)
                     .then_some(ScoredChunk {
@@ -285,11 +337,143 @@ impl Candidates {
                 .then_with(|| left.row.path.cmp(&right.row.path))
                 .then_with(|| left.row.ordinal.cmp(&right.row.ordinal))
         });
-        scored
+        (scored, max_score)
     }
 }
 
-fn candidate_limit(options: &PassageSearchOptions, pages: NonZeroU64) -> i64 {
+/// True when an `OnDate` query already has at least one direct, exact-supported
+/// surviving chunk strictly inside the named date interval.
+pub(super) fn protects_date(
+    baseline: &[RankedPage<'_>],
+    candidates: &Candidates,
+    intent: Option<&TemporalIntent>,
+    support: Option<&SupportReport>,
+) -> bool {
+    let (
+        Some(TemporalIntent::OnDate {
+            day_start_us,
+            day_end_us,
+        }),
+        Some(report),
+    ) = (intent, support)
+    else {
+        return false;
+    };
+    baseline.iter().flat_map(|page| &page.chunks).any(|hit| {
+        let row = hit.row;
+        candidates.chunks[&row.chunk_id].direct
+            && !report.unsupported.contains(&row.chunk_id)
+            && row
+                .timestamp()
+                .is_some_and(|ts| (*day_start_us..=*day_end_us).contains(&ts))
+    })
+}
+
+/// Builds the single Porter MATCH expression required for `--adaptive-stem`
+/// fallback, honoring the executed query mode and missing-attribute invariant.
+pub(super) fn rescue_expression(
+    search: &PassageQuery<'_>,
+    mode: QueryMode,
+    weights: &terms::Weights,
+) -> Option<String> {
+    if !search.is_adaptive_stem() || search.calendar {
+        return None;
+    }
+    let missing = weights.missing_expression()?;
+    match mode {
+        QueryMode::Any => Some(missing),
+        QueryMode::All if !search.subject.prefix => {
+            Some(format!("({}) AND ({missing})", search.plan.primary))
+        }
+        QueryMode::All | QueryMode::Relaxed => None,
+    }
+}
+
+/// Ranks novel Porter-rescued chunks in their own pool against the frozen
+/// baseline scale and returns up to `spare` pages to append after baseline hits.
+pub(super) fn rank_rescue<'a>(
+    search: &PassageQuery<'_>,
+    hits: &[(i64, f64)],
+    rows: &'a [ChunkRow],
+    expr: String,
+    baseline_scale: f64,
+    spare: usize,
+) -> (Candidates, Vec<RankedPage<'a>>, usize) {
+    let mut rescue = Candidates::default();
+    rescue.add_matches(hits, WEIGHT_STEMMED);
+    for candidate in rescue.chunks.values_mut() {
+        candidate.porter_only = true;
+    }
+    rescue.porter_rescue_expression = Some(expr);
+    if search.eligibility.version.has_bounds() {
+        rescue.add_recency(rows);
+    }
+
+    let mut scores = Vec::with_capacity(rows.len());
+    let mut rescue_peak = 0.0_f64;
+    for row in rows {
+        let chunk = &rescue.chunks[&row.chunk_id];
+        let mut score =
+            chunk.rank_score + rank_score(WEIGHT_RELATIVE_BM25 * chunk.relative_bm25, 1);
+        if let (Some(intent), Some(timestamp)) = (search.intent.as_ref(), row.timestamp()) {
+            score += rank_score(date_weight(intent, timestamp, chunk.direct), 1);
+        }
+        rescue_peak = rescue_peak.max(score);
+        scores.push((score, row));
+    }
+
+    let mut scored: Vec<_> = scores
+        .into_iter()
+        .filter_map(|(score, row)| {
+            let normalized = rescue_normalized(score, baseline_scale, rescue_peak);
+            search
+                .options
+                .min_score
+                .is_none_or(|floor| normalized >= floor)
+                .then_some(ScoredChunk {
+                    row,
+                    score,
+                    normalized,
+                })
+        })
+        .collect();
+    scored.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.row.path.cmp(&right.row.path))
+            .then_with(|| left.row.ordinal.cmp(&right.row.ordinal))
+    });
+
+    let mut pages = Vec::new();
+    let mut positions = HashMap::new();
+    for chunk in scored {
+        let candidate = &rescue.chunks[&chunk.row.chunk_id];
+        let index = positions.entry(chunk.row.page_id).or_insert_with(|| {
+            pages.push(RankedPage {
+                chunks: Vec::new(),
+                strict: false,
+                facets: 0,
+                porter_only: true,
+                supported: false,
+                support_evaluated: false,
+                lead_relative_bm25: candidate.relative_bm25,
+            });
+            pages.len() - 1
+        });
+        pages[*index].chunks.push(chunk);
+    }
+    let total_novel = pages.len();
+    pages.truncate(spare);
+    (rescue, pages, total_novel)
+}
+
+fn rescue_normalized(score: f64, baseline_scale: f64, rescue_peak: f64) -> f64 {
+    let scale = baseline_scale.max(rescue_peak);
+    if scale > 0.0 { score / scale } else { 0.0 }
+}
+
+pub(super) fn candidate_limit(options: &PassageSearchOptions, pages: NonZeroU64) -> i64 {
     let limit = if let Some(limit) = options.candidates {
         limit.get()
     } else {
@@ -373,12 +557,16 @@ pub(super) struct ScoredChunk<'a> {
 
 pub(super) struct RankedPage<'a> {
     pub(super) chunks: Vec<ScoredChunk<'a>>,
-    strict: bool,
+    pub(super) strict: bool,
     facets: u32,
+    pub(super) porter_only: bool,
+    pub(super) supported: bool,
+    pub(super) support_evaluated: bool,
+    pub(super) lead_relative_bm25: f64,
 }
 
 impl RankedPage<'_> {
-    // Prefer pages that cover parts of the question missing from earlier hits.
+    // Prefer pages that cover uncovered facets of a multi-clause question.
     fn facet_score(&self, covered: u32) -> f64 {
         const NEW_FACET_BONUS: f64 = 0.25;
         const EXTRA_FACET_BONUS: f64 = 0.08;
@@ -389,42 +577,51 @@ impl RankedPage<'_> {
             + f64::from(new) * NEW_FACET_BONUS
             + f64::from(extra) * EXTRA_FACET_BONUS
     }
+
+    pub(super) fn timestamp(&self) -> Option<i64> {
+        self.chunks[0].row.timestamp()
+    }
+
+    pub(super) fn traced_attribute_supported(&self) -> Option<bool> {
+        (self.support_evaluated && !self.porter_only).then_some(self.supported)
+    }
 }
 
-/// Groups chunks in relevance order. Each page takes its strongest score.
-fn rank_pages<'a>(
-    chunks: Vec<ScoredChunk<'a>>,
-    candidates: &Candidates,
-    limit: usize,
-    anchor_pool: usize,
-) -> Vec<RankedPage<'a>> {
-    let mut pages = Vec::new();
-    let mut positions = HashMap::new();
-    let mut facets = 0;
-    for chunk in chunks {
-        let candidate = &candidates.chunks[&chunk.row.chunk_id];
-        let index = positions.entry(chunk.row.page_id).or_insert_with(|| {
-            pages.push(RankedPage {
-                chunks: Vec::new(),
-                strict: candidate.strict,
-                facets: 0,
-            });
-            pages.len() - 1
-        });
-        let page = &mut pages[*index];
-        // Only the leading chunks count toward facet coverage. Keep the
-        // rest so repeated citations of one heading cannot displace other hits.
-        if page.chunks.len() < anchor_pool {
-            page.facets |= candidate.facets;
-            facets |= candidate.facets;
-        }
-        page.chunks.push(chunk);
+pub(super) struct RankedBaseline<'a> {
+    pub(super) pages: Vec<RankedPage<'a>>,
+    pub(super) total_ranked: usize,
+    pub(super) overflow_trace: Vec<PageTrace>,
+    pub(super) baseline_scale: f64,
+}
+
+fn overflow_page_trace(page: &RankedPage<'_>, rank: usize) -> PageTrace {
+    let first = page.chunks[0].row;
+    PageTrace {
+        path: first.path.clone(),
+        rank,
+        score: page.chunks[0].score,
+        normalized_score: page.chunks[0].normalized,
+        selected: false,
+        budget_active: false,
+        budget_chars: 0,
+        used_chars: 0,
+        charged_chars: 0,
+        spare_chars: 0,
+        passages: 0,
+        outline_turns: 0,
+        primary_turns: 0,
+        coverage_reserved_turns: 0,
+        coverage_expanded_turns: 0,
+        dropped_matched_turns: 0,
+        top_dropped_score: None,
+        porter_only: Some(page.porter_only),
+        lead_relative_bm25: Some(page.lead_relative_bm25),
+        timestamp_us: page.timestamp(),
+        strict: Some(page.strict),
+        attribute_supported: page.traced_attribute_supported(),
+        porter_fallback: None,
+        final_window_digest: None,
     }
-    if facets != 0 {
-        prioritize_coverage(&mut pages, limit);
-    }
-    pages.truncate(limit);
-    pages
 }
 
 /// All remaining pages compete for each slot. A new facet loses its

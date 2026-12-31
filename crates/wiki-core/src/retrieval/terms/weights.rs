@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 use wiki_pytext::text;
 
+pub(in crate::retrieval) use self::positions::LocateTimings;
 use self::positions::WordGroups;
 use super::Word;
 use crate::evidence::ConversationTerm;
@@ -16,12 +17,28 @@ use crate::retrieval::CHUNKS_FTS;
 use crate::retrieval::ChunkRow;
 use crate::retrieval::PORTER_FTS;
 use crate::retrieval::VersionFilter;
+use crate::retrieval::trace::PorterFallbackTrace;
 use crate::search::SearchError;
+
+/// Located conversation terms plus optional timing and Porter fallback traces.
+pub(in crate::retrieval) type LocatedTerms = (
+    Vec<(ConversationTerm, f64)>,
+    LocateTimings,
+    Option<PorterFallbackTrace>,
+);
+
+/// Exact attribute support summary for candidate chunks.
+#[derive(Default)]
+pub(in crate::retrieval) struct SupportReport {
+    /// Chunks missing all requested attributes (neither direct body nor eligible title).
+    pub(in crate::retrieval) unsupported: HashSet<i64>,
+}
 
 /// How strongly each query term distinguishes pages in this wiki.
 #[derive(Default)]
 pub(in crate::retrieval) struct Weights {
     tables: &'static [&'static str],
+    use_porter: bool,
     terms: Vec<WeightedTerm>,
     groups: Option<WordGroups>,
 }
@@ -30,6 +47,13 @@ struct WeightedTerm {
     word: Word,
     weight: f64,
     is_attribute: bool,
+    has_postings: bool,
+}
+
+impl WeightedTerm {
+    fn missing_attribute(&self) -> bool {
+        self.is_attribute && !self.has_postings && self.word.is_complete_ascii_word()
+    }
 }
 
 impl Weights {
@@ -47,19 +71,30 @@ impl Weights {
 
         let total: f64 =
             connection.query_row("SELECT COUNT(*) FROM pages", (), |row| row.get(0))?;
+        if total == 0.0 {
+            return Ok(Self::default());
+        }
         // Porter stems each unicode61 token without moving its byte boundaries.
-        // For single complete tokens it covers every exact match. Prefixes can
-        // change under stemming, and highlight() merges overlapping phrases.
-        let whole_words = words.iter().all(Word::is_complete_ascii_word);
-        let stemmed = whole_words && tables == [CHUNKS_FTS, PORTER_FTS];
-        let tables = if stemmed { &[PORTER_FTS] } else { tables };
-        let hits = matching_chunks(tables);
-        let mut stmt = connection.prepare(&format!(
-            "SELECT COUNT(DISTINCT c.page_id) FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
-        ))?;
+        // For single complete ASCII tokens it covers every exact match. Prefixes
+        // can change under stemming, and highlight() merges overlapping phrases.
+        let use_porter = tables == [CHUNKS_FTS, PORTER_FTS];
+        let any_complete = words.iter().any(Word::is_complete_ascii_word);
+        let all_complete = words.iter().all(Word::is_complete_ascii_word);
+        let mut porter_stmt = (use_porter && any_complete)
+            .then(|| prepare_page_count(connection, &[PORTER_FTS]))
+            .transpose()?;
+        let mut all_stmt = (!(use_porter && all_complete))
+            .then(|| prepare_page_count(connection, tables))
+            .transpose()?;
+
         let mut terms = Vec::with_capacity(words.len());
         for word in words {
             let expression = word.expression();
+            let stmt = if use_porter && word.is_complete_ascii_word() {
+                porter_stmt.as_mut().expect("porter statement prepared")
+            } else {
+                all_stmt.as_mut().expect("full-table statement prepared")
+            };
             let pages: f64 = stmt.query_row([&expression], |row| row.get(0))?;
             let share = pages / total;
             let mut weight = if share > COMMON_PAGE_SHARE {
@@ -76,48 +111,108 @@ impl Weights {
                 word,
                 weight,
                 is_attribute,
+                has_postings: pages > 0.0,
             });
         }
-        let groups = (whole_words && terms.len() > 1).then(|| WordGroups::new(stemmed));
+        let groups = WordGroups::new(&terms, use_porter);
         Ok(Self {
             tables,
+            use_porter,
             terms,
             groups,
         })
     }
 
-    /// Finds candidates missing all the requested attributes.
+    pub(super) fn uses_porter(&self) -> bool {
+        self.use_porter
+    }
+
+    pub(super) fn tables_for(&self, word: &Word) -> &'static [&'static str] {
+        if self.use_porter && word.is_complete_ascii_word() {
+            &[PORTER_FTS]
+        } else {
+            self.tables
+        }
+    }
+
+    pub(in crate::retrieval) fn is_empty(&self) -> bool {
+        self.terms.is_empty()
+    }
+
+    /// Builds a Porter disjunction over complete ASCII attributes that had zero
+    /// exact postings in the pinned index.
+    pub(in crate::retrieval) fn missing_expression(&self) -> Option<String> {
+        let missing: Vec<_> = self
+            .terms
+            .iter()
+            .filter(|term| term.missing_attribute())
+            .map(|term| term.word.expression())
+            .collect();
+        (!missing.is_empty()).then(|| missing.join(" OR "))
+    }
+
+    /// Returns the query-term indices of missing complete ASCII attributes.
+    pub(in crate::retrieval) fn missing_attribute_indices(&self) -> Vec<usize> {
+        self.terms
+            .iter()
+            .enumerate()
+            .filter_map(|(index, term)| term.missing_attribute().then_some(index))
+            .collect()
+    }
+
+    /// Finds candidate chunks missing all requested attributes.
     ///
-    /// A matching display title supports every chunk on the page only when
-    /// the title's own date is eligible, independently of any section date.
-    pub(in crate::retrieval) fn unsupported(
+    /// A chunk is supported when it matches any requested attribute or when its
+    /// page's display title matches an attribute and the title's own date is
+    /// eligible, independently of any section date. Absence from `unsupported`
+    /// only proves support for rows passed into this call.
+    pub(in crate::retrieval) fn attribute_support(
         &self,
         connection: &Connection,
         rows: &[ChunkRow],
         version: VersionFilter,
-    ) -> Result<HashSet<i64>, SearchError> {
-        let attributes: Vec<_> = self
-            .terms
-            .iter()
-            .filter(|term| term.is_attribute)
-            .map(|term| term.word.expression())
-            .collect();
-        if attributes.is_empty() {
-            return Ok(HashSet::new());
+    ) -> Result<SupportReport, SearchError> {
+        let mut has_attributes = false;
+        let mut attributes = Vec::new();
+        let mut all_complete = true;
+        for term in &self.terms {
+            if !term.is_attribute {
+                continue;
+            }
+            has_attributes = true;
+            if term.has_postings {
+                all_complete &= term.word.is_complete_ascii_word();
+                attributes.push(term.word.expression());
+            }
+        }
+        if !has_attributes {
+            return Ok(SupportReport::default());
         }
         let mut missing: HashSet<_> = rows.iter().map(|row| row.chunk_id).collect();
+        if attributes.is_empty() {
+            // Every requested attribute had zero postings anywhere in the index.
+            return Ok(SupportReport {
+                unsupported: missing,
+            });
+        }
         let mut unmatched_titles: HashMap<_, _> = rows
             .iter()
             .map(|row| (row.page_id, row.title.as_str()))
             .collect();
-        let hits = matching_chunks(self.tables);
+        let tables = if self.use_porter && all_complete {
+            &[PORTER_FTS]
+        } else {
+            self.tables
+        };
+        let hits = matching_chunks(tables);
         let mut stmt = connection.prepare(&format!(
             "SELECT c.id, c.page_id, CASE WHEN c.match_field = 'title' THEN c.text END
              FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
         ))?;
         let mut matches = stmt.query([attributes.join(" OR ")])?;
         while let Some(hit) = matches.next()? {
-            missing.remove(&hit.get::<_, i64>(0)?);
+            let chunk_id: i64 = hit.get(0)?;
+            missing.remove(&chunk_id);
             if let Some(title) = hit.get::<_, Option<String>>(2)? {
                 let page = hit.get::<_, i64>(1)?;
                 if unmatched_titles.get(&page).copied() == Some(title.as_str()) {
@@ -133,26 +228,87 @@ impl Weights {
                 missing.remove(&row.chunk_id);
             }
         }
-        Ok(missing)
+        Ok(SupportReport {
+            unsupported: missing,
+        })
     }
 
     /// Locates matching byte ranges on one page for turn and sentence scoring.
+    ///
+    /// On pages admitted via `--adaptive-stem` (`include_missing_porter == true`
+    /// while global Porter is off), also locates Porter spans for the missing
+    /// attributes and merges them into those same query-term slots, preserving
+    /// original term identity and exact DF weights. Baseline pages always use
+    /// exact positions only.
     pub(in crate::retrieval) fn conversation_terms(
         &mut self,
         connection: &Connection,
         page: i64,
         map: &LineMap<'_>,
-    ) -> Result<Vec<(ConversationTerm, f64)>, SearchError> {
+        include_missing_porter: bool,
+        capture_trace: bool,
+    ) -> Result<LocatedTerms, SearchError> {
         if self.terms.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), LocateTimings::default(), None));
         }
-        let matches = positions::locate(self, connection, page, map)?;
-        Ok(matches
+        let (mut matches, mut timings) =
+            positions::locate(self, connection, page, map, capture_trace)?;
+
+        let mut fallback_trace = None;
+        if include_missing_porter && !self.use_porter {
+            let missing_indices = self.missing_attribute_indices();
+            if !missing_indices.is_empty() {
+                let t_fb = capture_trace.then(std::time::Instant::now);
+                let (stemmed, fb_timings) = positions::locate_porter_fallback(
+                    &self.terms,
+                    &missing_indices,
+                    connection,
+                    page,
+                    map,
+                    capture_trace,
+                )?;
+                timings.sql_ms += fb_timings.sql_ms;
+                timings.decode_ms += fb_timings.decode_ms;
+                let mut novel_spans_count = 0usize;
+                for (idx, stemmed_spans) in stemmed {
+                    let target = &mut matches[idx];
+                    if capture_trace {
+                        novel_spans_count += stemmed_spans
+                            .iter()
+                            .filter(|span| target.binary_search(span).is_err())
+                            .count();
+                    }
+                    target.extend(stemmed_spans);
+                    target.sort_unstable();
+                    target.dedup();
+                }
+                if let Some(t) = t_fb {
+                    fallback_trace = Some(PorterFallbackTrace {
+                        attempted_terms: missing_indices.len(),
+                        novel_spans: novel_spans_count,
+                        wall_ms: t.elapsed().as_secs_f64() * 1000.0,
+                    });
+                }
+            }
+        }
+
+        let terms: Vec<(ConversationTerm, f64)> = matches
             .into_iter()
             .zip(&self.terms)
             .map(|(spans, term)| (ConversationTerm::Indexed(spans), term.weight))
-            .collect())
+            .collect();
+        Ok((terms, timings, fallback_trace))
     }
+}
+
+fn prepare_page_count<'a>(
+    connection: &'a Connection,
+    tables: &[&str],
+) -> rusqlite::Result<rusqlite::Statement<'a>> {
+    let hits = matching_chunks(tables);
+    connection.prepare(&format!(
+        "SELECT COUNT(DISTINCT c.page_id) FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
+    ))
 }
 
 /// Both tokenizers use the same chunk IDs. The caller counts distinct pages

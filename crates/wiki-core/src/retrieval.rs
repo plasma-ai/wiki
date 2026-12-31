@@ -6,11 +6,14 @@ mod maps;
 mod passages;
 mod ranking;
 mod terms;
+mod trace;
 
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::num::NonZeroU64;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::time::Instant;
 
 use rusqlite::Connection;
 use rusqlite::params_from_iter;
@@ -29,6 +32,13 @@ pub use crate::retrieval::maps::EntitySummary;
 pub use crate::retrieval::maps::TopicSummary;
 pub use crate::retrieval::maps::map_entities;
 pub use crate::retrieval::maps::map_topics;
+pub use crate::retrieval::trace::PageTrace;
+pub use crate::retrieval::trace::PhaseTimingsMs;
+pub use crate::retrieval::trace::PorterFallbackTrace;
+pub use crate::retrieval::trace::SearchTrace;
+pub use crate::retrieval::trace::SelectTimingsMs;
+pub use crate::retrieval::trace::SelectionStats;
+pub use crate::retrieval::trace::StemTrace;
 use crate::retrieval_index;
 use crate::retrieval_index::RetrievalBuildStats;
 use crate::run::Run;
@@ -39,6 +49,7 @@ use crate::search::Query;
 use crate::search::QueryMode;
 use crate::search::SearchError;
 use crate::search::append_scope_filter;
+use crate::search::map_passage_query_error;
 use crate::search::quoted;
 use crate::settings::Settings;
 use crate::temporal::TemporalIntent;
@@ -146,6 +157,9 @@ pub struct PassageSearchOptions {
     pub neighbors: usize,
     /// Enable secondary Porter-stemmed FTS5 channel (`notes_porter_fts`).
     pub stem: bool,
+    /// Enable exact-first adaptive Porter fallback for sparse focused
+    /// conversation queries (mutually exclusive with `stem`).
+    pub adaptive_stem: bool,
     /// Minimum normalized fused score in `[0.0, 1.0]`.
     pub min_score: Option<f64>,
     /// Temporal and revision-chain predicates.
@@ -175,14 +189,23 @@ pub struct PassageSearchOptions {
     pub reference_date: Option<i64>,
     /// Infer historical cutoffs and date preferences from the query.
     pub temporal_intent: bool,
+    /// Strictly restrict closed date ranges (`from X to Y`, `between X and Y`)
+    /// to matching sessions (implies `temporal_intent`), and redistribute spare
+    /// `context_budget` up to 3x `turn_budget` per page on narrowed ranges.
+    pub event_window: bool,
     /// Downweight chunks missing the requested attribute terms.
     pub support_aware: bool,
     /// Include chronological outlines for ordering and summary queries.
     pub outline: bool,
     /// Excerpt characters to share by relevance across pages in conversation mode.
     pub context_budget: Option<NonZeroUsize>,
+    /// Redistribute spare `context_budget` across matched pages up to 2x
+    /// `turn_budget` per page (bounded by `context_budget / matched_pages`).
+    pub expand_budget: bool,
     /// Locate the first hit's matching text so a byte limit can clip around it.
     pub anchor_first: bool,
+    /// Populate [`EvidenceReport::trace`] with structured retrieval diagnostics.
+    pub capture_trace: bool,
 }
 
 /// Rebuilds the live passage index and optionally saves an immutable snapshot.
@@ -226,6 +249,12 @@ pub fn rebuild_retrieval(
 ///
 /// Returns [`SearchError`] if settings, scope or query are invalid, reading
 /// the wiki or accessing the index fails, or the operation is interrupted.
+enum Attempt<T> {
+    Complete(T),
+    NeedsPorter,
+}
+
+/// Runs a passage search over the live index or a saved snapshot.
 pub fn search_passages(
     listing: &mut Listing<'_>,
     settings: &Settings,
@@ -242,7 +271,7 @@ pub fn search_passages(
         } else {
             options.mode
         };
-        let (version, temporal) = effective_version(query, options);
+        let (version, temporal, event_window_applied) = effective_version(query, options);
         // A tag restricts the whole page independently of the matching field.
         let subject = Query {
             text: temporal.terms.as_deref().unwrap_or(query.text),
@@ -250,34 +279,149 @@ pub fn search_passages(
             ..*query
         };
         let plan = MatchPlan::new(&subject, mode)?;
-        let (connection, scope) = if let Some(id) = options.snapshot.as_deref() {
+        let effective_limit = limit.unwrap_or(DEFAULT_LIMIT);
+        let calendar =
+            temporal.terms.is_none() && (temporal.intent.is_some() || temporal.as_of.is_some());
+
+        if let Some(id) = options.snapshot.as_deref() {
+            let t_open = options.capture_trace.then(Instant::now);
             let connection = retrieval_index::open_snapshot(listing.root(), id, context)?;
             let scope = snapshot_scope(&connection, name)?;
-            (connection, scope)
-        } else {
-            open_index(listing, settings, name, options.stem, context, notices)?
+            let open_refresh_ms = t_open.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+            let search = PassageQuery::new(
+                &connection,
+                Eligibility {
+                    scope: &scope,
+                    version,
+                    tag: query.tag,
+                },
+                options,
+                subject,
+                plan,
+                temporal.intent,
+                event_window_applied,
+                calendar,
+            )?;
+            let Attempt::Complete(mut report) =
+                search.execute(listing.root(), query.text, effective_limit, false, context)?
+            else {
+                unreachable!("snapshots never request Porter rebuild");
+            };
+            if let Some(trace) = report.trace.as_mut() {
+                trace.timings_ms.open_refresh_ms = open_refresh_ms;
+            }
+            return Ok(report);
+        }
+
+        // First attempt: build notes_porter_fts eagerly only for explicit --stem.
+        // For --adaptive-stem, if a missing attribute requires Porter on a cold
+        // index, drop this provisional read entirely and replay once on a fresh
+        // single pinned generation with Porter populated.
+        let mut attempt_notices = Vec::new();
+        let first = {
+            let t_open = options.capture_trace.then(Instant::now);
+            let opened = open_index(
+                listing,
+                settings,
+                name,
+                options.stem,
+                context,
+                &mut attempt_notices,
+            );
+            let (connection, scope) = match opened {
+                Ok(pair) => pair,
+                Err(err) => {
+                    notices.extend(attempt_notices);
+                    return Err(err);
+                }
+            };
+            let open_refresh_ms = t_open.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+            let search = PassageQuery::new(
+                &connection,
+                Eligibility {
+                    scope: &scope,
+                    version,
+                    tag: query.tag,
+                },
+                options,
+                subject,
+                plan,
+                temporal.intent,
+                event_window_applied,
+                calendar,
+            );
+            let search = match search {
+                Ok(s) => s,
+                Err(err) => {
+                    notices.extend(attempt_notices);
+                    return Err(err);
+                }
+            };
+            let outcome = search.execute(
+                listing.root(),
+                query.text,
+                effective_limit,
+                !options.stem,
+                context,
+            );
+            match outcome {
+                Ok(Attempt::Complete(mut report)) => {
+                    if let Some(trace) = report.trace.as_mut() {
+                        trace.timings_ms.open_refresh_ms = open_refresh_ms;
+                    }
+                    Attempt::Complete(report)
+                }
+                Ok(Attempt::NeedsPorter) => Attempt::NeedsPorter,
+                Err(err) => {
+                    notices.extend(attempt_notices);
+                    return Err(err);
+                }
+            }
         };
-        let search = PassageQuery {
-            connection: &connection,
-            eligibility: Eligibility {
-                scope: &scope,
-                version,
-                tag: query.tag,
-            },
-            use_porter: options.stem && retrieval_index::is_porter_enabled(&connection)?,
-            options,
-            subject,
-            plan,
-            intent: temporal.intent,
-            calendar: temporal.terms.is_none()
-                && (temporal.intent.is_some() || temporal.as_of.is_some()),
-        };
-        search.execute(
-            listing.root(),
-            query.text,
-            limit.unwrap_or(DEFAULT_LIMIT),
-            context,
-        )
+
+        match first {
+            Attempt::Complete(report) => {
+                notices.extend(attempt_notices);
+                Ok(report)
+            }
+            Attempt::NeedsPorter => {
+                attempt_notices.clear();
+                listing.refresh();
+                let t_open = options.capture_trace.then(Instant::now);
+                let (connection, scope) =
+                    open_index(listing, settings, name, true, context, notices)?;
+                let open_refresh_ms = t_open.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                let subject = Query {
+                    text: temporal.terms.as_deref().unwrap_or(query.text),
+                    tag: None,
+                    ..*query
+                };
+                let plan = MatchPlan::new(&subject, mode)?;
+                let search = PassageQuery::new(
+                    &connection,
+                    Eligibility {
+                        scope: &scope,
+                        version,
+                        tag: query.tag,
+                    },
+                    options,
+                    subject,
+                    plan,
+                    temporal.intent,
+                    event_window_applied,
+                    calendar,
+                )?;
+                let Attempt::Complete(mut report) =
+                    search.execute(listing.root(), query.text, effective_limit, false, context)?
+                else {
+                    unreachable!("replay forbids further Porter retries");
+                };
+                if let Some(trace) = report.trace.as_mut() {
+                    trace.timings_ms.open_refresh_ms = open_refresh_ms;
+                }
+                Ok(report)
+            }
+        }
     })
 }
 
@@ -312,37 +456,165 @@ pub fn order_hits(hits: &mut [EvidenceHit], chronological: bool) {
     hits.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.path.cmp(&b.path)));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StemPolicy {
+    Off,
+    Global,
+    Adaptive,
+}
+
 struct PassageQuery<'a> {
     connection: &'a Connection,
     eligibility: Eligibility<'a>,
     use_porter: bool,
+    stem_policy: StemPolicy,
+    stem_skip_reason: Option<&'static str>,
     options: &'a PassageSearchOptions,
     subject: Query<'a>,
     plan: MatchPlan,
     intent: Option<TemporalIntent>,
+    event_window_applied: bool,
     calendar: bool,
 }
 
-impl PassageQuery<'_> {
+impl<'a> PassageQuery<'a> {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal constructor bundling pinned connection and parsed query inputs"
+    )]
+    fn new(
+        connection: &'a Connection,
+        eligibility: Eligibility<'a>,
+        options: &'a PassageSearchOptions,
+        subject: Query<'a>,
+        plan: MatchPlan,
+        intent: Option<TemporalIntent>,
+        event_window_applied: bool,
+        calendar: bool,
+    ) -> Result<Self, SearchError> {
+        let porter_ready = options.stem && retrieval_index::is_porter_enabled(connection)?;
+        let (stem_policy, stem_skip_reason): (StemPolicy, Option<&'static str>) =
+            if !options.stem && !options.adaptive_stem {
+                (StemPolicy::Off, None)
+            } else if options.stem {
+                if porter_ready {
+                    (StemPolicy::Global, None)
+                } else {
+                    (StemPolicy::Off, Some("porter_unavailable"))
+                }
+            } else if !options.focused || !options.conversation {
+                (StemPolicy::Off, Some("non_focused"))
+            } else if subject.raw {
+                (StemPolicy::Off, Some("raw_query"))
+            } else if options.snapshot.is_some() {
+                (StemPolicy::Off, Some("snapshot"))
+            } else {
+                (StemPolicy::Adaptive, None)
+            };
+        Ok(Self {
+            connection,
+            eligibility,
+            use_porter: stem_policy == StemPolicy::Global,
+            stem_policy,
+            stem_skip_reason,
+            options,
+            subject,
+            plan,
+            intent,
+            event_window_applied,
+            calendar,
+        })
+    }
+
     fn execute(
         &self,
         root: &Path,
         original_query: &str,
         limit: NonZeroU64,
+        allow_porter_retry: bool,
         context: Context<'_>,
-    ) -> Result<EvidenceReport, SearchError> {
+    ) -> Result<Attempt<EvidenceReport>, SearchError> {
+        let capture = self.options.capture_trace;
+        let t_total = capture.then(Instant::now);
+        let t_collect = t_total;
         let mut candidates = Candidates::collect(self, limit, context)?;
+        let collect_ms = t_collect.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
         let ids = candidates.chunk_ids();
         let mut report = EvidenceReport {
             hits: Vec::new(),
             candidates: ids.len(),
             mode_used: candidates.mode_used,
             order_chronologically: false,
+            trace: None,
         };
-        if ids.is_empty() {
-            return Ok(report);
+        let intent_kind = if capture {
+            self.intent.as_ref().map(|intent| match intent {
+                TemporalIntent::OnDate { .. } => "on_date",
+                TemporalIntent::Between { .. } => "between",
+                TemporalIntent::After { .. } => "after",
+                TemporalIntent::RelativeWindow { .. } => "relative_window",
+            })
+        } else {
+            None
+        };
+        let base_budget = self
+            .options
+            .turn_budget
+            .map_or(DEFAULT_TURN_BUDGET, NonZeroUsize::get);
+        let adaptive_stem = self.stem_policy == StemPolicy::Adaptive;
+        let page_limit = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+        let mut stem_trace = capture.then(|| StemTrace {
+            policy: match self.stem_policy {
+                StemPolicy::Off => "off",
+                StemPolicy::Global => "global",
+                StemPolicy::Adaptive => "adaptive",
+            }
+            .to_owned(),
+            skip_reason: self.stem_skip_reason.map(str::to_owned),
+            ..StemTrace::default()
+        });
+        if ids.is_empty() && !adaptive_stem {
+            if capture {
+                report.trace = Some(SearchTrace {
+                    schema_version: 1,
+                    search_id: None,
+                    status: "ok".to_owned(),
+                    query: original_query.to_owned(),
+                    mode_used: report.mode_used.as_str().to_owned(),
+                    temporal_intent: intent_kind.map(str::to_owned),
+                    event_window_applied: self.event_window_applied,
+                    budget_active: self.options.conversation,
+                    turn_budget_base: base_budget,
+                    turn_budget_effective: base_budget,
+                    context_budget: self.options.context_budget.map(NonZeroUsize::get),
+                    budget_expansion_reason: "none".to_owned(),
+                    candidates_chunks: 0,
+                    ranked_pages: 0,
+                    observed_rank_depth: 0,
+                    ranked_pages_truncated: false,
+                    selected_pages: 0,
+                    rendered_pages: None,
+                    rendered_truncated: None,
+                    top_ranked_pages: Vec::new(),
+                    timings_ms: PhaseTimingsMs {
+                        collect_ms,
+                        total_ms: t_total.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
+                        ..PhaseTimingsMs::default()
+                    },
+                    stem: stem_trace.map(Box::new),
+                    page_limit: Some(page_limit),
+                });
+            }
+            return Ok(Attempt::Complete(report));
         }
-        let rows = load_chunks_by_ids(self.connection, &ids)?;
+
+        let t_load = capture.then(Instant::now);
+        let exact_rows = if ids.is_empty() {
+            Vec::new()
+        } else {
+            load_chunks_by_ids(self.connection, &ids)?
+        };
+        let mut load_ms = t_load.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
 
         // Raw expressions can restrict or exclude fields. Only the indexed
         // passages are known to satisfy them. Snapshots never read live text.
@@ -351,6 +623,9 @@ impl PassageQuery<'_> {
         let check_support = options.support_aware
             && !self.subject.raw
             && !matches!(self.intent, Some(TemporalIntent::OnDate { .. }));
+        let need_on_date_support =
+            adaptive_stem && matches!(self.intent, Some(TemporalIntent::OnDate { .. }));
+        let t_weights = capture.then(Instant::now);
         let words = if !self.calendar && (live_dialogue || check_support) {
             terms::content_words(self.subject.text, self.subject.prefix)
         } else {
@@ -363,27 +638,347 @@ impl PassageQuery<'_> {
         } else {
             (terms::Weights::default(), terms::literal_terms(words))
         };
+        let weights_ms = t_weights.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
 
         let limits = passages::Limits::new(options);
-        let pages = candidates.rank(
-            self,
-            &rows,
-            check_support.then_some(&weights),
-            usize::try_from(limit.get()).unwrap_or(usize::MAX),
-            limits.anchor_pool,
-        )?;
+        let exact_support = if (check_support || need_on_date_support)
+            && !weights.is_empty()
+            && !exact_rows.is_empty()
+        {
+            Some(weights.attribute_support(
+                self.connection,
+                &exact_rows,
+                self.eligibility.version,
+            )?)
+        } else {
+            None
+        };
+        let baseline_support = check_support.then_some(exact_support.as_ref()).flatten();
+
+        // Freeze baseline ranking, scores, normalization denominator, and page order
+        // before considering any adaptive Porter fallback.
+        let t_rank = capture.then(Instant::now);
+        let baseline = if exact_rows.is_empty() {
+            ranking::RankedBaseline {
+                pages: Vec::new(),
+                total_ranked: 0,
+                overflow_trace: Vec::new(),
+                baseline_scale: 0.0,
+            }
+        } else {
+            candidates.rank_baseline(
+                self,
+                &exact_rows,
+                baseline_support,
+                page_limit,
+                limits.anchor_pool,
+            )
+        };
+        let rank_ms = t_rank.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+
+        // Adaptive Porter fallback runs only when a complete ASCII attribute had
+        // zero exact postings, free result slots remain after baseline ranking,
+        // and no direct exact-supported hit already satisfies an OnDate interval.
+        let mut rescue_rows: Vec<ChunkRow> = Vec::new();
+        let mut rescue_hits: Vec<(i64, f64)> = Vec::new();
+        let mut rescue_expr_used: Option<String> = None;
+        let spare = page_limit.saturating_sub(baseline.pages.len());
+        if adaptive_stem {
+            let t_rescue = capture.then(Instant::now);
+            let exact_page_ids: HashSet<i64> = exact_rows.iter().map(|row| row.page_id).collect();
+            if let Some(st) = stem_trace.as_mut() {
+                st.exact_pages = Some(exact_page_ids.len());
+            }
+            if self.calendar {
+                if let Some(st) = stem_trace.as_mut() {
+                    st.skip_reason = Some("calendar".to_owned());
+                    st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                }
+            } else if weights.is_empty() {
+                if let Some(st) = stem_trace.as_mut() {
+                    st.skip_reason = Some("empty_weights".to_owned());
+                    st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                }
+            } else if spare == 0 {
+                if let Some(st) = stem_trace.as_mut() {
+                    st.skip_reason = Some("full_baseline".to_owned());
+                    st.admitted_limit = Some(0);
+                    st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                }
+            } else if ranking::protects_date(
+                &baseline.pages,
+                &candidates,
+                self.intent.as_ref(),
+                exact_support.as_ref(),
+            ) {
+                if let Some(st) = stem_trace.as_mut() {
+                    st.skip_reason = Some("on_date_supported".to_owned());
+                    st.admitted_limit = Some(0);
+                    st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                }
+            } else if weights.missing_expression().is_none() {
+                if let Some(st) = stem_trace.as_mut() {
+                    st.skip_reason = Some("no_missing_attribute".to_owned());
+                    st.admitted_limit = Some(0);
+                    st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                }
+            } else if let Some(expr) =
+                ranking::rescue_expression(self, candidates.mode_used, &weights)
+            {
+                if !retrieval_index::is_porter_enabled(self.connection)? {
+                    if allow_porter_retry {
+                        return Ok(Attempt::NeedsPorter);
+                    }
+                    if let Some(st) = stem_trace.as_mut() {
+                        st.skip_reason = Some("porter_unavailable".to_owned());
+                        st.admitted_limit = Some(0);
+                        st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                } else {
+                    let t_query = capture.then(Instant::now);
+                    let hits = map_passage_query_error(
+                        lookup::full_text(
+                            self,
+                            PORTER_FTS,
+                            &expr,
+                            ranking::candidate_limit(self.options, limit),
+                        ),
+                        &expr,
+                    )?;
+                    if let Some(st) = stem_trace.as_mut() {
+                        st.query_ms = t_query.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                        st.hit_chunks = Some(hits.len());
+                    }
+                    if !hits.is_empty() {
+                        let hit_ids: Vec<i64> = hits.iter().map(|&(id, _)| id).collect();
+                        let t_extra = capture.then(Instant::now);
+                        let mut loaded = load_chunks_by_ids(self.connection, &hit_ids)?;
+                        let extra_ms = t_extra.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                        load_ms += extra_ms;
+                        if let Some(st) = stem_trace.as_mut() {
+                            st.reload_ms = Some(extra_ms);
+                        }
+                        // Exclude every page already present in exact candidates, even
+                        // pages filtered out by --min-score.
+                        loaded.retain(|row| !exact_page_ids.contains(&row.page_id));
+                        let novel_ids: HashSet<i64> =
+                            loaded.iter().map(|row| row.chunk_id).collect();
+                        let novel_hits: Vec<(i64, f64)> = hits
+                            .into_iter()
+                            .filter(|(id, _)| novel_ids.contains(id))
+                            .collect();
+                        let novel_page_count = loaded
+                            .iter()
+                            .map(|row| row.page_id)
+                            .collect::<HashSet<_>>()
+                            .len();
+                        if let Some(st) = stem_trace.as_mut() {
+                            st.novel_chunks = Some(novel_hits.len());
+                            st.novel_pages = Some(novel_page_count);
+                        }
+                        if !novel_hits.is_empty() {
+                            report.candidates += novel_hits.len();
+                            rescue_rows = loaded;
+                            rescue_hits = novel_hits;
+                            rescue_expr_used = Some(expr);
+                        }
+                    } else if let Some(st) = stem_trace.as_mut() {
+                        st.novel_chunks = Some(0);
+                        st.novel_pages = Some(0);
+                    }
+                    if let Some(st) = stem_trace.as_mut() {
+                        st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+            } else if let Some(st) = stem_trace.as_mut() {
+                st.skip_reason = Some("mode_excluded".to_owned());
+                st.admitted_limit = Some(0);
+                st.rescue_ms = t_rescue.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+
+        let (rescue_candidates, rescue_pages, total_novel_ranked) =
+            if let Some(expr) = rescue_expr_used {
+                let (rc, rp, total_novel) = ranking::rank_rescue(
+                    self,
+                    &rescue_hits,
+                    &rescue_rows,
+                    expr,
+                    baseline.baseline_scale,
+                    spare,
+                );
+                (Some(rc), rp, total_novel)
+            } else {
+                (None, Vec::new(), 0)
+            };
+
+        if let Some(st) = stem_trace.as_mut()
+            && self.stem_policy == StemPolicy::Adaptive
+            && st.admitted_limit.is_none()
+        {
+            st.admitted_limit = Some(rescue_pages.len());
+        }
+
+        let ranked_pages = baseline.total_ranked + total_novel_ranked;
+        if baseline.pages.is_empty() && rescue_pages.is_empty() {
+            if capture {
+                report.trace = Some(SearchTrace {
+                    schema_version: 1,
+                    search_id: None,
+                    status: "ok".to_owned(),
+                    query: original_query.to_owned(),
+                    mode_used: report.mode_used.as_str().to_owned(),
+                    temporal_intent: intent_kind.map(str::to_owned),
+                    event_window_applied: self.event_window_applied,
+                    budget_active: self.options.conversation,
+                    turn_budget_base: base_budget,
+                    turn_budget_effective: base_budget,
+                    context_budget: self.options.context_budget.map(NonZeroUsize::get),
+                    budget_expansion_reason: "none".to_owned(),
+                    candidates_chunks: report.candidates,
+                    ranked_pages,
+                    observed_rank_depth: 0,
+                    ranked_pages_truncated: false,
+                    selected_pages: 0,
+                    rendered_pages: None,
+                    rendered_truncated: None,
+                    top_ranked_pages: Vec::new(),
+                    timings_ms: PhaseTimingsMs {
+                        collect_ms,
+                        load_ms,
+                        weights_ms,
+                        rank_ms,
+                        total_ms: t_total.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
+                        ..PhaseTimingsMs::default()
+                    },
+                    stem: stem_trace.map(Box::new),
+                    page_limit: Some(page_limit),
+                });
+            }
+            return Ok(Attempt::Complete(report));
+        }
+
+        let baseline_count = baseline.pages.len();
+        let outline_page_count = if baseline_count > 0 {
+            baseline_count
+        } else {
+            rescue_pages.len()
+        };
         let outline = options.outline && !self.subject.raw && terms::outline(self.subject.text);
-        let conversation = live_dialogue.then(|| {
-            passages::Conversation::new(self, root, &literals, weights, outline, pages.len())
+        let mut conversation = live_dialogue.then(|| {
+            passages::Conversation::new(self, root, &literals, weights, outline, outline_page_count)
         });
-        report.hits = passages::select(self, &candidates, pages, limits, conversation, context)?;
+        let mut select_trace = capture.then(passages::SelectTrace::default);
+        let t_select = capture.then(Instant::now);
+
+        let shared_budget = options
+            .context_budget
+            .map_or(passages::SharedBudget::Unconstrained, |total| {
+                passages::SharedBudget::Capped(total.get())
+            });
+        let mut hits = if baseline_count > 0 {
+            passages::select(
+                self,
+                &candidates,
+                passages::SelectBatch {
+                    pages: baseline.pages,
+                    shared_budget,
+                    rank_offset: 0,
+                    is_continuation: false,
+                },
+                limits,
+                &mut conversation,
+                context,
+                select_trace.as_mut(),
+            )?
+        } else {
+            Vec::new()
+        };
+
+        if let Some(rc) = rescue_candidates.as_ref()
+            && !rescue_pages.is_empty()
+        {
+            let rescue_budget = match shared_budget {
+                passages::SharedBudget::Unconstrained => passages::SharedBudget::Unconstrained,
+                passages::SharedBudget::Capped(total) => {
+                    let used = passages::charged_chars(&hits);
+                    passages::SharedBudget::Capped(total.saturating_sub(used))
+                }
+            };
+            let rescue_hits = passages::select(
+                self,
+                rc,
+                passages::SelectBatch {
+                    pages: rescue_pages,
+                    shared_budget: rescue_budget,
+                    rank_offset: baseline_count,
+                    is_continuation: !hits.is_empty(),
+                },
+                limits,
+                &mut conversation,
+                context,
+                select_trace.as_mut(),
+            )?;
+            if let Some(st) = stem_trace.as_mut() {
+                st.admitted_limit = Some(rescue_hits.len());
+            }
+            hits.extend(rescue_hits);
+        }
+
+        let select_ms = t_select.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+        report.hits = hits;
         report.order_chronologically = outline
             || match options.order {
                 ResultOrder::Relevance => false,
                 ResultOrder::Chronological => true,
                 ResultOrder::Adaptive => terms::chronological(original_query, self.intent.as_ref()),
             };
-        Ok(report)
+        if let Some(mut st) = select_trace {
+            for overflow in baseline.overflow_trace {
+                if st.pages.len() >= trace::MAX_TRACED_PAGES {
+                    break;
+                }
+                st.pages.push(overflow);
+            }
+            let observed_rank_depth = st.pages.len();
+            report.trace = Some(SearchTrace {
+                schema_version: 1,
+                search_id: None,
+                status: "ok".to_owned(),
+                query: original_query.to_owned(),
+                mode_used: report.mode_used.as_str().to_owned(),
+                temporal_intent: intent_kind.map(str::to_owned),
+                event_window_applied: self.event_window_applied,
+                budget_active: options.conversation,
+                turn_budget_base: st.turn_budget_base,
+                turn_budget_effective: st.turn_budget_effective,
+                context_budget: options.context_budget.map(NonZeroUsize::get),
+                budget_expansion_reason: st.budget_expansion_reason.to_owned(),
+                candidates_chunks: report.candidates,
+                ranked_pages,
+                observed_rank_depth,
+                ranked_pages_truncated: ranked_pages > observed_rank_depth,
+                selected_pages: report.hits.len(),
+                rendered_pages: None,
+                rendered_truncated: None,
+                top_ranked_pages: st.pages,
+                timings_ms: PhaseTimingsMs {
+                    collect_ms,
+                    load_ms,
+                    weights_ms,
+                    rank_ms,
+                    select_ms,
+                    total_ms: t_total.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0),
+                    open_refresh_ms: None,
+                    render_ms: None,
+                    cli_total_ms: None,
+                    select_breakdown: Some(st.timings),
+                },
+                stem: stem_trace.map(Box::new),
+                page_limit: Some(page_limit),
+            });
+        }
+        Ok(Attempt::Complete(report))
     }
 
     fn tables(&self) -> &'static [&'static str] {
@@ -393,6 +988,10 @@ impl PassageQuery<'_> {
             &[CHUNKS_FTS]
         }
     }
+
+    fn is_adaptive_stem(&self) -> bool {
+        self.stem_policy == StemPolicy::Adaptive
+    }
 }
 
 /// Resolves one cutoff for all channels. An explicit version cutoff takes
@@ -400,28 +999,33 @@ impl PassageQuery<'_> {
 fn effective_version(
     query: &Query<'_>,
     options: &PassageSearchOptions,
-) -> (VersionFilter, TemporalQuery) {
+) -> (VersionFilter, TemporalQuery, bool) {
     let mut version = options.version;
-    if query.raw || !(options.temporal_intent || options.auto_as_of) {
-        return (version, TemporalQuery::default());
+    let use_intent = options.temporal_intent || options.event_window;
+    if query.raw || !(use_intent || options.auto_as_of) {
+        return (version, TemporalQuery::default(), false);
     }
-    let mode = if options.temporal_intent {
+    let mode = if use_intent {
         TemporalMode::Intent
     } else {
         TemporalMode::AutoAsOf
     };
     let mut temporal = extract_temporal_intent(query.text, mode, options.reference_date);
-    if let Some(intent) = temporal.intent
-        && temporal.terms.is_none()
-    {
-        // A calendar lookup restricts the matching sessions and their neighbors.
-        version.time = intent.restrict(version.time);
-    } else if version.has_bounds() {
-        // Explicit filters take precedence over ranking cues.
-        temporal.intent = None;
+    let mut event_window_applied = false;
+    if let Some(intent) = temporal.intent {
+        let event_range = options.event_window && matches!(intent, TemporalIntent::Between { .. });
+        if temporal.terms.is_none() || event_range {
+            // A calendar lookup or explicit --event-window range restricts
+            // eligible sessions to the named dates.
+            version.time = intent.restrict(version.time);
+            event_window_applied = event_range;
+        } else if version.has_bounds() {
+            // Explicit filters take precedence over ranking cues.
+            temporal.intent = None;
+        }
     }
     version.as_of = version.as_of.or(temporal.as_of);
-    (version, temporal)
+    (version, temporal, event_window_applied)
 }
 
 /// Refreshes the whole index even when querying a single folder.

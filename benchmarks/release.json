@@ -1,0 +1,143 @@
+{
+  "date": "2027-01-01",
+  "gates": {
+    "A1": {
+      "cases": 10,
+      "contract": "Session and revision ordering",
+      "result": "PASS"
+    },
+    "A2": {
+      "cases": 19,
+      "contract": "As-of time and sequence cutoffs",
+      "result": "PASS"
+    },
+    "A3": {
+      "cases": 3,
+      "contract": "Preservation of distinct evidence during compaction",
+      "result": "PASS"
+    },
+    "A4": {
+      "cases": 24,
+      "contract": "Session identity and trace integrity",
+      "result": "PASS"
+    },
+    "B1": {
+      "cases": 20,
+      "contract": "Authorization of PersonaMem withdrawals",
+      "result": "PASS"
+    },
+    "B2": {
+      "cases": 29,
+      "contract": "Removal of withdrawn facts from final reader prompts",
+      "result": "PASS"
+    },
+    "B3": {
+      "cases": 11,
+      "contract": "Speaker attribution and user-only input",
+      "result": "PASS"
+    },
+    "B4": {
+      "cases": 35,
+      "contract": "Support for profile claims in the original speaker\u2019s words",
+      "result": "PASS"
+    },
+    "B5": {
+      "cases": 7,
+      "contract": "Persona, split and cache isolation",
+      "result": "PASS"
+    },
+    "B6": {
+      "cases": 6,
+      "contract": "Cost accounting across failed calls and retries",
+      "result": "PASS"
+    },
+    "B7": {
+      "cases": 3,
+      "contract": "Recovery of verified profiles and unresolved directives",
+      "result": "PASS"
+    },
+    "C1": {
+      "cases": 28,
+      "contract": "Support for extracted claims, speaker, date and polarity",
+      "result": "PASS"
+    },
+    "C2": {
+      "cases": 7,
+      "contract": "Immutable revisions and recovery after indexing failure",
+      "result": "PASS"
+    },
+    "C3": {
+      "cases": 22,
+      "contract": "Authorization and exact targeting of retractions",
+      "result": "PASS"
+    },
+    "C4": {
+      "cases": 17,
+      "contract": "Removal of withdrawn facts from derived pages and search",
+      "result": "PASS"
+    },
+    "C5": {
+      "cases": 5,
+      "contract": "Reader budget and preservation of substantive evidence",
+      "result": "PASS"
+    },
+    "C6": {
+      "cases": 4,
+      "contract": "Extractor billing and retry limits",
+      "result": "PASS"
+    },
+    "C7": {
+      "cases": 5,
+      "contract": "Ownership and atomic publication of the generated files",
+      "result": "PASS"
+    },
+    "D1": {
+      "cases": 25,
+      "contract": "Verified action outcomes and state changes",
+      "result": "PASS"
+    },
+    "D2": {
+      "cases": 25,
+      "contract": "Credential removal and preservation of distinct URL routes",
+      "result": "PASS"
+    },
+    "D3": {
+      "cases": 26,
+      "contract": "Complete and correctly scoped interface inventories",
+      "result": "PASS"
+    },
+    "D4": {
+      "cases": 10,
+      "contract": "Evidence packing, character counts and trace accuracy",
+      "result": "PASS"
+    },
+    "D5": {
+      "cases": 9,
+      "contract": "CLI errors, result validation and snapshot identity",
+      "result": "PASS"
+    },
+    "D6": {
+      "cases": 2,
+      "contract": "Reproduction of the frozen R4.3 control",
+      "result": "PASS"
+    }
+  },
+  "harness_source_sha256": "a77e62de21817d58e787fa7b46208dfc38cc1fdc922e0ddc17011674572475f2",
+  "paired_retrieval": {
+    "beam_100k": 400,
+    "beam_10m": 200,
+    "changed_reader_contexts": 0,
+    "dropped_hits": 0,
+    "evidence_sha256": "19eb3bfafba32055cf1a074b1ff43a3e824073a6d516043302fd7b2f38a0edef"
+  },
+  "pass_counts": {
+    "adapter_cases": 246,
+    "contracts": 24,
+    "integration_replays": 71,
+    "telemetry_cases": 51
+  },
+  "scope": "Offline harness regression checks and stock retrieval parity",
+  "suite_sha256": "a977b5f09b890f934ae2020807aa356ba297bc2e1d11f60b78f08b3e73c9bdf1",
+  "tested_wiki_tree": "c97fc24536229aa15c53d893c21d75fea07c29af",
+  "version": "6.4.0-alpha.1"
+}

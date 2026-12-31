@@ -437,3 +437,111 @@ fn support_aware_ranking_keeps_the_requested_number_of_hits() -> TestResult {
     assert_eq!(paths(&search()?), paths(&before));
     Ok(())
 }
+
+/// Checks that mixed contractions, compounds, non-ASCII words, prefixes and
+/// queries crossing the 32-word WordGroups boundary keep exact term weighting,
+/// positive attribute support, source coordinates and focused turn selection.
+#[test_case("busy I'm run running", "runs", &["--stem"]; "contraction with two stemmed terms")]
+#[test_case("O’Neil well-known A_B Café run", "Café running", &["--stem"]; "punctuation accent and stem")]
+#[test_case("I'm well-known ticket runn", "well-known ticket running", &["--prefix", "--stem"]; "contraction compound and final prefix")]
+fn mixed_complete_and_exceptional_terms_preserve_focus_and_support(
+    query: &str,
+    answer_terms: &str,
+    options: &[&str],
+) -> TestResult {
+    let answer = format!("user: Check {answer_terms} today.");
+    let budget = answer.chars().count().to_string();
+    let log = format!("user: Busy harbor.\r\nassistant: Yes.\r\n{answer}\r\n");
+    let sandbox = wiki(&[
+        ("logs/chat.md", &log),
+        ("other.md", "Harbor tickets."),
+        ("third.md", "Harbor visitors."),
+        ("fourth.md", "Harbor schedule."),
+    ])?;
+    let full_query = format!("harbor {query}");
+    let mut args = vec![
+        "search",
+        &full_query,
+        "logs",
+        "--any",
+        "--focused",
+        "--turn-budget",
+        &budget,
+        "--support-aware",
+        "--min-score",
+        "1",
+    ];
+    args.extend(options);
+    let result = document(&sandbox, &args)?;
+    assert_eq!(paths(&result), ["logs/chat.md"]);
+    let hit = &result["results"][0];
+    assert_eq!(hit["normalized_score"], 1.0);
+    let passage = &hit["passages"][0];
+    assert_eq!(passage["text"], answer);
+    assert_eq!(passage["line_start"], 3);
+    assert_eq!(passage["line_end"], 3);
+    Ok(())
+}
+
+/// Checks that grouping across the 32-word WordGroups chunk boundary with
+/// interspersed absent and exceptional terms preserves exact turn selection.
+#[test]
+fn grouped_words_crossing_chunk_boundary_keep_exact_selection() -> TestResult {
+    let answer = "user: Final zymurgy lantern arrived.";
+    let budget = answer.chars().count().to_string();
+    let log = format!("user: Busy harbor.\r\nassistant: Yes.\r\n{answer}\r\n");
+    let sandbox = wiki(&[
+        ("logs/chat.md", &log),
+        ("other.md", "Harbor tickets."),
+        ("third.md", "Harbor visitors."),
+    ])?;
+    // 35 complete ASCII words (32 absent padding words + harbor + zymurgy + lantern)
+    // interspersed with an apostrophe term so multiple 32-word groups are formed.
+    let padding: Vec<_> = (0..32).map(|i| format!("absentword{i}")).collect();
+    let query = format!("harbor I'm {} zymurgy lantern", padding.join(" "));
+    let result = document(
+        &sandbox,
+        &[
+            "search",
+            &query,
+            "logs",
+            "--any",
+            "--stem",
+            "--focused",
+            "--turn-budget",
+            &budget,
+            "--support-aware",
+            "--min-score",
+            "1",
+        ],
+    )?;
+    assert_eq!(paths(&result), ["logs/chat.md"]);
+    let passage = &result["results"][0]["passages"][0];
+    assert_eq!(passage["text"], answer);
+    assert_eq!(passage["line_start"], 3);
+    assert_eq!(passage["line_end"], 3);
+    Ok(())
+}
+
+/// Checks that an attribute absent from the whole index still marks candidates
+/// unsupported rather than treating zero-posting attributes as "no attributes".
+#[test]
+fn absent_attribute_still_penalizes_candidates() -> TestResult {
+    let sandbox = wiki(&[
+        ("one.md", "Morgan delivered cargo.\n"),
+        ("two.md", "Morgan reviewed routes.\n"),
+        ("three.md", "Morgan checked schedules.\n"),
+    ])?;
+    let plain = document(&sandbox, &["search", "Morgan", "--any", "--support-aware"])?;
+    let missing = document(
+        &sandbox,
+        &["search", "Morgan xylophone", "--any", "--support-aware"],
+    )?;
+    let plain_score = plain["results"][0]["score"].as_f64().expect("score");
+    let missing_score = missing["results"][0]["score"].as_f64().expect("score");
+    assert!(
+        missing_score < plain_score,
+        "absent attribute should penalize score: {missing_score} >= {plain_score}"
+    );
+    Ok(())
+}

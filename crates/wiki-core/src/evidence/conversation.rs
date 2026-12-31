@@ -2,15 +2,19 @@
 //! Selection favors the match. The caller restores reading order after
 //! applying the byte limit to the complete response.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::mem;
 use std::ops::Range;
+use std::time::Instant;
 
 use crate::evidence::HeadingRecord;
 use crate::evidence::LineMap;
 use crate::evidence::PageMeta;
 use crate::evidence::Passage;
 use crate::evidence::SourceSpan;
+use crate::retrieval::SelectTimingsMs;
+use crate::retrieval::SelectionStats;
 use crate::search::SearchError;
 use crate::temporal::resolve_relative_dates;
 
@@ -43,14 +47,32 @@ pub(crate) enum ConversationTerm {
 }
 
 impl ConversationTerm {
-    /// Returns the first match relative to the given turn or sentence.
-    fn find(&self, lower: &str, offset: usize) -> Option<usize> {
+    /// Returns the first match relative to the given turn or sentence slice.
+    fn find_in(&self, turn: &Turn<'_>, range: Range<usize>) -> Option<usize> {
         match self {
-            Self::Literal(term) => lower.find(term),
+            Self::Literal(term) => turn.lower()[range].find(term),
             Self::Indexed(spans) => {
+                let offset = turn.offset + range.start;
                 let first = spans.partition_point(|&(start, _)| start < offset);
                 let &(start, end) = spans.get(first)?;
-                (end <= offset + lower.len()).then_some(start - offset)
+                (end <= offset + range.len()).then_some(start - offset)
+            }
+        }
+    }
+
+    /// Streaming check across turns ordered by non-decreasing `turn.offset`.
+    /// Produces the exact same boolean result as `find_in(turn, 0..turn.text.len()).is_some()`.
+    fn find_in_monotonic(&self, turn: &Turn<'_>, cursor: &mut usize) -> bool {
+        match self {
+            Self::Literal(term) => turn.lower().contains(term.as_str()),
+            Self::Indexed(spans) => {
+                let offset = turn.offset;
+                while *cursor < spans.len() && spans[*cursor].0 < offset {
+                    *cursor += 1;
+                }
+                spans
+                    .get(*cursor)
+                    .is_some_and(|&(_, end)| end <= offset + turn.text.len())
             }
         }
     }
@@ -64,7 +86,7 @@ pub(crate) struct ConversationOptions<'a> {
     pub(crate) weighted_terms: &'a [(ConversationTerm, f64)],
     /// Prefer direct matches and allow several excerpts from one turn.
     pub(crate) focused: bool,
-    /// Favor turns and sentences containing numbers.
+    /// Favor turns and sentences containing numbers or dates.
     pub(crate) prefer_operands: bool,
     /// Prioritize assistant replies for questions about past recommendations.
     pub(crate) prefer_assistant: bool,
@@ -74,9 +96,15 @@ pub(crate) struct ConversationOptions<'a> {
     pub(crate) resolve_dates: bool,
     /// Available passages, each of which can hold several adjacent turns.
     pub(crate) max_passages: usize,
+    /// Collect post-truncation turn survival counts for `WIKI_SEARCH_TRACE`.
+    pub(crate) capture_trace: bool,
 }
 
 /// Gives the source of the match first claim on the page budget.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper threading optional selection timings alongside page inputs"
+)]
 pub(crate) fn build_conversation_passages(
     map: &LineMap<'_>,
     evidence: &ConversationEvidence<'_>,
@@ -85,10 +113,16 @@ pub(crate) fn build_conversation_passages(
     max_chars: usize,
     options: &ConversationOptions<'_>,
     eligible: impl Fn(Option<i64>) -> bool,
-) -> Result<Vec<Passage>, SearchError> {
+    mut timings: Option<&mut SelectTimingsMs>,
+) -> Result<(Vec<Passage>, SelectionStats), SearchError> {
+    let capture = timings.is_some();
+    let t_parse = capture.then(Instant::now);
     let mut turns = transcript::parse(map, eligible);
+    if let (Some(t), Some(out)) = (t_parse, timings.as_deref_mut()) {
+        out.transcript_parse_ms += t.elapsed().as_secs_f64() * 1000.0;
+    }
     if turns.is_empty() || max_chars == 0 {
-        return indexed(None);
+        return Ok((indexed(None)?, SelectionStats::default()));
     }
 
     let indexed_terms = locate_terms()?;
@@ -101,9 +135,18 @@ pub(crate) fn build_conversation_passages(
         ..*options
     };
 
-    let dialogue = |turns: &mut [Turn<'_>], budget, options: &ConversationOptions<'_>| {
+    let mut dialogue = |turns: &mut [Turn<'_>], budget, options: &ConversationOptions<'_>| {
+        let t_score = capture.then(Instant::now);
         score::turns(turns, evidence, options);
-        selection::select(turns, budget, evidence.context_chars, options)
+        if let (Some(t), Some(out)) = (t_score, timings.as_deref_mut()) {
+            out.turn_score_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        let t_sel = capture.then(Instant::now);
+        let selection = selection::select(turns, budget, evidence.context_chars, options);
+        if let (Some(t), Some(out)) = (t_sel, timings.as_deref_mut()) {
+            out.selection_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        selection
     };
 
     if transcript::anchor(map, &mut turns, evidence, &options) {
@@ -119,30 +162,36 @@ pub(crate) fn build_conversation_passages(
             };
         options.max_passages -= extra.len();
         let budget = remaining_chars(&extra, max_chars);
-        let mut result = passages(&turns, selection, evidence.meta, &options, budget);
+        let t_render = capture.then(Instant::now);
+        let (mut result, stats) = passages(&turns, selection, evidence.meta, &options, budget);
+        if let (Some(t), Some(out)) = (t_render, timings.as_deref_mut()) {
+            out.excerpt_render_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
         result.extend(extra);
-        return Ok(result);
+        return Ok((result, stats));
     }
 
     // A heading or introduction supplied part of the match. Keep its
     // indexed citation and skip any turns already quoted there.
     let mut result = indexed(None)?;
+    let mut stats = SelectionStats::default();
     if options.focused && result.len() < options.max_passages {
         let remaining = remaining_chars(&result, max_chars);
         if remaining > 0 {
             turns.retain(|turn| !result.iter().any(|passage| turn.overlaps(&passage.span)));
             options.max_passages -= result.len();
             let selection = dialogue(&mut turns, remaining, &options);
-            result.extend(passages(
-                &turns,
-                selection,
-                evidence.meta,
-                &options,
-                remaining,
-            ));
+            let t_render = capture.then(Instant::now);
+            let (dialogue_passages, dialogue_stats) =
+                passages(&turns, selection, evidence.meta, &options, remaining);
+            if let (Some(t), Some(out)) = (t_render, timings) {
+                out.excerpt_render_ms += t.elapsed().as_secs_f64() * 1000.0;
+            }
+            stats = dialogue_stats;
+            result.extend(dialogue_passages);
         }
     }
-    Ok(result)
+    Ok((result, stats))
 }
 
 /// Charge the separator before any additional text.
@@ -153,12 +202,22 @@ fn remaining_chars(passages: &[Passage], budget: usize) -> usize {
 }
 
 #[derive(Default)]
+struct SelectionTrace {
+    outline: Vec<usize>,
+    primary: Vec<usize>,
+    coverage_reserved: Vec<usize>,
+    coverage_expanded: Vec<usize>,
+}
+
+#[derive(Default)]
 struct Selection {
     excerpts: BTreeMap<usize, Excerpt>,
     /// A user's response without a match can yield to a separate citation.
     optional_response: Option<usize>,
     /// Reply index and character allowance before reserving space for user turns.
     reply_limit: Option<(usize, usize)>,
+    /// Turn-origin tracking populated only when `capture_trace` is enabled.
+    trace: SelectionTrace,
 }
 
 impl Selection {
@@ -256,18 +315,32 @@ struct Turn<'a> {
     anchor: Range<usize>,
     /// Byte offset in the decoded page, for locating indexed terms.
     offset: usize,
-    /// ASCII folding preserves byte positions for indexed terms.
-    lower: String,
+    /// ASCII folding preserves byte positions for literal terms; skipped when indexed.
+    lower: OnceCell<String>,
+    /// Cached Unicode scalar count for fast repeated budget checks.
+    chars: OnceCell<usize>,
     score: Score,
 }
 
 impl Turn<'_> {
+    fn lower(&self) -> &str {
+        self.lower
+            .get_or_init(|| self.text.to_ascii_lowercase())
+            .as_str()
+    }
+
     fn matched(&self) -> bool {
         !self.anchor.is_empty() || self.score.direct
     }
 
     fn char_count(&self) -> usize {
-        self.text.chars().count()
+        *self.chars.get_or_init(|| {
+            if self.text.is_ascii() {
+                self.text.len()
+            } else {
+                self.text.chars().count()
+            }
+        })
     }
 
     fn follows(&self, previous: &Self) -> bool {
@@ -307,6 +380,8 @@ struct Score {
     lexical: f64,
     total: f64,
     direct: bool,
+    /// Indices of matched query terms in `ConversationOptions::weighted_terms`.
+    terms: Vec<usize>,
 }
 
 struct Excerpt {
@@ -330,7 +405,8 @@ fn passages(
     meta: &PageMeta,
     options: &ConversationOptions<'_>,
     budget: usize,
-) -> Vec<Passage> {
+) -> (Vec<Passage>, SelectionStats) {
+    let trace = selection.trace;
     let mut selected: Vec<_> = selection.excerpts.into_iter().collect();
     let mut groups: Vec<_> = selected
         .chunk_by_mut(|(a, _), (b, _)| turns[*b].follows(&turns[*a]))
@@ -386,10 +462,46 @@ fn passages(
             }
         }
     }
-    groups
+    let stats = if options.capture_trace {
+        let mut survived = vec![false; turns.len()];
+        for (_, _, group) in &groups {
+            for (i, _) in group.iter() {
+                survived[*i] = true;
+            }
+        }
+        let mut dropped_matched_turns = 0usize;
+        let mut top_dropped_score: Option<f64> = None;
+        for (idx, turn) in turns.iter().enumerate() {
+            if turn.matched() && !survived[idx] {
+                dropped_matched_turns += 1;
+                let score = turn.score.total;
+                top_dropped_score = Some(top_dropped_score.map_or(score, |prev| prev.max(score)));
+            }
+        }
+        SelectionStats {
+            outline_turns: trace.outline.iter().filter(|&&i| survived[i]).count(),
+            primary_turns: trace.primary.iter().filter(|&&i| survived[i]).count(),
+            coverage_reserved_turns: trace
+                .coverage_reserved
+                .iter()
+                .filter(|&&i| survived[i])
+                .count(),
+            coverage_expanded_turns: trace
+                .coverage_expanded
+                .iter()
+                .filter(|&&i| survived[i])
+                .count(),
+            dropped_matched_turns,
+            top_dropped_score,
+        }
+    } else {
+        SelectionStats::default()
+    };
+    let rendered = groups
         .into_iter()
         .map(|(_, _, group)| passage(turns, group, meta, options.resolve_dates))
-        .collect()
+        .collect();
+    (rendered, stats)
 }
 
 /// Coalesce adjacent turns in source order without crossing a heading.

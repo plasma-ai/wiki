@@ -1109,3 +1109,694 @@ fn indexed_excerpts_keep_their_own_matches() -> TestResult {
     );
     Ok(())
 }
+
+/// Checks that focused selection reserves a concise excerpt for a turn
+/// covering a distinct query term before higher-scoring redundant turns
+/// exhaust `--turn-budget`, prefers the uncovered sentence when clipping that
+/// turn, and tracks coverage beyond 64 query terms.
+#[test]
+fn focused_selection_reserves_uncovered_query_terms_before_redundant_hits() -> TestResult {
+    let pad = "Routine harbor logistics notes recorded during shift handover. ".repeat(3);
+    let log = format!(
+        "user: Completed the final ferry review on May 3 after checking every hatch. {pad}\n\
+         assistant: Recorded the final ferry review completion.\n\
+         user: {pad}Reviewed the completed final ferry review checklist item two.\n\
+         assistant: Logged checklist item two.\n\
+         user: {pad}Reviewed the completed final ferry review checklist item three.\n\
+         assistant: Logged checklist item three.\n\
+         user: Final ferry review ferry review checklist notes. {} Copper booked March 1.\n\
+         assistant: Noted the copper booking.\n",
+        "Final ferry review schedule details repeated here. ".repeat(12)
+    );
+    // Tight budget fits the primary exchange plus one reserved coverage turn
+    // for "copper" even though two redundant 4-term "completed final ferry
+    // review" turns outscore it and the coverage turn itself is > 480 chars
+    // with redundant "final ferry review" sentences before "Copper booked March 1.".
+    let tight = passages(
+        &log,
+        &[
+            "copper completed final ferry review",
+            "--focused",
+            "--any",
+            "--turn-budget",
+            "860",
+        ],
+    )?;
+    let tight_joined = texts(&tight).join("\n");
+    assert!(
+        tight_joined.contains("May 3"),
+        "expected primary endpoint: {tight_joined}"
+    );
+    assert!(
+        tight_joined.contains("Copper booked March 1."),
+        "expected clipped coverage excerpt to retain uncovered term: {tight_joined}"
+    );
+
+    // An oversized single-sentence turn carrying both a redundant anchor and
+    // an uncovered term must center on the uncovered term when clipped alongside
+    // another uncovered turn.
+    let single_sentence = format!(
+        "user: Completed the final ferry review on May 3.\n\
+         assistant: Noted.\n\
+         user: Ferry review {}Copper booked March 1?\n\
+         user: Zinc manifest ready.\n",
+        "harbor notes ".repeat(44)
+    );
+    let both = passages(
+        &single_sentence,
+        &[
+            "copper zinc completed final ferry review",
+            "--focused",
+            "--any",
+            "--turn-budget",
+            "680",
+        ],
+    )?;
+    let both_joined = texts(&both).join("\n");
+    assert!(
+        both_joined.contains("Copper booked March 1?"),
+        "expected oversized coverage turn to center on uncovered copper: {both_joined}"
+    );
+    assert!(
+        both_joined.contains("Zinc manifest ready."),
+        "expected second uncovered turn zinc: {both_joined}"
+    );
+
+    // Coverage tracking must not truncate at 64 query terms.
+    let extra_terms: Vec<String> = (1..=66).map(|n| format!("qterm{n}")).collect();
+    let long_query = format!(
+        "completed final ferry review {} zirkon",
+        extra_terms.join(" ")
+    );
+    let long_log = format!(
+        "user: Completed the final ferry review on May 3. {pad}\n\
+         assistant: Recorded completion.\n\
+         user: {pad}Completed final ferry review check two?\n\
+         assistant: Logged two.\n\
+         user: {pad}Completed final ferry review check three.\n\
+         assistant: Logged three.\n\
+         user: Zirkon calibration finished April 9.\n\
+         assistant: Noted.\n"
+    );
+    let many = passages(
+        &long_log,
+        &[&long_query, "--focused", "--any", "--turn-budget", "520"],
+    )?;
+    let many_joined = texts(&many).join("\n");
+    assert!(
+        many_joined.contains("Zirkon calibration finished April 9."),
+        "expected term beyond index 64 to be covered: {many_joined}"
+    );
+    Ok(())
+}
+
+/// Checks that expanding a clipped coverage turn with spare budget never drops
+/// its previously reserved uncovered evidence and recovers clipped tail detail
+/// once enough spare budget is available.
+#[test]
+fn focused_coverage_expansion_preserves_reserved_evidence() -> TestResult {
+    let pad = "Routine harbor logistics notes recorded during shift handover. ".repeat(3);
+    let detail = "Harbor inspection commentary for archive records. ".repeat(11);
+    let log = format!(
+        "user: Completed the final ferry review on May 3. {pad}\n\
+         assistant: Recorded the review.\n\
+         user: {pad}Completed final ferry review checklist item two.\n\
+         assistant: Logged item two.\n\
+         user: Final ferry review ferry review checklist. {detail}Quartz seal verified April 4. {detail}Tail manifest confirmation nine.\n\
+         assistant: Logged quartz note.\n"
+    );
+
+    // Tight budget clips the coverage turn around "Quartz seal verified April 4."
+    // and omits the distant tail.
+    let tight = passages(
+        &log,
+        &[
+            "quartz completed final ferry review",
+            "--focused",
+            "--any",
+            "--turn-budget",
+            "820",
+        ],
+    )?;
+    let tight_joined = texts(&tight).join("\n");
+    assert!(
+        tight_joined.contains("Quartz seal verified April 4."),
+        "expected tight budget to keep quartz: {tight_joined}"
+    );
+    assert!(
+        !tight_joined.contains("Tail manifest confirmation nine."),
+        "expected tight budget to clip distant tail: {tight_joined}"
+    );
+
+    // Slight budget increases must never drop "Quartz seal verified April 4."
+    // when widening the clipped coverage excerpt.
+    for budget in ["860", "920", "1100"] {
+        let mid = passages(
+            &log,
+            &[
+                "quartz completed final ferry review",
+                "--focused",
+                "--any",
+                "--turn-budget",
+                budget,
+            ],
+        )?;
+        let mid_joined = texts(&mid).join("\n");
+        assert!(
+            mid_joined.contains("Quartz seal verified April 4."),
+            "budget {budget} dropped reserved evidence: {mid_joined}"
+        );
+    }
+
+    // Generous budget expands the clipped coverage turn to recover the tail.
+    let wide = passages(
+        &log,
+        &[
+            "quartz completed final ferry review",
+            "--focused",
+            "--any",
+            "--turn-budget",
+            "2600",
+        ],
+    )?;
+    let wide_joined = texts(&wide).join("\n");
+    assert!(
+        wide_joined.contains("Quartz seal verified April 4."),
+        "{wide_joined}"
+    );
+    assert!(
+        wide_joined.contains("Tail manifest confirmation nine."),
+        "expected spare-budget expansion to recover clipped tail: {wide_joined}"
+    );
+    Ok(())
+}
+
+/// Checks that an `as of` cutoff excludes future sessions while keeping eligible records.
+#[test]
+fn cutoff_excludes_future_updates() -> TestResult {
+    let stale = "---\ntitle: Old Role\nevent_date: 2028-01-10\n---\n\
+         user: My job title is junior analyst at Acme.\n\
+         assistant: Noted your job title is junior analyst.\n";
+    let updated = "---\ntitle: New Role\nevent_date: 2030-06-15\n---\n\
+         user: Quick update: my job title changed to principal architect.\n\
+         assistant: Congratulations!\n";
+    let future = "---\ntitle: Future Role\nevent_date: 2031-02-01\n---\n\
+         user: My job title is now retired advisor.\n\
+         assistant: Congrats on retiring!\n";
+
+    let sandbox = wiki(&[
+        ("sessions/s1.md", stale),
+        ("sessions/s2.md", updated),
+        ("sessions/s3.md", future),
+    ])?;
+    let report = document(
+        &sandbox,
+        &[
+            "search",
+            "What is my job title as of 2030-09-01?",
+            "--unit",
+            "passage",
+            "--blend",
+            "--facets",
+            "--conversation",
+            "--focused",
+            "--order",
+            "adaptive",
+            "--temporal-intent",
+            "--support-aware",
+            "--turn-budget",
+            "4000",
+        ],
+    )?;
+    let paths: Vec<&str> = report["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|r| r["path"].as_str().expect("path"))
+        .collect();
+    assert!(
+        !paths.contains(&"sessions/s3.md"),
+        "future session past as_of cutoff leaked: {paths:?}"
+    );
+    assert!(
+        paths.contains(&"sessions/s2.md") && paths.contains(&"sessions/s1.md"),
+        "eligible sessions missing: {paths:?}"
+    );
+    Ok(())
+}
+
+/// Checks that an exact supported `OnDate` match stays #1 and skips adaptive
+/// Porter rescue, while an adjacent-day match does not veto a genuine missing
+/// attribute rescue on a different day.
+#[test]
+fn on_date_preserves_supported_match() -> TestResult {
+    let on_date_hit = "---\ntitle: Saturday Concert\nevent_date: 2023-04-15\n---\n\
+         user: I went with Elena to the music event last night.\n\
+         assistant: Sounds wonderful!\n";
+    let other_day_morph = "---\ntitle: Musical Instruments\nevent_date: 2023-04-02\n---\n\
+         user: I practiced musical scales and studied musicianship all afternoon.\n\
+         assistant: Great practice session.\n";
+    let sandbox = wiki(&[
+        ("sessions/sat.md", on_date_hit),
+        ("sessions/other.md", other_day_morph),
+    ])?;
+    let trace_path = sandbox.work().join(".wiki/trace_on_date.jsonl");
+    let mut cmd = sandbox.command(&[
+        "search",
+        "Who did I go with to the music event last Saturday?",
+        "--unit",
+        "passage",
+        "--blend",
+        "--facets",
+        "--conversation",
+        "--focused",
+        "--adaptive-stem",
+        "--reference-date",
+        "2023-04-22",
+        "--order",
+        "adaptive",
+        "--support-aware",
+        "--limit",
+        "5",
+        "--json",
+        "--compact-json",
+    ]);
+    cmd.env("WIKI_SEARCH_TRACE", &trace_path);
+    let out = sandbox.observe(cmd)?;
+    assert!(out.status.success(), "{out}");
+    let doc: Value = serde_json::from_str(&out.stdout)?;
+    assert_eq!(doc["results"][0]["path"], "sessions/sat.md");
+    let rec: Value = serde_json::from_str(fs::read_to_string(&trace_path)?.trim())?;
+    assert_eq!(rec["stem"]["skip_reason"], "on_date_supported", "{rec}");
+    assert!(rec["stem"].get("query_ms").is_none(), "{rec}");
+
+    // An adjacent-day-only match must NOT veto rescuing a missing attribute.
+    let adj_box = wiki(&[
+        (
+            "sessions/adj.md",
+            "---\ntitle: Friday\nevent_date: 2023-04-14\n---\n\
+             user: I visited the orchard yesterday.\n\
+             assistant: Nice.\n",
+        ),
+        (
+            "sessions/target.md",
+            "---\ntitle: Invoice\nevent_date: 2023-04-15\n---\n\
+             user: The orchard invoice arrived on Saturday.\n\
+             assistant: Logged.\n",
+        ),
+    ])?;
+    let adj_doc = document(
+        &adj_box,
+        &[
+            "search",
+            "orchard invoices last Saturday",
+            "--unit",
+            "passage",
+            "--blend",
+            "--conversation",
+            "--focused",
+            "--adaptive-stem",
+            "--reference-date",
+            "2023-04-22",
+            "--support-aware",
+            "--limit",
+            "5",
+        ],
+    )?;
+    let adj_paths: Vec<&str> = adj_doc["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter_map(|r| r["path"].as_str())
+        .collect();
+    assert!(
+        adj_paths.contains(&"sessions/target.md"),
+        "adjacent-day match must not block missing-attribute rescue: {adj_paths:?}"
+    );
+    Ok(())
+}
+
+/// Checks that `--adaptive-stem` produces identical output on a cold index and
+/// after an unrelated `--stem` query warms `notes_porter_fts` (zero cache leakage).
+#[test]
+fn adaptive_stem_cold_warm_parity_is_cache_independent() -> TestResult {
+    let pad = "Routine inventory note about crates and storage lanes. ".repeat(18);
+    let page = format!(
+        "user: {pad}I inspected the north orchard before sunrise.\n\
+         assistant: Several nearby orchards published harvest schedules. {pad}\n\
+         user: {pad}Send the rainfall summary later.\n"
+    );
+    let sandbox = wiki(&[("sessions/log.md", &page)])?;
+    let args = [
+        "search",
+        "orchards",
+        "--focused",
+        "--any",
+        "--adaptive-stem",
+        "--limit",
+        "1",
+        "--turn-budget",
+        "900",
+        "--json",
+        "--compact-json",
+    ];
+    let cold = sandbox.run(&args)?;
+    assert!(cold.status.success(), "{cold}");
+
+    // Warm notes_porter_fts via an unrelated explicit --stem query.
+    let warm_build = sandbox.run(&["search", "harvest", "--stem", "--json"])?;
+    assert!(warm_build.status.success(), "{warm_build}");
+
+    let warm = sandbox.run(&args)?;
+    assert!(warm.status.success(), "{warm}");
+    assert_eq!(
+        warm.stdout, cold.stdout,
+        "unrelated --stem query must not alter a later --adaptive-stem answer"
+    );
+    Ok(())
+}
+
+/// Checks that `--adaptive-stem` requires a genuine missing-attribute stem match,
+/// blocks unrelated posted-term distractors, honors `--candidates`, and enforces
+/// `All`-mode conjunction semantics when not in `--any`/`--blend` mode.
+#[test]
+fn rescue_requires_missing_stem_and_respects_candidates_and_mode() -> TestResult {
+    let mut pages: Vec<(String, String)> = vec![(
+        "sessions/s00.md".to_owned(),
+        "---\ntitle: Ledger\nevent_date: 2024-01-01\n---\n\
+         user: The orchard ledger covers the north valley.\n\
+         assistant: Recorded.\n"
+            .to_owned(),
+    )];
+    for i in 1..=6 {
+        let extra = if i == 4 {
+            "user: We filed the orchard invoice for the autumn shipment.\n"
+        } else {
+            "user: We reviewed general orchard maps for the perimeter road.\n"
+        };
+        pages.push((
+            format!("sessions/s{i:02}.md"),
+            format!(
+                "---\ntitle: Note {i}\nevent_date: 2024-01-{:02}\n---\n{extra}assistant: Noted.\n",
+                i + 1
+            ),
+        ));
+    }
+    pages.push((
+        "sessions/other_invoice.md".to_owned(),
+        "---\ntitle: Dock\nevent_date: 2024-01-10\n---\n\
+         user: The harbor invoice was paid on Tuesday.\n\
+         assistant: Confirmed.\n"
+            .to_owned(),
+    ));
+    let refs: Vec<(&str, &str)> = pages
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
+    let sandbox = wiki(&refs)?;
+
+    // 1. Missing attribute with zero Porter hits ("receipts") admits zero novel pages.
+    let trace_absent = sandbox.work().join(".wiki/trace_absent.jsonl");
+    let mut absent_cmd = sandbox.command(&[
+        "search",
+        "orchard receipts",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--adaptive-stem",
+        "--limit",
+        "20",
+        "--json",
+        "--compact-json",
+    ]);
+    absent_cmd.env("WIKI_SEARCH_TRACE", &trace_absent);
+    let absent_out = sandbox.observe(absent_cmd)?;
+    assert!(absent_out.status.success(), "{absent_out}");
+    let absent_trace: Value = serde_json::from_str(fs::read_to_string(&trace_absent)?.trim())?;
+    assert_eq!(absent_trace["stem"]["admitted_limit"], 0, "{absent_trace}");
+
+    // 2. Genuine missing-attribute inflection ("invoices" -> "invoice") in strict
+    // All mode rescues ONLY "sessions/s04.md" (which has BOTH orchard AND invoice),
+    // excluding "sessions/other_invoice.md" (missing orchard) and all orchard-only maps.
+    let strict_doc = document(
+        &sandbox,
+        &[
+            "search",
+            "orchard invoices",
+            "--unit",
+            "passage",
+            "--conversation",
+            "--focused",
+            "--adaptive-stem",
+            "--limit",
+            "20",
+        ],
+    )?;
+    let strict_paths: Vec<&str> = strict_doc["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .filter_map(|r| r["path"].as_str())
+        .collect();
+    assert_eq!(
+        strict_paths,
+        vec!["sessions/s04.md"],
+        "strict All-mode rescue must require primary conjunction and missing witness: {strict_paths:?}"
+    );
+
+    // 3. Explicit --candidates 1 cap is respected on Porter lookup (<= 1 rescued hit).
+    let capped_doc = document(
+        &sandbox,
+        &[
+            "search",
+            "invoices",
+            "--unit",
+            "passage",
+            "--any",
+            "--conversation",
+            "--focused",
+            "--adaptive-stem",
+            "--candidates",
+            "1",
+            "--limit",
+            "5",
+        ],
+    )?;
+    let capped_len = capped_doc["results"].as_array().expect("results").len();
+    assert!(
+        capped_len <= 1,
+        "Porter lookup exceeded explicit --candidates 1 cap: {capped_doc}"
+    );
+    Ok(())
+}
+
+/// Checks that when baseline fills `--limit`, `--adaptive-stem` preserves exact
+/// baseline page order and executes zero Porter queries; and when spare slots
+/// exist under a tight `--context-budget`, rescue pages never steal baseline chars.
+#[test]
+fn full_baseline_preserves_page_order_and_shared_budget() -> TestResult {
+    let mut pages: Vec<(String, String)> = Vec::new();
+    for i in 1..=6 {
+        pages.push((
+            format!("sessions/m{i:02}.md"),
+            format!(
+                "---\ntitle: Stop {i}\nevent_date: 2024-02-{i:02}\n---\n\
+                 user: Logged gallery stop {i} during the museum tour.\n\
+                 assistant: Noted.\n"
+            ),
+        ));
+    }
+    pages.push((
+        "sessions/m_inflected.md".to_owned(),
+        "---\ntitle: Tour\nevent_date: 2024-02-20\n---\n\
+         user: I visited the botanical annex and toured exhibits.\n\
+         assistant: Nice.\n"
+            .to_owned(),
+    ));
+    let refs: Vec<(&str, &str)> = pages
+        .iter()
+        .map(|(p, c)| (p.as_str(), c.as_str()))
+        .collect();
+    let sandbox = wiki(&refs)?;
+
+    for query in [
+        "Order my museum visiting stops from earliest to latest",
+        "Order my museum visiting stops from latest to earliest",
+    ] {
+        let base = document(
+            &sandbox,
+            &[
+                "search",
+                query,
+                "--unit",
+                "passage",
+                "--blend",
+                "--facets",
+                "--conversation",
+                "--focused",
+                "--outline",
+                "--order",
+                "adaptive",
+                "--limit",
+                "6",
+            ],
+        )?;
+        let trace_full = sandbox.work().join(".wiki/trace_full.jsonl");
+        let _ = fs::remove_file(&trace_full);
+        let mut cmd = sandbox.command(&[
+            "search",
+            query,
+            "--unit",
+            "passage",
+            "--blend",
+            "--facets",
+            "--conversation",
+            "--focused",
+            "--outline",
+            "--adaptive-stem",
+            "--order",
+            "adaptive",
+            "--limit",
+            "6",
+            "--json",
+            "--compact-json",
+        ]);
+        cmd.env("WIKI_SEARCH_TRACE", &trace_full);
+        let out = sandbox.observe(cmd)?;
+        assert!(out.status.success(), "{out}");
+        let adaptive: Value = serde_json::from_str(&out.stdout)?;
+        let base_paths: Vec<&str> = base["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .filter_map(|r| r["path"].as_str())
+            .collect();
+        let adaptive_paths: Vec<&str> = adaptive["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .filter_map(|r| r["path"].as_str())
+            .collect();
+        assert_eq!(adaptive_paths, base_paths, "query={query}");
+        let rec: Value = serde_json::from_str(fs::read_to_string(&trace_full)?.trim())?;
+        assert_eq!(rec["stem"]["skip_reason"], "full_baseline", "{rec}");
+        assert!(rec["stem"].get("query_ms").is_none(), "{rec}");
+    }
+
+    // Tight --context-budget preserves the baseline prefix verbatim (scores and
+    // passages) and spends only unused remainder on appended rescue pages.
+    let tight_base = document(
+        &sandbox,
+        &[
+            "search",
+            "museum visiting",
+            "--unit",
+            "passage",
+            "--blend",
+            "--conversation",
+            "--focused",
+            "--limit",
+            "10",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "200",
+        ],
+    )?;
+    let tight_adaptive = document(
+        &sandbox,
+        &[
+            "search",
+            "museum visiting",
+            "--unit",
+            "passage",
+            "--blend",
+            "--conversation",
+            "--focused",
+            "--adaptive-stem",
+            "--limit",
+            "10",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "200",
+        ],
+    )?;
+    let base_arr = tight_base["results"].as_array().expect("base results");
+    let adapt_arr = tight_adaptive["results"]
+        .as_array()
+        .expect("adaptive results");
+    assert_eq!(&adapt_arr[..base_arr.len()], base_arr.as_slice());
+    let total_chars: usize = adapt_arr
+        .iter()
+        .flat_map(|r| r["passages"].as_array().expect("passages"))
+        .map(|p| p["text"].as_str().expect("text").chars().count())
+        .sum();
+    assert!(
+        total_chars <= 200,
+        "shared context-budget exceeded after rescue append: {total_chars}"
+    );
+    Ok(())
+}
+
+/// Checks that direct ASCII position extraction matches SQLite `unicode61`
+/// boundaries across CRLF, accented Unicode fallback, and `U+2065..=U+2069`
+/// non-separator code points, and populates `select_breakdown` under tracing.
+#[test]
+fn unicode61_ascii_fast_path_matches_sqlite_including_u2065_u2069() -> TestResult {
+    let pad = "Routine dockside maintenance checklist entry. ".repeat(14);
+    let log = format!(
+        "user: We visited the café in Montréal on Friday.\r\n\
+         assistant: Did you inspect the harbor?\r\n\
+         user: {pad}Joined token tree\u{2066}house must not match separate tree.\r\n\
+         assistant: Noted.\r\n\
+         user: Separate tree and house near the espresso bar.\r\n\
+         assistant: Glad to hear it.\r\n"
+    );
+    let hits = passages(
+        &log,
+        &["tree house", "--focused", "--any", "--turn-budget", "240"],
+    )?;
+    let joined = texts(&hits).join("\n");
+    assert!(
+        joined.contains("Separate tree and house"),
+        "expected genuine separated tokens to match: {joined}"
+    );
+    assert!(
+        !joined.contains("tree\u{2066}house"),
+        "U+2066 is not a unicode61 separator and must not match 'tree'/'house': {joined}"
+    );
+
+    let sandbox = wiki(&[("sessions/trip.md", &log)])?;
+    let trace_path = sandbox.work().join("trace.jsonl");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_wiki"))
+        .current_dir(sandbox.work())
+        .env("WIKI_SEARCH_TRACE", &trace_path)
+        .args([
+            "search",
+            "café espresso",
+            "--json",
+            "--unit",
+            "passage",
+            "--conversation",
+            "--focused",
+            "--any",
+            "--turn-budget",
+            "600",
+        ])
+        .output()?;
+    assert!(output.status.success(), "wiki search failed: {output:?}");
+    let trace_line = fs::read_to_string(&trace_path)?;
+    let trace: Value = serde_json::from_str(trace_line.trim())?;
+    let breakdown = &trace["timings_ms"]["select_breakdown"];
+    assert!(
+        breakdown.is_object(),
+        "expected select_breakdown in trace timings: {trace}"
+    );
+    assert!(breakdown["positions_sql_ms"].as_f64().is_some());
+    assert!(breakdown["positions_decode_ms"].as_f64().is_some());
+    assert!(breakdown["line_map_ms"].as_f64().is_some());
+    Ok(())
+}
