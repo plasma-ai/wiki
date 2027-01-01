@@ -87,7 +87,7 @@ pub(super) fn matches(
     })
 }
 
-fn full_text(
+pub(super) fn full_text(
     search: &PassageQuery<'_>,
     table: &str,
     expression: &str,
@@ -172,6 +172,7 @@ pub(super) fn highlights(
     search: &PassageQuery<'_>,
     row: &ChunkRow,
     expression: &str,
+    porter_only: bool,
 ) -> Result<Highlights, SearchError> {
     let (start, end) = choose_sentinels(&[&row.text, &row.heading]);
     let mut heading_matches = Vec::new();
@@ -183,21 +184,29 @@ pub(super) fn highlights(
         _ => BODY_COLUMN,
     };
     let mut matches = Vec::new();
-    for table in search.tables() {
+    let tables: &[&str] = if porter_only {
+        &[PORTER_FTS]
+    } else {
+        search.tables()
+    };
+    for table in tables {
         let sql = format!(
             "SELECT highlight({table}, {column}, ?1, ?2), \
                     highlight({table}, {HEADING_COLUMN}, ?1, ?2) \
              FROM {table} WHERE rowid = ?3 AND {table} MATCH ?4"
         );
-        let highlighted: Option<(String, String)> = search
+        let highlighted = search
             .connection
             .query_row(&sql, (&start, &end, row.chunk_id, expression), |r| {
-                Ok((r.get(0)?, r.get(1)?))
+                let value = r.get_ref(0)?.as_str()?;
+                let heading = r.get_ref(1)?.as_str()?;
+                Ok((
+                    locate_highlighted_spans(value, &start, &end),
+                    locate_highlighted_spans(heading, &start, &end),
+                ))
             })
             .optional()?;
-        if let Some((value, heading)) = highlighted {
-            let body = locate_highlighted_spans(&value, &start, &end);
-            let heading = locate_highlighted_spans(&heading, &start, &end);
+        if let Some((body, heading)) = highlighted {
             body_only |= !body.is_empty() && heading.is_empty();
             matches.extend(body);
             heading_matches.extend(heading);

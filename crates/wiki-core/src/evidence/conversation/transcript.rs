@@ -1,5 +1,6 @@
 //! Speaker labels, turn boundaries and indexed matches in a transcript.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -46,7 +47,8 @@ pub(super) fn parse<'a>(
             text,
             anchor: 0..0,
             offset: map.lines[first].decoded_start,
-            lower: text.to_ascii_lowercase(),
+            lower: OnceCell::new(),
+            chars: OnceCell::new(),
             score: Score::default(),
         });
     }

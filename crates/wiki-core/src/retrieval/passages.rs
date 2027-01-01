@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::Path;
+use std::time::Instant;
 
 use rusqlite::Connection;
 use rusqlite::Statement;
@@ -27,6 +28,11 @@ use super::ranking::Candidates;
 use super::ranking::RankedPage;
 use super::ranking::ScoredChunk;
 use super::terms;
+use super::trace::MAX_TRACED_PAGES;
+use super::trace::PageTrace;
+use super::trace::PorterFallbackTrace;
+use super::trace::SelectTimingsMs;
+use super::trace::SelectionStats;
 use crate::context::Context;
 use crate::evidence::ConversationEvidence;
 use crate::evidence::ConversationOptions;
@@ -94,26 +100,124 @@ impl Limits {
     }
 }
 
+#[derive(Default)]
+pub(super) struct SelectTrace {
+    pub(super) turn_budget_base: usize,
+    pub(super) turn_budget_effective: usize,
+    pub(super) budget_expansion_reason: &'static str,
+    pub(super) pages: Vec<PageTrace>,
+    pub(super) timings: SelectTimingsMs,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SharedBudget {
+    Unconstrained,
+    Capped(usize),
+}
+
+pub(super) struct SelectBatch<'a> {
+    pub(super) pages: Vec<RankedPage<'a>>,
+    pub(super) shared_budget: SharedBudget,
+    pub(super) rank_offset: usize,
+    pub(super) is_continuation: bool,
+}
+
+fn turn_cap(options: &PassageSearchOptions, pages: usize, shared: SharedBudget) -> usize {
+    let base = options
+        .turn_budget
+        .map_or(DEFAULT_TURN_BUDGET, NonZeroUsize::get);
+    match (options.expand_budget, shared, NonZeroUsize::new(pages)) {
+        (true, SharedBudget::Capped(total), Some(count)) => base.max(total / count),
+        _ => base,
+    }
+}
+
 pub(super) fn select(
     search: &PassageQuery<'_>,
     candidates: &Candidates,
-    pages: Vec<RankedPage<'_>>,
+    batch: SelectBatch<'_>,
     limits: Limits,
-    mut conversation: Option<Conversation<'_>>,
+    conversation: &mut Option<Conversation<'_>>,
     context: Context<'_>,
+    mut trace_out: Option<&mut SelectTrace>,
 ) -> Result<Vec<EvidenceHit>, SearchError> {
+    let SelectBatch {
+        pages,
+        shared_budget,
+        rank_offset,
+        is_continuation,
+    } = batch;
     let options = search.options;
     let anchor_limit = limits.anchors_per_page(pages.len());
-    let cap = options
+    let base_cap = options
         .turn_budget
         .map_or(DEFAULT_TURN_BUDGET, NonZeroUsize::get);
-    let budgets = page_budgets(&pages, cap, options.context_budget);
+    let cap = turn_cap(options, pages.len(), shared_budget);
+    let expansion_reason = if !pages.is_empty() && cap > base_cap {
+        "expand_budget"
+    } else {
+        "none"
+    };
+    if let Some(t) = trace_out.as_deref_mut()
+        && !is_continuation
+    {
+        t.turn_budget_base = base_cap;
+        t.turn_budget_effective = cap;
+        t.budget_expansion_reason = expansion_reason;
+    }
+    let budget_active = options.conversation;
+    let budgets = match shared_budget {
+        SharedBudget::Unconstrained => vec![cap; pages.len()],
+        SharedBudget::Capped(0) => vec![0; pages.len()],
+        SharedBudget::Capped(total) => page_budgets(&pages, cap, NonZeroUsize::new(total)),
+    };
     let mut hits = Vec::with_capacity(pages.len());
-    for (page, budget) in pages.into_iter().zip(budgets) {
+    let mut iter = pages.into_iter().zip(budgets).enumerate();
+    while let Some((idx, (page, budget))) = iter.next() {
+        let rank = rank_offset + idx + 1;
         if budget == 0 {
+            if let Some(t) = trace_out.as_deref_mut() {
+                for (rem_idx, (rem_page, _)) in std::iter::once((idx, (page, budget))).chain(iter) {
+                    if t.pages.len() >= MAX_TRACED_PAGES {
+                        break;
+                    }
+                    let first = rem_page.chunks[0].row;
+                    t.pages.push(PageTrace {
+                        path: first.path.clone(),
+                        rank: rank_offset + rem_idx + 1,
+                        score: rem_page.chunks[0].score,
+                        normalized_score: rem_page.chunks[0].normalized,
+                        selected: false,
+                        budget_active,
+                        budget_chars: 0,
+                        used_chars: 0,
+                        charged_chars: 0,
+                        spare_chars: 0,
+                        passages: 0,
+                        outline_turns: 0,
+                        primary_turns: 0,
+                        coverage_reserved_turns: 0,
+                        coverage_expanded_turns: 0,
+                        dropped_matched_turns: 0,
+                        top_dropped_score: None,
+                        porter_only: Some(rem_page.porter_only),
+                        lead_relative_bm25: Some(rem_page.lead_relative_bm25),
+                        timestamp_us: rem_page.timestamp(),
+                        strict: Some(rem_page.strict),
+                        attribute_supported: rem_page.traced_attribute_supported(),
+                        porter_fallback: None,
+                        final_window_digest: None,
+                    });
+                }
+            }
             break;
         }
         context.check_interrupt()?;
+        let page_porter_only = page.porter_only;
+        let page_lead_relative_bm25 = page.lead_relative_bm25;
+        let page_timestamp_us = page.timestamp();
+        let page_strict = page.strict;
+        let page_attr_supported = page.traced_attribute_supported();
         let mut chunks = page.chunks;
         let pool = limits.anchor_pool.min(chunks.len());
         if pool > anchor_limit {
@@ -122,15 +226,22 @@ pub(super) fn select(
         let anchors = &chunks[..pool.min(anchor_limit)];
         let first = chunks[0].row;
         let meta = first.page_meta();
-        let clipping = options.conversation || (options.anchor_first && hits.is_empty());
+        let clipping =
+            options.conversation || (options.anchor_first && !is_continuation && hits.is_empty());
         let highlights = |row: &ChunkRow| {
             if search.calendar || (!clipping && row.heading_span.is_none()) {
                 return Ok(Highlights::Text(Vec::new()));
             }
             let expression = candidates.expression(row.chunk_id, &search.plan);
-            lookup::highlights(search, row, &expression)
+            let porter_only = candidates.is_porter_only(row.chunk_id);
+            lookup::highlights(search, row, &expression, porter_only)
         };
+        let capture = trace_out.is_some();
+        let t_anchor = capture.then(Instant::now);
         let matches = highlights(first)?;
+        if let (Some(t), Some(st)) = (t_anchor, trace_out.as_deref_mut()) {
+            st.timings.anchor_highlight_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
         let indexed = |supplement: Option<(usize, &[SourceSpan])>| {
             let (rows, limit, budget, source) = match supplement {
                 Some((remaining, prose)) => (
@@ -148,16 +259,70 @@ pub(super) fn select(
             };
             indexed_passages(search, rows, limit, budget, source, highlights)
         };
-        let passages = if let Some(conversation) = &mut conversation
+        let mut page_timings = capture.then(SelectTimingsMs::default);
+        let mut porter_fallback = None;
+        let (passages, sel_stats) = if let Some(conversation) = conversation.as_mut()
             && first.match_field.is_none()
         {
             // Scale supporting dialogue from the original page cap. The shared
             // limit already favors stronger pages, so don't scale its share twice.
             let context_chars = portion(cap, anchors[0].normalized);
-            conversation.passages(anchors, &meta, budget, context_chars, &matches, indexed)?
+            let (passages, stats, fb) = conversation.passages(
+                anchors,
+                &meta,
+                budget,
+                context_chars,
+                &matches,
+                page_porter_only,
+                indexed,
+                page_timings.as_mut(),
+            )?;
+            porter_fallback = fb;
+            (passages, stats)
         } else {
-            indexed(None)?
+            (indexed(None)?, SelectionStats::default())
         };
+        if let (Some(pt), Some(st)) = (page_timings.as_ref(), trace_out.as_deref_mut()) {
+            st.timings.add_assign(pt);
+        }
+
+        if let Some(t) = trace_out.as_deref_mut()
+            && t.pages.len() < MAX_TRACED_PAGES
+        {
+            let used_chars: usize = passages.iter().map(|p| p.text.chars().count()).sum();
+            let charged_chars = used_chars + passages.len().saturating_sub(1);
+            let window_digest = passage_window_digest(&passages);
+            t.pages.push(PageTrace {
+                path: first.path.clone(),
+                rank,
+                score: chunks[0].score,
+                normalized_score: chunks[0].normalized,
+                selected: true,
+                budget_active,
+                budget_chars: if budget_active { budget } else { 0 },
+                used_chars,
+                charged_chars,
+                spare_chars: if budget_active {
+                    budget.saturating_sub(charged_chars)
+                } else {
+                    0
+                },
+                passages: passages.len(),
+                outline_turns: sel_stats.outline_turns,
+                primary_turns: sel_stats.primary_turns,
+                coverage_reserved_turns: sel_stats.coverage_reserved_turns,
+                coverage_expanded_turns: sel_stats.coverage_expanded_turns,
+                dropped_matched_turns: sel_stats.dropped_matched_turns,
+                top_dropped_score: sel_stats.top_dropped_score,
+                porter_only: Some(page_porter_only),
+                lead_relative_bm25: Some(page_lead_relative_bm25),
+                timestamp_us: page_timestamp_us,
+                strict: Some(page_strict),
+                attribute_supported: page_attr_supported,
+                porter_fallback,
+                final_window_digest: Some(window_digest),
+            });
+        }
 
         hits.push(EvidenceHit {
             path: first.path.clone(),
@@ -168,6 +333,16 @@ pub(super) fn select(
         });
     }
     Ok(hits)
+}
+
+/// Counts emitted characters plus inter-passage separators across hits.
+pub(super) fn charged_chars(hits: &[EvidenceHit]) -> usize {
+    hits.iter()
+        .map(|hit| {
+            let text_chars: usize = hit.passages.iter().map(|p| p.text.chars().count()).sum();
+            text_chars + hit.passages.len().saturating_sub(1)
+        })
+        .sum()
 }
 
 /// Keeps the strongest anchors, then rewards distance from those selected.
@@ -281,12 +456,17 @@ impl<'a> Conversation<'a> {
                 prefer_operands: options.focused && terms::operand(text),
                 prefer_assistant: options.focused && terms::assistant_recall(text),
                 outline_buckets,
+                capture_trace: options.capture_trace,
             },
         }
     }
 
     /// A changed page must use the stored passages so the reported offsets
     /// still agree with the text.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper threading optional trace timings alongside page selection inputs"
+    )]
     fn passages(
         &mut self,
         anchors: &[ScoredChunk<'_>],
@@ -294,28 +474,39 @@ impl<'a> Conversation<'a> {
         budget: usize,
         context_chars: usize,
         highlights: &Highlights,
+        include_missing_porter: bool,
         indexed: impl FnOnce(Option<(usize, &[SourceSpan])>) -> Result<Vec<Passage>, SearchError>,
-    ) -> Result<Vec<Passage>, SearchError> {
+        mut timings: Option<&mut SelectTimingsMs>,
+    ) -> Result<(Vec<Passage>, SelectionStats, Option<PorterFallbackTrace>), SearchError> {
         let matches = match highlights {
             Highlights::Text(spans) if !spans.is_empty() => spans.as_slice(),
             Highlights::Heading(..) if self.options.focused => &[],
-            _ => return indexed(None),
+            _ => return Ok((indexed(None)?, SelectionStats::default(), None)),
         };
+        let capture = timings.is_some();
         let first = anchors[0].row;
         let Ok(relative) = RelativePath::new(first.path.as_str()) else {
             return Err(SearchError::MissingDocument);
         };
+        let t_read = capture.then(Instant::now);
         let Ok(raw) = read::read_bytes(self.root, &relative) else {
-            return indexed(None);
+            return Ok((indexed(None)?, SelectionStats::default(), None));
         };
+        if let (Some(t), Some(out)) = (t_read, timings.as_deref_mut()) {
+            out.source_read_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        let t_digest = capture.then(Instant::now);
         let digest: Vec<u8> = self.connection.query_row(
             "SELECT digest FROM pages WHERE id = ?",
             (first.page_id,),
             |row| row.get(0),
         )?;
         let actual: PageDigest = Sha256::digest(&raw).into();
+        if let (Some(t), Some(out)) = (t_digest, timings.as_deref_mut()) {
+            out.digest_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
         if digest != actual {
-            return indexed(None);
+            return Ok((indexed(None)?, SelectionStats::default(), None));
         }
 
         let scored_spans: Vec<_> = anchors
@@ -335,22 +526,61 @@ impl<'a> Conversation<'a> {
             matches,
             scored_spans: &scored_spans,
         };
+        let t_map = capture.then(Instant::now);
         let Ok(map) = LineMap::from_raw_bytes(&raw) else {
-            return indexed(None);
+            return Ok((indexed(None)?, SelectionStats::default(), None));
         };
-        build_conversation_passages(
+        if let (Some(t), Some(out)) = (t_map, timings.as_deref_mut()) {
+            out.line_map_ms += t.elapsed().as_secs_f64() * 1000.0;
+        }
+        let mut locate_timings = terms::LocateTimings::default();
+        let mut fallback_trace = None;
+        let result = build_conversation_passages(
             &map,
             &evidence,
             indexed,
             || {
-                self.weights
-                    .conversation_terms(self.connection, first.page_id, &map)
+                let (terms, lt, fb) = self.weights.conversation_terms(
+                    self.connection,
+                    first.page_id,
+                    &map,
+                    include_missing_porter,
+                    capture,
+                )?;
+                locate_timings = lt;
+                fallback_trace = fb;
+                Ok(terms)
             },
             budget.min(raw.len()),
             &self.options,
             |date| self.version.includes_event(date.or(meta.timestamp())),
-        )
+            timings.as_deref_mut(),
+        );
+        if let Some(out) = timings {
+            out.positions_sql_ms += locate_timings.sql_ms;
+            out.positions_decode_ms += locate_timings.decode_ms;
+        }
+        let (passages, stats) = result?;
+        Ok((passages, stats, fallback_trace))
     }
+}
+
+/// Computes a compact 16-hex SHA-256 digest over final emitted passage byte ranges
+/// and text lengths so within-page window drift is detected without storing text.
+fn passage_window_digest(passages: &[Passage]) -> String {
+    let mut hasher = Sha256::new();
+    for p in passages {
+        hasher.update(p.span.byte_start.to_le_bytes());
+        hasher.update(p.span.byte_end.to_le_bytes());
+        hasher.update((p.text.len() as u64).to_le_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 /// A full search reuses the first hit. A supplement can cite only text

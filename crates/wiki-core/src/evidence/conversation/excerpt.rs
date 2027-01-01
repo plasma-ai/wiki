@@ -26,6 +26,17 @@ pub(super) fn clip(
     max_chars: usize,
     options: &ConversationOptions<'_>,
 ) -> Excerpt {
+    clip_preferring(turn, max_chars, options, None)
+}
+
+/// Like [`clip`], but downweights terms already covered elsewhere on the page
+/// so reserved excerpts prioritize uncovered query terms.
+pub(super) fn clip_preferring(
+    turn: &Turn<'_>,
+    max_chars: usize,
+    options: &ConversationOptions<'_>,
+    already_covered: Option<&[bool]>,
+) -> Excerpt {
     if turn.text.chars().nth(max_chars).is_none() {
         return turn.whole();
     }
@@ -36,7 +47,7 @@ pub(super) fn clip(
     }
 
     let sentences = sentences(turn, prefix.len(), options);
-    let selected = select(&sentences, budget, options);
+    let selected = select(&sentences, budget, options, already_covered);
     let mut text = String::from(prefix);
     let mut anchor = 0..0;
     let mut windows: Vec<Range<usize>> = Vec::new();
@@ -44,8 +55,10 @@ pub(super) fn clip(
     for i in selected {
         let sentence = &sentences[i];
         if sentence.chars > budget {
-            let focus = if turn.anchor.is_empty() {
-                let pos = sentence.strongest_match(options);
+            let has_uncovered = already_covered
+                .is_some_and(|cov| sentence.matched.iter().any(|&(term, _)| !cov[term]));
+            let focus = if turn.anchor.is_empty() || has_uncovered {
+                let pos = sentence.strongest_match(options, already_covered);
                 pos..pos
             } else {
                 turn.anchor.clone()
@@ -74,8 +87,20 @@ pub(super) fn clip(
         text.push_str(TRAILING_GAP);
     }
     // Sentence scores can favor a substring or miss a folded accent.
-    // Keep the actual indexed match even then, using its source offset.
-    if anchor.is_empty() && !turn.anchor.is_empty() {
+    // Keep the actual indexed match even then, unless a reserved coverage
+    // excerpt deliberately kept an uncovered query term instead.
+    let keeps_uncovered = already_covered.is_some_and(|cov| {
+        windows.iter().any(|w| {
+            turn.score.terms.iter().any(|&idx| {
+                !cov[idx]
+                    && options.weighted_terms[idx]
+                        .0
+                        .find_in(turn, w.clone())
+                        .is_some()
+            })
+        })
+    });
+    if anchor.is_empty() && !turn.anchor.is_empty() && !keeps_uncovered {
         return centered(turn, turn.anchor.clone(), max_chars);
     }
     Excerpt {
@@ -127,12 +152,22 @@ struct Sentence<'a> {
 
 impl Sentence<'_> {
     /// Returns a position in the turn, falling back to the sentence start.
-    fn strongest_match(&self, options: &ConversationOptions<'_>) -> usize {
+    fn strongest_match(
+        &self,
+        options: &ConversationOptions<'_>,
+        already_covered: Option<&[bool]>,
+    ) -> usize {
         let terms = options.weighted_terms;
         let position = self
             .matched
             .iter()
-            .max_by(|&&(a, _), &&(b, _)| terms[a].1.total_cmp(&terms[b].1))
+            .max_by(|&&(a, _), &&(b, _)| {
+                let a_uncovered = already_covered.is_some_and(|cov| !cov[a]);
+                let b_uncovered = already_covered.is_some_and(|cov| !cov[b]);
+                a_uncovered
+                    .cmp(&b_uncovered)
+                    .then_with(|| terms[a].1.total_cmp(&terms[b].1))
+            })
             .map_or(0, |&(_, pos)| pos);
         self.offset + position
     }
@@ -161,19 +196,18 @@ fn sentences<'a>(
             continue;
         }
         let text = &turn.text[start..end];
-        let lower = &turn.lower[start..end];
         let matched = options
             .weighted_terms
             .iter()
             .enumerate()
-            .filter_map(|(i, (term, _))| term.find(lower, turn.offset + start).map(|pos| (i, pos)))
+            .filter_map(|(i, (term, _))| term.find_in(turn, start..end).map(|pos| (i, pos)))
             .collect();
         sentences.push(Sentence {
             offset: start,
             text,
             chars: text.chars().count(),
             matched,
-            operand: options.prefer_operands && score::has_digit(lower),
+            operand: options.prefer_operands && score::has_operand(text),
         });
         start = end;
     }
@@ -186,12 +220,13 @@ fn select(
     sentences: &[Sentence<'_>],
     budget: usize,
     options: &ConversationOptions<'_>,
+    already_covered: Option<&[bool]>,
 ) -> BTreeSet<usize> {
     const REPEATED_TERM_WEIGHT: f64 = 0.2;
     const OPERAND_BONUS: f64 = 1.25;
 
     let terms = options.weighted_terms;
-    let mut covered = vec![false; terms.len()];
+    let mut covered = already_covered.map_or_else(|| vec![false; terms.len()], <[bool]>::to_vec);
     let mut selected = BTreeSet::new();
     let mut windows = Vec::new();
     let mut used = 0;
@@ -202,7 +237,7 @@ fn select(
         } else {
             INNER_GAP.chars().count()
         };
-        let mut best = None;
+        let mut best: Option<(usize, bool, f64)> = None;
         for (i, sentence) in sentences.iter().enumerate() {
             if !selected.is_empty()
                 && (used + sentence.chars + gap > budget
@@ -222,11 +257,21 @@ fn select(
             if sentence.operand && (!sentence.matched.is_empty() || !selected.is_empty()) {
                 gain += OPERAND_BONUS;
             }
-            if (gain > 0.0 || selected.is_empty()) && best.is_none_or(|(_, prev)| gain > prev) {
-                best = Some((i, gain));
+            let priority = already_covered.is_some()
+                && selected.is_empty()
+                && sentence.matched.iter().any(|&(term, _)| !covered[term]);
+            if (gain > 0.0 || selected.is_empty())
+                && best.is_none_or(|(_, prev_priority, prev_gain)| {
+                    priority
+                        .cmp(&prev_priority)
+                        .then_with(|| gain.total_cmp(&prev_gain))
+                        .is_gt()
+                })
+            {
+                best = Some((i, priority, gain));
             }
         }
-        let Some((i, _)) = best else {
+        let Some((i, _, _)) = best else {
             break;
         };
         for &(term, _) in &sentences[i].matched {

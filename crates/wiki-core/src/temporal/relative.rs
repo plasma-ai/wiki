@@ -165,6 +165,8 @@ impl ReferenceDay {
             ["yesterday", ..] => Some((1, day(-1))),
             ["tomorrow", ..] => Some((1, day(1))),
             ["this", "morning" | "afternoon" | "evening", ..] => Some((2, day(0))),
+            ["this", "month", ..] => Some((2, shift(0, "month")?)),
+            ["this", "year", ..] => Some((2, shift(0, "year")?)),
             [direction @ ("last" | "next"), unit, ..] => {
                 let sign = if *direction == "last" { -1 } else { 1 };
                 if let Some(weekday) = parse_weekday(unit) {

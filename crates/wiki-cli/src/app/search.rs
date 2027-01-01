@@ -26,6 +26,7 @@ use wiki_core::walk::Listing;
 use crate::app::args::time_filter;
 use crate::app::outcome::CommandError;
 use crate::app::outcome::CommandOutcome;
+use crate::app::output::JsonFormat;
 use crate::app::output::Output;
 use crate::app::root;
 use crate::app::root::RootArgs;
@@ -144,6 +145,12 @@ pub(crate) struct SearchArgs {
     json: bool,
     #[arg(
         long,
+        requires = "json",
+        help = "Emit single-line JSON without indentation (requires --json)"
+    )]
+    compact_json: bool,
+    #[arg(
+        long,
         help_heading = "Evidence output",
         value_name = "INTEGER",
         help = "Return up to this many passages per page, with source locations"
@@ -192,6 +199,14 @@ impl SearchArgs {
             });
         };
         Ok(Some(limit))
+    }
+
+    fn json_format(&self) -> Option<JsonFormat> {
+        self.json.then_some(if self.compact_json {
+            JsonFormat::Compact
+        } else {
+            JsonFormat::Pretty
+        })
     }
 
     /// Page ranking can produce either snippets or passages with source locations.
@@ -274,6 +289,7 @@ pub(crate) fn run(
     config: &Config,
     context: Context<'_>,
 ) -> Result<CommandOutcome, CommandError> {
+    let t_cli = config.search_trace.is_some().then(std::time::Instant::now);
     let path = args.root.checked_path()?;
     if args.prefix && args.raw {
         return Err(CommandError::ExclusiveOptions {
@@ -301,7 +317,8 @@ pub(crate) fn run(
         raw: args.raw,
     };
     let name = args.name.as_deref().unwrap_or_default();
-    let Run { result, notices } = if let Some(passage) = passage {
+    let Run { result, notices } = if let Some(mut passage) = passage {
+        passage.capture_trace = config.search_trace.is_some();
         retrieval::search_passages(
             &mut listing,
             &settings,
@@ -334,13 +351,74 @@ pub(crate) fn run(
         output.warnings(&notices)?;
         let pages = result?;
         let empty = pages.is_empty();
-        render::pages(output, pages, args.json)?;
+        render::pages(output, pages, args.json_format())?;
         return outcome(output, empty);
     };
     output.warnings(&notices)?;
-    let report = result?;
+    let mut report = match result {
+        Ok(report) => report,
+        Err(err) => {
+            if let Some(path) = &config.search_trace {
+                let error_trace = retrieval::SearchTrace {
+                    schema_version: 1,
+                    search_id: config.search_trace_id.clone(),
+                    status: "error".to_owned(),
+                    query: args.query.clone(),
+                    mode_used: "error".to_owned(),
+                    temporal_intent: None,
+                    event_window_applied: false,
+                    budget_active: false,
+                    turn_budget_base: 0,
+                    turn_budget_effective: 0,
+                    context_budget: None,
+                    budget_expansion_reason: "none".to_owned(),
+                    candidates_chunks: 0,
+                    ranked_pages: 0,
+                    observed_rank_depth: 0,
+                    ranked_pages_truncated: false,
+                    selected_pages: 0,
+                    rendered_pages: Some(0),
+                    rendered_truncated: Some(false),
+                    top_ranked_pages: Vec::new(),
+                    timings_ms: retrieval::PhaseTimingsMs::default(),
+                    stem: None,
+                    page_limit: None,
+                };
+                if let Ok(mut line) = serde_json::to_string(&error_trace) {
+                    line.push('\n');
+                    let _ = crate::trace::write_private(path, &line);
+                }
+            }
+            return Err(err.into());
+        }
+    };
+    let mut trace = report.trace.take();
     let empty = report.hits.is_empty();
-    render::evidence(output, args, report)?;
+    let t_render = config.search_trace.is_some().then(std::time::Instant::now);
+    let render_res = render::evidence(output, args, report);
+    let render_ms = t_render.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+    if let (Some(path), Some(mut trace)) = (&config.search_trace, trace.take()) {
+        trace.search_id = config.search_trace_id.clone();
+        trace.timings_ms.render_ms = render_ms;
+        trace.timings_ms.cli_total_ms = t_cli.map(|t| t.elapsed().as_secs_f64() * 1000.0);
+        match &render_res {
+            Ok(stats) => {
+                trace.status = "ok".to_owned();
+                trace.rendered_pages = Some(stats.rendered_pages);
+                trace.rendered_truncated = Some(stats.truncated);
+            }
+            Err(_) => {
+                trace.status = "error".to_owned();
+                trace.rendered_pages = Some(0);
+                trace.rendered_truncated = Some(true);
+            }
+        }
+        if let Ok(mut line) = serde_json::to_string(&trace) {
+            line.push('\n');
+            let _ = crate::trace::write_private(path, &line);
+        }
+    }
+    render_res?;
     outcome(output, empty)
 }
 

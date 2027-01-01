@@ -36,6 +36,12 @@ pub(super) struct PassageArgs {
     stem: bool,
     #[arg(
         long,
+        conflicts_with = "stem",
+        help = "Append Porter-stemmed fallback pages into unused slots when a focused conversation query has a missing attribute"
+    )]
+    adaptive_stem: bool,
+    #[arg(
+        long,
         value_name = "INTEGER",
         help = "Include up to this many adjacent passages on each side of a hit"
     )]
@@ -79,7 +85,8 @@ pub(super) struct PassageArgs {
         long,
         value_name = "INTEGER",
         help = format!("Limit excerpt text in characters per page \
-            (default {DEFAULT_TURN_BUDGET}, implies --conversation)")
+            (default {DEFAULT_TURN_BUDGET}, implies --conversation; \
+            spare --context-budget may expand with --expand-budget)")
     )]
     turn_budget: Option<NonZeroUsize>,
     #[arg(
@@ -88,6 +95,12 @@ pub(super) struct PassageArgs {
         help = "Share a character limit across all excerpts (implies --conversation)"
     )]
     context_budget: Option<NonZeroUsize>,
+    #[arg(
+        long,
+        requires = "context_budget",
+        help = "Redistribute spare --context-budget across matched pages up to context_budget / matched_pages"
+    )]
+    expand_budget: bool,
     #[arg(long, help = "Resolve relative dates using each passage's timestamp")]
     resolve_dates: bool,
     #[arg(
@@ -116,6 +129,12 @@ pub(super) struct PassageArgs {
     temporal_intent: bool,
     #[arg(
         long,
+        conflicts_with = "raw",
+        help = "Restrict closed date ranges in the query to matching sessions (implies --temporal-intent)"
+    )]
+    event_window: bool,
+    #[arg(
+        long,
         help = "Favor passages that support the requested facts (no score adjustment with --raw)"
     )]
     support_aware: bool,
@@ -140,6 +159,7 @@ impl PassageArgs {
             passages: page.passages,
             neighbors: self.neighbors.unwrap_or(0),
             stem: self.stem,
+            adaptive_stem: self.adaptive_stem,
             min_score: page.min_score,
             version: VersionFilter {
                 time: page.time,
@@ -170,11 +190,16 @@ impl PassageArgs {
                 .as_deref()
                 .map(parse_bound)
                 .transpose()?,
-            temporal_intent: self.temporal_intent || self.reference_date.is_some(),
+            temporal_intent: self.temporal_intent
+                || self.reference_date.is_some()
+                || self.event_window,
+            event_window: self.event_window,
             support_aware: self.support_aware,
             outline: self.outline,
             context_budget: self.context_budget,
+            expand_budget: self.expand_budget,
             anchor_first: max_bytes.is_some(),
+            capture_trace: false,
         })
     }
 }

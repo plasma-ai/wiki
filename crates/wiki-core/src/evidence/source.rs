@@ -290,6 +290,11 @@ pub(crate) fn parse_atx_heading(line: &str) -> Option<(u8, String)> {
 
 /// Returns the marker and run length of a Markdown code fence.
 pub(crate) fn opening_fence(line: &str) -> Option<(u8, usize)> {
+    let bytes = line.as_bytes();
+    let indent = bytes.iter().take(4).take_while(|&&b| b == b' ').count();
+    if indent > 3 || !matches!(bytes.get(indent), Some(b'`' | b'~')) {
+        return None;
+    }
     // CommonMark forbids backticks in the info string of a backtick fence.
     let span = patterns::FENCE_OPEN.match_start(line)?;
     Some((line.as_bytes()[span.start], span.len()))
@@ -297,6 +302,11 @@ pub(crate) fn opening_fence(line: &str) -> Option<(u8, usize)> {
 
 /// Detects a closing fence matching `(fence_char, fence_len)`.
 pub(crate) fn is_closing_fence(line: &str, fence_char: u8, fence_len: usize) -> bool {
+    let bytes = line.as_bytes();
+    let indent = bytes.iter().take(4).take_while(|&&b| b == b' ').count();
+    if indent > 3 || bytes.get(indent) != Some(&fence_char) {
+        return false;
+    }
     patterns::FENCE_CLOSE
         .match_start(line)
         .and_then(|close| close.get(1))

@@ -8,6 +8,8 @@ use wiki_pytext::text;
 use wiki_pytext::unicode;
 
 use crate::evidence::ConversationTerm;
+pub(super) use crate::retrieval::terms::weights::LocateTimings;
+pub(super) use crate::retrieval::terms::weights::SupportReport;
 pub(super) use crate::retrieval::terms::weights::Weights;
 use crate::search::quoted;
 use crate::temporal::TemporalIntent;
@@ -323,21 +325,6 @@ pub(super) fn chronological(query_text: &str, temporal_intent: Option<&TemporalI
             .any(|word| PREFIXES.iter().any(|prefix| word.starts_with(prefix)))
 }
 
-/// Detects requests for the latest state, where recency breaks ties.
-pub(super) fn current_state(query_text: &str) -> bool {
-    const CUES: &[&str] = &[
-        "currently",
-        "current",
-        "now",
-        "latest",
-        "recent relocation",
-        "recently moved",
-        "updated",
-        "newest",
-    ];
-    has_cue(&query_text.to_ascii_lowercase(), CUES)
-}
-
 /// Detects requests for a timeline or summary in `--outline` mode.
 pub(super) fn outline(query_text: &str) -> bool {
     const CUES: &[&str] = &[
@@ -346,6 +333,7 @@ pub(super) fn outline(query_text: &str) -> bool {
         "list the order",
         "in order",
         "earliest to latest",
+        "latest to earliest",
         "chronological",
         "timeline",
         "sequence",

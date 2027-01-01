@@ -653,3 +653,566 @@ fn chronological_text_keeps_the_most_relevant_pages() -> TestResult {
     assert!(last.contains("yesterday = 2024-01-06"), "{clipped}");
     Ok(())
 }
+
+/// Checks that `--compact-json` requires `--json`, preserves the exact JSON
+/// schema on both plain page and evidence searches, respects `--max-bytes`
+/// exact fit, truncation and impossible limits, and preserves UTF-8/quotes.
+#[test]
+fn compact_json_preserves_schema_truncation_and_plain_page_search() -> TestResult {
+    let sandbox = wiki(&[
+        ("alpha.md", "Ferry schedule \"雪\" departed.\n"),
+        ("beta.md", "Ferry tickets confirmed.\n"),
+    ])?;
+
+    // Requires --json.
+    let bad = sandbox.run(&["search", "ferry", "--compact-json"])?;
+    assert_eq!(bad.status.code(), Some(2), "{bad}");
+    assert!(bad.stderr.contains("--json"), "{bad}");
+
+    // Plain page search (without evidence flags) stays plain schema.
+    let plain_pretty = sandbox.run(&["search", "ferry", "--json"])?;
+    let plain_compact = sandbox.run(&["search", "ferry", "--json", "--compact-json"])?;
+    assert!(plain_pretty.status.success(), "{plain_pretty}");
+    assert!(plain_compact.status.success(), "{plain_compact}");
+    assert_eq!(plain_compact.stdout.lines().count(), 1);
+    assert!(plain_compact.stdout.ends_with('\n'));
+    assert!(plain_compact.stdout.len() < plain_pretty.stdout.len());
+    let plain_pretty_val: Value = serde_json::from_str(&plain_pretty.stdout)?;
+    let plain_compact_val: Value = serde_json::from_str(&plain_compact.stdout)?;
+    assert_eq!(plain_compact_val, plain_pretty_val);
+    assert!(plain_compact_val["results"][0].get("snippet").is_some());
+    assert!(plain_compact_val["results"][0].get("passages").is_none());
+
+    // Evidence search: exact schema equality, single line, smaller payload.
+    let ev_pretty = sandbox.run(&["search", "ferry", "--passages", "1", "--json"])?;
+    let ev_compact = sandbox.run(&[
+        "search",
+        "ferry",
+        "--passages",
+        "1",
+        "--json",
+        "--compact-json",
+    ])?;
+    assert!(ev_pretty.status.success(), "{ev_pretty}");
+    assert!(ev_compact.status.success(), "{ev_compact}");
+    assert_eq!(ev_compact.stdout.lines().count(), 1);
+    assert!(ev_compact.stdout.ends_with('\n'));
+    assert!(ev_compact.stdout.len() < ev_pretty.stdout.len());
+    assert_eq!(
+        serde_json::from_str::<Value>(&ev_compact.stdout)?,
+        serde_json::from_str::<Value>(&ev_pretty.stdout)?
+    );
+    assert!(
+        ev_compact.stdout.contains(r#"\"雪\""#),
+        "{}",
+        ev_compact.stdout
+    );
+
+    // Compact --max-bytes exact fit (including without --passages) and actual truncation.
+    let full_len = ev_compact.stdout.len();
+    let exact = sandbox.run(&[
+        "search",
+        "ferry",
+        "--passages",
+        "1",
+        "--json",
+        "--compact-json",
+        "--max-bytes",
+        &full_len.to_string(),
+    ])?;
+    assert!(exact.status.success(), "{exact}");
+    assert_eq!(exact.stdout, ev_compact.stdout);
+    let exact_val: Value = serde_json::from_str(&exact.stdout)?;
+    assert_eq!(exact_val["summary"]["truncated"], false);
+
+    let max_bytes_only = sandbox.run(&[
+        "search",
+        "ferry",
+        "--json",
+        "--compact-json",
+        "--max-bytes",
+        &full_len.to_string(),
+    ])?;
+    assert!(max_bytes_only.status.success(), "{max_bytes_only}");
+    assert_eq!(max_bytes_only.stdout.lines().count(), 1);
+    let max_bytes_val: Value = serde_json::from_str(&max_bytes_only.stdout)?;
+    assert!(max_bytes_val["results"][0].get("passages").is_some());
+
+    let one_hit = sandbox.run(&[
+        "search",
+        "ferry",
+        "--passages",
+        "1",
+        "--limit",
+        "1",
+        "--json",
+        "--compact-json",
+    ])?;
+    let trunc_budget = one_hit.stdout.len() + 2;
+    assert!(trunc_budget < full_len);
+    let truncated = sandbox.run(&[
+        "search",
+        "ferry",
+        "--passages",
+        "1",
+        "--json",
+        "--compact-json",
+        "--max-bytes",
+        &trunc_budget.to_string(),
+    ])?;
+    assert!(truncated.status.success(), "{truncated}");
+    assert!(truncated.stdout.len() <= trunc_budget);
+    assert_eq!(truncated.stdout.lines().count(), 1);
+    let trunc_val: Value = serde_json::from_str(&truncated.stdout)?;
+    assert_eq!(trunc_val["summary"]["truncated"], true);
+    assert_eq!(trunc_val["results"].as_array().expect("results").len(), 1);
+
+    // Empty result (miss) and impossible byte limit.
+    let miss = sandbox.run(&[
+        "search",
+        "nonexistent",
+        "--passages",
+        "1",
+        "--json",
+        "--compact-json",
+    ])?;
+    assert_eq!(miss.status.code(), Some(1), "{miss}");
+    assert_eq!(miss.stdout.lines().count(), 1);
+    let miss_val: Value = serde_json::from_str(&miss.stdout)?;
+    assert_eq!(miss_val["results"], json!([]));
+    assert_eq!(miss_val["summary"]["truncated"], false);
+
+    let tiny = sandbox.run(&[
+        "search",
+        "ferry",
+        "--passages",
+        "1",
+        "--json",
+        "--compact-json",
+        "--max-bytes",
+        "1",
+    ])?;
+    assert_eq!(tiny.status.code(), Some(2), "{tiny}");
+    assert_eq!(tiny.stdout, "");
+    Ok(())
+}
+
+/// Checks that `WIKI_SEARCH_TRACE` writes structured retrieval diagnostics
+/// (budget expansion reason, per-page selection counts, sub-phase timings)
+/// without changing stdout by a single byte.
+#[test]
+fn search_trace_sidecar_records_budget_selection_and_preserves_stdout() -> TestResult {
+    let pad = "Routine harbor logistics notes recorded during shift handover. ".repeat(3);
+    let body = format!(
+        "user: Completed the final ferry review on May 3. {pad}\n\
+         assistant: Recorded completion.\n\
+         user: {pad}Completed final ferry review check two.\n\
+         assistant: Logged two.\n\
+         user: {pad}Completed final ferry review check three.\n\
+         assistant: Logged three.\n\
+         user: Copper booked March 1.\n\
+         assistant: Noted copper.\n"
+    );
+    let sandbox = Sandbox::wiki()?;
+    fs::write(sandbox.work().join("chat.md"), &body)?;
+
+    let args = [
+        "search",
+        "copper completed final ferry review",
+        "--focused",
+        "--any",
+        "--turn-budget",
+        "320",
+        "--context-budget",
+        "900",
+        "--expand-budget",
+        "--json",
+        "--compact-json",
+    ];
+    let baseline = sandbox.run(&args)?;
+    assert!(baseline.status.success(), "{baseline}");
+
+    let trace_path = sandbox.work().join(".wiki/search_trace.jsonl");
+    let mut cmd = sandbox.command(&args);
+    cmd.env("WIKI_SEARCH_TRACE", &trace_path);
+    let traced = sandbox.observe(cmd)?;
+    assert!(traced.status.success(), "{traced}");
+    assert_eq!(traced.stdout, baseline.stdout);
+
+    let line = fs::read_to_string(&trace_path)?;
+    assert_eq!(line.lines().count(), 1);
+    let rec: Value = serde_json::from_str(line.trim())?;
+    assert_eq!(rec["schema_version"], 1);
+    assert_eq!(rec["status"], "ok");
+    assert_eq!(rec["budget_active"], true);
+    assert_eq!(rec["budget_expansion_reason"], "expand_budget");
+    assert_eq!(rec["turn_budget_base"], 320);
+    assert_eq!(rec["turn_budget_effective"], 900);
+    assert_eq!(rec["selected_pages"], 1);
+    assert_eq!(rec["rendered_pages"], 1);
+    assert_eq!(rec["rendered_truncated"], false);
+    assert_eq!(rec["observed_rank_depth"], 1);
+    assert_eq!(rec["ranked_pages_truncated"], false);
+    let page = &rec["top_ranked_pages"][0];
+    assert_eq!(page["path"], "chat.md");
+    assert_eq!(page["selected"], true);
+    assert_eq!(page["budget_active"], true);
+    assert!(
+        page["primary_turns"].as_u64().expect("primary") >= 1,
+        "{rec}"
+    );
+    assert!(
+        page["coverage_reserved_turns"].as_u64().expect("cov") >= 1,
+        "{rec}"
+    );
+    assert!(rec["timings_ms"]["total_ms"].as_f64().expect("ms") >= 0.0);
+    Ok(())
+}
+
+/// Verifies pre-limit ranked page capture (`ranked_pages > limit`), `WIKI_SEARCH_TRACE_ID`,
+/// post-render `--max-bytes` truncation telemetry, `--passages 1` final survival stats,
+/// non-conversation `budget_active: false`, symlink refusal, and `0600` permissions.
+#[test]
+fn search_trace_sidecar_pre_limit_depth_truncation_and_safety() -> TestResult {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::fs::symlink;
+
+    let sandbox = Sandbox::wiki()?;
+    for i in 1..=5 {
+        let content = format!(
+            "user: Cobalt dispatch note {i} with distinct marker alpha{i}.\n\
+             assistant: Logged cobalt entry {i}.\n\n\
+             user: Routine filler turn unrelated to anything.\n\
+             assistant: Acknowledged filler.\n\n\
+             user: Second cobalt check {i} for beta{i}.\n\
+             assistant: Confirmed second cobalt check {i}.\n"
+        );
+        fs::write(sandbox.work().join(format!("p{i}.md")), content)?;
+    }
+
+    // 1. Pre-limit overflow capture + --max-bytes render truncation + search_id + 0600 mode
+    let trace_path = sandbox.work().join(".wiki/deep_trace.jsonl");
+    let mut cmd = sandbox.command(&[
+        "search",
+        "cobalt",
+        "--focused",
+        "--limit",
+        "2",
+        "--max-bytes",
+        "420",
+        "--json",
+        "--compact-json",
+    ]);
+    cmd.env("WIKI_SEARCH_TRACE", &trace_path);
+    cmd.env("WIKI_SEARCH_TRACE_ID", "req-deep-42");
+    let out = sandbox.observe(cmd)?;
+    assert!(out.status.success(), "{out}");
+    assert_eq!(fs::metadata(&trace_path)?.mode() & 0o777, 0o600);
+
+    let rec: Value = serde_json::from_str(fs::read_to_string(&trace_path)?.trim())?;
+    assert_eq!(rec["search_id"], "req-deep-42");
+    assert_eq!(rec["status"], "ok");
+    assert_eq!(rec["ranked_pages"], 5);
+    assert_eq!(rec["observed_rank_depth"], 5);
+    assert_eq!(rec["ranked_pages_truncated"], false);
+    assert_eq!(rec["selected_pages"], 2);
+    assert_eq!(rec["rendered_truncated"], true);
+    assert!(rec["rendered_pages"].as_u64().expect("rendered") < 2);
+    let pages = rec["top_ranked_pages"].as_array().expect("pages");
+    assert_eq!(pages.len(), 5);
+    assert_eq!(pages[0]["selected"], true);
+    assert_eq!(pages[1]["selected"], true);
+    assert_eq!(pages[2]["selected"], false);
+    assert_eq!(pages[2]["rank"], 3);
+    assert_eq!(pages[4]["rank"], 5);
+
+    // 2. --passages 1 drops second non-adjacent matched group -> dropped_matched_turns >= 1
+    let p_trace = sandbox.work().join(".wiki/passages_trace.jsonl");
+    let mut cmd2 = sandbox.command(&[
+        "search",
+        "cobalt",
+        "--focused",
+        "--limit",
+        "1",
+        "--passages",
+        "1",
+        "--json",
+        "--compact-json",
+    ]);
+    cmd2.env("WIKI_SEARCH_TRACE", &p_trace);
+    let out2 = sandbox.observe(cmd2)?;
+    assert!(out2.status.success(), "{out2}");
+    let rec2: Value = serde_json::from_str(fs::read_to_string(&p_trace)?.trim())?;
+    assert!(
+        rec2["top_ranked_pages"][0]["dropped_matched_turns"]
+            .as_u64()
+            .expect("dropped")
+            >= 1,
+        "{rec2}"
+    );
+
+    // 3. Non-conversation --unit passage -> budget_active: false, budget_chars: 0
+    let nc_trace = sandbox.work().join(".wiki/nonconv_trace.jsonl");
+    let mut cmd3 = sandbox.command(&[
+        "search",
+        "cobalt",
+        "--unit",
+        "passage",
+        "--limit",
+        "1",
+        "--json",
+        "--compact-json",
+    ]);
+    cmd3.env("WIKI_SEARCH_TRACE", &nc_trace);
+    let out3 = sandbox.observe(cmd3)?;
+    assert!(out3.status.success(), "{out3}");
+    let rec3: Value = serde_json::from_str(fs::read_to_string(&nc_trace)?.trim())?;
+    assert_eq!(rec3["budget_active"], false);
+    assert_eq!(rec3["top_ranked_pages"][0]["budget_active"], false);
+    assert_eq!(rec3["top_ranked_pages"][0]["budget_chars"], 0);
+
+    // 4. Symlink, permissive-mode, hard-link, and disallowed-extension refusals
+    // leave all targets untouched.
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let target = sandbox.work().join(".wiki/real_target.txt");
+    fs::write(&target, "DO_NOT_TOUCH\n")?;
+    let link = sandbox.work().join(".wiki/symlink_trace.jsonl");
+    symlink(&target, &link)?;
+    let mut cmd4 = sandbox.command(&["search", "cobalt", "--focused", "--limit", "1", "--json"]);
+    cmd4.env("WIKI_SEARCH_TRACE", &link);
+    let out4 = sandbox.observe(cmd4)?;
+    assert!(out4.status.success(), "{out4}");
+    assert_eq!(fs::read_to_string(&target)?, "DO_NOT_TOUCH\n");
+
+    let world_file = sandbox.work().join(".wiki/permissive.jsonl");
+    fs::write(&world_file, "KEEP_PERMISSIVE\n")?;
+    fs::set_permissions(&world_file, fs::Permissions::from_mode(0o644))?;
+    let mut cmd5 = sandbox.command(&["search", "cobalt", "--focused", "--limit", "1", "--json"]);
+    cmd5.env("WIKI_SEARCH_TRACE", &world_file);
+    assert!(sandbox.observe(cmd5)?.status.success());
+    assert_eq!(fs::read_to_string(&world_file)?, "KEEP_PERMISSIVE\n");
+
+    let hard_orig = sandbox.work().join(".wiki/hard_orig.jsonl");
+    let hard_alias = sandbox.work().join(".wiki/hard_alias.jsonl");
+    fs::write(&hard_orig, "KEEP_HARDLINK\n")?;
+    fs::set_permissions(&hard_orig, fs::Permissions::from_mode(0o600))?;
+    fs::hard_link(&hard_orig, &hard_alias)?;
+    let mut cmd6 = sandbox.command(&["search", "cobalt", "--focused", "--limit", "1", "--json"]);
+    cmd6.env("WIKI_SEARCH_TRACE", &hard_alias);
+    assert!(sandbox.observe(cmd6)?.status.success());
+    assert_eq!(fs::read_to_string(&hard_orig)?, "KEEP_HARDLINK\n");
+
+    let md_target = sandbox.work().join("p1.md");
+    let md_before = fs::read_to_string(&md_target)?;
+    let mut cmd7 = sandbox.command(&["search", "cobalt", "--focused", "--limit", "1", "--json"]);
+    cmd7.env("WIKI_SEARCH_TRACE", &md_target);
+    assert!(sandbox.observe(cmd7)?.status.success());
+    assert_eq!(fs::read_to_string(&md_target)?, md_before);
+    Ok(())
+}
+
+/// Verifies adaptive-stem trace decisions (missing-attribute rescue, OnDate skip,
+/// no-missing-attribute skip, zero-hit vs genuine Porter match), window digest,
+/// and identical stdout with tracing enabled vs disabled.
+#[test]
+fn search_trace_records_adaptive_stem_decisions_and_window_digest() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "sessions/s1.md",
+            "---\ntitle: Exact Orchard\nevent_date: 2026-04-10\n---\n\
+             user: On April 10 I logged the orchard budget downtown.\n\
+             assistant: Sounds good.\n",
+        ),
+        (
+            "sessions/s2.md",
+            "---\ntitle: Inflected Invoice\nevent_date: 2026-04-18\n---\n\
+             user: I archived the harbor invoice for April.\n\
+             assistant: Noted.\n",
+        ),
+    ])?;
+
+    // 1. Missing attribute ("invoices" -> "invoice") rescues s2.md and produces
+    // identical stdout with vs without WIKI_SEARCH_TRACE.
+    let rescue_args = [
+        "search",
+        "orchard invoices",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--adaptive-stem",
+        "--support-aware",
+        "--limit",
+        "5",
+        "--json",
+        "--compact-json",
+    ];
+    let plain_out = sandbox.run(&rescue_args)?;
+    assert!(plain_out.status.success(), "{plain_out}");
+
+    let trace_rescue = sandbox.work().join(".wiki/trace_rescue.jsonl");
+    let mut traced_cmd = sandbox.command(&rescue_args);
+    traced_cmd.env("WIKI_SEARCH_TRACE", &trace_rescue);
+    let traced_out = sandbox.observe(traced_cmd)?;
+    assert!(traced_out.status.success(), "{traced_out}");
+    assert_eq!(traced_out.stdout, plain_out.stdout);
+
+    let rec: Value = serde_json::from_str(fs::read_to_string(&trace_rescue)?.trim())?;
+    assert_eq!(rec["stem"]["policy"], "adaptive");
+    assert!(rec["stem"]["query_ms"].as_f64().is_some());
+    assert!(rec["stem"]["rescue_ms"].as_f64().is_some());
+    assert_eq!(rec["stem"]["admitted_limit"], 1, "{rec}");
+    let pages = rec["top_ranked_pages"].as_array().expect("pages");
+    let rescued = pages
+        .iter()
+        .find(|p| p["porter_only"] == true)
+        .expect("expected porter_only rescued page");
+    assert_eq!(rescued["path"], "sessions/s2.md");
+    assert!(
+        rescued.get("attribute_supported").is_none(),
+        "rescue-only page must not inherit positive attribute_supported: {rescued}"
+    );
+    assert_eq!(
+        rescued["final_window_digest"]
+            .as_str()
+            .expect("digest")
+            .len(),
+        16
+    );
+
+    // 2. Protected OnDate query with exact supported evidence executes zero Porter queries.
+    let trace_ondate = sandbox.work().join(".wiki/trace_ondate.jsonl");
+    let mut ondate_cmd = sandbox.command(&[
+        "search",
+        "orchard budget yesterday",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--adaptive-stem",
+        "--temporal-intent",
+        "--reference-date",
+        "2026-04-11",
+        "--support-aware",
+        "--limit",
+        "5",
+        "--json",
+        "--compact-json",
+    ]);
+    ondate_cmd.env("WIKI_SEARCH_TRACE", &trace_ondate);
+    let ondate_out = sandbox.observe(ondate_cmd)?;
+    assert!(ondate_out.status.success(), "{ondate_out}");
+    let rec_od: Value = serde_json::from_str(fs::read_to_string(&trace_ondate)?.trim())?;
+    assert_eq!(rec_od["temporal_intent"], "on_date");
+    assert_eq!(rec_od["stem"]["policy"], "adaptive");
+    assert_eq!(
+        rec_od["stem"]["skip_reason"], "on_date_supported",
+        "{rec_od}"
+    );
+    assert!(rec_od["stem"].get("query_ms").is_none());
+    assert!(
+        rec_od["timings_ms"]["open_refresh_ms"]
+            .as_f64()
+            .is_some_and(|v| v >= 0.0),
+        "expected open_refresh_ms in timings_ms: {rec_od}"
+    );
+    assert!(
+        rec_od["timings_ms"]["render_ms"]
+            .as_f64()
+            .is_some_and(|v| v >= 0.0),
+        "expected render_ms in timings_ms: {rec_od}"
+    );
+    assert!(
+        rec_od["timings_ms"]["cli_total_ms"]
+            .as_f64()
+            .is_some_and(|v| v >= 0.0),
+        "expected cli_total_ms in timings_ms: {rec_od}"
+    );
+
+    // 3. When every requested attribute already has exact postings, Porter rescue skips.
+    let trace_posted = sandbox.work().join(".wiki/trace_posted.jsonl");
+    let mut posted_cmd = sandbox.command(&[
+        "search",
+        "orchard budget",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--adaptive-stem",
+        "--limit",
+        "5",
+        "--json",
+        "--compact-json",
+    ]);
+    posted_cmd.env("WIKI_SEARCH_TRACE", &trace_posted);
+    assert!(sandbox.observe(posted_cmd)?.status.success());
+    let rec_posted: Value = serde_json::from_str(fs::read_to_string(&trace_posted)?.trim())?;
+    assert_eq!(
+        rec_posted["stem"]["skip_reason"], "no_missing_attribute",
+        "{rec_posted}"
+    );
+    assert!(rec_posted["stem"].get("query_ms").is_none());
+
+    // 4. Cold-index missing attribute absent from Porter index admits zero pages;
+    // adding a real inflected page ("symphony") then rescues exactly that page.
+    let lazy_box = wiki(&[(
+        "sessions/s1.md",
+        "---\ntitle: S1\nevent_date: 2024-01-10\n---\nuser: I attended jazz concerts.\nassistant: Nice.\n",
+    )])?;
+    let trace_none = lazy_box.work().join(".wiki/trace_none.jsonl");
+    let mut none_cmd = lazy_box.command(&[
+        "search",
+        "concerts symphonies",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--adaptive-stem",
+        "--limit",
+        "5",
+        "--json",
+        "--compact-json",
+    ]);
+    none_cmd.env("WIKI_SEARCH_TRACE", &trace_none);
+    assert!(lazy_box.observe(none_cmd)?.status.success());
+    let rec_none: Value = serde_json::from_str(fs::read_to_string(&trace_none)?.trim())?;
+    assert!(rec_none["stem"]["query_ms"].as_f64().is_some());
+    assert_eq!(rec_none["stem"]["admitted_limit"], 0, "{rec_none}");
+
+    fs::write(
+        lazy_box.work().join("sessions/s2.md"),
+        "---\ntitle: S2\nevent_date: 2024-02-10\n---\nuser: The evening symphony hall was full.\nassistant: Wonderful.\n",
+    )?;
+    let trace_hit = lazy_box.work().join(".wiki/trace_hit.jsonl");
+    let mut hit_cmd = lazy_box.command(&[
+        "search",
+        "concerts symphonies",
+        "--unit",
+        "passage",
+        "--blend",
+        "--conversation",
+        "--focused",
+        "--adaptive-stem",
+        "--limit",
+        "5",
+        "--json",
+        "--compact-json",
+    ]);
+    hit_cmd.env("WIKI_SEARCH_TRACE", &trace_hit);
+    assert!(lazy_box.observe(hit_cmd)?.status.success());
+    let rec_hit: Value = serde_json::from_str(fs::read_to_string(&trace_hit)?.trim())?;
+    assert_eq!(rec_hit["stem"]["admitted_limit"], 1, "{rec_hit}");
+    let hit_pages = rec_hit["top_ranked_pages"].as_array().expect("pages");
+    assert!(
+        hit_pages
+            .iter()
+            .any(|p| p["path"] == "sessions/s2.md" && p["porter_only"] == true),
+        "{rec_hit}"
+    );
+    Ok(())
+}

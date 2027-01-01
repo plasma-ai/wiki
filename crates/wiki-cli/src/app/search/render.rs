@@ -17,17 +17,23 @@ use wiki_pytext::text;
 
 use super::SearchArgs;
 use crate::app::outcome::CommandError;
+use crate::app::output::JsonFormat;
 use crate::app::output::Output;
 use crate::app::output::WriteError;
-use crate::app::output::counted_list;
+use crate::app::output::counted_list_json;
+use crate::app::output::json_string;
 
 /// Aligns excerpts with the path after the seven-column score and two spaces.
 const INDENT: &str = "         ";
 
 /// Prints one snippet per page. JSON always includes the results list.
-pub(super) fn pages(output: &mut Output, found: Vec<Found>, json: bool) -> Result<(), WriteError> {
-    if json {
-        return output.data(counted_list("results", &found));
+pub(super) fn pages(
+    output: &mut Output,
+    found: Vec<Found>,
+    format: Option<JsonFormat>,
+) -> Result<(), WriteError> {
+    if let Some(format) = format {
+        return output.data(counted_list_json("results", &found, format));
     }
     for page in found {
         output.data(format!(
@@ -38,17 +44,23 @@ pub(super) fn pages(output: &mut Output, found: Vec<Found>, json: bool) -> Resul
     Ok(())
 }
 
+/// Post-rendering counts for `WIKI_SEARCH_TRACE` finalization.
+pub(super) struct RenderStats {
+    pub(super) rendered_pages: usize,
+    pub(super) truncated: bool,
+}
+
 /// Measures the full response, including the final newline, against the byte limit.
 pub(super) fn evidence(
     output: &mut Output,
     args: &SearchArgs,
     report: EvidenceReport,
-) -> Result<(), CommandError> {
+) -> Result<RenderStats, CommandError> {
+    let format = args.json_format();
     let render = |hits: &[EvidenceHit], truncated| {
-        if args.json {
+        if let Some(format) = format {
             let doc = evidence_document(args, hits, report.candidates, report.mode_used, truncated);
-            let mut rendered =
-                serde_json::to_string_pretty(&doc).expect("evidence serializes to JSON");
+            let mut rendered = json_string(&doc, format);
             rendered.push('\n');
             rendered
         } else {
@@ -65,6 +77,7 @@ pub(super) fn evidence(
             reason: "is too small for the JSON report".to_owned(),
         })?,
     };
+    let rendered_pages = hits.len();
     // Relevance decides which hits fit, even when the reader requests date order.
     retrieval::order_hits(&mut hits, report.order_chronologically);
     output.data_text(&render(&hits, truncated))?;
@@ -74,7 +87,10 @@ pub(super) fn evidence(
     {
         output.notice(&format!("Output truncated at {} bytes.", budget.get()))?;
     }
-    Ok(())
+    Ok(RenderStats {
+        rendered_pages,
+        truncated,
+    })
 }
 
 #[derive(Serialize)]

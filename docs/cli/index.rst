@@ -598,7 +598,7 @@ and warn on each run until the file is repaired or removed.
      - off
      - Interpret ``query`` as raw FTS5 syntax. Excludes ``--prefix``,
        ``--any``, ``--relaxed``, ``--blend``, ``--facets``, ``--auto-as-of``,
-       ``--temporal-intent`` and ``--reference-date``.
+       ``--temporal-intent``, ``--event-window`` and ``--reference-date``.
    * - ``--json``
      - off
      - Emit one JSON object with the ranked pages under ``results`` and their
@@ -678,6 +678,10 @@ The summary includes ``candidates``, the query ``mode`` and ``truncated``.
 when ``--blend`` runs both queries and every result matches all terms.
 It reports ``all`` when ``--relaxed`` succeeds on the first query.
 
+``--compact-json`` (requires ``--json``) emits single-line JSON without
+indentation for both page and evidence searches while keeping the complete
+schema.
+
 ``--max-bytes N`` caps all of stdout, including JSON formatting and the
 last newline. If results are trimmed to fit, ``summary.truncated`` is
 true or, for text output, stderr reports the truncation. A hit still
@@ -715,6 +719,10 @@ automatically. They cannot be combined with ``--unit page``,
 ``--snippet-tokens`` or ``--section``.
 
 - ``--stem`` also matches related word forms using Porter stemming.
+  ``--adaptive-stem`` enables exact-first Porter fallback for live focused
+  conversation queries that have an unposted attribute and unused result slots,
+  appending novel matches without displacing exact results (excludes ``--stem``;
+  skipped for non-focused, raw, or snapshot queries).
   ``--blend`` returns all-term hits first, then fills the remaining places
   with partial matches. It excludes ``--any``.
   ``--facets`` favors coverage of distinct parts of a compound query.
@@ -766,6 +774,14 @@ Dates and versions
   ``--reference-date`` enables this option and sets the starting date for
   relative expressions. For example, “in the past week” with the reference
   date ``2026-03-15`` includes March 8 through March 15.
+- ``--event-window`` enables ``--temporal-intent`` and strictly filters
+  closed date ranges in the query (such as “from 2026-01-01 to 2026-02-01”
+  or “between March 1, 2026 and March 15, 2026”) to matching sessions
+  instead of treating the range as a soft ranking cue. If a query contains
+  multiple closed ranges, the last closed range applies. It cannot be
+  combined with ``--raw``. Combine with ``--expand-budget`` and
+  ``--context-budget`` if you also want to redistribute spare character
+  budget across narrowed pages.
 - ``--resolve-dates`` uses each passage's timestamp to interpret phrases
   such as “yesterday”. Text output shows the date below the passage.
   JSON includes it in ``resolved_dates``.
@@ -823,9 +839,15 @@ Raw queries, snapshots and pages without dialogue use indexed passages
 alone.
 
 - ``--turn-budget N`` caps excerpt text at N characters per page
-  (default 4000). Dialogue and prose share this limit.
+  (default 4000). Dialogue and prose share this limit. When combined with
+  ``--context-budget``, opt-in ``--expand-budget`` can redistribute unused
+  shared budget up to ``context_budget / selected_pages``.
 - ``--context-budget N`` shares N characters among the selected pages.
   Stronger matches get more room, up to the per-page limit.
+- ``--expand-budget`` (requires ``--context-budget``) redistributes
+  unused shared budget across selected pages up to
+  ``context_budget / selected_pages`` (at least ``--turn-budget``), so
+  there is no effect when the shared budget is already saturated.
 - ``--outline`` samples different parts of a conversation for sequence
   and summary queries. Wiki tries to keep short events whole.
 

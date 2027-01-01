@@ -96,6 +96,7 @@ impl Candidates<'_> {
             hits,
             candidates,
             mode_used,
+            trace: None,
         })
     }
 

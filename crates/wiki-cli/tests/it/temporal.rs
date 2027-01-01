@@ -493,3 +493,270 @@ fn only_visible_headings_change_the_enclosing_date() -> TestResult {
     );
     Ok(())
 }
+
+/// Checks that `--event-window` strictly filters closed `Between` date ranges
+/// (implying `--temporal-intent`) while leaving default `--temporal-intent`
+/// soft ranking and non-range queries unchanged.
+#[test]
+fn event_window_filters_closed_date_ranges_opt_in() -> TestResult {
+    let sandbox = wiki(&[
+        (
+            "early.md",
+            "---\nevent_date: '2024-10-01'\n---\nFerry engine overhaul notes.\n",
+        ),
+        (
+            "inside.md",
+            "---\nevent_date: '2024-11-15'\n---\nFerry engine inspection notes.\n",
+        ),
+        (
+            "late.md",
+            "---\nevent_date: '2025-03-01'\n---\nFerry engine replacement notes.\n",
+        ),
+    ])?;
+
+    let soft = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry engine from 2024-11-01 to 2025-01-21",
+            "--temporal-intent",
+            "--unit",
+            "passage",
+        ],
+    )?;
+    assert_eq!(paths(&soft).len(), 3);
+
+    // Works without explicitly passing --temporal-intent or --unit passage.
+    let strict = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry engine from 2024-11-01 to 2025-01-21",
+            "--event-window",
+        ],
+    )?;
+    assert_eq!(paths(&strict), ["inside.md"]);
+
+    // Supports "between ... and ..." closed range syntax as well.
+    let between = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry engine between November 1, 2024 and January 21, 2025",
+            "--event-window",
+        ],
+    )?;
+    assert_eq!(paths(&between), ["inside.md"]);
+
+    // Intersects with explicit --after/--before bounds; disjoint bounds return no hits.
+    let narrowed = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry engine from 2024-10-01 to 2025-03-01",
+            "--event-window",
+            "--after",
+            "2024-11-01",
+            "--before",
+            "2025-01-01",
+        ],
+    )?;
+    assert_eq!(paths(&narrowed), ["inside.md"]);
+
+    let disjoint = sandbox.run(&[
+        "search",
+        "ferry engine from 2024-11-01 to 2025-01-21",
+        "--event-window",
+        "--after",
+        "2025-02-01",
+        "--json",
+    ])?;
+    assert_eq!(disjoint.status.code(), Some(1), "{disjoint}");
+
+    // Conflicts with --raw at CLI parse time.
+    let raw_conflict = sandbox.run(&["search", "ferry", "--event-window", "--raw"])?;
+    assert_eq!(raw_conflict.status.code(), Some(2), "{raw_conflict}");
+
+    // Non-range intents (on, after, relative window) and reversed ranges stay un-filtered.
+    for (query, extra) in [
+        ("ferry engine on 2024-11-15", &[][..]),
+        ("ferry engine after 2024-11-01", &[][..]),
+        (
+            "ferry engine in the past week",
+            &["--reference-date", "2024-11-18"][..],
+        ),
+        // Reversed ranges are left in the query text; --any confirms no window filter was applied.
+        ("ferry engine from 2025-01-21 to 2024-11-01", &["--any"][..]),
+    ] {
+        let args = [&["search", query, "--event-window"][..], extra].concat();
+        let doc = document(&sandbox, &args)?;
+        assert_eq!(paths(&doc).len(), 3, "{query}");
+    }
+    Ok(())
+}
+
+/// Checks that `--event-window` is purely temporal (does not expand `--turn-budget`
+/// on its own), while explicit `--expand-budget` requires `--context-budget` and
+/// redistributes spare shared capacity up to `context_budget / matched_pages`
+/// without starving lower-ranked pages when zero spare exists.
+#[test]
+fn event_window_is_purely_temporal_and_expand_budget_redistributes_spare_share() -> TestResult {
+    let body = "user: Ferry turbine diagnostics started cleanly across deck one with full sensor telemetry.\n\
+                assistant: Logged stage one bearing readings across deck one and auxiliary pump chambers.\n\
+                user: Stage two vibration check confirmed steady pressure on starboard shaft and gearbox.\n\
+                assistant: Recorded stage two thermal values, exhaust balance, and coolant flow rates.\n\
+                user: Stage three final inspection passed without anomalies during full-load harbor trials.\n\
+                assistant: Signed off the complete ferry turbine maintenance and certification log today.\n";
+    let sandbox = wiki(&[
+        (
+            "early.md",
+            &format!("---\nevent_date: '2024-10-01'\n---\n{body}"),
+        ),
+        (
+            "inside.md",
+            &format!("---\nevent_date: '2024-11-15'\n---\n{body}"),
+        ),
+        (
+            "late.md",
+            &format!("---\nevent_date: '2025-03-01'\n---\n{body}"),
+        ),
+    ])?;
+
+    // --expand-budget requires --context-budget at CLI parse time.
+    let missing_budget = sandbox.run(&["search", "ferry turbine", "--expand-budget"])?;
+    assert_eq!(missing_budget.status.code(), Some(2), "{missing_budget}");
+
+    let page_chars = |doc: &serde_json::Value, path: &str| -> usize {
+        doc["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .find(|hit| hit["path"] == path)
+            .expect("expected page")["passages"]
+            .as_array()
+            .expect("passages")
+            .iter()
+            .map(|p| p["text"].as_str().expect("text").chars().count())
+            .sum()
+    };
+
+    // --event-window alone filters dates strictly but keeps --turn-budget at 1x
+    // even when --context-budget has ample spare capacity.
+    let ew_only = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry turbine from 2024-11-01 to 2025-01-21",
+            "--event-window",
+            "--focused",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "1000",
+        ],
+    )?;
+    assert_eq!(paths(&ew_only), ["inside.md"]);
+    assert!(
+        page_chars(&ew_only, "inside.md") <= 120,
+        "event-window without --expand-budget must not silently expand turn-budget"
+    );
+
+    // Combining --event-window with explicit --expand-budget gives the single
+    // narrowed page its full shared allowance (up to 1000 / 1 = 1000 chars).
+    let ew_expanded = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry turbine from 2024-11-01 to 2025-01-21",
+            "--event-window",
+            "--expand-budget",
+            "--focused",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "1000",
+        ],
+    )?;
+    assert_eq!(paths(&ew_expanded), ["inside.md"]);
+    let full_chars = page_chars(&ew_expanded, "inside.md");
+    assert!(
+        full_chars > 360 && full_chars <= 1000,
+        "expected full share expansion (>360 and <=1000), got {full_chars}"
+    );
+
+    // A --context-budget smaller than --turn-budget stays bounded by --context-budget.
+    let tiny = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry turbine from 2024-11-01 to 2025-01-21",
+            "--event-window",
+            "--expand-budget",
+            "--focused",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "80",
+        ],
+    )?;
+    assert_eq!(paths(&tiny), ["inside.md"]);
+    assert!(page_chars(&tiny, "inside.md") <= 80);
+
+    // With 3 matched pages and zero spare budget (3 * 120 == 360), --expand-budget
+    // matches baseline 1x without starving any page.
+    let base = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry turbine",
+            "--focused",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "360",
+        ],
+    )?;
+    let zero_spare = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry turbine",
+            "--focused",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "360",
+            "--expand-budget",
+        ],
+    )?;
+    for path in ["early.md", "inside.md", "late.md"] {
+        assert_eq!(page_chars(&zero_spare, path), page_chars(&base, path));
+    }
+
+    // With 3 matched pages and spare budget (690 -> 230/page), each page expands
+    // above 120 while staying within 230 each and 690 combined.
+    let with_spare = document(
+        &sandbox,
+        &[
+            "search",
+            "ferry turbine",
+            "--focused",
+            "--turn-budget",
+            "120",
+            "--context-budget",
+            "690",
+            "--expand-budget",
+        ],
+    )?;
+    let mut sum = 0;
+    for path in ["early.md", "inside.md", "late.md"] {
+        let chars = page_chars(&with_spare, path);
+        assert!(
+            chars > 120 && chars <= 230,
+            "expected 120 < chars <= 230 for {path}, got {chars}"
+        );
+        sum += chars;
+    }
+    assert!(sum <= 690);
+    Ok(())
+}

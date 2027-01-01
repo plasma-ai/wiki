@@ -185,6 +185,8 @@ pub struct EvidenceReport {
     /// Pass this to [`crate::retrieval::order_hits`] after selection. Even
     /// without date ordering, dialogue turns return to their source order.
     pub order_chronologically: bool,
+    /// Optional structured retrieval trace populated when `capture_trace` is enabled.
+    pub trace: Option<crate::retrieval::SearchTrace>,
 }
 
 /// A page or passage search failure.

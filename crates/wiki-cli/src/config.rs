@@ -35,6 +35,10 @@ pub(crate) struct Config {
     pub(crate) threads: Option<OsString>,
     /// Destination for stage timings (`WIKI_TIMINGS`).
     pub(crate) timings: Option<PathBuf>,
+    /// Destination for structured passage retrieval traces (`WIKI_SEARCH_TRACE`).
+    pub(crate) search_trace: Option<PathBuf>,
+    /// Optional caller-supplied correlation identifier (`WIKI_SEARCH_TRACE_ID`).
+    pub(crate) search_trace_id: Option<String>,
     /// Original environment for offline mode, curl and the merge driver.
     pub(crate) env: Vec<(OsString, OsString)>,
 }
@@ -48,6 +52,14 @@ impl Config {
     )]
     pub(crate) fn from_env() -> Self {
         let env: Vec<(OsString, OsString)> = env::vars_os().collect();
+        let search_trace = env::var_os("WIKI_SEARCH_TRACE")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let search_trace_id = search_trace.as_ref().and_then(|_| {
+            env::var_os("WIKI_SEARCH_TRACE_ID")
+                .and_then(|v| v.into_string().ok())
+                .filter(|v| !v.is_empty())
+        });
         Self {
             // An explicitly empty HOME must not redirect an install to the
             // account's home directory. Only look up a missing variable.
@@ -66,6 +78,8 @@ impl Config {
             timings: env::var_os("WIKI_TIMINGS")
                 .filter(|timings| !timings.is_empty())
                 .map(PathBuf::from),
+            search_trace,
+            search_trace_id,
             env,
         }
     }

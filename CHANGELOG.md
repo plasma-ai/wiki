@@ -87,12 +87,19 @@ for settings, hooks and shared wikis.
   standalone hints. Set `WIKI_THREADS` to request 1 to 256 workers. The default
   is 8.
 - `wiki search` can broaden a query with `--relaxed` or `--any`, return passages
-  with source positions and cap the output with `--max-bytes`. `--unit passage`
-  ranks passages in long pages using a separate local index. It supports date
-  and revision filters, related passages and conversation excerpts. Use
-  `--focused` to favor the matching exchange and `--context-budget` to share a
-  character limit across pages. Use `--auto-as-of` to apply a cutoff such as “as
-  of the 2024-02-29 meeting”.
+  with source positions, emit single-line JSON with `--json --compact-json`, and
+  cap the output with `--max-bytes`. `--unit passage` ranks passages in long
+  pages using a separate local index. It supports date and revision filters,
+  related passages and conversation excerpts. Use `--focused` to favor the
+  matching exchange and cover distinct query terms, and `--context-budget` to
+  share a character limit across pages (with opt-in `--expand-budget` to
+  redistribute spare shared budget up to `context_budget / selected_pages`). Use
+  `--auto-as-of` to apply a cutoff such as “as of the 2024-02-29 meeting”,
+  `--event-window` to strictly restrict closed date ranges, and
+  `--adaptive-stem` for exact-first append-only Porter fallback into unused
+  slots when a focused conversation query has a missing attribute. Set
+  `WIKI_SEARCH_TRACE` to write opt-in structured JSONL retrieval diagnostics
+  without altering stdout.
 - `wiki match` can show surrounding lines, headings and dates. Use
   `wiki read --range` with line numbers from a match or search result, or
   `wiki read --batch` to read several entries at once.

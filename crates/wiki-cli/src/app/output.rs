@@ -34,9 +34,35 @@ const WARNING: Style = AnsiColor::Yellow.on_default().effects(Effects::BOLD);
 /// The style of the `hint:` label.
 const HINT: Style = AnsiColor::Cyan.on_default().effects(Effects::BOLD);
 
+/// Controls indentation for JSON output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonFormat {
+    Pretty,
+    Compact,
+}
+
+/// Serializes `value` as JSON using the requested formatting style.
+pub(crate) fn json_string<T: Serialize>(value: &T, format: JsonFormat) -> String {
+    match format {
+        JsonFormat::Pretty => serde_json::to_string_pretty(value),
+        JsonFormat::Compact => serde_json::to_string(value),
+    }
+    .expect("report serializes to JSON")
+}
+
 /// Reports the list at the top level and its count under the same
 /// name in `summary`.
 pub(crate) fn counted_list<T: Serialize>(key: &str, items: &[T]) -> String {
+    counted_list_json(key, items, JsonFormat::Pretty)
+}
+
+/// Reports the list at the top level and its count under the same
+/// name in `summary`, formatted with `format`.
+pub(crate) fn counted_list_json<T: Serialize>(
+    key: &str,
+    items: &[T],
+    format: JsonFormat,
+) -> String {
     #[derive(Serialize)]
     struct Report<'a, T> {
         #[serde(flatten)]
@@ -48,7 +74,7 @@ pub(crate) fn counted_list<T: Serialize>(key: &str, items: &[T]) -> String {
         items: BTreeMap::from([(key, items)]),
         summary: BTreeMap::from([(key, items.len())]),
     };
-    serde_json::to_string_pretty(&report).expect("list entries serialize to JSON")
+    json_string(&report, format)
 }
 
 pub(crate) fn plural(count: usize) -> &'static str {
