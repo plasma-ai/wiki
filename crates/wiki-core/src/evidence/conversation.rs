@@ -2,6 +2,7 @@
 //! Selection favors the match. The caller restores reading order after
 //! applying the byte limit to the complete response.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::mem;
 use std::ops::Range;
@@ -44,13 +45,17 @@ pub(crate) enum ConversationTerm {
 
 impl ConversationTerm {
     /// Returns the first match relative to the given turn or sentence.
-    fn find(&self, lower: &str, offset: usize) -> Option<usize> {
+    fn find_in(&self, turn: &Turn<'_>, range: Range<usize>) -> Option<usize> {
         match self {
-            Self::Literal(term) => lower.find(term),
+            Self::Literal(term) => {
+                let lower = turn.lower.get_or_init(|| turn.text.to_ascii_lowercase());
+                lower[range].find(term)
+            }
             Self::Indexed(spans) => {
+                let offset = turn.offset + range.start;
                 let first = spans.partition_point(|&(start, _)| start < offset);
                 let &(start, end) = spans.get(first)?;
-                (end <= offset + lower.len()).then_some(start - offset)
+                (end <= turn.offset + range.end).then_some(start - offset)
             }
         }
     }
@@ -256,8 +261,8 @@ struct Turn<'a> {
     anchor: Range<usize>,
     /// Byte offset in the decoded page, for locating indexed terms.
     offset: usize,
-    /// ASCII folding preserves byte positions for indexed terms.
-    lower: String,
+    /// Only literal matches need a folded copy. ASCII folding preserves byte offsets.
+    lower: OnceCell<String>,
     score: Score,
 }
 

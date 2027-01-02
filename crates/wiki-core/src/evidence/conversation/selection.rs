@@ -177,6 +177,9 @@ pub(super) fn select(
         .chain(users.clone())
         .chain(order.iter().copied());
     for i in sequence {
+        if used >= budget {
+            break;
+        }
         if selected.contains_key(&i) {
             continue;
         }
