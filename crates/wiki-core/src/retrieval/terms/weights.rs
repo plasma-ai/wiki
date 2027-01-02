@@ -50,9 +50,13 @@ impl Weights {
         // Porter stems each unicode61 token without moving its byte boundaries.
         // For single complete tokens it covers every exact match. Prefixes can
         // change under stemming, and highlight() merges overlapping phrases.
-        let whole_words = words.iter().all(Word::is_complete_ascii_word);
-        let stemmed = whole_words && tables == [CHUNKS_FTS, PORTER_FTS];
-        let tables = if stemmed { &[PORTER_FTS] } else { tables };
+        let tables = if tables == [CHUNKS_FTS, PORTER_FTS]
+            && words.iter().all(Word::is_complete_ascii_word)
+        {
+            &[PORTER_FTS]
+        } else {
+            tables
+        };
         let hits = matching_chunks(tables);
         let mut stmt = connection.prepare(&format!(
             "SELECT COUNT(DISTINCT c.page_id) FROM ({hits}) h JOIN chunks c ON c.id = h.rowid"
@@ -78,11 +82,10 @@ impl Weights {
                 is_attribute,
             });
         }
-        let groups = (whole_words && terms.len() > 1).then(|| WordGroups::new(stemmed));
         Ok(Self {
             tables,
             terms,
-            groups,
+            groups: None,
         })
     }
 
