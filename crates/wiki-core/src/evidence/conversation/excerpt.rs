@@ -161,19 +161,18 @@ fn sentences<'a>(
             continue;
         }
         let text = &turn.text[start..end];
-        let lower = &turn.lower[start..end];
         let matched = options
             .weighted_terms
             .iter()
             .enumerate()
-            .filter_map(|(i, (term, _))| term.find(lower, turn.offset + start).map(|pos| (i, pos)))
+            .filter_map(|(i, (term, _))| term.find_in(turn, start..end).map(|pos| (i, pos)))
             .collect();
         sentences.push(Sentence {
             offset: start,
             text,
             chars: text.chars().count(),
             matched,
-            operand: options.prefer_operands && score::has_digit(lower),
+            operand: options.prefer_operands && score::has_digit(text),
         });
         start = end;
     }

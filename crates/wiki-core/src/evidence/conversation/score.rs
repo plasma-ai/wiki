@@ -17,7 +17,7 @@ pub(super) fn turns(
         let lexical = options
             .weighted_terms
             .iter()
-            .filter(|(term, _)| term.find(&turn.lower, turn.offset).is_some())
+            .filter(|(term, _)| term.find_in(turn, 0..turn.text.len()).is_some())
             .map(|(_, weight)| *weight)
             .sum::<f64>();
         let overlap = evidence
@@ -60,7 +60,7 @@ fn focused(
 
     let total = if lexical > 0.0 {
         let mut total = lexical + MATCH_WEIGHT * overlap;
-        if options.prefer_operands && has_digit(&turn.lower) {
+        if options.prefer_operands && has_digit(turn.text) {
             total += OPERAND_BONUS;
         }
         if options.prefer_assistant && turn.role == Role::Assistant {
@@ -81,8 +81,8 @@ fn focused(
     }
 }
 
-pub(super) fn has_digit(lower: &str) -> bool {
-    lower.bytes().any(|b| b.is_ascii_digit())
+pub(super) fn has_digit(text: &str) -> bool {
+    text.bytes().any(|b| b.is_ascii_digit())
 }
 
 /// Boost a match's context without propagating the bonus to later turns.

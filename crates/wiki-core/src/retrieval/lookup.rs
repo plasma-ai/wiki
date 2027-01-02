@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use rusqlite::Connection;
-use rusqlite::OptionalExtension as _;
 use rusqlite::params_from_iter;
 use rusqlite::types::Value;
 
@@ -189,15 +188,15 @@ pub(super) fn highlights(
                     highlight({table}, {HEADING_COLUMN}, ?1, ?2) \
              FROM {table} WHERE rowid = ?3 AND {table} MATCH ?4"
         );
-        let highlighted: Option<(String, String)> = search
-            .connection
-            .query_row(&sql, (&start, &end, row.chunk_id, expression), |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        if let Some((value, heading)) = highlighted {
-            let body = locate_highlighted_spans(&value, &start, &end);
-            let heading = locate_highlighted_spans(&heading, &start, &end);
+        let mut stmt = search.connection.prepare(&sql)?;
+        let mut hits = stmt.query((&start, &end, row.chunk_id, expression))?;
+        if let Some(hit) = hits.next()? {
+            let spans = |column| -> rusqlite::Result<_> {
+                let text = hit.get_ref(column)?.as_str()?;
+                Ok(locate_highlighted_spans(text, &start, &end))
+            };
+            let body = spans(0)?;
+            let heading = spans(1)?;
             body_only |= !body.is_empty() && heading.is_empty();
             matches.extend(body);
             heading_matches.extend(heading);
